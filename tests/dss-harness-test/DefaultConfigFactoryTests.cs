@@ -200,8 +200,10 @@ public sealed class DefaultConfigFactoryTests
     [Fact]
     public void ADotnetProject_NeedsNoToolchain_AndPointsAtItsSolution()
     {
-        // dotnet resolves its own compiler, so a toolchain axis would only be noise.
-        var config = Create(new DetectedProject("dotnet", "App.slnx", "App.slnx"));
+        // dotnet resolves its own compiler, so a toolchain axis would only be noise - and every leg seeded builds all the
+        // same, as the project type, witnessed by the assemblies the detector read: each was refused as naming no toolchain,
+        // and with no outputs declared every build that passed was unwitnessed.
+        var config = Create(new DetectedProject("dotnet", "App.slnx", "App.slnx") { BuildOutputs = ["bin/App/{configDir}/App.dll"] });
 
         Assert.Empty(config.Toolchains);
         Assert.Empty(config.Sanitizers);
@@ -209,6 +211,16 @@ public sealed class DefaultConfigFactoryTests
         var project = Assert.Single(config.Projects);
         Assert.Equal("App.slnx", project.Path);
         Assert.Empty(project.DefaultToolchain);
+        Assert.Equal(["bin/App/{configDir}/App.dll"], project.BuildOutputs.Select(output => output.Plain));
+        Assert.Empty(HarnessConfigValidator.Validate(config));
+
+        Assert.All(config.Legs, leg =>
+        {
+            var variant = VariantKey.For(config, leg.Value, leg.Value.Os);
+
+            Assert.True(variant.CanBuild(leg.Key, project, leg.Value.Os, out var why), why);
+            Assert.Equal($"bin/App/{leg.Value.Config}/App.dll", variant.BuiltProject(config, project).BuildOutputs[0].Plain);
+        });
         Assert.Equal("dotnet", project.Test?.All?.Runner);
         Assert.Equal("--filter", project.Test?.All?.FilterArg);
 

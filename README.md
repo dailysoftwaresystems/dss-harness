@@ -329,6 +329,17 @@ both x86_64 and arm64.
 enough that the code alone is not evidence. An entry is a path, or a mapping of platform to path
 where the platforms disagree about what the same target is called (`app` against `app.exe`), and
 an entry naming no path for a platform some leg builds on is refused when `config.json` is read.
+An entry may name `{configDir}`, the directory the project's build system names for the leg's
+build configuration, filled as the leg is placed: a .NET build's configuration in lower case
+(`bin/App/{configDir}/App.dll` is `bin/App/debug/App.dll` on a debug leg), the start of the
+pivot its artifacts layout names each project's output by - a project that sets `TargetFrameworks`,
+even to one, adds `_<framework>` after it. One a build system names no such directory for (CMake,
+Dart), and any other placeholder, is refused when the file is read. `init` seeds a .NET project's
+outputs so: each C#, F# or Visual Basic project its solution names, at its assembly, read from the
+project file and the `Directory.Build.props` MSBuild imports for it - one whose output only an
+evaluation could place (a property set twice, under a condition or through another; an output path,
+artifacts pivot or runtime of its own; an `Import` or a `Choose`; a .NET Framework program, which
+leaves its `.exe` alone) is left out.
 A test passes only where its runner printed its `successPattern`, and `countPattern` reads how
 many tests ran: a leg that ran a different number than the other legs of its project and
 `testSet` is marked on its own line, never as a timing and never changing its verdict. A set
@@ -630,7 +641,8 @@ naming each command that would run; the survey it asks puts DssHarness on a host
 so a host with no .NET SDK yet has every tool unknown. `sync` creates the host's copy
 of the tree it runs in and keeps it in step, deletions included: the main checkout's at the host's
 `repositoryPath` (or its item's `REPOSITORY_PATH`), and each worktree's beside it, so worktrees do
-not wait for each other on a host.
+not wait for each other on a host. A first sync makes the directories the path names that the host
+does not have yet, so `~/src/app` needs no `~/src` made by hand.
 The copy's git HEAD names the commit this tree is at, so a step that asks git about HEAD is answered
 on a host as it is here: the commit alone by default, and every commit behind it with
 `"sync": { "history": "full" }`. A clone the sync took over has its HEAD moved, detached, where it

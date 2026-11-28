@@ -27,4 +27,12 @@ public interface IProjectDetector
 /// read different command lines - VSTest's <c>--logger trx</c> is refused by the other as an argument it cannot read -
 /// so the test invocation init seeds is the one its platform takes.
 /// </param>
-public sealed record DetectedProject(string Type, string Path, string Marker, bool TestingPlatform = false);
+public sealed record DetectedProject(string Type, string Path, string Marker, bool TestingPlatform = false)
+{
+    /// <summary>
+    /// The files its build leaves, relative to the build directory, as a build output names them - for dotnet, each
+    /// project's assembly (<see cref="DotnetBuildOutputs"/>) - so the build init seeds is witnessed; none where they
+    /// cannot be read from the tree.
+    /// </summary>
+    public IReadOnlyList<string> BuildOutputs { get; init; } = [];
+}

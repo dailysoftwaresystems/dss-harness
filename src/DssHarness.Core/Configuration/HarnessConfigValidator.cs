@@ -850,6 +850,34 @@ public static partial class HarnessConfigValidator
                     + $"give it a '{os}' entry or an '{PlatformScope.Every}' one");
             }
         }
+
+        // The one placeholder an entry reads, so one spelt otherwise is never a file a build is held to by a name nobody
+        // meant; and only where the project's build system names a directory for the leg's configuration, since filled
+        // with nothing it would name no file either.
+        foreach (var path in project.BuildOutputs.SelectMany(output => output.Values.Values).Distinct(StringComparer.Ordinal))
+        {
+            foreach (var placeholder in PlaceholderPattern.Matches(path).Select(match => match.Value).Where(found => found != BuildOutput.ConfigDirectoryPlaceholder).Distinct(StringComparer.Ordinal))
+            {
+                problems.Add($"{owner} entry '{path}' names {placeholder}, which a build output does not read; the one it reads is {BuildOutput.ConfigDirectoryPlaceholder}");
+            }
+        }
+
+        if (!project.BuildOutputs.Any(output => output.NamesConfigDirectory))
+        {
+            return;
+        }
+
+        foreach (var (leg, os) in LegsBuilding(config, project))
+        {
+            if (config.Legs.TryGetValue(leg, out var declared)
+                && Build.BuildAdapters.Find(project.Type) is { } adapter
+                && adapter.ConfigDirectoryOf(config, project, Build.VariantKey.For(config, declared, os)) is null)
+            {
+                problems.Add(
+                    $"{owner} names {BuildOutput.ConfigDirectoryPlaceholder}, which a '{adapter.Type}' build that leg '{leg}' "
+                    + "makes names no directory for; name the path its build leaves as written");
+            }
+        }
     }
 
     /// <summary>

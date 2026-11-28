@@ -80,7 +80,7 @@ public sealed class FileSystemWatcherKind : IWatchKind
     /// <summary>
     /// <paramref name="watcher"/>, its events handed on to <paramref name="sink"/>, started by <paramref name="start"/>:
     /// each entry made, removed or renamed - a directory's as well as a file's, since the inputs below a directory that
-    /// went are gone with it - by name, under both names of a rename, and each written to as written.
+    /// went are gone with it - by name, under each name of a rename the runtime gives, and each written to as written.
     /// </summary>
     /// <remarks>
     /// An error the watcher raises while it starts refuses the start: .NET raises one on the starting thread, and returns,
@@ -112,9 +112,22 @@ public sealed class FileSystemWatcherKind : IWatchKind
 
             watcher.Renamed += (_, e) =>
             {
-                // Both names, because a rename is a change to what left and to what arrived.
-                sink.Named(e.OldFullPath);
-                sink.Named(e.FullPath);
+                // Both names, because a rename is a change to what left and to what arrived - each the runtime names. On
+                // Windows a rename whose two halves the system reports in two reads of its buffer is raised as two
+                // renames, the first naming only what left and the second only what arrived, and the path of the half it
+                // does not name is the watched directory itself: told on, that is the tree's root going and arriving, which
+                // takes every input with it. Measured: a .NET restore writing its files by renaming them into place, below
+                // build/, had a tree whose every tracked file was untouched reported as 2195 inputs moving, on every build.
+                // The half not named here is named by the rename raised for it, so nothing is lost.
+                if (!string.IsNullOrEmpty(e.OldName))
+                {
+                    sink.Named(e.OldFullPath);
+                }
+
+                if (!string.IsNullOrEmpty(e.Name))
+                {
+                    sink.Named(e.FullPath);
+                }
             };
 
             watcher.Error += (_, e) =>

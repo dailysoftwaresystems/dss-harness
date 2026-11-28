@@ -23,6 +23,14 @@ public interface IBuildAdapter
     string Program { get; }
 
     /// <summary>
+    /// Whether this build system picks the compiler it builds with itself - the .NET SDK and Dart's each the one they
+    /// ship - so that a leg naming no toolchain, of a project declaring none for its system, builds all the same, as the
+    /// variant <see cref="Type"/> names (<see cref="VariantKey.For"/>). CMake picks whatever compiler it finds first, so
+    /// its legs name the toolchain that says which.
+    /// </summary>
+    bool PicksItsOwnCompiler { get; }
+
+    /// <summary>
     /// The kinds of file whose content can change what this project type builds: extensions and
     /// whole file names, in one list.
     /// </summary>
@@ -57,6 +65,16 @@ public interface IBuildAdapter
     /// <param name="config">The whole configuration.</param>
     /// <param name="toolchain">The toolchain the build builds with.</param>
     string? GeneratorOf(HarnessConfig config, string toolchain);
+
+    /// <summary>
+    /// The directory this build system names, below the build directory, for the configuration <paramref name="variant"/>
+    /// builds <paramref name="project"/> in - what a build output's <see cref="BuildOutput.ConfigDirectoryPlaceholder"/>
+    /// is filled with - or <see langword="null"/> where it names none.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="project">The project built.</param>
+    /// <param name="variant">The variant it is built as.</param>
+    string? ConfigDirectoryOf(HarnessConfig config, ProjectConfig project, VariantKey variant);
 
     /// <summary>
     /// Every build tool this adapter's builds run, each with how it goes on past a unit that fails to build: what help lists
@@ -303,6 +321,9 @@ public sealed class CMakeAdapter : IBuildAdapter
     public string Type => "cmake";
 
     /// <inheritdoc/>
+    public bool PicksItsOwnCompiler => false;
+
+    /// <inheritdoc/>
     public string Program => "cmake";
 
     /// <inheritdoc/>
@@ -342,6 +363,13 @@ public sealed class CMakeAdapter : IBuildAdapter
             ? generator
             : null;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// None: where a CMake build puts what it makes is the project's own <c>CMakeLists.txt</c>'s to say, a configuration's
+    /// directory included, and a build output names it as written.
+    /// </remarks>
+    public string? ConfigDirectoryOf(HarnessConfig config, ProjectConfig project, VariantKey variant) => null;
 
     /// <inheritdoc/>
     public IReadOnlyList<KeepGoingWay> KeepGoingWays { get; } = [NinjaWay, MakeWay, MsBuildWay, NMakeWay];
@@ -519,6 +547,9 @@ public sealed class DotnetAdapter : IBuildAdapter
     public string Type => "dotnet";
 
     /// <inheritdoc/>
+    public bool PicksItsOwnCompiler => true;
+
+    /// <inheritdoc/>
     public string Program => "dotnet";
 
     /// <inheritdoc/>
@@ -549,6 +580,47 @@ public sealed class DotnetAdapter : IBuildAdapter
         ArgumentNullException.ThrowIfNull(config);
 
         return null;
+    }
+
+    /// <summary>The configuration <c>dotnet build</c> builds where it is given none.</summary>
+    private const string DefaultConfiguration = "Debug";
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The configuration, in lower case - Debug where none is given - which the artifacts layout <c>--artifacts-path</c>
+    /// builds in starts each project's pivot with: its output in <c>bin/&lt;project&gt;/&lt;pivot&gt;/</c>. The rest of a
+    /// pivot is the project's own - an underscore and the target framework built wherever <c>TargetFrameworks</c> is set,
+    /// then one and its runtime where it builds for one - which a build output names after the placeholder, as
+    /// <c>init</c> writes one.
+    /// </remarks>
+    public string? ConfigDirectoryOf(HarnessConfig config, ProjectConfig project, VariantKey variant)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(variant);
+
+        return (BuildTypeOf(config, variant.Config) is { Length: > 0 } configuration ? configuration : DefaultConfiguration)
+            .ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Where a build of the project <paramref name="projectName"/> leaves its assembly <paramref name="assemblyName"/>,
+    /// below the build directory, for a build output to name: <c>bin/&lt;project&gt;/{configDir}/&lt;assembly&gt;.dll</c>,
+    /// with the target framework after the placeholder where <c>TargetFrameworks</c> is set.
+    /// </summary>
+    /// <param name="projectName">The project file's name without its extension, which the artifacts layout names its directory by.</param>
+    /// <param name="assemblyName">The assembly the project builds.</param>
+    /// <param name="targetFramework">The target framework built, where <c>TargetFrameworks</c> is set; <see langword="null"/> where it is not.</param>
+    public static string AssemblyOutput(string projectName, string assemblyName, string? targetFramework)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(assemblyName);
+
+        var pivot = targetFramework is { Length: > 0 } framework
+            ? $"{BuildOutput.ConfigDirectoryPlaceholder}_{framework.ToLowerInvariant()}"
+            : BuildOutput.ConfigDirectoryPlaceholder;
+
+        return $"bin/{projectName}/{pivot}/{assemblyName}.dll";
     }
 
     /// <summary>dotnet's way: it goes on by itself.</summary>
@@ -635,6 +707,9 @@ public sealed class DartAdapter : IBuildAdapter
     public string Type => "dart";
 
     /// <inheritdoc/>
+    public bool PicksItsOwnCompiler => true;
+
+    /// <inheritdoc/>
     public string Program => "dart";
 
     /// <inheritdoc/>
@@ -660,6 +735,10 @@ public sealed class DartAdapter : IBuildAdapter
 
         return null;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>None: a Dart build's outputs are where its project's own tools put them, named as written.</remarks>
+    public string? ConfigDirectoryOf(HarnessConfig config, ProjectConfig project, VariantKey variant) => null;
 
     /// <summary>dart's way: it goes on by itself.</summary>
     /// <remarks>

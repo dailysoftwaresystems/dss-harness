@@ -223,6 +223,16 @@ public sealed class ProjectConfig : VariantOverlay
         return Copy(Targets, BuildOutputs, merged);
     }
 
+    /// <summary>
+    /// This project with <see cref="BuildOutput.ConfigDirectoryPlaceholder"/> filled by <paramref name="directory"/> in
+    /// every build output, and in every other way the project it is; itself where no output names it.
+    /// </summary>
+    /// <param name="directory">The directory the project's build system names for the leg's configuration.</param>
+    public ProjectConfig WithConfigDirectory(string directory)
+        => BuildOutputs.Any(output => output.NamesConfigDirectory)
+            ? Copy(Targets, [.. BuildOutputs.Select(output => output.WithConfigDirectory(directory))], CacheVars)
+            : this;
+
     /// <summary>This project with <paramref name="targets"/>, <paramref name="outputs"/> and <paramref name="cacheVars"/>, and every other setting its own.</summary>
     private ProjectConfig Copy(List<string>? targets, List<BuildOutput> outputs, Dictionary<string, string> cacheVars) => new()
     {

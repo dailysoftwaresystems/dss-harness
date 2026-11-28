@@ -238,6 +238,55 @@ public sealed class FileSystemWatcherKindTests
     }
 
     /// <summary>
+    /// A rename the runtime raises in two halves - on Windows, its two names reported in two reads of the system's buffer,
+    /// each half naming one and leaving the other empty - is told under the name each half gives, and never as the watched
+    /// directory, which an empty name's path is.
+    /// </summary>
+    [Fact]
+    public void ARenameRaisedInHalves_IsToldUnderTheNameEachGives_NeverAsTheWatchedDirectory()
+    {
+        using var temp = new TempDirectory();
+        using var watcher = new RaisingWatcher(temp.Path);
+        var sink = new RecordingWatchSink();
+
+        FileSystemWatcherKind.Started(watcher, sink, _ => { });
+
+        watcher.Rename("project.assets.json.tmp", string.Empty);
+        watcher.Rename(string.Empty, "project.assets.json");
+
+        Assert.Equal(
+            [
+                (RecordingWatchSink.WasNamed, temp.Combine("project.assets.json.tmp")),
+                (RecordingWatchSink.WasNamed, temp.Combine("project.assets.json")),
+            ],
+            sink.Heard);
+    }
+
+    /// <summary>
+    /// The scenario measured: a .NET restore renaming its files into place below build/, a rename raised in halves, had a
+    /// tree whose every tracked file was untouched reported as every input moving - inputs-moved on every build. Through
+    /// the runtime's watcher as the watch keeps it, no input is counted.
+    /// </summary>
+    [Fact]
+    public void ABuildsRenameRaisedInHalves_MovesNoInput()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("src", "App.cs"), "class App;");
+        temp.WriteFile("App.csproj", "<Project />");
+        RaisingWatcher? raising = null;
+
+        var kind = new FileSystemWatcherKind((target, sink) => FileSystemWatcherKind.Started(raising = new RaisingWatcher(target.Directory), sink, _ => { }));
+
+        using var watch = new InputWatch(temp.Path, ["src/App.cs", "App.csproj"], StringComparer.Ordinal, kind);
+
+        raising!.Rename(Path.Combine("build", "obj", "a.tmp"), string.Empty);
+        raising.Rename(string.Empty, Path.Combine("build", "obj", "project.assets.json"));
+
+        Assert.Empty(watch.Changed);
+        Assert.Null(watch.Failure);
+    }
+
+    /// <summary>
     /// An error that says events were dropped while the watch goes on - the runtime's buffer overflowing, or through
     /// FSEvents the one error it raises once started - is told as an overflow, for the inputs to be looked at again, and
     /// loses nothing; any other error, and an <see cref="IOException"/> where the watch is not FSEvents', loses the span.

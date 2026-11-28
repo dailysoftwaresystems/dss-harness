@@ -280,9 +280,129 @@ public sealed class ProjectDetectorTests
             temp.WriteFile("global.json", globalJson);
         }
 
-        Assert.Equal(new DetectedProject("dotnet", "App.slnx", "App.slnx", testingPlatform), Assert.Single(CreateDetector().Detect(temp.Path)));
+        var detected = Assert.Single(CreateDetector().Detect(temp.Path));
+
+        Assert.Equal(("dotnet", "App.slnx", "App.slnx", testingPlatform), (detected.Type, detected.Path, detected.Marker, detected.TestingPlatform));
     }
 
+    /// <summary>
+    /// A .NET project's build outputs are read from its files as written: each C#, F# or Visual Basic project its solution
+    /// names - a .slnx's Project elements, a .sln's Project lines - or the project file itself, at its assembly, the
+    /// project's AssemblyName else its file's name, in the artifacts layout's directory for it. What only an evaluation could name - a property in either - and what is no
+    /// assembly-building project are left out, and a solution that does not read names none.
+    /// </summary>
+    [Fact]
+    public void Detect_ReadsEachAssemblyADotnetBuildLeaves()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("App.slnx", """
+            <Solution>
+              <Folder Name="/src/">
+                <Project Path="src/Core/Core.csproj" />
+                <Project Path="src\Cli\Cli.csproj" />
+                <Project Path="src/Multi/Multi.fsproj" />
+                <Project Path="src/Named/Named.csproj" />
+                <Project Path="src/Native/Native.vcxproj" />
+                <Project Path="src/Missing/Missing.csproj" />
+              </Folder>
+              <File Path="README.md" />
+            </Solution>
+            """);
+        temp.WriteFile("Directory.Build.props", "<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+        temp.WriteFile(Path.Combine("src", "Core", "Core.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        temp.WriteFile(Path.Combine("src", "Cli", "Cli.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><AssemblyName>tool</AssemblyName></PropertyGroup></Project>");
+        temp.WriteFile(Path.Combine("src", "Multi", "Multi.fsproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFrameworks>net10.0; NetStandard2.0</TargetFrameworks></PropertyGroup></Project>");
+        temp.WriteFile(Path.Combine("src", "Named", "Named.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><AssemblyName>$(Prefix).Named</AssemblyName></PropertyGroup></Project>");
+        temp.WriteFile(Path.Combine("src", "Native", "Native.vcxproj"), "<Project />");
+
+        Assert.Equal(
+            [
+                "bin/Core/{configDir}/Core.dll",
+                "bin/Cli/{configDir}/tool.dll",
+
+                // Its frameworks beside the TargetFramework the props set: a build of that one alone, measured so.
+                "bin/Multi/{configDir}_net10.0/Multi.dll",
+            ],
+            Assert.Single(CreateDetector().Detect(temp.Path)).BuildOutputs);
+    }
+
+    /// <summary>
+    /// A .sln names its projects on its Project lines, each path relative to it; a project file alone is its own build;
+    /// the nearest Directory.Build.props is the one read; and wherever TargetFrameworks is set - one framework in it, or one
+    /// TargetFramework names beside it - the SDK's pivot names the framework built.
+    /// </summary>
+    [Fact]
+    public void Detect_ReadsTheAssembliesOfASlnAndOfAProjectFileAlone()
+    {
+        using var sln = new TempDirectory();
+        sln.WriteFile("App.sln", "Microsoft Visual Studio Solution File, Format Version 12.00\r\n"
+            + "Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"Lib\", \"src\\Lib\\Lib.csproj\", \"{11111111-1111-1111-1111-111111111111}\"\r\n"
+            + "EndProject\r\n"
+            + "Project(\"{2150E333-8FDC-42A3-9474-1A3956D46DE8}\") = \"src\", \"src\", \"{22222222-2222-2222-2222-222222222222}\"\r\n"
+            + "EndProject\r\n");
+        sln.WriteFile("Directory.Build.props", "<Project><PropertyGroup><TargetFrameworks>net8.0;net10.0</TargetFrameworks></PropertyGroup></Project>");
+        sln.WriteFile(Path.Combine("src", "Directory.Build.props"), "<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+        sln.WriteFile(Path.Combine("src", "Lib", "Lib.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+
+        Assert.Equal(["bin/Lib/{configDir}/Lib.dll"], Assert.Single(CreateDetector().Detect(sln.Path)).BuildOutputs);
+
+        using var alone = new TempDirectory();
+        alone.WriteFile("Directory.Build.props", "<Project><PropertyGroup><TargetFrameworks>net8.0;net10.0</TargetFrameworks></PropertyGroup></Project>");
+        alone.WriteFile("Tool.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+
+        // TargetFrameworks set, beside the project's own TargetFramework: a build of that one, its pivot naming it.
+        Assert.Equal(["bin/Tool/{configDir}_net10.0/Tool.dll"], Assert.Single(CreateDetector().Detect(alone.Path)).BuildOutputs);
+
+        using var single = new TempDirectory();
+        single.WriteFile("One.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFrameworks>net10.0;</TargetFrameworks></PropertyGroup></Project>");
+
+        Assert.Equal(["bin/One/{configDir}_net10.0/One.dll"], Assert.Single(CreateDetector().Detect(single.Path)).BuildOutputs);
+
+        using var several = new TempDirectory();
+        several.WriteFile("Two.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFrameworks>net10.0; NetStandard2.0</TargetFrameworks></PropertyGroup></Project>");
+
+        Assert.Equal(["bin/Two/{configDir}_net10.0/Two.dll", "bin/Two/{configDir}_netstandard2.0/Two.dll"], Assert.Single(CreateDetector().Detect(several.Path)).BuildOutputs);
+
+        using var beside = new TempDirectory();
+        beside.WriteFile("Directory.Build.props", "<Project><PropertyGroup><TargetFrameworks>net8.0;net10.0</TargetFrameworks></PropertyGroup></Project>");
+        beside.WriteFile("One.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+
+        Assert.Equal(["bin/One/{configDir}_net10.0/One.dll"], Assert.Single(CreateDetector().Detect(beside.Path)).BuildOutputs);
+
+        using var unread = new TempDirectory();
+        unread.WriteFile("App.slnx", "<Solution><Project Path=");
+
+        Assert.Empty(Assert.Single(CreateDetector().Detect(unread.Path)).BuildOutputs);
+    }
+
+    /// <summary>
+    /// A project whose output only an evaluation could place is left out of what init seeds - a property it reads set
+    /// twice, under a condition of its own or its group's, or through another property; an output path, an artifacts pivot
+    /// or name, or a runtime of its own; an import or a choice; a .NET Framework program, its .exe alone; or a file that does
+    /// not read - and one beside it is still read: a guessed output is a build that never
+    /// passes, where one left out is a witness fewer.
+    /// </summary>
+    [Theory]
+    [InlineData("<PropertyGroup><TargetFramework>net10.0</TargetFramework><TargetFramework Condition=\"'$(OS)' == 'Windows_NT'\">net10.0-windows</TargetFramework></PropertyGroup>")]
+    [InlineData("<PropertyGroup Condition=\"'$(Configuration)' == 'Release'\"><AssemblyName>Other</AssemblyName></PropertyGroup>")]
+    [InlineData("<PropertyGroup><AssemblyName>$(Prefix).App</AssemblyName></PropertyGroup>")]
+    [InlineData("<PropertyGroup><RuntimeIdentifier>win-x64</RuntimeIdentifier></PropertyGroup>")]
+    [InlineData("<PropertyGroup><OutputPath>out</OutputPath></PropertyGroup>")]
+    [InlineData("<PropertyGroup><ArtifactsPivots>mine</ArtifactsPivots></PropertyGroup>")]
+    [InlineData("<PropertyGroup><UseArtifactsOutput>false</UseArtifactsOutput></PropertyGroup>")]
+    [InlineData("<Import Project=\"shared.props\" />")]
+    [InlineData("<Choose><When Condition=\"'$(OS)' == 'Windows_NT'\"><PropertyGroup><AssemblyName>Win</AssemblyName></PropertyGroup></When></Choose>")]
+    [InlineData("<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net48</TargetFramework></PropertyGroup>")]
+    [InlineData("<PropertyGroup><Unclosed>")]
+    public void Detect_LeavesOutAProjectWhoseOutputOnlyAnEvaluationCouldPlace(string properties)
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("App.slnx", "<Solution><Project Path=\"App/App.csproj\" /><Project Path=\"Lib/Lib.csproj\" /></Solution>");
+        temp.WriteFile(Path.Combine("App", "App.csproj"), $"<Project Sdk=\"Microsoft.NET.Sdk\">{properties}</Project>");
+        temp.WriteFile(Path.Combine("Lib", "Lib.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><UseArtifactsOutput>true</UseArtifactsOutput></PropertyGroup></Project>");
+
+        Assert.Equal(["bin/Lib/{configDir}/Lib.dll"], Assert.Single(CreateDetector().Detect(temp.Path)).BuildOutputs);
+    }
     private static ProjectDetector CreateDetector()
         => new(new PhysicalFileSystem(FilePermissionsFactory.Create()));
 }

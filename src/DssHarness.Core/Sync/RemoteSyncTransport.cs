@@ -128,58 +128,38 @@ public sealed class RemoteSyncTransport(
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Asked from the home directory, not from the directory the copy is kept in: a removal is asked where that
-    /// directory may be gone - a repositoryPath changed since, a distribution reinstalled - and a copy whose
-    /// directory is gone is not there, which is the answer. Asked from it, the agent would refuse to start, and the
-    /// copy would stay recorded for good.
-    /// </remarks>
     public async Task<CopyRemoval> RemoveCopyAsync(string root, CancellationToken cancellationToken = default)
-        => (await AskAsync<SyncRemoveAnswer>(SyncServe.RemoveCopy, root, [], cancellationToken, HomeDirectory).ConfigureAwait(false))?.Removal
+        => (await AskAsync<SyncRemoveAnswer>(SyncServe.RemoveCopy, root, [], cancellationToken).ConfigureAwait(false))?.Removal
             ?? throw new HarnessException(
                 HarnessExit.HostUnavailable,
                 $"{Host} did not answer whether it removed '{root}'.");
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Asked from the home directory, as a removal is: the directory the copies are kept in may be gone, and a
-    /// host with none there answers that it keeps none.
-    /// </remarks>
     public async Task<IReadOnlyList<HostCopyFound>> ListCopiesAsync(string repositoryPath, CancellationToken cancellationToken = default)
-        => (await AskAsync<SyncCopiesAnswer>(SyncServe.ListCopies, repositoryPath, [], cancellationToken, HomeDirectory).ConfigureAwait(false))?.Copies
+        => (await AskAsync<SyncCopiesAnswer>(SyncServe.ListCopies, repositoryPath, [], cancellationToken).ConfigureAwait(false))?.Copies
             ?? throw new HarnessException(
                 HarnessExit.HostUnavailable,
                 $"{Host} did not answer which copies it keeps beside '{repositoryPath}'.");
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Asked from the home directory, as a copy's removal is: the tree the workers are kept in may be gone, and a host
-    /// with none there answers that it removed none.
-    /// </remarks>
     public async Task<WorkersRemoval> RemoveWorkersAsync(string root, bool measureOnly = false, CancellationToken cancellationToken = default)
         => (await AskAsync<SyncWorkersAnswer>(
                     SyncServe.RemoveWorkers,
                     root,
                     measureOnly ? [SyncServe.MeasureOnly] : [],
-                    cancellationToken,
-                    HomeDirectory)
+                    cancellationToken)
                 .ConfigureAwait(false))?.Workers
             ?? throw new HarnessException(
                 HarnessExit.HostUnavailable,
                 $"{Host} did not answer which mutation workers in '{root}' it removed.");
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Asked from the home directory, as a copy's removal is: every copy of the repository there may be gone, and the
-    /// workers an earlier version kept beside them still there.
-    /// </remarks>
     public async Task<WorkersRemoval> RemoveFormerWorkersBesideCopiesAsync(string repositoryPath, bool measureOnly = false, CancellationToken cancellationToken = default)
         => (await AskAsync<SyncWorkersAnswer>(
                     SyncServe.RemoveFormerWorkers,
                     repositoryPath,
                     measureOnly ? [SyncServe.MeasureOnly] : [],
-                    cancellationToken,
-                    HomeDirectory)
+                    cancellationToken)
                 .ConfigureAwait(false))?.Workers
             ?? throw new HarnessException(
                 HarnessExit.HostUnavailable,
@@ -492,16 +472,12 @@ public sealed class RemoteSyncTransport(
     /// <param name="root">The copy the operation acts on.</param>
     /// <param name="operands">What the operation takes after the copy's root, each value an argument of its own.</param>
     /// <param name="cancellationToken">Stops the operation here and there.</param>
-    /// <param name="startIn">
-    /// Where the agent starts, when not in the directory the copy is kept in, which a first sync needs to be there.
-    /// </param>
     /// <param name="following">Given each line the agent writes after its answer, with that answer: a file's content.</param>
     private async Task<T?> AskAsync<T>(
         string operation,
         string root,
         IReadOnlyList<HostArgument> operands,
         CancellationToken cancellationToken,
-        string? startIn = null,
         Action<T, string>? following = null)
         where T : class
     {
@@ -511,9 +487,12 @@ public sealed class RemoteSyncTransport(
         {
             Kind = HostAgentRequestKind.Run,
 
-            // The operation names the tree it acts on in its own arguments, and the agent starts
-            // in a directory that may not exist yet on a first sync.
-            Directory = startIn ?? ParentOf(root),
+            // Every operation names the tree it acts on in its own arguments, so the agent starts in the host's home,
+            // the one directory that is there whatever the copy's is: a first sync's copy is not there yet, nor - where
+            // repositoryPath names directories the host never had - the directory it is to be kept in, which the sync
+            // makes with it; and a removal or a listing is asked where those may be gone since. Started anywhere else, the
+            // agent refuses a directory that is not there, and the sync fails as a host keeping no copy.
+            Directory = HomeDirectory,
             Arguments = [SyncServe.CommandName, operation, SyncServe.OperandsFollow, root, .. operands],
             KeepAwake = [.. _keepAwake],
             KeepAwakeEnvironment = new(_keepAwakeEnvironment, StringComparer.Ordinal),
@@ -599,20 +578,4 @@ public sealed class RemoteSyncTransport(
 
     /// <summary>The home directory, as the agent is asked to start in it.</summary>
     private const string HomeDirectory = "~";
-
-    /// <summary>
-    /// The directory the agent starts in. A first sync creates the copy, so the agent cannot start
-    /// inside it; its parent is where the operation is served from instead - or, for a copy kept in a
-    /// slot of a tree (<see cref="HarnessLayout.InSlot"/>), the tree: a sync withholds the slot, so the
-    /// first copy kept there makes it, and the tree, synced first, is there.
-    /// </summary>
-    private static string ParentOf(string root)
-    {
-        var parent = Up(root.Replace('\\', '/').TrimEnd('/'));
-        var slot = parent[(parent.LastIndexOf('/') + 1)..];
-
-        return slot is HarnessLayout.LegsDirectoryName or HarnessLayout.MutationsDirectoryName or HarnessLayout.FormerMutationsDirectoryName ? Up(parent) : parent;
-
-        static string Up(string path) => path.LastIndexOf('/') is var slash and > 0 ? path[..slash] : path;
-    }
 }

@@ -435,7 +435,7 @@ public sealed class MutationServiceTests
                 "  - Leg 'made' builds with toolchain 'make', whose generator is 'Unix Makefiles': set toolchains.make.generator to \"Ninja\". A sweep reads which objects each mutation rebuilt from ninja's own records of the build, which only the Ninja generator keeps for one configuration alone.",
                 "  - Leg 'picked' builds with toolchain 'any', whose generator is not declared, so CMake picks one: set toolchains.any.generator to \"Ninja\". A sweep reads which objects each mutation rebuilt from ninja's own records of the build, which only the Ninja generator keeps for one configuration alone.",
                 "  - Leg 'dotnet' builds project 'tool', a dotnet project: only a CMake build's ninja records say which objects a mutation rebuilt.",
-                "  - Leg 'bare' cannot be built: it names no toolchain, and project 'app' declares no default toolchain for linux."),
+                "  - Leg 'bare' cannot be built: it names no toolchain, and project 'app' declares no default toolchain for linux, nor is of a type whose build picks its own compiler (dotnet, dart)."),
             refusal.Message);
 
         MutationService.RequireSweepable(config, LegSelection.Resolve(config, ["native"]).Legs);

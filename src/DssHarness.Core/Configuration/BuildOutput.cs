@@ -51,6 +51,29 @@ public sealed class BuildOutput : PerPlatformText
         return new BuildOutput(paths, plain: null);
     }
 
+    /// <summary>
+    /// What an entry writes for the directory the project's build system names for the leg's build configuration: .NET's
+    /// <c>debug</c> in <c>bin/App/debug/App.dll</c>. The one placeholder an entry reads, filled as the leg is placed
+    /// (<see cref="Build.VariantKey.BuiltProject"/>).
+    /// </summary>
+    public const string ConfigDirectoryPlaceholder = "{configDir}";
+
+    /// <summary>Whether any of this entry's paths names <see cref="ConfigDirectoryPlaceholder"/>.</summary>
+    public bool NamesConfigDirectory => Values.Values.Any(path => path.Contains(ConfigDirectoryPlaceholder, StringComparison.Ordinal));
+
+    /// <summary>This entry with <see cref="ConfigDirectoryPlaceholder"/> filled by <paramref name="directory"/> in every path, in the shape it was written.</summary>
+    /// <param name="directory">The directory the build system names for the leg's configuration.</param>
+    public BuildOutput WithConfigDirectory(string directory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        string Filled(string path) => path.Replace(ConfigDirectoryPlaceholder, directory, StringComparison.Ordinal);
+
+        return Plain is { } plain
+            ? Everywhere(Filled(plain))
+            : Keyed(Values.Select(entry => new KeyValuePair<string, string>(entry.Key, Filled(entry.Value))));
+    }
+
     /// <summary>A bare path, which applies on every platform.</summary>
     /// <remarks>
     /// A string is a legal entry in the file, so it is a legal entry in code: a configuration built

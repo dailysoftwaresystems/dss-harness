@@ -82,6 +82,109 @@ public sealed class BuildVariantTests
         Assert.Equal("msvc", VariantKey.For(config, leg, PlatformNames.Windows)?.Toolchain);
     }
 
+    /// <summary>
+    /// A leg naming no toolchain, of a project declaring none for its system, builds where the project's build system
+    /// picks its own compiler - as the project type, the toolchain part of its directory - and cannot where it does not:
+    /// init writes a .NET project with no toolchain, and its every leg was refused as one that cannot be built.
+    /// </summary>
+    [Theory]
+    [InlineData("dotnet", true, "x86_64-dotnet-debug")]
+    [InlineData("DotNet", true, "x86_64-dotnet-debug")]
+    [InlineData("dart", true, "x86_64-dart-debug")]
+    [InlineData("cmake", false, "x86_64-none-debug")]
+    public void ALegNamingNoToolchain_BuildsAsItsProjectTypeWhereItsBuildPicksItsOwnCompiler(string type, bool buildable, string directory)
+    {
+        var config = new HarnessConfig { Projects = [new ProjectConfig { Name = "main", Type = type }] };
+        var leg = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug" };
+        var variant = VariantKey.For(config, leg, PlatformNames.Linux);
+
+        Assert.Equal(directory, variant.DirectoryName);
+        Assert.Equal(buildable, variant.CanBuild("bare", config.Projects[0], PlatformNames.Linux, out var why));
+        Assert.Equal(
+            buildable
+                ? null
+                : "Leg 'bare' cannot be built: it names no toolchain, and project 'main' declares no default toolchain for linux, "
+                    + "nor is of a type whose build picks its own compiler (dotnet, dart).",
+            why);
+    }
+
+    /// <summary>A toolchain the leg or its project names still wins over the project type's own.</summary>
+    [Fact]
+    public void ANamedToolchain_WinsOverTheProjectTypesOwn()
+    {
+        var config = new HarnessConfig
+        {
+            Projects = [new ProjectConfig { Name = "main", Type = "dotnet", DefaultToolchain = { ["linux"] = "sdk" } }],
+        };
+
+        Assert.Equal("sdk", VariantKey.For(config, new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug" }, PlatformNames.Linux).Toolchain);
+        Assert.Equal("pinned", VariantKey.For(config, new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Toolchain = "pinned" }, PlatformNames.Linux).Toolchain);
+    }
+
+    /// <summary>
+    /// A .NET project's build outputs name {configDir} as the leg builds them: its configuration in lower case - Debug where
+    /// none is given - in every path and every platform's, and the project otherwise as declared; one naming none is the
+    /// project itself.
+    /// </summary>
+    [Theory]
+    [InlineData("release", "Release", "bin/App/release/App.dll", "bin/App/release_net10.0/App.exe")]
+    [InlineData("debug", null, "bin/App/debug/App.dll", "bin/App/debug_net10.0/App.exe")]
+    public void ADotnetLegsOutputs_NameItsConfigurationsDirectory(string buildConfig, string? configuration, string plain, string keyed)
+    {
+        var project = new ProjectConfig
+        {
+            Name = "main",
+            Type = "dotnet",
+            BuildOutputs = ["bin/App/{configDir}/App.dll", BuildOutput.Keyed([new("windows", "bin/App/{configDir}_net10.0/App.exe"), new("all", "x")])],
+        };
+        var config = new HarnessConfig { Projects = [project], BuildConfigs = { [buildConfig] = new BuildConfiguration { DotnetConfiguration = configuration } } };
+        var variant = VariantKey.For(config, new LegConfig { Os = "windows", Processor = "x86_64", Config = buildConfig }, PlatformNames.Windows);
+
+        var built = variant.BuiltProject(config, project);
+
+        Assert.Equal(plain, built.BuildOutputs[0].For(PlatformNames.Windows));
+        Assert.Equal(plain, built.BuildOutputs[0].Plain);
+        Assert.Equal(keyed, built.BuildOutputs[1].For(PlatformNames.Windows));
+        Assert.Equal("x", built.BuildOutputs[1].For(PlatformNames.Linux));
+        Assert.Null(built.BuildOutputs[1].Plain);
+        Assert.Equal("main", built.Name);
+
+        var plainProject = new ProjectConfig { Name = "main", Type = "dotnet", BuildOutputs = ["app.dll"] };
+
+        Assert.Same(plainProject, variant.BuiltProject(config, plainProject));
+    }
+
+    /// <summary>
+    /// {configDir} is the one placeholder a build output reads, and only on a leg whose build system names a directory for
+    /// its configuration: CMake's outputs go where the project's own files say, so the placeholder there names nothing, and
+    /// a misspelt one would be a file of that literal name no build makes.
+    /// </summary>
+    [Fact]
+    public void AnOutputsPlaceholder_IsRefusedWhereNothingFillsIt()
+    {
+        var config = new HarnessConfig
+        {
+            Toolchains = { ["gcc"] = new ToolchainConfig { Env = { ["CC"] = "gcc" } } },
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Projects =
+            [
+                new ProjectConfig { Name = "engine", Type = "cmake", DefaultToolchain = { ["linux"] = "gcc" }, BuildOutputs = ["bin/{configDir}/engine"] },
+                new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", BuildOutputs = ["bin/App/{configdir}/App.dll", "bin/App/{configDir}/App.dll"] },
+            ],
+            Legs =
+            {
+                ["native"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Project = "engine" },
+                ["sdk"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Project = "app" },
+            },
+        };
+
+        var problems = HarnessConfigValidator.Validate(config);
+
+        Assert.Contains("project 'engine' buildOutputs names {configDir}, which a 'cmake' build that leg 'native' makes names no directory for; name the path its build leaves as written", problems);
+        Assert.Contains("project 'app' buildOutputs entry 'bin/App/{configdir}/App.dll' names {configdir}, which a build output does not read; the one it reads is {configDir}", problems);
+        Assert.DoesNotContain(problems, problem => problem.Contains("'sdk'", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void ADirectoryConfiguredFromAnotherTree_IsRefused()
     {
