@@ -126,13 +126,13 @@ public static class DefaultConfigFactory
                     ["macos"] = "clang",
                 }
                 : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
-            Test = CreateTestConfig(primary.Type),
+            Test = CreateTestConfig(primary),
         });
     }
 
-    private static TestConfig CreateTestConfig(string projectType) => new()
+    private static TestConfig CreateTestConfig(DetectedProject project) => new()
     {
-        All = projectType switch
+        All = project.Type switch
         {
             "cmake" => new TestInvocation
             {
@@ -159,15 +159,26 @@ public static class DefaultConfigFactory
                 SuccessPattern = "tests passed",
                 CountPattern = @"tests failed out of (?<total>\d+)",
             },
+            // On VSTest, the TRX logger: every TRX the run wrote - a solution's projects each write their own, named by
+            // machine and moment - read as one digest, from the run's own results directory, so no earlier run's is
+            // among them; the logger changes nothing the summary says, so the witness and the count stand. On
+            // Microsoft.Testing.Platform, which refuses VSTest's --logger as an argument it cannot read (exit 5, before a
+            // test runs), a report is an option of each test framework's own - --report-trx where Microsoft's TRX
+            // extension is referenced, xUnit v3's --report-xunit-trx - and every test application of the solution is
+            // given the same arguments, so one that does not know the option fails the whole run: none is seeded, the
+            // digest of a red run is read from the platform's own summary, and a repository whose test projects share
+            // one adds it with the results it writes. Its results directory is the run's still, where what the
+            // platform writes - a crash's or a hang's dump among it - stays inside the run.
             "dotnet" => new TestInvocation
             {
                 Runner = "dotnet",
-                Args = ["test", "--logger", "trx", "--results-directory", "{resultsDir}"],
+                Args = project.TestingPlatform
+                    ? ["test", "--results-directory", "{resultsDir}"]
+                    : ["test", "--logger", "trx", "--results-directory", "{resultsDir}"],
+                Results = project.TestingPlatform ? null : ["{resultsDir}/*.trx"],
 
-                // Every TRX the run wrote - a solution's projects each write their own, named by machine and moment -
-                // read as one digest, from the run's own results directory, so no earlier run's is among them. The
-                // logger changes nothing the summary says, so the witness and the count stand.
-                Results = ["{resultsDir}/*.trx"],
+                // Both platforms read --filter as one VSTest filter expression: on Microsoft.Testing.Platform each
+                // framework declares it - xUnit v3 4.0.2's own help lists it so, and a run with it was measured.
                 FilterArg = "--filter",
 
                 // The summary is matched as text, and dotnet otherwise translates it into the

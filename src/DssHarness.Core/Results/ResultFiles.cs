@@ -12,7 +12,7 @@ namespace DssHarness.Core.Results;
 
 /// <summary>
 /// The structured results a tool writes as data, read where they are: one owner of the forms the tools the tool runs
-/// can be asked to leave behind - a TRX (<c>dotnet test --logger trx</c>, xUnit v3 <c>--report-trx</c>), the JUnit XML
+/// can be asked to leave behind - a TRX (<c>dotnet test --logger trx</c>, Microsoft's TRX extension's <c>--report-trx</c>, xUnit v3's <c>--report-xunit-trx</c>), the JUnit XML
 /// family (ctest <c>--output-junit</c>, gtest <c>--gtest_output=xml</c>, Catch2, jest-junit, vitest), Dart's
 /// <c>--reporter json</c> stream, and a SARIF log (csc <c>-errorlog</c> in its 1.0 and 2.1 forms, gcc 13 and later
 /// <c>-fdiagnostics-format=sarif-file</c>, clang <c>-fdiagnostics-format=sarif</c>). A file a tool wrote as data is

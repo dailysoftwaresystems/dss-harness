@@ -370,7 +370,7 @@ public static partial class HelpTopics
             + "through a link, a file is read as a stream however large, a result or a case at a time - and digested with "
             + "every other into the typed diagnostics and test failures the leg's entry carries, so a red result starts from "
             + "what a file already holds instead of a log searched for it. A file is known by its own shape, never by its "
-            + "name: a TRX (dotnet test --logger trx, xUnit v3 --report-trx), the JUnit XML family (ctest --output-junit, "
+            + "name: a TRX (dotnet test --logger trx, Microsoft's TRX extension's --report-trx, xUnit v3's --report-xunit-trx), the JUnit XML family (ctest --output-junit, "
             + "gtest --gtest_output=xml, Catch2, jest-junit, vitest), Dart's --reporter json stream, and a SARIF log in its "
             + "2.1 and 1.0 forms (csc -errorlog, gcc -fdiagnostics-format=sarif-file, clang -fdiagnostics-format=sarif) are "
             + "read with their messages, their places and their durations, masked as the phase's log is - a TRX's and Dart's "
@@ -394,7 +394,10 @@ public static partial class HelpTopics
             + "init seeds the arguments the "
             + "shipped runners take for these files - ctest --output-junit, dotnet test --logger trx with --results-directory, "
             + $"dart test --file-reporter - each writing into {{{LegPathNames.ResultsDirectory}}}, and names the files under results "
-            + "to match.");
+            + "to match; where the root's global.json puts dotnet test on Microsoft.Testing.Platform (test.runner), which "
+            + "refuses VSTest's --logger before a test runs, dotnet test is seeded --results-directory alone and no file, for "
+            + "a report there is each test framework's own option and every test application of the solution is given the "
+            + "same arguments - a repository whose test projects share one adds it, with the files it writes.");
         builder.AppendLine();
         builder.AppendLine("A leg on a host reached through WSL or ssh runs in that host's copy of its tree:");
         builder.AppendLine("the files the sync writes there from this tree, in a git repository of the host's own -");

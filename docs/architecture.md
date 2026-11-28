@@ -11455,7 +11455,14 @@ owns, is said in the digest's unparsed lines - never refused, for the failure ma
 the file was written. `init` seeds the arguments the shipped runners take for these files where
 they take them: `ctest --output-junit`, `dotnet test --logger trx` with `--results-directory`,
 `dart test --file-reporter` - each writing into `{resultsDir}`, and each named under `results` to
-match (`Configuration\DefaultConfigFactory.cs`).
+match (`Configuration\DefaultConfigFactory.cs`). Where the root's `global.json` puts `dotnet test` on
+Microsoft.Testing.Platform (`test.runner`, read by `Projects\ProjectDetector.cs` into
+`DetectedProject.TestingPlatform`, its name matched without regard to case as the SDK matches it),
+which refuses VSTest's `--logger` as an argument it cannot read (exit 5, before a test runs),
+`dotnet test` is seeded `--results-directory` alone and no file: a report there is each test
+framework's own option (`--report-trx` with Microsoft's TRX extension, xUnit v3's
+`--report-xunit-trx`), every test application of the solution is given the same arguments, and one
+that does not know the option fails the run - so a repository whose test projects share one adds it.
 
 Where a digest goes (`LegStepRunner.Output`, `Execution\LedgerReport.cs`, `Orchestration\Flow\FlowChecks.cs`): every
 red entry of a leg step's output carries one, in `digest`, said for a model - the first error whole with its stack
