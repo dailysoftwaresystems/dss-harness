@@ -458,8 +458,8 @@ public static class LegRunPlan
         // it declare a project it has no use for would be a demand the tool invents. The commands that
         // do build refuse a leg with no project, naming what is missing: a run before any host is
         // measured, a build and a test as the build starts.
-        var project = VariantKey.ProjectFor(config, leg);
         var variant = VariantKey.For(config, leg, host.Os ?? string.Empty);
+        var project = VariantKey.ProjectFor(config, leg) is { } declared ? variant.BuiltProject(config, declared) : null;
 
         // Where the work happens, on every machine alike: in the tree, in a host's copy of it, or in a copy of it kept
         // in the tree's own .legs where this machine runs the leg and this run has it work in one. One answer, asked

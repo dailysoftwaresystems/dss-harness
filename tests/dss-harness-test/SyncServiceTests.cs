@@ -48,6 +48,34 @@ public sealed class SyncServiceTests
     }
 
     /// <summary>
+    /// A first sync through a host's agent to a copy whose directories the host does not have yet makes them with it: the
+    /// agent starts in the host's home, never in the copy's parent, which it refused as a host keeping no copy - a
+    /// repositoryPath of ~/src/app on a host with no ~/src failed every sync until someone made it by hand.
+    /// </summary>
+    [Fact]
+    public async Task AFirstSyncThroughAnAgent_MakesTheDirectoriesTheCopysPathNames()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var (harness, service) = await PrepareAsync(temp, cancellationToken);
+        var parent = SyncKit.CopyPath(temp);
+        var copy = Path.Combine(parent, "not", "there", "copy");
+
+        try
+        {
+            var result = await service.SyncAsync(temp.Path, SyncKit.AgentHere(harness), copy, new SyncOptions(), cancellationToken);
+
+            Assert.True(result.Created);
+            Assert.True(result.Verified);
+            Assert.True(File.Exists(Path.Combine(copy, "src", "a.c")));
+        }
+        finally
+        {
+            SyncKit.DeleteIfPresent(parent);
+        }
+    }
+
+    /// <summary>
     /// A copy kept in the slot of a host's copy of the tree is made there, the slot with it - through a host's agent too,
     /// which starts in the host's copy, a sync withholding the slot - and a later sync of either leaves the other as it
     /// is: the host's copy may be in use, and the copy kept in it is.

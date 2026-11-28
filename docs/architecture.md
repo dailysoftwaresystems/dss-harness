@@ -222,7 +222,12 @@ can say what the machine was running without the machine having to be running it
 Linux every watch of a process goes through one inotify instance the process calls itself
 (`InotifyHub`); elsewhere, and on a Linux whose C library does not give those calls, through
 .NET's watcher (`FileSystemWatcherKind`), each watched directory then taking an instance of
-its own on Linux. `WatchKinds` chooses, in one place, from `IHostPlatform`.
+its own on Linux. `WatchKinds` chooses, in one place, from `IHostPlatform`. A rename .NET's
+watcher raises is told under each name it gives: on Windows a rename whose two halves the system
+reports in two reads of its buffer is raised as two, each naming one side and the other empty -
+whose path is then the watched directory itself, which told on would be the tree's root going and
+every input with it. Measured: a .NET restore renaming its files into place below `build/` had
+every untouched tracked file of a tree reported moving, on every build.
 
 ### Process execution
 
@@ -8841,6 +8846,24 @@ tool replaces, where a green result had quietly stopped meaning anything.
   failure `buildOutputs` exists to prevent, and the legs and their operating systems are all known
   then. A suffix added automatically was the alternative and is weaker — it has to guess which
   entries name programs, and cannot express a name differing by more than its suffix.
+  An entry's `{configDir}` is the directory the project's build system names for the leg's
+  configuration (`IBuildAdapter.ConfigDirectoryOf`), filled once as the leg is placed
+  (`VariantKey.BuiltProject`), so the witness, `{product}` and every other reader of the outputs
+  name one file: for .NET the configuration in lower case - Debug where none is given - the start
+  of the pivot `--artifacts-path` names each project's output by, the rest of it (`_<framework>`
+  wherever `TargetFrameworks` is set, `_<runtime>`) the entry's own to write, as the SDK's
+  `Microsoft.NET.DefaultOutputPaths.targets` makes it. CMake and Dart name no
+  such directory - where their outputs go is the project's own to say - so an entry naming it on a
+  leg building one is refused when the file is read, as is any other placeholder. MSBuild cannot be
+  asked a solution's outputs (`-getTargetResult` refuses a solution, MSB1063), so `init` reads them
+  from the files as written (`DotnetBuildOutputs`): each C#, F# or Visual Basic project a `.slnx`'s
+  `Project` elements or a `.sln`'s `Project(...)` lines name, its `AssemblyName` else its file's
+  name, its frameworks its own `TargetFramework(s)` else the nearest `Directory.Build.props`'s - one
+  whose output only an evaluation could place (a property set twice, under a condition or through
+  another; an output path, artifacts pivot or name, or runtime of its own; an `Import` or a `Choose`,
+  in it or its props; a .NET Framework program, which leaves its `.exe` alone; a file that does not
+  read) is left out, since a guessed output is a build that never passes and a missing one a witness
+  fewer.
 - A ninja build's dependency records are read after it, with `ninja -t deps`: an object that
   recorded no header dependencies is never rebuilt when a header it includes changes, so it fails
   the leg, and records that cannot be read leave it `unmeasured`. Only an object built under
@@ -9245,9 +9268,8 @@ while a gate ran turned a green suite red, with four test processes live at once
   orchestrator's name and its own, joined by two hyphens, which no worktree's name can hold, so two
   orchestrators' agents of one name keep their copies apart. One copy per host had every worktree whose
   legs reached a host wait for every other's, under one lock, each sync replacing the tree the one
-  before had put there. Beside the main copy rather than inside it, because the agent a sync starts
-  begins in the copy's parent, which must already be there, and a copy inside another would be taken
-  for part of it by git. This machine records which hosts hold a copy of which worktree, and of
+  before had put there. Beside the main copy rather than inside it, because a copy inside another
+  would be taken for part of it by git. This machine records which hosts hold a copy of which worktree, and of
   which tree on this machine, in `.harness-config/host-copies` in the main checkout - as the lock is,
   at a place no branch's configuration moves - which ignores itself, as the runs directory does, so
   git never sees it and no sync carries it. A sync claims its copy there before it writes anything,
@@ -9374,6 +9396,10 @@ Seven independent guarantees, each addressing a measured failure mode:
 1. **Variant-keyed build directories.** `<tree>/build/<processor>-<toolchain>-<config>[-<sanitizer>]`.
    CMake refuses a compiler change on an existing cache, so `msvc` and `gcc`
    cannot share `build/release`, and neither can a native build and a cross-build.
+   The toolchain is the leg's, else its project's default for the system, else - for a project
+   whose build system picks its own compiler (`IBuildAdapter.PicksItsOwnCompiler`: .NET, Dart) -
+   its project type, so a .NET leg `init` seeds builds in `x86_64-dotnet-debug` with no toolchain
+   declared; else none, which only a leg that builds nothing may have.
 2. **Tree-rooted paths.** Every path derives from the leg's tree root, so a
    worktree's build output can never land in the main checkout's.
 3. **Build directory guard.** Before configuring, `CMakeCache.txt` is read and
@@ -9814,7 +9840,11 @@ directory here cannot drift apart.
 - **The copy is created, with its parents,** when the declared `repositoryPath` is not there, so
   the first sync to a fresh host needs no hand-made clone. A path that exists and is not a
   directory, or that cannot be created, is a named failure — never a silent fallback to
-  somewhere else, because a leg would then report on a tree the reader cannot find.
+  somewhere else, because a leg would then report on a tree the reader cannot find. Every
+  operation a sync asks of a host's agent names the copy in its own arguments, so the agent
+  starts in the host's home (`RemoteSyncTransport.AskAsync`), the one directory there whatever
+  the copy's is: started in the copy's parent, it refused a `repositoryPath` whose parent the
+  host did not have yet, and the sync failed as a host keeping no copy.
 - **The copy is a git repository,** because the DssHarness on that host finds everything through
   git. It is made one after the transfer, so a copy that failed part way is never left looking
   complete.

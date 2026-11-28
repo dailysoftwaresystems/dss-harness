@@ -59,6 +59,14 @@ public static partial class HelpTopics
         builder.AppendLine("no such program, so a second gcc earlier on the PATH is refused rather than mixed");
         builder.AppendLine("into the objects of the first.");
         builder.AppendLine();
+
+        var ownCompiler = string.Join(", ", Build.BuildAdapters.All.Where(adapter => adapter.PicksItsOwnCompiler).Select(adapter => adapter.Type));
+
+        builder.AppendLine($"A leg of a project whose build picks its own compiler ({ownCompiler}) needs no");
+        builder.AppendLine("toolchain: naming none, and its project none for its system, it builds as its");
+        builder.AppendLine("project type - in build/<processor>-dotnet-<config> for .NET - which is what init");
+        builder.AppendLine("writes for one. A leg of any other naming none cannot be built, and says so.");
+        builder.AppendLine();
         builder.AppendLine("Every CMake configure is asked which compilers it resolved - its file API's");
         builder.AppendLine("toolchains-v1 answer, which CMake 3.20 and later write - and each leg's line names");
         builder.AppendLine("them, 'compiler: MSVC 19.51.36231 (C, CXX)', whatever its verdict, and as compilers in");

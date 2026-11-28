@@ -24,9 +24,8 @@ namespace DssHarness.Core.Sync;
 /// one directory, under one lock, and each sync replaced the tree the one before it had put there.
 /// </para>
 /// <para>
-/// Beside the main checkout's copy rather than inside it. The agent a sync starts on a host starts in the copy's
-/// parent, which has to be there already, and the main copy's parent is; and a copy inside another would be taken
-/// for part of it - by git there, and so by the harness there, which finds its tree through git.
+/// Beside the main checkout's copy rather than inside it: a copy inside another would be taken for part of it - by git
+/// there, and so by the harness there, which finds its tree through git.
 /// </para>
 /// </remarks>
 public static class HostCopies

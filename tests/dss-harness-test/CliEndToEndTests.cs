@@ -230,6 +230,46 @@ public sealed partial class CliEndToEndTests
         Assert.False(Directory.Exists(temp.Combine(".harness-config")));
     }
 
+    /// <summary>
+    /// What init writes for a .NET solution builds, as written: the leg names no toolchain and builds all the same, its
+    /// build witnessed by every assembly the solution's projects leave, and built again, it still passes. A .NET project
+    /// seeded so was refused at every leg as naming no toolchain (12), and with one declared by hand, every build that
+    /// passed was unwitnessed (5).
+    /// </summary>
+    [Fact]
+    public async Task WhatInitWritesForADotnetSolution_Builds_Witnessed()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = new HarnessFactory();
+
+        temp.WriteFile("App.slnx", "<Solution>\n  <Project Path=\"src/Lib/Lib.csproj\" />\n  <Project Path=\"src/Tool/Tool.csproj\" />\n</Solution>\n");
+        temp.WriteFile(Path.Combine("src", "Lib", "Lib.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n");
+        temp.WriteFile(Path.Combine("src", "Lib", "Lib.cs"), "namespace Lib;\n\npublic static class Answer\n{\n    public static int Value => 42;\n}\n");
+        temp.WriteFile(Path.Combine("src", "Tool", "Tool.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n    <OutputType>Exe</OutputType>\n    <AssemblyName>tool</AssemblyName>\n  </PropertyGroup>\n</Project>\n");
+        temp.WriteFile(Path.Combine("src", "Tool", "Program.cs"), "System.Console.WriteLine(\"tool\");\n");
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+
+        var init =await CliRunner.RunAsync(["init", "-C", temp.Path], token);
+
+        Assert.True(init.ExitCode == HarnessExit.Success, $"exit {init.ExitCode}: {init.StandardError}");
+
+        var leg = $"{harness.Platform.PlatformKey}-{harness.Platform.Processor}-debug";
+
+        foreach (var time in new[] { "first", "again" })
+        {
+            var build = await CliRunner.RunAsync(["build", "--legs", leg, "--json", "-C", temp.Path], token);
+
+            using var document = JsonDocument.Parse(build.StandardOutput);
+            var line = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray());
+
+            Assert.True(build.ExitCode == HarnessExit.Success, $"{time}: exit {build.ExitCode}: {line}");
+            Assert.Equal("passed", line.GetProperty("verdict").GetString());
+        }
+
+        Assert.True(File.Exists(temp.Combine("build", $"{harness.Platform.Processor}-dotnet-debug", "bin", "Tool", "debug", "tool.dll")));
+    }
+
     [Fact]
     public async Task Failures_AreReportedOnStandardError_SoOutputStaysPipeable()
     {

@@ -230,6 +230,14 @@ public static partial class HelpTopics
         builder.AppendLine("its type reads, and a file with no extension always is one; an edit to any other");
         builder.AppendLine("file never discards a directory.");
         builder.AppendLine();
+        builder.AppendLine("A build passes only where every file its project's buildOutputs names, relative to");
+        builder.AppendLine($"the build directory, is there afterwards. An entry may name {BuildOutput.ConfigDirectoryPlaceholder}: the directory");
+        builder.AppendLine("the project's build system names for the leg's configuration - for .NET the");
+        builder.AppendLine("configuration in lower case, as in bin/App/debug/App.dll - and no other placeholder;");
+        builder.AppendLine("a leg whose build system names none refuses it. init seeds a .NET project's:");
+        builder.AppendLine("each project of its solution, at its assembly, read from the project file and the");
+        builder.AppendLine("Directory.Build.props MSBuild imports for it.");
+        builder.AppendLine();
         builder.AppendLine("A host's env reaches every process a leg starts there - each build phase, the");
         builder.AppendLine("ninja that reads the build's dependency records, the test runner, each step of");
         builder.AppendLine("a runner - as the lowest layer, so everything more specific still says");

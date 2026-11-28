@@ -126,6 +126,11 @@ public static class DefaultConfigFactory
                     ["macos"] = "clang",
                 }
                 : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+
+            // What its build leaves, so a build of it is witnessed rather than taken on its exit code: for .NET, each
+            // project's assembly where the build's artifacts layout puts it, its configuration's directory left to the
+            // leg ({configDir}).
+            BuildOutputs = [.. primary.BuildOutputs.Select(BuildOutput.Everywhere)],
             Test = CreateTestConfig(primary),
         });
     }

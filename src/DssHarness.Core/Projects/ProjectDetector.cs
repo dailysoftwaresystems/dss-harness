@@ -58,7 +58,10 @@ public sealed class ProjectDetector(IFileSystem fileSystem) : IProjectDetector
 
         if (dotnet is not null)
         {
-            detected.Add(new DetectedProject("dotnet", dotnet, dotnet, RunsOnTestingPlatform(treeRoot)));
+            detected.Add(new DetectedProject("dotnet", dotnet, dotnet, RunsOnTestingPlatform(treeRoot))
+            {
+                BuildOutputs = DotnetBuildOutputs.Of(_fileSystem, treeRoot, dotnet),
+            });
         }
 
         return detected;

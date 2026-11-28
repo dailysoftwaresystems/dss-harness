@@ -135,6 +135,12 @@ public sealed record VariantKey(string Processor, string Toolchain, string Confi
     /// <param name="config">The whole configuration.</param>
     /// <param name="leg">The leg.</param>
     /// <param name="platformKey">The operating system the leg runs on, which picks a default toolchain.</param>
+    /// <remarks>
+    /// The toolchain is the leg's own, else the one its project declares for the system, else - for a project whose build
+    /// system picks its own compiler (<see cref="IBuildAdapter.PicksItsOwnCompiler"/>) - its project type, which names the
+    /// compiler the type ships: a .NET leg builds in <c>x86_64-dotnet-debug</c>, where <c>init</c> writes no toolchain
+    /// for it and none is needed. Else none, which a leg that builds nothing has and one that builds cannot.
+    /// </remarks>
     public static VariantKey For(HarnessConfig config, LegConfig leg, string platformKey)
     {
         ArgumentNullException.ThrowIfNull(config);
@@ -144,6 +150,7 @@ public sealed record VariantKey(string Processor, string Toolchain, string Confi
 
         var toolchain = leg.Toolchain
             ?? PlatformScope.Select(project?.DefaultToolchain, platformKey)
+            ?? (BuildAdapters.Find(project?.Type) is { PicksItsOwnCompiler: true } adapter ? adapter.Type : null)
             ?? NoToolchain;
 
         return new VariantKey(leg.Processor, toolchain, leg.Config, leg.Sanitizer);
@@ -178,7 +185,9 @@ public sealed record VariantKey(string Processor, string Toolchain, string Confi
         if (!Buildable)
         {
             why = $"Leg '{legName}' cannot be built: it names no toolchain, and project '{project.Name}' declares no "
-                + $"default toolchain for {os}.";
+                + $"default toolchain for {os}, nor is of a type whose build picks its own compiler ("
+                + string.Join(", ", BuildAdapters.All.Where(adapter => adapter.PicksItsOwnCompiler).Select(adapter => adapter.Type))
+                + ").";
 
             return false;
         }
@@ -240,6 +249,28 @@ public sealed record VariantKey(string Processor, string Toolchain, string Confi
         }
 
         yield return project;
+    }
+
+    /// <summary>
+    /// <paramref name="project"/> as this variant builds it: each build output's
+    /// <see cref="BuildOutput.ConfigDirectoryPlaceholder"/> filled with the directory its build system names for this
+    /// variant's configuration (<see cref="IBuildAdapter.ConfigDirectoryOf"/>). Filled once, as a leg is placed, so the
+    /// witness of its build, its <c>{product}</c> and every other reader of its outputs name the one file.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="project">The project the leg builds.</param>
+    /// <remarks>
+    /// A project whose build system names no such directory, and whose outputs name the placeholder, was refused when the
+    /// file was read, so it is the project as declared here.
+    /// </remarks>
+    public ProjectConfig BuiltProject(HarnessConfig config, ProjectConfig project)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(project);
+
+        return BuildAdapters.Find(project.Type)?.ConfigDirectoryOf(config, project, this) is { } directory
+            ? project.WithConfigDirectory(directory)
+            : project;
     }
 
     /// <summary>The project a leg builds, which is its own or the configured default.</summary>

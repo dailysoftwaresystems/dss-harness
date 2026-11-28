@@ -2676,13 +2676,14 @@ public sealed class ConfigStoreTests
             {
                 new ProjectConfig { Name = "app", Type = "dotnet", Path = "app.csproj", BuildOutputs = [BuildOutput.Keyed([new("windows", "app.exe"), new("linux", "app")])] },
                 new ProjectConfig { Name = "tool", Type = "dotnet", Path = "tool.csproj" },
+                new ProjectConfig { Name = "engine", Type = "cmake", BuildOutputs = [BuildOutput.Everywhere("engine")] },
             },
             Legs =
             {
                 ["win"] = new LegConfig { Os = "windows", Processor = "x86_64", Config = "debug", Toolchain = "sdk", Project = "app" },
                 ["mac"] = new LegConfig { Os = "macos", Processor = "arm64", Config = "debug", Toolchain = "sdk", Project = "app" },
                 ["lone"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug" },
-                ["bare"] = new LegConfig { Os = "linux", Processor = "arm64", Config = "debug", Project = "app" },
+                ["bare"] = new LegConfig { Os = "linux", Processor = "arm64", Config = "debug", Project = "engine" },
             },
         };
 
@@ -2732,8 +2733,9 @@ public sealed class ConfigStoreTests
                         + "legs - or give each a project and a toolchain to build:",
                     "  - Leg 'lone' cannot be built: it names no project, and neither defaults.project nor a single declared "
                         + "project supplies one. The run builds it first because step 'measure' names {product}.",
-                    "  - Leg 'bare' cannot be built: it names no toolchain, and project 'app' declares no default toolchain for "
-                        + "linux. The run builds it first because step 'measure' names {product}.",
+                    "  - Leg 'bare' cannot be built: it names no toolchain, and project 'engine' declares no default toolchain for "
+                        + "linux, nor is of a type whose build picks its own compiler (dotnet, dart). The run builds it first "
+                        + "because step 'measure' names {product}.",
                 ]),
             unbuildable.Message);
 
@@ -2925,10 +2927,14 @@ public sealed class ConfigStoreTests
         {
             Toolchains = { ["sdk"] = new ToolchainConfig { Platforms = ["windows", "linux", "macos"] } },
             BuildConfigs = { ["debug"] = new BuildConfiguration() },
-            Projects = { new ProjectConfig { Name = "many", Type = "dotnet", Path = "many.csproj", BuildOutputs = [BuildOutput.Everywhere("a"), BuildOutput.Everywhere("b")] } },
+            Projects =
+            {
+                new ProjectConfig { Name = "many", Type = "dotnet", Path = "many.csproj", BuildOutputs = [BuildOutput.Everywhere("a"), BuildOutput.Everywhere("b")] },
+                new ProjectConfig { Name = "engine", Type = "cmake" },
+            },
             Legs =
             {
-                ["lone"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Project = "many" },
+                ["lone"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Project = "engine" },
                 ["twice"] = new LegConfig { Os = "linux", Processor = "arm64", Config = "debug", Toolchain = "sdk", Project = "many" },
             },
         };
@@ -2962,7 +2968,7 @@ public sealed class ConfigStoreTests
 
         List<Core.Legs.SelectedLeg> Legs(params string[] names) => [.. names.Select(name => new Core.Legs.SelectedLeg(name, config.Legs[name]))];
 
-        // 'lone' names no toolchain, nor does its project for linux, so it cannot be built; winbench builds no linux leg.
+        // 'lone' names no toolchain, nor does its CMake project for linux, so it cannot be built; winbench builds no linux leg.
         var lone = Assert.Throws<Core.Results.HarnessException>(() => Run("measure", "winbench").RequireBuildable(config, "probe", Legs("lone")));
 
         Assert.Contains("The run builds it first because step 'measure' names {product}.", lone.Message, StringComparison.Ordinal);
