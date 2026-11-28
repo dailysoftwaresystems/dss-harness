@@ -1,4 +1,6 @@
+using System.Text.Json;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Projects;
 
@@ -15,6 +17,12 @@ public sealed class ProjectDetector(IFileSystem fileSystem) : IProjectDetector
         ("CMakeLists.txt", "cmake"),
         ("pubspec.yaml", "dart"),
     ];
+
+    /// <summary>The .NET SDK's file of settings at a tree's root.</summary>
+    private const string GlobalJson = "global.json";
+
+    /// <summary>The <c>test.runner</c> of a global.json that puts <c>dotnet test</c> on Microsoft.Testing.Platform.</summary>
+    private const string TestingPlatformRunner = "Microsoft.Testing.Platform";
 
     private readonly IFileSystem _fileSystem = fileSystem;
 
@@ -50,10 +58,43 @@ public sealed class ProjectDetector(IFileSystem fileSystem) : IProjectDetector
 
         if (dotnet is not null)
         {
-            detected.Add(new DetectedProject("dotnet", dotnet, dotnet));
+            detected.Add(new DetectedProject("dotnet", dotnet, dotnet, RunsOnTestingPlatform(treeRoot)));
         }
 
         return detected;
+    }
+
+    /// <summary>
+    /// Whether the tree root's <c>global.json</c> sets <c>test.runner</c> to Microsoft.Testing.Platform, which the .NET SDK
+    /// reads to run <c>dotnet test</c> on it - its name matched without regard to case, as the SDK matches it. No file, one
+    /// that does not read as JSON, or any other runner leaves VSTest, the SDK's own default.
+    /// </summary>
+    private bool RunsOnTestingPlatform(string treeRoot)
+    {
+        var path = Path.Combine(treeRoot, GlobalJson);
+
+        if (!_fileSystem.FileExists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            // Read as the SDK reads it: comments and trailing commas allowed.
+            using var document = JsonDocument.Parse(_fileSystem.ReadAllText(path), JsonDepth.Document with { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("test", out var test)
+                && test.ValueKind == JsonValueKind.Object
+                && test.TryGetProperty("runner", out var runner)
+                && runner.ValueKind == JsonValueKind.String
+                && string.Equals(runner.GetString(), TestingPlatformRunner, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (JsonException)
+        {
+            // A global.json the SDK could not read either: dotnet refuses to start over it, whatever init seeds.
+            return false;
+        }
     }
 
     private static bool IsSolution(string name)

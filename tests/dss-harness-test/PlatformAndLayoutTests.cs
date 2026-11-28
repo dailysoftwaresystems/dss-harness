@@ -259,6 +259,30 @@ public sealed class ProjectDetectorTests
         Assert.Equal(["cmake", "dart", "dotnet"], detected.Select(project => project.Type));
     }
 
+    [Theory]
+    [InlineData("""{ "test": { "runner": "Microsoft.Testing.Platform" } }""", true)]
+    [InlineData("""{ "test": { "runner": "microsoft.testing.platform" } }""", true)]
+    [InlineData("{\n  // the SDK's own\n  \"sdk\": { \"version\": \"10.0.100\", },\n  \"test\": { \"runner\": \"Microsoft.Testing.Platform\" },\n}", true)]
+    [InlineData("""{ "test": { "runner": "VSTest" } }""", false)]
+    [InlineData("""{ "test": { "runner": 1 } }""", false)]
+    [InlineData("""{ "test": "Microsoft.Testing.Platform" }""", false)]
+    [InlineData("""{ "sdk": { "version": "10.0.100" } }""", false)]
+    [InlineData("""[ "Microsoft.Testing.Platform" ]""", false)]
+    [InlineData("""{ "test": { "runner": """, false)]
+    [InlineData(null, false)]
+    public void Detect_ReadsDotnetsTestPlatform_FromTheRootsGlobalJson(string? globalJson, bool testingPlatform)
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("App.slnx");
+
+        if (globalJson is not null)
+        {
+            temp.WriteFile("global.json", globalJson);
+        }
+
+        Assert.Equal(new DetectedProject("dotnet", "App.slnx", "App.slnx", testingPlatform), Assert.Single(CreateDetector().Detect(temp.Path)));
+    }
+
     private static ProjectDetector CreateDetector()
         => new(new PhysicalFileSystem(FilePermissionsFactory.Create()));
 }

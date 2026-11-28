@@ -833,6 +833,24 @@ public sealed class InitServiceTests
     }
 
     [Fact]
+    public async Task InitializeAsync_SeedsDotnetTest_InTheFormItsTestPlatformReads()
+    {
+        // A tree whose global.json puts dotnet test on Microsoft.Testing.Platform: seeded VSTest's --logger trx, every test
+        // step of the tree failed before a test ran, the platform refusing the argument (exit 5).
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, TestContext.Current.CancellationToken);
+        temp.WriteFile("App.slnx");
+        temp.WriteFile("global.json", """{ "sdk": { "version": "10.0.100" }, "test": { "runner": "Microsoft.Testing.Platform" } }""");
+
+        await harness.InitService.InitializeAsync(temp.Path, TestContext.Current.CancellationToken);
+
+        var invocation = Assert.Single(harness.ConfigStore.Load(temp.Combine(".harness-config", "config.json")).Projects).Test?.All;
+        Assert.Equal((IEnumerable<string>?)["test", "--results-directory", "{resultsDir}"], invocation?.Args);
+        Assert.Null(invocation?.Results);
+    }
+
+    [Fact]
     public async Task InitializeAsync_PreservesExistingGitIgnoreRules()
     {
         using var temp = new TempDirectory();

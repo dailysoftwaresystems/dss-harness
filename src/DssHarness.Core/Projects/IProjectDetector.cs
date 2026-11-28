@@ -21,4 +21,10 @@ public interface IProjectDetector
 /// file itself for dotnet.
 /// </param>
 /// <param name="Marker">The file that identified it, reported so the guess is auditable.</param>
-public sealed record DetectedProject(string Type, string Path, string Marker);
+/// <param name="TestingPlatform">
+/// For dotnet, whether <c>dotnet test</c> runs the tree's tests on Microsoft.Testing.Platform rather than VSTest: the
+/// tree root's <c>global.json</c> names it as <c>test.runner</c>, the one switch the .NET SDK reads to choose. The two
+/// read different command lines - VSTest's <c>--logger trx</c> is refused by the other as an argument it cannot read -
+/// so the test invocation init seeds is the one its platform takes.
+/// </param>
+public sealed record DetectedProject(string Type, string Path, string Marker, bool TestingPlatform = false);

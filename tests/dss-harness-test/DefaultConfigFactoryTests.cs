@@ -225,6 +225,19 @@ public sealed class DefaultConfigFactoryTests
     }
 
     [Fact]
+    public void ADotnetProject_OnTheTestingPlatform_IsSeededWhatThePlatformReads()
+    {
+        // Microsoft.Testing.Platform refuses VSTest's --logger as an argument it cannot read, and gives every test
+        // application of the solution the same arguments, so no framework's own report is seeded and none is read.
+        var project = Assert.Single(Create(new DetectedProject("dotnet", "App.slnx", "App.slnx", TestingPlatform: true)).Projects);
+
+        Assert.Null(project.Test?.All?.Results);
+        Assert.Equal(
+            ["test", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
+            TestInvocationResolver.CommandFor(TestInvocationResolver.Resolve(project.Test!, Os), cores: 6, filters: ["ReportTests", "FrameTests"], excludes: null).Arguments);
+    }
+
+    [Fact]
     public void ADartProject_RunsDartTest()
     {
         var config = Create(new DetectedProject("dart", ".", "pubspec.yaml"));

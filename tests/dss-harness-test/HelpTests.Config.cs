@@ -103,6 +103,31 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The config topic says what init seeds for dotnet test on each of its platforms: on Microsoft.Testing.Platform, which
+    /// refuses VSTest's logger, the results directory alone and no file, and why no report is seeded there.
+    /// </summary>
+    [Fact]
+    public void ConfigTopic_SaysWhatInitSeedsForEachDotnetTestPlatform()
+    {
+        var said = Prose.Words(HelpText.Of("config").StandardOutput);
+
+        Assert.Contains(
+            "a TRX (dotnet test --logger trx, Microsoft's TRX extension's --report-trx, xUnit v3's --report-xunit-trx)",
+            said,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "init seeds the arguments the shipped runners take for these files - ctest --output-junit, dotnet test --logger "
+                + "trx with --results-directory, dart test --file-reporter - each writing into {resultsDir}, and names the "
+                + "files under results to match; where the root's global.json puts dotnet test on Microsoft.Testing.Platform "
+                + "(test.runner), which refuses VSTest's --logger before a test runs, dotnet test is seeded "
+                + "--results-directory alone and no file, for a report there is each test framework's own option and every "
+                + "test application of the solution is given the same arguments - a repository whose test projects share one "
+                + "adds it, with the files it writes.",
+            said,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The config topic says what a failed test invocation keeps as evidence - the paths under the build directory, the
     /// cap with its real default read from the code, kept-on-failure beside the leg's log, a pass keeping nothing, a
     /// later step reading nothing from it, a path naming nothing said rather than refused, and a host's copy crossing

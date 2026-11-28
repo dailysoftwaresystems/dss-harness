@@ -372,7 +372,12 @@ so nothing the run printed of a failure is out of the digest's reach. A process 
 the error a case's test threw is a crash the files lack, said beside it. `init` seeds the
 arguments the shipped runners take for these files (`ctest --output-junit`,
 `dotnet test --logger trx` with `--results-directory`, `dart test --file-reporter`), each
-writing into `{resultsDir}`, and names the files under `results` to match.
+writing into `{resultsDir}`, and names the files under `results` to match. Where the root's
+`global.json` puts `dotnet test` on Microsoft.Testing.Platform (`test.runner`), which refuses
+VSTest's `--logger` before a test runs, `dotnet test` is seeded `--results-directory` alone
+and no file: a report there is each test framework's own option, and every test application
+of the solution is given the same arguments, so a repository whose test projects share one
+adds it with the files it writes.
 
 **Refuse early, with the arithmetic.** `create-worktree` will not create a worktree
 whose files or build paths cannot fit inside Windows' path limit, because that failure
