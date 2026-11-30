@@ -405,9 +405,10 @@ internal static class DispatchOrder
 
         /// <summary>
         /// Where <paramref name="entry"/> stands: whether it holds, the holders, the units ahead of it in the one order - the
-        /// holders, then those served before it - and how many may run at once while it waits.
+        /// holders, then those served before it - and how many may run at once while it waits, in the line of
+        /// <paramref name="class"/>.
         /// </summary>
-        public SlotStanding StandingOf(SlotEntry entry, int? machine)
+        public SlotStanding StandingOf(SlotEntry entry, int? machine, DispatchClassName @class)
         {
             var holding = Holders.Contains(entry);
             IReadOnlyList<SlotEntry> ahead = holding
@@ -419,7 +420,7 @@ internal static class DispatchOrder
                 Holders,
                 ahead,
                 machine ?? ahead.Select(unit => unit.Slots).Append(entry.Slots).Min(),
-                holding ? null : new QueueAhead(DispatchClassName.Heavy, [.. ahead.Select(TenantAhead).Distinct(Comparer)]));
+                holding ? null : new QueueAhead(@class, [.. ahead.Select(TenantAhead).Distinct(Comparer)]));
         }
 
         // The tenant of one unit ahead: its row's, where this build asked it; an older build's entry has no row, and is the

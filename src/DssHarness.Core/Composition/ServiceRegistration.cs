@@ -480,7 +480,8 @@ public static class ServiceRegistration
             provider.GetRequiredService<IProcessIdentity>(),
             () => MachineDispatchQueue.PathFor(provider.GetRequiredService<IHostPlatform>(), provider.GetRequiredService<IHarnessOutput>()),
             () => provider.GetRequiredService<MachineSettingsFile>().Read().Admission?.HeavyLegs,
-            provider.GetRequiredService<IHostPlatform>().PathComparer()));
+            provider.GetRequiredService<IHostPlatform>().PathComparer(),
+            machineProcesses: () => provider.GetRequiredService<MachineSettingsFile>().Read().Admission?.Processes));
         services.AddSingleton<IShowQueue, ShowQueue>();
         services.AddSingleton(provider => new TreeHolders(
             provider.GetRequiredService<RunLock>(),

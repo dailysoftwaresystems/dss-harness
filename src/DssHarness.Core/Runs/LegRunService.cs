@@ -176,11 +176,21 @@ public interface ILegIsolation
 /// </param>
 public sealed record LegAdmissionCheck(Func<LegWork, CancellationToken, Task> Here, IReadOnlyList<string> OnHost);
 
-/// <summary>One unit of a leg's work asking its machine to take it: an arm of a sweep.</summary>
-/// <param name="Unit">The unit, as the machine's record of its heavy legs names it after its leg: <c>leg/unit</c>.</param>
+/// <summary>One unit of a leg's work asking its machine to take it: an arm of a sweep, or a shard of its tests.</summary>
+/// <param name="Unit">The unit, as the machine's record of its class names it after its leg: <c>leg/unit</c>.</param>
 /// <param name="Room">What the unit needs of the machine's room, where something says; <see langword="null"/> where nothing does.</param>
 /// <param name="Settle">Whether it settles before it starts where another leg holds a slot (<see cref="AdmissionRequest.Settle"/>).</param>
-public sealed record UnitAdmission(string Unit, RoomNeed? Room = null, bool Settle = true);
+public sealed record UnitAdmission(string Unit, RoomNeed? Room = null, bool Settle = true)
+{
+    /// <summary>
+    /// The class of the machine's queue it asks: the heavy class for a unit in the place of its leg, and the process class
+    /// for one its leg runs beside others while the leg holds its own heavy slot.
+    /// </summary>
+    public DispatchClassName Class { get; init; } = DispatchClassName.Heavy;
+
+    /// <summary>Whether it waits for a slot (<see cref="AdmissionRequest.Waits"/>).</summary>
+    public bool Waits { get; init; } = true;
+}
 
 /// <summary>What one leg is asked to do once its tree is ready.</summary>
 /// <param name="Leg">The placed leg.</param>
@@ -199,7 +209,8 @@ public sealed record LegWork(
     /// Asks the machine the leg's work runs on to take one unit of it, by the admission a heavy leg is taken by - where
     /// this process is on that machine and the machine declares admission - holding its slot, and any room it claimed,
     /// until the answer is disposed; <see langword="null"/> where nothing is asked. Asked by a command whose workload
-    /// admits each unit (<see cref="LegWorkload.AdmitsEachUnit"/>), which holds no slot for the leg.
+    /// admits each unit (<see cref="LegWorkload.AdmitsEachUnit"/>), which holds no slot for the leg, and of the process
+    /// class by each shard of a leg's tests, whose leg holds its own.
     /// </summary>
     public Func<UnitAdmission, CancellationToken, Task<Admission?>> AdmitUnit { get; init; } = (_, _) => Task.FromResult<Admission?>(null);
 
@@ -1162,7 +1173,7 @@ public sealed class LegRunService(
         LegLedger ledger,
         CancellationToken cancellationToken)
         => WaitsForASlotHere(leg, request)
-            ? await AskAsync(context, leg, request, runId, ledger, leg.Name, leg.Need, settle: true, workBegunBy: null, cancellationToken).ConfigureAwait(false)
+            ? await AskAsync(context, leg, request, runId, ledger, leg.Name, new UnitAdmission(leg.Name, leg.Need), workBegunBy: null, cancellationToken).ConfigureAwait(false)
             : null;
 
     /// <summary>
@@ -1248,8 +1259,7 @@ public sealed class LegRunService(
         RunId runId,
         LegLedger ledger,
         string asking,
-        RoomNeed? room,
-        bool settle,
+        UnitAdmission unit,
         AdmissionReading? workBegunBy,
         CancellationToken cancellationToken)
     {
@@ -1274,12 +1284,14 @@ public sealed class LegRunService(
                     leg.Host.Host.ToString(),
                     leg.HostTreeRoot,
                     leg.Variant.DirectoryName,
-                    message => ledger.Transition(leg.Name, message),
-                    room,
+                    message => ledger.Transition(leg.Name, unit.Class == DispatchClassName.Process ? $"{unit.Unit}: {message}" : message),
+                    unit.Room,
                     _origin.Dispatched?.Priority ?? request.Priority,
                     repository)
                 {
-                    Settle = settle,
+                    Class = unit.Class,
+                    Waits = unit.Waits,
+                    Settle = unit.Settle,
                     WorkBegunBy = workBegunBy,
                     Told = Told(leg.Name, asking, request.Watch, _notes, _origin),
 
@@ -1745,7 +1757,7 @@ public sealed class LegRunService(
                 new LegWork(runsAs, runsIn, runId, runDirectory, request.Time)
                 {
                     // Each unit by the reading the leg's work began by, should the machine's settings file be put wrong as it runs.
-                    AdmitUnit = (unit, admitted) => AskAsync(context, runsAs, request, runId, ledger, $"{runsAs.Name}/{unit.Unit}", unit.Room, unit.Settle, runsAs.AdmittedBy, admitted),
+                    AdmitUnit = (unit, admitted) => AskAsync(context, runsAs, request, runId, ledger, $"{runsAs.Name}/{unit.Unit}", unit, runsAs.AdmittedBy, admitted),
                     Progress = message => ledger.Transition(runsAs.Name, message),
                     DeveloperEnvironment = setUp?.Fact,
                     KeepGoing = request.KeepGoing,

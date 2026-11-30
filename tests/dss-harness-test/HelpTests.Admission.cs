@@ -101,7 +101,7 @@ public sealed partial class HelpTests
                 CultureInfo.InvariantCulture,
                 $"from 0, where the share is past any cost - a tenant's debt is gone in one round, though no round credits it past its weight times its priority - and each tenant's units go in the order they asked, to the most minutes a span of time holds, {AdmissionSettings.MostAgeAfterMinutes} ({AdmissionSettings.DefaultAgeAfterMinutes})"),
             "what the queue weighs each unit by and each tenant's deficit in admission-<machine id>.queue.json, the times units of each name held their slots in admission-<machine id>.durations",
-            $"once, at least 1 ({AdmissionSettings.MachinesProcessors}); shown by queue, asked by no step yet",
+            $"command on it, at least 1 ({AdmissionSettings.MachinesProcessors})",
             $"once, at least 1 ({AdmissionSettings.DefaultAgents}); shown by queue, asked by no agent yet",
         })
         {

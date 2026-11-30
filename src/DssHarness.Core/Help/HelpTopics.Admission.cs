@@ -97,8 +97,9 @@ public static partial class HelpTopics
         builder.AppendLine($"                    fills, from 0, however large; 0 stops no build ({AdmissionSettings.DefaultMinFreeGiB})");
         builder.AppendLine("  reclaimIdleBuilds true or false: whether a leg short of room first removes other");
         builder.AppendLine("                    trees' idle builds on the same filesystem (false)");
-        builder.AppendLine("  processes         the process class's capacity: machine steps the machine runs at");
-        builder.AppendLine($"                    once, at least 1 ({AdmissionSettings.MachinesProcessors}); shown by queue, asked by no step yet");
+        builder.AppendLine("  processes         the process class's capacity: how many shards of legs' tests");
+        builder.AppendLine("                    (see 'dssharness help shards') the machine runs at once, of every");
+        builder.AppendLine($"                    command on it, at least 1 ({AdmissionSettings.MachinesProcessors})");
         builder.AppendLine("  agents            the agent class's capacity: reasoning agents the machine runs at");
         builder.AppendLine($"                    once, at least 1 ({AdmissionSettings.DefaultAgents}); shown by queue, asked by no agent yet");
         builder.AppendLine("  ageAfterMinutes   minutes a waiting unit's tenant's share holds before it doubles,");

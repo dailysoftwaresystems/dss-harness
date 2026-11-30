@@ -55,7 +55,7 @@ public sealed class AdmissionSettings
     public const double DefaultMinFreeGiB = 2;
 
     /// <summary>
-    /// The machine steps a machine runs at once when a section says nothing, as a line says it: its own logical processors,
+    /// The process units a machine runs at once when a section says nothing, as a line says it: its own logical processors,
     /// which only it knows - the rule of an ssh host is read on the machine that surveys it, whose processors are not the
     /// host's.
     /// </summary>
@@ -128,9 +128,10 @@ public sealed class AdmissionSettings
     public bool? ReclaimIdleBuilds { get; init; }
 
     /// <summary>
-    /// Machine steps the machine runs at once, of the process class - every process a step starts, heavy or not - when a
-    /// section says nothing: the machine's logical processors. Each run's own <c>maxParallelProcesses</c> keeps capping its
-    /// counted types within it. The dispatch queue shows it as that class's capacity; no unit asks the class yet.
+    /// Units of the dispatch queue's process class the machine runs at once, of every command on it, at least one; when no
+    /// section says, the machine's logical processors. Its units are the shards of a leg's tests
+    /// (<see cref="Execution.DispatchClassName.Process"/>). Each run's own <c>maxParallelProcesses</c> keeps capping its counted types
+    /// within it.
     /// </summary>
     public int? Processes { get; init; }
 
@@ -436,11 +437,17 @@ public sealed record AdmissionRule(
     public bool ReclaimIdleBuilds { get; init; }
 
     /// <summary>
-    /// Machine steps of the process class the machine runs at once (<see cref="AdmissionSettings.Processes"/>), or
+    /// Units of the process class the machine runs at once (<see cref="AdmissionSettings.Processes"/>), or
     /// <see langword="null"/> where no section declares a count: the admitting machine's own logical processors, which that
     /// machine decides as it admits (<see cref="AdmissionSettings.MachinesProcessors"/>).
     /// </summary>
     public int? Processes { get; init; }
+
+    /// <summary>
+    /// <see cref="Processes"/> as the admitting machine decides it, its own logical processors where no section declares a
+    /// count: asked by a process on that machine alone.
+    /// </summary>
+    public int ProcessesAtOnce => Processes ?? Environment.ProcessorCount;
 
     /// <summary>Reasoning agents of every run the machine runs at once (<see cref="AdmissionSettings.Agents"/>).</summary>
     public int? Agents { get; init; }

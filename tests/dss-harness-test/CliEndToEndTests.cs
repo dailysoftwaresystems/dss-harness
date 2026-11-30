@@ -1953,7 +1953,7 @@ public sealed partial class CliEndToEndTests
                 "heavy: 1 unit(s) at once",
                 $"  holding (tenant 'local/src/a', cost 1, weight 1, priority 1): {holding.Entry.Describe()}",
                 waitingLine,
-                "process: 6 unit(s) at once, asked by no unit yet",
+                "process: 6 unit(s) at once",
                 "agent: 2 unit(s) at once, asked by no unit yet",
             ],
             lines.Where(line => !line.Contains("unit(s) holding and", StringComparison.Ordinal)));
@@ -1965,7 +1965,7 @@ public sealed partial class CliEndToEndTests
 
         Assert.Equal((0, "1 unit(s) holding and 1 unit(s) waiting, in 3 class(es)"), (root.GetProperty("exitCode").GetInt32(), root.GetProperty("summary").GetString()));
         Assert.Equal(
-            [("heavy", 1, true, 1, 1), ("process", 6, false, 0, 0), ("agent", 2, false, 0, 0)],
+            [("heavy", 1, true, 1, 1), ("process", 6, true, 0, 0), ("agent", 2, false, 0, 0)],
             root.GetProperty("queue").EnumerateArray().Select(@class => (
                 @class.GetProperty("class").GetString(),
                 @class.GetProperty("capacity").GetInt32(),

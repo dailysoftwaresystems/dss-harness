@@ -502,7 +502,8 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
 
     /// <summary>
     /// What holds a machine step's legs back, from each stage of their admission: a leg is held while something of it -
-    /// itself, or a unit of its work - waits at its machine and nothing of it holds a slot there; the step is held while
+    /// itself, or a unit of its work - waits at its machine and nothing of it that runs holds a slot there. A leg whose
+    /// units ask runs by them: the slot of its own it holds meanwhile, for its whole work, runs nothing. The step is held while
     /// every leg it placed that has not ended is held, on what each of them waits on, and - where what they wait on is the
     /// machine's queue - behind who stands ahead there, joined over every unit that waits.
     /// </summary>
@@ -554,11 +555,18 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
             var waits = new SortedSet<AdmissionStage>();
             var ahead = new List<QueueAhead>();
 
+            var byUnits = _asking.Where(entry => entry.Key != entry.Value.Leg).Select(entry => entry.Value.Leg).ToHashSet(StringComparer.Ordinal);
+
             // Every unit asking is of a leg still to run: a leg's units leave as it ends, and a unit as its admission ends.
-            foreach (var (leg, told) in _asking.Values)
+            foreach (var (asking, (leg, told)) in _asking)
             {
                 if (told.Stage == AdmissionStage.Taken)
                 {
+                    if (asking == leg && byUnits.Contains(leg))
+                    {
+                        continue;
+                    }
+
                     return ([], []);
                 }
 
