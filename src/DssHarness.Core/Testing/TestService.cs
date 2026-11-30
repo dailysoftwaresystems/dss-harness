@@ -10,7 +10,9 @@ using DssHarness.Core.Git;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using DssHarness.Core.Runs;
 using DssHarness.Core.Sync;
+using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Text;
 using DssHarness.Core.Worktrees;
 
@@ -136,6 +138,18 @@ public sealed record TestRequest
     /// <summary>The phase's name, which also names its log file under the leg's run directory.</summary>
     public string PhaseName { get; init; } = TestService.DefaultPhaseName;
 
+    /// <summary>How the tests are split into shards; <see langword="null"/> where every one runs in one process.</summary>
+    public ShardSplit? Split { get; init; }
+
+    /// <summary>How many shards the run lets run beside each other; <see langword="null"/> where it says nothing of it.</summary>
+    public int? ShardsAtOnce { get; init; }
+
+    /// <summary>Asks the leg's machine to take each shard (<see cref="LegWork.AdmitUnit"/>).</summary>
+    public Func<UnitAdmission, CancellationToken, Task<Admission?>> AdmitUnit { get; init; } = (_, _) => Task.FromResult<Admission?>(null);
+
+    /// <summary>Says what the leg is doing now.</summary>
+    public Action<string> Progress { get; init; } = _ => { };
+
     /// <summary>
     /// Whether to pull <c>testTimingRegex</c> out of the phase's output, so a timing comes from what
     /// the suite itself reported rather than from the harness guessing which part of the wall clock
@@ -153,9 +167,12 @@ public sealed record TestRequest
 /// <param name="LogFile">
 /// Where the whole of the runner's output was kept. Preserved rather than consumed: an emulator
 /// witness the suite wrote itself — a line naming the processor it emulated — is evidence only
-/// while a regex can still read it.
+/// while a regex can still read it. Of tests in shards, the log of <paramref name="Phase"/>.
 /// </param>
-/// <param name="Phase">What running the invocation produced.</param>
+/// <param name="Phase">
+/// What running the invocation produced: of tests in shards, the process that stands for them - the one that decided the
+/// verdict where one did not pass, else the first - and <see langword="null"/> where the machine took none of them.
+/// </param>
 /// <param name="Inputs">
 /// Whether the files the tests read held still, moved, or could not be measured, or
 /// <see langword="null"/> where there were none to watch. Null rather than a clean comparison,
@@ -168,7 +185,7 @@ public sealed record TestLegResult(
     ReachedVerdict Verdict,
     LegEntry Entry,
     string LogFile,
-    PhaseResult Phase,
+    PhaseResult? Phase,
     InputComparison? Inputs,
     ContentionReport Contention,
     CoreCount Cores,
@@ -209,15 +226,25 @@ public interface ITestService
 /// One leg, one verdict. The rules a green suite stops meaning anything without are all applied
 /// here at once, because each of them was measured passing a suite that had not run: a zero exit
 /// code with no witness, a tree edited underneath the run, and another process in the same build
-/// directory. None of them is an escape hatch, and the most fundamental of them decides.
+/// directory. None of them is an escape hatch, and the most fundamental of them decides. Tests in shards
+/// (<see cref="ShardedTests"/>) are one run like any other: one tree held still and one directory watched from before they
+/// are listed until the last shard ends, and one verdict, the worst any shard reached.
 /// </remarks>
+/// <param name="phaseRunner">Runs the tests.</param>
+/// <param name="inputFingerprint">Watches the files they read.</param>
+/// <param name="processSampler">Watches their build directory for other processes.</param>
+/// <param name="fileSystem">Keeps their records.</param>
+/// <param name="gitClient">Names the files git tracks.</param>
+/// <param name="output">Says what a reader of the verdict must know beside it.</param>
+/// <param name="strategies">How each runner's tests are split; every one of this build where left out.</param>
 public sealed class TestService(
     PhaseRunner phaseRunner,
     InputFingerprint inputFingerprint,
     ProcessSampler processSampler,
     IFileSystem fileSystem,
     IGitClient gitClient,
-    IHarnessOutput output) : ITestService
+    IHarnessOutput output,
+    IReadOnlyList<ITestShardStrategy>? strategies = null) : ITestService
 {
     /// <summary>The command this service reports under.</summary>
     public const string CommandName = "test";
@@ -231,8 +258,9 @@ public sealed class TestService(
     /// <param name="labels">The labels asked for.</param>
     /// <param name="skipBuild">Whether the run tests what is already built.</param>
     /// <param name="time">Whether the run reports the profile timing.</param>
+    /// <param name="split">How the tests are split into shards; <see langword="null"/> where they are not.</param>
     /// <remarks>
-    /// A filter, an exclusion and a label decide which tests run, so a host that did not get them would
+    /// A filter, an exclusion, a label and a shard decide which tests run, so a host that did not get them would
     /// run a different suite and report its result under the same leg's name. <c>--legs</c> and
     /// <c>--json</c> are the dispatch's own; the lock and the staging are this machine's decisions
     /// about its own state.
@@ -242,7 +270,8 @@ public sealed class TestService(
         IReadOnlyList<string> excludes,
         IReadOnlyList<string> labels,
         bool skipBuild,
-        bool time)
+        bool time,
+        ShardSplit? split = null)
     {
         ArgumentNullException.ThrowIfNull(filters);
         ArgumentNullException.ThrowIfNull(excludes);
@@ -280,6 +309,16 @@ public sealed class TestService(
             remote.Add("--time");
         }
 
+        if (split is not null)
+        {
+            remote.AddRange([ShardSplit.ShardsOption, split.Shards.ToString(CultureInfo.InvariantCulture)]);
+
+            if (split.Shard is { } shard)
+            {
+                remote.AddRange([ShardSplit.ShardOption, shard.ToString(CultureInfo.InvariantCulture)]);
+            }
+        }
+
         return remote;
     }
 
@@ -292,6 +331,7 @@ public sealed class TestService(
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly IGitClient _gitClient = gitClient;
     private readonly IHarnessOutput _output = output;
+    private readonly IReadOnlyList<ITestShardStrategy> _strategies = strategies ?? TestShardStrategies.All;
 
     /// <inheritdoc/>
     public async Task<TestLegResult> RunAsync(
@@ -302,7 +342,7 @@ public sealed class TestService(
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(request);
 
-        var (settings, invocation, cores, command, counter, paths) = Command(config, request, built: true);
+        var (settings, invocation, cores, command, counter, paths, resultsIn, sharded) = Command(config, request, built: true);
 
         if (request.Build is not null && DotnetTest.NamesNoBuild(invocation))
         {
@@ -342,32 +382,65 @@ public sealed class TestService(
         // whole by the rule a test preset beside it was read by, so both are the same directory.
         var working = TestInvocationResolver.StartDirectory(command.WorkingDirectory, request.TreeRoot);
 
-        // The run's own results directory, empty before the runner starts: whatever an earlier run of this phase left
-        // there is gone, so a results file read after it is this run's.
-        TestResults.MakeEmpty(_fileSystem, paths.ResultsDirectory!);
-
-        var asked = new PhaseRequest
+        // One phase of the tests, started as every other is.
+        PhaseRequest Starts(string named, TestCommand starting) => new()
         {
             Leg = request.Leg,
-            Phase = request.PhaseName,
+            Phase = named,
 
             // A runner named by a relative path is read from the directory it starts in, as
             // its arguments are: './unit_tests' with a workingDirectory of '{buildDir}' is
             // the build's own. Left to the start, it would be read against wherever this
             // process began, which for a leg on a worktree is the main checkout.
-            FileName = ProcessRunner.Anchored(command.Program, working),
-            Arguments = command.Arguments,
-            LogFile = logFile,
+            FileName = ProcessRunner.Anchored(starting.Program, working),
+            Arguments = starting.Arguments,
+            LogFile = records.PhaseLog(named),
             ProgramDirectories = request.ProgramDirectories,
             WorkingDirectory = working,
-            Environment = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, command.Environment),
+            Environment = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, starting.Environment),
             SuccessPattern = invocation.SuccessPattern,
             StallSeconds = config.Defaults.StallSeconds,
             TimingPatterns = TimingPatterns(config, request),
             ClockStepToleranceMilliseconds = config.Defaults.ClockStepToleranceMilliseconds,
         };
 
-        var phase = await _phaseRunner.RunAsync(asked, cancellationToken).ConfigureAwait(false);
+        LegShards? split = null;
+        IReadOnlyList<ShardRan> shards = [];
+        IReadOnlyList<TestProcess> processes;
+
+        if (sharded is { } tests)
+        {
+            (split, shards) = await new ShardedTests(_phaseRunner, _fileSystem)
+                .RunAsync(
+                    new ShardedLeg
+                    {
+                        Leg = request.Leg,
+                        Phase = request.PhaseName,
+                        Split = request.Split!,
+                        Strategy = ShardedTests.StrategyFor(_strategies, request.Leg, tests),
+                        Tests = tests,
+                        Results = paths.ResultsDirectory!,
+                        Command = resultsIn,
+                        Cores = cores.Value,
+                        Starts = Starts,
+                        Verdict = Explained,
+                        AtOnce = request.ShardsAtOnce,
+                        Admit = request.AdmitUnit,
+                        Progress = request.Progress,
+                        Costs = new TestCosts(_fileSystem, _output, TestCosts.PathFor(request.RunDirectory)),
+                    },
+                    cancellationToken)
+                .ConfigureAwait(false);
+            processes = [.. shards.SelectMany(shard => shard.Processes)];
+        }
+        else
+        {
+            // The run's own results directory, empty before the runner starts: whatever an earlier run of this phase left
+            // there is gone, so a results file read after it is this run's.
+            TestResults.MakeEmpty(_fileSystem, paths.ResultsDirectory!);
+
+            processes = [new TestProcess(await _phaseRunner.RunAsync(Starts(request.PhaseName, command), cancellationToken).ConfigureAwait(false), paths.ResultsDirectory!)];
+        }
 
         var seen = await guards.CloseAsync(cancellationToken).ConfigureAwait(false);
         var contention = seen.Contention!;
@@ -375,7 +448,15 @@ public sealed class TestService(
 
         ContentionWarnings.Write(_output, CommandName, request.Leg, contention, config.Contention);
 
-        var reached = seen.Decide(request.Leg, [Explained(phase, command)]);
+        // A shard a bound stopped names the leg's verdict ahead of one that merely failed beside it.
+        var reached = seen.Decide(
+            request.Leg,
+            split is null ? [Explained(processes[0].Phase, command)] : [.. shards.OrderBy(shard => !shard.Stopped).Select(shard => shard.Reached)]);
+
+        // The process that stands for the tests: of a shard that decided the verdict, its own, and else the last that did
+        // not pass, as a run of one process is its own where it did not.
+        var failing = shards.FirstOrDefault(shard => shard.Reached.Verdict != LegVerdict.Passed && shard.Reached.Verdict == reached.Verdict && shard.Reached.Detail == reached.Detail)?.Standing
+            ?? PhaseResult.LastFailing(processes.Select(process => process.Phase));
 
         // Evidence beside the verdict, never part of it: what the invocation named is copied out of the build
         // directory, which the next run overwrites, into the run's own directory - whatever the leg came to,
@@ -405,13 +486,31 @@ public sealed class TestService(
         {
             var parsers = PhaseParsers.ForTests(config, command.Program, invocation.Matchers);
 
-            digest = PhaseDigest.Of(
-                phase.Output,
-                phase.ProgramExit,
+            // Of tests in shards, each that did not pass - every process of it, whichever of them failed - and the ranges
+            // of the one log that stands for the leg.
+            var red = shards.Where(shard => shard.Reached.Verdict != LegVerdict.Passed).SelectMany(shard => shard.Processes);
+
+            digest = PhaseDigest.OfAll(
+                (split is null ? processes : red).Select(process => new DigestedProcess(
+                    process.Phase.Output,
+                    process.Phase.ProgramExit,
+                    into => TestResults.Read(
+                        _fileSystem,
+                        invocation.Results,
+                        paths with { ResultsDirectory = process.Results },
+                        process.Results,
+                        parsers,
+                        into,
+                        mask: null,
+                        cancellationToken),
+                    process.Shard,
+                    process.Phase == failing)),
                 parsers,
-                new DigestTree(request.TreeRoot, working, _fileSystem, config.Worktrees.Root),
-                into => TestResults.Read(_fileSystem, invocation.Results, paths, paths.ResultsDirectory!, parsers, into, asked.Mask, cancellationToken));
+                new DigestTree(request.TreeRoot, working, _fileSystem, config.Worktrees.Root));
         }
+
+        // Every shard beside the others, so the tests took as long as the slowest.
+        var took = split is null ? processes[0].Phase.Duration : TimeSpan.FromSeconds(split.SlowestSeconds);
 
         var entry = new LegEntry
         {
@@ -420,9 +519,10 @@ public sealed class TestService(
             Detail = reached.Detail,
             Named = reached.Named,
             Duration = elapsed.Elapsed,
-            CommandTime = phase.Duration,
+            CommandTime = took,
             Emulated = request.Emulated,
-            TestCount = CountFrom(counter, phase.Output),
+            TestCount = Sum(processes.Select(process => CountFrom(counter, process.Phase.Output))),
+            Shards = split,
             KeptOnFailure = kept,
             Digest = digest,
 
@@ -430,15 +530,35 @@ public sealed class TestService(
             // compares it only with the other legs of the same project and test set.
             Project = request.Project?.Name,
             TestSet = invocation.TestSet,
-            Phases = [new PhaseRecord(phase.Phase, phase.Duration, phase.ClockStepped)],
-            TimingNotes = TimingNotes(phase),
-            // Read from the phase's timing record each time they are asked for, never gathered here.
-            Timings = phase.Timings.Select(timing => new TimingMark(phase.Phase, timing.Text, timing.Value)),
-            LogTail = phase.Tail,
-            TailPhase = phase.Passed ? null : phase.Phase,
+            Phases = processes.Count == 0 ? [] : [new PhaseRecord(request.PhaseName, took, processes.Any(process => process.Phase.ClockStepped))],
+            TimingNotes = [.. processes.SelectMany(process => TimingNotes(process.Phase))],
+            // Read from each phase's timing record each time they are asked for, never gathered here.
+            Timings = processes.SelectMany(process => process.Phase.Timings.Select(timing => new TimingMark(process.Phase.Phase, timing.Text, timing.Value))),
+            LogTail = failing?.LastLines ?? [],
+            TailPhase = failing?.Phase,
         };
 
-        return new TestLegResult(reached, entry, phase.LogFile, phase, comparison, contention, cores, command);
+        var standing = failing ?? processes.FirstOrDefault()?.Phase;
+
+        return new TestLegResult(reached, entry, standing?.LogFile ?? logFile, standing, comparison, contention, cores, command);
+    }
+
+    /// <summary>How many tests the processes ran together; <see langword="null"/> where any of them did not say, or there are none.</summary>
+    private static int? Sum(IEnumerable<int?> counts)
+    {
+        var (sum, any) = (0, false);
+
+        foreach (var count in counts)
+        {
+            if (count is not { } ran)
+            {
+                return null;
+            }
+
+            (sum, any) = (sum + ran, true);
+        }
+
+        return any ? sum : null;
     }
 
     /// <inheritdoc/>
@@ -447,12 +567,16 @@ public sealed class TestService(
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(request);
 
-        _ = Command(config, request, built: false);
+        if (Command(config, request, built: false).Sharded is { } tests)
+        {
+            _ = ShardedTests.StrategyFor(_strategies, request.Leg, tests);
+        }
     }
 
     /// <summary>
     /// The settings, invocation, core count, command, count pattern and leg paths <paramref name="request"/> runs its
-    /// tests with, refused wherever the run could not start as asked.
+    /// tests with, refused wherever the run could not start as asked - with the command again for a process whose results
+    /// go elsewhere, on fewer cores, and, where the tests are split, what they are split as.
     /// </summary>
     /// <param name="config">The whole configuration.</param>
     /// <param name="request">The leg, and what was asked of its tests.</param>
@@ -462,7 +586,7 @@ public sealed class TestService(
     /// is refused where none ever does; the command made then is never started.
     /// </param>
     /// <exception cref="HarnessException">The tests could not be run as asked.</exception>
-    private (TestConfig Settings, ResolvedTestInvocation Invocation, CoreCount Cores, TestCommand Command, Regex? Counter, LegPaths Paths) Command(
+    private (TestConfig Settings, ResolvedTestInvocation Invocation, CoreCount Cores, TestCommand Command, Regex? Counter, LegPaths Paths, Func<string, int, TestCommand> ResultsIn, SplitTests? Sharded) Command(
         HarnessConfig config,
         TestRequest request,
         bool built)
@@ -487,8 +611,15 @@ public sealed class TestService(
         };
         IReadOnlyList<string> remote = request.InCopy ? invocation.RemoteExcludes ?? [] : [];
 
-        TestCommand Given(IReadOnlyList<string> excludes)
-            => TestInvocationResolver.CommandFor(invocation, cores.Value, request.Filters, excludes, paths, request.Labels, _fileSystem);
+        TestCommand Given(IReadOnlyList<string> excludes, int? on = null, string? results = null)
+            => TestInvocationResolver.CommandFor(
+                invocation,
+                on ?? cores.Value,
+                request.Filters,
+                excludes,
+                results is null ? paths : paths with { ResultsDirectory = results },
+                request.Labels,
+                _fileSystem);
 
         TestCommand command;
 
@@ -514,7 +645,20 @@ public sealed class TestService(
 
         _ = PhaseRunner.Patterns(request.Leg, request.PhaseName, invocation.SuccessPattern, TimingPatterns(config, request));
 
-        return (settings, invocation, cores, command, counter, paths);
+        TestCommand ResultsIn(string results, int on) => Given([.. request.Excludes, .. remote], on, results);
+
+        // What a strategy reads of the tests: their whole command, as a listing of them would give it, its results going to
+        // a directory of its own.
+        var listing = Path.Combine(paths.ResultsDirectory!, ShardedTests.Listing);
+
+        return (settings, invocation, cores, command, counter, paths, ResultsIn, request.Split is null ? null : new SplitTests
+        {
+            Invocation = invocation,
+            Command = ResultsIn(listing, cores.Value),
+            Results = listing,
+            Start = TestInvocationResolver.StartDirectory(command.WorkingDirectory, request.TreeRoot),
+            Files = _fileSystem,
+        });
     }
 
     /// <summary>

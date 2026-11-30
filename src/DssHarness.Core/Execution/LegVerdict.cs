@@ -175,6 +175,23 @@ public sealed record ReachedVerdict(LegVerdict Verdict, string Detail)
     /// </summary>
     public IReadOnlyList<string> Named { get; init; } = [];
 
+    /// <summary>The first of <paramref name="reached"/> whose verdict is the worst of them (<see cref="Verdicts.Worst"/>): the one its whole is named by.</summary>
+    /// <param name="reached">What was reached, at least one, in the order a tie is settled by.</param>
+    /// <exception cref="ArgumentException"><paramref name="reached"/> is empty.</exception>
+    public static ReachedVerdict WorstOf(IReadOnlyList<ReachedVerdict> reached)
+    {
+        ArgumentNullException.ThrowIfNull(reached);
+
+        if (reached.Count == 0)
+        {
+            throw new ArgumentException("A span of work that decided nothing has no verdict to reach.", nameof(reached));
+        }
+
+        var worst = Verdicts.Worst(reached.Select(candidate => candidate.Verdict));
+
+        return reached.First(candidate => candidate.Verdict == worst);
+    }
+
     /// <summary>
     /// <paramref name="verdict"/> when the leg reached one, and <see cref="LegVerdict.Poisoned"/>
     /// naming the leg when it did not. A leg that finishes with no verdict is a defect in the

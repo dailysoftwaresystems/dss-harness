@@ -1019,7 +1019,7 @@ public sealed class TestServiceTests
         // existed, so the result says nothing about the code and calls for a different remedy.
         Assert.Equal(LegVerdict.InputsMoved, result.Verdict.Verdict);
         Assert.Contains(Fixture, result.Verdict.Detail, StringComparison.Ordinal);
-        Assert.Equal(1, result.Phase.ExitCode);
+        Assert.Equal(1, result.Phase!.ExitCode);
 
         // What the suite printed last is on the leg's line, for a reader whose log is on another host.
         Assert.Equal(["2 tests failed"], result.Entry.LogTail);
@@ -1043,7 +1043,7 @@ public sealed class TestServiceTests
         Assert.NotNull(result.Inputs);
         Assert.Equal(InputChange.Unmeasured, result.Inputs.Change);
         Assert.Equal(LegExit.InputsMoved, Verdicts.ExitCodeFor(result.Verdict.Verdict));
-        Assert.True(result.Phase.Passed, "the suite itself passed; it is the measurement that did not");
+        Assert.True(result.Phase!.Passed, "the suite itself passed; it is the measurement that did not");
     }
 
     [Fact]

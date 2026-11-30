@@ -342,6 +342,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
             Nonce = nonce,
             RunId = run?.Value,
             Priority = priority,
+            ShardsAtOnce = leg.ShardsAtOnce,
 
             // The drive a WSL distribution's disk grows on, which the leg's build fills, and which only this machine sees.
             DiskImageDrive = leg.Host.Host.Kind == HostKind.Wsl ? leg.Host.DiskImageSpace?.Filesystem : null,

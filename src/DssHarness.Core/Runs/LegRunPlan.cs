@@ -115,6 +115,13 @@ public sealed record PlacedLeg(
     public AdmissionReading? AdmittedBy { get; init; }
 
     /// <summary>
+    /// How many shards of its tests may run beside each other on the machine it is dispatched to
+    /// (<see cref="Hosts.HostAgentRequest.ShardsAtOnce"/>), decided as it is; <see langword="null"/> until then, and where
+    /// its tests are not split.
+    /// </summary>
+    public int? ShardsAtOnce { get; init; }
+
+    /// <summary>
     /// The least room the leg's builds leave free on each filesystem they fill, on the machine that runs them, below which
     /// each is stopped; <see langword="null"/> until its work starts there, and where nothing stops them for room.
     /// </summary>

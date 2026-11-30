@@ -54,6 +54,12 @@ public sealed record LegRunRequest(
     public int Priority { get; init; } = DispatchOrder.LeastPriority;
 
     /// <summary>
+    /// How many shards of its tests each leg may run beside each other, as many as were asked for and the run lets run at
+    /// once: each is a unit of its machine's process class. <see langword="null"/> where no leg's tests are split.
+    /// </summary>
+    public int? ShardsAtOnce { get; init; }
+
+    /// <summary>
     /// What the command has each leg do, which decides the programs a host must have to be given
     /// one. Said by every command, because what one needs is not what another does.
     /// </summary>
@@ -216,6 +222,13 @@ public sealed record LegWork(
 
     /// <summary>Says what the leg is doing now, under its own name.</summary>
     public Action<string> Progress { get; init; } = _ => { };
+
+    /// <summary>
+    /// How many shards of its tests the leg may run beside each other: the run's own count
+    /// (<see cref="LegRunRequest.ShardsAtOnce"/>), or the one the machine that dispatched it here said
+    /// (<see cref="Dispatch.ShardsAtOnce"/>). <see langword="null"/> where its tests are not split.
+    /// </summary>
+    public int? ShardsAtOnce { get; init; }
 
     /// <summary>
     /// Which developer environment the leg's toolchain names was set up for its work, on the machine running it;
@@ -1314,6 +1327,85 @@ public sealed class LegRunService(
     }
 
     /// <summary>
+    /// The process slots this machine holds for the shards of <paramref name="leg"/>, which runs in one of its WSL
+    /// distributions and so on this machine, where a process there asks for none (<see cref="AdmissionHere"/>): one, waited
+    /// for, and then each other that is free, up to as many as may run beside each other - never waited for, so a leg that
+    /// holds one waits for none. They are held from before it is dispatched until it ends, its build among that, since only
+    /// its own process knows when its shards run: the count stays the machine's at every moment, which a slot given and
+    /// taken back across the two could not keep. None is held for any other leg, whose own process asks for each shard.
+    /// </summary>
+    private async Task<ShardSlots> ShardSlotsAsync(
+        HarnessContext context,
+        PlacedLeg leg,
+        LegRunRequest request,
+        RunId runId,
+        LegLedger ledger,
+        CancellationToken cancellationToken)
+    {
+        var slots = new ShardSlots();
+
+        if (request.ShardsAtOnce is not { } most || leg.Named.Kind != HostKind.Wsl)
+        {
+            return slots;
+        }
+
+        try
+        {
+            for (var shard = 1; shard <= most; shard++)
+            {
+                var unit = new UnitAdmission($"shards.{shard}") { Class = DispatchClassName.Process, Waits = shard == 1 };
+
+                if (!slots.Took(await AskAsync(context, leg, request, runId, ledger, $"{leg.Name}/{unit.Unit}", unit, leg.AdmittedBy, cancellationToken).ConfigureAwait(false)))
+                {
+                    break;
+                }
+            }
+
+            return slots;
+        }
+        catch
+        {
+            slots.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>The process slots held for one leg's shards, given back when disposed.</summary>
+    private sealed class ShardSlots : IDisposable
+    {
+        private readonly List<Admission> _held = [];
+
+        /// <summary>How many are held; <see langword="null"/> where none was asked for.</summary>
+        public int? Held => _held.Count == 0 ? null : _held.Count;
+
+        /// <summary>Why not even one was taken; <see langword="null"/> where one was, or none was asked for.</summary>
+        public string? Refusal { get; private set; }
+
+        /// <summary>Keeps <paramref name="asked"/> where it holds a slot; whether another may be asked for.</summary>
+        public bool Took(Admission? asked)
+        {
+            if (asked is { Refusal: null })
+            {
+                _held.Add(asked);
+                return true;
+            }
+
+            Refusal = _held.Count == 0 ? asked?.Refusal : null;
+            return false;
+        }
+
+        public void Dispose()
+        {
+            foreach (var held in _held)
+            {
+                held.Dispose();
+            }
+
+            _held.Clear();
+        }
+    }
+
+    /// <summary>
     /// Who is told each stage of <paramref name="asking"/>'s admission here: the run's watch, where it has one; the machine
     /// that dispatched this run to this host, by a note (<see cref="AdmissionNote"/>) - one line of JSON
     /// (<see cref="NotedAdmission"/>) - which its own watch is told; <see langword="null"/> where neither asks.
@@ -1666,6 +1758,16 @@ public sealed class LegRunService(
         // harness exists to prevent, wearing a green colour.
         if (leg.Dispatched && request.Here is null)
         {
+            // The process slots a leg in a WSL distribution runs its shards under, which nothing there can ask for.
+            using var slots = await ShardSlotsAsync(context, leg, request, runId, ledger, cancellationToken).ConfigureAwait(false);
+
+            if (slots.Refusal is { } refusal)
+            {
+                return Ended(leg, LegVerdict.NotAdmitted, refusal, started);
+            }
+
+            leg = leg with { ShardsAtOnce = slots.Held ?? request.ShardsAtOnce };
+
             // What one dispatched leg is given of its own, after the command's own options, and what reads the notes its
             // host writes while it runs: asked of it alone, here, once - no other leg is asked for.
             var own = request.RemoteArgumentsOf?.Invoke(leg) ?? [];
@@ -1759,6 +1861,7 @@ public sealed class LegRunService(
                     // Each unit by the reading the leg's work began by, should the machine's settings file be put wrong as it runs.
                     AdmitUnit = (unit, admitted) => AskAsync(context, runsAs, request, runId, ledger, $"{runsAs.Name}/{unit.Unit}", unit, runsAs.AdmittedBy, admitted),
                     Progress = message => ledger.Transition(runsAs.Name, message),
+                    ShardsAtOnce = _origin.Dispatched?.ShardsAtOnce ?? request.ShardsAtOnce,
                     DeveloperEnvironment = setUp?.Fact,
                     KeepGoing = request.KeepGoing,
                 },

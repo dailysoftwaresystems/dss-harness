@@ -39,7 +39,7 @@ public static class HostAgentProtocol
     /// and its own version. With the number left as it was, the same host refuses the request over
     /// whichever field it happens not to know, which says nothing about why.
     /// </remarks>
-    public const int Version = 16;
+    public const int Version = 17;
 
     /// <summary>
     /// How often, in seconds, the machine that asked writes <see cref="BeatLine"/> on the input it holds open while a run
@@ -525,6 +525,14 @@ public sealed class HostAgentRequest
     public int? Priority { get; init; }
 
     /// <summary>
+    /// How many shards of the leg's tests may run beside each other there, at least one: as many as the run lets run at
+    /// once and, for a leg of a WSL distribution, as many as the machine that asked holds process slots for, since nothing
+    /// asks for one there. Run only; <see langword="null"/> where neither says.
+    /// </summary>
+    /// <remarks>Carried beside the command, as its run is, for the same reason.</remarks>
+    public int? ShardsAtOnce { get; init; }
+
+    /// <summary>
     /// For a leg of a WSL distribution, the drive of the machine that asked where WSL keeps the distribution's disk, as that
     /// machine names it - <c>C:\</c> - which the leg's build fills as the disk grows, and which the distribution's own room
     /// does not show: the leg holds its build to the floor on it through the drive's mount there. Run only;
@@ -654,6 +662,7 @@ public sealed record Dispatch
     private Dispatch(
         RunId? runId,
         int? priority,
+        int? shardsAtOnce,
         string? diskImageDrive,
         string? nonce,
         Configuration.AdmissionSettings? machineAdmission,
@@ -661,6 +670,7 @@ public sealed record Dispatch
     {
         RunId = runId;
         Priority = priority;
+        ShardsAtOnce = shardsAtOnce;
         DiskImageDrive = diskImageDrive;
         Nonce = nonce;
         MachineAdmission = machineAdmission;
@@ -683,6 +693,12 @@ public sealed record Dispatch
     public int? Priority { get; }
 
     /// <summary>
+    /// How many shards of the leg's tests may run beside each other here - see
+    /// <see cref="HostAgentRequest.ShardsAtOnce"/>; <see langword="null"/> where nothing was carried.
+    /// </summary>
+    public int? ShardsAtOnce { get; }
+
+    /// <summary>
     /// For a leg of a WSL distribution, the drive of that machine where WSL keeps the distribution's disk - see
     /// <see cref="HostAgentRequest.DiskImageDrive"/> - and never a blank one; <see langword="null"/> where none was named.
     /// </summary>
@@ -703,12 +719,13 @@ public sealed record Dispatch
     /// <summary>
     /// What <paramref name="request"/> says of the command it asks for, read as strictly as anywhere else: its run as a run
     /// id, which a leg here records its heavy-leg slot under, its run's priority as one a run may have, which a leg here
-    /// asks the dispatch queue at, and its drive as one named, which a leg here holds its build to the floor on.
+    /// asks the dispatch queue at, its shards at once as a count of at least one, and its drive as one named, which a leg
+    /// here holds its build to the floor on.
     /// </summary>
     /// <param name="request">A run request.</param>
     /// <exception cref="HarnessException">
-    /// The request names its run by what is no run id, its run's priority below the least a run has, or a blank drive:
-    /// refused, and nothing it asks for runs.
+    /// The request names its run by what is no run id, its run's priority below the least a run has, its shards at once
+    /// below one, or a blank drive: refused, and nothing it asks for runs.
     /// </exception>
     public static Dispatch Of(HostAgentRequest request)
     {
@@ -730,6 +747,13 @@ public sealed record Dispatch
                 string.Create(CultureInfo.InvariantCulture, $"the request names its run's priority as {priority}, below the least a run has, {DispatchOrder.LeastPriority}"));
         }
 
+        if (request.ShardsAtOnce is { } shards && shards < 1)
+        {
+            throw new HarnessException(
+                HarnessExit.UsageError,
+                string.Create(CultureInfo.InvariantCulture, $"the request names its leg's shards at once as {shards}, and at least one always may run"));
+        }
+
         if (request.DiskImageDrive is { } drive && string.IsNullOrWhiteSpace(drive))
         {
             throw new HarnessException(HarnessExit.UsageError, "the request names a blank drive as where WSL keeps the distribution's disk");
@@ -744,6 +768,7 @@ public sealed record Dispatch
         return new Dispatch(
             run,
             request.Priority,
+            request.ShardsAtOnce,
             request.DiskImageDrive,
             request.Nonce,
             request.MachineAdmission,

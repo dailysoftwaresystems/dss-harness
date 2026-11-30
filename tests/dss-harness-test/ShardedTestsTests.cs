@@ -1,0 +1,905 @@
+using DssHarness.Core.Build;
+using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
+using DssHarness.Core.Runs;
+using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// A leg's tests run in shards as one run: each shard is a process of its own over the units it was dealt, what it
+/// reported is held to them, and the leg has one verdict, one count, one digest and one line that keeps each shard.
+/// </summary>
+public sealed class ShardedTestsTests
+{
+    private const string Leg = "win-msvc-release";
+    private const string Fixture = "corpus/sample.txt";
+
+    /// <summary>
+    /// Every unit runs in exactly one shard, each shard a process of its own with its own results directory and log, and
+    /// the leg passes with the tests of all of them counted together. Its line keeps the split and what each shard was
+    /// dealt, and its one test phase took as long as the slowest shard.
+    /// </summary>
+    [Fact]
+    public async Task EachUnitRunsInOneShard_AndTheLegIsOneRunOfThemAll()
+    {
+        using var kit = new Kit(Units(("A", 3), ("B", 2), ("C", 2), ("D", 1)));
+
+        kit.Takes = shard => TimeSpan.FromSeconds(shard == "s2of3" ? 9 : 4);
+
+        var result = await kit.RunAsync(new ShardSplit(3));
+
+        Assert.Equal((LegVerdict.Passed, string.Empty), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal(8, result.Entry.TestCount);
+        Assert.Equal(
+            ["s1of3: A.1 A.2 A.3", "s2of3: B.1 B.2 D.1", "s3of3: C.1 C.2"],
+            kit.Ran.Order(StringComparer.Ordinal));
+        Assert.Equal(
+            new LegShards(3, null, 4, [new(1, 3, 1, 3, 4, "passed"), new(2, 3, 2, 3, 9, "passed"), new(3, 3, 1, 2, 4, "passed")]),
+            result.Entry.Shards);
+        Assert.Equal([new PhaseRecord("test", TimeSpan.FromSeconds(9), false)], result.Entry.Phases);
+        Assert.Equal(TimeSpan.FromSeconds(9), result.Entry.CommandTime);
+        Assert.Equal(
+            ["test.list.log", "test.s1of3.log", "test.s2of3.log", "test.s3of3.log"],
+            Directory.GetFiles(Path.Combine(kit.Records, Leg), "*.log").Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            ["list", "s1of3", "s2of3", "s3of3"],
+            Directory.GetDirectories(Path.Combine(kit.Records, Leg, "results", "test")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Null(result.Entry.TailPhase);
+    }
+
+    /// <summary>
+    /// A leg whose units make fewer shards than were asked for runs one for each, named for how many there are, and its
+    /// line says so: a count of shards is a bound, not a promise.
+    /// </summary>
+    [Fact]
+    public async Task FewerUnitsThanShards_RunInOneShardEach_AndTheLineSaysSo()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        var result = await kit.RunAsync(new ShardSplit(8));
+
+        Assert.Equal(["s1of2: A.1", "s2of2: B.1"], kit.Ran.Order(StringComparer.Ordinal));
+        Assert.Equal("2 shard(s) of the 8 asked for: its 2 unit(s) can be dealt to no more", result.Entry.Shards!.Describe());
+    }
+
+    /// <summary>
+    /// A shard's results that lack a test it was dealt are red, though its runner exited 0: the unit is named, whole in the
+    /// line's list and the shard's own, and so is each unit a theory reported too few rows of.
+    /// </summary>
+    [Fact]
+    public async Task AShardThatReportedFewerTestsThanItWasDealt_IsRed_ItsUnitsNamed()
+    {
+        TestUnit theory = new("T", [new("T.rows", "1"), new("T.rows", "2"), new("T.rows", "3")]);
+        using var kit = new Kit([.. Units(("A", 2), ("B", 2)), theory]);
+
+        kit.Reports = (_, tests) => tests.Except(["B.2"]).Where((test, at) => test != "T.rows" || at != tests.ToList().LastIndexOf("T.rows"));
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+        var shard = Assert.Single(result.Entry.Shards!.Ran, shard => shard.Verdict == "failed" && shard.Index == 2);
+
+        Assert.Equal(
+            (LegVerdict.Failed, "test.s1of2 exited 0: it did not report 1 of the 1 unit(s) it was dealt whole: T"),
+            (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal(["T"], result.Entry.Named);
+        Assert.Equal("test.s2of2 exited 0: it did not report 1 of the 2 unit(s) it was dealt whole: B", shard.Detail);
+        Assert.Equal(["B"], shard.Unreported);
+        Assert.Equal("test.s1of2", result.Entry.TailPhase);
+        Assert.NotEmpty(result.Entry.LogTail);
+    }
+
+    /// <summary>
+    /// A shard that crashed part-way says both how it ended and every unit it never reported, and one that wrote no report,
+    /// or one that cannot be read, is red for that too: what it ran cannot be told.
+    /// </summary>
+    [Theory]
+    [InlineData("crash", 139, "test.s1of1 exited 139; it did not report 2 of the 3 unit(s) it was dealt whole: B, C")]
+    [InlineData("none", 0, "test.s1of1 exited 0: of test.s1of1, it wrote no report of the tests it ran; it did not report 3 of the 3 unit(s) it was dealt whole: A, B, C")]
+    [InlineData("torn", 0, "test.s1of1 exited 0: of test.s1of1, its report 'report.xml' could not be read whole: ")]
+    public async Task AShardThatCrashed_OrWroteNoWholeReport_IsRed_SayingWhatItNeverReported(string how, int exit, string detail)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)));
+
+        // Three units that run as one, so one shard holds them all whatever was asked for.
+        kit.Strategy.Together = "one";
+        kit.Exits = _ => exit;
+        kit.Reports = (_, tests) => how == "crash" ? tests.Take(1) : tests;
+        kit.Written = report => how switch
+        {
+            "none" => null,
+            "torn" => report[..report.IndexOf("</testsuite>", StringComparison.Ordinal)],
+            _ => report,
+        };
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(LegVerdict.Failed, result.Entry.Verdict);
+        Assert.StartsWith(detail, result.Entry.Detail, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The leg is as its worst shard, and among those that failed, as the first a bound stopped: that one is why the rest
+    /// of the story is missing. Its own log stands for the leg.
+    /// </summary>
+    [Fact]
+    public async Task AShardABoundStopped_NamesTheLegsVerdict_AheadOfOneThatMerelyFailed()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)));
+
+        kit.Exits = shard => shard == "s1of3" ? 1 : 0;
+        kit.TimesOut = shard => shard is "s2of3" or "s3of3";
+
+        var result = await kit.RunAsync(new ShardSplit(3));
+
+        Assert.Equal((LegVerdict.Failed, "test.s2of3 passed its own wall-clock bound and was stopped"), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal("test.s2of3", result.Entry.TailPhase);
+        Assert.Equal(["failed", "failed", "failed"], result.Entry.Shards!.Ran.Select(shard => shard.Verdict));
+    }
+
+    /// <summary>
+    /// The red shards' findings are one digest, each failure with the shard that ran it, over the whole of each - its
+    /// declared results read from its own directory. Ranges of the log stay only where the log is the one that stands for
+    /// the leg: a range of another shard's lines would be read in it. A count no shard said is no count.
+    /// </summary>
+    [Fact]
+    public async Task TheShardsDigests_AreOneDigest_EachFailureKeepingItsShard()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)));
+
+        kit.Exits = shard => shard == "s2of3" ? 0 : 1;
+        kit.Lines = shard => [$"1/1 Test #7: in_{shard} ...***Failed  0.03 sec"];
+        kit.Program = "ctest";
+
+        var result = await kit.RunAsync(new ShardSplit(3));
+
+        Assert.Equal(
+            [("in_s1of3", (1, 3), true), ("in_s3of3", (3, 3), false)],
+            result.Entry.Digest!.Failures.Select(failure => (failure.Id, failure.Shard!.Value, failure.Log is not null)));
+        Assert.Equal((2, "test.s1of3"), (result.Entry.Digest.Failed, result.Entry.TailPhase));
+        Assert.Null(result.Entry.TestCount);
+    }
+
+    /// <summary>
+    /// Run alone, a shard is the one every machine that runs one of them deals it as: by counts, whatever this machine once
+    /// timed, and named of as many as were asked for. It is one process, whatever else the leg's tests are.
+    /// </summary>
+    [Fact]
+    public async Task OneShardAlone_IsDealtByCountsAlone_AndRunsNothingElse()
+    {
+        using var kit = new Kit(Units(("A", 3), ("B", 2), ("C", 1)));
+
+        // Timed, C would be a shard of its own; by counts, it is dealt to the lighter of two.
+        new TestCosts(kit.Harness.FileSystem, kit.Harness.Output, TestCosts.PathFor(kit.Records)).Keep(Leg, new Dictionary<string, double> { ["A"] = 1, ["B"] = 1, ["C"] = 90 });
+        kit.Times = _ => null;
+
+        var alone = await kit.RunAsync(new ShardSplit(2, 2));
+
+        Assert.Equal(["s2of2: B.1 B.2 C.1"], kit.Ran);
+        Assert.Equal(new LegShards(2, 2, 3, [new(2, 2, 2, 3, 4, "passed")]), alone.Entry.Shards);
+        Assert.Equal("shard 2 of 2, 2 unit(s) of its 3", alone.Entry.Shards!.Describe());
+
+        kit.Ran.Clear();
+
+        await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(["s1of2: C.1", "s2of2: A.1 A.2 A.3 B.1 B.2"], kit.Ran.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A shard that would hold no unit, and tests that make none, run nothing and fail the leg saying so: green would say
+    /// its tests passed.
+    /// </summary>
+    [Theory]
+    [InlineData(2, 4, 3, "shard 3 of 4 holds none of the leg's 2 unit(s), which are dealt to 2 shard(s) at most. No test was run: give --shards 2 or fewer.")]
+    [InlineData(0, 4, null, "a runner of the test's own listed no test of the leg's build that its command chooses, so no shard has any. No test was run.")]
+    public async Task AnEmptyShard_OrNoUnitAtAll_RunsNothing_AndFailsTheLeg(int units, int shards, int? shard, string refusal)
+    {
+        using var kit = new Kit([.. Units(("A", 1), ("B", 1)).Take(units)]);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => kit.RunAsync(new ShardSplit(shards, shard)));
+
+        Assert.Equal((HarnessExit.CommandFailed, refusal), (refused.ExitCode, refused.Message));
+        Assert.Empty(kit.Ran);
+    }
+
+    /// <summary>
+    /// What each unit took is kept beside the runs, from what its shard reported of its tests, and deals the next run: never
+    /// of a unit that was not reported whole or is not timed, whose last time stands, and never in the place of another
+    /// leg's. The record is no run's, so a run directory's removal leaves it.
+    /// </summary>
+    [Fact]
+    public async Task EachUnitsTime_IsKept_AndDealsTheNextRun()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 2), ("C", 1), ("D", 1)));
+        var path = TestCosts.PathFor(kit.Records);
+        var costs = new TestCosts(kit.Harness.FileSystem, kit.Harness.Output, path);
+
+        costs.Keep("other-leg", new Dictionary<string, double> { ["A"] = 5 });
+        costs.Keep(Leg, new Dictionary<string, double> { ["C"] = 33 });
+        kit.Times = test => test switch { "A.1" => "60", "B.1" => "2", "B.2" => "3", "D.1" => null, _ => "1" };
+        kit.Reports = (_, tests) => tests.Except(["C.1"]);
+
+        await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(Path.Combine(Path.GetDirectoryName(kit.Records)!, "test-costs.json"), path);
+        Assert.Equal(new Dictionary<string, double> { ["A"] = 60, ["B"] = 5, ["C"] = 33 }, costs.Of(Leg));
+        Assert.Equal(new Dictionary<string, double> { ["A"] = 5 }, costs.Of("other-leg"));
+
+        kit.Ran.Clear();
+        kit.Reports = (_, tests) => tests;
+
+        await kit.RunAsync(new ShardSplit(2));
+
+        // D, never timed, weighs its test and itself at what the others took for each of theirs: 28 seconds.
+        Assert.Equal(["s1of2: A.1 B.1 B.2", "s2of2: C.1 D.1"], kit.Ran.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>A record of times that cannot be read, or kept, is said and fails nothing: the shards are dealt by counts.</summary>
+    [Fact]
+    public async Task CostsThatCannotBeReadOrKept_AreSaid_AndFailNothing()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+        var path = TestCosts.PathFor(kit.Records);
+
+        Directory.CreateDirectory(path);
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(LegVerdict.Passed, result.Entry.Verdict);
+        Assert.Contains($"how long its tests' units took, '{path}', could not be read: ", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+        Assert.Contains($"How long the units of a leg's tests took, '{path}',", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A runner that cannot list its tests is given its own split, one process a shard, and nothing is dealt, counted or
+    /// timed by unit: its line says the runner split them.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "3 shard(s), as its runner splits its tests")]
+    [InlineData(2, "shard 2 of 3, as its runner splits its tests")]
+    public async Task ARunnerThatListsNothing_IsGivenItsOwnSplit(int? shard, string said)
+    {
+        using var kit = new Kit(Units(("A", 1)));
+
+        kit.Strategy.Lists = false;
+        kit.Reports = (_, _) => [];
+
+        var result = await kit.RunAsync(new ShardSplit(3, shard));
+
+        Assert.Equal(LegVerdict.Passed, result.Entry.Verdict);
+        Assert.Equal(shard is { } only ? [$"s{only}of3: --split={only}/3"] : ["s1of3: --split=1/3", "s2of3: --split=2/3", "s3of3: --split=3/3"], kit.Ran.Order(StringComparer.Ordinal));
+        Assert.Equal((said, (int?)null), (result.Entry.Shards!.Describe(), result.Entry.Shards.Units));
+        Assert.False(File.Exists(TestCosts.PathFor(kit.Records)));
+    }
+
+    /// <summary>
+    /// A unit its runner lists no tests of - a file - is reported by any one test its report says is that unit's, and is
+    /// named where none is.
+    /// </summary>
+    [Fact]
+    public async Task AUnitOfNoListedTests_IsReportedByAnyTestOfIt()
+    {
+        using var kit = new Kit([new("a.spec", []), new("b.spec", [])]);
+
+        kit.Strategy.UnitOf = test => test.Split('>')[0];
+        kit.Reports = (_, units) => units.Contains("a.spec") ? ["a.spec>first", "a.spec>second"] : ["elsewhere>other"];
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal("test.s2of2 exited 0: it did not report 1 of the 1 unit(s) it was dealt whole: b.spec", result.Entry.Detail);
+        Assert.Equal(new LegShard(1, 2, 1, null, 4, "passed"), result.Entry.Shards!.Ran[0]);
+    }
+
+    /// <summary>
+    /// A shard whose units one process could not be given runs as many, in turn, each with its own results directory and
+    /// log: none of the units is left out, its time is all of theirs, and a process that failed makes it red.
+    /// </summary>
+    [Fact]
+    public async Task AShardOfSeveralProcesses_RunsEveryUnit_OneProcessAfterAnother()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1), ("D", 1), ("E", 1)));
+
+        kit.Strategy.Most = 2;
+        kit.Strategy.Together = "one";
+        kit.Exits = process => process == "s1of1.2" ? 3 : 0;
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(["s1of1: A.1 B.1", "s1of1.2: C.1 D.1", "s1of1.3: E.1"], kit.Ran);
+        Assert.Equal(1, kit.Peak);
+        Assert.Equal((5, 12d, "failed"), (result.Entry.TestCount ?? -1, result.Entry.Shards!.Ran[0].Seconds, result.Entry.Shards.Ran[0].Verdict));
+        Assert.Equal(("test.s1of1.2 exited 3", "test.s1of1.2"), (result.Entry.Detail, result.Entry.TailPhase));
+        Assert.True(File.Exists(Path.Combine(kit.Records, Leg, "test.s1of1.3.log")));
+    }
+
+    /// <summary>
+    /// A unit that must run alone runs once every other unit of every shard has ended, with no other process of the leg's
+    /// tests beside it and no slot held while it waits; where only one shard is run here, its own runner keeps it apart.
+    /// </summary>
+    [Fact]
+    public async Task AUnitThatMustRunAlone_RunsOnceEveryOtherShardsUnitsEnded()
+    {
+        TestUnit serial = new("Serial", [new("Serial.1", "1")]) { Alone = true };
+        TestUnit second = new("Zerial", [new("Zerial.1", "1")]) { Alone = true };
+        using var kit = new Kit([.. Units(("A", 2), ("B", 2)), serial, second]);
+
+        kit.Meet(2);
+        kit.Admit = kit.Admitted;
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(LegVerdict.Passed, result.Entry.Verdict);
+        Assert.Equal(["s1of2: A.1 A.2", "s2of2: B.1 B.2"], kit.Ran.Take(2).Order(StringComparer.Ordinal));
+        Assert.Equal(["s1of2.2: Serial.1", "s2of2.2: Zerial.1"], kit.Ran.Skip(2));
+        Assert.Equal([1, 1], kit.Beside.Skip(2));
+        Assert.Equal([2, 2, 1, 1], kit.SlotsBeside.OrderByDescending(held => held));
+
+        kit.Ran.Clear();
+
+        await kit.RunAsync(new ShardSplit(2, 1));
+
+        Assert.Equal(["s1of2: A.1 A.2 Serial.1"], kit.Ran);
+    }
+
+    /// <summary>
+    /// Each shard asks its machine for a process unit of its own, named for it, before its first process starts, and gives
+    /// it back as its last ends - never held over the listing, the reading of what it reported, or another shard.
+    /// </summary>
+    [Fact]
+    public async Task EachShardHoldsAProcessSlot_OnlyWhileItsProcessesWork()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)));
+
+        kit.Admit = kit.Admitted;
+        kit.Meet(3);
+
+        await kit.RunAsync(new ShardSplit(3));
+
+        Assert.Equal(
+            [("s1of3", DispatchClassName.Process, true), ("s2of3", DispatchClassName.Process, true), ("s3of3", DispatchClassName.Process, true)],
+            kit.Asked.OrderBy(unit => unit.Unit, StringComparer.Ordinal).Select(unit => (unit.Unit, unit.Class, unit.Waits)));
+        Assert.Equal((0, 0), (kit.SlotsAtListing, kit.Slots));
+        Assert.Equal([3, 3, 3], kit.SlotsBeside);
+    }
+
+    /// <summary>
+    /// A shard its machine did not take never starts, and its line says why: it is not-admitted with every unit it was
+    /// dealt, while the others run, and the leg is red by it.
+    /// </summary>
+    [Fact]
+    public async Task AShardTheMachineDidNotTake_NeverStarts_AndTheOthersRun()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Admit = (unit, token) => unit.Unit == "s2of2" ? Kit.Refused("no slot came free") : kit.Admitted(unit, token);
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(["s1of2: A.1"], kit.Ran);
+        Assert.Equal((LegVerdict.NotAdmitted, "s2of2: no slot came free"), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal(["passed", "not-admitted"], result.Entry.Shards!.Ran.Select(shard => shard.Verdict));
+        Assert.Equal(["B"], result.Entry.Shards.Ran[1].Unreported);
+
+        kit.Admit = (_, _) => Kit.Refused("none did");
+
+        var none = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal((LegVerdict.NotAdmitted, "s1of2: none did"), (none.Entry.Verdict, none.Entry.Detail));
+        Assert.Null(none.Phase);
+        Assert.Empty(none.Entry.Phases);
+    }
+
+    /// <summary>
+    /// No more shards run beside each other than the run allows, whatever the machine would take, and the leg's cores are
+    /// shared out between those that may: four processes each on every core would be four times what the leg was given.
+    /// </summary>
+    [Theory]
+    [InlineData(null, 4, 1)]
+    [InlineData(2, 2, 3)]
+    [InlineData(1, 1, 6)]
+    public async Task NoMoreShardsRunAtOnceThanTheRunAllows_AndTheyShareItsCores(int? allowed, int peak, int cores)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1), ("D", 1)));
+
+        kit.AtOnce = allowed;
+        kit.Meet(peak);
+
+        await kit.RunAsync(new ShardSplit(4));
+
+        Assert.Equal(peak, kit.Peak);
+        Assert.Equal([cores], kit.Cores.Distinct());
+    }
+
+    /// <summary>
+    /// The tree is held to one reading from before the tests are listed until the last shard ends: a file they read that
+    /// moves as they are listed, or as the last shard runs, moved under the leg.
+    /// </summary>
+    [Theory]
+    [InlineData("list")]
+    [InlineData("s3of3")]
+    public async Task AFileThatMovesWhileAnyShardOrTheListingRuns_MovesUnderTheLeg(string during)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)));
+
+        kit.AtOnce = 1;
+        kit.During = name =>
+        {
+            if (name == during)
+            {
+                File.WriteAllText(Path.Combine(kit.Tree, Fixture), $"changed during {name}");
+            }
+        };
+
+        var result = await kit.RunAsync(new ShardSplit(3));
+
+        Assert.Equal(LegVerdict.InputsMoved, result.Entry.Verdict);
+        Assert.Equal(3, kit.Ran.Count);
+        Assert.Equal(["passed", "passed", "passed"], result.Entry.Shards!.Ran.Select(shard => shard.Verdict));
+    }
+
+    /// <summary>
+    /// A shard that cannot go on - its program would not start - ends the others and is what the leg fails with, every slot
+    /// given back: a failure of the tool is never the cancellation it caused elsewhere.
+    /// </summary>
+    [Fact]
+    public async Task AShardThatCannotStart_StopsTheOthers_AndEverySlotIsGivenBack()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)));
+
+        kit.Admit = kit.Admitted;
+        kit.Meet(3);
+        kit.Throws = shard => shard == "s3of3" ? new ProgramStartException("suite", "it would not start") : null;
+        kit.WaitsForItsEnd = shard => shard != "s3of3";
+
+        var failed = await Assert.ThrowsAsync<ProgramStartException>(() => kit.RunAsync(new ShardSplit(3)));
+
+        Assert.Contains("it would not start", failed.Message, StringComparison.Ordinal);
+        Assert.Equal((0, 3), (kit.Slots, kit.SlotsBeside.Max()));
+    }
+
+    /// <summary>A run stopped as its shards work ends each of them, and gives every slot back.</summary>
+    [Fact]
+    public async Task ARunStoppedAsItsShardsWork_GivesEverySlotBack()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+        using var stopping = new CancellationTokenSource();
+
+        kit.Admit = kit.Admitted;
+        kit.Meet(2);
+        kit.WaitsForItsEnd = _ => true;
+        kit.Together = stopping.Cancel;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => kit.RunAsync(new ShardSplit(2), stopping.Token));
+
+        Assert.Equal((0, 2), (kit.Slots, kit.SlotsBeside.Max()));
+    }
+
+    /// <summary>
+    /// Tests no strategy serves, and tests whose strategy says they cannot be split as their command runs them, are refused
+    /// before the leg is built, saying why and what shards are for, with nothing asked of the runner.
+    /// </summary>
+    [Fact]
+    public void TestsNoStrategySplits_AreRefusedBeforeTheBuild()
+    {
+        using var kit = new Kit(Units(("A", 1)));
+        using var elsewhere = new Kit(Units(("A", 1))) { Program = "pytest" };
+
+        kit.Strategy.Cannot = "its args choose them again";
+
+        var cannot = Assert.Throws<HarnessException>(() => kit.Check(new ShardSplit(2)));
+        var unserved = Assert.Throws<HarnessException>(() => elsewhere.Check(new ShardSplit(2)));
+        var shipped = Assert.Throws<HarnessException>(() => elsewhere.Check(new ShardSplit(2), strategies: null));
+
+        Assert.Equal(
+            (HarnessExit.UsageError,
+                $"Leg '{Leg}' cannot run its tests in shards, so nothing was run: its args choose them again. Change its test settings, or run its tests without --shards."),
+            (cannot.ExitCode, cannot.Message));
+        Assert.Equal(
+            (HarnessExit.UsageError,
+                $"Leg '{Leg}' runs its tests with 'pytest', whose tests no shard strategy of this build can split, so nothing was run. "
+                + "Shards are for a runner of the test's own: run its tests without --shards."),
+            (unserved.ExitCode, unserved.Message));
+        Assert.Contains(
+            "Shards are for ctest, dotnet test on Microsoft.Testing.Platform, dotnet test on VSTest, xUnit v3's own executable: ",
+            shipped.Message,
+            StringComparison.Ordinal);
+
+        elsewhere.Check(split: null);
+        Assert.Empty(kit.Ran.Concat(elsewhere.Ran));
+        Assert.Equal((0, 0), (kit.Started, elsewhere.Started));
+    }
+
+    /// <summary>
+    /// What a strategy asks its runner is run as the tests are - their environment, their directory - with each stream kept
+    /// whole and apart, and logged beside the shards; one a bound stops fails the leg with no test run.
+    /// </summary>
+    [Fact]
+    public async Task TheListing_IsAskedAsTheTestsStart_ItsStreamsApart_AndABoundThatStopsItFailsTheLeg()
+    {
+        using var kit = new Kit(Units(("A", 1)));
+
+        kit.Listed = ["on output", new string('x', 70_000)];
+        kit.ListedErrors = ["on error"];
+
+        await kit.RunAsync(new ShardSplit(2));
+
+        var answer = Assert.IsType<ShardAnswer>(kit.Strategy.Answer);
+
+        Assert.Equal((0, $"on output\n{new string('x', 70_000)}\n", "on error\n"), (answer.ExitCode, answer.Output, answer.Error));
+        Assert.Equal(("the leg", kit.Tree), (kit.ListedIn!.Environment["FROM"], kit.ListedIn.WorkingDirectory));
+
+        kit.Ran.Clear();
+        kit.TimesOut = name => name == "list";
+
+        var stopped = await Assert.ThrowsAsync<HarnessException>(() => kit.RunAsync(new ShardSplit(2)));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed, "test.list passed its own wall-clock bound and was stopped, as it listed the leg's tests. No test was run."),
+            (stopped.ExitCode, stopped.Message));
+        Assert.Empty(kit.Ran);
+    }
+
+    /// <summary>What may be asked: from 1 to 64 shards, one of them alone only as one of them, and no set-ups of their own yet.</summary>
+    [Theory]
+    [InlineData(0, null, false, "--shards must be an integer from 1 to 64, found 0.")]
+    [InlineData(65, null, false, "--shards must be an integer from 1 to 64, found 65.")]
+    [InlineData(null, 1, false, "--shard says which of --shards is run, so give --shards with it.")]
+    [InlineData(4, 0, false, "--shard must be one of the 4 shard(s) --shards gives, from 1 to 4, found 0: no unit is ever in another.")]
+    [InlineData(4, 5, false, "--shard must be one of the 4 shard(s) --shards gives, from 1 to 4, found 5: no unit is ever in another.")]
+    [InlineData(null, null, true, "--isolated-shards says how --shards share their leg's set-ups, so it is given only with --shards.")]
+    [InlineData(4, null, true, "--isolated-shards is not supported yet: every shard of a leg runs over the one instance of each of its set-ups, so leave it out.")]
+    public void WhatIsNoSplit_IsRefused_SayingWhy(int? shards, int? shard, bool isolated, string refusal)
+    {
+        var refused = Assert.Throws<HarnessException>(() => ShardSplit.Of(shards, shard, isolated));
+
+        Assert.Equal((HarnessExit.UsageError, refusal), (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>One shard, and none asked for, is no split: the leg's tests run as they do without it.</summary>
+    [Fact]
+    public void OneShard_IsNoSplit()
+    {
+        Assert.Equal([null, null, null], new[] { ShardSplit.Of(null, null, false), ShardSplit.Of(1, null, false), ShardSplit.Of(1, 1, false) });
+        Assert.Equal((new ShardSplit(2), new ShardSplit(64, 64)), (ShardSplit.Of(2, null, false)!, ShardSplit.Of(64, 64, false)!));
+    }
+
+    /// <summary>A host that runs the leg is asked for the same split: its count, and the shard alone where one was.</summary>
+    [Fact]
+    public void AHost_IsGivenTheSplit()
+    {
+        Assert.Equal(["--time", "--shards", "8"], TestService.RemoteArguments([], [], [], skipBuild: false, time: true, new ShardSplit(8)));
+        Assert.Equal(["--no-build", "--shards", "8", "--shard", "3"], TestService.RemoteArguments([], [], [], skipBuild: true, time: false, new ShardSplit(8, 3)));
+        Assert.Empty(TestService.RemoteArguments([], [], [], skipBuild: false, time: false, split: null));
+    }
+
+    private static List<TestUnit> Units(params (string Name, int Tests)[] units)
+        => [.. units.Select(unit => new TestUnit(unit.Name, [.. Enumerable.Range(1, unit.Tests).Select(test => new ListedTest($"{unit.Name}.{test}", $"{test}"))]))];
+
+    /// <summary>
+    /// A leg whose runner is a double: it is asked for its listing and given units by a strategy of the test's own, and each
+    /// of its processes writes the report the test says.
+    /// </summary>
+    private sealed class Kit : IProcessRunner, IDisposable
+    {
+        private readonly TempDirectory _temp = new();
+        private readonly Lock _gate = new();
+        private int _running;
+        private int _meeting;
+        private TaskCompletionSource? _met;
+
+        public Kit(IReadOnlyList<TestUnit> units)
+        {
+            Strategy = new Splitting(units);
+            _temp.WriteFile(Fixture, "fixture");
+        }
+
+        public Splitting Strategy { get; }
+
+        public HarnessFactory Harness { get; } = new();
+
+        public string Tree => _temp.Path;
+
+        public string Records => _temp.Combine(".harness-config", "runs", "20260916-100000-0a1b2c3d");
+
+        public string Program { get; set; } = Splitting.Program;
+
+        public int? AtOnce { get; set; }
+
+        public Func<string, int> Exits { get; set; } = _ => 0;
+
+        public Func<string, bool> TimesOut { get; set; } = _ => false;
+
+        public Func<string, TimeSpan> Takes { get; set; } = _ => TimeSpan.FromSeconds(4);
+
+        public Func<string, IReadOnlyList<string>> Lines { get; set; } = _ => [];
+
+        public Func<string, IReadOnlyList<string>, IEnumerable<string>> Reports { get; set; } = (_, tests) => tests;
+
+        public Func<string, string?> Times { get; set; } = _ => "0.5";
+
+        public Func<string, string?> Written { get; set; } = report => report;
+
+        public Func<string, Exception?> Throws { get; set; } = _ => null;
+
+        public Func<string, bool> WaitsForItsEnd { get; set; } = _ => false;
+
+        /// <summary>Done as each process starts, and as the listing does.</summary>
+        public Action<string> During { get; set; } = _ => { };
+
+        /// <summary>Done once as many processes run beside each other as <see cref="Meet"/> says.</summary>
+        public Action Together { get; set; } = () => { };
+
+        public Func<UnitAdmission, CancellationToken, Task<Admission?>> Admit { get; set; } = (_, _) => Task.FromResult<Admission?>(null);
+
+        public IReadOnlyList<string> Listed { get; set; } = [];
+
+        public IReadOnlyList<string> ListedErrors { get; set; } = [];
+
+        public ProcessRequest? ListedIn { get; private set; }
+
+        public int Started { get; private set; }
+
+        /// <summary>Each process of the tests, in the order they started: its name, and what it was given.</summary>
+        public List<string> Ran { get; } = [];
+
+        /// <summary>How many of them ran, itself among them, as each ended.</summary>
+        public List<int> Beside { get; } = [];
+
+        /// <summary>The cores each was given.</summary>
+        public List<int> Cores { get; } = [];
+
+        public int Peak { get; private set; }
+
+        public List<UnitAdmission> Asked { get; } = [];
+
+        public int Slots { get; private set; }
+
+        public int SlotsAtListing { get; private set; }
+
+        /// <summary>How many slots were held as each process ran with as many beside it as it waits for.</summary>
+        public List<int> SlotsBeside { get; } = [];
+
+        /// <summary>Has each process wait for <paramref name="together"/> of them to run, so how many do is no accident of timing.</summary>
+        public void Meet(int together)
+        {
+            _meeting = together;
+            _met = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public Task<TestLegResult> RunAsync(ShardSplit split, CancellationToken? cancellationToken = null)
+            => Service([Strategy]).RunAsync(Config, Request(split), cancellationToken ?? TestContext.Current.CancellationToken);
+
+        public void Check(ShardSplit? split) => Service([Strategy]).Check(Config, Request(split));
+
+        public void Check(ShardSplit? split, IReadOnlyList<ITestShardStrategy>? strategies) => Service(strategies).Check(Config, Request(split));
+
+        /// <summary>Takes a unit, counting the slot it holds until it is given back.</summary>
+        public Task<Admission?> Admitted(UnitAdmission unit, CancellationToken cancellationToken)
+        {
+            lock (_gate)
+            {
+                Asked.Add(unit);
+                Slots++;
+            }
+
+            var queue = new MachineDispatchQueue(Harness.FileSystem, Harness.Output, Harness.Identity, _temp.Combine("queue", $"{Guid.NewGuid():N}.json"));
+            var place = queue.Ask("run", "test", unit.Unit, "local", Tree, null, 1, @class: unit.Class);
+
+            return Task.FromResult<Admission?>(Admission.Taken(place, new AdmissionFact(true, 0), TimeProvider.System, () =>
+            {
+                lock (_gate)
+                {
+                    Slots--;
+                }
+            }));
+        }
+
+        public static Task<Admission?> Refused(string why) => Task.FromResult<Admission?>(Admission.Refused(new AdmissionFact(false, 0), why));
+
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            Started++;
+
+            if (request.Arguments[^1] == Splitting.ListOption)
+            {
+                (ListedIn, SlotsAtListing) = (request, Slots);
+                During("list");
+
+                foreach (var line in Listed)
+                {
+                    request.OnOutputLine?.Invoke(line);
+                }
+
+                foreach (var line in ListedErrors)
+                {
+                    request.OnErrorLine?.Invoke(line);
+                }
+
+                return new ProcessResult(TimesOut("list") ? -1 : 0, string.Empty, string.Empty, TimeSpan.Zero, TimesOut("list"));
+            }
+
+            var results = request.Arguments[0];
+            var process = Path.GetFileName(results);
+            var given = request.Arguments[^1];
+            IReadOnlyList<string> tests = given.StartsWith("--split=", StringComparison.Ordinal) ? [] : await File.ReadAllLinesAsync(given, cancellationToken);
+
+            lock (_gate)
+            {
+                Ran.Add($"{process}: {(tests.Count == 0 ? given : string.Join(' ', tests))}");
+                Cores.Add(int.Parse(request.Environment["CORES"]!, System.Globalization.CultureInfo.InvariantCulture));
+                Peak = Math.Max(Peak, ++_running);
+
+                if (_running == _meeting)
+                {
+                    _met!.TrySetResult();
+                }
+            }
+
+            // Those that run beside others wait until as many as should are here; one that runs after they met waits for none.
+            if (_met is { } met)
+            {
+                await met.Task.WaitAsync(cancellationToken);
+            }
+
+            lock (_gate)
+            {
+                SlotsBeside.Add(Slots);
+            }
+
+            if (SlotsBeside.Count == _meeting)
+            {
+                Together();
+            }
+
+            try
+            {
+                During(process);
+
+                if (Throws(process) is { } thrown)
+                {
+                    throw thrown;
+                }
+
+                if (WaitsForItsEnd(process))
+                {
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                }
+
+                foreach (var line in (IEnumerable<string>)["suite output", .. Lines(process)])
+                {
+                    request.OnOutputLine?.Invoke(line);
+                }
+
+                var reported = Reports(process, tests).ToList();
+
+                if (Program == Splitting.Program)
+                {
+                    request.OnOutputLine?.Invoke($"ran {reported.Count} tests");
+                }
+
+                var cases = reported.Select(test => $"<testcase name=\"{System.Security.SecurityElement.Escape(test)}\"{(Times(test) is { } time ? $" time=\"{time}\"" : string.Empty)}/>\n");
+
+                if (Written($"<testsuites>\n<testsuite name=\"all\">\n{string.Concat(cases)}</testsuite>\n</testsuites>\n") is { } report)
+                {
+                    await File.WriteAllTextAsync(Path.Combine(results, "report.xml"), report, cancellationToken);
+                }
+
+                return new ProcessResult(TimesOut(process) ? -1 : Exits(process), string.Empty, string.Empty, Takes(process), TimesOut(process));
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    Beside.Add(_running);
+                    _running--;
+                }
+            }
+        }
+
+        public string? FindExecutable(string command) => command;
+
+        public void Dispose() => _temp.Dispose();
+
+        private static HarnessConfig Config { get; } = new()
+        {
+            Defaults = new HarnessDefaults { StallSeconds = 0, ProcessSampleSeconds = 0, TestCores = 6 },
+        };
+
+        private TestService Service(IReadOnlyList<ITestShardStrategy>? strategies)
+            => new(
+                new PhaseRunner(this, Harness.FileSystem, Harness.Output),
+                new InputFingerprint(Harness.FileSystem, Harness.Platform, Harness.Output),
+                new ProcessSampler(new QuietProcessTable(), Harness.Platform, Harness.Output),
+                Harness.FileSystem,
+                Harness.GitClient,
+                Harness.Output,
+                strategies);
+
+        private TestRequest Request(ShardSplit? split) => new()
+        {
+            Leg = Leg,
+            TreeRoot = Tree,
+            BuildDirectory = _temp.Combine("build", "x86_64-msvc-release"),
+            RunDirectory = Records,
+            LegSettings = new LegConfig
+            {
+                Os = PlatformNames.Windows,
+                Processor = PlatformNames.X64,
+                Config = "release",
+                Test = new TestConfig
+                {
+                    All = new TestInvocation
+                    {
+                        Runner = Program,
+                        Args = ["{resultsDir}"],
+                        CoresEnv = ["CORES"],
+                        Env = new Dictionary<string, string> { ["FROM"] = "the leg" },
+                        SuccessPattern = "suite output",
+                        CountPattern = @"ran (\d+) tests",
+                    },
+                },
+            },
+            PlatformKey = PlatformNames.Windows,
+            Inputs = [Fixture],
+            HostEnvironment = new Dictionary<string, string> { ["FROM"] = "from the host" },
+            Split = split,
+            ShardsAtOnce = AtOnce,
+            AdmitUnit = Admit,
+        };
+    }
+
+    /// <summary>A strategy of the test's own: units it is given, listed once its runner has answered, and given back in a file.</summary>
+    private sealed class Splitting(IReadOnlyList<TestUnit> units) : ITestShardStrategy
+    {
+        public const string Program = "suite";
+        public const string ListOption = "--list";
+
+        public string Runner => "a runner of the test's own";
+
+        public string Reports => "*.xml";
+
+        public string? Cannot { get; set; }
+
+        public bool Lists { get; set; } = true;
+
+        /// <summary>How many units one process is given at most.</summary>
+        public int Most { get; set; } = int.MaxValue;
+
+        /// <summary>What every unit must run together by, where the test says.</summary>
+        public string? Together { get; set; }
+
+        public Func<string, string> UnitOf { get; set; } = test => test;
+
+        public ShardAnswer? Answer { get; private set; }
+
+        public bool Matches(SplitTests tests) => tests.Invocation.Runner is Program or "ctest";
+
+        public string? Problem(SplitTests tests) => Cannot;
+
+        public async Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken)
+        {
+            Answer = await tests.Ask(tests.Command with { Arguments = [.. tests.Command.Arguments, ListOption] }, cancellationToken);
+
+            return Lists ? new TestListing([.. units.Select(unit => Together is null ? unit : unit with { Together = Together })]) : null;
+        }
+
+        public IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> chosen, Func<ShardRun> next)
+            => [.. chosen.Chunk(Most).Select(chunk =>
+            {
+                var run = next();
+
+                File.WriteAllLines(run.Given, chunk.SelectMany(unit => unit.Tests.Count == 0 ? [unit.Name] : unit.Tests.Select(test => test.Name)));
+
+                return run.With(run.Given);
+            })];
+
+        public ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run) => run.With($"--split={shard}/{shards}");
+
+        public IEnumerable<string> ListedAs(ReportedTest test) => [UnitOf(test.Full)];
+    }
+}
