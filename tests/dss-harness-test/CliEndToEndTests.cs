@@ -1983,6 +1983,50 @@ public sealed partial class CliEndToEndTests
     }
 
     /// <summary>
+    /// Each class a unit asks is held to what this machine's own settings file declares of it, whatever the config.json its
+    /// holders were admitted by says: the real binary reads both counts there.
+    /// </summary>
+    [Fact]
+    public async Task TheQueueCommand_SaysEachCountTheMachinesOwnSettingsFileDeclares()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var (environment, holds) = OwnUserState(temp);
+
+        await harness.InitializeHarnessAsync(temp.Path, token, new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Defaults = new HarnessDefaults { Admission = new AdmissionSettings { HeavyLegs = 1, Processes = 6 } },
+        });
+        temp.WriteFile(
+            Path.Combine(Path.GetDirectoryName(holds)!, MachineSettingsFile.FileNameFor(harness.Platform.MachineId.Id)),
+            """{ "admission": { "heavyLegs": 3, "processes": 2 } }""");
+
+        // A unit of each class holding a slot, admitted where the count was its config.json's: the count the machine
+        // declares now is the one that stands.
+        var slots = AdmissionKit.Slots(harness, Path.Combine(Path.GetDirectoryName(holds)!, MachineDispatchQueue.FileNameFor(harness.Platform.MachineId.Id)));
+        using var leg = slots.Ask("run-a", "test", "linux", "local", "/src/a", "debug", 1);
+        using var shard = slots.Ask("run-a", "test", "linux/s1of2", "local", "/src/a", "debug", 6, @class: DispatchClassName.Process);
+
+        Assert.True(slots.Look(leg).Holding);
+        Assert.True(slots.Look(shard).Holding);
+
+        var shown = await CliRunner.RunAsync(["queue", "--json", "-C", temp.Path], token, environment: environment);
+
+        Assert.True(shown.ExitCode == HarnessExit.Success, shown.StandardError + shown.StandardOutput);
+
+        using var document = JsonDocument.Parse(shown.StandardOutput);
+
+        Assert.Equal(
+            [("heavy", 3, 1), ("process", 2, 1)],
+            document.RootElement.GetProperty("queue").EnumerateArray().Take(2).Select(@class => (
+                @class.GetProperty("class").GetString(),
+                @class.GetProperty("capacity").GetInt32(),
+                @class.GetProperty("holding").GetArrayLength())));
+    }
+
+    /// <summary>
     /// An environment giving the CLI a directory of its own for this tool's state, below <paramref name="temp"/>, and the
     /// file it then keeps the hold between commands in: a test reaching a hold or a record never reaches the machine
     /// user's, nor another test's.

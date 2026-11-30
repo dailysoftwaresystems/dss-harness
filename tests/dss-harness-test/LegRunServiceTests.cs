@@ -2868,13 +2868,14 @@ public sealed class LegRunServiceTests
             return HostResults.Finished(command, 0);
         });
 
+        // A slot it waited for would be one nothing here ever gives back, so a wait for it fails here rather than hang the suite.
         var outcome = await OutcomeAsync(
             temp,
             harness,
             config,
             inspector,
             new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy, Split = shards is { } count ? new ShardSplit(count, shard) : null, ShardsAtOnce = atOnce },
-            hosts: hosts);
+            hosts: hosts).WaitAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal(Enumerable.Range(1, holds).Select(at => $"remote/shards.{at}"), during!);
