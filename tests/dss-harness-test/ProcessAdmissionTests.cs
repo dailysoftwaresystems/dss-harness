@@ -54,6 +54,24 @@ public sealed class ProcessAdmissionTests
     }
 
     /// <summary>
+    /// Where the machine's settings file declares no count, a process unit asks by its rule's processes, never by its heavy
+    /// legs: a machine that takes one leg at once and two processes takes two of that leg's shards.
+    /// </summary>
+    [Fact]
+    public async Task AProcessUnit_AsksByItsRulesProcesses_NeverByItsHeavyLegs()
+    {
+        using var machine = new Machine(heavy: null, processes: null);
+        var admission = AdmissionKit.Admission(machine.Queue, new ScriptedGauge(10), machine.Clock);
+        var request = AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1) with { Processes = 2 }, []) with { Class = DispatchClassName.Process, Waits = false };
+
+        using var first = await admission.AdmitAsync(request with { Leg = "linux/s1of3" }, TestContext.Current.CancellationToken);
+        using var second = await admission.AdmitAsync(request with { Leg = "linux/s2of3" }, TestContext.Current.CancellationToken);
+        using var third = await admission.AdmitAsync(request with { Leg = "linux/s3of3" }, TestContext.Current.CancellationToken);
+
+        Assert.Equal((true, true, false), (first.Fact.Admitted, second.Fact.Admitted, third.Fact.Admitted));
+    }
+
+    /// <summary>
     /// Process units are served by the fair order heavy legs are, each tenant charged for its own: a tenant whose shard
     /// holds the one slot waits with its second behind another tenant's first, which asked after it.
     /// </summary>
