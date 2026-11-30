@@ -24,6 +24,7 @@ using DssHarness.Core.Runners;
 using DssHarness.Core.Runs;
 using DssHarness.Core.SetUps;
 using DssHarness.Core.Sync;
+using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Tools;
 using DssHarness.Core.Worktrees;
 
@@ -2777,6 +2778,212 @@ public sealed class LegRunServiceTests
 
         Assert.Equal(["other"], AdmissionKit.Read(record).Select(entry => entry.Leg));
     }
+
+    /// <summary>
+    /// Each shard of a leg's tests takes a process slot of this machine, named for its leg and its shard, while its leg
+    /// keeps the one heavy slot it was admitted with; what a shard says as it waits names the shard, and its slot is free
+    /// for the next as it is given back.
+    /// </summary>
+    [Fact]
+    public async Task ALegsShards_TakeProcessSlots_WhileItHoldsItsOneHeavySlot()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = AdmissionRecord(temp);
+        var processes = MachineDispatchQueue.ProcessPathFor(record);
+        var held = new List<(string Heavy, string Processes)>();
+        var waits = 0;
+        Admission? second = null;
+
+        void Keep() => held.Add((Legs(record), Legs(processes)));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            Admitting(OneLeg(harness), local: new AdmissionSettings { HeavyLegs = 1, Processes = 2 }),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: false) { Workload = Heavy, Split = new ShardSplit(3) },
+            admission: AdmissionKit.Admission(harness, record, new ScriptedGauge(10), new ManualClock(), onWait: () =>
+            {
+                // The third shard waits once: the second then gives its slot back.
+                waits++;
+                second?.Dispose();
+            }),
+            workAsync: async (work, token) =>
+            {
+                Keep();
+                using var first = await work.AdmitUnit(new UnitAdmission("s1of3") { Class = DispatchClassName.Process }, token);
+                second = await work.AdmitUnit(new UnitAdmission("s2of3") { Class = DispatchClassName.Process }, token);
+                Keep();
+                using var third = await work.AdmitUnit(new UnitAdmission("s3of3") { Class = DispatchClassName.Process }, token);
+                Keep();
+
+                return new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.Passed };
+            });
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal([("native", ""), ("native", "native/s1of3,native/s2of3"), ("native", "native/s1of3,native/s3of3")], held);
+        Assert.Equal(1, waits);
+        Assert.Contains("test: native: s3of3: waits for one of this machine's 2 process slot(s) as tenant ", harness.StandardOutput.ToString(), StringComparison.Ordinal);
+        Assert.Equal(("", ""), (Legs(record), Legs(processes)));
+
+        static string Legs(string path) => string.Join(',', AdmissionKit.Read(path).Select(entry => entry.Leg));
+    }
+
+    /// <summary>
+    /// The shards of a leg in a WSL distribution run under process slots this machine holds from before it is dispatched
+    /// until it ends: one it waits for and then each other that is free, up to its shards - one where only one shard runs -
+    /// and its share of what the run lets run. The distribution is told how many, so no more run beside each other, and
+    /// every one is given back. A leg whose tests are not split holds none, and none is held where nothing is declared,
+    /// where the distribution is told the leg's share alone.
+    /// </summary>
+    [Theory]
+    [InlineData(4, null, null, 8, 0, 4, 4)]
+    [InlineData(4, null, null, 8, 6, 2, 2)]
+    [InlineData(4, null, null, 1, 0, 1, 1)]
+    [InlineData(4, 2, null, 8, 0, 1, 1)]
+    [InlineData(4, null, 3, 8, 0, 3, 3)]
+    [InlineData(null, null, 3, 8, 0, 0, null)]
+    [InlineData(4, null, 3, null, 0, 0, 3)]
+    [InlineData(4, null, null, null, 0, 0, null)]
+    public async Task AWslLegsShards_RunUnderTheProcessSlotsHeldHere(int? shards, int? shard, int? atOnce, int? capacity, int others, int holds, int? told)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = AdmissionRecord(temp);
+        var processes = MachineDispatchQueue.ProcessPathFor(record);
+        IReadOnlyList<string>? during = null;
+        int? sent = null;
+        var other = Enumerable.Range(1, others).Select(at => AdmissionKit.Holder(harness, $"other/s{at}of{others}", slots: 8)).ToArray();
+
+        AdmissionKit.Write(processes, other);
+
+        var (config, inspector) = InWsl(harness, capacity is { } allowed ? new AdmissionSettings { HeavyLegs = 1, Processes = allowed } : null);
+        var hosts = new ScriptedHostCommands((_, command) =>
+        {
+            during = [.. AdmissionKit.Read(processes).Skip(others).Select(entry => entry.Leg)];
+            sent = JsonSerializer.Deserialize<HostAgentRequest>(command.StandardInput.Read(), HostAgentProtocol.JsonOptions)!.ShardsAtOnce;
+            ScriptedHostCommands.Answer(command, """{"legs": [{"leg": "remote", "verdict": "passed", "durationSeconds": 1, "commandSeconds": 1}]}""");
+
+            return HostResults.Finished(command, 0);
+        });
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            inspector,
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy, Split = shards is { } count ? new ShardSplit(count, shard) : null, ShardsAtOnce = atOnce },
+            hosts: hosts);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(Enumerable.Range(1, holds).Select(at => $"remote/shards.{at}"), during!);
+        Assert.Equal(told, sent);
+        Assert.Equal(other.Select(entry => entry.Leg), AdmissionKit.Read(processes).Select(entry => entry.Leg));
+    }
+
+    /// <summary>
+    /// A WSL leg whose shards get no process slot of this machine is not admitted, naming what held them all: it is never
+    /// dispatched, and its heavy slot is given back.
+    /// </summary>
+    [Fact]
+    public async Task AWslLegWhoseShardsGetNoProcessSlot_IsNotAdmitted_AndNeverDispatched()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = AdmissionRecord(temp);
+        var processes = MachineDispatchQueue.ProcessPathFor(record);
+
+        AdmissionKit.Write(processes, AdmissionKit.Holder(harness, "other/s1of2", slots: 1));
+
+        var (config, inspector) = InWsl(harness, new AdmissionSettings { HeavyLegs = 1, Processes = 1, MaxWaitMinutes = 1 });
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            inspector,
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy, Split = new ShardSplit(4) });
+
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+        var leg = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray());
+
+        Assert.Equal("not-admitted", leg.GetProperty("verdict").GetString());
+        Assert.Contains("process slot", leg.GetProperty("detail").GetString(), StringComparison.Ordinal);
+        Assert.Equal(["other/s1of2"], AdmissionKit.Read(processes).Select(entry => entry.Leg));
+        Assert.Empty(AdmissionKit.Read(record));
+    }
+
+    /// <summary>
+    /// What a run lets run at once is shared out as its legs are placed: an ssh host's leg is sent its own share and holds no
+    /// process slot of this machine, which is none of that host's, and the legs here take turns of the rest. A host takes the
+    /// turns it was sent, and a leg whose tests are not split neither takes a turn nor is sent a share.
+    /// </summary>
+    [Theory]
+    [InlineData(5, 2, 3)]
+    [InlineData(1, 1, 1)]
+    [InlineData(null, null, null)]
+    public async Task WhatARunLetsRunAtOnce_IsSharedOutBetweenItsLegs(int? atOnce, int? sentThere, int? here)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        HostAgentRequest? sent = null;
+        var turns = new List<int?>();
+
+        async Task RunAsync(LegRunRequest request, CommandOrigin? origin = null, HarnessConfig? config = null)
+            => await OutcomeAsync(
+                temp,
+                harness,
+                config ?? TwoLegs(harness),
+                SshAndLocal(harness),
+                request,
+                hosts: new ScriptedHostCommands((_, command) =>
+                {
+                    sent = JsonSerializer.Deserialize<HostAgentRequest>(command.StandardInput.Read(), HostAgentProtocol.JsonOptions)!;
+                    ScriptedHostCommands.Answer(command, """{"legs": [{"leg": "arm", "verdict": "passed", "durationSeconds": 1, "commandSeconds": 1}]}""");
+
+                    return HostResults.Finished(command, 0);
+                }),
+                origin: origin,
+                work: work =>
+                {
+                    turns.Add(work.Turns?.Most);
+                    return new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.Passed };
+                });
+
+        var request = new LegRunRequest(temp.Path, null) { Workload = LegWorkload.Copy, ShardsAtOnce = atOnce };
+
+        await RunAsync(request with { Split = new ShardSplit(4) });
+        Assert.Equal((sentThere, here), (sent!.ShardsAtOnce, Assert.Single(turns)));
+
+        await RunAsync(request);
+        Assert.Equal((null, null), (sent!.ShardsAtOnce, turns[^1]));
+
+        var served = CommandOrigin.Served(Dispatch.Of(new HostAgentRequest { Kind = HostAgentRequestKind.Run, ShardsAtOnce = sentThere }));
+
+        await RunAsync(new LegRunRequest(temp.Path, null, Here: HostId.Ssh(HostName)) { Workload = LegWorkload.Copy, Split = new ShardSplit(4) }, served, OneLeg(harness));
+        Assert.Equal(sentThere, turns[^1]);
+        Assert.Equal(3, turns.Count);
+    }
+
+    /// <summary>One leg in a WSL distribution of this machine, whose admission is <paramref name="admission"/>.</summary>
+    private static (HarnessConfig Config, RecordingInspector Inspector) InWsl(HarnessFactory harness, AdmissionSettings? admission)
+        => (new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Hosts = new HostsConfig
+            {
+                Local = new LocalHostConfig { Admission = admission },
+                Wsl = { ["Ubuntu"] = new WslHostConfig { RepositoryPath = "/home/dev/repo" } },
+            },
+            Legs = { ["remote"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Wsl = "Ubuntu" } },
+        },
+        new RecordingInspector(host => new HostReport
+        {
+            Host = host,
+            Os = host.Kind == HostKind.Local ? harness.Platform.PlatformKey : "linux",
+            Processor = "x86_64",
+            Session = host.Kind == HostKind.Local ? null : Session(host),
+        }));
 
     /// <summary>
     /// A heavy leg this machine runs is checked here before it waits for its slot, where the command asks for a check:

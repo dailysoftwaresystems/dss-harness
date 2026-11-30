@@ -546,7 +546,7 @@ public sealed class LegRunService(
             request.Watch?.Placed([.. placed.Select(leg => new LegPlace(leg.Name, leg.Synced))]);
 
             // A leg the machine that dispatched it here gave a count takes its turns by that count alone.
-            if ((request.Here is null ? request.ShardsAtOnce : _origin.Dispatched?.ShardsAtOnce) is { } shardsAtOnce)
+            if (request.Split is not null && (request.Here is null ? request.ShardsAtOnce : _origin.Dispatched?.ShardsAtOnce) is { } shardsAtOnce)
             {
                 var elsewhere = request.Here is null ? placed.Count(leg => leg.Dispatched) : 0;
 

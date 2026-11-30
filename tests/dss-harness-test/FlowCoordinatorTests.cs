@@ -1090,6 +1090,108 @@ public sealed class FlowCoordinatorTests
     }
 
     /// <summary>
+    /// A test step in shards counts for as many of the run's parallel processes as it took as it started - as many as were
+    /// left, up to its shards - until it ends: what starts beside it never takes the run past its limit, and it takes none
+    /// that others free. Every other step counts for one, and so does a test step that is not split. Each works in a tree
+    /// of its own, so nothing but the limit holds it.
+    /// </summary>
+    [Fact]
+    public async Task ATestStepInShards_CountsForTheProcessesItTookAsItStarted()
+    {
+        var definition = Parse("""
+            name: flow
+            maxParallelProcesses: 5
+            maxOpenAgents: 5
+            steps:
+              - name: a
+                type: create-agent
+                agent: a
+              - name: b
+                type: create-agent
+                agent: b
+              - name: c
+                type: create-agent
+                agent: c
+              - name: d
+                type: create-agent
+                agent: d
+              - name: e
+                type: create-agent
+                agent: e
+              - name: first
+                type: test
+                in: a
+                dependsOn: [a, b, c, d, e]
+                shards: 4
+              - name: second
+                type: test
+                in: b
+                dependsOn: [a, b, c, d, e]
+                shards: 4
+              - name: third
+                type: build
+                in: c
+                dependsOn: [a, b, c, d, e]
+              - name: fourth
+                type: test
+                in: d
+                dependsOn: [a, b, c, d, e]
+                shards: 8
+              - name: fifth
+                type: test
+                in: e
+                dependsOn: [a, b, c, d, e]
+            """);
+        var token = TestContext.Current.CancellationToken;
+        var runner = new FakeRunner();
+        var held = new[] { "first", "second", "third", "fourth" }.ToDictionary(step => step, step => runner.Hold(step), StringComparer.Ordinal);
+        var records = new Snapshots();
+        Task<FlowSnapshot> Waits(string step) => records.SeenAsync(snapshot => snapshot.Steps.Any(record => record.Instance == step && record.WaitsOn.SequenceEqual([FlowWaits.ParallelProcesses])));
+        var full = Waits("third");
+        var ran = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records).RunAsync(token);
+
+        // Four and one, so the build waits until the four are given back; it then takes one and the next test step three.
+        await full.WaitAsync(token);
+        Assert.Equal([("first", 4), ("second", 1)], Taken(0));
+
+        var again = Waits("fifth");
+        held["first"].Done();
+        await runner.StartedAsync("fourth").WaitAsync(token);
+        await again.WaitAsync(token);
+        Assert.Equal([("third", 1), ("fourth", 3)], Taken(2));
+
+        held["second"].Done();
+        await runner.StartedAsync("fifth").WaitAsync(token);
+        Assert.Equal([("fifth", 1)], Taken(4));
+
+        held["third"].Done();
+        held["fourth"].Done();
+        Assert.Equal(FlowRunStatus.Done, (await ran).Status);
+
+        // What each step that runs legs took, past the first so many to start.
+        IEnumerable<(string, int)> Taken(int past)
+            => runner.Runs.Where(run => run.Step.Type != "create-agent").Skip(past).Select(run => (run.Instance, run.Processes));
+    }
+
+    /// <summary>A run that says nothing of parallel processes lets one run, so its step in shards takes one, as it did before it was split.</summary>
+    [Fact]
+    public async Task ATestStepInShards_TakesTheOneProcessOfARunThatSaysNoMore()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: suite
+                type: test
+                shards: 4
+            """);
+        var runner = new FakeRunner();
+
+        await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, Assert.Single(runner.Runs).Processes);
+    }
+
+    /// <summary>
     /// A loop that ends where it decides starts nothing more of that iteration: a step drawn and waiting to start - here
     /// for the run's one reasoning slot the deciding step held - is NotRun saying the loop ended where it decided, never
     /// started in an iteration that has ended.

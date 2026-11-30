@@ -929,16 +929,19 @@ public sealed class LegStepRunnerTests : IDisposable
             new() { Name = "tidy", Type = "run", Runner = "TIDY" },
             new() { Name = "build past", Type = "build", KeepGoing = true },
             new() { Name = "test past", Type = "test", KeepGoing = true },
+            new() { Name = "split", Type = "test", Shards = 4 },
+            new() { Name = "one", Type = "test", Shards = 1 },
             new() { Name = "sweep", Type = "check-mutations" },
             new() { Name = "pending", Type = "check-mutations", Arms = new FlowList(["A-ONE"], Expression: null), Pending = true },
         ];
 
         foreach (var step in steps)
         {
-            var result = await runners.Single(runner => runner.Type == step.Type).RunAsync(Run(step, repository.Path), Token);
+            var result = await runners.Single(runner => runner.Type == step.Type).RunAsync(Run(step, repository.Path) with { Processes = 3 }, Token);
             Assert.True(result.Passed, result.Error);
         }
 
+        // The processes a step took are its shards' alone: a step that is not split says no count of them.
         Assert.Collection(
             legs.Asked,
             asked => Assert.Equal(new BuildLegsRequest { Directory = repository.Path, Watch = asked.Watch, Isolation = asked.Isolation }, asked),
@@ -953,6 +956,8 @@ public sealed class LegStepRunnerTests : IDisposable
             asked => Assert.Equivalent(new RunnerLegsRequest { Directory = repository.Path, Runner = "TIDY", InPlace = true, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true),
             asked => Assert.Equal(new BuildLegsRequest { Directory = repository.Path, KeepGoing = true, Watch = asked.Watch, Isolation = asked.Isolation }, asked),
             asked => Assert.Equivalent(new TestLegsRequest { Directory = repository.Path, KeepGoing = true, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true),
+            asked => Assert.Equivalent(new TestLegsRequest { Directory = repository.Path, Split = new ShardSplit(4), ShardsAtOnce = 3, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true),
+            asked => Assert.Equivalent(new TestLegsRequest { Directory = repository.Path, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true),
             asked => Assert.Equal(new MutationLegsRequest { Directory = repository.Path, Watch = asked.Watch, Isolation = asked.Isolation }, asked),
             asked => Assert.Equivalent(new MutationLegsRequest { Directory = repository.Path, ArmNames = ["A-ONE"], Pending = true, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true));
         Assert.All(legs.Asked, asked => Assert.NotNull(asked.Watch));

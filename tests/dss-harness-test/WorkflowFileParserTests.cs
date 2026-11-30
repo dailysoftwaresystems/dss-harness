@@ -489,6 +489,43 @@ public sealed class WorkflowFileParserTests
     }
 
     /// <summary>
+    /// shards and isolatedShards are read on a test step as its command reads their options, and refused on every other
+    /// step that runs legs.
+    /// </summary>
+    [Fact]
+    public void Shards_AreReadOnATestStep_AndRefusedOnAnother()
+    {
+        var definition = WorkflowFileParser.Parse(
+            "workflows/default/default.yml",
+            """
+            name: default
+            steps:
+              - name: split
+                type: test
+                shards: 4
+                isolatedShards: false
+              - name: whole
+                type: test
+            """);
+
+        Assert.Equal([(4, false), ((int?)null, (bool?)null)], definition.Steps.Select(step => (step.Shards, step.IsolatedShards)));
+        Assert.Equal(
+            [
+                "line 5, column 13: 'shards' is not a key of a build step; it is one of a test step.",
+                "line 6, column 21: 'isolatedShards' is not a key of a build step; it is one of a test step.",
+            ],
+            Problems(
+                """
+                name: default
+                steps:
+                  - name: compile
+                    type: build
+                    shards: 4
+                    isolatedShards: true
+                """));
+    }
+
+    /// <summary>
     /// keepGoing is read on each step that builds its legs - a build, a test, a run - as their commands read --keep-going,
     /// and refused on a sweep, whose arms are judged by where their builds fail, never kept going past it.
     /// </summary>

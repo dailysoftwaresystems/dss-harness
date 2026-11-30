@@ -85,7 +85,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 TestService.RemoteArguments(filters, request.Excludes, request.Labels, request.SkipBuild, request.Time, request.Split))
             {
                 Split = request.Split,
-                ShardsAtOnce = request.Split is null ? null : request.ShardsAtOnce,
+                ShardsAtOnce = request.ShardsAtOnce,
 
                 // Built first unless told not to, and tested either way.
                 Workload = new LegWorkload(Build: !request.SkipBuild, Test: true, []) { SetUp = request.SetUp },

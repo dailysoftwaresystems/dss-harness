@@ -2164,6 +2164,50 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// A test step's shards are held to the counts its command takes; and isolatedShards is refused whatever it says, for
+    /// nothing reads it yet - beside no shards, saying it goes only with them.
+    /// </summary>
+    [Fact]
+    public void ATestStepsShards_AreHeldToTheirCounts_AndIsolatedShardsIsRefusedWhateverItSays()
+    {
+        Assert.Equal(
+            [
+                "step 'none': shards must be an integer from 1 to 64, found 0",
+                "step 'many': shards must be an integer from 1 to 64, found 65",
+                "step 'apart': isolatedShards is not supported yet: every shard of a leg runs over the one instance of each of its set-ups, so leave it out",
+                "step 'together': isolatedShards is not supported yet: every shard of a leg runs over the one instance of each of its set-ups, so leave it out",
+                "step 'alone' says isolatedShards and gives no shards: it says how a step's shards share their leg's set-ups",
+            ],
+            WorkflowValidator.Validate(Parse("""
+                name: default
+                steps:
+                  - name: none
+                    type: test
+                    shards: 0
+                  - name: many
+                    type: test
+                    shards: 65
+                  - name: apart
+                    type: test
+                    shards: 2
+                    isolatedShards: true
+                  - name: together
+                    type: test
+                    shards: 2
+                    isolatedShards: false
+                  - name: alone
+                    type: test
+                    isolatedShards: false
+                  - name: one
+                    type: test
+                    shards: 1
+                  - name: most
+                    type: test
+                    shards: 64
+                """), hasCommitTemplate: false, files: null, providers: null));
+    }
+
+    /// <summary>
     /// A step that works in or on an agent waits for the create-agent step that makes it - through its own dependencies,
     /// a group's around it, a handler's source, or the step it is an alternative to - and one that does not is refused.
     /// </summary>

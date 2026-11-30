@@ -663,7 +663,10 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
 
     /// <inheritdoc/>
     protected override Task<LegRunResult> RunLegsAsync(FlowStepRun run, HarnessContext context, string tree, ILegRunWatch watch, ILegIsolation isolation, CancellationToken cancellationToken)
-        => tests.RunAsync(
+    {
+        var split = ShardSplit.Of(run.Step.Shards, shard: null, isolated: false);
+
+        return tests.RunAsync(
             new TestLegsRequest
             {
                 Directory = tree,
@@ -672,8 +675,8 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
                 Excludes = run.Step.Exclude,
                 Labels = run.Step.Labels,
                 SkipBuild = run.Step.SkipBuild == true,
-                Split = ShardSplit.Of(run.Step.Shards, shard: null, isolated: false),
-                ShardsAtOnce = run.Processes,
+                Split = split,
+                ShardsAtOnce = split is null ? null : run.Processes,
                 KeepGoing = run.Step.KeepGoing == true,
                 Watch = watch,
                 Isolation = isolation,
@@ -681,6 +684,7 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
             },
             RunId.New(),
             cancellationToken);
+    }
 }
 
 /// <summary>

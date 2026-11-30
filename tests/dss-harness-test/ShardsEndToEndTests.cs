@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Projects;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
@@ -99,8 +100,76 @@ public sealed class ShardsEndToEndTests
         Assert.Contains("No test was run.", none.Leg.GetProperty("detail").GetString(), StringComparison.Ordinal);
     }
 
-    /// <summary>The leg's build directory, relative to its repository.</summary>
-    private static string Build(HarnessFactory harness) => Path.Combine("build", $"{harness.Platform.Processor}-cc-debug");
+    /// <summary>
+    /// On a machine that takes one process unit, the shards of two commands in two repositories, each with two legs at
+    /// once, run one at a time - every test holds one file for itself as it runs, and fails where another has it - and both
+    /// commands end: no leg, which holds its heavy slot while its shards wait, keeps another's from their turn.
+    /// </summary>
+    [Fact]
+    public async Task EveryCommandsShards_RunOneAtATime_WhereTheMachineTakesOneProcessUnit()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a real run of ctest", "cmake", "ctest");
+
+        using var machine = new TempDirectory();
+        using var first = new TempDirectory();
+        using var second = new TempDirectory();
+        var alone = machine.WriteFile(
+            "alone.cmake",
+            """
+            file(LOCK "${CMAKE_CURRENT_LIST_DIR}/held" GUARD PROCESS RESULT_VARIABLE held TIMEOUT 0)
+            if(NOT held EQUAL 0)
+              message(FATAL_ERROR "another shard is running: ${held}")
+            endif()
+            execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 0.2)
+            """).Replace('\\', '/');
+        var admission = new AdmissionSettings { HeavyLegs = 4, Processes = 1, PollSeconds = 1, MaxMemoryPercent = 100, SettleSeconds = [0, 0], MaxWaitMinutes = 5 };
+        var state = CliRunner.OwnUserState(machine.Combine("state"));
+
+        foreach (var repository in (TempDirectory[])[first, second])
+        {
+            await RepositoryAsync(
+                repository,
+                new TestInvocation { Runner = Ctest.Program, Args = ["--test-dir", "{buildDir}", "--output-on-failure", "-j", "1"], SuccessPattern = "tests passed" },
+                admission,
+                "debug",
+                "release");
+
+            foreach (var build in (string[])["debug", "release"])
+            {
+                repository.WriteFile(
+                    Path.Combine(Build(harness, build), "CTestTestfile.cmake"),
+                    string.Concat(Enumerable.Range(1, 3).Select(test => $"add_test(test{test} \"cmake\" \"-P\" \"{alone}\")\n")));
+            }
+        }
+
+        var ran = await Task.WhenAll(((TempDirectory[])[first, second]).Select(repository => CliRunner.RunAsync(
+            ["test", "--no-build", "--shards", "3", "--json", "-C", repository.Path],
+            TestContext.Current.CancellationToken,
+            environment: state)));
+
+        foreach (var tested in ran)
+        {
+            Assert.True(tested.ExitCode == HarnessExit.Success, tested.StandardError + tested.StandardOutput);
+
+            using var document = JsonDocument.Parse(tested.StandardOutput);
+
+            Assert.Equal(
+                [3, 3],
+                document.RootElement.GetProperty("legs").EnumerateArray().Select(leg => leg.GetProperty("shards").GetProperty("ran").GetArrayLength()));
+        }
+
+        // Nothing is left holding a slot or waiting for one.
+        var record = Path.Combine(machine.Combine("state"), MachineDispatchQueue.FileNameFor(harness.Platform.MachineId.Id));
+
+        Assert.True(File.Exists(MachineDispatchQueue.ProcessPathFor(record)));
+        Assert.Empty(AdmissionKit.Read(record));
+        Assert.Empty(AdmissionKit.Read(MachineDispatchQueue.ProcessPathFor(record)));
+    }
+
+    /// <summary>The build directory of a leg built by the configuration <paramref name="build"/>, relative to its repository.</summary>
+    private static string Build(HarnessFactory harness, string build = "debug") => Path.Combine("build", $"{harness.Platform.Processor}-cc-{build}");
 
     /// <summary>How many shards ran, how many units they were dealt, and how many tests.</summary>
     private static (int Ran, int Units, int? Tests) Shards((JsonElement Leg, IReadOnlyList<string> Reported, int? Count, string Said) tested)
@@ -127,7 +196,7 @@ public sealed class ShardsEndToEndTests
 
         using var document = JsonDocument.Parse(tested.StandardOutput);
         var leg = document.RootElement.GetProperty("legs")[0].Clone();
-        var results = Path.Combine(document.RootElement.GetProperty("runDirectory").GetString()!, "native", "results", "test");
+        var results = Path.Combine(document.RootElement.GetProperty("runDirectory").GetString()!, "debug", "results", "test");
         var reported = new List<string>();
 
         foreach (var report in Directory.EnumerateFiles(results, reports, SearchOption.AllDirectories))
@@ -138,19 +207,27 @@ public sealed class ShardsEndToEndTests
         return (leg, [.. reported.Order(StringComparer.Ordinal)], leg.TryGetProperty("testCount", out var count) ? count.GetInt32() : null, tested.StandardError);
     }
 
-    /// <summary>A repository whose one leg's tests are <paramref name="tests"/>, on a build it has.</summary>
-    private static async Task RepositoryAsync(TempDirectory temp, TestInvocation tests)
+    /// <summary>
+    /// A repository with a leg for each configuration of <paramref name="builds"/> - one, where none is given - each built
+    /// already, whose tests are <paramref name="tests"/> and whose machine admits by <paramref name="admission"/>.
+    /// </summary>
+    private static async Task RepositoryAsync(TempDirectory temp, TestInvocation tests, AdmissionSettings? admission = null, params string[] builds)
     {
         var harness = new HarnessFactory();
-
-        await harness.InitializeHarnessAsync(temp.Path, TestContext.Current.CancellationToken, new HarnessConfig
+        var config = new HarnessConfig
         {
             Toolchains = { ["cc"] = new ToolchainConfig { Platforms = [harness.Platform.PlatformKey], Env = { ["CC"] = "cc" } } },
-            BuildConfigs = { ["debug"] = new BuildConfiguration() },
             Projects = { new ProjectConfig { Name = "app", Type = "cmake", Path = ".", Test = new TestConfig { All = tests } } },
-            Legs = { ["native"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = "debug", Toolchain = "cc" } },
-        });
+            Defaults = new HarnessDefaults { Admission = admission },
+        };
 
-        temp.WriteFile(Path.Combine(Build(harness), ".keep"), string.Empty);
+        foreach (var build in builds is [] ? ["debug"] : builds)
+        {
+            config.BuildConfigs[build] = new BuildConfiguration();
+            config.Legs[build] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = build, Toolchain = "cc" };
+            temp.WriteFile(Path.Combine(Build(harness, build), ".keep"), string.Empty);
+        }
+
+        await harness.InitializeHarnessAsync(temp.Path, TestContext.Current.CancellationToken, config);
     }
 }
