@@ -132,9 +132,8 @@ public static partial class HelpTopics
         builder.AppendLine("waiting, and never carried past what its share would give undoubled.");
         builder.AppendLine(string.Create(CultureInfo.InvariantCulture, $"A unit's cost is the median of the newest {UnitDurations.Kept} times a unit of its name - its"));
         builder.AppendLine("repository, its command and its leg, a sweep's worker or arm, or a shard - held its");
-        builder.AppendLine("slot on");
-        builder.AppendLine(string.Create(CultureInfo.InvariantCulture, $"this machine, in minutes, and {UnitDurations.Quantum} where none is kept: so a tenant with a burst of short"));
-        builder.AppendLine("arms and a tenant with one long build each get the machine in proportion, neither");
+        builder.AppendLine(string.Create(CultureInfo.InvariantCulture, $"slot on this machine, in minutes, and {UnitDurations.Quantum} where none is kept: so a tenant with a burst of"));
+        builder.AppendLine("short arms and a tenant with one long build each get the machine in proportion, neither");
         builder.AppendLine("waiting for the other's whole burst, and a WSL sweep, sent whole as one unit, is");
         builder.AppendLine("charged its whole time, its tenant owing that much before its next unit starts -");
         builder.AppendLine("repaid the faster once that unit has waited past ageAfterMinutes. Within a");

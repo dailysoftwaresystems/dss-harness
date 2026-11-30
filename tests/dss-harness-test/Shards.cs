@@ -69,6 +69,7 @@ internal static class Shards
             Results = results,
             Start = directory,
             Files = new PhysicalFileSystem(FilePermissionsFactory.Create()),
+            Variable = _ => null,
             Ask = answers.AskAsync,
         };
     }

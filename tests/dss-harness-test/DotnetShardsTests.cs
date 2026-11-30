@@ -493,15 +493,9 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("2;9", new[] { "--ignore-exit-code", "7", "--", "--ignore-exit-code=3" })]
     public void The_platform_is_given_ids_in_a_file(string environment, string[] args)
     {
-        var tests = PlatformTests(Unasked, ["--no-build", .. args]);
-        tests = tests with
+        var tests = PlatformTests(Unasked, ["--no-build", .. args]) with
         {
-            Command = tests.Command with
-            {
-                Environment = environment.Length == 0
-                    ? tests.Command.Environment
-                    : new Dictionary<string, string> { ["TESTINGPLATFORM_EXITCODE_IGNORE"] = environment },
-            },
+            Variable = name => name == "TESTINGPLATFORM_EXITCODE_IGNORE" ? environment : null,
         };
 
         string[] ids = [.. Enumerable.Range(0, 5000).Select(at => $"{at:x64}")];
@@ -529,13 +523,24 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(["test", "--no-build", "--results-directory", run.Results, "--", "@" + run.Given], run.Command.Arguments);
     }
 
-    /// <summary>With no variable set, the codes the command's own options name are the ones it carries.</summary>
-    [Fact]
-    public void The_exit_codes_a_command_ignores_are_kept()
+    /// <summary>
+    /// The codes the applications already pass over are kept beside the shard's own: those of the variable, wherever what
+    /// they start in sets it, and those of the command's options only where it is unset or empty, as the platform reads
+    /// the two - a blank one stands in their place.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "2;9;3;8")]
+    [InlineData("", "2;9;3;8")]
+    [InlineData(" ", "8")]
+    [InlineData("5", "5;8")]
+    public void The_exit_codes_a_command_ignores_are_kept(string? variable, string carried)
     {
-        var tests = PlatformTests(Unasked, ["--no-build", "--ignore-exit-code", "2;9", "--", "--ignore-exit-code=3"]);
+        var tests = PlatformTests(Unasked, ["--no-build", "--ignore-exit-code", "2;9", "--", "--ignore-exit-code=3"]) with
+        {
+            Variable = name => name == "TESTINGPLATFORM_EXITCODE_IGNORE" ? variable : null,
+        };
 
-        Assert.Equal("2;9;3;8", Assert.Single(Give(new TestingPlatformShards(), tests, Unit("A", "A.B"))).Command.Environment["TESTINGPLATFORM_EXITCODE_IGNORE"]);
+        Assert.Equal(carried, Assert.Single(Give(new TestingPlatformShards(), tests, Unit("A", "A.B"))).Command.Environment["TESTINGPLATFORM_EXITCODE_IGNORE"]);
     }
 
     /// <summary>What would break the platform's shards is refused by name before anything is built.</summary>

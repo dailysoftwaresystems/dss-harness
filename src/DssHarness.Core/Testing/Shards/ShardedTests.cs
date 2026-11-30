@@ -136,8 +136,8 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
     /// <param name="leg">The leg's tests.</param>
     /// <param name="cancellationToken">Stops every shard, whose slots are given back.</param>
     /// <exception cref="HarnessException">
-    /// The tests could not be listed, the leg's command chose none, or none are the shard's that was asked for alone: no test
-    /// was run. Or the machine's queue could not be read.
+    /// The tests could not be listed, the leg's command chose none, none are the shard's that was asked for alone, or the
+    /// runner cannot be given a shard's: no test was run. Or the machine's queue could not be read.
     /// </exception>
     public async Task<(LegShards Fact, IReadOnlyList<ShardRan> Shards)> RunAsync(ShardedLeg leg, CancellationToken cancellationToken)
     {
@@ -156,8 +156,8 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
         var shards = listing is null ? SplitByTheRunner(leg.Split) : Deal(leg, listing);
         var cores = Math.Max(1, leg.Cores / Math.Min(shards.Count, leg.Turns?.Most ?? shards.Count));
 
-        leg.Progress($"runs its tests in {new LegShards(leg.Split.Shards, leg.Split.Shard, listing?.Units.Count, [.. shards.Select(shard => shard.Fact(0, LegVerdict.Passed))]).Describe()}");
-
+        // Every shard's processes are made ready before any starts, and before any slot is asked for, which is held for
+        // what runs and nothing else: a choice the runner cannot be given is refused with no test run.
         var running = new List<Running>();
 
         foreach (var shard in shards)
@@ -165,15 +165,17 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
             var next = Next(leg, shard, cores);
 
             running.Add(shard.Units is { } units
-                ? new Running(shard, () => Give(units.Where(unit => !Alone(unit)), next), () => Give(units.Where(Alone), next))
-                : new Running(shard, () => [leg.Strategy.Split(tests, shard.Index, shard.Count, next())], () => []));
+                ? new Running(shard, Given(units.Where(unit => !Alone(unit)), next), Given(units.Where(Alone), next))
+                : new Running(shard, [leg.Strategy.Split(tests, shard.Index, shard.Count, next())], []));
         }
 
         // The only shard run here has no other to wait for, and its runner keeps its own units apart.
         bool Alone(TestUnit unit) => unit.Alone && shards.Count > 1;
 
-        IReadOnlyList<ShardRun> Give(IEnumerable<TestUnit> chosen, Func<ShardRun> next)
+        IReadOnlyList<ShardRun> Given(IEnumerable<TestUnit> chosen, Func<ShardRun> next)
             => chosen.ToList() is { Count: > 0 } units ? leg.Strategy.Give(tests, listing!, units, next) : [];
+
+        leg.Progress($"runs its tests in {new LegShards(leg.Split.Shards, leg.Split.Shard, listing?.Units.Count, [.. shards.Select(shard => shard.Fact(0, LegVerdict.Passed))]).Describe()}");
 
         await BesideEachOtherAsync(leg, running, cancellationToken).ConfigureAwait(false);
 
@@ -269,14 +271,13 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
     }
 
     /// <summary>
-    /// Runs the processes <paramref name="runs"/> makes, one after another, under one turn of the run's and then one slot
-    /// of the machine's, both given back however they end: neither is asked for where there are none, and where the machine
-    /// does not take the shard, none is started.
+    /// Runs <paramref name="runs"/>, the shard's, one after another, under one turn of the run's and then one slot of the
+    /// machine's, both given back however they end: neither is asked for where there are none, and where the machine does
+    /// not take the shard, none is started.
     /// </summary>
-    private async Task ShardAsync(ShardedLeg leg, Running shard, Func<IReadOnlyList<ShardRun>> runs, CancellationToken cancellationToken)
+    private async Task ShardAsync(ShardedLeg leg, Running shard, IReadOnlyList<ShardRun> runs, CancellationToken cancellationToken)
     {
-        // Every process is made ready before the slot is asked for, which is held for what runs and nothing else.
-        if (shard.Refusal is not null || runs() is not { Count: > 0 } given)
+        if (shard.Refusal is not null || runs.Count == 0)
         {
             return;
         }
@@ -290,7 +291,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
             return;
         }
 
-        foreach (var run in given)
+        foreach (var run in runs)
         {
             var starts = leg.Starts($"{leg.Phase}.{Path.GetFileName(run.Results)}", run.Command);
 
@@ -472,14 +473,17 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
     /// <param name="NoneRan">As <see cref="TestProcess.NoneRan"/>.</param>
     private sealed record Process(ShardRun Run, PhaseResult Phase, bool NoneRan = false);
 
-    /// <summary>One shard as it runs: what makes its processes ready, those that have ended, and why its machine did not take it.</summary>
-    private sealed class Running(Dealt dealt, Func<IReadOnlyList<ShardRun>> beside, Func<IReadOnlyList<ShardRun>> alone)
+    /// <summary>
+    /// One shard as it runs: its processes that may run beside the others', those that must run alone, those that have
+    /// ended, and why its machine did not take it.
+    /// </summary>
+    private sealed class Running(Dealt dealt, IReadOnlyList<ShardRun> beside, IReadOnlyList<ShardRun> alone)
     {
         public Dealt Dealt => dealt;
 
-        public Func<IReadOnlyList<ShardRun>> Beside => beside;
+        public IReadOnlyList<ShardRun> Beside => beside;
 
-        public Func<IReadOnlyList<ShardRun>> Alone => alone;
+        public IReadOnlyList<ShardRun> Alone => alone;
 
         public List<Process> Ran { get; } = [];
 

@@ -16,7 +16,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// and shows their tests by name alone, so each application is asked itself (<see cref="TestApplications"/>). The option
 /// stands last of <c>dotnet test</c>'s own arguments: SDK 11 takes a value after it. SDK 10 exits 8 over an application that
 /// is given none of its tests, in a listing and in a run, and SDK 11 does not; the codes it is told to pass over are read
-/// from <c>TESTINGPLATFORM_EXITCODE_IGNORE</c> in place of the option, not beside it. A shard that ran nothing then passes,
+/// from <c>TESTINGPLATFORM_EXITCODE_IGNORE</c>, unless that is empty, in place of the option, not beside it. A shard that ran nothing then passes,
 /// and is caught by what it reported. <c>dotnet test</c> writes what a file holds on each application's command line, which
 /// Windows refuses past 32,767 characters, but hands on as it is a file named after <c>--</c>.
 /// </remarks>
@@ -143,7 +143,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
                 Command = run.Command with
                 {
                     Arguments = [.. arguments, .. ends, TestApplications.Given(tests.Files, run, units), .. report],
-                    Environment = new Dictionary<string, string>(run.Command.Environment) { [Ignored] = Ignoring(run.Command) },
+                    Environment = new Dictionary<string, string>(run.Command.Environment) { [Ignored] = Ignoring(tests) },
                 },
             },
         ];
@@ -163,12 +163,12 @@ public sealed class TestingPlatformShards : ITestShardStrategy
             : command with { Program = application, Arguments = [] });
 
     /// <summary>
-    /// The codes the applications pass over: those of the variable where the command sets it, else of its options, and the
-    /// one an application given none of its tests exits with.
+    /// The codes the applications pass over: those of the variable where it is set and not empty, else of the command's
+    /// options, and the one an application given none of its tests exits with.
     /// </summary>
-    private static string Ignoring(TestCommand command)
+    private static string Ignoring(SplitTests tests)
     {
-        IEnumerable<string> given = command.Environment.TryGetValue(Ignored, out var variable) ? [variable] : DotnetOptions.Values(command.Arguments, "--ignore-exit-code");
+        IEnumerable<string> given = tests.Variable(Ignored) is { Length: > 0 } variable ? [variable] : DotnetOptions.Values(tests.Command.Arguments, "--ignore-exit-code");
 
         return string.Join(
             ';',

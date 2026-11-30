@@ -102,6 +102,9 @@ public sealed record SplitTests
     /// <summary>The file system the runner's files are on.</summary>
     public required IFileSystem Files { get; init; }
 
+    /// <summary>What a variable of the environment its processes start in holds; <see langword="null"/> where none sets it.</summary>
+    public required Func<string, string?> Variable { get; init; }
+
     /// <summary>
     /// Starts a command that runs no test, as the leg's tests start - in their environment and their directory - and
     /// answers once it has ended. Not asked before the leg is built.

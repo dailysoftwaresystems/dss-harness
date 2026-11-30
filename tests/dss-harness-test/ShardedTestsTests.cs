@@ -609,6 +609,27 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// What every shard is given is made ready before any of them starts, what must run alone among it: a runner that
+    /// cannot be given one shard's units runs no test of any, and no slot is asked for.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunnerThatCannotBeGivenOneShardsUnits_RunsNoTestOfAny(bool alone)
+    {
+        using var kit = new Kit([.. Units(("A", 1), ("B", 1), ("C", 1)).Select(unit => unit with { Alone = alone && unit.Name == "C" })]);
+
+        kit.Admit = kit.Admitted;
+        kit.Strategy.CannotGive = "C";
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => kit.RunAsync(new ShardSplit(3)));
+
+        Assert.Equal((HarnessExit.Refused, "C cannot be given"), (refused.ExitCode, refused.Message));
+        Assert.Empty(kit.Ran);
+        Assert.Empty(kit.Asked);
+    }
+
+    /// <summary>
     /// A shard that cannot go on - its program would not start - ends the others and is what the leg fails with, every slot
     /// given back: a failure of the tool is never the cancellation it caused elsewhere.
     /// </summary>
@@ -710,6 +731,23 @@ public sealed class ShardedTestsTests
             (HarnessExit.CommandFailed, "test.list passed its own wall-clock bound and was stopped, as it listed the leg's tests. No test was run."),
             (stopped.ExitCode, stopped.Message));
         Assert.Empty(kit.Ran);
+    }
+
+    /// <summary>
+    /// A strategy reads a variable as its runner's processes find it: as the invocation sets it, else as its host does,
+    /// else as this process has it, by the names its system tells apart.
+    /// </summary>
+    [Fact]
+    public async Task AStrategy_ReadsAVariableAsItsRunnerFindsIt()
+    {
+        using var kit = new Kit(Units(("A", 1)));
+
+        await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(
+            ["the leg", "the host", Environment.GetEnvironmentVariable("PATH"), null],
+            ((string[])["FROM", "OF_THE_HOST", "PATH", $"NOT_SET_{Guid.NewGuid():N}"]).Select(kit.Strategy.Asked!.Variable));
+        Assert.False(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PATH")));
     }
 
     /// <summary>What may be asked: from 1 to 64 shards, one of them alone only as one of them, and no set-ups of their own yet.</summary>
@@ -1032,7 +1070,7 @@ public sealed class ShardedTestsTests
             },
             PlatformKey = PlatformNames.Windows,
             Inputs = [Fixture],
-            HostEnvironment = new Dictionary<string, string> { ["FROM"] = "from the host" },
+            HostEnvironment = new Dictionary<string, string> { ["FROM"] = "from the host", ["OF_THE_HOST"] = "the host" },
             Split = split,
             Turns = Turns,
             AdmitUnit = Admit,
@@ -1056,6 +1094,9 @@ public sealed class ShardedTestsTests
         /// <summary>How many units one process is given at most.</summary>
         public int Most { get; set; } = int.MaxValue;
 
+        /// <summary>The unit no process can be given; none where empty.</summary>
+        public string CannotGive { get; set; } = string.Empty;
+
         /// <summary>What every unit must run together by, where the test says.</summary>
         public string? Together { get; set; }
 
@@ -1063,12 +1104,16 @@ public sealed class ShardedTestsTests
 
         public ShardAnswer? Answer { get; private set; }
 
+        /// <summary>The tests as it was asked to list them.</summary>
+        public SplitTests? Asked { get; private set; }
+
         public bool Matches(SplitTests tests) => tests.Invocation.Runner is Program or "ctest";
 
         public string? Problem(SplitTests tests) => Cannot;
 
         public async Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken)
         {
+            Asked = tests;
             Answer = await tests.Ask(tests.Command with { Arguments = [.. tests.Command.Arguments, ListOption] }, cancellationToken);
 
             return Lists ? new TestListing([.. units.Select(unit => Together is null ? unit : unit with { Together = Together })]) : null;
@@ -1077,6 +1122,11 @@ public sealed class ShardedTestsTests
         public IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> chosen, Func<ShardRun> next)
             => [.. chosen.Chunk(Most).Select(chunk =>
             {
+                if (chunk.Any(unit => unit.Name == CannotGive))
+                {
+                    throw new HarnessException(HarnessExit.Refused, $"{CannotGive} cannot be given");
+                }
+
                 var run = next();
 
                 File.WriteAllLines(run.Given, chunk.SelectMany(unit => unit.Tests.Count == 0 ? [unit.Name] : unit.Tests.Select(test => test.Name)));

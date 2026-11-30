@@ -656,6 +656,7 @@ public sealed class TestService(
         // What a strategy reads of the tests: their whole command, as a listing of them would give it, its results going to
         // a directory of its own.
         var listing = Path.Combine(paths.ResultsDirectory!, ShardedTests.Listing);
+        var environment = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, command.Environment);
 
         return (settings, invocation, cores, command, counter, paths, ResultsIn, request.Split is null ? null : new SplitTests
         {
@@ -664,6 +665,7 @@ public sealed class TestService(
             Results = listing,
             Start = TestInvocationResolver.StartDirectory(command.WorkingDirectory, request.TreeRoot),
             Files = _fileSystem,
+            Variable = name => environment.TryGetValue(name, out var set) ? set : Environment.GetEnvironmentVariable(name),
         });
     }
 

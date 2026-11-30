@@ -48,7 +48,9 @@ public static partial class HelpTopics
         builder.AppendLine("Each shard's runner is given every unit the shard was dealt, however many they are:");
         builder.AppendLine("in a file, where it reads one, and else over as many processes as hold them, one after");
         builder.AppendLine("another. VSTest reads none, and neither does a ctest before 3.29, which is refused");
-        builder.AppendLine("where --union, or its test preset, could have it choose more than it is given.");
+        builder.AppendLine("where --union, or its test preset, could have it choose more than it is given. What");
+        builder.AppendLine("every shard is given is made ready before any starts, so what its runner cannot be");
+        builder.AppendLine("given is refused before any test runs.");
         builder.AppendLine();
         builder.AppendLine("How they are dealt");
         builder.AppendLine();

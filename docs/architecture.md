@@ -10646,8 +10646,9 @@ fingerprint and one contention watch cover them all, and its set-ups come up onc
 under the stall bound and inside what isolates them, its two streams kept apart and its output UTF-8, and its log is
 `test.list.log` (and on). Each process has an empty results directory of its own, `results/test/s1of4` (and
 `s1of4.2`, and on), as its `{resultsDir}`, what it is given beside it in `s1of4.given`, its log `test.s1of4.log`, and
-the leg's cores over the shards that may run at once, at least one. The first shard that cannot go on - a program that
-does not start, the run stopped - stops the others.
+the leg's cores over the shards that may run at once, at least one. Every shard's processes are made ready before any
+starts or asks for a slot, so a choice the runner cannot be given is refused with no test run. The first shard that
+cannot go on - a program that does not start, the run stopped - stops the others.
 
 **What it comes to.** A shard passes where its processes do and its reports hold every test it was dealt, as often as it
 was listed: one that crashed, ended early or chose fewer is red whatever it exited, every unit it did not report whole
@@ -10664,7 +10665,7 @@ first; its count is its shards' together, its phase as long as the slowest, and 
 worth of `maxParallelProcesses`, and that many are shared out over its legs as they are placed (`ShardShares`) - a fixed
 share for each leg another machine runs, so none waits here for what runs elsewhere, and turns of the rest (`ShardTurns`)
 for the legs here; each leg has at least one. The machine bounds them all: each shard is a process unit of its dispatch
-queue, asked for once its processes are ready to start and given back as they end, however they do.
+queue, asked for as its processes are about to start and given back as they end, however they do.
 
 **Why nothing waits for ever**, even where the machine takes one heavy leg and one process. Everything is asked for in
 one order - a leg's heavy slot, its run's turn, the machine's process slot - and nothing that holds a later one asks for
