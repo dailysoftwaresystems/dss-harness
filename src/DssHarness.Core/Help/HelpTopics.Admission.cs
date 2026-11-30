@@ -112,9 +112,11 @@ public static partial class HelpTopics
         builder.AppendLine($"Seconds are at most {AdmissionSettings.MostSeconds}, and the wait at most {AdmissionSettings.MostWaitMinutes} minutes.");
         builder.AppendLine();
         builder.AppendLine("The dispatch queue. The slots this topic has described are one class of a machine's");
-        builder.AppendLine("dispatch queue: heavy legs, machine steps and reasoning agents, each with its own");
-        builder.AppendLine("capacity; only heavy legs ask it yet, and the other two classes are shown with their");
-        builder.AppendLine("capacities. A unit holds a slot once the queue grants it one - written in the same");
+        builder.AppendLine("dispatch queue: heavy legs, the shards of legs' tests ('help shards') and reasoning");
+        builder.AppendLine("agents, each with its own capacity. Heavy legs and shards ask it, by the one rule");
+        builder.AppendLine("below; the agent class is shown with its capacity. A shard asks for its slot alone,");
+        builder.AppendLine("and reads no memory and claims no room: its leg, which holds its own slot all the");
+        builder.AppendLine("while, did both. A unit holds a slot once the queue grants it one - written in the same");
         builder.AppendLine("change of the record that grants it - and holds it to its end: nothing is pre-empted.");
         builder.AppendLine("The units waiting are granted the slots left by deficit round-robin over their");
         builder.AppendLine("tenants, a tenant being a local command's repository - its main checkout, whichever");
@@ -129,7 +131,8 @@ public static partial class HelpTopics
         builder.AppendLine("behind its tenant's debt for ever. A credit is kept only while the tenant has a unit");
         builder.AppendLine("waiting, and never carried past what its share would give undoubled.");
         builder.AppendLine(string.Create(CultureInfo.InvariantCulture, $"A unit's cost is the median of the newest {UnitDurations.Kept} times a unit of its name - its"));
-        builder.AppendLine("repository, its command and its leg, or a sweep's worker or arm - held its slot on");
+        builder.AppendLine("repository, its command and its leg, a sweep's worker or arm, or a shard - held its");
+        builder.AppendLine("slot on");
         builder.AppendLine(string.Create(CultureInfo.InvariantCulture, $"this machine, in minutes, and {UnitDurations.Quantum} where none is kept: so a tenant with a burst of short"));
         builder.AppendLine("arms and a tenant with one long build each get the machine in proportion, neither");
         builder.AppendLine("waiting for the other's whole burst, and a WSL sweep, sent whole as one unit, is");
@@ -253,7 +256,9 @@ public static partial class HelpTopics
         builder.AppendLine("what the queue weighs each unit by and each tenant's deficit in");
         builder.AppendLine("admission-<machine id>.queue.json, the times units of each name held their slots in");
         builder.AppendLine("admission-<machine id>.durations, and the room the legs claim in");
-        builder.AppendLine("admission-<machine id>.room.json - the user");
+        builder.AppendLine("admission-<machine id>.room.json; and the same three of the process class's in");
+        builder.AppendLine("admission-<machine id>.process.json, .process.queue.json and .process.durations, which");
+        builder.AppendLine("a build from before shards asked for slots never reads - the user");
         builder.AppendLine("data being LOCALAPPDATA on Windows, ~/Library/Application Support on macOS, and");
         builder.AppendLine("$XDG_DATA_HOME or ~/.local/share on Linux - beside the hold that keeps the machine");
         builder.AppendLine("awake and the settings file: one of each per machine and per user, whichever");

@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Build;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
@@ -194,7 +195,7 @@ public sealed class XunitShards : ITestShardStrategy
     {
         try
         {
-            using var document = JsonDocument.Parse(about);
+            using var document = JsonDocument.Parse(about, JsonDepth.Document);
 
             return document.RootElement.ValueKind == JsonValueKind.Object
                 && document.RootElement.TryGetProperty("core-framework", out var framework)

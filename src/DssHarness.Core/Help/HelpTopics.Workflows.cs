@@ -188,7 +188,9 @@ public static partial class HelpTopics
         builder.AppendLine("useParentLimits: false the workflow's own settings govern its steps key by key: a key is");
         builder.AppendLine("governed by the nearest such use around a step that declares it, in a recovery as anywhere,");
         builder.AppendLine("and a key no such use declares stays the run's, for a use cannot widen a run's limits by");
-        builder.AppendLine("declaring nothing. Its maxReasoningAgents, maxParallelProcesses and maxOpenAgents gate its");
+        builder.AppendLine("declaring nothing. Its maxReasoningAgents, maxParallelProcesses - of which a test step with");
+        builder.AppendLine("shards takes one for each, of those free as it starts and at least one, and any other step");
+        builder.AppendLine("of them one - and maxOpenAgents gate its");
         builder.AppendLine("steps as pools of their own in the place of the run's, counted across every instance of the");
         builder.AppendLine("use; its maxInstances caps the instances its steps open, across every instance of the use");
         builder.AppendLine("and in the place of the run's own cap for them; its maxRetries and backoffSeconds are what");
@@ -638,7 +640,9 @@ public static partial class HelpTopics
             + "log that phase wrote, whose lines the digest's ranges number as the file numbers them - the copy kept in the "
             + "step's directory in an agent's worktree, else the run's own, a leg's a host ran brought back by its run as the leg "
             + "ended - null only where a host's could not be brought back; the digest of a leg a host ran, made there, travels on "
-            + "its line. The ledger's --json keeps the digest typed for a reader "
+            + "its line. A red leg whose tests ran in shards ('help shards') also carries, in shards, each of them that did not "
+            + "pass: which it is (s2of4), its verdict, why, the units it was dealt and did not report, and its own log. The "
+            + "ledger's --json keeps the digest typed for a reader "
             + $"that asks, its bounds said - the first {Results.ResultDigest.Bound} diagnostics of each severity, the first "
             + $"{Results.ResultDigest.Bound} failures and the last {Results.ResultDigest.Bound} lines no parser held, the rest "
             + $"counted, a stack held to its first {Results.StackTrace.FirstKept} "
@@ -666,7 +670,8 @@ public static partial class HelpTopics
             + "the file system refuses while they work is said once, and they work on: the write as their run ends is the one that "
             + "must succeed) - and, in an "
             + "agent's worktree, the log of each red "
-            + $"leg's phase that did not pass, whole, as it is on this machine ({OrchestratorLayout.StepLogsDirectoryName}/<leg>.<phase>{PhaseLogs.Extension}, "
+            + "leg's phase that did not pass, and of each of its shards that did not, whole, as it is on this machine "
+            + $"({OrchestratorLayout.StepLogsDirectoryName}/<leg>.<phase>{PhaseLogs.Extension}, "
             + "the phase named as its log is), each attempt's own.");
         builder.AppendLine();
         AppendWrapped(

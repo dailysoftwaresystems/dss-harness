@@ -240,7 +240,14 @@ reported exit 0.
 Child output is decoded, and child input encoded, as UTF-8 on every platform. Left to
 its default, Windows decodes redirected output with the console's legacy code page, so
 a path such as `C:\Users\João` printed by git would reach the harness garbled on
-Windows alone.
+Windows alone. What the child writes is its own choice, though, and on Windows a program that
+makes none - every .NET one - writes text in the code page of the console it is started in, and a
+question mark for each character that page has not: measured, Microsoft.Testing.Platform's
+`--list-tests json` wrote `é` as that page's one byte, which is no UTF-8, and each Chinese
+character as a question mark, so no report ever matched the class. A child whose output is read as
+data (`ProcessRequest.Utf8Console`, which a runner's listing of its tests asks for) is therefore
+started on Windows through `contain-exec --utf8`, which makes the console the two share, and no other
+program does, UTF-8 before it starts the child. Every other child writes as it would anywhere.
 
 A missing working directory is reported as exactly that. Linux and macOS report it
 with the same error number as a missing executable, which would otherwise surface as
@@ -1345,9 +1352,17 @@ can leave it partly done on any platform, and running `delete-worktree <name> --
 ## The dispatch queue
 
 The admission owner is the machine's dispatch queue (`Execution\MachineDispatchQueue.cs`): one queue per machine and
-per user of it, three classes of unit each with its own capacity - heavy legs (`heavyLegs`, 2), machine steps of the
-process class (`processes`, the machine's logical processors) and reasoning agents of every run (`agents`, 8). Only
-heavy legs ask it yet; the process and agent classes are configured and shown by `queue` with their capacities.
+per user of it, three classes of unit each with its own capacity - heavy legs (`heavyLegs`, 2), the processes of legs'
+tests run in shards (`processes`, the machine's logical processors; *Tests in shards* below) and reasoning agents of
+every run (`agents`, 8). Heavy legs and shards ask it, each class a line of its own in one implementation
+(`ClassLine`): the granting, the order, the cost and the crash rule below are the same for both. The agent class is
+configured and shown by `queue` with its capacity.
+
+A process unit asks for its slot alone (`LegAdmission.AdmitAsync`): no memory is read for it, no room claimed and
+nothing settled, for its leg, which holds its own heavy slot all the while, was admitted by all three. It is let in by
+the rule its leg's work began by, its count - `AdmissionRule.ProcessesAtOnce` - weighed by the machine's settings file
+as a heavy leg's is. A workflow step whose legs' shards wait there is held by them, though each leg holds its own
+heavy slot meanwhile, which runs nothing (`StepHold`).
 
 **Granting.** A unit holds a slot once the queue grants it one, and the grant is a mark (`QueuedUnit.HeldSinceUtc`)
 written in the same change of the record that grants it: the marked units hold until they give their slots back,
@@ -1378,7 +1393,7 @@ tenants in turn; a wait of more doublings than a number holds is the same.
 **The cost.** A unit's cost is the median of the newest ten times a unit of its name held its slot on this machine, in
 minutes, by when each ended, and one quantum (a minute) where none is kept (`UnitDurations`): the queue measures each
 unit itself, from when it was let start to when it gave its slot back, on the monotonic clock, and keeps one history a
-name - its repository, its command and its unit (the leg, or a sweep's worker or arm) - in a file of its own named by a
+name - its repository, its command and its unit (the leg, a sweep's worker or arm, or a shard) - in a file of its own named by a
 digest of that name, read whole at one ask, never a scan. A history that cannot be read is said, and charges one
 quantum. A WSL sweep, sent whole as one unit, is measured whole, so it is charged its whole time and its tenant owes
 that much before its next unit starts - a debt that unit's share repays the faster once it has waited past its aging
@@ -1394,7 +1409,9 @@ the front of the line than every count up to it allows: it is counted holding ex
 while one waits no unit behind it is granted a slot - that build counts every unit ahead of its own, so a unit granted
 behind it would run beside it once the units ahead of it left. The histories are kept in
 `admission-<machine id>.durations`. The crash rule is the slots': a holder whose process has ended is released by the
-next look.
+next look. The process class keeps the same three of its own (`ProcessPathFor`, `admission-<machine id>.process.json`
+and those named after it): a build from before shards asked for slots never reads them, and would count a shard it
+found among the heavy legs as one of those.
 
 **Departures from part 06, said.** The tenant is a local command's repository (`local/<repository>`, the repository
 as `IHarnessContextLoader.RepositoryOfAsync` spells its main checkout, whichever worktree or copy the leg works in):
@@ -1412,7 +1429,8 @@ at the unaged share would hold that unit behind it for as long as the debt, howe
 carries a credit past the unaged share, and no debt clears in fewer than one round. The rule that the first unit of the
 order that does not fit holds back the units behind it, the older builds' rule, and an aging bound of 0 clearing a
 debt in one round, each tenant's units in the order they asked, are this build's, which part 06 does not say. A server
-holding the queue in memory, the process and agent classes' askers and an environment's weight arrive with their parts.
+holding the queue in memory, the agent class's asker and an environment's weight arrive with their parts; the process
+class's askers are the shards of legs' tests alone, and no other machine step's process asks for a slot.
 A machine shared by several users is not seen whole: each user's queue is their own.
 
 ## Orchestrators and agents
@@ -2313,7 +2331,9 @@ cannot widen a run's limits by declaring nothing (`FlowUse.Governing`, the one o
 governs a key, walking the root's and each use's `recover` as the definition names them, which the
 engine asks through `GoverningOf` and each runner by the step's declaration path). Its
 `maxReasoningAgents`, `maxParallelProcesses` and `maxOpenAgents` gate its steps as pools of their
-own in the place of the run's, counted across every instance of the use (`CounterFull`); its
+own in the place of the run's, counted across every instance of the use (`CounterFull`, which counts
+a running step by the processes it took, `FlowInstance.Processes`: one, or for a `test` step with
+`shards` as many as it has shards of those its counter has left as it starts, and never none); its
 `maxInstances` caps the instances its steps open, across every instance of the use and in the
 place of the run's own cap for them (`InstanceBoundOf`); its `maxRetries` and `backoffSeconds` are
 what its steps fall back to where they say neither (`FlowUse.RetriesOf`, which `RetryCap` and the
@@ -5166,8 +5186,9 @@ legs told to the engine as `LegRunService` says them through the request's `ILeg
 the tree; each copy made, said where the leg takes its tree after the sync; each leg ended, said by `LegLedger` as its
 line is kept), each leg's verdict read on its own and `red` holding the red legs only, with the phase that did not pass
 (`LegEntry.TailPhase`, beside `LogTail`) and, for `build`, `test` and `run`, the units its build failed as the ledger's
-`--json` says them (`FailedUnits.Document`; `{run.red}` says their line's words, `FlowChecks`); the ledger (`LegRunResult.ToDocument`) and, in an agent's worktree, each red
-leg's failing phase log are kept in the step's directory, by the one owner of a step's legs (`FlowStepLegs`), which a
+`--json` says them (`FailedUnits.Document`; `{run.red}` says their line's words, `FlowChecks`), and for a leg whose
+tests ran in shards each shard that did not pass (`shards`); the ledger (`LegRunResult.ToDocument`) and, in an agent's
+worktree, each red leg's failing phase logs - its own, then each other red shard's (`LedgerLine.FailingLogs`) - are kept in the step's directory, by the one owner of a step's legs (`FlowStepLegs`), which a
 reason step's measure call runs its leg through too. A leg run something other than its legs ended - refused, or
 stopped (`FlowStepLegs.EndedOutsideItsLegs`) - ends the step with its own code. The checks that run no legs answer `FlowStepResult.Red` where they found red,
 which the coordinator reads by `failOn` as it reads a red leg: `AnchorBalanceStepRunner` and `AnchorCitationsStepRunner`
@@ -10575,6 +10596,92 @@ it up, and the next leg brings it up again over it - so a set-up's lines must be
 repository's, where the machine shares it - naming each: brought down under them, their work would
 fail for a reason nothing of theirs says.
 
+## Tests in shards
+
+`test --shards <n>`, and `shards` on a workflow's `test` step, split each leg's tests into n shards, 1 to 64 (`ShardSplit`,
+the one owner of what may be asked, on the command line and by a step). Each shard is a process of the leg's runner,
+beside the others, over the leg's one build, one tree and one instance of each set-up. Absent, or 1, nothing of a leg's
+test run changes. `--isolated-shards` and `isolatedShards` are reserved beside `shards` and refused, whatever they say,
+for each shard's own set-ups are not built: a key that loaded and did nothing would be believed.
+
+**Units, and who knows how a runner names them.** A strategy (`ITestShardStrategy`, one class a family of runners, found
+by scan, `TestShardStrategies`) is the only owner of how its runner lists its tests, is given some of them, and names
+them in its report. It lists without dealing or running anything (`ListAsync`): the units of the leg's own build that
+its whole command chooses, filters, exclusions and labels included. It turns any choice of what it listed into what the
+runner is given (`Give`), every unit of it however many there are: a file where the runner reads one, else as many runs
+as hold them (`GivenText`), never one unit cut off. A unit is the least that is ever chosen - a test for ctest, a class
+for the .NET runners - and says which tests it holds, by the name a report gives each. A runner that cannot list its
+tests answers none, and is given its own split (`Split`). What each runner was measured to do is said on its strategy,
+and what it printed is kept in `tests/dss-harness-test/fixtures/shards/<runner>/`:
+
+- **ctest** (`CtestShards`) lists by `--show-only=json-v1`. From 3.29 it is given `--tests-from-file`, and an older one,
+  which would pass over the option and run every test in every shard, an escaped `-R`, after its version is asked. What
+  ctest keeps only within one process keeps its tests in one shard, by the properties it lists: a fixture that is set up
+  or cleaned up, a dependency, a `RESOURCE_LOCK`, `RESOURCE_GROUPS`. `RUN_SERIAL` is kept across them (`TestUnit.Alone`):
+  such a test runs once every other shard's have ended, one process at a time. Four ctests in one build directory
+  reported rightly and left its `CTestCostData.txt` corrupt, so what a test takes is read from the reports.
+- **`dotnet test` on VSTest** (`VstestShards`) shows a test by its display name, which need say neither its class nor its
+  method, so the assemblies it names are asked again through `dotnet vstest --ListFullyQualifiedTests`. It reads no file,
+  so a shard is as many runs as hold its exact `FullyQualifiedName=` filters, escaped for VSTest and then for MSBuild.
+- **`dotnet test` on Microsoft.Testing.Platform** (`TestingPlatformShards`) names the applications, and each is asked
+  itself (`TestApplications`) - by `--list-tests json`, which says each test's class, or where its platform has no JSON
+  by xUnit v3's own runner - and given its tests' ids in a file after `--`.
+- **xUnit v3's own executable** (`XunitShards`) is known by the options only it takes, and is listed and given its tests
+  on whichever of its two command lines those options are of.
+
+A runner none serves, and a command that could not be split as it stands - one that builds as it tests, or chooses tests
+again in each shard, or has each write its report over the others' - is refused, `10`, before anything is built
+(`TestService.Check`).
+
+**The deal** (`ShardDealer`). Heaviest first, each unit to the shard lightest so far, ties broken the same way on every
+machine, so each is in exactly one shard and none is empty; fewer units than shards make one shard each, which the
+leg's line says. A unit weighs the seconds it took when a shard last reported it whole (`TestCosts`, `test-costs.json`
+beside the tree's runs, a leg and a unit at a time, under its machine-wide lock), and one never timed its tests, and
+one more for itself, at the timed ones' rate. `--shard i` deals by counts alone, for no two CI jobs have timed the same. How many
+units there are is known once the build is there: `--shard` above `--shards` is refused before it, `10`, and a shard the
+units do not reach fails its leg before any test runs.
+
+**One run** (`ShardedTests`). The leg's guards open before the listing and close after the last shard, so one
+fingerprint and one contention watch cover them all, and its set-ups come up once. The listing runs as the tests do,
+under the stall bound and inside what isolates them, its two streams kept apart and its output UTF-8, and its log is
+`test.list.log` (and on). Each process has an empty results directory of its own, `results/test/s1of4` (and
+`s1of4.2`, and on), as its `{resultsDir}`, what it is given beside it in `s1of4.given`, its log `test.s1of4.log`, and
+the leg's cores over the shards that may run at once, at least one. The first shard that cannot go on - a program that
+does not start, the run stopped - stops the others.
+
+**What it comes to.** A shard passes where its processes do and its reports hold every test it was dealt, as often as it
+was listed: one that crashed, ended early or chose fewer is red whatever it exited, every unit it did not report whole
+named. One whose reports say none of its tests ran (`ReportedTest.Ran`) is asked for no match of the success pattern,
+where another process of the leg matched it or `--shard` runs it alone: VSTest prints no `Passed!` over a class whose
+tests are all skipped, and ctest counts a disabled test as none - so each ctest is given `--no-tests=ignore` last, and
+a test it was given and did not report is red all the same - where the leg's whole run passes over both. Such a process
+adds nothing to the count where it says none. The leg's verdict is its worst shard's, of those one a bound stopped
+first; its count is its shards' together, its phase as long as the slowest, and its digest one of every red shard's
+(`PhaseDigest.OfAll`), each failure naming its shard. The ledger's line, `--json` and a step's measure keep each shard
+(`LegShards`), and every red shard's log comes back from the host that ran its leg (`LedgerLine.FailingLogs`).
+
+**How many run at once.** `shards` bounds one leg. A run bounds its own: a `test` step of a workflow takes its shards'
+worth of `maxParallelProcesses`, and that many are shared out over its legs as they are placed (`ShardShares`) - a fixed
+share for each leg another machine runs, so none waits here for what runs elsewhere, and turns of the rest (`ShardTurns`)
+for the legs here; each leg has at least one. The machine bounds them all: each shard is a process unit of its dispatch
+queue, asked for once its processes are ready to start and given back as they end, however they do.
+
+**Why nothing waits for ever**, even where the machine takes one heavy leg and one process. Everything is asked for in
+one order - a leg's heavy slot, its run's turn, the machine's process slot - and nothing that holds a later one asks for
+an earlier one, or for another of its own:
+
+- A shard that holds its process slot waits for its processes alone, so each slot comes free, and each leg that holds its
+  heavy slot while its shards wait then ends. A holder that crashed is reclaimed by the next look.
+- A leg in a WSL distribution is on this machine, and its process there cannot know the machine's queue: the command that
+  sends it holds its slots for it, one after its heavy slot and the others only where they are free, never waited for,
+  until it ends, its build among that. Its shards run as many at once as that, and ask for nothing. An ssh host is a
+  machine of its own, whose agent asks for its shards there (`HostAgentProtocol`, `ShardsAtOnce`).
+- A `dssharness` command that a test starts could wait for a slot whose holder waits for the one its own test is under.
+  So each process of a shard that holds a slot is told the record it is in (`LegAdmission.ProcessSlotVariable`), and a
+  command that finds this machine's own there (`LegAdmission.UnderAProcessSlot`) runs its shards one at a time, under that
+  slot and asking for none, and waits for no other command's heavy slot: its leg is `not-admitted` at once, and waits
+  only behind its own command's legs, which are then certain to end.
+
 ## Mutation testing
 
 `check-mutations` is the mechanical proof that a repository's tests can fail. For every selected
@@ -12011,7 +12118,9 @@ if the exit code is zero **and** the pattern matches the command's own output. T
 exists because a wrapper that reports success without evidence is indistinguishable
 from one that never ran, and it was measured happening three separate ways: a suite
 that printed `failed=0` while exiting 2, an exit code read after a pipe, and a test
-command that exited 0 having run no tests at all. An emulator's witness applies the same
+command that exited 0 having run no tests at all. One process is asked for no match: a
+shard's whose own reports name its tests and say that none of them ran, beside a process
+of the leg that did match (*Tests in shards*). An emulator's witness applies the same
 rule to the emulator itself, read its own way: the witness must exit 0 within 60 seconds, and
 its pattern is matched against all it printed at once, each line as it reads whatever ended
 it, within one second - an emulator whose witness fails any of that is unavailable, saying
