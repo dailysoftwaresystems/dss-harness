@@ -1248,6 +1248,50 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
+    /// What a leg's build is given is named in a test invocation's args alone, by a dotnet test alone, and {buildArgs} as
+    /// an argument of its own. With it, dotnet test must build nothing, with nothing beside that could have it build, and
+    /// be of the file the leg builds, both before any -- that hands the rest to the test application: each problem is
+    /// found as the file is read, before a leg is built for it, on each system whose args have it.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "{buildArgs}", "--", "x", "@y", "--no-build=false"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "--solution", "{buildProject}", "{buildArgs}", "--no-build"], "coresArgs": ["-m:{cores}"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "{buildArgs}", "-p:CollectCoverage=true", "/tmp/t:x", "-t", "--target"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "false"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "run-suite", "args": ["--with={buildArgs}"], "successPattern": "ok" } }""", "test.all.args holds '--with={buildArgs}', and '{buildArgs}' stands for several arguments; write it as an argument of its own")]
+    [InlineData("""{ "all": { "runner": "run-suite", "args": ["{buildArgs}", "{buildProject}"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' and '{buildProject}', which are for 'dotnet test' alone: nothing says what another command would build, and test")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["run", "{buildArgs}"], "successPattern": "ok" } }""", "its args name '{buildArgs}', which are for 'dotnet test' alone")]
+    [InlineData("""{ "all": { "runner": "run-suite", "workingDirectory": "{buildProject}", "successPattern": "ok" } }""", "test.all.workingDirectory names '{buildProject}', which nothing")]
+    [InlineData("""{ "all": { "runner": "run-suite", "coresArgs": ["-m:{cores}", "{buildArgs}"], "successPattern": "ok" } }""", "test.all.coresArgs names '{buildArgs}', which nothing")]
+    [InlineData("""{ "all": { "runner": "run-suite", "results": ["{buildProject}/x.trx"], "successPattern": "ok" } }""", "test.all.results names '{buildProject}', which nothing")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "--", "--no-build"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' with no --no-build before any --, so dotnet test would build in the leg's own directory, where no record knows of what it makes; add --no-build")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "App.slnx", "--no-build", "{buildArgs}", "--", "{buildProject}"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' and do not name '{buildProject}' as an argument of its own before any --, so dotnet test could be of a project the leg never built, which it passes over under --no-build while the rest pass; name it as what is tested - on Microsoft.Testing.Platform, after --solution or --project - and choose fewer tests with a filter")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "--", "{buildArgs}"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' after --, where dotnet test hands it to the test application and reads none of it; name it before --")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "--no-build", "False"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' and hold '--no-build' 'False', with which dotnet test could build in the leg's own directory all the same, where no record knows of what it makes; take it out, and say --no-build alone")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "--no-build", "--no-build:false"], "successPattern": "ok" } }""", "hold '--no-build:false', with which")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "--no-build", "--no-build=false"], "successPattern": "ok" } }""", "hold '--no-build=false', with which")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "--no-build", "-p:A=1;vstestnobuild =false"], "successPattern": "ok" } }""", "hold '-p:A=1;vstestnobuild =false', with which")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "--no-build", "@more.rsp"], "successPattern": "ok" } }""", "hold '@more.rsp', with which")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "--no-build", "-target:Build"], "successPattern": "ok" } }""", "hold '-target:Build', with which")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "--no-build", "/T:Build"], "successPattern": "ok" } }""", "hold '/T:Build', with which")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "--no-build"], "coresArgs": ["--no-build:false", "-m:{cores}"], "successPattern": "ok" } }""", "hold '--no-build:false', with which")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "{buildArgs}"], "successPattern": "ok" }, "linux": { "args": ["test", "{buildProject}", "{buildArgs}"] } }""", "test on linux: its args name '{buildArgs}' with no --no-build before any --")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "{buildArgs}"], "successPattern": "ok" }, "macos": { "runner": "run-suite" } }""", "test on macos: its args name '{buildProject}' and '{buildArgs}', which are for 'dotnet test' alone")]
+    public void Load_HoldsWhatALegsBuildIsGiven_ToATestInvocationsArgs(string test, string? refused)
+    {
+        var json = $$"""{ "projects": [ { "name": "main", "type": "dotnet", "path": "App.slnx", "test": {{test}} } ] }""";
+
+        if (refused is null)
+        {
+            Assert.NotNull(LoadValid(json));
+
+            return;
+        }
+
+        Assert.Contains(refused, LoadInvalid(json).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A runner the harness does not know reads its filter option given twice as its own, so a filterArg with no join
     /// loads for it - dotnet and dart run with a command other than test among them - as it does for a known runner whose
     /// filterJoin is '|', or left out (<see cref="Load_AFilterArgWithNoFilterJoin_OfARunnerTheHarnessKnows_LoadsAndJoinsSeveralUnitsAsAlternatives"/>).

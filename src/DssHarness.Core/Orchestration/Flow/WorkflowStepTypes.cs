@@ -283,7 +283,7 @@ public static class WorkflowStepTypes
             "PlanCheckRunner: PlanValidator with FlowRunPaths over IPathBudget.Check and CopyPathBudget",
             ["read main"],
             null,
-            ObjectOf(("ok", Flag), ("problems", ListOf(Text)), ("items", UntypedList))) { ChecksAsOutput = true, JudgesAnswer = "items" },
+            ObjectOf(("ok", Flag), ("problems", ListOf(Text)), ("items", UntypedList), ("existingTests", ListOf(Text)))) { ChecksAsOutput = true, JudgesAnswer = "items" },
         new(
             "anchor-balance",
             [new("base", "the commit it measures from"), new("rows", "the row ids it is held to; absent, the whole tree"), new("failOn", "what a red finding does: red (the default) or never")],

@@ -50,6 +50,22 @@ public sealed class BuildRecordTests
     }
 
     /// <summary>
+    /// What the build was given comes back by its name, spaces and all, with its hash; a record an earlier version wrote
+    /// says nothing of it.
+    /// </summary>
+    [Fact]
+    public void WhatTheBuildWasGiven_ReadsBackAsWritten_AndAnEarlierVersionsRecordSaysNothingOfIt()
+    {
+        var given = new Dictionary<string, string> { ["what its arguments choose"] = "abc", ["the variable 'A B'"] = "def" };
+        var record = new BuildRecord(null, "v", null, new Dictionary<string, string> { ["given.cs"] = "123" }, new Dictionary<string, DateTime>()) { Given = given };
+        var read = BuildRecord.Parse(record.Write());
+
+        Assert.Equal(given.OrderBy(pair => pair.Key), read.Given.OrderBy(pair => pair.Key));
+        Assert.Equal("given.cs", Assert.Single(read.Contents).Key);
+        Assert.Empty(BuildRecord.Parse("clean\nx86_64-gcc-debug\nin abc123 src/app.cpp\n").Given);
+    }
+
+    /// <summary>
     /// A record 0.5.8 wrote: its mark, its variant and a fingerprint line per input, nothing newer. It
     /// reads as a build that never said it finished, with nothing recorded of when its inputs were written.
     /// </summary>

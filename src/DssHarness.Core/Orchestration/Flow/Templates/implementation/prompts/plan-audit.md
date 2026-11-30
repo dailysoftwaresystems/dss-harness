@@ -27,8 +27,6 @@ An empty list means nothing stood in the way and nobody was asked.
 
 CI. The matrix ran: {ci.matrixRan}; where it did not, CI verified nothing. Red legs: {ci.red}
 
-Red legs of the baseline: {baseline.red}
-
 Where a line says that a step left no output, that thing was not read or did not run in this run: it is unknown, and never a pass.
 
 ## The plan
@@ -55,7 +53,11 @@ out:
 {orient.tests}
 
 Each unit of an item's tests must mean the same tests on every leg, and name only tests that are there or that the item
-writes; an item that names none says in noTests why its change affects no test, and that reason must hold.
+writes; an item that names none says in noTests why its change affects no test, and that reason must hold. Each unit in
+newTests must be one nothing in the tree answers to yet - one that is there would be left out of the baseline - and
+each that is not there yet must be in it, or the baseline looks for tests that are not there. Where a plan update is
+under way, below, newTests is no finding: what it was right to name may be written since, an item the change does not
+touch keeps its own word for word, and an item given after the baseline may leave it out.
 
 ## The universe this repository declares
 

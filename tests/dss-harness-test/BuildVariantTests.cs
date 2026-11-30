@@ -155,6 +155,113 @@ public sealed class BuildVariantTests
     }
 
     /// <summary>
+    /// A .NET leg's tests are given what its build is: the file it builds, its directory, its configuration where the
+    /// configuration names one, its MSBuild properties and its environment; where it names none, something else can choose
+    /// one for the build and not for its tests, which is said. ctest and dart test are given none of it: ctest needs its
+    /// directory alone, and dart test runs the tree's sources.
+    /// </summary>
+    [Theory]
+    [InlineData("dotnet", "Release", new[] { "-p:ArtifactsPath=out", "--configuration", "Release", "-p:Marked=yes" })]
+    [InlineData("dotnet", null, new[] { "-p:ArtifactsPath=out", "-p:Marked=yes" })]
+    [InlineData("cmake", "Release", null)]
+    [InlineData("dart", "Release", null)]
+    public void ALegsTests_AreGivenWhatItsBuildIs(string type, string? configuration, string[]? expected)
+    {
+        var project = new ProjectConfig { Name = "main", Type = type, Path = "App.slnx", CacheVars = { ["Marked"] = "yes" }, Env = { ["Flavor"] = "x" } };
+        var config = new HarnessConfig { Projects = [project], BuildConfigs = { ["shipped"] = new BuildConfiguration { DotnetConfiguration = configuration } } };
+        var variant = VariantKey.For(config, new LegConfig { Os = "windows", Processor = "x86_64", Config = "shipped", Toolchain = "any" }, PlatformNames.Windows);
+
+        var given = BuildAdapters.Find(type)!.BuildGivenTests(config, project, variant, "tree", "out");
+
+        Assert.Equal(expected, given?.Arguments);
+        Assert.Equal(expected is null ? null : Path.Combine("tree", "App.slnx"), given?.Project);
+        Assert.Equal(expected is null ? null : "x", given?.Environment["Flavor"]);
+        Assert.Equal(type == "dotnet" && configuration is null, given?.Unsettled is not null);
+        Assert.True(given?.Unsettled?.StartsWith("build configuration 'shipped' names no dotnetConfiguration, so ", StringComparison.Ordinal) ?? true, given?.Unsettled);
+    }
+
+    /// <summary>
+    /// What MSBuild keeps nothing of is what chooses a .NET build, every variable the configuration sets - a project's
+    /// over its host's, and none the developer environment set beneath it - and the response file it reads unasked: the
+    /// nearest, from the directory of what is built up, and what it holds wherever its own text says it all. CMake and
+    /// Dart tell what changed themselves.
+    /// </summary>
+    [Fact]
+    public void WhatABuildSystemKeepsNothingOf_IsWhatADotnetBuildIsGiven()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var project = new ProjectConfig { Name = "main", Type = "dotnet", Path = Path.Combine("src", "app", "App.slnx"), CacheVars = { ["Marked"] = "yes" }, Env = { ["Flavor"] = "x", ["LIB"] = "own" } };
+        var config = new HarnessConfig { Projects = [project], BuildConfigs = { ["shipped"] = new BuildConfiguration { DotnetConfiguration = "Release" } } };
+        var variant = VariantKey.For(config, new LegConfig { Os = "windows", Processor = "x86_64", Config = "shipped", Toolchain = "any" }, PlatformNames.Windows);
+        var setUp = new Dictionary<string, string> { ["PATH"] = "where it was started", ["LIB"] = "there" };
+        var request = new BuildRequest("a", temp.Path, project, variant, "windows", 1, temp.Path)
+        {
+            HostEnvironment = new Dictionary<string, string>(setUp) { ["Region"] = "north" },
+            DeveloperEnvironment = setUp,
+        };
+
+        IReadOnlyDictionary<string, string?> Given(string type) => BuildAdapters.Find(type)!.GivenUnkept(
+            config, request, "out", BuildAdapters.EnvironmentFor(variant.Overlay(config, project), request), fileSystem);
+
+        var expected = new Dictionary<string, string?>
+        {
+            ["what its arguments choose"] = string.Join('\n', temp.Combine("src", "app", "App.slnx"), "out", "--configuration", "Release", "-p:Marked=yes"),
+            ["the variable 'Flavor'"] = "x",
+            ["the variable 'LIB'"] = "own",
+            ["the variable 'Region'"] = "north",
+        };
+
+        Assert.Equal(expected.OrderBy(pair => pair.Key), Given("dotnet").OrderBy(pair => pair.Key));
+        Assert.Empty(Given("cmake"));
+        Assert.Empty(Given("dart"));
+
+        temp.WriteFile(MSBuildResponseFile.FileName, "-p:Far=1");
+
+        Assert.Equal("-p:Far=1", Given("dotnet")[$"'{temp.Combine(MSBuildResponseFile.FileName)}'"]);
+
+        foreach (var (text, whole) in new[]
+        {
+            ("-p:Near=1\n# one@example and 50%\n-p:List=a%3Bb -v:m", true),
+            ("-p:Here=%MSBuildThisFileDirectory%x", true),
+            ("-v:m @more.rsp", false),
+            ("\"@more.rsp\"", false),
+            ("-p:Configuration=%CHOSEN%", false),
+        })
+        {
+            temp.WriteFile(Path.Combine("src", MSBuildResponseFile.FileName), text);
+
+            Assert.Equal(whole ? text : null, Given("dotnet")[$"'{temp.Combine("src", MSBuildResponseFile.FileName)}'"]);
+            Assert.DoesNotContain($"'{temp.Combine(MSBuildResponseFile.FileName)}'", Given("dotnet").Keys);
+        }
+    }
+
+    /// <summary>
+    /// A .NET build leaves what every leg's build holds out of what a project takes by itself, beside what its
+    /// configuration leaves out.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "build/*/bin/**;build/*/obj/**")]
+    [InlineData("mine/**", "mine/**;build/*/bin/**;build/*/obj/**")]
+    public void ADotnetBuild_LeavesOutWhatTheLegsBuildsHold(string? own, string expected)
+    {
+        var project = new ProjectConfig { Name = "main", Type = "dotnet", Path = "App.csproj" };
+        var config = new HarnessConfig { Projects = [project], BuildConfigs = { ["shipped"] = new BuildConfiguration() } };
+        var variant = VariantKey.For(config, new LegConfig { Os = "linux", Processor = "x86_64", Config = "shipped" }, PlatformNames.Linux);
+        var request = new BuildRequest("a", "tree", project, variant, "linux", 1, "run");
+
+        if (own is not null)
+        {
+            project.Env["defaultitemexcludes"] = own;
+        }
+
+        var overlay = variant.Overlay(config, project);
+        var phase = Assert.Single(BuildAdapters.Find("dotnet")!.Phases(config, request, "out", overlay, BuildAdapters.EnvironmentFor(overlay, request)));
+
+        Assert.Equal(expected, Assert.Single(phase.Environment, variable => string.Equals(variable.Key, "DefaultItemExcludes", StringComparison.OrdinalIgnoreCase)).Value);
+    }
+
+    /// <summary>
     /// {configDir} is the one placeholder a build output reads, and only on a leg whose build system names a directory for
     /// its configuration: CMake's outputs go where the project's own files say, so the placeholder there names nothing, and
     /// a misspelt one would be a file of that literal name no build makes.

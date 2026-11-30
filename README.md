@@ -55,8 +55,8 @@ and starts every process of the leg in what it set, and the leg's line names the
 it used. A host without Visual Studio's C++ build tools turns the leg away as a tool missing.
 
 `init` inspects the repository and seeds a configuration that already matches it —
-a CMake project gets toolchains and `ctest`, a .NET solution gets `dotnet test` — with
-legs for the operating system and processor of the machine it ran on. With no project
+a CMake project gets toolchains and `ctest`, a .NET solution gets `dotnet test`, each run
+on the build its leg made — with legs for the operating system and processor of the machine it ran on. With no project
 detected it seeds no legs, and `legs` fails until some are declared.
 
 ## Commands
@@ -390,6 +390,30 @@ and no file: a report there is each test framework's own option, and every test 
 of the solution is given the same arguments, so a repository whose test projects share one
 adds it with the files it writes.
 
+**A leg's tests run on the build that leg made.** Their settings point the runner there, and `init`
+writes it: ctest at its directory, `--test-dir {buildDir}`, without which it starts at the tree's root
+and finds no test; `dotnet test` with `{buildProject} --no-build {buildArgs}`. Given nothing,
+`dotnet test` builds again — in its default configuration, beside the leg's build — and tests that, so
+a release leg's tests ran a debug build. `{buildProject}` is the file the leg builds, and `{buildArgs}`
+becomes every argument that chooses its build — the directory, the configuration and the MSBuild
+properties — and starts the tests in the environment the leg is built in. Only a `dotnet test`'s
+`args` know either name. With `{buildArgs}` they must hold `--no-build` and `{buildProject}` too, and
+nothing that has it build after all, or `config.json` is refused: told to build nothing, `dotnet test`
+of another solution passes over a test project never restored there, and passes on the rest. So it
+tests every test of the file the leg builds, fewer by a filter, and what that leg's last build made —
+under `test --no-build`, nothing changed or added since. The leg's build configuration must name its
+`dotnetConfiguration`, or the leg is refused before its build: something else could choose one for its
+build and not for its tests. A `config.json` an earlier `init` wrote runs as it always did, and each
+run of such a leg warns that nothing holds its tests to the leg's build and says what to write. A .NET
+test that finds a file by the number of folders above where it runs finds another place in the leg's
+build (`help config`).
+
+**A .NET build given otherwise starts from clean.** MSBuild compares the times of files, and keeps
+nothing of the properties, variables and response file it was given, so each build records them by
+their hashes and one that differs starts from clean, saying what did; so does the first build after an
+update from a version that recorded none. A project at the repository's root takes no file from what
+the legs built in `build`: a second leg compiled what the first had generated, and failed.
+
 **Refuse early, with the arithmetic.** `create-worktree` will not create a worktree
 whose files or build paths cannot fit inside Windows' path limit, because that failure
 otherwise appears as compile errors in files the worktree never touched. It says how
@@ -706,10 +730,15 @@ triage for each issue reported among them, is never refused for how often. A rea
 failed agent is tried again (`retries`, waiting `backoffSeconds`, twice as long each time) and on
 each model of its fallback, quota or a provider that fails pauses the run where it can resume, and
 what still fails is asked (`onFailure: pause`). The implementation workflow says all of it on its steps, so a run of it
-ends done or asks only what it must. It builds first: its baseline is split in two - a `build` step, which fails red
-and is taken by the recovery and built again - and the `test` step it was, which waits for the build - and the flow
-makes its codebase graph after that build, beside the baseline's tests and the CI read, passed over where it cannot be
-made. Every reason step after it is served from the graph as the twenty-run measurement of 2026-11-11
+ends done or asks only what it must. It builds first - a `build` step, which fails red and is taken by the recovery and
+built again - and makes its codebase graph after that build, beside the CI read, passed over where it cannot be made.
+Its baseline waits for the approved plan: before any item is built, it runs the tests the plan names that are there
+already (`planning.check.existingTests`) on the code as it is, and is told to each who judges a red test after it - a
+builder's repair, the recovery's diagnosis and the self-audit - to say where to look: a test red there too, failing the
+same way, has a cause older than the items, and is never left red for it. It says nothing of a test an item has still
+to write (`newTests`) or of one named later, its red is no
+failure, and where it could not run it is passed over and what it would say is unknown. Every reason
+step after the graph is served from it as the twenty-run measurement of 2026-11-11
 set each type's value (graph arm against `graph: off`, five requests on this repository and five on a
 small C repository, the same models and efforts): the steps that work on code keep the tool - the
 implementer and everything that resumes it, the six reviewers, the self-audit, the diagnosis, and the
@@ -855,7 +884,7 @@ the next question on; where the folder has none, a sentence says so and a recomm
 follows none. Beside it a workflow declares texts (`texts:`), each name a markdown file of its own
 directory read in a prompt as `{text.<name>}` the same live way - the used workflow's own first
 where the reading step is one of its, and the run's where none between them declares the name - and
-the shipped flow declares its `recommendations`, its `closure`, its `done`, its `issuesBefore` and its `fixes`
+the shipped flow declares its `recommendations`, its `closure`, its `done`, its `issuesBefore`, its `fixes` and its `baseline`
 there, `closure.md` being the
 repository's own from the day init writes it: the universe its decisions range over, and what else
 judges them. The planner's, the plan audit's, the item audit's and the builders' prompts read
@@ -874,7 +903,9 @@ a line number, a whole output or a whole file or tree compared with the base - r
 planner's, the plan audit's, the self-audit's and the diagnosis's prompts, and pointed to by the
 plan's and each work item's `done`. `issues-before.md` is what a step does with an issue that was
 there before the run - report it, never fix it, and the courses a triage gives it - read by the
-prompt of every step that reports one, its agent's file saying it no more. The builders' prompts hold the
+prompt of every step that reports one, its agent's file saying it no more. `baseline.md` is what the
+baseline can say of a red test - where to look for its cause, never a reason to leave it red - read by
+the prompts of a builder's repair, the diagnosis and the self-audit. The builders' prompts hold the
 class-closure paragraph - close the class, at its one home, over the universe it names, nothing
 folded without the record of each class -
 and every prompt that goes on with an item (mend, rework, reconcile, anchors, unblock, redo and
@@ -1084,7 +1115,8 @@ holds, each once, and `union(a, b, ...)` joins lists, each value once and a null
 shipped implementation workflow tests each work item on its own units alone - those its plan names
 (`tests`) and those its builder's answer adds, `union(input.item.tests, implement.latest.tests)` -
 each item naming its tests or saying in `noTests` why its change affects none, which the plan check
-holds it to (P-C9): such an item runs no test, and its review judges the reason. The gate of each
+holds it to (P-C9): such an item runs no test, and its review judges the reason. Those of its tests
+an item has still to write it names in `newTests` too, and the baseline runs every other. The gate of each
 round runs `run.affectedTests`, the units of every item built in the run, where the run's input
 `finalTests` is `affected`, its default, and every test where it is `all`
 (`--input finalTests=all`).

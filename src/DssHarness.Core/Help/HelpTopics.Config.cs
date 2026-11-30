@@ -24,6 +24,7 @@ using DssHarness.Core.Runs;
 using DssHarness.Core.Secrets;
 using DssHarness.Core.SetUps;
 using DssHarness.Core.Sync;
+using DssHarness.Core.Testing;
 using DssHarness.Core.Tools;
 using DssHarness.Core.Worktrees;
 
@@ -217,11 +218,16 @@ public static partial class HelpTopics
         builder.AppendLine("    be read");
         builder.AppendLine("  - a compiler CMake identified is not what is at its path now: CMake identifies a");
         builder.AppendLine("    compiler once, so one updated in place is never identified again");
+        builder.AppendLine("  - a .NET build is given otherwise than the last one there - its project, its");
+        builder.AppendLine("    configuration, an MSBuild property, a variable the configuration sets, or the");
+        builder.AppendLine($"    {MSBuildResponseFile.FileName} it reads - of which MSBuild keeps nothing");
         builder.AppendLine("  - an input that changed since that build began is dated no later than the newest");
         builder.AppendLine("    file it left, which a build system ordering dates would miss; the line names");
         builder.AppendLine("    the input, that file and both dates");
-        builder.AppendLine("  - nothing can say: no record of what it was built from, the files git tracks");
-        builder.AppendLine("    could not be listed, or an input, its date or the directory could not be read");
+        builder.AppendLine("  - nothing can say: no record of what it was built from, or of what a .NET build");
+        builder.AppendLine($"    was given; a {MSBuildResponseFile.FileName} that cannot be read, or names another file");
+        builder.AppendLine("    or a variable; the files git tracks could not be listed; or an input, its date");
+        builder.AppendLine("    or the directory could not be read");
         builder.AppendLine();
         builder.AppendLine("A change dated after that build is left to the build system, which rebuilds what");
         builder.AppendLine("it knows reads it: an output a custom command makes from a file it names in no");
@@ -406,6 +412,42 @@ public static partial class HelpTopics
             + "refuses VSTest's --logger before a test runs, dotnet test is seeded --results-directory alone and no file, for "
             + "a report there is each test framework's own option and every test application of the solution is given the "
             + "same arguments - a repository whose test projects share one adds it, with the files it writes.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A leg's tests run on the build that leg made where its settings point its runner there. ctest is pointed at it "
+            + $"by its directory, which init seeds as --test-dir {{{LegPathNames.BuildDirectory}}}: with none of that, a "
+            + "workingDirectory there or a test preset that names it, ctest starts at the tree's root, where it finds no "
+            + "test. dotnet test, given nothing, builds again - in its default configuration, beside the leg's build - and "
+            + $"tests that. Two names in its args say otherwise: {{{LegPathNames.BuildProject}}}, the file the leg builds, and "
+            + $"{{{LegPathNames.BuildArgs}}}, which becomes every argument that chooses the leg's build - its directory, its "
+            + "configuration and its MSBuild properties - and starts dotnet test in the environment the leg is built in, "
+            + "below the invocation's own. Only a dotnet test's args know either name, and only as the file writes them; "
+            + $"anywhere else one is whatever it was before. {{{LegPathNames.BuildArgs}}} is an argument of its own, and with "
+            + $"it the args must hold {DotnetTest.NoBuild} and {{{LegPathNames.BuildProject}}} too, and nothing that has "
+            + $"dotnet test build after all: a value for {DotnetTest.NoBuild}, the property it sets, an MSBuild target, or a "
+            + "response file, whose arguments are not read. The file is refused otherwise: what dotnet test built would be in "
+            + "the leg's directory with no record of it, and told to build nothing, it passes over a test project of another "
+            + "solution that was never restored there, and passes on the rest. So every test of the file the leg builds is "
+            + "run, fewer by a filter. A leg is refused before its build where it builds nothing, where its tests need "
+            + "neither name, and where its build configuration names no dotnetConfiguration: something else could choose one "
+            + "for its build and not for its tests.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "init seeds dotnet test so, after test: "
+            + $"{string.Join(" ", DotnetTest.OnTheLegsBuild("App.slnx", testingPlatform: false))}, and on "
+            + $"Microsoft.Testing.Platform {DotnetTest.SolutionOption} or {DotnetTest.ProjectOption} ahead of them, which the "
+            + ".NET SDK 10 takes a solution by there, and a project on either. So run, dotnet test tests what the leg's last "
+            + "build made, as ctest does: under test --no-build, nothing changed or added since that build is in it, a whole "
+            + $"test project among them. A dotnet test whose args name neither {{{LegPathNames.BuildArgs}}} nor, as what it "
+            + $"tests, a file of the leg's build - {{{LegPathNames.Product}}}, or a .dll, a .exe or what --test-modules is "
+            + $"given, below {{{LegPathNames.BuildDirectory}}} - is run as it is written, as a config.json an earlier init "
+            + "wrote has it, and each run of it on a leg that builds a .NET project warns that nothing holds its tests to the "
+            + "leg's build, and says what to write. The leg's build is kept in a directory of its own, "
+            + "bin/<project>/<configuration> below the build directory, so a test that finds a file by the number of folders "
+            + "above where it runs finds another place there: it looks for the file from the repository's root, or has it "
+            + "copied beside it as it is built. dart test runs the tree's own sources.");
         builder.AppendLine();
         builder.AppendLine("A leg on a host reached through WSL or ssh runs in that host's copy of its tree:");
         builder.AppendLine("the files the sync writes there from this tree, in a git repository of the host's own -");

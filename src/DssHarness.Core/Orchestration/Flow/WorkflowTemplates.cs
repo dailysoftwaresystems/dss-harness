@@ -205,6 +205,7 @@ public static class WorkflowTemplates
         "done.md",
         "issues-before.md",
         "fixes.md",
+        "baseline.md",
         .. PipelineFiles,
         $"{ShippedWorkflowName}{HarnessLayout.WorkflowFileExtension}",
     ];

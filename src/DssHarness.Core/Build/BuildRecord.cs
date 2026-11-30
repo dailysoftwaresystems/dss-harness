@@ -48,6 +48,13 @@ internal sealed record BuildRecord(
     public long? Bytes { get; init; }
 
     /// <summary>
+    /// What the build was given that its build system keeps nothing of (<see cref="IBuildAdapter.GivenUnkept"/>), each by
+    /// its name and the hash of what it was, never what it was: a variable's value can be a secret. Empty where nothing
+    /// is, and where an earlier version recorded the build.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Given { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>
     /// Why a record an earlier version marked unordered starts the next build from clean: it never said
     /// what made it so.
     /// </summary>
@@ -74,6 +81,9 @@ internal sealed record BuildRecord(
 
     private const string BytesPrefix = "size ";
 
+    /// <summary>What every line holding the hash of what the build was given starts with, its name after it.</summary>
+    private const string GivenPrefix = "given ";
+
     /// <summary>The record as the file holds it.</summary>
     public string Write()
     {
@@ -95,6 +105,11 @@ internal sealed record BuildRecord(
         if (Bytes is { } bytes)
         {
             text.Append(BytesPrefix).Append(bytes.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        }
+
+        foreach (var (name, hash) in Given.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            text.Append(GivenPrefix).Append(hash).Append(' ').Append(name).Append('\n');
         }
 
         foreach (var (path, content) in Contents.OrderBy(pair => pair.Key, StringComparer.Ordinal))
@@ -175,6 +190,7 @@ internal sealed record BuildRecord(
         long? bytes = null;
         var contents = new Dictionary<string, string>(StringComparer.Ordinal);
         var written = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        var given = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var line in lines.Skip(next + 1))
         {
@@ -186,6 +202,10 @@ internal sealed record BuildRecord(
                 && long.TryParse(line.AsSpan(BytesPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var size))
             {
                 bytes = size;
+            }
+            else if (Split(line, GivenPrefix) is (var hash, var name))
+            {
+                given[name] = hash;
             }
             else if (Split(line, ContentPrefix) is (var content, var path))
             {
@@ -207,7 +227,7 @@ internal sealed record BuildRecord(
                 + "can be ordered nor that it cannot",
         };
 
-        return new BuildRecord(unordered, variant, newest, contents, written) { Bytes = bytes };
+        return new BuildRecord(unordered, variant, newest, contents, written) { Bytes = bytes, Given = given };
     }
 
     /// <summary>

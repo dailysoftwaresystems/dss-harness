@@ -530,6 +530,97 @@ public sealed class BuildServiceTests
     }
 
     /// <summary>
+    /// A .NET build given otherwise than the last build there - in what its arguments choose, in a variable, in the response
+    /// file MSBuild reads unasked, or by having one more or one less of them - starts from clean, saying what is not what
+    /// it was, for MSBuild keeps nothing of it: what it made before was tested, and passed. One given the same keeps the
+    /// directory, and what the developer environment set, which changes with where the command started, is none of it.
+    /// </summary>
+    [Fact]
+    public async Task ADotnetBuildGivenOtherwise_StartsFromClean_SayingWhatChanged()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var project = new ProjectConfig { Name = "app", Type = "dotnet", Path = Path.Combine("src", "App.csproj"), BuildOutputs = tracked.Project.BuildOutputs, RebuildableFormats = [".cpp"] };
+        var request = tracked with { Project = project };
+        var config = new HarnessConfig
+        {
+            Defaults = new HarnessDefaults { StallSeconds = 0 },
+            BuildConfigs = { [tracked.Variant.Config] = new BuildConfiguration { DotnetConfiguration = "Release" } },
+        };
+        var response = temp.Combine(MSBuildResponseFile.FileName);
+
+        async Task<string?> BuildAsync(string path = "here")
+        {
+            var setUp = new Dictionary<string, string> { ["PATH"] = path };
+            var built = await Service(factory, exitCode: 0).BuildAsync(
+                config, request with { HostEnvironment = setUp, DeveloperEnvironment = setUp }, token);
+
+            Assert.Equal(LegVerdict.Passed, built.Verdict.Verdict);
+
+            return built.RebuiltFromClean;
+        }
+
+        async Task ExpectAsync(string changed)
+        {
+            Assert.Equal(
+                $"a build given otherwise: {changed} is not what it was for the last build here, and the build system keeps "
+                + "nothing of it, so it would take what that build made for this one's",
+                await BuildAsync());
+            Assert.Null(await BuildAsync());
+        }
+
+        Assert.Null(await BuildAsync());
+        Assert.Null(await BuildAsync("there"));
+
+        project.CacheVars["Marked"] = "secret-property";
+        await ExpectAsync("what its arguments choose");
+
+        project.Env["Flavor"] = "secret-variable";
+        await ExpectAsync("the variable 'Flavor'");
+
+        project.Env["Flavor"] = "another";
+        await ExpectAsync("the variable 'Flavor'");
+
+        project.Env.Remove("Flavor");
+        await ExpectAsync("the variable 'Flavor'");
+
+        await File.WriteAllTextAsync(response, "-p:Edition=pro", token);
+        await ExpectAsync($"'{response}'");
+
+        await File.WriteAllTextAsync(response, "-p:Edition=free", token);
+        await ExpectAsync($"'{response}'");
+
+        Assert.DoesNotContain("secret", await File.ReadAllTextAsync(RecordOf(request, temp), token), StringComparison.Ordinal);
+
+        // What it holds is elsewhere, and nothing here can say it held still: each build starts from clean until it is said.
+        await File.WriteAllTextAsync(response, "@elsewhere.rsp", token);
+
+        foreach (var _ in new[] { 1, 2 })
+        {
+            Assert.Equal(
+                $"a build given what cannot all be told: '{response}' cannot be read, or names another file or a variable, so "
+                + "nothing here can say it is what the last build here was given",
+                await BuildAsync());
+        }
+
+        File.Delete(response);
+        Assert.Null(await BuildAsync());
+
+        // A record an earlier version wrote says nothing of what its build was given: one build from clean, and no more.
+        var record = RecordOf(request, temp);
+        var lines = await File.ReadAllLinesAsync(record, token);
+
+        await File.WriteAllTextAsync(record, string.Join('\n', lines.Where(line => !line.StartsWith("given ", StringComparison.Ordinal))) + "\n", token);
+
+        Assert.Equal(
+            "no record of what the last build here was given: an earlier version wrote none, so nothing here can say that what "
+            + "it made is what this build would make",
+            await BuildAsync());
+        Assert.Null(await BuildAsync());
+    }
+
+    /// <summary>
     /// A tree git tracks nothing in - as a copy a sync made was, its files written and none staged - is
     /// said as that: nothing is watched while it builds, and the record it leaves holds no fingerprint,
     /// so the next build starts from clean and says why. Measured on a consumer's host copy: every build

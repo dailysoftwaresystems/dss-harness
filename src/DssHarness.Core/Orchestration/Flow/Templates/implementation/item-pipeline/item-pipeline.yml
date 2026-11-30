@@ -3,7 +3,7 @@
 # by its rounds and by its recovery alike ('use: ./item-pipeline/item-pipeline.yml').
 #
 # Every fact its steps read beyond their own they are handed as inputs, filled by each use: the
-# item itself and the run's orientation - and, where a round uses the pipeline, the plan's summary
+# item itself, the run's orientation and what its baseline found, where it ran - and, where a round uses the pipeline, the plan's summary
 # its builder reads, or, where the recovery uses it, the diagnosis its remedy puts right and no
 # plan, for a failure the recovery takes may come before any plan is made. The item is tested on
 # the tests its change affects alone: the units its plan names (tests) and those its builder adds
@@ -39,6 +39,14 @@ inputs:
     kind: value
     required: true
     description: The run's orientation - hasLegs, anchors, startCommit, hasRemote, tests - which the pipeline's verify, its checks and its pushes read.
+  - name: baselinePassed
+    kind: value
+    required: true
+    description: Whether the baseline passed - the plan's tests that were there already, run before any item was built - which the builder's repair reads; null where the baseline did not run, as where the recovery uses the pipeline before anything is planned.
+  - name: baselineRed
+    kind: value
+    required: true
+    description: The baseline's red legs, which the builder's repair reads beside its own to say where to look for an older cause; null where the baseline did not run.
   - name: planSummary
     kind: value
     description: The plan's summary of what it set out to do, which the builder reads where a round uses the pipeline, and redo and undo with it; absent where the recovery uses the pipeline, whose remedy reads the diagnosis instead, for a failure the recovery puts right may come before anything is planned.

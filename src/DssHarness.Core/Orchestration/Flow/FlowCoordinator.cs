@@ -10138,9 +10138,12 @@ public sealed class FlowCoordinator
     private static string? DuplicateOf(FlowInstance triage)
         => TextOf(triage.Output?["duplicates"]) is { Length: > 0 } of ? of : null;
 
-    /// <summary>What a triage that answered <c>duplicate</c> or <c>unproven</c> leaves in the run's tally: the course, with the issue a duplicate repeats.</summary>
+    /// <summary>
+    /// What a triage that answered <c>duplicate</c> or <c>unproven</c> leaves in the run's tally: the course, with the
+    /// issue a duplicate repeats, and its title and where it is, as every issue there is told.
+    /// </summary>
     private static PreExistingTally SettledTally(FlowInstance triage, string course)
-        => new(triage.Id, course == "duplicate" && DuplicateOf(triage) is { } of ? $"duplicate of {of}" : course, TitleOf(triage), triage);
+        => new(triage.Id, course == "duplicate" && DuplicateOf(triage) is { } of ? $"duplicate of {of}" : course, $"{TitleOf(triage)} ({WhereOf(triage)})", triage);
 
     /// <summary>A value of a step's answer as text; null where it is none, or not text.</summary>
     private static string? TextOf(JsonNode? node)

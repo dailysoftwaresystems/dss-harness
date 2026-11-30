@@ -1,3 +1,4 @@
+using System.Text;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -51,6 +52,9 @@ public sealed record BuildRequest(
     /// declares under <c>env</c>, with the developer environment the toolchain names set up over it.
     /// </summary>
     public IReadOnlyDictionary<string, string> HostEnvironment { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>What of <see cref="HostEnvironment"/> the developer environment the toolchain names set up.</summary>
+    public IReadOnlyDictionary<string, string> DeveloperEnvironment { get; init; } = new Dictionary<string, string>();
 
     /// <summary>
     /// The cache entries the configure removes before it sets its own, each a pattern as the build system matches one:
@@ -273,9 +277,14 @@ public sealed class BuildService(
                 ? await CompilerReplacedAsync(request, buildDirectory, environment, cancellationToken).ConfigureAwait(false)
                 : null);
 
+        // What the build system keeps nothing of, by its hash: read here, before anything decides by it, and recorded as
+        // it was read, so a change of it while this builds is one the next build sees.
+        var given = adapter.GivenUnkept(config, request, buildDirectory, environment, _fileSystem)
+            .ToDictionary(pair => pair.Key, pair => pair.Value is { } value ? FileContentHash.Of(Encoding.UTF8.GetBytes(value)) : null, StringComparer.Ordinal);
+
         var (rebuilt, taken) = replaced is not null
             ? (replaced, null)
-            : await DecideCleanRebuildAsync(request, buildDirectory, watched, unmeasurable, cancellationToken).ConfigureAwait(false);
+            : await DecideCleanRebuildAsync(request, buildDirectory, given, watched, unmeasurable, cancellationToken).ConfigureAwait(false);
 
         // What another tree's leg left where it removed this build directory to make room, taken before anything here
         // removes the directory, so a note of a removal since built over is never read as one of this build's.
@@ -350,7 +359,7 @@ public sealed class BuildService(
         // by its caller's time limit, still leaves objects compiled from this tree: dated against an
         // earlier record, every change made before it would look like one a build system could miss,
         // and a build stopped for running long would start from clean every time and never finish.
-        var recorded = Began(request, guards.Opening);
+        var recorded = Began(request, given, guards.Opening);
 
         // What the directory came to when a build last ran all its phases, read before this build's record
         // replaces it: a build that stops part way leaves only part of what the next build from clean needs.
@@ -994,21 +1003,23 @@ public sealed class BuildService(
     /// <remarks>
     /// Ninja, Make and MSBuild decide what is stale by ordering timestamps, which a stepped clock
     /// defeats without a word: an object stamped during a forward step looks newer than a source
-    /// edited just after it. Seven conditions rebuild the variant from clean here, and the ledger
+    /// edited just after it. Eight conditions rebuild the variant from clean here, and the ledger
     /// names which. Two more are asked before this is, and this is not asked where either holds, since
     /// no record of the tree answers for them: the last build in the directory was of another variant
     /// (<see cref="AnotherVariant"/>), whose objects are that variant's whatever the tree did; and a
     /// compiler CMake identified is not what is at its path now (<see cref="CompilerReplacedAsync"/>).
     /// <para>
-    /// Two are answers. The previous build was marked unordered: a phase spanned a clock step, an
+    /// Three are answers. The previous build was marked unordered: a phase spanned a clock step, an
     /// input could not be read as it began, its inputs moved while it ran, or something else may have
-    /// used its directory. Or an input changed since that build began is dated no later than the
-    /// newest file it left, which is what a stepped clock leaves, and a tool that keeps a file's old
-    /// time, and what a build system comparing timestamps could miss.
+    /// used its directory. Or it was given otherwise than this one is, in something its build system
+    /// keeps nothing of (<see cref="GivenOtherwise"/>). Or an input changed since that build began is
+    /// dated no later than the newest file it left, which is what a stepped clock leaves, and a tool
+    /// that keeps a file's old time, and what a build system comparing timestamps could miss.
     /// </para>
     /// <para>
     /// Five are the absence of an answer, and rebuild for that reason alone: there is no record to
-    /// compare - one that holds no fingerprint, or none at all beside files a build left - there is no
+    /// compare - one that holds no fingerprint or says nothing of what its build was given, or none at
+    /// all beside files a build left, or what this build is given cannot all be told - there is no
     /// set to compare because the tracked files could not be listed, an input could not be read, a
     /// changed input could not be dated, or the directory could not be read: for its newest file,
     /// after a build that never finished, or for whether it holds anything, where it holds no record.
@@ -1047,6 +1058,7 @@ public sealed class BuildService(
     private async Task<(string? Rebuilt, InputSnapshot? Taken)> DecideCleanRebuildAsync(
         BuildRequest request,
         string buildDirectory,
+        IReadOnlyDictionary<string, string?> given,
         IReadOnlyList<string> inputs,
         string? unlistable,
         CancellationToken cancellationToken)
@@ -1063,6 +1075,11 @@ public sealed class BuildService(
         if (previous.Unordered is { } unordered)
         {
             return (unordered, null);
+        }
+
+        if (GivenOtherwise(previous.Given, given) is { } otherwise)
+        {
+            return (otherwise, null);
         }
 
         if (previous.Contents.Count == 0)
@@ -1091,6 +1108,43 @@ public sealed class BuildService(
         // Content decides what changed, which holds whatever the clock did; a date decides whether the
         // build system can see it.
         return (ChangedSinceRecord(request, previous, current, buildDirectory), current);
+    }
+
+    /// <summary>
+    /// Why what the last build here was given is not what this one is, in what its build system keeps nothing of
+    /// (<see cref="IBuildAdapter.GivenUnkept"/>), or nothing says that it is; <see langword="null"/> where it is the same,
+    /// or there is none of it.
+    /// </summary>
+    /// <param name="before">What the last build recorded, by its hash.</param>
+    /// <param name="now">What this one is given, by its hash, <see langword="null"/> where that cannot all be told.</param>
+    private static string? GivenOtherwise(IReadOnlyDictionary<string, string> before, IReadOnlyDictionary<string, string?> now)
+    {
+        if (now.Count == 0)
+        {
+            return null;
+        }
+
+        if (before.Count == 0)
+        {
+            return "no record of what the last build here was given: an earlier version wrote none, so nothing here can say "
+                + "that what it made is what this build would make";
+        }
+
+        if (now.Where(pair => pair.Value is null).Select(pair => pair.Key).FirstOrDefault() is { } untold)
+        {
+            return $"a build given what cannot all be told: {untold} cannot be read, or names another file or a variable, "
+                + "so nothing here can say it is what the last build here was given";
+        }
+
+        var changed = now.Keys.Union(before.Keys, StringComparer.Ordinal)
+            .Where(name => !string.Equals(before.GetValueOrDefault(name), now.GetValueOrDefault(name), StringComparison.Ordinal))
+            .Order(StringComparer.Ordinal)
+            .FirstOrDefault();
+
+        return changed is null
+            ? null
+            : $"a build given otherwise: {changed} is not what it was for the last build here, and the build system keeps "
+                + "nothing of it, so it would take what that build made for this one's";
     }
 
     /// <summary>
@@ -1300,6 +1354,7 @@ public sealed class BuildService(
     /// ordered.
     /// </summary>
     /// <param name="request">The leg's build.</param>
+    /// <param name="given">What the build system keeps nothing of, by its hash; what could not all be told is left out.</param>
     /// <param name="builtFrom">
     /// The inputs as the build began, or <see langword="null"/> when none were watched, which leaves
     /// the next build no record to compare.
@@ -1314,7 +1369,7 @@ public sealed class BuildService(
     /// time is not what it was is one written again since. One whose time could not be read is left
     /// out of them, and compared by its content alone.
     /// </remarks>
-    private BuildRecord Began(BuildRequest request, InputSnapshot? builtFrom)
+    private BuildRecord Began(BuildRequest request, IReadOnlyDictionary<string, string?> given, InputSnapshot? builtFrom)
     {
         var files = builtFrom?.Files ?? [];
         var written = new Dictionary<string, DateTime>(StringComparer.Ordinal);
@@ -1336,7 +1391,10 @@ public sealed class BuildService(
             request.Variant.DirectoryName,
             Newest: null,
             files.ToDictionary(file => file.Path, file => file.Content, StringComparer.Ordinal),
-            written);
+            written)
+        {
+            Given = given.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.Ordinal),
+        };
     }
 
     /// <summary>Writes <paramref name="record"/> into <paramref name="buildDirectory"/>, over the one there.</summary>

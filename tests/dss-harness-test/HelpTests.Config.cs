@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -301,7 +302,9 @@ public sealed partial class HelpTests
             "A combination's directory is kept between builds, and its build system decides",
             "  - a compiler CMake identified is not what is at its path now: CMake identifies a",
             "  - an input that changed since that build began is dated no later than the newest",
-            "  - nothing can say: no record of what it was built from, the files git tracks",
+            "  - a .NET build is given otherwise than the last one there - its project, its",
+            $"    {MSBuildResponseFile.FileName} it reads - of which MSBuild keeps nothing",
+            "  - nothing can say: no record of what it was built from, or of what a .NET build",
             "DEPENDS is not remade. A project's rebuildableFormats says which files are inputs,",
         })
         {

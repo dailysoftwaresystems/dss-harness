@@ -175,7 +175,7 @@ public sealed class WorkflowStepTypesTests
                 ("delete-agent", "written, deleted, registries, rows"),
                 ("refresh", null),
                 ("rebase", null),
-                ("validate-plan", "ok, problems, items"),
+                ("validate-plan", "ok, problems, items, existingTests"),
                 ("anchor-balance", "passed, findings"),
                 ("anchor-citations", "passed, findings"),
                 ("class-closure", "passed, problems, hotspots, touches, record"),

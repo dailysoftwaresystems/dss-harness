@@ -72,8 +72,9 @@ public static class TestInvocationResolver
 
     /// <summary>
     /// What is wrong with how <paramref name="invocation"/> passes --filter, --label and --exclude on, where its runner
-    /// would read them otherwise. Each of ctest's options chooses tests or leaves them out, by name or by label, and one
-    /// declared for another purpose does the opposite of what was asked without a word: an excludeArg of -L runs only
+    /// would read them otherwise, and with how it names what the leg's build is given
+    /// (<see cref="DotnetTest.Misread"/>). Each of ctest's options chooses tests or leaves them out, by name or by label,
+    /// and one declared for another purpose does the opposite of what was asked without a word: an excludeArg of -L runs only
     /// the tests --exclude names. And ctest reads a joined value as one regular expression, so a join other than '|'
     /// leaves out nothing, and chooses nothing: measured with ctest 4.3.2, -LE "slow;gpu" ran every test. How several
     /// filter units reach ctest, dotnet test and dart test - none of which runs the tests any of them names given apart -
@@ -95,6 +96,11 @@ public static class TestInvocationResolver
             {
                 yield return problem;
             }
+        }
+
+        foreach (var problem in DotnetTest.Misread(invocation))
+        {
+            yield return problem;
         }
 
         if (Ctest.SelectionOf(invocation.Runner, invocation.LabelArg) is { } label && (label.Excludes || label.Reads != Ctest.Part.Label))
@@ -258,12 +264,24 @@ public static class TestInvocationResolver
         // Expanded once, here, after the filter and the exclusions have been spliced in and the
         // core count added: every argument the runner will see goes through one rule, so an
         // argument that arrived from --filter cannot name a directory an argument from config
-        // could not.
+        // could not. What the leg's build is given is named by the settings' own args alone, which
+        // were held to what naming it needs as they were read.
         if (paths is not null)
         {
-            for (var index = 0; index < arguments.Count; index++)
+            arguments =
+            [
+                .. LegPathNames.ExpandArguments(arguments.Take(args.Count), paths, "test.args"),
+                .. arguments.Skip(args.Count).Select(argument => LegPathNames.Expand(argument, paths, "test.args")),
+            ];
+        }
+
+        // A command given what the leg's build is given looks for that build where the build's environment put it too, and
+        // so starts in that environment, below what the invocation sets.
+        if (paths?.Build is { } build && invocation.Args.Any(LegPathNames.IsBuildArgs))
+        {
+            foreach (var (name, value) in build.Environment)
             {
-                arguments[index] = LegPathNames.Expand(arguments[index], paths, "test.args");
+                environment.TryAdd(name, value);
             }
         }
 
@@ -806,7 +824,20 @@ public sealed record ResolvedTestInvocation(
     long? KeepOnFailureCapBytes = null,
     IReadOnlyList<string>? Results = null,
     string? FilterJoin = null,
-    IReadOnlyList<string>? Matchers = null);
+    IReadOnlyList<string>? Matchers = null)
+{
+    /// <summary>The command of each program that runs its tests.</summary>
+    public const string TestCommandName = "test";
+
+    /// <summary>
+    /// Whether this runs <paramref name="program"/>'s tests: its runner is that program by its name, however its path is
+    /// spelled, and the first of its args that is no option is <c>test</c>.
+    /// </summary>
+    /// <param name="program">The program: <c>dotnet</c>, <c>dart</c>.</param>
+    public bool RunsTestsOf(string program)
+        => string.Equals(Path.GetFileNameWithoutExtension(Runner), program, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(Args.FirstOrDefault(argument => !argument.StartsWith('-')), TestCommandName, StringComparison.Ordinal);
+}
 
 /// <summary>A test invocation ready to start.</summary>
 /// <param name="Program">The runner to start.</param>

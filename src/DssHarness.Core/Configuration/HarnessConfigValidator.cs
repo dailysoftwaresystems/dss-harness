@@ -2177,7 +2177,9 @@ public static partial class HarnessConfigValidator
             // exist is its own business: ctest says it cannot change into it and exits 1, which reads
             // as a suite that failed. Found here it names the line to fix, and has cost nobody the
             // build that would have preceded it.
-            CheckPlaceholders(invocation.Args, $"{setting}.args", problems, wslItems: config.WslDistros);
+            CheckPlaceholders(invocation.Args, $"{setting}.args", problems, LegPathNames.Given, config.WslDistros);
+            problems.AddRange((invocation.Args ?? []).Select(LegPathNames.BesideBuildArgs).OfType<string>().Select(beside => $"{setting}.args {beside}"));
+
             CheckPlaceholders(
                 invocation.WorkingDirectory is null ? null : [invocation.WorkingDirectory],
                 $"{setting}.workingDirectory",

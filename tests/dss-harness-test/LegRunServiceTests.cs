@@ -2101,7 +2101,8 @@ public sealed class LegRunServiceTests
     /// <summary>
     /// A leg whose toolchain names a developer environment runs in it: every process it starts is
     /// given what Visual Studio set up, over what the host declares - the host's own PATH kept behind
-    /// Visual Studio's tools, its other variables untouched - and its line names the environment.
+    /// Visual Studio's tools, its other variables untouched - its build is told which of it was set up, and its line names
+    /// the environment.
     /// </summary>
     [Fact]
     public async Task ALegWhoseToolchainNamesADeveloperEnvironment_RunsInIt_AndNamesIt()
@@ -2110,7 +2111,7 @@ public sealed class LegRunServiceTests
         using var visualStudio = new ScriptedVisualStudio().Carrying("x64", "cl", "cmake");
         var harness = new HarnessFactory();
         IReadOnlyDictionary<string, string>? given = null;
-        IReadOnlyDictionary<string, string>? built = null;
+        BuildRequest? built = null;
         DeveloperEnvironmentFact? handed = null;
 
         var outcome = await OutcomeAsync(
@@ -2122,7 +2123,7 @@ public sealed class LegRunServiceTests
             work: leg =>
             {
                 given = leg.Leg.Environment;
-                built = leg.Leg.BuildRequestFor(leg.Context.Config, leg.RunDirectory).HostEnvironment;
+                built = leg.Leg.BuildRequestFor(leg.Context.Config, leg.RunDirectory);
                 handed = leg.DeveloperEnvironment;
                 return new LegEntry { Leg = leg.Leg.Name, Verdict = LegVerdict.Passed };
             },
@@ -2136,7 +2137,10 @@ public sealed class LegRunServiceTests
         Assert.Equal(visualStudio.BinFor("x64") + Path.PathSeparator + @"D:\tools", given["PATH"]);
         Assert.Equal(visualStudio.Include, given["INCLUDE"]);
         Assert.Equal(@"D:\cache", given["CCACHE_DIR"]);
-        Assert.Equal(given, built);
+        Assert.Equal(given, built!.HostEnvironment);
+        Assert.Contains("PATH", built.DeveloperEnvironment.Keys, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("INCLUDE", built.DeveloperEnvironment.Keys, StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain("CCACHE_DIR", built.DeveloperEnvironment.Keys, StringComparer.OrdinalIgnoreCase);
 
         using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
         var environment = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("developerEnvironment");

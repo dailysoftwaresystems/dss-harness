@@ -941,6 +941,33 @@ public sealed class ToolResolutionTests
         Assert.Equal(["python3"], LegPrograms.For(config, leg, Run(), NoSettings));
         Assert.Equal(["cmake", "ninja", "gcc", "python3", "perf"], LegPrograms.For(config, leg, Run("bench"), NoSettings));
         Assert.Equal(["python3"], LegPrograms.For(config, leg, Run("winbench"), NoSettings));
+
+        // Tests given what the leg's build is start in its environment, so where that sets PATH their runner is found on
+        // it, as the build's is; tests that are not do not.
+        foreach (var (args, path, required) in new[]
+        {
+            (new[] { "{buildProject}", "--no-build", "{buildArgs}" }, "PATH", Array.Empty<string>()),
+            (["{buildProject}", "--no-build", "{buildArgs}"], "Flavor", ["dotnet"]),
+            (["{buildProject}"], "PATH", ["dotnet"]),
+        })
+        {
+            var net = new HarnessConfig
+            {
+                Projects =
+                {
+                    new ProjectConfig
+                    {
+                        Name = "net",
+                        Type = "dotnet",
+                        Env = { [path] = "/opt/dotnet" },
+                        Test = new TestConfig { All = new TestInvocation { Runner = "dotnet", Args = ["test", .. args], SuccessPattern = "Passed!" } },
+                    },
+                },
+                Legs = { ["net"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "release", Project = "net" } },
+            };
+
+            Assert.Equal(required, LegPrograms.For(net, net.Legs["net"], new LegWorkload(Build: false, Test: true, []), NoSettings));
+        }
     }
 
     /// <summary>

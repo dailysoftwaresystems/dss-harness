@@ -1,5 +1,6 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 using DssHarness.Core.Processes;
 
@@ -75,6 +76,35 @@ public interface IBuildAdapter
     /// <param name="project">The project built.</param>
     /// <param name="variant">The variant it is built as.</param>
     string? ConfigDirectoryOf(HarnessConfig config, ProjectConfig project, VariantKey variant);
+
+    /// <summary>
+    /// What a leg's build is given, where this build system's own test command must be given it to test that build;
+    /// <see langword="null"/> where it needs none of it.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="project">The project built.</param>
+    /// <param name="variant">The variant it is built as.</param>
+    /// <param name="treeRoot">The tree it is built in.</param>
+    /// <param name="buildDirectory">Where this variant builds.</param>
+    LegBuild? BuildGivenTests(HarnessConfig config, ProjectConfig project, VariantKey variant, string treeRoot, string buildDirectory);
+
+    /// <summary>
+    /// What a build is given that nothing its build system keeps says, so that the next build takes what this one made for
+    /// its own however it was given otherwise: each as a sentence names it, with what it is, or <see langword="null"/>
+    /// where that cannot all be told. Each build records it, and one given otherwise than the last starts from clean.
+    /// Empty where nothing is recorded, and each adapter says why.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="request">The leg's build.</param>
+    /// <param name="buildDirectory">Where this variant builds.</param>
+    /// <param name="environment">The environment every phase starts with.</param>
+    /// <param name="fileSystem">Reads what the build system reads without being told to.</param>
+    IReadOnlyDictionary<string, string?> GivenUnkept(
+        HarnessConfig config,
+        BuildRequest request,
+        string buildDirectory,
+        IReadOnlyDictionary<string, string?> environment,
+        IFileSystem fileSystem);
 
     /// <summary>
     /// Every build tool this adapter's builds run, each with how it goes on past a unit that fails to build: what help lists
@@ -372,6 +402,24 @@ public sealed class CMakeAdapter : IBuildAdapter
     public string? ConfigDirectoryOf(HarnessConfig config, ProjectConfig project, VariantKey variant) => null;
 
     /// <inheritdoc/>
+    /// <remarks>None: ctest needs the build directory alone, which its settings name.</remarks>
+    public LegBuild? BuildGivenTests(HarnessConfig config, ProjectConfig project, VariantKey variant, string treeRoot, string buildDirectory) => null;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// None: every configure is given the cache variables again, and what it generates names every command. What CMake
+    /// reads of a variable once, as it first configures, it keeps: a compiler, which the directory's guard holds it to,
+    /// and flags, such as <c>CFLAGS</c>, which nothing here compares.
+    /// </remarks>
+    public IReadOnlyDictionary<string, string?> GivenUnkept(
+        HarnessConfig config,
+        BuildRequest request,
+        string buildDirectory,
+        IReadOnlyDictionary<string, string?> environment,
+        IFileSystem fileSystem)
+        => new Dictionary<string, string?>();
+
+    /// <inheritdoc/>
     public IReadOnlyList<KeepGoingWay> KeepGoingWays { get; } = [NinjaWay, MakeWay, MsBuildWay, NMakeWay];
 
     /// <inheritdoc/>
@@ -543,6 +591,9 @@ public sealed class CMakeAdapter : IBuildAdapter
 /// <summary>Builds a .NET project or solution.</summary>
 public sealed class DotnetAdapter : IBuildAdapter
 {
+    /// <summary>The program that builds one, and runs its tests.</summary>
+    public const string ProgramName = "dotnet";
+
     /// <inheritdoc/>
     public string Type => "dotnet";
 
@@ -550,19 +601,20 @@ public sealed class DotnetAdapter : IBuildAdapter
     public bool PicksItsOwnCompiler => true;
 
     /// <inheritdoc/>
-    public string Program => "dotnet";
+    public string Program => ProgramName;
 
     /// <inheritdoc/>
     /// <remarks>
     /// Sources, project and solution files, and the files MSBuild imports on its own — a
     /// <c>Directory.Build.props</c> changes every assembly under it without appearing in any of
-    /// them. Resources and settings are here because they are compiled in.
+    /// them, and a <c>Directory.Build.rsp</c> every build of them. Resources and settings are here
+    /// because they are compiled in.
     /// </remarks>
     public BuildInputKinds InputKinds { get; } = new(
         [
             ".cs", ".vb", ".fs", ".fsi", ".fsx", ".razor", ".cshtml", ".xaml",
             ".csproj", ".vbproj", ".fsproj", ".shproj", ".projitems", ".sln", ".slnx", ".slnf",
-            ".props", ".targets", ".resx", ".settings", ".ruleset", ".editorconfig", ".json", ".config",
+            ".props", ".targets", ".rsp", ".resx", ".settings", ".ruleset", ".editorconfig", ".json", ".config",
             "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "nuget.config", "global.json",
         ]);
 
@@ -623,6 +675,114 @@ public sealed class DotnetAdapter : IBuildAdapter
         return $"bin/{projectName}/{pivot}/{assemblyName}.dll";
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The build's directory as the MSBuild property <c>--artifacts-path</c> sets: <c>dotnet test</c> on
+    /// Microsoft.Testing.Platform takes no such option with the .NET SDK 10.0.115, and takes the property there, with
+    /// 11.0.100, and on VSTest with each - every one measured testing the leg's own build.
+    /// </remarks>
+    public LegBuild? BuildGivenTests(HarnessConfig config, ProjectConfig project, VariantKey variant, string treeRoot, string buildDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(variant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(treeRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
+
+        var overlay = variant.Overlay(config, project);
+
+        return new LegBuild(
+            Built(treeRoot, project),
+            [$"-p:ArtifactsPath={buildDirectory}", .. Choosing(config, variant, overlay)],
+            overlay.Env)
+        {
+            Unsettled = BuildTypeOf(config, variant.Config) is { Length: > 0 }
+                ? null
+                : $"build configuration '{variant.Config}' names no dotnetConfiguration, so a variable or a response file can "
+                    + "choose the one its build builds where its tests, reading it otherwise, run what an earlier build left "
+                    + $"of another; name it: \"dotnetConfiguration\": \"{DefaultConfiguration}\" is what dotnet builds "
+                    + "where nothing chooses",
+        };
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The arguments that choose the build, every variable the configuration sets - MSBuild reads each as a property - and
+    /// the response file it reads unasked. MSBuild compares the times of files and little else: a property it was given
+    /// before leaves what it made as it is, and one that moves what it makes leaves the old beside the new, where
+    /// <c>dotnet test</c> on Microsoft.Testing.Platform, which reads no response file, ran it and passed. What the
+    /// developer environment sets is left out: it is built on the directories and the PATH the command was started with,
+    /// so it changes with them, and says nothing the configuration does.
+    /// </remarks>
+    public IReadOnlyDictionary<string, string?> GivenUnkept(
+        HarnessConfig config,
+        BuildRequest request,
+        string buildDirectory,
+        IReadOnlyDictionary<string, string?> environment,
+        IFileSystem fileSystem)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
+        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        var overlay = request.Variant.Overlay(config, request.Project);
+        var built = Built(request.TreeRoot, request.Project);
+        var given = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["what its arguments choose"] = string.Join('\n', [built, buildDirectory, .. Choosing(config, request.Variant, overlay)]),
+        };
+
+        foreach (var (name, value) in environment)
+        {
+            if (!request.DeveloperEnvironment.ContainsKey(name) || overlay.Env.ContainsKey(name))
+            {
+                given[$"the variable '{name}'"] = value ?? string.Empty;
+            }
+        }
+
+        if (MSBuildResponseFile.For(fileSystem, built) is { } file)
+        {
+            given[$"'{file}'"] = MSBuildResponseFile.Given(fileSystem, file);
+        }
+
+        return given;
+    }
+
+    /// <summary>The variable, read as the property, whose files the SDK leaves out of those a project takes by itself.</summary>
+    private const string Excludes = "DefaultItemExcludes";
+
+    /// <summary>
+    /// What the legs' builds hold, by where each is kept below a project's own directory - which only a project at the
+    /// tree's root finds any of. The SDK leaves out what this build keeps and no other leg's, so a second leg compiled
+    /// what the first generated, and failed (CS0579). Given as a variable, which the SDK adds its own to: as a property
+    /// of the command line it would take their place. By its place in the project rather than whole, since a whole path
+    /// with a wildcard within it leaves nothing out of what a project takes: measured with the .NET SDK 10.0.115.
+    /// </summary>
+    private const string LegsBuilds = $"{VariantKey.BuildRootName}/*/bin/**;{VariantKey.BuildRootName}/*/obj/**";
+
+    /// <summary>The file a build of <paramref name="project"/> builds, whole.</summary>
+    private static string Built(string treeRoot, ProjectConfig project) => Path.Combine(treeRoot, project.Path);
+
+    /// <summary>
+    /// What chooses a variant's build beside its directory: its configuration, where the configuration names one, and its
+    /// MSBuild properties. The one owner of it, for the build and for the tests of what it built.
+    /// </summary>
+    private IEnumerable<string> Choosing(HarnessConfig config, VariantKey variant, VariantOverlay overlay)
+    {
+        if (BuildTypeOf(config, variant.Config) is { Length: > 0 } configuration)
+        {
+            yield return "--configuration";
+            yield return configuration;
+        }
+
+        foreach (var (name, value) in overlay.CacheVars)
+        {
+            yield return $"-p:{name}={value}";
+        }
+    }
+
     /// <summary>dotnet's way: it goes on by itself.</summary>
     /// <remarks>
     /// Measured with the .NET 10 SDK under <c>-m:1</c>: of a solution of two projects, each with a failing source, both were
@@ -665,35 +825,26 @@ public sealed class DotnetAdapter : IBuildAdapter
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(overlay);
 
-        var arguments = new List<string>
-        {
-            "build",
-            Path.Combine(request.TreeRoot, request.Project.Path),
-
-            // Each variant keeps its own output, so two legs never overwrite one another's
-            // assemblies while both are being tested.
-            $"--artifacts-path:{buildDirectory}",
-        };
-
-        if (BuildTypeOf(config, request.Variant.Config) is { Length: > 0 } configuration)
-        {
-            arguments.Add("--configuration");
-            arguments.Add(configuration);
-        }
-
-        foreach (var (name, value) in overlay.CacheVars)
-        {
-            arguments.Add($"-p:{name}={value}");
-        }
-
         yield return new PhaseRequest
         {
             Leg = request.Leg,
             Phase = BuildAdapters.BuildPhase,
             FileName = Program,
-            Arguments = arguments,
+            Arguments =
+            [
+                "build",
+                Built(request.TreeRoot, request.Project),
+
+                // Each variant keeps its own output, so two legs never overwrite one another's
+                // assemblies while both are being tested.
+                $"--artifacts-path:{buildDirectory}",
+                .. Choosing(config, request.Variant, overlay),
+            ],
             WorkingDirectory = request.TreeRoot,
-            Environment = environment,
+            Environment = new Dictionary<string, string?>(environment, StringComparer.OrdinalIgnoreCase)
+            {
+                [Excludes] = environment.GetValueOrDefault(Excludes) is { Length: > 0 } own ? $"{own};{LegsBuilds}" : LegsBuilds,
+            },
             LogFile = BuildAdapters.LogFor(request, BuildAdapters.BuildPhase),
             ProgramDirectories = request.ProgramDirectories,
         };
@@ -739,6 +890,20 @@ public sealed class DartAdapter : IBuildAdapter
     /// <inheritdoc/>
     /// <remarks>None: a Dart build's outputs are where its project's own tools put them, named as written.</remarks>
     public string? ConfigDirectoryOf(HarnessConfig config, ProjectConfig project, VariantKey variant) => null;
+
+    /// <inheritdoc/>
+    /// <remarks>None: <c>dart test</c> runs the sources of the tree, never what a build left.</remarks>
+    public LegBuild? BuildGivenTests(HarnessConfig config, ProjectConfig project, VariantKey variant, string treeRoot, string buildDirectory) => null;
+
+    /// <inheritdoc/>
+    /// <remarks>None: <c>dart compile</c> compiles the program whole each time.</remarks>
+    public IReadOnlyDictionary<string, string?> GivenUnkept(
+        HarnessConfig config,
+        BuildRequest request,
+        string buildDirectory,
+        IReadOnlyDictionary<string, string?> environment,
+        IFileSystem fileSystem)
+        => new Dictionary<string, string?>();
 
     /// <summary>dart's way: it goes on by itself.</summary>
     /// <remarks>
