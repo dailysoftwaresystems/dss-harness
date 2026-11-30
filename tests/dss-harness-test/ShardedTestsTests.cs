@@ -334,6 +334,25 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A shard its runner split itself is asked for no match of the success pattern where its report names tests and says
+    /// none ran, as any shard is. One whose report names no test says nothing of any, and is red: nothing shows it ran.
+    /// </summary>
+    [Theory]
+    [InlineData("skipped", LegVerdict.Passed)]
+    [InlineData("", LegVerdict.Unwitnessed)]
+    public async Task AShardItsRunnerSplit_ThatReportsNoTest_IsStillAskedForTheMatch(string reported, LegVerdict verdict)
+    {
+        using var kit = new Kit([]);
+
+        kit.Strategy.Lists = false;
+        kit.Says = process => process == "s1of2";
+        kit.Skips = test => test == "skipped";
+        kit.Reports = (process, _) => process == "s1of2" ? ["ran"] : reported.Length == 0 ? [] : [reported];
+
+        Assert.Equal(verdict, (await kit.RunAsync(new ShardSplit(2))).Entry.Verdict);
+    }
+
+    /// <summary>
     /// A runner that cannot list its tests is given its own split, one process a shard, and nothing is dealt, counted or
     /// timed by unit: its line says the runner split them.
     /// </summary>
@@ -505,14 +524,61 @@ public sealed class ShardedTestsTests
     public async Task NoMoreShardsRunAtOnceThanTheRunAllows_AndTheyShareItsCores(int? allowed, int peak, int cores)
     {
         using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1), ("D", 1)));
+        bool? another = null;
 
-        kit.AtOnce = allowed;
+        kit.Turns = allowed is { } most ? new ShardTurns(most) : null;
         kit.Meet(peak);
+
+        // As the last of them arrives, the others still running: no turn is left for a shard that waits, however slow it was.
+        kit.AsTheyMeet = () => another = kit.Turns is { } turns ? AnyLeft(turns) : null;
 
         await kit.RunAsync(new ShardSplit(4));
 
-        Assert.Equal(peak, kit.Peak);
+        Assert.Equal((peak, allowed is null ? null : false), (kit.Peak, another));
         Assert.Equal([cores], kit.Cores.Distinct());
+        Assert.True(kit.Turns is null || AnyLeft(kit.Turns));
+
+        static bool AnyLeft(ShardTurns turns)
+        {
+            using var asking = new CancellationTokenSource();
+            var asked = turns.TakeAsync(asking.Token);
+
+            if (asked.IsCompletedSuccessfully)
+            {
+                asked.Result.Dispose();
+                return true;
+            }
+
+            asking.Cancel();
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// What an earlier run of the phase left is gone before its tests are listed - a report one of its shards wrote, and the
+    /// shards of another split - so nothing of it stands in for what this run's did not report.
+    /// </summary>
+    [Fact]
+    public async Task WhatAnEarlierRunOfThePhaseLeft_IsNeverRead()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+        var results = Path.Combine(kit.Records, Leg, "results", "test");
+
+        foreach (var left in (string[])["s1of2", "s2of2", "s3of3"])
+        {
+            Directory.CreateDirectory(Path.Combine(results, left));
+            await File.WriteAllTextAsync(
+                Path.Combine(results, left, "old.xml"),
+                "<testsuite><testcase name=\"A.1\"/><testcase name=\"B.1\"/></testsuite>",
+                TestContext.Current.CancellationToken);
+        }
+
+        kit.Reports = (_, _) => [];
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(["A", "B"], result.Entry.Shards!.Ran.SelectMany(shard => shard.Unreported!));
+        Assert.Equal(["list", "s1of2", "s2of2"], Directory.GetDirectories(results).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -526,7 +592,7 @@ public sealed class ShardedTestsTests
     {
         using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)));
 
-        kit.AtOnce = 1;
+        kit.Turns = new ShardTurns(1);
         kit.During = name =>
         {
             if (name == during)
@@ -556,7 +622,9 @@ public sealed class ShardedTestsTests
         kit.Throws = shard => shard == "s3of3" ? new ProgramStartException("suite", "it would not start") : null;
         kit.WaitsForItsEnd = shard => shard != "s3of3";
 
-        var failed = await Assert.ThrowsAsync<ProgramStartException>(() => kit.RunAsync(new ShardSplit(3)));
+        // The others wait for their own end alone, so a stop that never reached them fails here rather than hang the suite.
+        var failed = await Assert.ThrowsAsync<ProgramStartException>(
+            () => kit.RunAsync(new ShardSplit(3)).WaitAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken));
 
         Assert.Contains("it would not start", failed.Message, StringComparison.Ordinal);
         Assert.Equal((0, 3), (kit.Slots, kit.SlotsBeside.Max()));
@@ -708,7 +776,8 @@ public sealed class ShardedTestsTests
 
         public string Program { get; set; } = Splitting.Program;
 
-        public int? AtOnce { get; set; }
+        /// <summary>The turns its shards take; none where any number may run at once.</summary>
+        public ShardTurns? Turns { get; set; }
 
         public Func<string, int> Exits { get; set; } = _ => 0;
 
@@ -739,6 +808,9 @@ public sealed class ShardedTestsTests
 
         /// <summary>Done as each process starts, and as the listing does.</summary>
         public Action<string> During { get; set; } = _ => { };
+
+        /// <summary>Done as the last of as many processes as <see cref="Meet"/> says arrives, every other of them running.</summary>
+        public Action AsTheyMeet { get; set; } = () => { };
 
         /// <summary>Done once as many processes run beside each other as <see cref="Meet"/> says.</summary>
         public Action Together { get; set; } = () => { };
@@ -847,9 +919,10 @@ public sealed class ShardedTestsTests
                 Under.Add(request.Environment.TryGetValue(LegAdmission.ProcessSlotVariable, out var slot) ? slot : "none");
                 Peak = Math.Max(Peak, ++_running);
 
-                if (_running == _meeting)
+                if (_running == _meeting && !_met!.Task.IsCompleted)
                 {
-                    _met!.TrySetResult();
+                    AsTheyMeet();
+                    _met.TrySetResult();
                 }
             }
 
@@ -961,7 +1034,7 @@ public sealed class ShardedTestsTests
             Inputs = [Fixture],
             HostEnvironment = new Dictionary<string, string> { ["FROM"] = "from the host" },
             Split = split,
-            Turns = AtOnce is { } most ? new ShardTurns(most) : null,
+            Turns = Turns,
             AdmitUnit = Admit,
         };
     }

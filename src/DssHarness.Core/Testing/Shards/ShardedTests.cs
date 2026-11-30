@@ -143,7 +143,8 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
     {
         ArgumentNullException.ThrowIfNull(leg);
 
-        // Everything an earlier run of the phase left: every shard's directory is under it, whatever it was split into.
+        // Everything an earlier run of the phase left is gone: every directory under it is made new as it is needed, so what
+        // is read there after is this run's, and no shard of another split stands beside its own.
         TestResults.MakeEmpty(_fileSystem, leg.Results);
         _fileSystem.CreateDirectory(leg.Tests.Results);
 
@@ -223,7 +224,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
                 + $"{ReportText.Counted(dealt.Count, "shard")} at most. No test was run: give {ShardSplit.ShardsOption} {dealt.Count} or fewer.");
     }
 
-    /// <summary>Makes each process of a shard: the leg's command, with an empty results directory of its own, named for the shard and then numbered.</summary>
+    /// <summary>Makes each process of a shard: the leg's command, with a new results directory of its own, named for the shard and then numbered.</summary>
     private Func<ShardRun> Next(ShardedLeg leg, Dealt shard, int cores)
     {
         var made = 0;
@@ -232,7 +233,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
         {
             var results = Path.Combine(leg.Results, ++made == 1 ? shard.Name : string.Create(CultureInfo.InvariantCulture, $"{shard.Name}.{made}"));
 
-            TestResults.MakeEmpty(_fileSystem, results);
+            _fileSystem.CreateDirectory(results);
 
             return new ShardRun(leg.Command(results, cores), results);
         };
