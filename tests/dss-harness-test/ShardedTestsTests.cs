@@ -369,6 +369,28 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// Each process of a shard is told the record its shard's slot is in, so a command of this tool one of its tests starts
+    /// knows it runs under one. The listing, which runs under none, is told nothing, and neither is a shard that holds none.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "the record of its slot")]
+    [InlineData(false, "none")]
+    public async Task EachProcessOfAShard_IsToldTheSlotItRunsUnder(bool admits, string told)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        if (admits)
+        {
+            kit.Admit = kit.Admitted;
+        }
+
+        await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal([told, told], kit.Under);
+        Assert.False(kit.ListedIn!.Environment.ContainsKey(LegAdmission.ProcessSlotVariable));
+    }
+
+    /// <summary>
     /// A shard its machine did not take never starts, and its line says why: it is not-admitted with every unit it was
     /// dealt, while the others run, and the leg is red by it.
     /// </summary>
@@ -654,6 +676,9 @@ public sealed class ShardedTestsTests
         /// <summary>The cores each was given.</summary>
         public List<int> Cores { get; } = [];
 
+        /// <summary>The record of the slot each was told it runs under; <c>none</c> where it was told nothing.</summary>
+        public List<string?> Under { get; } = [];
+
         public int Peak { get; private set; }
 
         public List<UnitAdmission> Asked { get; } = [];
@@ -691,7 +716,7 @@ public sealed class ShardedTestsTests
             var queue = new MachineDispatchQueue(Harness.FileSystem, Harness.Output, Harness.Identity, _temp.Combine("queue", $"{Guid.NewGuid():N}.json"));
             var place = queue.Ask("run", "test", unit.Unit, "local", Tree, null, 1, @class: unit.Class);
 
-            return Task.FromResult<Admission?>(Admission.Taken(place, new AdmissionFact(true, 0), TimeProvider.System, () =>
+            return Task.FromResult<Admission?>(Admission.Taken(place, new AdmissionFact(true, 0, Record: "the record of its slot"), TimeProvider.System, () =>
             {
                 lock (_gate)
                 {
@@ -733,6 +758,7 @@ public sealed class ShardedTestsTests
             {
                 Ran.Add($"{process}: {(tests.Count == 0 ? given : string.Join(' ', tests))}");
                 Cores.Add(int.Parse(request.Environment["CORES"]!, System.Globalization.CultureInfo.InvariantCulture));
+                Under.Add(request.Environment.TryGetValue(LegAdmission.ProcessSlotVariable, out var slot) ? slot : "none");
                 Peak = Math.Max(Peak, ++_running);
 
                 if (_running == _meeting)

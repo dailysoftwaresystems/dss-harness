@@ -2965,6 +2965,41 @@ public sealed class LegRunServiceTests
         Assert.Equal(3, turns.Count);
     }
 
+    /// <summary>
+    /// A command a test of a shard started runs its own shards one at a time under that shard's process slot, and asks for
+    /// none of its own, which that shard could be holding: whatever the run lets run at once, and whoever holds the slots.
+    /// </summary>
+    [Fact]
+    public async Task UnderAProcessSlot_ALegsShardsRunOneAtATime_AndAskForNone()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = AdmissionRecord(temp);
+        var processes = MachineDispatchQueue.ProcessPathFor(record);
+        Admission? asked = null;
+        int? turns = null;
+
+        AdmissionKit.Write(processes, AdmissionKit.Holder(harness, "outer/s1of1", slots: 1));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            Admitting(OneLeg(harness), local: new AdmissionSettings { HeavyLegs = 1, Processes = 1 }),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy, Split = new ShardSplit(4), ShardsAtOnce = 3 },
+            admission: AdmissionKit.Admission(harness, record, new ScriptedGauge(10), new ManualClock(), under: processes),
+            workAsync: async (work, token) =>
+            {
+                turns = work.Turns?.Most;
+                asked = await work.AdmitUnit(new UnitAdmission("s1of4") { Class = DispatchClassName.Process }, token);
+
+                return new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.Passed };
+            });
+
+        Assert.Equal((HarnessExit.Success, 1, null), (outcome.ExitCode, turns, asked));
+        Assert.Equal(["outer/s1of1"], AdmissionKit.Read(processes).Select(entry => entry.Leg));
+    }
+
     /// <summary>One leg in a WSL distribution of this machine, whose admission is <paramref name="admission"/>.</summary>
     private static (HarnessConfig Config, RecordingInspector Inspector) InWsl(HarnessFactory harness, AdmissionSettings? admission)
         => (new HarnessConfig

@@ -290,13 +290,21 @@ public sealed record AdmissionTold(AdmissionStage Stage, QueueAhead? Ahead = nul
 /// <param name="clock">Measures the wait, and how long a leg taken holds its slot.</param>
 /// <param name="wait">Waits as long as it is given; production waits on <paramref name="clock"/>.</param>
 /// <param name="settle">Picks a settle between the least and the most; production picks at random.</param>
+/// <param name="environment">What an environment variable of this process holds; the system's own answer where none is given.</param>
 public sealed class LegAdmission(
     MachineDispatchQueue slots,
     IMemoryGauge gauge,
     TimeProvider clock,
     Func<TimeSpan, CancellationToken, Task> wait,
-    Func<TimeSpan, TimeSpan, TimeSpan> settle)
+    Func<TimeSpan, TimeSpan, TimeSpan> settle,
+    Func<string, string?>? environment = null)
 {
+    /// <summary>
+    /// The environment variable the processes of a unit that holds a process slot are given: the record that slot is in,
+    /// which tells a command of this tool one of them starts that it runs under the slot (<see cref="UnderAProcessSlot"/>).
+    /// </summary>
+    public const string ProcessSlotVariable = "DSSHARNESS_PROCESS_SLOT";
+
     /// <summary>
     /// The longest a leg's wait goes without saying where it stands: said again, as it reads now, once this long has
     /// passed since its last line. A wait that says nothing for long reads as a hang - measured, a leg's one line of a
@@ -322,6 +330,19 @@ public sealed class LegAdmission(
     private readonly TimeProvider _clock = clock;
     private readonly Func<TimeSpan, CancellationToken, Task> _wait = wait;
     private readonly Func<TimeSpan, TimeSpan, TimeSpan> _settle = settle;
+    private readonly Func<string, string?> _environment = environment ?? Environment.GetEnvironmentVariable;
+
+    /// <summary>
+    /// Whether this process runs under a process slot of this machine's queue, which what started it holds until it ends -
+    /// the record it was given is this queue's own (<see cref="ProcessSlotVariable"/>). Nothing under a slot waits for
+    /// another command's, which could be waiting for the slot it is under: its own shards run under that slot, one at a
+    /// time, and ask for none; and its heavy legs wait for each other alone, which are then certain to end, and are not
+    /// admitted as soon as anything else keeps them from a slot (<see cref="AdmitAsync"/>).
+    /// </summary>
+    /// <exception cref="Results.HarnessException">This process was given a record, and the machine's own could not be named.</exception>
+    public bool UnderAProcessSlot
+        => _environment(ProcessSlotVariable) is { Length: > 0 } record
+            && string.Equals(record, _slots.LocationOf(DispatchClassName.Process), StringComparison.Ordinal);
 
     // When WSL's page cache was last dropped for a leg about to wait, by this process: guarded, legs waiting together ask
     // together.
@@ -344,7 +365,8 @@ public sealed class LegAdmission(
     /// <summary>
     /// Waits until the machine takes the leg - a slot, then the memory, then room for its build where its need is known -
     /// or until it has waited as long as the machine allows. A leg taken holds its slot, and the room it claimed, until
-    /// the answer is disposed; one not taken has given its place back.
+    /// the answer is disposed; one not taken has given its place back. Under a process slot it waits for no other command's
+    /// slot (<see cref="UnderAProcessSlot"/>).
     /// </summary>
     /// <param name="request">The leg, and what its machine admits by.</param>
     /// <param name="cancellationToken">Stops the wait, giving the leg's place back.</param>
@@ -358,6 +380,7 @@ public sealed class LegAdmission(
 
         var rule = request.Rule;
         var started = _clock.GetTimestamp();
+        var under = UnderAProcessSlot;
 
         // The queue's own account of the leg beside its entry: its tenant and its history - its repository's - its run's
         // priority, and the aging bound its rule declares.
@@ -429,9 +452,17 @@ public sealed class LegAdmission(
                 var own = !standing.Holding && standing.Ahead > 0 && standing.InLineAhead.All(entry => entry.RunId == request.RunId);
                 ownSince = own ? lookedAt : null;
 
-                if (!standing.Holding && !request.Waits)
+                if (!standing.Holding && (!request.Waits || (under && !own)))
                 {
-                    return Refuse(request, place, reclaimed, started, null, standing, $"not admitted without a wait for {Slots(standing, request.Class)}, held by {Holders(standing)}");
+                    return Refuse(
+                        request,
+                        place,
+                        reclaimed,
+                        started,
+                        null,
+                        standing,
+                        $"not admitted without a wait for {Slots(standing, request.Class)}, held by {Holders(standing)}"
+                        + (under ? "; this command was started by a shard of a test, whose process slot they could be waiting for, so it waits for none of them" : string.Empty));
                 }
 
                 if (!standing.Holding)

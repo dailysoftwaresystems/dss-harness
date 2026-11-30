@@ -545,8 +545,10 @@ public sealed class LegRunService(
             // until its copy is made, and one in the tree itself until it ends.
             request.Watch?.Placed([.. placed.Select(leg => new LegPlace(leg.Name, leg.Synced))]);
 
-            // A leg the machine that dispatched it here gave a count takes its turns by that count alone.
-            if (request.Split is not null && (request.Here is null ? request.ShardsAtOnce : _origin.Dispatched?.ShardsAtOnce) is { } shardsAtOnce)
+            // A leg the machine that dispatched it here gave a count takes its turns by that count alone. Under a process
+            // slot, which holds one process at once, its shards run one at a time.
+            if (request.Split is not null
+                && (_admission.UnderAProcessSlot ? 1 : request.Here is null ? request.ShardsAtOnce : _origin.Dispatched?.ShardsAtOnce) is { } shardsAtOnce)
             {
                 var elsewhere = request.Here is null ? placed.Count(leg => leg.Dispatched) : 0;
 
@@ -1298,6 +1300,12 @@ public sealed class LegRunService(
         CancellationToken cancellationToken)
     {
         if (AdmissionHere(leg, request) is not { } rule)
+        {
+            return null;
+        }
+
+        // Under the slot this process already runs under, as its turn says (LegRunRequest.Shares).
+        if (unit.Class == DispatchClassName.Process && _admission.UnderAProcessSlot)
         {
             return null;
         }

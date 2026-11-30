@@ -3,6 +3,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Projects;
 using DssHarness.Core.Results;
+using DssHarness.Core.SetUps;
 using DssHarness.Core.Testing;
 
 namespace DssHarness.Tests;
@@ -133,6 +134,7 @@ public sealed class ShardsEndToEndTests
                 repository,
                 new TestInvocation { Runner = Ctest.Program, Args = ["--test-dir", "{buildDir}", "--output-on-failure", "-j", "1"], SuccessPattern = "tests passed" },
                 admission,
+                setUp: null,
                 "debug",
                 "release");
 
@@ -166,6 +168,42 @@ public sealed class ShardsEndToEndTests
         Assert.True(File.Exists(MachineDispatchQueue.ProcessPathFor(record)));
         Assert.Empty(AdmissionKit.Read(record));
         Assert.Empty(AdmissionKit.Read(MachineDispatchQueue.ProcessPathFor(record)));
+    }
+
+    /// <summary>
+    /// A leg's set-ups come up once, before the first of its shards, and go down once, after the last, however many it
+    /// runs: every shard runs over the one instance of each.
+    /// </summary>
+    [Fact]
+    public async Task ALegsSetUps_ComeUpOnce_AroundAllItsShards()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a real run of ctest", "cmake", "ctest");
+
+        using var temp = new TempDirectory();
+        var log = temp.Combine(SetUpScripts.LogName).Replace('\\', '/');
+        var said = temp.WriteFile("said.cmake", $"file(LOCK \"{log}.lock\")\nfile(APPEND \"{log}\" \"tested\\n\")\n").Replace('\\', '/');
+
+        SetUpScripts.Write(temp.Path);
+        await RepositoryAsync(
+            temp,
+            new TestInvocation
+            {
+                Runner = Ctest.Program,
+                Args = ["--test-dir", "{buildDir}", "--output-on-failure"],
+                SuccessPattern = "tests passed",
+                SetUp = ["db"],
+            },
+            setUp: ("db", SetUpScripts.SetUp("db")));
+        temp.WriteFile(
+            Path.Combine(Build(harness), "CTestTestfile.cmake"),
+            string.Concat(Enumerable.Range(1, 3).Select(test => $"add_test(test{test} \"cmake\" \"-P\" \"{said}\")\n")));
+
+        var tested = await TestedAsync(temp, HarnessExit.Success, "*.xml", LegSetUps.Option, "--shards", "3");
+
+        Assert.Equal((3, 3, 3), Shards(tested));
+        Assert.Equal<string>(["up-db", "tested", "tested", "tested", "down-db"], SetUpScripts.Logged(temp.Path));
     }
 
     /// <summary>The build directory of a leg built by the configuration <paramref name="build"/>, relative to its repository.</summary>
@@ -209,9 +247,15 @@ public sealed class ShardsEndToEndTests
 
     /// <summary>
     /// A repository with a leg for each configuration of <paramref name="builds"/> - one, where none is given - each built
-    /// already, whose tests are <paramref name="tests"/> and whose machine admits by <paramref name="admission"/>.
+    /// already, whose tests are <paramref name="tests"/>, whose machine admits by <paramref name="admission"/>, and which
+    /// declares <paramref name="setUp"/>.
     /// </summary>
-    private static async Task RepositoryAsync(TempDirectory temp, TestInvocation tests, AdmissionSettings? admission = null, params string[] builds)
+    private static async Task RepositoryAsync(
+        TempDirectory temp,
+        TestInvocation tests,
+        AdmissionSettings? admission = null,
+        (string Name, SetUpConfig SetUp)? setUp = null,
+        params string[] builds)
     {
         var harness = new HarnessFactory();
         var config = new HarnessConfig
@@ -220,6 +264,11 @@ public sealed class ShardsEndToEndTests
             Projects = { new ProjectConfig { Name = "app", Type = "cmake", Path = ".", Test = new TestConfig { All = tests } } },
             Defaults = new HarnessDefaults { Admission = admission },
         };
+
+        if (setUp is { } declared)
+        {
+            config.SetUp[declared.Name] = declared.SetUp;
+        }
 
         foreach (var build in builds is [] ? ["debug"] : builds)
         {

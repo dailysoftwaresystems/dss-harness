@@ -287,7 +287,18 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
 
         foreach (var run in given)
         {
-            var phase = await _phases.RunAsync(leg.Starts($"{leg.Phase}.{Path.GetFileName(run.Results)}", run.Command), cancellationToken).ConfigureAwait(false);
+            var starts = leg.Starts($"{leg.Phase}.{Path.GetFileName(run.Results)}", run.Command);
+
+            // A command of this tool one of its tests starts runs under this slot, and waits for none.
+            if (admitted is not null)
+            {
+                starts = starts with
+                {
+                    Environment = new Dictionary<string, string?>(starts.Environment, StringComparer.OrdinalIgnoreCase) { [LegAdmission.ProcessSlotVariable] = admitted.Fact.Record },
+                };
+            }
+
+            var phase = await _phases.RunAsync(starts, cancellationToken).ConfigureAwait(false);
 
             shard.Ran.Add((run, phase));
         }

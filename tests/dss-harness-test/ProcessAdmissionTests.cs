@@ -219,6 +219,83 @@ public sealed class ProcessAdmissionTests
     }
 
     /// <summary>
+    /// What runs under a process slot of this machine - a command a test of a shard started - never waits for a heavy one
+    /// another command holds, which could be keeping it while its own shards wait for that process slot: a free one is
+    /// taken, and where none is the first look answers, saying why. Under a slot of another machine's record, or under none,
+    /// it waits.
+    /// </summary>
+    [Theory]
+    [InlineData("own", true)]
+    [InlineData("another's", false)]
+    [InlineData(null, false)]
+    public async Task UnderAProcessSlot_NothingWaitsForAHeavyOne(string? slot, bool under)
+    {
+        using var machine = new Machine(heavy: 1, processes: 1);
+        var admission = AdmissionKit.Admission(
+            machine.Queue,
+            new ScriptedGauge(10),
+            machine.Clock,
+            under: slot == "own" ? MachineDispatchQueue.ProcessPathFor(machine.Record) : slot);
+        var request = AdmissionKit.Request(AdmissionKit.Rule(maxWaitMinutes: 2), []);
+
+        using var taken = await admission.AdmitAsync(request, TestContext.Current.CancellationToken);
+        using var refused = await admission.AdmitAsync(request with { RunId = "run-nested", Leg = "nested" }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(under, admission.UnderAProcessSlot);
+        Assert.Equal((true, false), (taken.Fact.Admitted, refused.Fact.Admitted));
+        Assert.Equal(under ? TimeSpan.Zero : TimeSpan.FromMinutes(2), machine.Clock.Moved);
+
+        if (under)
+        {
+            Assert.StartsWith("not admitted without a wait for one of this machine's 1 heavy-leg slot(s), held by ", refused.Refusal, StringComparison.Ordinal);
+            Assert.EndsWith("; this command was started by a shard of a test, whose process slot they could be waiting for, so it waits for none of them", refused.Refusal, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.StartsWith("not admitted after 2m00s waiting for ", refused.Refusal, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(["mine"], AdmissionKit.Read(machine.Record).Select(entry => entry.Leg));
+    }
+
+    /// <summary>
+    /// Under a process slot a leg still waits behind its own command's legs, which ask for no process slot and so end -
+    /// until another command's is ahead of it, when it is not admitted.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnderAProcessSlot_ALegWaitsBehindItsOwnCommandsLegsAlone(bool another)
+    {
+        using var machine = new Machine(heavy: 1, processes: 1);
+        var held = machine.Ask("first", DispatchClassName.Heavy, run: "run-mine");
+        SlotPlace? theirs = null;
+        var waits = 0;
+        var admission = AdmissionKit.Admission(
+            machine.Queue,
+            new ScriptedGauge(10),
+            machine.Clock,
+            under: MachineDispatchQueue.ProcessPathFor(machine.Record),
+            onWait: () =>
+            {
+                // Seen waiting twice: another command's leg then takes the slot, or it is free.
+                if (++waits == 2)
+                {
+                    theirs = another ? machine.Ask("theirs", DispatchClassName.Heavy, repository: "/src/theirs", run: "run-theirs") : null;
+                    held.Dispose();
+                    _ = theirs is null || machine.Queue.Look(theirs).Holding;
+                }
+            });
+
+        Assert.True(machine.Queue.Look(held).Holding);
+
+        using var second = await admission.AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(), []) with { Leg = "second" }, TestContext.Current.CancellationToken);
+
+        Assert.Equal((!another, 2), (second.Fact.Admitted, waits));
+        theirs?.Dispose();
+    }
+
+    /// <summary>
     /// A process unit asks once its leg's work has begun, so a settings file put wrong as that work runs never ends the leg:
     /// the unit is weighed by the count of processes the file declared as the work began, which the queue says once.
     /// </summary>
