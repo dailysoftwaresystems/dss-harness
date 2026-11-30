@@ -2,6 +2,7 @@ using System.Diagnostics;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Yaml;
 using YamlDotNet.RepresentationModel;
 
@@ -1385,6 +1386,8 @@ public static class WorkflowFileParser
                     Exclude = StringListIn(keys, $"{where}.exclude", problems) ?? [],
                     Labels = StringListIn(keys, $"{where}.labels", problems) ?? [],
                     SkipBuild = BooleanIn(keys, $"{where}.skipBuild", problems),
+                    Shards = IntIn(keys, $"{where}.{ShardSplit.ShardsKey}", problems),
+                    IsolatedShards = BooleanIn(keys, $"{where}.{ShardSplit.IsolatedKey}", problems),
                     KeepGoing = BooleanIn(keys, $"{where}.keepGoing", problems),
                 };
 

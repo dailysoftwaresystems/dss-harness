@@ -1,0 +1,194 @@
+using System.Text.Json;
+using DssHarness.Core.Execution;
+using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Testing.Shards;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// What a leg's shards are in its records: the leg's line, the block below the table, the document and what reads it
+/// back, and the measure of a workflow step. A leg whose tests were not split has none of it.
+/// </summary>
+public sealed class ShardLedgerTests
+{
+    private static readonly LegShards Split = new(
+        Asked: 4,
+        Shard: null,
+        Units: 3,
+        [
+            new LegShard(1, 3, Units: 1, Tests: 5, Seconds: 61.25, "passed"),
+            new LegShard(2, 3, Units: 1, Tests: 2, Seconds: 3, "failed", "test exited 1; 1 unit(s) were not reported whole: 'Parsing'", ["Parsing"], "test.s2of3"),
+            new LegShard(3, 3, Units: 1, Tests: null, Seconds: 0, "not-admitted", "no process slot within 1h"),
+        ]);
+
+    private static readonly JsonSerializerOptions Plain = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    /// <summary>
+    /// The leg's line says how many shards its units were dealt to, beside why it did not pass; and so does the line said
+    /// as it ends.
+    /// </summary>
+    [Fact]
+    public void TheLegsLine_SaysHowItsTestsWereSplit_AndSoDoesTheLineSaidAsItEnds()
+    {
+        const string Said = "test exited 1; 3 shard(s) of the 4 asked for: its 3 unit(s) can be dealt to no more";
+
+        Assert.Contains(Report(Entry()).Render(), row => row.EndsWith(Said, StringComparison.Ordinal));
+        Assert.Equal($"linux: failed ({Said})", Assert.Single(new LegFinished("test", Entry()).TextForms()).Text);
+    }
+
+    /// <summary>
+    /// Below the table, under the leg and how its tests were split, each shard has a line: which it is, its verdict, its
+    /// time, what it was dealt, and why it did not pass.
+    /// </summary>
+    [Fact]
+    public void EachShard_HasItsLineBelowTheTable()
+    {
+        var rows = Report(Entry()).Render();
+        var at = Assert.Single(rows.Index(), row => row.Item == "linux: 3 shard(s) of the 4 asked for: its 3 unit(s) can be dealt to no more").Index;
+
+        Assert.Equal(
+            [
+                string.Empty,
+                "linux: 3 shard(s) of the 4 asked for: its 3 unit(s) can be dealt to no more",
+                "  s1of3  passed in 1m01s, 1 unit(s) holding 5 test(s)",
+                "  s2of3  failed in 3s, 1 unit(s) holding 2 test(s): test exited 1; 1 unit(s) were not reported whole: 'Parsing'",
+                "  s3of3  not-admitted in 0s, 1 unit(s): no process slot within 1h",
+            ],
+            rows.Skip(at - 1).Take(5));
+    }
+
+    /// <summary>
+    /// The document holds the split whole under the leg: the shards asked for, the units they were dealt, and each shard
+    /// with its time, its verdict, why it did not pass as this machine shows a text, and every unit it did not report.
+    /// </summary>
+    [Fact]
+    public void TheDocument_HoldsEachShardWhole()
+    {
+        var document = Report(Entry()).ToJson(cancelled: false, unfinished: [], shown: text => text.Replace("test exited", "it exited", StringComparison.Ordinal));
+
+        using var json = JsonDocument.Parse(document);
+
+        Assert.Equal(
+            """{"asked":4,"units":3,"ran":[{"index":1,"count":3,"units":1,"tests":5,"seconds":61.25,"verdict":"passed"},{"index":2,"count":3,"units":1,"tests":2,"seconds":3,"verdict":"failed","detail":"it exited 1; 1 unit(s) were not reported whole: 'Parsing'","unreported":["Parsing"],"phase":"test.s2of3"},{"index":3,"count":3,"units":1,"seconds":0,"verdict":"not-admitted","detail":"no process slot within 1h"}]}""",
+            JsonSerializer.Serialize(json.RootElement.GetProperty("legs")[0].GetProperty("shards"), Plain));
+    }
+
+    /// <summary>
+    /// Read back - as the machine that placed the leg reads its host's, and a resumed run its own - the document gives the
+    /// split it was written from, each shard's reason read as any text another machine wrote is.
+    /// </summary>
+    [Fact]
+    public void ReadBack_TheDocumentGivesTheSplitItWasWrittenFrom()
+    {
+        var read = LedgerDocument.Read(Report(Entry()).ToJson(cancelled: false, unfinished: []))!.Legs!.Single();
+
+        Assert.Equal(Split, read.Entry(text => text).Shards);
+        Assert.Equal([null, "SAID", "SAID"], read.Entry(_ => "SAID").Shards!.Ran.Select(shard => shard.Detail));
+    }
+
+    /// <summary>
+    /// The log of each shard that did not pass is the leg's as its own failing phase's is: from the leg's records where
+    /// this machine ran it, and the one brought back where another did. The one that stands for the leg comes first and
+    /// once; each shard's is said on its line below the table, and the one brought back is in the document as this machine
+    /// shows a path.
+    /// </summary>
+    [Fact]
+    public void EachShardsLog_IsOneOfTheLegsFailingLogs()
+    {
+        LegShard Red(int shard, string? phase, string? brought = null) => new(shard, 4, 1, 1, 1, "failed", "it exited 1", Phase: phase, LogBroughtBack: brought);
+        var here = Entry() with
+        {
+            TailPhase = "test.s2of4",
+            Logs = [new("test.s1of4", "run/s1"), new("test.s2of4", "run/s2"), new("test.s3of4", "run/s3")],
+            Shards = new(4, null, 4, [Red(1, "test.s1of4"), Red(2, "test.s2of4"), Red(3, null), new LegShard(4, 4, 1, 1, 1, "passed")]),
+        };
+        var elsewhere = here with
+        {
+            HostRunId = RunId.New(),
+            LogBroughtBack = "home/s2",
+            Shards = here.Shards with { Ran = [Red(1, "test.s1of4", "home/s1"), Red(2, "test.s2of4", "home/s2"), Red(3, "test.s3of4")] },
+        };
+
+        Assert.Equal<PhaseLogFile>([new("test.s2of4", "run/s2"), new("test.s1of4", "run/s1")], Report(here).Lines.Single().FailingLogs);
+        Assert.Equal<PhaseLogFile>([new("test.s2of4", "home/s2"), new("test.s1of4", "home/s1")], Report(elsewhere).Lines.Single().FailingLogs);
+        Assert.Equal<PhaseLogFile>([new("test.s1of4", "run/s1")], Report(here with { TailPhase = null }).Lines.Single().FailingLogs.Take(1));
+        Assert.Equal(
+            [
+                "  s1of4  failed in 1s, 1 unit(s) holding 1 test(s): it exited 1, the whole in 'home/s1'",
+                "  s2of4  failed in 1s, 1 unit(s) holding 1 test(s): it exited 1, the whole in 'home/s2'",
+                "  s3of4  failed in 1s, 1 unit(s) holding 1 test(s): it exited 1",
+            ],
+            Report(elsewhere).Render().Where(row => row.StartsWith("  s", StringComparison.Ordinal)));
+
+        using var json = JsonDocument.Parse(Report(elsewhere).ToJson(cancelled: false, unfinished: [], shown: text => text.Replace("home", "~", StringComparison.Ordinal)));
+
+        Assert.Equal("~/s1", json.RootElement.GetProperty("legs")[0].GetProperty("shards").GetProperty("ran")[0].GetProperty("logBroughtBack").GetString());
+    }
+
+    /// <summary>One shard run alone is in the document as the one it was, of those asked for.</summary>
+    [Fact]
+    public void AShardRunAlone_IsInTheDocumentAsTheOneItWas()
+    {
+        var alone = new LegShards(4, 2, 9, [new LegShard(2, 4, 3, 12, 1, "passed")]);
+        var document = Report(Entry() with { Shards = alone }).ToJson(cancelled: false, unfinished: []);
+
+        using var json = JsonDocument.Parse(document);
+        var shards = json.RootElement.GetProperty("legs")[0].GetProperty("shards");
+
+        Assert.Equal((4, 2, 9), (shards.GetProperty("asked").GetInt32(), shards.GetProperty("shard").GetInt32(), shards.GetProperty("units").GetInt32()));
+        Assert.Equal(alone, LedgerDocument.Read(document)!.Legs!.Single().Entry(text => text).Shards);
+    }
+
+    /// <summary>
+    /// A leg whose tests were not split says nothing of shards: not on its line, below the table, in the document or in a
+    /// step's measure.
+    /// </summary>
+    [Fact]
+    public void ALegWhoseTestsWereNotSplit_SaysNothingOfShards()
+    {
+        var entry = Entry() with { Shards = null };
+        var report = Report(entry);
+
+        Assert.DoesNotContain(report.Render(), row => row.Contains("shard", StringComparison.Ordinal));
+        Assert.DoesNotContain("shards", report.ToJson(cancelled: false, unfinished: []), StringComparison.Ordinal);
+        Assert.Equal("linux: failed (test exited 1)", Assert.Single(new LegFinished("test", entry).TextForms()).Text);
+        Assert.Null(FlowStepLeg.Of(report.Lines.Single()).Shards);
+    }
+
+    /// <summary>
+    /// A workflow step's measure keeps each shard of the leg with its time and verdict, in order, as its ledger did; two
+    /// legs' records are the same only where their shards are.
+    /// </summary>
+    [Fact]
+    public void AStepsMeasure_KeepsEachShardsTimeAndVerdict()
+    {
+        var measured = FlowStepLeg.Of(Report(Entry()).Lines.Single());
+        var again = FlowStepLeg.Of(Report(Entry()).Lines.Single());
+
+        Assert.Equal(
+            [
+                new FlowStepShard(1, 3, 1, 61.25, "passed"),
+                new FlowStepShard(2, 3, 1, 3, "failed"),
+                new FlowStepShard(3, 3, 1, 0, "not-admitted"),
+            ],
+            measured.Shards!);
+        Assert.Equal(measured, again);
+        Assert.Equal(measured.GetHashCode(), again.GetHashCode());
+        Assert.NotEqual(measured, again with { Shards = [.. again.Shards!.Skip(1)] });
+        Assert.NotEqual(measured, again with { Shards = null });
+        Assert.NotEqual(again with { Shards = null }, measured);
+        Assert.Null(measured.Problem());
+        Assert.Equal("the leg 'linux' holds a negative time", (measured with { Shards = [new FlowStepShard(1, 1, 1, -1, "passed")] }).Problem());
+    }
+
+    private static LegEntry Entry() => new()
+    {
+        Leg = "linux",
+        Verdict = LegVerdict.Failed,
+        Detail = "test exited 1",
+        Duration = TimeSpan.FromSeconds(70),
+        Shards = Split,
+    };
+
+    private static LedgerReport Report(LegEntry entry) => LedgerReport.From([entry], durationWarningFactor: 0);
+}

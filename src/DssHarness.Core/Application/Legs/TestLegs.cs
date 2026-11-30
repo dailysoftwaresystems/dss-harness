@@ -44,8 +44,8 @@ public sealed record TestLegsRequest : LegWorkWithSetUpsRequest
     public ShardSplit? Split { get; init; }
 
     /// <summary>
-    /// How many of each leg's shards the run lets run beside each other, at least one; <see langword="null"/> where it says
-    /// nothing, and as many run as the machine takes.
+    /// How many shards of all the legs together the run lets run at once, at least one; <see langword="null"/> where it
+    /// says nothing, and as many run as each leg's machine takes.
     /// </summary>
     public int? ShardsAtOnce { get; init; }
 }
@@ -84,8 +84,8 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 request.Here,
                 TestService.RemoteArguments(filters, request.Excludes, request.Labels, request.SkipBuild, request.Time, request.Split))
             {
-                // One shard alone is one process, however many it is one of.
-                ShardsAtOnce = request.Split is not { } split ? null : Math.Min(split.Shard is null ? split.Shards : 1, request.ShardsAtOnce ?? split.Shards),
+                Split = request.Split,
+                ShardsAtOnce = request.Split is null ? null : request.ShardsAtOnce,
 
                 // Built first unless told not to, and tested either way.
                 Workload = new LegWorkload(Build: !request.SkipBuild, Test: true, []) { SetUp = request.SetUp },
@@ -153,7 +153,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
             Emulated = leg.Emulated,
             Time = work.Time,
             Split = asked.Split,
-            ShardsAtOnce = work.ShardsAtOnce,
+            Turns = work.Turns,
             AdmitUnit = work.AdmitUnit,
             Progress = work.Progress,
         };

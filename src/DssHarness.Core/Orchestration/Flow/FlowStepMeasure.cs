@@ -679,6 +679,10 @@ public sealed record FlowStepPart(
 /// digest's count, never the last ones it keeps (<see cref="Results.ResultDigest.UnparsedCount"/>); null where it holds no
 /// digest.
 /// </param>
+/// <param name="Shards">
+/// Each shard its tests ran in, in order, with its time: its test phase took as long as the slowest of them. Null where
+/// they were not split.
+/// </param>
 public sealed record FlowStepLeg(
     string Leg,
     string Verdict,
@@ -688,7 +692,8 @@ public sealed record FlowStepLeg(
     int? Errors = null,
     int? Warnings = null,
     int? FailedTests = null,
-    int? Unparsed = null)
+    int? Unparsed = null,
+    IReadOnlyList<FlowStepShard>? Shards = null)
 {
     /// <summary>What <paramref name="line"/>, a leg's line of its ledger, says the leg did - the one reading of it, live or read back.</summary>
     /// <param name="line">The leg's line.</param>
@@ -707,10 +712,11 @@ public sealed record FlowStepLeg(
             digest?.Errors,
             digest?.Warnings,
             digest is null ? null : digest.Failed + digest.Errored + digest.TimedOut + digest.Crashed,
-            digest?.UnparsedCount);
+            digest?.UnparsedCount,
+            line.Shards is { } shards ? [.. shards.Ran.Select(shard => new FlowStepShard(shard.Index, shard.Count, shard.Units, shard.Seconds, shard.Verdict))] : null);
     }
 
-    /// <summary>Whether <paramref name="other"/> is the same leg's record: every member, its phases in order.</summary>
+    /// <summary>Whether <paramref name="other"/> is the same leg's record: every member, its phases and its shards in order.</summary>
     /// <param name="other">The record, or <see langword="null"/>.</param>
     public bool Equals(FlowStepLeg? other)
         => other is not null
@@ -722,9 +728,10 @@ public sealed record FlowStepLeg(
             && Errors == other.Errors
             && Warnings == other.Warnings
             && FailedTests == other.FailedTests
-            && Unparsed == other.Unparsed;
+            && Unparsed == other.Unparsed
+            && (Shards is null ? other.Shards is null : other.Shards is not null && Shards.SequenceEqual(other.Shards));
 
-    /// <summary>The record's hash, over every member, its phases in order.</summary>
+    /// <summary>The record's hash, over every member, its phases and its shards in order.</summary>
     public override int GetHashCode()
     {
         var hash = new HashCode();
@@ -743,15 +750,28 @@ public sealed record FlowStepLeg(
         hash.Add(FailedTests);
         hash.Add(Unparsed);
 
+        foreach (var shard in Shards ?? [])
+        {
+            hash.Add(shard);
+        }
+
         return hash.ToHashCode();
     }
 
     /// <summary>What is wrong with this leg's record; null when nothing is.</summary>
     public string? Problem()
         => string.IsNullOrWhiteSpace(Leg) ? "a leg names no leg"
-            : Seconds is < 0 || AdmittedAfter is < 0 || Phases?.Any(phase => phase.Seconds < 0) == true ? $"the leg '{Leg}' holds a negative time"
+            : Seconds is < 0 || AdmittedAfter is < 0 || Phases?.Any(phase => phase.Seconds < 0) == true || Shards?.Any(shard => shard.Seconds < 0) == true ? $"the leg '{Leg}' holds a negative time"
             : null;
 }
+
+/// <summary>One shard of a leg's tests, as its ledger keeps it (<see cref="Testing.Shards.LegShard"/>).</summary>
+/// <param name="Index">Which it is, from one.</param>
+/// <param name="Count">How many the leg's units were dealt to.</param>
+/// <param name="Units">How many units it was dealt; null where the runner split its tests itself.</param>
+/// <param name="Seconds">How long its runner worked.</param>
+/// <param name="Verdict">What it came to.</param>
+public sealed record FlowStepShard(int Index, int Count, int? Units, double Seconds, string Verdict);
 
 /// <summary>One phase of a leg, and its time.</summary>
 /// <param name="Phase">The phase, as the leg's ledger names it.</param>

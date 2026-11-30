@@ -2,6 +2,7 @@ using System.CommandLine;
 using DssHarness.Core.Application.Legs;
 using DssHarness.Core.Output;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Cli.Commands;
 
@@ -52,6 +53,21 @@ internal static class TestCommand
         Description = "Test what is already built, without building first.",
     };
 
+    private static readonly Option<int?> ShardsOption = new(ShardSplit.ShardsOption)
+    {
+        Description = $"Split each leg's tests into this many shards, {ShardSplit.CountAllowed}, each a process of its own beside the others over the leg's one build. A leg whose tests make fewer units runs one for each. See 'dssharness help shards'.",
+    };
+
+    private static readonly Option<int?> ShardOption = new(ShardSplit.ShardOption)
+    {
+        Description = $"Run only this one of the {ShardSplit.ShardsOption}, from 1, as each job of a CI matrix runs its own: its tests are dealt by counts alone, so every job deals them alike.",
+    };
+
+    private static readonly Option<bool> IsolatedShardsOption = new(ShardSplit.IsolatedOption)
+    {
+        Description = $"Reserved, beside {ShardSplit.ShardsOption} alone, and refused: it {ShardSplit.IsolatedUnsupported}.",
+    };
+
     private static readonly Option<bool> LocalCopyOption = DispatchOptions.LocalCopy;
 
     private static readonly Option<bool> InPlaceOption = DispatchOptions.InPlace;
@@ -71,6 +87,9 @@ internal static class TestCommand
         command.Options.Add(ForceLockOption);
         command.Options.Add(UseStagedOption);
         command.Options.Add(SkipBuildOption);
+        command.Options.Add(ShardsOption);
+        command.Options.Add(ShardOption);
+        command.Options.Add(IsolatedShardsOption);
         command.Options.Add(LocalCopyOption);
         command.Options.Add(InPlaceOption);
         command.Options.Add(DispatchOptions.KeepGoing);
@@ -106,6 +125,7 @@ internal static class TestCommand
                         Excludes = arguments.GetValue(ExcludeOption) ?? [],
                         Labels = arguments.GetValue(LabelOption) ?? [],
                         SkipBuild = arguments.GetValue(SkipBuildOption),
+                        Split = ShardSplit.Of(arguments.GetValue(ShardsOption), arguments.GetValue(ShardOption), arguments.GetValue(IsolatedShardsOption)),
                     },
                     run!,
                     cancellationToken)

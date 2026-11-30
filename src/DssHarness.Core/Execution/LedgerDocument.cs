@@ -102,7 +102,8 @@ public sealed record LedgerDocumentLeg(
     IReadOnlyList<LedgerDocumentPhase>? Phases = null,
     string? RunDirectory = null,
     string? HostRunId = null,
-    string? LogBroughtBack = null)
+    string? LogBroughtBack = null,
+    Testing.Shards.LegShards? Shards = null)
 {
     /// <summary>
     /// The line as the entry it was written from: every member the ledger writes of a leg's work, read back - its phases
@@ -148,6 +149,9 @@ public sealed record LedgerDocumentLeg(
             Space = Space,
             KeptOutputs = [.. KeptOutputs ?? []],
             KeptOnFailure = KeptOnFailure,
+            Shards = Shards is { } shards
+                ? shards with { Ran = [.. (shards.Ran ?? []).Select(shard => shard with { Detail = shard.Detail is { } why ? said(why) : null })] }
+                : null,
             FailedUnits = FailedUnits is { } failed
                 ? failed with { Units = [.. failed.Units ?? []], Unread = failed.Unread is { } unread ? said(unread) : null }
                 : null,

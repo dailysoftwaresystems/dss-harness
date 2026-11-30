@@ -53,6 +53,11 @@ public sealed record LegShards(int Asked, int? Shard, int? Units, IReadOnlyList<
 /// <param name="Verdict">What it came to, as a verdict is shown (<see cref="Verdicts.Display"/>).</param>
 /// <param name="Detail">Why, where it did not pass.</param>
 /// <param name="Unreported">Every unit it was dealt and did not report whole, by name, in order.</param>
+/// <param name="Phase">
+/// The phase whose log says why, where it did not pass: its last process's that did not, else its last's.
+/// <see langword="null"/> where it passed, or no process of it started.
+/// </param>
+/// <param name="LogBroughtBack">That phase's log, brought back to this machine from the one that ran the leg, where another did.</param>
 public sealed record LegShard(
     int Index,
     int Count,
@@ -61,7 +66,9 @@ public sealed record LegShard(
     double Seconds,
     string Verdict,
     string? Detail = null,
-    IReadOnlyList<string>? Unreported = null)
+    IReadOnlyList<string>? Unreported = null,
+    string? Phase = null,
+    string? LogBroughtBack = null)
 {
     /// <summary>The shard as its records are named for it: <c>s2of4</c>.</summary>
     /// <param name="index">Which it is, from one.</param>
@@ -91,6 +98,8 @@ public sealed record LegShard(
             && Seconds.Equals(other.Seconds)
             && string.Equals(Verdict, other.Verdict, StringComparison.Ordinal)
             && string.Equals(Detail, other.Detail, StringComparison.Ordinal)
+            && string.Equals(Phase, other.Phase, StringComparison.Ordinal)
+            && string.Equals(LogBroughtBack, other.LogBroughtBack, StringComparison.Ordinal)
             && (Unreported ?? []).SequenceEqual(other.Unreported ?? [], StringComparer.Ordinal);
 
     /// <inheritdoc/>

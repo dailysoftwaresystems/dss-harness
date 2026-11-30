@@ -1591,6 +1591,66 @@ public sealed class LegRunServiceTests
     }
 
     /// <summary>
+    /// The log of each shard that did not pass on another host is brought back too, each named on its shard - the one that
+    /// stands for the leg once - and one the host lists no log of, or cannot be brought back, is named on none.
+    /// </summary>
+    [Fact]
+    public async Task EachRedShardsLog_OfALegAnotherHostRan_IsBroughtBack_AndNamedOnItsShard()
+    {
+        using var temp = new TempDirectory();
+        using var there = new TempDirectory();
+        var harness = new HarnessFactory();
+        var run = RunId.New();
+        var hostRun = RunId.New();
+        var records = $"{HostTree}/.harness-config/runs/{hostRun.Value}/arm";
+
+        foreach (var shard in (int[])[1, 2])
+        {
+            there.WriteFile($".harness-config/runs/{hostRun.Value}/arm/test.s{shard}of4.log", $"shard {shard} failed\n");
+        }
+
+        string Shard(int index, string verdict, string phase)
+            => $$"""{"index": {{index}}, "count": 4, "units": 1, "tests": 1, "seconds": 1, "verdict": "{{verdict}}", "detail": "why"{{phase}}}""";
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            hosts: new ScriptedHostCommands((_, command) =>
+            {
+                ScriptedHostCommands.Answer(
+                    command,
+                    $$"""
+                    {"verdict": "failed", "runDirectory": "{{HostTree}}/.harness-config/runs/{{hostRun.Value}}", "runId": "{{hostRun.Value}}", "legs": [{"leg": "arm",
+                    "verdict": "failed", "detail": "1 test failed", "durationSeconds": 1, "commandSeconds": 1, "records": "{{records}}", "tailPhase": "test.s2of4", "logTail": ["boom"],
+                    "logs": [{"phase": "test.s1of4", "file": "{{records}}/test.s1of4.log"}, {"phase": "test.s2of4", "file": "{{records}}/test.s2of4.log"}, {"phase": "test.s3of4", "file": "{{records}}/test.s3of4.log"}],
+                    "shards": {"asked": 4, "units": 4, "ran": [{{Shard(1, "failed", ", \"phase\": \"test.s1of4\"")}}, {{Shard(2, "failed", ", \"phase\": \"test.s2of4\"")}}, {{Shard(3, "failed", ", \"phase\": \"test.s3of4\"")}}, {{Shard(4, "not-admitted", string.Empty)}}]} }]}
+                    """.ReplaceLineEndings(" "));
+
+                return HostResults.Finished(command, HarnessExit.CommandFailed);
+            }),
+            sync: BringingBack(harness),
+            transports: HostCopyAt(harness, there.Path, run),
+            runId: run);
+
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+        var arm = document.RootElement.GetProperty("legs").EnumerateArray().Single(leg => leg.GetProperty("leg").GetString() == "arm");
+        var kept = new LegRecords(document.RootElement.GetProperty("runDirectory").GetString()!, "arm");
+
+        Assert.Equal(kept.PhaseLog("test.s2of4"), arm.GetProperty("logBroughtBack").GetString());
+        Assert.Equal(
+            [kept.PhaseLog("test.s1of4"), kept.PhaseLog("test.s2of4"), null, null],
+            arm.GetProperty("shards").GetProperty("ran").EnumerateArray().Select(shard => shard.TryGetProperty("logBroughtBack", out var brought) ? brought.GetString() : null));
+        Assert.Equal("shard 1 failed\n", File.ReadAllText(kept.PhaseLog("test.s1of4")));
+        Assert.Equal("shard 2 failed\n", File.ReadAllText(kept.PhaseLog("test.s2of4")));
+        Assert.Single(
+            (harness.StandardOutput.ToString() + harness.StandardError.ToString()).Split('\n'),
+            line => line.Contains("could not be brought back", StringComparison.Ordinal) && line.StartsWith("test: arm: its log of test.s3of4 ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// A host's log that cannot be brought back - not at its path in the host's copy, or the host stopped answering - is
     /// said on the leg's progress, why and from which host, and its line names none: the leg's verdict stands, and its last
     /// lines stay the first thing a reader has.

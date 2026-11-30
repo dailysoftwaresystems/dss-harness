@@ -90,6 +90,7 @@ public sealed class ShardedTestsTests
         Assert.Equal("test.s2of2 exited 0: it did not report 1 of the 2 unit(s) it was dealt whole: B", shard.Detail);
         Assert.Equal(["B"], shard.Unreported);
         Assert.Equal("test.s1of2", result.Entry.TailPhase);
+        Assert.Equal(["test.s1of2", "test.s2of2"], result.Entry.Shards!.Ran.Select(ran => ran.Phase));
         Assert.NotEmpty(result.Entry.LogTail);
     }
 
@@ -848,7 +849,7 @@ public sealed class ShardedTestsTests
             Inputs = [Fixture],
             HostEnvironment = new Dictionary<string, string> { ["FROM"] = "from the host" },
             Split = split,
-            ShardsAtOnce = AtOnce,
+            Turns = AtOnce is { } most ? new ShardTurns(most) : null,
             AdmitUnit = Admit,
         };
     }

@@ -1098,6 +1098,18 @@ public sealed record WorkflowStep
     public bool? SkipBuild { get; init; } = null;
 
     /// <summary>
+    /// How many shards a <c>test</c> step's legs' tests are split into, each a process of its own
+    /// (<see cref="Testing.Shards.ShardSplit"/>); absent or 1, each leg's run in one.
+    /// </summary>
+    public int? Shards { get; init; } = null;
+
+    /// <summary>
+    /// Whether each shard of a <c>test</c> step would have its own instances of its leg's set-ups: read so it is refused by
+    /// its name, whatever it says, until a build supports it.
+    /// </summary>
+    public bool? IsolatedShards { get; init; } = null;
+
+    /// <summary>
     /// Whether a <c>build</c>, <c>test</c> or <c>run</c> step's builds of its legs go on past the units that fail to build,
     /// as the command's <c>--keep-going</c> has them.
     /// </summary>

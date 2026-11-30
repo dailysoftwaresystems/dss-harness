@@ -1,5 +1,6 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -522,6 +523,8 @@ public static class WorkflowStepTypes
         new("exclude", "tests it leaves out, by name"),
         new("labels", "labels it selects its tests by"),
         new("skipBuild", "skip the build and test what is there"),
+        new(ShardSplit.ShardsKey, $"how many shards each of its legs' tests are split into, {ShardSplit.CountAllowed}, each a process of its own beside the others: absent or 1, one process; a leg whose tests make fewer units runs one for each. The step takes as many of the run's maxParallelProcesses as it has shards, of those free as it starts and at least one, and its legs together run no more shards at once than it took; see 'dssharness help shards'"),
+        new(ShardSplit.IsolatedKey, $"reserved, beside {ShardSplit.ShardsKey} alone, and refused whatever it says: it {ShardSplit.IsolatedUnsupported}"),
     ];
 
     /// <summary>The run step's <c>inputs</c> map.</summary>
@@ -610,14 +613,15 @@ public static class WorkflowStepTypes
     /// <paramref name="arms"/>, <c>check-mutations</c>: whether it passed, the command's exit code, each leg's verdict,
     /// the red legs alone with the digest of the phase that did not pass - where one was read - and, where it holds
     /// typed errors, only the lines no parser held as the tail, and the log the phase wrote where this machine holds it,
-    /// whose lines the digest's ranges number, and where the run's records are.
+    /// whose lines the digest's ranges number, and where the run's records are; and, only of a red leg whose tests ran in
+    /// shards, each shard that did not pass.
     /// </summary>
     private static string LegsOutput(bool arms) => ObjectOf(
         [
             ("passed", Flag),
             ("exitCode", WholeNumber),
             ("verdicts", ListOf(ObjectOf(("leg", Text), ("verdict", Text)))),
-            ("red", ListOf(ObjectOf([("leg", Text), ("verdict", Text), ("phase", TextOrNull), ("detail", Text), ("tail", ListOf(Text)), ("digest", DigestOutput), ("log", TextOrNull), arms ? ("arm", TextOrNull) : ("failedUnits", FailedUnitsOutput)]))),
+            ("red", ListOf(ObjectOf([("leg", Text), ("verdict", Text), ("phase", TextOrNull), ("detail", Text), ("tail", ListOf(Text)), ("digest", DigestOutput), ("log", TextOrNull), .. arms ? new[] { ("arm", TextOrNull) } : [("failedUnits", FailedUnitsOutput), ("shards", ShardsOutput)]]))),
             ("runDirectory", TextOrNull),
             ("isolation", IsolationOutput),
 
@@ -750,6 +754,12 @@ public static class WorkflowStepTypes
 
     /// <summary>A schema of a list whose items are each <paramref name="items"/>.</summary>
     private static string ListOf(string items) => $$"""{"type":"array","items":{{items}}}""";
+
+    /// <summary>
+    /// What a red leg's entry carries of each shard of its tests that did not pass: which it is, its verdict and why, every
+    /// unit it was dealt and did not report whole, and its log where this machine holds it.
+    /// </summary>
+    private static string ShardsOutput => ListOf(ObjectOf(("shard", Text), ("verdict", Text), ("detail", Text), ("unreported", ListOf(Text)), ("log", TextOrNull)));
 
     /// <summary>
     /// What a red leg's entry carries of the units its build failed (<see cref="Build.FailedUnitsDocument"/>), or null where

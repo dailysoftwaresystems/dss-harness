@@ -18,6 +18,7 @@ using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Schemas;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
@@ -521,6 +522,67 @@ public sealed class LegStepRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// Of a red leg whose tests ran in shards, a step keeps the log of each that did not pass - one process of a shard's -
+    /// and the entry names each such shard beside the leg's own phase, tail and log, with its verdict, why, every unit it
+    /// did not report and its own log. A shard whose process never started has none; no other leg's entry has the key.
+    /// </summary>
+    [Fact]
+    public async Task EachShardThatDidNotPass_IsInTheRedEntry_WithItsOwnLogKept()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        PhaseLogFile Log(string phase) => new(phase, temp.WriteFile($"run/linux/{phase}.log", $"{phase} said\n"));
+        var shards = new LegShards(
+            4,
+            null,
+            8,
+            [
+                new LegShard(1, 4, 2, 2, 1, "passed"),
+                new LegShard(2, 4, 2, 2, 1, "failed", "test.s2of4.2 exited 1", Phase: "test.s2of4.2"),
+                new LegShard(3, 4, 2, 2, 1, "failed", "test.s3of4 exited 139; it did not report 1", ["Parsing"], "test.s3of4"),
+                new LegShard(4, 4, 2, 2, 0, "not-admitted", "no slot"),
+            ]);
+        var red = new LegEntry
+        {
+            Leg = "linux",
+            Verdict = LegVerdict.Failed,
+            TailPhase = "test.s2of4.2",
+            LogTail = ["boom"],
+            Logs = [Log("test.s1of4"), Log("test.s2of4"), Log("test.s2of4.2"), Log("test.s3of4")],
+            Shards = shards,
+        };
+        var legs = new FlowStepLegs(harness.FileSystem, harness.Output, harness.ChildSessions, new TestIsolation());
+        var request = new FlowStepLegsRequest(new HarnessConfig(), temp.Path, temp.Path, temp.Combine("step"), temp.Combine("step"), RedLogs: true, "'checks'", "test");
+        var kept = temp.Combine("step", OrchestratorLayout.StepLogsDirectoryName);
+
+        var ran = await legs.RunAsync(
+            request,
+            watch: null,
+            (_, _) => Task.FromResult(Result([red, red with { Leg = "whole", Shards = null, TailPhase = null }], HarnessExit.CommandFailed, "a leg failed")),
+            Token);
+        var entries = LegStepRunner.Output(ran.Result!, arms: false, (line, phase) => legs.LogOf(line, phase, request))["red"]!.AsArray();
+
+        Assert.Equal(
+            ["linux.test.s2of4.2.log", "linux.test.s3of4.log"],
+            Directory.EnumerateFiles(kept).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal("test.s3of4 said\n", File.ReadAllText(Path.Combine(kept, "linux.test.s3of4.log")));
+        Assert.Equal(Path.Combine(kept, "linux.test.s2of4.2.log"), entries[0]!["log"]!.GetValue<string>());
+        Assert.Equal(
+            [
+                ("s2of4", "failed", "test.s2of4.2 exited 1", "", Path.Combine(kept, "linux.test.s2of4.2.log")),
+                ("s3of4", "failed", "test.s3of4 exited 139; it did not report 1", "Parsing", Path.Combine(kept, "linux.test.s3of4.log")),
+                ("s4of4", "not-admitted", "no slot", "", null),
+            ],
+            entries[0]!["shards"]!.AsArray().Select(shard => (
+                shard!["shard"]!.GetValue<string>(),
+                shard["verdict"]!.GetValue<string>(),
+                shard["detail"]!.GetValue<string>(),
+                string.Join(',', shard["unreported"]!.AsArray().Select(unit => unit!.GetValue<string>())),
+                shard["log"]?.GetValue<string>())));
+        Assert.False(entries[1]!.AsObject().ContainsKey("shards"));
+    }
+
+    /// <summary>
     /// A red leg a host ran is as reachable as one this machine ran: its digest holds a ctest failure read from the
     /// console, which says no more than the test's status, and the assertion the test printed - typed by no parser - is in
     /// the log its run brought back to this machine, which the entry names as its log; at the line range its first failure
@@ -551,7 +613,7 @@ public sealed class LegStepRunnerTests : IDisposable
         var legs = new FlowStepLegs(harness.FileSystem, harness.Output, harness.ChildSessions, new TestIsolation());
         var request = new FlowStepLegsRequest(new HarnessConfig(), records.Path, records.Path, records.Path, records.Path, RedLogs: false, "'checks'", "build");
 
-        var red = LegStepRunner.Output(Result([line], HarnessExit.CommandFailed, "a leg failed"), arms: false, ran => legs.LogOf(ran, request))["red"]!.AsArray().Single()!;
+        var red = LegStepRunner.Output(Result([line], HarnessExit.CommandFailed, "a leg failed"), arms: false, (ran, phase) => legs.LogOf(ran, phase, request))["red"]!.AsArray().Single()!;
 
         Assert.Equal(log, red["log"]!.GetValue<string>());
         Assert.Empty(red["tail"]!.AsArray());
@@ -590,7 +652,7 @@ public sealed class LegStepRunnerTests : IDisposable
         var legs = new FlowStepLegs(harness.FileSystem, harness.Output, harness.ChildSessions, new TestIsolation());
         var request = new FlowStepLegsRequest(new HarnessConfig(), records.Path, records.Path, records.Path, records.Path, RedLogs: false, "'checks'", "build");
 
-        var red = LegStepRunner.Output(Result([line], HarnessExit.CommandFailed, "a leg failed"), arms: false, ran => legs.LogOf(ran, request))["red"]!.AsArray().Single()!;
+        var red = LegStepRunner.Output(Result([line], HarnessExit.CommandFailed, "a leg failed"), arms: false, (ran, phase) => legs.LogOf(ran, phase, request))["red"]!.AsArray().Single()!;
 
         Assert.Null(red["log"]);
         Assert.Equal(tail, red["tail"]!.AsArray().Select(said => said!.GetValue<string>()));
@@ -1342,7 +1404,7 @@ public sealed class LegStepRunnerTests : IDisposable
         var legs = LegStepRunner.Output(
             Result([new LegEntry { Leg = "broken", Verdict = LegVerdict.Failed, Detail = "build failed", TailPhase = "build", LogTail = ["error: x"], Digest = digest }], HarnessExit.CommandFailed, "a leg failed"),
             arms: false,
-            _ => Log);
+            (_, _) => Log);
 
         var red = legs["red"]!.AsArray().Single()!.AsObject();
 

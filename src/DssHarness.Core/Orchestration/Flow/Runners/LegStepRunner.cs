@@ -13,6 +13,7 @@ using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
+using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -167,7 +168,7 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
             return FlowStepResult.Ended(passed: false, HarnessExit.ToolMissing, ran.Refusal!);
         }
 
-        var output = Output(result, arms: Type == "check-mutations", line => _legs.LogOf(line, request));
+        var output = Output(result, arms: Type == "check-mutations", (line, phase) => _legs.LogOf(line, phase, request));
         output["isolation"] = ran.Isolation;
         var lines = result.Report.Lines;
 
@@ -355,8 +356,8 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
     /// </summary>
     /// <param name="result">What the legs reached.</param>
     /// <param name="arms">Whether the step is a sweep, whose red entries each name their arm.</param>
-    /// <param name="logOf">Where a red leg's failing log is on this machine; null where it is on none. None where not given.</param>
-    internal static JsonObject Output(LegRunResult result, bool arms, Func<LedgerLine, string?>? logOf = null)
+    /// <param name="logOf">Where a red leg's log of a phase it did not pass is on this machine; null where it is on none. None where not given.</param>
+    internal static JsonObject Output(LegRunResult result, bool arms, Func<LedgerLine, string?, string?>? logOf = null)
     {
         ArgumentNullException.ThrowIfNull(result);
 
@@ -376,7 +377,26 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
             // a sweep's leg is red by the worst of its own verdicts and its arms', and neither hides the other.
             if (!redArms.Any(arm => arm.Verdict == line.Verdict))
             {
-                red.Add(Red(line.Leg, line.Verdict, line.TailPhase, line.Detail, line.LogTail, arm: null, line.FailedUnits, line.Digest, logOf?.Invoke(line)));
+                var entry = Red(line.Leg, line.Verdict, line.TailPhase, line.Detail, line.LogTail, arm: null, line.FailedUnits, line.Digest, logOf?.Invoke(line, line.TailPhase));
+
+                // The entry's phase, tail and log are one shard's, so each that did not pass is named beside them with its
+                // own: a shard whose runner crashed says so nowhere else. No other leg's entry has the key.
+                if (line.Shards is { } shards)
+                {
+                    entry["shards"] = new JsonArray(
+                    [
+                        .. shards.Ran.Where(shard => shard.Detail is not null).Select(shard => (JsonNode)new JsonObject
+                        {
+                            ["shard"] = LegShard.NameOf(shard.Index, shard.Count),
+                            ["verdict"] = shard.Verdict,
+                            ["detail"] = shard.Detail,
+                            ["unreported"] = new JsonArray([.. (shard.Unreported ?? []).Select(unit => (JsonNode?)unit)]),
+                            ["log"] = logOf?.Invoke(line, shard.Phase),
+                        }),
+                    ]);
+                }
+
+                red.Add(entry);
             }
         }
 
@@ -652,6 +672,8 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
                 Excludes = run.Step.Exclude,
                 Labels = run.Step.Labels,
                 SkipBuild = run.Step.SkipBuild == true,
+                Split = ShardSplit.Of(run.Step.Shards, shard: null, isolated: false),
+                ShardsAtOnce = run.Processes,
                 KeepGoing = run.Step.KeepGoing == true,
                 Watch = watch,
                 Isolation = isolation,

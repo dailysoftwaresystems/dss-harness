@@ -141,8 +141,8 @@ public sealed record TestRequest
     /// <summary>How the tests are split into shards; <see langword="null"/> where every one runs in one process.</summary>
     public ShardSplit? Split { get; init; }
 
-    /// <summary>How many shards the run lets run beside each other; <see langword="null"/> where it says nothing of it.</summary>
-    public int? ShardsAtOnce { get; init; }
+    /// <summary>The turns the shards of every leg of the run take; <see langword="null"/> where the run lets any number run at once.</summary>
+    public ShardTurns? Turns { get; init; }
 
     /// <summary>Asks the leg's machine to take each shard (<see cref="LegWork.AdmitUnit"/>).</summary>
     public Func<UnitAdmission, CancellationToken, Task<Admission?>> AdmitUnit { get; init; } = (_, _) => Task.FromResult<Admission?>(null);
@@ -424,7 +424,7 @@ public sealed class TestService(
                         Cores = cores.Value,
                         Starts = Starts,
                         Verdict = Explained,
-                        AtOnce = request.ShardsAtOnce,
+                        Turns = request.Turns,
                         Admit = request.AdmitUnit,
                         Progress = request.Progress,
                         Costs = new TestCosts(_fileSystem, _output, TestCosts.PathFor(request.RunDirectory)),

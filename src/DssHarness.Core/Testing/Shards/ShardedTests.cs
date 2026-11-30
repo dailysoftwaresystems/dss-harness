@@ -42,8 +42,8 @@ internal sealed record ShardedLeg
     /// <summary>The verdict a phase of the leg's tests gives.</summary>
     public required Func<PhaseResult, TestCommand, ReachedVerdict> Verdict { get; init; }
 
-    /// <summary>How many shards its run lets run beside each other; <see langword="null"/> where it says nothing.</summary>
-    public int? AtOnce { get; init; }
+    /// <summary>The turns the shards of every leg of its run take; <see langword="null"/> where any number may run at once.</summary>
+    public ShardTurns? Turns { get; init; }
 
     /// <summary>Asks the leg's machine to take one shard (<see cref="LegWork.AdmitUnit"/>).</summary>
     public required Func<UnitAdmission, CancellationToken, Task<Admission?>> Admit { get; init; }
@@ -67,8 +67,13 @@ internal sealed record TestProcess(PhaseResult Phase, string Results, (int Index
 /// <param name="Processes">Its processes, in the order they ran: one, or as many as it took to hold its units.</param>
 internal sealed record ShardRan(LegShard Fact, ReachedVerdict Reached, IReadOnlyList<TestProcess> Processes)
 {
-    /// <summary>The process that stands for the shard where it did not pass: its last that did not, else its last.</summary>
-    public PhaseResult? Standing => PhaseResult.LastFailing(Processes.Select(process => process.Phase)) ?? Processes.LastOrDefault()?.Phase;
+    /// <summary>The process that stands for the shard where it did not pass, as <see cref="LegShard.Phase"/> says.</summary>
+    public PhaseResult? Standing => StandingOf(Processes);
+
+    /// <summary>The process of <paramref name="processes"/> that stands for their shard where it did not pass.</summary>
+    /// <param name="processes">A shard's processes, in the order they ran.</param>
+    public static PhaseResult? StandingOf(IReadOnlyList<TestProcess> processes)
+        => PhaseResult.LastFailing(processes.Select(process => process.Phase)) ?? processes.LastOrDefault()?.Phase;
 
     /// <summary>Whether a bound stopped one of its processes: it hung, or ran past its time.</summary>
     public bool Stopped => Processes.Any(process => process.Phase.Stopped != PhaseStop.None);
@@ -147,8 +152,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
         var tests = leg.Tests with { Ask = (command, token) => AskAsync(leg, command, ++asked, token) };
         var listing = await leg.Strategy.ListAsync(tests, cancellationToken).ConfigureAwait(false);
         var shards = listing is null ? SplitByTheRunner(leg.Split) : Deal(leg, listing);
-        var together = Math.Min(shards.Count, leg.AtOnce ?? shards.Count);
-        var cores = Math.Max(1, leg.Cores / together);
+        var cores = Math.Max(1, leg.Cores / Math.Min(shards.Count, leg.Turns?.Most ?? shards.Count));
 
         leg.Progress($"runs its tests in {new LegShards(leg.Split.Shards, leg.Split.Shard, listing?.Units.Count, [.. shards.Select(shard => shard.Fact(0, LegVerdict.Passed))]).Describe()}");
 
@@ -169,7 +173,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
         IReadOnlyList<ShardRun> Give(IEnumerable<TestUnit> chosen, Func<ShardRun> next)
             => chosen.ToList() is { Count: > 0 } units ? leg.Strategy.Give(tests, listing!, units, next) : [];
 
-        await BesideEachOtherAsync(leg, running, together, cancellationToken).ConfigureAwait(false);
+        await BesideEachOtherAsync(leg, running, cancellationToken).ConfigureAwait(false);
 
         // What must run alone, once nothing else of the leg's tests does: one process at a time.
         foreach (var shard in running)
@@ -231,29 +235,19 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
     }
 
     /// <summary>
-    /// Runs every shard's units that may run beside the others', as many shards at once as given. The first that cannot go
-    /// on - its program would not start, the run was stopped - stops the others, and is what is thrown once each has ended.
+    /// Runs every shard's units that may run beside the others'. The first that cannot go on - its program would not start,
+    /// the run was stopped - stops the others, and is what is thrown once each has ended.
     /// </summary>
-    private async Task BesideEachOtherAsync(ShardedLeg leg, IReadOnlyList<Running> shards, int atOnce, CancellationToken cancellationToken)
+    private async Task BesideEachOtherAsync(ShardedLeg leg, IReadOnlyList<Running> shards, CancellationToken cancellationToken)
     {
         using var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        using var turns = new SemaphoreSlim(atOnce);
         ExceptionDispatchInfo? first = null;
 
         async Task RunAsync(Running shard)
         {
             try
             {
-                await turns.WaitAsync(stopping.Token).ConfigureAwait(false);
-
-                try
-                {
-                    await ShardAsync(leg, shard, shard.Beside, stopping.Token).ConfigureAwait(false);
-                }
-                finally
-                {
-                    turns.Release();
-                }
+                await ShardAsync(leg, shard, shard.Beside, stopping.Token).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -270,8 +264,9 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
     }
 
     /// <summary>
-    /// Runs the processes <paramref name="runs"/> makes, one after another, under one slot of the machine's: none is asked
-    /// for where there are none, and where the machine does not take the shard, none is started.
+    /// Runs the processes <paramref name="runs"/> makes, one after another, under one turn of the run's and then one slot
+    /// of the machine's, both given back however they end: neither is asked for where there are none, and where the machine
+    /// does not take the shard, none is started.
     /// </summary>
     private async Task ShardAsync(ShardedLeg leg, Running shard, Func<IReadOnlyList<ShardRun>> runs, CancellationToken cancellationToken)
     {
@@ -281,6 +276,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
             return;
         }
 
+        using var turn = leg.Turns is { } turns ? await turns.TakeAsync(cancellationToken).ConfigureAwait(false) : null;
         using var admitted = await leg.Admit(new UnitAdmission(shard.Dealt.Name) { Class = DispatchClassName.Process }, cancellationToken).ConfigureAwait(false);
 
         if (admitted is { Refusal: { } refusal })
@@ -324,13 +320,16 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
             reached = reached with { Named = unreported };
         }
 
+        List<TestProcess> processes = [.. shard.Ran.Select(ran => new TestProcess(ran.Phase, ran.Run.Results, (dealt.Index, dealt.Count)))];
+        var passed = reached.Verdict == LegVerdict.Passed;
         var fact = dealt.Fact(LedgerReport.Seconds(took), reached.Verdict) with
         {
-            Detail = reached.Verdict == LegVerdict.Passed ? null : reached.Detail,
+            Detail = passed ? null : reached.Detail,
             Unreported = unreported.Count == 0 ? null : unreported,
+            Phase = passed ? null : ShardRan.StandingOf(processes)?.Phase,
         };
 
-        return new ShardRan(fact, reached, [.. shard.Ran.Select(ran => new TestProcess(ran.Phase, ran.Run.Results, (dealt.Index, dealt.Count)))]);
+        return new ShardRan(fact, reached, processes);
     }
 
     /// <summary>What is wrong with what a shard reported, to follow what its processes came to; <see langword="null"/> where every test it was dealt is there.</summary>

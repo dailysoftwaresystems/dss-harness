@@ -150,6 +150,11 @@ public sealed class FlowInstance(string id, WorkflowStep step, string path)
     /// <summary>Which attempt of this visit has run: 1 for the first, one more for each retry.</summary>
     public int Attempt { get; internal set; } = 1;
 
+    /// <summary>
+    /// How many parallel processes it counts for while it runs, decided as it is let start (<see cref="FlowStepRun.Processes"/>).
+    /// </summary>
+    internal int Processes { get; set; } = 1;
+
     /// <summary>When this instance's work last began; null until it has.</summary>
     public DateTimeOffset? StartedAt { get; internal set; }
 
@@ -8886,11 +8891,15 @@ public sealed class FlowCoordinator
                 continue;
             }
 
-            if (CounterFull(instance, running) is { } counter)
+            if (CounterFull(instance, running, out var left) is { } counter)
             {
                 decisions.Add(new(instance, [], [counter], Ready: true));
                 continue;
             }
+
+            // Every process it may take, decided as it starts and held until it ends: never one more taken as it runs, so
+            // no step that holds some waits for another.
+            instance.Processes = instance.Step is { Type: "test", Shards: > 1 and var shards } ? Math.Min(shards, left) : 1;
 
             running.Add(instance);
             held.AddRange(claims);
@@ -14080,11 +14089,16 @@ public sealed class FlowCoordinator
     /// pool of its own, by the rule every key of a use that governs itself follows (<see cref="FlowUse.Governing"/>): a
     /// step counts against the pool of the nearest use around it that declares that limit, across every instance of the
     /// use, and against the run's own where none does - so a use that declares no limit of a kind takes the run's pool of
-    /// it, never a fresh one beside it.
+    /// it, never a fresh one beside it. A step counts for as many parallel processes as it took as it started
+    /// (<see cref="FlowInstance.Processes"/>), and for one of every other limit.
     /// </summary>
-    private string? CounterFull(FlowInstance instance, IReadOnlyList<FlowInstance> running)
+    /// <param name="instance">The step.</param>
+    /// <param name="running">The steps that run, and those let start before it.</param>
+    /// <param name="left">How much of the limit it counts against is left, where it counts against one.</param>
+    private string? CounterFull(FlowInstance instance, IReadOnlyList<FlowInstance> running, out int left)
     {
-        return instance.Step.Type switch
+        var room = int.MaxValue;
+        var full = instance.Step.Type switch
         {
             "reason" when Full(FlowUseKey.MaxReasoningAgents, step => step.Step.Type == "reason", Limit().MaxReasoningAgents, own => own.MaxReasoningAgents) => FlowWaits.ReasoningAgents,
             "build" or "test" or "run" or "check-mutations"
@@ -14093,16 +14107,23 @@ public sealed class FlowCoordinator
             _ => null,
         };
 
+        left = room;
+        return full;
+
         // Whether the pool the step counts against for the key is full: the steps of that pool running, and - for open
         // agents - the agents the pool's steps hold open, against the governing use's limit or the run's.
         bool Full(FlowUseKey key, Func<FlowInstance, bool> counts, int runs, Func<FlowUseOwn, int?> declared, bool open = false)
         {
             var governing = GoverningOf(instance, key);
             var pool = governing?.Path;
-            var taken = running.Count(other => counts(other) && string.Equals(GoverningOf(other, key)?.Path, pool, StringComparison.Ordinal))
+            var taken = running
+                    .Where(other => counts(other) && string.Equals(GoverningOf(other, key)?.Path, pool, StringComparison.Ordinal))
+                    .Sum(other => key == FlowUseKey.MaxParallelProcesses ? other.Processes : 1)
                 + (open ? _agentsOpen.Values.Count(held => string.Equals(GoverningOf(held, key)?.Path, pool, StringComparison.Ordinal)) : 0);
 
-            return taken >= (governing is null ? runs : declared(governing.Own)!.Value);
+            room = (governing is null ? runs : declared(governing.Own)!.Value) - taken;
+
+            return room <= 0;
         }
     }
 
@@ -17528,6 +17549,7 @@ public sealed class FlowCoordinator
             Path: instance.Path)
         {
             GoesOnWith = GoesOnWithOf(instance),
+            Processes = instance.Processes,
         };
 
     /// <summary>

@@ -6,6 +6,7 @@ using DssHarness.Core.Anchors;
 using DssHarness.Core.Json;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Schemas;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -1879,6 +1880,19 @@ public static class WorkflowValidator
             if (step.FilterWhen is { } filterWhen)
             {
                 Expression(entry, filterWhen, "filterWhen");
+            }
+
+            if (step.Shards is { } shards && !ShardDealer.Holds(shards))
+            {
+                _problems.Add($"{where}: {ShardSplit.ShardsKey} must be {ShardSplit.CountAllowed}, found {shards.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+            }
+
+            // Refused whatever it says: a key that loads is a key that is read.
+            if (step.IsolatedShards is not null)
+            {
+                _problems.Add(step.Shards is null
+                    ? $"{where} says {ShardSplit.IsolatedKey} and gives no {ShardSplit.ShardsKey}: it says how a step's shards share their leg's set-ups"
+                    : $"{where}: {ShardSplit.IsolatedKey} {ShardSplit.IsolatedUnsupported}");
             }
 
             if (step.Filter is null)
