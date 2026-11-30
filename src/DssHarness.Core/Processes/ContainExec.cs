@@ -56,6 +56,12 @@ public static class ContainExec
     /// <summary>The option asking the program become inside Landlock's scope of abstract sockets and signals, on Linux (<see cref="Landlock.Scope"/>).</summary>
     public const string ScopeOption = "--scope";
 
+    /// <summary>
+    /// The option asking that the console the program is started in be UTF-8, on Windows: the step's own too, which the
+    /// process runner gave it for the program alone (<see cref="ProcessRequest.Utf8Console"/>).
+    /// </summary>
+    public const string Utf8Option = "--utf8";
+
     /// <summary>The option naming the channel the step says whether the program started on.</summary>
     public const string StatusOption = "--status";
 
@@ -110,6 +116,9 @@ public static class ContainExec
         /// <summary>Entering Landlock's scope of abstract sockets and signals.</summary>
         Scope,
 
+        /// <summary>Making the program's console UTF-8.</summary>
+        Console,
+
         /// <summary>Starting, or becoming, the program.</summary>
         Start,
     }
@@ -121,6 +130,7 @@ public static class ContainExec
     /// <param name="job">The name of the Windows job object to join, for full containment there.</param>
     /// <param name="group">Whether a process group of one's own is the containment asked for, apart from the terminal alone.</param>
     /// <param name="scope">Whether the program is become inside Landlock's scope of abstract sockets and signals, on Linux.</param>
+    /// <param name="utf8">Whether the program's console is made UTF-8, on Windows.</param>
     /// <param name="status">The name of the channel the process runner reads the start from.</param>
     /// <param name="starter">The process that started the step, by its id: the process runner, which listens on the channel.</param>
     /// <param name="program">The program, by its resolved path.</param>
@@ -130,7 +140,7 @@ public static class ContainExec
     /// (<see cref="Waits.SaidEvery"/>): before the program starts, the step's streams are its own.
     /// </param>
     /// <returns>The program's own exit code, or <see cref="Failed"/> where the step did not start it.</returns>
-    public static int Run(string? job, bool group, bool scope, string? status, int? starter, string program, IReadOnlyList<string> arguments, TextWriter error)
+    public static int Run(string? job, bool group, bool scope, bool utf8, string? status, int? starter, string program, IReadOnlyList<string> arguments, TextWriter error)
     {
         ArgumentNullException.ThrowIfNull(program);
         ArgumentNullException.ThrowIfNull(arguments);
@@ -194,7 +204,7 @@ public static class ContainExec
 
         using (channel)
         {
-            return Containment.Place(job, group, scope, program, arguments, channel, error);
+            return Containment.Place(job, group, scope, utf8, program, arguments, channel, error);
         }
     }
 
@@ -261,6 +271,7 @@ public static class ContainExec
         Stage.Group => "join a group of its own",
         Stage.Job => "join the job object that contains it",
         Stage.Scope => "enter Landlock's scope of abstract sockets and signals",
+        Stage.Console => "make its console UTF-8",
         _ => "start it",
     };
 

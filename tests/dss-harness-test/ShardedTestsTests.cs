@@ -554,7 +554,7 @@ public sealed class ShardedTestsTests
         var answer = Assert.IsType<ShardAnswer>(kit.Strategy.Answer);
 
         Assert.Equal((0, $"on output\n{new string('x', 70_000)}\n", "on error\n"), (answer.ExitCode, answer.Output, answer.Error));
-        Assert.Equal(("the leg", kit.Tree), (kit.ListedIn!.Environment["FROM"], kit.ListedIn.WorkingDirectory));
+        Assert.Equal(("the leg", kit.Tree, true), (kit.ListedIn!.Environment["FROM"], kit.ListedIn.WorkingDirectory, kit.ListedIn.Utf8Console));
 
         kit.Ran.Clear();
         kit.TimesOut = name => name == "list";

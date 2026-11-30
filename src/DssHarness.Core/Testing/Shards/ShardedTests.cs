@@ -415,6 +415,10 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem)
             SuccessPattern = null,
             TimingPatterns = [],
             WholeLines = true,
+
+            // Names in any script are read as they are: on Windows a .NET application writes its listing in its console's
+            // code page, with a question mark for each character that page does not hold.
+            Utf8Console = true,
             OnLine = line => Keep(output, line),
             OnErrorLine = line => Keep(error, line),
         };

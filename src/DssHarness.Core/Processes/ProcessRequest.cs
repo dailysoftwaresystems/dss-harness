@@ -83,6 +83,15 @@ public sealed record ProcessRequest
     public IContainedSessionRecord? SessionRecord { get; init; }
 
     /// <summary>
+    /// Whether what the child writes as text to its console's encoding is UTF-8, as a reader of its output here takes it to
+    /// be. On Linux and macOS it is. On Windows a program - every .NET one that does not choose its own - writes in the code
+    /// page of the console it is started in, and what that page has no character for as a question mark, which no reader can
+    /// put back: asked for, the child's own console, which no other program writes to, is made UTF-8 before it starts, by way
+    /// of the <c>contain-exec</c> step this tool starts for it.
+    /// </summary>
+    public bool Utf8Console { get; init; }
+
+    /// <summary>
     /// Invoked for each stdout line as it arrives, in addition to capture.
     /// Raised on background threads, so implementations must be thread safe, but never beside <see cref="OnErrorLine"/>:
     /// the lines one read of a stream returned are handed on together, and no line of the other stream comes between them.

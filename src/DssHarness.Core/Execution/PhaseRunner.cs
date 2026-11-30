@@ -44,6 +44,13 @@ public sealed record PhaseRequest
     public ProgramDirectories ProgramDirectories { get; init; } = ProgramDirectories.None;
 
     /// <summary>
+    /// Whether what the command writes to its console's encoding is UTF-8, as its output is read
+    /// (<see cref="ProcessRequest.Utf8Console"/>): for one whose output is read as data, whatever characters it holds. Any
+    /// other command writes as it does wherever it is started.
+    /// </summary>
+    public bool Utf8Console { get; init; }
+
+    /// <summary>
     /// The pattern proving the command ran, matched against each line of its output as it arrives, or
     /// <see langword="null"/> where the phase declares none. An empty or blank pattern matches anything,
     /// so it is refused rather than honoured.
@@ -302,6 +309,7 @@ public sealed class PhaseRunner(
             WorkingDirectory = request.WorkingDirectory,
             Environment = request.Environment,
             ProgramDirectories = request.ProgramDirectories,
+            Utf8Console = request.Utf8Console,
             StandardInput = request.StandardInput,
             OnStarted = clock.Saw,
             OnOutputLine = line => Line(line, error: false),

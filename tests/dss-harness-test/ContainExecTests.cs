@@ -2614,6 +2614,26 @@ public sealed class ContainExecTests
     }
 
     /// <summary>
+    /// A child asked for it writes its output in UTF-8 however it is started - contained, bound or neither - where its
+    /// console's own code page would not hold every character: what it prints is read whole, as the one that writes it
+    /// means it.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task AChildAskedForIt_WritesItsOutputInUtf8(bool contained, bool bound)
+    {
+        var result = await ContainingRunner()
+            .RunAsync(
+                Child("print-code-page") with { Contained = contained, Bound = bound, Utf8Console = true },
+                TestContext.Current.CancellationToken)
+            .WaitAsync(LongBound, TestContext.Current.CancellationToken);
+
+        Assert.Equal((0, "65001\n"), (result.ExitCode, result.StandardOutput));
+    }
+
+    /// <summary>
     /// The step itself refuses a command line it cannot run, each refusal said whole on its error
     /// stream: no program after '--' is a usage error, and both levels at once, a job with no name,
     /// no channel to say the start on or no starter that listens on it end with the step's own code. The root help does not list
@@ -2764,7 +2784,7 @@ public sealed class ContainExecTests
         using var error = new StringWriter();
 
         // No process carries this id, on any system: past Linux's and macOS's highest, and no multiple of four on Windows.
-        var code = ContainExec.Run(job: null, group: true, scope: false, channel, starter: int.MaxValue, CliRunner.CliProgram, ["--version"], error);
+        var code = ContainExec.Run(job: null, group: true, scope: false, utf8: false, channel, starter: int.MaxValue, CliRunner.CliProgram, ["--version"], error);
 
         Assert.Equal((ContainExec.Failed, ContainExec.StarterEndedLine(channel, int.MaxValue) + Environment.NewLine), (code, error.ToString()));
     }

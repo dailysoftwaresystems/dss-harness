@@ -75,7 +75,7 @@ public sealed class ShardsEndToEndTests
         await RepositoryAsync(temp, seeded.Projects.Single().Test!.All!);
 
         // The tests a configure would write, which is all ctest reads of a build.
-        string[] names = ["plain", "with spaces", "a+b(c)[d]", "x;y", "fails", "Plain", "dollar$", "last"];
+        string[] names = ["plain", "with spaces", "a+b(c)[d]", "x;y", "fails", "Plain", "dollar$", "Réservé 你好"];
 
         temp.WriteFile(
             Path.Combine(Build(harness), "CTestTestfile.cmake"),

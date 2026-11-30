@@ -278,9 +278,11 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         // which an interruption typed at this process's console never reaches. On Linux and macOS a
         // bound child under no scope starts as any other: nothing there ends a child with the process
         // that started it. An isolated child always does, contained or not: the step becomes the mechanism in
-        // its place, so the child never runs outside it for an instant.
+        // its place, so the child never runs outside it for an instant. On Windows a child whose output is to be UTF-8 does
+        // too: the step shares the child's console, and makes it so before the child starts.
         var bound = request.Bound && !request.Contained && windows;
-        var throughStep = request.Contained || (apart && !windows) || bound || request.Isolation is not null;
+        var utf8 = request.Utf8Console && windows;
+        var throughStep = request.Contained || (apart && !windows) || bound || utf8 || request.Isolation is not null;
 
         // A child that leads a group of the step's making, on Linux and macOS: stopped by its group as well as its tree,
         // and its record kept while anything is left in the group.
@@ -354,6 +356,11 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             if (request.Isolation?.Mechanism.Scoped == true)
             {
                 startInfo.ArgumentList.Add(ContainExec.ScopeOption);
+            }
+
+            if (utf8)
+            {
+                startInfo.ArgumentList.Add(ContainExec.Utf8Option);
             }
 
             startInfo.ArgumentList.Add(ContainExec.StatusOption);
