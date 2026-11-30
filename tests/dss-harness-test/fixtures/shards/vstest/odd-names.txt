@@ -1,0 +1,17 @@
+Odd.Names.plain words
+Odd.Names.a (b) c
+Odd.Names.a | b
+Odd.Names.a & b
+Odd.Names.a = b
+Odd.Names.a ~ b
+Odd.Names.a ! b
+Odd.Names.semi; colon
+Odd.Names.comma, here
+Odd.Names.percent %41 %
+Odd.Names.ver 1.5 ok
+Odd.Names.quote " in
+Odd.Names.apos ' in
+Odd.Names.dollar $(x) @45
+Odd.Names.tilde != b
+Odd.Names.paren ) only
+Odd.Names.non é 你

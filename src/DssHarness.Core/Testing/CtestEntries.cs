@@ -123,12 +123,7 @@ public static class CtestEntries
                             return CtestRead.Refused($"a property of its test '{name.GetString()}' names itself by no string");
                         }
 
-                        if (ValueOf(value) is not { } read)
-                        {
-                            return CtestRead.Refused($"a property of its test '{name.GetString()}' holds a value this reads no shape of");
-                        }
-
-                        properties.Add(new CtestProperty(named.GetString()!, read));
+                        properties.Add(new CtestProperty(named.GetString()!, ValueOf(value)));
                     }
                 }
 
@@ -380,8 +375,11 @@ public static class CtestEntries
     private static string Quoted(IReadOnlyList<string> names)
         => string.Join(", ", names.Select(name => $"'{name}'"));
 
-    /// <summary>A property's value as ctest writes it: one string, one number, one boolean or a list of strings.</summary>
-    private static CtestValue? ValueOf(JsonElement value) => value.ValueKind switch
+    /// <summary>
+    /// A property's value as ctest writes it: one string, one number, one boolean or a list of strings; and anything else -
+    /// the requirements of <c>RESOURCE_GROUPS</c> - by its JSON, so no property of one test leaves every test unread.
+    /// </summary>
+    private static CtestValue ValueOf(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.String => CtestValue.Of(value.GetString()!),
         JsonValueKind.Number => CtestValue.Of(value.GetDouble()),
@@ -389,7 +387,7 @@ public static class CtestEntries
         JsonValueKind.False => CtestValue.Of(false),
         JsonValueKind.Array when value.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String)
             => CtestValue.Of([.. value.EnumerateArray().Select(item => item.GetString()!)]),
-        _ => null,
+        _ => CtestValue.Of(value.GetRawText()),
     };
 }
 
@@ -411,7 +409,7 @@ public sealed record CtestProperty(string Name, CtestValue Value);
 
 /// <summary>
 /// A property's value, as ctest writes it: one string, one number, one boolean or a list of strings - shown as the
-/// strings each is, a number by its digits.
+/// strings each is, a number by its digits, and a value of any other shape by its JSON.
 /// </summary>
 public sealed record CtestValue
 {

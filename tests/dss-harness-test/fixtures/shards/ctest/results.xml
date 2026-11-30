@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)"
+	tests="5"
+	failures="1"
+	disabled="1"
+	skipped="0"
+	hostname=""
+	time="0"
+	timestamp="2026-11-30T12:27:12"
+	>
+	<testcase name="plain" classname="plain" time="0.0189919" status="run">
+		<properties/>
+		<system-out>ran plain
+</system-out>
+	</testcase>
+	<testcase name="a b (c) [d].*+?^$|" classname="a b (c) [d].*+?^$|" time="0.0182361" status="run">
+		<properties/>
+		<system-out>ran a b (c) [d].*+?^$|
+</system-out>
+	</testcase>
+	<testcase name="né 你好" classname="né 你好" time="0.0202895" status="run">
+		<properties/>
+		<system-out>ran né 你好
+</system-out>
+	</testcase>
+	<testcase name="off" classname="off" time="0" status="disabled">
+		<properties/>
+		<system-out>Disabled</system-out>
+	</testcase>
+	<testcase name="fails" classname="fails" time="0.0237502" status="fail">
+		<failure message="Failed"/>
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+</testsuite>

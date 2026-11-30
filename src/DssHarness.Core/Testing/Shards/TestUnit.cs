@@ -1,0 +1,28 @@
+namespace DssHarness.Core.Testing.Shards;
+
+/// <summary>One test of a <see cref="TestUnit"/>, as its runner listed it.</summary>
+/// <param name="Name">
+/// The test as its runner's results name it. Several listed tests may share one - a theory's rows, where the runner lists
+/// each - and its results then say it as often.
+/// </param>
+/// <param name="Given">What the runner is given to run it: what only the strategy that listed it reads.</param>
+public sealed record ListedTest(string Name, string Given);
+
+/// <summary>
+/// What a leg's tests are dealt by, and the least of them that is ever chosen: a test class for the .NET runners, a test
+/// for ctest. Listed by its runner's strategy (<see cref="ITestShardStrategy.ListAsync"/>), which alone knows how the
+/// runner is given it.
+/// </summary>
+/// <param name="Name">The unit, as a line names it: one of a name in a leg's listing.</param>
+/// <param name="Tests">The tests it holds, each as its runner listed it; none where the runner lists no more than the unit.</param>
+public sealed record TestUnit(string Name, IReadOnlyList<ListedTest> Tests)
+{
+    /// <summary>
+    /// What it shares with the units it must run in one process with - one fixture's tests, a test and what it depends on -
+    /// which are dealt as one; <see langword="null"/> where it may run apart from every other.
+    /// </summary>
+    public string? Together { get; init; }
+
+    /// <summary>Whether nothing else of its leg's tests may run while it does, another shard's among them.</summary>
+    public bool Alone { get; init; }
+}
