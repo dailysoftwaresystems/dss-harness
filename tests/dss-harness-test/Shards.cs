@@ -17,10 +17,14 @@ internal sealed class Answers(Func<TestCommand, int, ShardAnswer> answer)
     /// <summary>Answers one command.</summary>
     /// <param name="command">The command.</param>
     /// <param name="cancellationToken">Unused: every answer is ready.</param>
-    public Task<ShardAnswer> AskAsync(TestCommand command, CancellationToken cancellationToken)
+    public Task<ShardAnswer> AskAsync(TestCommand command, CancellationToken cancellationToken) => Task.FromResult(Answer(command));
+
+    /// <summary>The answer to one command, for answers that stand in for some of these.</summary>
+    /// <param name="command">The command.</param>
+    public ShardAnswer Answer(TestCommand command)
     {
         _asked.Add(command);
-        return Task.FromResult(answer(command, _asked.Count - 1));
+        return answer(command, _asked.Count - 1);
     }
 }
 
