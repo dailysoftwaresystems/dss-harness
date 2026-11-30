@@ -167,9 +167,9 @@ public sealed class ShardLedgerTests
 
         Assert.Equal(
             [
-                new FlowStepShard(1, 3, 1, 61.25, "passed"),
-                new FlowStepShard(2, 3, 1, 3, "failed"),
-                new FlowStepShard(3, 3, 1, 0, "not-admitted"),
+                new FlowStepShard(1, 3, 61.25, "passed", 1),
+                new FlowStepShard(2, 3, 3, "failed", 1),
+                new FlowStepShard(3, 3, 0, "not-admitted", 1),
             ],
             measured.Shards!);
         Assert.Equal(measured, again);
@@ -178,7 +178,7 @@ public sealed class ShardLedgerTests
         Assert.NotEqual(measured, again with { Shards = null });
         Assert.NotEqual(again with { Shards = null }, measured);
         Assert.Null(measured.Problem());
-        Assert.Equal("the leg 'linux' holds a negative time", (measured with { Shards = [new FlowStepShard(1, 1, 1, -1, "passed")] }).Problem());
+        Assert.Equal("the leg 'linux' holds a negative time", (measured with { Shards = [new FlowStepShard(1, 1, -1, "passed", 1)] }).Problem());
     }
 
     private static LegEntry Entry() => new()

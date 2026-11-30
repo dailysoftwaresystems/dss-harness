@@ -713,7 +713,7 @@ public sealed record FlowStepLeg(
             digest?.Warnings,
             digest is null ? null : digest.Failed + digest.Errored + digest.TimedOut + digest.Crashed,
             digest?.UnparsedCount,
-            line.Shards is { } shards ? [.. shards.Ran.Select(shard => new FlowStepShard(shard.Index, shard.Count, shard.Units, shard.Seconds, shard.Verdict))] : null);
+            line.Shards is { } shards ? [.. shards.Ran.Select(shard => new FlowStepShard(shard.Index, shard.Count, shard.Seconds, shard.Verdict, shard.Units))] : null);
     }
 
     /// <summary>Whether <paramref name="other"/> is the same leg's record: every member, its phases and its shards in order.</summary>
@@ -768,10 +768,10 @@ public sealed record FlowStepLeg(
 /// <summary>One shard of a leg's tests, as its ledger keeps it (<see cref="Testing.Shards.LegShard"/>).</summary>
 /// <param name="Index">Which it is, from one.</param>
 /// <param name="Count">How many the leg's units were dealt to.</param>
-/// <param name="Units">How many units it was dealt; null where the runner split its tests itself.</param>
 /// <param name="Seconds">How long its runner worked.</param>
 /// <param name="Verdict">What it came to.</param>
-public sealed record FlowStepShard(int Index, int Count, int? Units, double Seconds, string Verdict);
+/// <param name="Units">How many units it was dealt; null where the runner split its tests itself.</param>
+public sealed record FlowStepShard(int Index, int Count, double Seconds, string Verdict, int? Units = null);
 
 /// <summary>One phase of a leg, and its time.</summary>
 /// <param name="Phase">The phase, as the leg's ledger names it.</param>
