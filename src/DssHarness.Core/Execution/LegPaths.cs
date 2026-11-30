@@ -128,6 +128,15 @@ public sealed record LegPaths
     public string? ResultsDirectory { get; init; }
 
     /// <summary>
+    /// What the leg's build is given, or <see langword="null"/> outside a test invocation, and where the leg's tests can be
+    /// given none, which <see cref="BuildProblem"/> then says.
+    /// </summary>
+    public LegBuild? Build { get; init; }
+
+    /// <summary>Why a test invocation's <see cref="Build"/> is null, for a refusal that can say which case it is.</summary>
+    public string? BuildProblem { get; init; }
+
+    /// <summary>
     /// Where this run of the action writes while it runs, or <see langword="null"/> outside an
     /// action.
     /// </summary>
@@ -156,6 +165,15 @@ public sealed record LegPaths
     /// </remarks>
     public string? RunArtifacts { get; init; }
 }
+
+/// <summary>What a leg's build is given: what its tests are to be given to run on that build, and on no other.</summary>
+/// <param name="Project">The file it builds, whole.</param>
+/// <param name="Arguments">What chooses the build: its directory, its configuration and its properties.</param>
+/// <param name="Environment">
+/// The environment the variant builds in, which a build system may read where the build is from - as MSBuild reads every
+/// variable as a property.
+/// </param>
+public sealed record LegBuild(string Project, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string> Environment);
 
 /// <summary>
 /// What a compiler's name is filled in with for one language: the program the leg's build identified, or why no program
@@ -321,6 +339,15 @@ public static class LegPathNames
     /// </summary>
     public const string ResultsDirectory = "resultsDir";
 
+    /// <summary>Names the file the leg's build builds, whole, in a test invocation's <c>args</c> alone.</summary>
+    public const string BuildProject = "buildProject";
+
+    /// <summary>
+    /// Names every argument that chooses the leg's build - its directory, its configuration and its properties - in a test
+    /// invocation's <c>args</c> alone, as an argument of its own: it stands for several.
+    /// </summary>
+    public const string BuildArgs = "buildArgs";
+
     /// <summary>Names the leg, as <c>legs</c> declares it.</summary>
     public const string Leg = "leg";
 
@@ -403,7 +430,7 @@ public static class LegPathNames
     /// <remarks>A WSL item's distribution, <c>{distribution.&lt;item&gt;}</c>, is one of a family, by the item's name: see <see cref="IsOwned"/>.</remarks>
     public static IReadOnlyList<string> All { get; } =
     [
-        BuildDirectory, TreeRoot, HarnessDirectory, ResultsDirectory,
+        BuildDirectory, TreeRoot, HarnessDirectory, ResultsDirectory, BuildProject, BuildArgs,
         Leg, Os, Processor, Toolchain, Config, Variant, Host, RunId, Distribution,
         Product, CompilerC, CompilerCxx, ActionBuild, ActionArtifacts, StepBuild, RunArtifacts,
     ];
@@ -433,6 +460,13 @@ public static class LegPathNames
     [
         TreeRoot, HarnessDirectory, ResultsDirectory, ActionBuild, ActionArtifacts, StepBuild, RunArtifacts,
     ];
+
+    /// <summary>The names whose value is what the leg's build is given, which a test invocation's <c>args</c> alone may hold.</summary>
+    public static IReadOnlyList<string> Given { get; } = [BuildProject, BuildArgs];
+
+    /// <summary>Whether <paramref name="argument"/> is <see cref="BuildArgs"/> in its braces and nothing beside it.</summary>
+    /// <param name="argument">An argument, as written.</param>
+    public static bool IsBuildArgs(string? argument) => string.Equals(argument, $"{{{BuildArgs}}}", StringComparison.Ordinal);
 
     /// <summary>
     /// The names whose value the leg's build makes: its build directory, the one file it is declared to make, and the
@@ -628,6 +662,24 @@ public static class LegPathNames
             // Left exactly as written, braces and all, for whoever does own it.
             return match.Value;
         });
+    }
+
+    /// <summary>
+    /// <paramref name="arguments"/>, each expanded as <see cref="Expand"/> does, and <see cref="BuildArgs"/> replaced by
+    /// every argument it stands for. Those are whole already: a brace in one is its path's or its value's, never a name.
+    /// </summary>
+    /// <param name="arguments">The arguments, as configured.</param>
+    /// <param name="paths">The leg's directories, identity, product and build.</param>
+    /// <param name="setting">What to call the setting in a refusal.</param>
+    /// <exception cref="HarnessException">A placeholder names nothing this caller can fill in.</exception>
+    public static IReadOnlyList<string> ExpandArguments(IEnumerable<string> arguments, LegPaths paths, string setting)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(paths);
+
+        return [.. arguments.SelectMany(argument => IsBuildArgs(argument) && paths.Build is { } build
+            ? build.Arguments
+            : [Expand(argument, paths, setting)])];
     }
 
     /// <summary>
@@ -854,6 +906,18 @@ public static class LegPathNames
                     $"{setting} names '{{{ResultsDirectory}}}', and only a run of a test invocation has a results directory, "
                     + "made empty for it: name it in a test invocation's args or results.");
 
+            case BuildProject or BuildArgs when paths.Build is null:
+                throw new HarnessException(
+                    HarnessExit.ConfigInvalid,
+                    $"{setting} names '{{{name}}}', and "
+                    + $"{paths.BuildProblem ?? "only a test invocation's args may name what the leg's build is given"}.");
+
+            case BuildArgs:
+                throw new HarnessException(
+                    HarnessExit.ConfigInvalid,
+                    $"{setting} names '{{{BuildArgs}}}' beside other text, and it stands for several arguments: write it as "
+                    + "an argument of its own.");
+
             case ActionBuild or ActionArtifacts or StepBuild or RunArtifacts
                 when paths.ActionBuild is null:
                 throw new HarnessException(
@@ -964,6 +1028,7 @@ public static class LegPathNames
         TreeRoot => paths.TreeRoot,
         HarnessDirectory => paths.HarnessDirectory,
         ResultsDirectory => paths.ResultsDirectory,
+        BuildProject => paths.Build?.Project,
         Product => paths.Product,
         ActionBuild => paths.ActionBuild,
         ActionArtifacts => paths.ActionArtifacts,

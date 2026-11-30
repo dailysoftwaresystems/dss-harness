@@ -1248,6 +1248,39 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
+    /// What a leg's build is given is named in a test invocation's args alone, {buildArgs} as an argument of its own. With
+    /// it, dotnet test must build nothing and be of the file the leg builds, both before any -- that hands the rest to the
+    /// test application: each problem is found as the file is read, before a leg is built for it. A runner of another kind
+    /// reads them as it will.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "{buildArgs}", "--", "x"], "successPattern": "ok" }""", null)]
+    [InlineData("""{ "runner": "dotnet", "args": ["test", "--solution", "{buildProject}", "{buildArgs}", "--no-build"], "successPattern": "ok" }""", null)]
+    [InlineData("""{ "runner": "dotnet", "args": ["test", "{buildProject}"], "successPattern": "ok" }""", null)]
+    [InlineData("""{ "runner": "run-suite", "args": ["{buildArgs}"], "successPattern": "ok" }""", null)]
+    [InlineData("""{ "runner": "run-suite", "args": ["--with={buildArgs}"], "successPattern": "ok" }""", "test.all.args holds '--with={buildArgs}', and '{buildArgs}' stands for several arguments; write it as an argument of its own")]
+    [InlineData("""{ "runner": "run-suite", "workingDirectory": "{buildProject}", "successPattern": "ok" }""", "test.all.workingDirectory names '{buildProject}', which a test invocation's args alone may name")]
+    [InlineData("""{ "runner": "run-suite", "coresArgs": ["-m:{cores}", "{buildArgs}"], "successPattern": "ok" }""", "test.all.coresArgs names '{buildArgs}', which a test invocation's args alone may name")]
+    [InlineData("""{ "runner": "run-suite", "results": ["{buildProject}/x.trx"], "successPattern": "ok" }""", "test.all.results names '{buildProject}', which is not under the run's results directory")]
+    [InlineData("""{ "runner": "run-suite", "keepOnFailure": ["{buildArgs}"], "successPattern": "ok" }""", "test.all.keepOnFailure names '{buildArgs}', which is not under the build directory")]
+    [InlineData("""{ "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "--", "--no-build"], "successPattern": "ok" }""", "test on windows, linux, macos: its args name '{buildArgs}' with no --no-build before any --, so dotnet test would build in the leg's own directory, where no record knows of what it makes; add --no-build")]
+    [InlineData("""{ "runner": "dotnet", "args": ["test", "App.slnx", "--no-build", "{buildArgs}", "--", "{buildProject}"], "successPattern": "ok" }""", "test on windows, linux, macos: its args name '{buildArgs}' and do not name '{buildProject}' as an argument of its own before any --, so dotnet test could be of a project the leg never built, which it passes over under --no-build while the rest pass; name it as what is tested - on Microsoft.Testing.Platform, after --solution or --project - and choose fewer tests with a filter")]
+    [InlineData("""{ "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "--", "{buildArgs}"], "successPattern": "ok" }""", "test on windows, linux, macos: its args name '{buildArgs}' after --, where dotnet test hands it to the test application and reads none of it; name it before --")]
+    public void Load_HoldsWhatALegsBuildIsGiven_ToATestInvocationsArgs(string invocation, string? refused)
+    {
+        var json = $$"""{ "projects": [ { "name": "main", "type": "dotnet", "path": "App.slnx", "test": { "all": {{invocation}} } } ] }""";
+
+        if (refused is null)
+        {
+            Assert.NotNull(LoadValid(json));
+
+            return;
+        }
+
+        Assert.Contains(refused, LoadInvalid(json).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A runner the harness does not know reads its filter option given twice as its own, so a filterArg with no join
     /// loads for it - dotnet and dart run with a command other than test among them - as it does for a known runner whose
     /// filterJoin is '|', or left out (<see cref="Load_AFilterArgWithNoFilterJoin_OfARunnerTheHarnessKnows_LoadsAndJoinsSeveralUnitsAsAlternatives"/>).

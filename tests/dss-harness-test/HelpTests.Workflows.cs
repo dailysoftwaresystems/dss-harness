@@ -638,7 +638,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "validate-plan checks the work items its items yields and answers ok, problems and the items, never a failure: at least one item, and as many as the work needs - no count is refused, for a round runs its items in waves of the run's maxOpenAgents;",
+            "validate-plan checks the work items its items yields and answers ok, problems, the items and existingTests - the test units the items name that are there before any is built, every one but those an item lists in newTests - never a failure: at least one item, and as many as the work needs - no count is refused, for a round runs its items in waves of the run's maxOpenAgents;",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -654,7 +654,7 @@ public sealed partial class HelpTests
                 + "product of the counts of their values, 1 where none applies, the plan's schema holding in the step that answers it "
                 + "that it answers every axis, in the one shape of an axis - and "
                 + "one home belonging to one item, two classes of one item sharing one as they may; and each item naming the tests its change affects in "
-                + "tests, one unit to an entry and none blank, or saying in noTests why it affects none - exactly one of the two.",
+                + "tests, one unit to an entry and none blank, or saying in noTests why it affects none - exactly one of the two - and naming in newTests, where it has any, those of its tests it has still to write, each among its tests.",
             prose,
             StringComparison.Ordinal);
 
@@ -794,10 +794,13 @@ public sealed partial class HelpTests
         // the build first, the graph after it, and each type of reason step's keys.
         Assert.Contains(
             "init writes one - the implementation workflow, from a request to a pull request whose checks are green - and declares it in "
-                + "the config it creates. It builds first: the baseline is split in two - a build step, which fails red and is taken by the "
-                + "recovery and built again - and the test step it was, which waits for the build - and the flow makes its codebase graph "
-                + "after that build, beside the baseline's tests and the CI read, passed over where it cannot be made; every reason step "
-                + "after it is served from the graph as the twenty-run measurement of 2026-11-11 set each type's value: the steps that work on "
+                + "the config it creates. It builds first - a build step, which fails red and is taken by the recovery and built again - and "
+                + "makes its codebase graph after that build, beside the CI read, passed over where it cannot be made. Its baseline waits for "
+                + "the approved plan: before any item is built, it runs the tests the plan names that are there already "
+                + "(planning.check.existingTests) on the code as it is, and is told to each who judges a red test after it - a builder's "
+                + "repair, the recovery's diagnosis and the self-audit - to say where to look: a test red there too has a cause older than "
+                + "the items, and is never left red for it. Its red is no failure, and where it could not run it is passed over, and what it would say is "
+                + "unknown. Every reason step after the graph is served from the graph as the twenty-run measurement of 2026-11-11 set each type's value: the steps that work on "
                 + "code keep the tool - the implementer and the pre-existing-issue triage say nothing and are given it "
                 + "and their task's seeds by default, as the planner is, which the measurement left as it was, and the "
                 + "reviewers, the self-audit, the diagnosis and the steps that verify and fix say graphFrom: changes - "

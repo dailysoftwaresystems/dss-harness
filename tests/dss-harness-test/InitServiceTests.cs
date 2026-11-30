@@ -846,7 +846,7 @@ public sealed class InitServiceTests
         await harness.InitService.InitializeAsync(temp.Path, TestContext.Current.CancellationToken);
 
         var invocation = Assert.Single(harness.ConfigStore.Load(temp.Combine(".harness-config", "config.json")).Projects).Test?.All;
-        Assert.Equal((IEnumerable<string>?)["test", "--results-directory", "{resultsDir}"], invocation?.Args);
+        Assert.Equal((IEnumerable<string>?)["test", "--solution", "{buildProject}", "--no-build", "{buildArgs}", "--results-directory", "{resultsDir}"], invocation?.Args);
         Assert.Null(invocation?.Results);
     }
 

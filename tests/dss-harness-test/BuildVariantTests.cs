@@ -155,6 +155,29 @@ public sealed class BuildVariantTests
     }
 
     /// <summary>
+    /// A .NET leg's tests are given what its build is: the file it builds, its directory, its configuration where the
+    /// configuration names one, its MSBuild properties and its environment. ctest and dart test are given none of it:
+    /// ctest needs its directory alone, and dart test runs the tree's sources.
+    /// </summary>
+    [Theory]
+    [InlineData("dotnet", "Release", new[] { "-p:ArtifactsPath=out", "--configuration", "Release", "-p:Marked=yes" })]
+    [InlineData("dotnet", null, new[] { "-p:ArtifactsPath=out", "-p:Marked=yes" })]
+    [InlineData("cmake", "Release", null)]
+    [InlineData("dart", "Release", null)]
+    public void ALegsTests_AreGivenWhatItsBuildIs(string type, string? configuration, string[]? expected)
+    {
+        var project = new ProjectConfig { Name = "main", Type = type, Path = "App.slnx", CacheVars = { ["Marked"] = "yes" }, Env = { ["Flavor"] = "x" } };
+        var config = new HarnessConfig { Projects = [project], BuildConfigs = { ["shipped"] = new BuildConfiguration { DotnetConfiguration = configuration } } };
+        var variant = VariantKey.For(config, new LegConfig { Os = "windows", Processor = "x86_64", Config = "shipped", Toolchain = "any" }, PlatformNames.Windows);
+
+        var given = BuildAdapters.Find(type)!.BuildGivenTests(config, project, variant, "tree", "out");
+
+        Assert.Equal(expected, given?.Arguments);
+        Assert.Equal(expected is null ? null : Path.Combine("tree", "App.slnx"), given?.Project);
+        Assert.Equal(expected is null ? null : "x", given?.Environment["Flavor"]);
+    }
+
+    /// <summary>
     /// {configDir} is the one placeholder a build output reads, and only on a leg whose build system names a directory for
     /// its configuration: CMake's outputs go where the project's own files say, so the placeholder there names nothing, and
     /// a misspelt one would be a file of that literal name no build makes.

@@ -2562,11 +2562,25 @@ sets out - the diagnosis's, or the one it gives on the person's answer (`redirec
 reviews the items that check read as a round's work items are (`remedies`, expanding from them), as they stand where
 the check still refuses them, as a round's are. A later round's items are audited before any is built (`item-audit`, which the round's `items` wait
 for), and the round is judged by the self-audit that read that audit: its until reads the self-audit and the machine's
-checks, never the audit's own go, given before the build that may settle it. The flow builds first: its baseline is split
-in two - a `build` step, which fails red and is taken by the recovery and built again - and the
-`test` step it was, which waits for the build - and it makes its codebase graph after that build,
-beside the baseline's tests and the CI read (`onFailure: continue`, for a run goes on without a map);
-every reason step after it is served from the graph as the twenty-run measurement of 2026-11-11 set
+checks, never the audit's own go, given before the build that may settle it. The flow builds first - a `build` step,
+which fails red and is taken by the recovery and built again - and makes its codebase graph after that build,
+beside the CI read (`onFailure: continue`, for a run goes on without a map). Its `baseline` waits for the approved plan
+and the rounds wait for both - a change made while it runs reopens the planning, which a round that waited for the
+baseline alone would open beside: it runs the tests the plan names that are there already - `planning.check.existingTests`,
+every unit but those an item has still to write (`newTests`, `PlanValidator.ExistingTests`) - on the code as it is. It
+is evidence, never a gate: its red is held (`failOn: never`), and where it could not run it is passed over
+(`onFailure: continue`) rather than recovered, for a recovery would spend on what no step waits to pass. The builder's
+repair (`mend`), the diagnosis and the self-audit read its red legs whole, beside `run.red`, which says each red leg and
+its first error alone - the pipeline requires both of a use, as two values that may be null (`baselinePassed`,
+`baselineRed`), since the recovery may use it before the baseline has run - and what it can say of a red test, and
+what it cannot, in one text, `baseline.md`, read as `{text.baseline}`: a test red in both, failing the same way, has a
+cause older than the items' work, which says where to look and never excuses it, for a fix the recovery made while the
+run planned may be in the code the baseline ran on. So a red gate is a finding whatever the baseline shows, the loop's
+until and the self-audit agreeing, and whether a failure was there before the run is proven on its base commit alone, by
+the triage of a pre-existing issue. The baseline does not run on a copy of that commit: that would build every leg from
+nothing, and leave out what the main tree held uncommitted as the run began, which its items are built on. The planning
+reads no baseline, for none has run. Every reason step after the graph is served
+from it as the twenty-run measurement of 2026-11-11 set
 each type's value, its steps saying the graph keys only where a type is served otherwise than by
 default (`graph: off` on the request triage, whose work is text the map does not light, and on the scribe's;
 `graph: tools` on the plan audit and the item audit - the tool: the measurement ran
@@ -3764,7 +3778,8 @@ run's directory and syncs the run's one codebase graph through `ICodebaseGraphSe
 `FlowRunPaths`'s with the deepest file an item owns, which reads each path an item owns and must not touch from the
 repository's root (`GlobPattern.FromRoot`, below), and which also holds each item to its classes (P-C1 to P-C8)
 and its tests (P-C9: the units its change affects in `tests`, none blank, or why it affects none in `noTests`, exactly
-one of the two):
+one of the two, and in `newTests` those of them it has still to write, each among its tests - its output's
+`existingTests` is every unit the items name but those):
 an item declares the classes of the decisions it changes or says in `noClass` why it decides none; a class id names
 one class in a plan; each home and each site is a path inside the tree, held to the rule a path an item reuses is
 (`OrchestrationRules.PathsProblem`), and one that is not is said and matched and looked for no further, so a `..`, a
@@ -10121,6 +10136,38 @@ written, and is filled in - or refused, as above - once the leg is built and bef
 starts. Under `test --no-build` it is filled in from what the build already in the leg's directory
 identified, which is what built the binaries it tests. A sweep of mutation arms fills it in from each worker's own build, which is what the
 worker's tests run against.
+
+**A leg's tests run on the build that leg made, because their settings say so.** ctest is pointed at it by
+`--test-dir {buildDir}`, and `dotnet test` by `{buildProject} --no-build {buildArgs}`, with
+`--solution` or `--project` ahead of them on Microsoft.Testing.Platform, which takes its solution or its project no other
+way. `init` seeds both. Given nothing, `dotnet test` builds again, in its default configuration, and a release leg's tests
+ran a debug build the leg never made. `LegBuild` is what a leg's build is given: the file it builds, what chooses the
+build, and the environment it is built in. The adapter that builds the leg says it, by the rule its build's own arguments
+are made by (`IBuildAdapter.BuildGivenTests`), the placed leg carries why there is none (`PlacedLeg.BuildGivenTests`), and
+only a test invocation's `args` are filled in with it (`LegPaths.Build`). `{buildArgs}` stands for several arguments, so
+it is an argument of its own (`LegPathNames.ExpandArguments`), and each one it becomes is whole already, a brace in its
+path being that path's. Given it, the tests start in the build's environment, below the invocation's own, for MSBuild
+reads every variable as a property, where it finds a build among them, and `LegPrograms` looks for the runner on the PATH
+they start with. The directory is given as the property `--artifacts-path` sets: measured, `dotnet test` on
+Microsoft.Testing.Platform refuses that option with the .NET SDK 10.0.115, and takes the property there, with 11.0.100,
+and on VSTest with each. `dart test` runs the tree's sources, and is given nothing.
+
+`DotnetTest` owns what `dotnet test` needs beside `{buildArgs}`, and the file's reader refuses args that hold it without
+either (`DotnetTest.Misread`). One is `--no-build`: what it built would be in the leg's directory, where no record of the
+leg's build knows of it, so a later build could keep it. The other is `{buildProject}`. Told to build nothing,
+`dotnet test` of a solution passes over a test project never restored in the directory and passes on the rest - measured
+with both SDKs, on VSTest and on Microsoft.Testing.Platform - for what makes it a test project is what its restore brings.
+Every project of the file the leg builds was restored there by its build.
+
+It is written in the settings, and never given to a command whose settings do not ask for it. Three designs before gave
+it as the run started, to any `dotnet test` that chose no build, and each passed a leg whose tests should have failed.
+Each had to know what a `dotnet test` it did not write would build and test, and that is dotnet's to say: which solution
+or project a directory, or none, stands for differs by SDK, by test platform and by option; a variable, a response file,
+an option passed on to MSBuild, another SDK or a wrapper named dotnet changes what is compiled; and what dotnet built
+beside the leg's build had to be kept and started from clean as the leg's is, by a record that could not see all it was
+made from. It would also have moved where the tests of every existing repository run, on its next update. So a
+`dotnet test` that names neither `{buildArgs}` nor anything the build makes runs as it is written, and a leg that builds
+says so each time it runs one (`DotnetTest.NamesNoBuild`).
 
 **A WSL distribution is named by its item, never guessed from its name.** `config.json` names a WSL
 item alone; the distribution it reaches is the item's `.env` `DISTRO`, beside its credential, which

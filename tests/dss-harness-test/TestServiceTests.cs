@@ -1471,6 +1471,70 @@ public sealed class TestServiceTests
         Assert.Contains($"working in the build directory of worktree o1/xa's leg '{Leg}'", factory.StandardError.ToString(), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A dotnet test whose args name what its leg's build is given starts with it, in the environment the leg is built in,
+    /// below the invocation's own. One whose args do not is given none of it, and runs as it is written - said where its
+    /// leg has such a build, and not where it has none.
+    /// </summary>
+    [Theory]
+    [InlineData(new[] { "test", "{buildProject}", "--no-build", "{buildArgs}" }, true, new[] { "test", "/tree/App.slnx", "--no-build", "-p:ArtifactsPath=out", "-p:Marked=yes" }, "built", false)]
+    [InlineData(new[] { "test", "{buildProject}" }, true, new[] { "test", "/tree/App.slnx" }, null, true)]
+    [InlineData(new[] { "test" }, false, new[] { "test" }, null, false)]
+    public async Task ADotnetTest_StartsWithWhatItsLegsBuildIsGiven_WhereItsArgsNameIt(string[] args, bool builds, string[] started, string? made, bool warned)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        temp.WriteFile(Fixture, "fixture");
+
+        var runner = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
+        var invocation = new TestInvocation
+        {
+            Runner = "dotnet",
+            Args = [.. args],
+            Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Flavor"] = "its own" },
+            SuccessPattern = "tests passed",
+        };
+        var build = new Core.Execution.LegBuild(
+            "/tree/App.slnx",
+            ["-p:ArtifactsPath=out", "-p:Marked=yes"],
+            new Dictionary<string, string> { ["FLAVOR"] = "built", ["Made"] = "built" });
+
+        var result = await Service(factory, runner).RunAsync(
+            Config(),
+            Request(temp, invocation) with { Build = builds ? build : null },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
+        Assert.Equal(started, runner.Started!.Arguments);
+        Assert.Equal("its own", Assert.Single(runner.Started.Environment, variable => string.Equals(variable.Key, "Flavor", StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.Equal(made, runner.Started.Environment.GetValueOrDefault("Made"));
+        Assert.Equal(
+            warned,
+            factory.StandardError.ToString().Contains(
+                $"{Leg}: its dotnet test does not say it runs on the build this leg made, so it may build again, in its default "
+                + "configuration, and test that; to test the leg's own build, its args after 'test' name '{buildProject}', "
+                + "'--no-build', '{buildArgs}' - on Microsoft.Testing.Platform, '--solution' or '--project' ahead of them "
+                + "('dssharness help config')",
+                StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Args that name what a leg's build is given, on a leg whose tests are given none, are refused as everything else the
+    /// run could not start with is: before the leg is built.
+    /// </summary>
+    [Fact]
+    public void ArgsThatNameABuildTheLegsTestsAreNotGiven_AreRefusedBeforeTheBuild()
+    {
+        using var temp = new TempDirectory();
+
+        var refused = Assert.Throws<HarnessException>(() => Service(new HarnessFactory()).Check(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "run-suite", Args = ["{buildArgs}"], SuccessPattern = "ok" }) with { BuildProblem = "leg 'a' builds nothing" }));
+
+        Assert.Equal((HarnessExit.ConfigInvalid, "test.args names '{buildArgs}', and leg 'a' builds nothing."), (refused.ExitCode, refused.Message));
+    }
+
     private static TestService Service(
         HarnessFactory factory,
         IProcessRunner? phaseRunner = null,

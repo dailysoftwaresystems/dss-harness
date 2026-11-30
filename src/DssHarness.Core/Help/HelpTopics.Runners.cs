@@ -185,6 +185,10 @@ public static partial class HelpTopics
         builder.AppendLine("                                      empty for it: a test invocation's args and");
         builder.AppendLine("                                      results alone name it ('help config'), and");
         builder.AppendLine("                                      a run line naming it is refused");
+        builder.AppendLine($"  {{{LegPathNames.BuildProject}}} {{{LegPathNames.BuildArgs}}}          the file the leg's build builds, and every");
+        builder.AppendLine("                                      argument that chooses that build: a test");
+        builder.AppendLine("                                      invocation's args alone name them ('help");
+        builder.AppendLine("                                      config'), and a run line naming one is refused");
         builder.AppendLine("  {leg} {os} {processor}              which leg this is, derived rather than typed:");
         builder.AppendLine("  {toolchain} {config} {variant}      an instrument that records what it measured");
         builder.AppendLine("  {host} {runId}                      cannot then be labelled wrongly by hand");

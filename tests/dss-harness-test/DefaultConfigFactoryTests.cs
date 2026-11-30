@@ -165,7 +165,7 @@ public sealed class DefaultConfigFactoryTests
         // runner already gives, the JUnit XML the whole suite's verdicts come from.
         Assert.Equal(["{resultsDir}/junit.xml"], project.Test?.All?.Results);
         Assert.Equal(
-            ["--output-on-failure", "--no-tests=error", "--output-junit", "{resultsDir}/junit.xml", "-R", "parser|lexer"],
+            ["--test-dir", "{buildDir}", "--output-on-failure", "--no-tests=error", "--output-junit", "{resultsDir}/junit.xml", "-R", "parser|lexer"],
             TestInvocationResolver.CommandFor(TestInvocationResolver.Resolve(project.Test!, Os), cores: 6, filters: ["parser", "lexer"], excludes: null).Arguments);
         Assert.Equal("-L", project.Test?.All?.LabelArg);
         Assert.Equal("-LE", project.Test?.All?.ExcludeArg);
@@ -232,7 +232,7 @@ public sealed class DefaultConfigFactoryTests
         // logger changes nothing the summary says, so the witness and the count stand.
         Assert.Equal(["{resultsDir}/*.trx"], project.Test?.All?.Results);
         Assert.Equal(
-            ["test", "--logger", "trx", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
+            ["test", "{buildProject}", "--no-build", "{buildArgs}", "--logger", "trx", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
             TestInvocationResolver.CommandFor(TestInvocationResolver.Resolve(project.Test!, Os), cores: 6, filters: ["ReportTests", "FrameTests"], excludes: null).Arguments);
     }
 
@@ -245,7 +245,7 @@ public sealed class DefaultConfigFactoryTests
 
         Assert.Null(project.Test?.All?.Results);
         Assert.Equal(
-            ["test", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
+            ["test", "--solution", "{buildProject}", "--no-build", "{buildArgs}", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
             TestInvocationResolver.CommandFor(TestInvocationResolver.Resolve(project.Test!, Os), cores: 6, filters: ["ReportTests", "FrameTests"], excludes: null).Arguments);
     }
 

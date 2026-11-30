@@ -2178,6 +2178,16 @@ public static partial class HarnessConfigValidator
             // as a suite that failed. Found here it names the line to fix, and has cost nobody the
             // build that would have preceded it.
             CheckPlaceholders(invocation.Args, $"{setting}.args", problems, wslItems: config.WslDistros);
+
+            foreach (var argument in (invocation.Args ?? []).Where(argument =>
+                !LegPathNames.IsBuildArgs(argument) && LegPathNames.NamesIn(argument).Contains(LegPathNames.BuildArgs, StringComparer.Ordinal)))
+            {
+                problems.Add($"{setting}.args holds '{argument}', and '{{{LegPathNames.BuildArgs}}}' stands for several arguments; write it as an argument of its own");
+            }
+
+            RefuseGivenNames(invocation.WorkingDirectory is { } started ? [started] : [], $"{setting}.workingDirectory", problems);
+            RefuseGivenNames(invocation.CoresArgs ?? [], $"{setting}.coresArgs", problems);
+
             CheckPlaceholders(
                 invocation.WorkingDirectory is null ? null : [invocation.WorkingDirectory],
                 $"{setting}.workingDirectory",
@@ -2466,7 +2476,7 @@ public static partial class HarnessConfigValidator
             {
                 problems.Add($"{setting} names '{entry}', which is {said} itself; name a path inside it");
             }
-            else if (LegPathNames.NamesIn(entry).FirstOrDefault(name => name != directory && LegPathNames.Directories.Append(LegPathNames.BuildDirectory).Contains(name, StringComparer.Ordinal)) is { } beyond)
+            else if (LegPathNames.NamesIn(entry).FirstOrDefault(name => name != directory && LegPathNames.Directories.Append(LegPathNames.BuildDirectory).Concat(LegPathNames.Given).Contains(name, StringComparer.Ordinal)) is { } beyond)
             {
                 problems.Add($"{setting} names '{{{beyond}}}', which is not under {said}; name a path inside it");
             }
@@ -2618,6 +2628,21 @@ public static partial class HarnessConfigValidator
                 // problem it has rather than the first.
                 problems.Add(ex.Message);
             }
+        }
+    }
+
+    /// <summary>
+    /// Records a problem for every name of what the leg's build is given (<see cref="LegPathNames.Given"/>) that
+    /// <paramref name="values"/> hold: a test invocation's <c>args</c> alone may.
+    /// </summary>
+    /// <param name="values">The setting's values, as written.</param>
+    /// <param name="setting">What to call the setting in the problem.</param>
+    /// <param name="problems">Where problems are collected.</param>
+    private static void RefuseGivenNames(IEnumerable<string> values, string setting, List<string> problems)
+    {
+        foreach (var name in values.SelectMany(LegPathNames.NamesIn).Where(name => LegPathNames.Given.Contains(name, StringComparer.Ordinal)).Distinct(StringComparer.Ordinal))
+        {
+            problems.Add($"{setting} names '{{{name}}}', which a test invocation's args alone may name");
         }
     }
 

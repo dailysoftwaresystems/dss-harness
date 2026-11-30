@@ -39,6 +39,12 @@ public sealed record TestRequest
     /// </summary>
     public required string BuildDirectory { get; init; }
 
+    /// <inheritdoc cref="Execution.LegPaths.Build"/>
+    public Execution.LegBuild? Build { get; init; }
+
+    /// <inheritdoc cref="Execution.LegPaths.BuildProblem"/>
+    public string? BuildProblem { get; init; }
+
     /// <summary>Where this run's logs go, already scoped to the run id.</summary>
     public required string RunDirectory { get; init; }
 
@@ -298,6 +304,11 @@ public sealed class TestService(
 
         var (settings, invocation, cores, command, counter, paths) = Command(config, request, built: true);
 
+        if (request.Build is not null && DotnetTest.NamesNoBuild(invocation))
+        {
+            _output.Warn(CommandName, $"{request.Leg}: {DotnetTest.OnAnotherBuild}");
+        }
+
         var records = new LegRecords(request.RunDirectory, request.Leg);
         var logFile = records.PhaseLog(request.PhaseName);
         var (inputs, unmeasurable) = await ResolveInputsAsync(settings, request, cancellationToken).ConfigureAwait(false);
@@ -469,6 +480,8 @@ public sealed class TestService(
             Identity = request.Identity,
             Product = request.Product,
             ProductProblem = request.ProductProblem,
+            Build = request.Build,
+            BuildProblem = request.BuildProblem,
             Compilers = built ? request.Compilers : CMakeToolchainReader.BeforeTheBuild(request.Project),
             ResultsDirectory = TestResults.DirectoryFor(request.RunDirectory, request.Leg, request.PhaseName),
         };

@@ -24,6 +24,7 @@ using DssHarness.Core.Runs;
 using DssHarness.Core.Secrets;
 using DssHarness.Core.SetUps;
 using DssHarness.Core.Sync;
+using DssHarness.Core.Testing;
 using DssHarness.Core.Tools;
 using DssHarness.Core.Worktrees;
 
@@ -406,6 +407,36 @@ public static partial class HelpTopics
             + "refuses VSTest's --logger before a test runs, dotnet test is seeded --results-directory alone and no file, for "
             + "a report there is each test framework's own option and every test application of the solution is given the "
             + "same arguments - a repository whose test projects share one adds it, with the files it writes.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A leg's tests run on the build that leg made where its settings point its runner there. ctest is pointed at it "
+            + $"by its directory, which init seeds as --test-dir {{{LegPathNames.BuildDirectory}}}: with none of that, a "
+            + "workingDirectory there or a test preset that names it, ctest starts at the tree's root, where it finds no "
+            + "test. dotnet test, given nothing, builds again - in its default configuration, beside the leg's build - and "
+            + $"tests that. Two names in its args say otherwise: {{{LegPathNames.BuildProject}}}, the file the leg builds, and "
+            + $"{{{LegPathNames.BuildArgs}}}, which becomes every argument that chooses the leg's build - its directory, its "
+            + "configuration and its MSBuild properties - and starts dotnet test in the environment the leg is built in, "
+            + $"below the invocation's own. {{{LegPathNames.BuildArgs}}} is an argument of its own, and only a test "
+            + "invocation's args may hold either name; a leg that builds nothing, and one whose tests need neither, is "
+            + $"refused before its build. With {{{LegPathNames.BuildArgs}}}, the args must hold {DotnetTest.NoBuild} and "
+            + $"{{{LegPathNames.BuildProject}}} too, or the file is refused: what dotnet test built would be in the leg's "
+            + "directory with no record of it, and told to build nothing, it passes over a test project of another solution "
+            + "that was never restored there, and passes on the rest. Fewer tests are chosen by a filter.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "init seeds dotnet test so, after test: "
+            + $"{string.Join(" ", DotnetTest.OnTheLegsBuild("App.slnx", testingPlatform: false))}, and on "
+            + $"Microsoft.Testing.Platform {DotnetTest.SolutionOption} or {DotnetTest.ProjectOption} ahead of them, which it "
+            + "takes its solution or its project by. What the args give after them, and the invocation's env, is dotnet "
+            + $"test's to read, and compiles nothing. A dotnet test that names neither {{{LegPathNames.BuildArgs}}} nor "
+            + $"anything the leg's build makes ({LegPathNames.Spelled(LegPathNames.Built)}) is run as it is "
+            + "written, as a config.json an earlier init wrote has it, and each run of it on a leg that builds warns that its "
+            + "tests may be of another build, and says what to write. The leg's build is kept in a directory of its own, "
+            + "bin/<project>/<configuration> below the build directory, so a test that finds a file by the number of folders "
+            + "above where it runs finds another place there: it looks for the file from the repository's root, or has it "
+            + "copied beside it as it is built. dart test runs the tree's own sources.");
         builder.AppendLine();
         builder.AppendLine("A leg on a host reached through WSL or ssh runs in that host's copy of its tree:");
         builder.AppendLine("the files the sync writes there from this tree, in a git repository of the host's own -");

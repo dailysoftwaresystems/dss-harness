@@ -77,6 +77,17 @@ public interface IBuildAdapter
     string? ConfigDirectoryOf(HarnessConfig config, ProjectConfig project, VariantKey variant);
 
     /// <summary>
+    /// What a leg's build is given, where this build system's own test command must be given it to test that build;
+    /// <see langword="null"/> where it needs none of it.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="project">The project built.</param>
+    /// <param name="variant">The variant it is built as.</param>
+    /// <param name="treeRoot">The tree it is built in.</param>
+    /// <param name="buildDirectory">Where this variant builds.</param>
+    LegBuild? BuildGivenTests(HarnessConfig config, ProjectConfig project, VariantKey variant, string treeRoot, string buildDirectory);
+
+    /// <summary>
     /// Every build tool this adapter's builds run, each with how it goes on past a unit that fails to build: what help lists
     /// for <see cref="KeepGoing.Option"/>, from the ways the adapter goes by.
     /// </summary>
@@ -372,6 +383,10 @@ public sealed class CMakeAdapter : IBuildAdapter
     public string? ConfigDirectoryOf(HarnessConfig config, ProjectConfig project, VariantKey variant) => null;
 
     /// <inheritdoc/>
+    /// <remarks>None: ctest needs the build directory alone, which its settings name.</remarks>
+    public LegBuild? BuildGivenTests(HarnessConfig config, ProjectConfig project, VariantKey variant, string treeRoot, string buildDirectory) => null;
+
+    /// <inheritdoc/>
     public IReadOnlyList<KeepGoingWay> KeepGoingWays { get; } = [NinjaWay, MakeWay, MsBuildWay, NMakeWay];
 
     /// <inheritdoc/>
@@ -543,6 +558,9 @@ public sealed class CMakeAdapter : IBuildAdapter
 /// <summary>Builds a .NET project or solution.</summary>
 public sealed class DotnetAdapter : IBuildAdapter
 {
+    /// <summary>The program that builds one, and runs its tests.</summary>
+    public const string ProgramName = "dotnet";
+
     /// <inheritdoc/>
     public string Type => "dotnet";
 
@@ -550,7 +568,7 @@ public sealed class DotnetAdapter : IBuildAdapter
     public bool PicksItsOwnCompiler => true;
 
     /// <inheritdoc/>
-    public string Program => "dotnet";
+    public string Program => ProgramName;
 
     /// <inheritdoc/>
     /// <remarks>
@@ -623,6 +641,49 @@ public sealed class DotnetAdapter : IBuildAdapter
         return $"bin/{projectName}/{pivot}/{assemblyName}.dll";
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The build's directory as the MSBuild property <c>--artifacts-path</c> sets: <c>dotnet test</c> on
+    /// Microsoft.Testing.Platform takes no such option with the .NET SDK 10.0.115, and takes the property there, with
+    /// 11.0.100, and on VSTest with each - every one measured testing the leg's own build.
+    /// </remarks>
+    public LegBuild? BuildGivenTests(HarnessConfig config, ProjectConfig project, VariantKey variant, string treeRoot, string buildDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(variant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(treeRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
+
+        var overlay = variant.Overlay(config, project);
+
+        return new LegBuild(
+            Built(treeRoot, project),
+            [$"-p:ArtifactsPath={buildDirectory}", .. Choosing(config, variant, overlay)],
+            overlay.Env);
+    }
+
+    /// <summary>The file a build of <paramref name="project"/> builds, whole.</summary>
+    private static string Built(string treeRoot, ProjectConfig project) => Path.Combine(treeRoot, project.Path);
+
+    /// <summary>
+    /// What chooses a variant's build beside its directory: its configuration, where the configuration names one, and its
+    /// MSBuild properties. The one owner of it, for the build and for the tests of what it built.
+    /// </summary>
+    private IEnumerable<string> Choosing(HarnessConfig config, VariantKey variant, VariantOverlay overlay)
+    {
+        if (BuildTypeOf(config, variant.Config) is { Length: > 0 } configuration)
+        {
+            yield return "--configuration";
+            yield return configuration;
+        }
+
+        foreach (var (name, value) in overlay.CacheVars)
+        {
+            yield return $"-p:{name}={value}";
+        }
+    }
+
     /// <summary>dotnet's way: it goes on by itself.</summary>
     /// <remarks>
     /// Measured with the .NET 10 SDK under <c>-m:1</c>: of a solution of two projects, each with a failing source, both were
@@ -665,33 +726,21 @@ public sealed class DotnetAdapter : IBuildAdapter
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(overlay);
 
-        var arguments = new List<string>
-        {
-            "build",
-            Path.Combine(request.TreeRoot, request.Project.Path),
-
-            // Each variant keeps its own output, so two legs never overwrite one another's
-            // assemblies while both are being tested.
-            $"--artifacts-path:{buildDirectory}",
-        };
-
-        if (BuildTypeOf(config, request.Variant.Config) is { Length: > 0 } configuration)
-        {
-            arguments.Add("--configuration");
-            arguments.Add(configuration);
-        }
-
-        foreach (var (name, value) in overlay.CacheVars)
-        {
-            arguments.Add($"-p:{name}={value}");
-        }
-
         yield return new PhaseRequest
         {
             Leg = request.Leg,
             Phase = BuildAdapters.BuildPhase,
             FileName = Program,
-            Arguments = arguments,
+            Arguments =
+            [
+                "build",
+                Built(request.TreeRoot, request.Project),
+
+                // Each variant keeps its own output, so two legs never overwrite one another's
+                // assemblies while both are being tested.
+                $"--artifacts-path:{buildDirectory}",
+                .. Choosing(config, request.Variant, overlay),
+            ],
             WorkingDirectory = request.TreeRoot,
             Environment = environment,
             LogFile = BuildAdapters.LogFor(request, BuildAdapters.BuildPhase),
@@ -739,6 +788,10 @@ public sealed class DartAdapter : IBuildAdapter
     /// <inheritdoc/>
     /// <remarks>None: a Dart build's outputs are where its project's own tools put them, named as written.</remarks>
     public string? ConfigDirectoryOf(HarnessConfig config, ProjectConfig project, VariantKey variant) => null;
+
+    /// <inheritdoc/>
+    /// <remarks>None: <c>dart test</c> runs the sources of the tree, never what a build left.</remarks>
+    public LegBuild? BuildGivenTests(HarnessConfig config, ProjectConfig project, VariantKey variant, string treeRoot, string buildDirectory) => null;
 
     /// <summary>dart's way: it goes on by itself.</summary>
     /// <remarks>

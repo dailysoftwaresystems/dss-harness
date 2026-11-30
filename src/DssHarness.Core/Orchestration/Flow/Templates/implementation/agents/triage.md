@@ -31,9 +31,9 @@ answer decides how the rest of the run goes, so it has to be true of the request
    person's word for this run. Where you doubt, it was not given: the person is then asked, and that costs a moment.
 6. Find what is ambiguous: a point where two reasonable readings lead to different code. A thing the code or its
    documentation answers is not ambiguous; read the answer there.
-7. Name what stands in the way. Work the run can do first is a blocker: a red CI leg or red test is one where its
+7. Name what stands in the way. Work the run can do first is a blocker: a red CI leg is one where its
    failing tests, or the code they test, are under a path in `touches`, or where you cannot tell. Report any other
-   red in `preExisting`. What only a person can lift is a stop: a decision nobody has made, access nobody gave.
+   red leg in `preExisting`. What only a person can lift is a stop: a decision nobody has made, access nobody gave.
 
 ## Asking, and assuming
 

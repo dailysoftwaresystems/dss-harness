@@ -1010,7 +1010,7 @@ public sealed class FlowPreExistingTests
 
         // The listed one is in the run's words; the unproven one is never shown as a fact, only named as unproven.
         var asked = coordinator.OpenQuestions.Single(question => question.Kind == "pause");
-        Assert.Equal("what was there before: pe-1: listed - a broken test (src/Parser.cs); triage+2: unproven - a stale document", asked.Problem);
+        Assert.Equal("what was there before: pe-1: listed - a broken test (src/Parser.cs); triage+2: unproven - a stale document (src/Parser.cs)", asked.Problem);
     }
 
     /// <summary>An issue the triage answers fix for is given to the recovery, and where it blocks the reporting step that step runs again.</summary>
@@ -2540,7 +2540,7 @@ public sealed class FlowPreExistingTests
 
             // The always step reads the run's words once every triage has answered.
             var asked = coordinator.OpenQuestions.Single(question => question.Kind == "pause");
-            Assert.Equal("what was there before: pe-1: listed - a broken test (src/Parser.cs); triage+2: duplicate of pe-1 - the same broken test", asked.Problem);
+            Assert.Equal("what was there before: pe-1: listed - a broken test (src/Parser.cs); triage+2: duplicate of pe-1 - the same broken test (src/Parser.cs)", asked.Problem);
         }
 
         // The file holds the one listed issue, proven; the duplicate added nothing.
@@ -4808,7 +4808,7 @@ public sealed class FlowPreExistingTests
             Assert.Equal(FlowRunStatus.Paused, (await resumed.RunAsync(cancel)).Status);
 
             Assert.Equal(
-                "what was there before: triage+3: unproven - a hole; nx-1: next round - a slow build (src/Parser.cs); pe-1: listed - a broken test (src/Parser.cs)",
+                "what was there before: triage+3: unproven - a hole (src/Parser.cs); nx-1: next round - a slow build (src/Parser.cs); pe-1: listed - a broken test (src/Parser.cs)",
                 resumed.OpenQuestions.Single(question => question.Kind == "pause").Problem);
         }
     }

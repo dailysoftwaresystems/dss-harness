@@ -108,6 +108,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
 
         // Derived once from the placed leg, the same way the runner derives it.
         var (testProduct, testProductProblem) = leg.ProductFor(leg.BuildDirectory);
+        var (given, givenProblem) = leg.BuildGivenTests(config);
 
         var request = new TestRequest
         {
@@ -123,6 +124,8 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
             Identity = leg.IdentityFor(work.RunId.Value),
             Product = testProduct,
             ProductProblem = testProductProblem,
+            Build = given,
+            BuildProblem = givenProblem,
 
             // Read only once the leg is built, and only where the invocation names a compiler: under --no-build, from
             // the build already in its directory, which is what made the binaries it tests.
