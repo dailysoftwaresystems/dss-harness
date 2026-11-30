@@ -1151,22 +1151,25 @@ public sealed class FlowCoordinatorTests
         var ran = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records).RunAsync(token);
 
         // Four and one, so the build waits until the four are given back; it then takes one and the next test step three.
-        await full.WaitAsync(token);
+        await Comes(full);
         Assert.Equal([("first", 4), ("second", 1)], Taken(0));
 
         var again = Waits("fifth");
         held["first"].Done();
-        await runner.StartedAsync("fourth").WaitAsync(token);
-        await again.WaitAsync(token);
+        await Comes(runner.StartedAsync("fourth"));
+        await Comes(again);
         Assert.Equal([("third", 1), ("fourth", 3)], Taken(2));
 
         held["second"].Done();
-        await runner.StartedAsync("fifth").WaitAsync(token);
+        await Comes(runner.StartedAsync("fifth"));
         Assert.Equal([("fifth", 1)], Taken(4));
 
         held["third"].Done();
         held["fourth"].Done();
         Assert.Equal(FlowRunStatus.Done, (await ran).Status);
+
+        // A step the limit lets start, or holds, where it should not fails here: nothing else would ever end the wait.
+        Task Comes(Task awaited) => awaited.WaitAsync(TimeSpan.FromMinutes(1), token);
 
         // What each step that runs legs took, past the first so many to start.
         IEnumerable<(string, int)> Taken(int past)

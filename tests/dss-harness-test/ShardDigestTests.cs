@@ -69,6 +69,7 @@ public sealed class ShardDigestTests
         var joined = new ResultDigest.Gathering();
 
         first.Add(new TestFailure("xunit", "A", Outcome: "failed", Log: (1, 2)));
+        first.Add(new Diagnostic("cc", "error", null, "elsewhere", Log: (7, 8)));
         second.Add(new TestFailure("xunit", "B", Outcome: "failed", Log: (3, 4)));
         second.Add(new Diagnostic("cc", "error", null, "broken", Log: (5, 6)));
         joined.Join(first, (1, 2), ranges: false);
@@ -77,7 +78,7 @@ public sealed class ShardDigestTests
         var digest = joined.Digest();
 
         Assert.Equal([("A", (1, 2), null), ("B", (2, 2), (3, 4))], digest.Failures.Select(failure => (failure.Id, failure.Shard!.Value, failure.Log)));
-        Assert.Equal((5, 6), Assert.Single(digest.Diagnostics).Log);
+        Assert.Equal([("elsewhere", null), ("broken", (5, 6))], digest.Diagnostics.Select(diagnostic => (diagnostic.Message, diagnostic.Log)));
     }
 
     /// <summary>A masked view gathers one file's findings and holds none of its own, so it joins nothing and nothing joins it.</summary>
