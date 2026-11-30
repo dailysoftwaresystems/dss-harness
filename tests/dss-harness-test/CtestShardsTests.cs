@@ -71,6 +71,30 @@ public sealed class CtestShardsTests : IDisposable
         Assert.Equal(["a", "b", "c"], units.Where(unit => unit.Alone).Select(unit => unit.Name));
     }
 
+    /// <summary>
+    /// A fixture's tests are one group by what each says of it - that it sets it up, needs it or cleans it up - and not only
+    /// by the dependencies the ctests measured also list for them. One that nothing chosen sets up or cleans up ties none.
+    /// </summary>
+    [Fact]
+    public async Task A_fixtures_tests_are_one_group_by_the_fixture_alone()
+    {
+        var units = await ListAsync(
+            """
+            {"kind":"ctestInfo","version":{"major":1,"minor":0},"tests":[
+            {"name":"up","properties":[{"name":"FIXTURES_SETUP","value":["db"]}]},
+            {"name":"one","properties":[{"name":"FIXTURES_REQUIRED","value":["db"]}]},
+            {"name":"two","properties":[{"name":"FIXTURES_REQUIRED","value":["db"]}]},
+            {"name":"writes","properties":[{"name":"FIXTURES_REQUIRED","value":["files"]}]},
+            {"name":"tidies","properties":[{"name":"FIXTURES_CLEANUP","value":["files"]}]},
+            {"name":"lone.one","properties":[{"name":"FIXTURES_REQUIRED","value":["unmade"]}]},
+            {"name":"lone.two","properties":[{"name":"FIXTURES_REQUIRED","value":["unmade"]}]}]}
+            """);
+
+        Assert.Equal(
+            [["up", "one", "two"], ["writes", "tidies"]],
+            units.Where(unit => unit.Together is not null).GroupBy(unit => unit.Together).Select(group => group.Select(unit => unit.Name)));
+    }
+
     /// <summary>Two tests one name names are one unit: ctest is given both by it, and could be given neither without the other.</summary>
     [Fact]
     public async Task Tests_of_one_name_are_one_unit()

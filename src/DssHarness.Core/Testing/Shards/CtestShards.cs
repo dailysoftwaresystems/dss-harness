@@ -26,7 +26,8 @@ namespace DssHarness.Core.Testing.Shards;
 /// <para>
 /// What ctest holds to only within one process keeps its tests in one shard: a fixture's, which it would set up again in
 /// each; a test and what it depends on; the tests of one resource lock; and those that take a share of the machine's
-/// resources. <c>RUN_SERIAL</c> is honoured across the shards. Shards run at once in one build directory each report
+/// resources. A fixture's are told by its own properties, though both list them among the dependencies too: an older
+/// ctest was not measured. <c>RUN_SERIAL</c> is honoured across the shards. Shards run at once in one build directory each report
 /// rightly, and write over each other's <c>CTestCostData.txt</c>, so what a test takes is read from the reports alone.
 /// </para>
 /// </remarks>
