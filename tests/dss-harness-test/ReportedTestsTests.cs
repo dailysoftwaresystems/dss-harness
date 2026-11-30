@@ -28,6 +28,7 @@ public sealed class ReportedTestsTests
             ],
             tests.Select(test => test.Full).Order(StringComparer.Ordinal));
         Assert.All(tests, test => Assert.NotNull(test.Seconds));
+        Assert.Equal(["Alpha.Named.Skipped"], tests.Where(test => !test.Ran).Select(test => test.Full));
     }
 
     /// <summary>A JUnit report of ctest's names a test once, whatever its name holds, one disabled and one red among them.</summary>
@@ -39,7 +40,25 @@ public sealed class ReportedTestsTests
         Assert.Equal(["plain", "a b (c) [d].*+?^$|", "né 你好", "off", "fails"], tests.Select(test => test.Full));
         Assert.Equal(0.0189919, tests[0].Seconds);
         Assert.All(tests, test => Assert.Null(test.Class));
+        Assert.Equal(["off"], tests.Where(test => !test.Ran).Select(test => test.Full));
     }
+
+    /// <summary>
+    /// A test each form says was not run - skipped, disabled, or left for a run that asks for it by name - is told from one
+    /// that ran, whatever that came to.
+    /// </summary>
+    [Theory]
+    [InlineData("""<testsuite><testcase name="a" status="run"/></testsuite>""", true)]
+    [InlineData("""<testsuite><testcase name="a" status="fail"><failure/></testcase></testsuite>""", true)]
+    [InlineData("""<testsuite><testcase name="a" status="disabled"/></testsuite>""", false)]
+    [InlineData("""<testsuite><testcase name="a" status="notrun"/></testsuite>""", false)]
+    [InlineData("""<testsuite><testcase name="a"><skipped message="not today"/></testcase></testsuite>""", false)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Passed"/></Results></TestRun>""", true)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Failed"/></Results></TestRun>""", true)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="NotExecuted"/></Results></TestRun>""", false)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="NotRunnable"/></Results></TestRun>""", false)]
+    public void A_test_that_did_not_run_is_told_from_one_that_did(string report, bool ran)
+        => Assert.Equal([new ReportedTest("a", null, null, ran)], Read(report));
 
     /// <summary>A result whose definition the file does not hold - a run cut short before it wrote them - is read by its shown name.</summary>
     [Fact]

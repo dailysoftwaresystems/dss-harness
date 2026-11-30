@@ -95,6 +95,83 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A process whose reports say none of its tests ran - each skipped, or disabled - need not print what only tests that
+    /// ran print, as the leg's whole run need not for each of its tests: it passes where another process of the leg did
+    /// print it, and where one shard alone is run, whose others run elsewhere. Where a test of it ran, where no process
+    /// printed it, and where it exited as nothing that passes does, it is red as any run of the leg's tests is.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "s1of2", "B.1", 0, LegVerdict.Passed, "")]
+    [InlineData(2, "", "B.1", 0, LegVerdict.Passed, "")]
+    [InlineData(null, "s1of2", "", 0, LegVerdict.Unwitnessed, "test.s2of2 exited 0 and its success pattern never matched its output")]
+    [InlineData(2, "", "", 0, LegVerdict.Unwitnessed, "test.s2of2 exited 0 and its success pattern never matched its output")]
+    [InlineData(null, "", "A.1 B.1", 0, LegVerdict.Unwitnessed, "test.s1of2 exited 0 and its success pattern never matched its output")]
+    [InlineData(null, "s1of2", "B.1", 3, LegVerdict.Failed, "test.s2of2 exited 3")]
+    public async Task AProcessNoneOfWhoseTestsRan_IsAskedForNoMatch_WhereTheLegHasOne(
+        int? only,
+        string says,
+        string skipped,
+        int exit,
+        LegVerdict verdict,
+        string detail)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Says = process => says.Split(' ').Contains(process);
+        kit.Skips = test => skipped.Split(' ').Contains(test);
+        kit.Exits = process => process == "s2of2" ? exit : 0;
+
+        var result = await kit.RunAsync(new ShardSplit(2, only));
+        var shard = result.Entry.Shards!.Ran[^1];
+
+        Assert.Equal((verdict, detail), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal((2, only is null && says.Length == 0 ? "unwitnessed" : Verdicts.Display(verdict)), (shard.Index, shard.Verdict));
+    }
+
+    /// <summary>
+    /// One of a shard's processes none of whose tests ran passes beside another of it that did print what the success
+    /// pattern matches, and one whose report cannot be read whole says nothing of what ran.
+    /// </summary>
+    [Theory]
+    [InlineData(false, LegVerdict.Passed, "")]
+    [InlineData(true, LegVerdict.Failed, "test.s1of1.2 exited 0 and its success pattern never matched its output; of test.s1of1.2, its report 'report.xml' could not be read whole: ")]
+    public async Task AProcessNoneOfWhoseTestsRan_IsToldByItsWholeReport(bool torn, LegVerdict verdict, string detail)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Strategy.Together = "one";
+        kit.Strategy.Most = 1;
+        kit.Says = process => process == "s1of1";
+        kit.Skips = test => test == "B.1";
+        kit.Written = report => torn && report.Contains("B.1", StringComparison.Ordinal) ? report[..report.IndexOf("</testsuite>", StringComparison.Ordinal)] : report;
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(verdict, result.Entry.Verdict);
+        Assert.StartsWith(detail, result.Entry.Detail, StringComparison.Ordinal);
+        Assert.Equal(detail.Length == 0, result.Entry.Detail is "");
+        Assert.Equal(torn ? "test.s1of1.2" : null, result.Entry.TailPhase);
+    }
+
+    /// <summary>
+    /// The tests of a process that says no count and whose tests none ran add nothing to the leg's count, as they add
+    /// nothing to the whole run's; one whose tests ran and that says none leaves no count at all.
+    /// </summary>
+    [Theory]
+    [InlineData("B.1", 1)]
+    [InlineData("", null)]
+    [InlineData("A.1 B.1", 1)]
+    public async Task AProcessThatSaysNoCount_AddsNothing_WhereNoneOfItsTestsRan(string skipped, int? count)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Counts = process => process == "s1of2";
+        kit.Skips = test => skipped.Split(' ').Contains(test);
+
+        Assert.Equal(count, (await kit.RunAsync(new ShardSplit(2))).Entry.TestCount);
+    }
+
+    /// <summary>
     /// A shard that crashed part-way says both how it ended and every unit it never reported, and one that wrote no report,
     /// or one that cannot be read, is red for that too: what it ran cannot be told.
     /// </summary>
@@ -645,6 +722,15 @@ public sealed class ShardedTestsTests
 
         public Func<string, string?> Times { get; set; } = _ => "0.5";
 
+        /// <summary>Which tests its reports say were skipped.</summary>
+        public Func<string, bool> Skips { get; set; } = _ => false;
+
+        /// <summary>Which processes say how many tests they ran.</summary>
+        public Func<string, bool> Counts { get; set; } = _ => true;
+
+        /// <summary>Which processes print what the success pattern matches.</summary>
+        public Func<string, bool> Says { get; set; } = _ => true;
+
         public Func<string, string?> Written { get; set; } = report => report;
 
         public Func<string, Exception?> Throws { get; set; } = _ => null;
@@ -797,19 +883,19 @@ public sealed class ShardedTestsTests
                     await Task.Delay(Timeout.Infinite, cancellationToken);
                 }
 
-                foreach (var line in (IEnumerable<string>)["suite output", .. Lines(process)])
+                foreach (var line in (IEnumerable<string>)[Says(process) ? "suite output" : "nothing the pattern matches", .. Lines(process)])
                 {
                     request.OnOutputLine?.Invoke(line);
                 }
 
                 var reported = Reports(process, tests).ToList();
 
-                if (Program == Splitting.Program)
+                if (Program == Splitting.Program && Counts(process))
                 {
                     request.OnOutputLine?.Invoke($"ran {reported.Count} tests");
                 }
 
-                var cases = reported.Select(test => $"<testcase name=\"{System.Security.SecurityElement.Escape(test)}\"{(Times(test) is { } time ? $" time=\"{time}\"" : string.Empty)}/>\n");
+                var cases = reported.Select(test => $"<testcase name=\"{System.Security.SecurityElement.Escape(test)}\"{(Times(test) is { } time ? $" time=\"{time}\"" : string.Empty)}{(Skips(test) ? "><skipped/></testcase>" : "/>")}\n");
 
                 if (Written($"<testsuites>\n<testsuite name=\"all\">\n{string.Concat(cases)}</testsuite>\n</testsuites>\n") is { } report)
                 {

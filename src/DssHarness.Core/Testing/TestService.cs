@@ -521,7 +521,7 @@ public sealed class TestService(
             Duration = elapsed.Elapsed,
             CommandTime = took,
             Emulated = request.Emulated,
-            TestCount = Sum(processes.Select(process => CountFrom(counter, process.Phase.Output))),
+            TestCount = CountOf(counter, processes),
             Shards = split,
             KeptOnFailure = kept,
             Digest = digest,
@@ -543,22 +543,28 @@ public sealed class TestService(
         return new TestLegResult(reached, entry, standing?.LogFile ?? logFile, standing, comparison, contention, cores, command);
     }
 
-    /// <summary>How many tests the processes ran together; <see langword="null"/> where any of them did not say, or there are none.</summary>
-    private static int? Sum(IEnumerable<int?> counts)
+    /// <summary>
+    /// How many tests <paramref name="processes"/> report together; <see langword="null"/> where one whose tests ran did
+    /// not say, or none did. A runner that says nothing where none of its tests ran counts such tests for nothing, and so
+    /// they add nothing.
+    /// </summary>
+    private static int? CountOf(Regex? counter, IEnumerable<TestProcess> processes)
     {
-        var (sum, any) = (0, false);
+        int? sum = null;
 
-        foreach (var count in counts)
+        foreach (var process in processes)
         {
-            if (count is not { } ran)
+            if (CountFrom(counter, process.Phase.Output) is { } count)
+            {
+                sum = (sum ?? 0) + count;
+            }
+            else if (!process.NoneRan)
             {
                 return null;
             }
-
-            (sum, any) = (sum + ran, true);
         }
 
-        return any ? sum : null;
+        return sum;
     }
 
     /// <inheritdoc/>

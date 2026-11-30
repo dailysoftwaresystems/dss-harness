@@ -44,7 +44,8 @@ public interface ITestShardStrategy
 
     /// <summary>
     /// The runs that together run every test of <paramref name="units"/>, and no other test the leg's command chooses: one,
-    /// or as many as hold them all. Units that must run in one process are in one run.
+    /// or as many as hold them all. Units that must run in one process are in one run. A run whose tests are each skipped
+    /// or disabled exits as one that passed, its report naming them: the leg's whole run passes over them.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="listing">The listing they are of.</param>
@@ -60,7 +61,11 @@ public interface ITestShardStrategy
     /// <param name="run">The run, whole, with a directory of its own for its results.</param>
     ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run);
 
-    /// <summary>The name <paramref name="test"/> was listed by, of those it could have been (<see cref="ListedTest.Name"/>).</summary>
+    /// <summary>
+    /// The name <paramref name="test"/> was listed by, of those it could have been: a listed test's
+    /// (<see cref="ListedTest.Name"/>), or its unit's (<see cref="TestUnit.Name"/>) where the runner lists none of a unit's
+    /// tests, any of which then shows that the unit ran.
+    /// </summary>
     /// <param name="test">A test a run's report names.</param>
     IEnumerable<string> ListedAs(ReportedTest test);
 

@@ -32,6 +32,10 @@ namespace DssHarness.Core.Mutations;
 /// Whether its failure says no more than how its test ended: no message, or - where CTest wrote the case - the word its
 /// console says the end in (<c>Failed</c>, <c>Timeout</c>, <c>SEGFAULT</c>), which <paramref name="Outcome"/> holds.
 /// </param>
+/// <param name="Skipped">
+/// Whether nothing of its test ran, though <paramref name="Ran"/> may count it: it did not fail, and it holds a
+/// <c>skipped</c>, or its status is <c>notrun</c> or <c>disabled</c>, which is how CTest reports a disabled test.
+/// </param>
 public sealed record JUnitCase(
     string Id,
     bool Ran,
@@ -42,7 +46,8 @@ public sealed record JUnitCase(
     int? Line = null,
     string? Outcome = null,
     IReadOnlyList<string>? Output = null,
-    bool SaysOnlyHowItEnded = false)
+    bool SaysOnlyHowItEnded = false,
+    bool Skipped = false)
 {
     /// <summary>What its test printed, as the report holds it; empty where it holds none.</summary>
     public IReadOnlyList<string> Output { get; init; } = Output ?? [];
@@ -231,8 +236,10 @@ public sealed class JUnitReport
                 Id(@case),
                 !string.Equals((string?)@case.Attribute("status"), "notrun", StringComparison.Ordinal),
                 Red: false,
-                Time: SecondsIn(@case));
+                Time: SecondsIn(@case),
+                Skipped: (string?)@case.Attribute("status") is "notrun" or "disabled" || @case.Elements().Any(child => child.Name.LocalName == "skipped"));
         }
+
         // What the failure said: the runner's own summary of it where it gave one, else the first line of the detail
         // it wrote under it - which is a whole assertion's words, and more than a name to search a log for.
         var body = BodyOf(failed);

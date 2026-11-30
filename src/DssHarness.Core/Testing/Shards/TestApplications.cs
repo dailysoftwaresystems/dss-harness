@@ -19,8 +19,8 @@ namespace DssHarness.Core.Testing.Shards;
 /// that holds <c>-automated</c>, which lists as JSON too, by the same ids as long as it lists a theory's rows as the
 /// platform does (<c>-preEnumerateTheories</c>); it reads none of the platform's filters, so what they choose is told by
 /// the names the platform's plain listing shows. An id holds for the build that listed it, and <c>--filter-uid</c> keeps
-/// only those another filter chooses too, whichever kind it is. A file of arguments, named after <c>@</c>, takes any
-/// number of them, a line each.
+/// only those the command's other filters choose too. A file of arguments, named after <c>@</c>, takes any number of
+/// them, a line each.
 /// </remarks>
 internal static class TestApplications
 {
@@ -30,13 +30,13 @@ internal static class TestApplications
     /// <summary>What an application exits with where it is given none of its tests.</summary>
     public const int NoTests = 8;
 
-    /// <summary>What says the first platform that lists as JSON, to end a sentence that begins with what does not.</summary>
-    private const string ListsAsJson = "Microsoft.Testing.Platform 2.5";
+    /// <summary>The earliest platform measured to list as JSON, as a refusal names it.</summary>
+    private const string ListsAsJson = "Microsoft.Testing.Platform 2.5.1";
 
     /// <summary>The line an application's plain listing ends on.</summary>
     private static readonly Regex Found = LinearRegex.Compile(@"^Test discovery summary: found (?<count>\d+) test\(s\)");
 
-    /// <summary>The reports an application may write of each test, as each is asked for, the one more of them write first.</summary>
+    /// <summary>The reports an application may write of each test, as each is asked for: xUnit v3's own, then the platform's extension's.</summary>
     public static IReadOnlyList<string> Reports { get; } = ["--report-xunit-trx", "--report-trx"];
 
     /// <summary>The options that name a report's file, which every application of a leg would be given alike.</summary>

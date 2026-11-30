@@ -9,8 +9,8 @@ internal static class GivenText
     /// <summary>
     /// The most characters of a command line one run's choice of tests takes. Windows starts no command line longer than
     /// 32,767 characters, and <c>dotnet test</c> starts another that holds its filter again beside every assembly's path;
-    /// the rest is room for what stands beside the choice there. Measured with the .NET SDK 10.0.115, a filter of 32,300
-    /// characters was read whole, and with ctest 3.29.2 and 4.3.2 a pattern of 30,000.
+    /// the rest is room for what stands beside the choice there. Measured with the .NET SDK 10.0.115, a filter of about
+    /// 32,300 characters was read whole, and with ctest 3.29.2 and 4.3.2 a pattern of about 30,000.
     /// </summary>
     public const int Longest = 24_000;
 

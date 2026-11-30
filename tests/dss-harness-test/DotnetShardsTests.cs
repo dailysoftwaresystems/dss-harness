@@ -364,7 +364,7 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.Equal(
             $"The tests of '{Work}\\T\\release\\T.dll' could not be told apart by what each runs as: {why}. No test was run. "
-            + "Microsoft.Testing.Platform 2.5 lists them as JSON, which says it.",
+            + "Microsoft.Testing.Platform 2.5.1 lists them as JSON, which says it.",
             refused.Message);
     }
 
@@ -379,7 +379,7 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(
             $"'{Work}\\T\\release\\T.dll' cannot list its tests as JSON, which says the class each is of: it exited 5: Option '--list-tests' from "
             + "provider 'Platform command line provider' (UID: PlatformCommandLineProvider) expects no arguments. No test was run. "
-            + "Microsoft.Testing.Platform 2.5 can, and so can an xUnit v3 application's own runner.",
+            + "Microsoft.Testing.Platform 2.5.1 can, and so can an xUnit v3 application's own runner.",
             refused.Message);
 
         var classless = PlatformTests(

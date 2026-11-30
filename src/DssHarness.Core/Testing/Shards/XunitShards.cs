@@ -15,9 +15,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// </summary>
 /// <remarks>
 /// Measured of its own runner with xUnit v3 4.0.2 and 3.2.2. <c>-list full/json</c> lists what its arguments choose and
-/// runs none, a theory once for all its rows; <c>-id</c> keeps only tests that every other filter chooses too, whichever
-/// kind it is. Its file of arguments, named after <c>@@</c>, holds one a line and no comment, and is its whole command line
-/// or refused, so everything it is given is in the file. 4.0 says <c>-trx</c> goes with the next major version and takes
+/// runs none, a theory once for all its rows; <c>-id</c> keeps only tests that <c>-class</c>, or a query, chooses too. Its
+/// file of arguments, named after <c>@@</c>, holds one a line and no comment, and is its whole command line
+/// or refused, so everything it is given is in the file. 4.0.2 says <c>-trx</c> goes with the next major version and takes
 /// <c>-result-trx</c>, which 3.2.2 does not know. It exits 0 where it ran no test, which is caught by what it reported.
 /// </remarks>
 public sealed class XunitShards : ITestShardStrategy

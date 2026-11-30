@@ -102,6 +102,43 @@ public sealed class ShardsEndToEndTests
     }
 
     /// <summary>
+    /// A shard that holds nothing but a disabled test of ctest's passes, its test reported, as the whole run does: ctest
+    /// says it found no test there, and prints no summary for the success pattern to match. Where every test is disabled,
+    /// no shard shows that any ran, and the leg is red as its whole run is.
+    /// </summary>
+    [Fact]
+    public async Task AShardOfADisabledTestAlone_PassesWhereTheWholeRunDoes()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a real run of ctest", "cmake", "ctest");
+
+        using var temp = new TempDirectory();
+        var seeded = DefaultConfigFactory.Create([new DetectedProject("cmake", ".", "CMakeLists.txt")], harness.Platform.PlatformKey, harness.Platform.Processor);
+        const string off = "add_test(off \"cmake\" \"-E\" \"false\")\nset_tests_properties(off PROPERTIES DISABLED TRUE)\n";
+
+        await RepositoryAsync(temp, seeded.Projects.Single().Test!.All!);
+        temp.WriteFile(Path.Combine(Build(harness), "CTestTestfile.cmake"), $"{off}add_test(on \"cmake\" \"-E\" \"true\")\n");
+
+        var whole = await TestedAsync(temp, HarnessExit.Success, "*.xml");
+        var split = await TestedAsync(temp, HarnessExit.Success, "*.xml", "--shards", "2");
+        var alone = await TestedAsync(temp, HarnessExit.Success, "*.xml", "--shards", "2", "--shard", "1");
+
+        Assert.Equal(["off", "on"], whole.Reported);
+        Assert.Equal(whole.Reported, split.Reported);
+        Assert.Equal((2, 2, 2), Shards(split));
+        Assert.Equal((whole.Count, 1), (split.Count, whole.Count));
+        Assert.Equal(["off"], alone.Reported);
+
+        temp.WriteFile(Path.Combine(Build(harness), "CTestTestfile.cmake"), $"{off}{off.Replace("off", "dark", StringComparison.Ordinal)}");
+
+        var dark = await TestedAsync(temp, LegExit.Unwitnessed, "*.xml", "--shards", "2");
+
+        Assert.Equal(["dark", "off"], dark.Reported);
+        Assert.Equal("unwitnessed", dark.Leg.GetProperty("verdict").GetString());
+    }
+
+    /// <summary>
     /// On a machine that takes one process unit, the shards of two commands in two repositories, each with two legs at
     /// once, run one at a time - every test holds one file for itself as it runs, and fails where another has it - and both
     /// commands end: no leg, which holds its heavy slot while its shards wait, keeps another's from their turn.

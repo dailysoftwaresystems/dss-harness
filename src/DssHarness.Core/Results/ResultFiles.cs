@@ -94,7 +94,7 @@ public static class ResultFiles
                     {
                         var (_, name, owner) = Named(@case);
 
-                        each(new ReportedTest(name, owner, @case.Time));
+                        each(new ReportedTest(name, owner, @case.Time, !@case.Skipped));
                     });
 
                     return null;
@@ -289,7 +289,8 @@ public static class ResultFiles
     /// Every result of a TRX, named by the class and the method its test's definition says. The definitions stand after the
     /// results, and a result's own name is only how the test is shown - a name of its own, a theory's row - so each is held
     /// by its test's id until its definition is met; one whose definition never is, in a file cut short, is told by the
-    /// name it is shown by.
+    /// name it is shown by. One not run is <c>NotExecuted</c> - skipped - or <c>NotRunnable</c>, as Microsoft.Testing.Platform
+    /// writes one left for a run that asks for it.
     /// </summary>
     private static void TrxTests(XmlReader reader, Action<ReportedTest> each)
     {
@@ -316,7 +317,11 @@ public static class ResultFiles
                         waiting[id] = results = [];
                     }
 
-                    results.Add(new ReportedTest((string?)element.Attribute("testName") ?? string.Empty, null, SecondsOf(element)));
+                    results.Add(new ReportedTest(
+                        (string?)element.Attribute("testName") ?? string.Empty,
+                        null,
+                        SecondsOf(element),
+                        (string?)element.Attribute("outcome") is not ("NotExecuted" or "NotRunnable")));
                 }
                 else if (element.Elements().FirstOrDefault(child => child.Name.LocalName == "TestMethod") is { } method
                     && (string?)method.Attribute("name") is { Length: > 0 } name

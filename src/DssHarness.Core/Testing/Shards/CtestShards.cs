@@ -15,11 +15,13 @@ namespace DssHarness.Core.Testing.Shards;
 /// <para>
 /// Measured with ctest 4.3.2 and 3.29.2. <c>--tests-from-file</c> takes each name as it is, a line each - one that begins
 /// with a blank or a <c>#</c> among them - keeps only those the command's own <c>-R</c>, <c>-E</c>, <c>-L</c> and
-/// <c>-I</c> choose too, and passes over a name it does not know. A file it cannot read it exits 8 over, and a relative
-/// one it reads against its build directory. 3.29 is the first that takes it, and 3.29.2 passes over an option it does not
-/// know, so a ctest is asked which it is before it is given a file. One older is given <c>-R</c> with every name escaped,
+/// <c>-I</c> choose too, in its arguments and in a preset, the union of them where it asks for that, and passes over a name
+/// it does not know. A file it cannot read it exits 8 over, and a relative one it reads against its build directory.
+/// CMake's manual says 3.29 is the first that takes it, and 3.29.2 passes over an option it does not know, so a ctest is
+/// asked which it is before it is given a file. One older is given <c>-R</c> with every name escaped,
 /// after any other <c>-R</c>: of several, ctest keeps the last, and what is given was chosen by the one before it.
-/// <c>--rerun-failed</c> passes over the file altogether.
+/// <c>--rerun-failed</c> passes over the file altogether. Of several <c>--no-tests</c> it keeps the last too; where that
+/// is <c>ignore</c> and every test it is given is disabled, it exits 0, says nothing of them, and reports each.
 /// </para>
 /// <para>
 /// What ctest holds to only within one process keeps its tests in one shard: a fixture's, which it would set up again in
@@ -36,6 +38,7 @@ public sealed class CtestShards : ITestShardStrategy
     private const string FileOption = "--tests-from-file";
     private const string ReportOption = "--output-junit";
     private const string RerunFailed = "--rerun-failed";
+    private const string OfNoTests = "--no-tests=ignore";
 
     /// <summary>The first ctest that reads the names of the tests it runs from a file.</summary>
     private static readonly Version ReadsAFile = new(3, 29);
@@ -69,14 +72,6 @@ public sealed class CtestShards : ITestShardStrategy
         if (Ctest.RerunsFailed(tests.Command.Program, args))
         {
             return $"its args give '{RerunFailed}', with which ctest passes over the tests it is given and runs those that failed last";
-        }
-
-        if (Ctest.Unites(tests.Command.Program, args) || PresetFilters(tests).Filters?.Contains(CtestPresets.Union) == true)
-        {
-            return args.FirstOrDefault(argument => argument.StartsWith("--union", StringComparison.Ordinal) || argument.StartsWith("-U", StringComparison.Ordinal)) is { } union
-                ? $"its args give '{union}', beside which ctest runs more tests than the ones it is given"
-                : $"its test preset '{Ctest.PresetIn(tests.Command.Program, args)}' takes the union of what its filters choose, beside which "
-                    + "ctest runs more tests than the ones it is given";
         }
 
         if (Ctest.Values(args, [FileOption]).Values.Count > 0)
@@ -129,14 +124,16 @@ public sealed class CtestShards : ITestShardStrategy
             return [Reported(run.With(FileOption, run.Given))];
         }
 
-        if (PresetFilters(tests) is (var filters, var unread) && (unread is not null || filters?.Contains(Ctest.ByNamePresetFilter) == true))
+        // Why they are given by a pattern, and what would have them given in a file.
+        var (why, instead) = version < ReadsAFile
+            ? ($"ctest {version} reads no file of the tests it is given", $"Use ctest {ReadsAFile} or later, which does.")
+            : ("ctest reads no name of several lines from a file of the tests it is given", "Give it a name of one line.");
+
+        if (Widens(tests) is { } widens)
         {
             throw new HarnessException(
                 HarnessExit.Refused,
-                $"ctest {version} reads no file of the tests it is given, and test preset "
-                + $"'{Ctest.PresetIn(tests.Command.Program, tests.Command.Arguments)}' "
-                + (unread is null ? "chooses them by name itself" : $"could not be read to say whether it chooses them by name itself: {unread}")
-                + $", beside which a pattern of them may not choose them. Nothing of them was run. Use ctest {ReadsAFile} or later, which reads a file.");
+                $"{why}, and {widens}, beside which a pattern of them may choose others. Nothing of them was run. {instead}");
         }
 
         const string begins = "^(", ends = ")$";
@@ -151,9 +148,9 @@ public sealed class CtestShards : ITestShardStrategy
         {
             throw new HarnessException(
                 HarnessExit.Refused,
-                (tooLong!.Count == 1 ? "The name of one of the leg's tests is" : $"{tooLong.Count} of the leg's tests must run in one ctest, and their names are")
-                + $" longer than one command line holds: ctest {version} reads no file of them. Nothing of them was run. "
-                + $"Use ctest {ReadsAFile} or later, which does.");
+                $"{why}, and "
+                + (tooLong!.Count == 1 ? "the name of one of them is" : $"the names of {tooLong.Count} of them, which must run in one ctest, are")
+                + $" longer than one command line holds. Nothing of them was run. {instead}");
         }
 
         return [.. runs.Select(run => Reported(next().With(Ctest.FilterArg, begins + string.Join('|', run.SelectMany(group => group)) + ends)))];
@@ -171,15 +168,41 @@ public sealed class CtestShards : ITestShardStrategy
         return [test.Full];
     }
 
-    /// <summary><paramref name="run"/>, reporting each test into its own results directory, where its command does not already.</summary>
+    /// <summary>
+    /// <paramref name="run"/>, reporting each test into its own results directory where its command does not already, and
+    /// failing over no tests never: ctest counts a disabled one as none, so a shard that holds nothing else would fail
+    /// where the whole run passes. Its report still names each, and what it was given and did not report is red.
+    /// </summary>
     private static ShardRun Reported(ShardRun run)
-        => Ctest.Values(run.Command.Arguments, [ReportOption]).Values.Count > 0 ? run : run.With(ReportOption, Path.Combine(run.Results, ReportName));
+        => (Ctest.Values(run.Command.Arguments, [ReportOption]).Values.Count > 0 ? run : run.With(ReportOption, Path.Combine(run.Results, ReportName)))
+            .With(OfNoTests);
 
-    /// <summary>What the test preset the command names filters by, or why it could not be read; neither where it names none.</summary>
-    private static (IReadOnlySet<string>? Filters, string? Unread) PresetFilters(SplitTests tests)
-        => Ctest.PresetIn(tests.Command.Program, tests.Command.Arguments) is { } preset
-            ? CtestPresets.FiltersOf(tests.Files, tests.Start, preset)
-            : (null, null);
+    /// <summary>
+    /// What in the leg's command may have ctest choose other tests than a pattern after it does, as no file does; null
+    /// where nothing would.
+    /// </summary>
+    private static string? Widens(SplitTests tests)
+    {
+        var (program, args) = (tests.Command.Program, tests.Command.Arguments);
+
+        if (Ctest.Unites(program, args))
+        {
+            return $"its args give '{args.First(argument => Ctest.Unites(program, [argument]))}'";
+        }
+
+        if (Ctest.PresetIn(program, args) is not { } preset)
+        {
+            return null;
+        }
+
+        return CtestPresets.FiltersOf(tests.Files, tests.Start, preset) switch
+        {
+            (_, { } unread) => $"its test preset '{preset}' cannot be read to say what it chooses, for {unread}",
+            ({ } filters, _) when filters.Contains(CtestPresets.Union) => $"its test preset '{preset}' takes the union of what its filters choose",
+            ({ } filters, _) when filters.Contains(Ctest.ByNamePresetFilter) => $"its test preset '{preset}' chooses tests by name itself",
+            _ => null,
+        };
+    }
 
     /// <summary>Which ctest the leg's tests run on.</summary>
     private static async Task<Version> VersionAsync(SplitTests tests, CancellationToken cancellationToken)

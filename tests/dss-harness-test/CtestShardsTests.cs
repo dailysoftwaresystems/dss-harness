@@ -112,7 +112,8 @@ public sealed class CtestShardsTests : IDisposable
 
     /// <summary>
     /// ctest 3.29 and later is given the names in a file, each as it is and on a line of its own, whole as ctest reads a
-    /// relative one against its build directory; and its report is written into the run's results directory.
+    /// relative one against its build directory; and its report is written into the run's results directory. It is told last,
+    /// as it keeps the last it is told, to fail over no tests: it counts a disabled one as none, and the report names it.
     /// </summary>
     [Theory]
     [InlineData("4.3.2")]
@@ -122,7 +123,12 @@ public sealed class CtestShardsTests : IDisposable
         var run = Assert.Single(Give(version, Unit("#hash"), Unit("  led"), Unit("né 你好")));
 
         Assert.Equal(
-            ["--test-dir", "b", "-L", "net", "--tests-from-file", run.Given, "--output-junit", Path.Combine(run.Results, CtestShards.ReportName)],
+            [
+                "--test-dir", "b", "-L", "net",
+                "--tests-from-file", run.Given,
+                "--output-junit", Path.Combine(run.Results, CtestShards.ReportName),
+                "--no-tests=ignore",
+            ],
             run.Command.Arguments);
         Assert.True(Path.IsPathFullyQualified(run.Given));
         Assert.Equal("#hash\n  led\nné 你好\n", File.ReadAllText(run.Given));
@@ -135,9 +141,17 @@ public sealed class CtestShardsTests : IDisposable
     /// </summary>
     [Fact]
     public void An_older_ctest_is_given_a_pattern()
-        => Assert.Equal(
-            ["-R", """^(a b \(c\) \[d\]\.\*\+\?\^\$\||back\\slash|plain\-er)$"""],
-            Assert.Single(Give("3.28.3", Unit("a b (c) [d].*+?^$|"), Unit("back\\slash"), Unit("plain-er"))).Command.Arguments.Skip(4).Take(2));
+    {
+        var run = Assert.Single(Give("3.28.3", Unit("a b (c) [d].*+?^$|"), Unit("back\\slash"), Unit("plain-er")));
+
+        Assert.Equal(
+            [
+                "-R", """^(a b \(c\) \[d\]\.\*\+\?\^\$\||back\\slash|plain\-er)$""",
+                "--output-junit", Path.Combine(run.Results, CtestShards.ReportName),
+                "--no-tests=ignore",
+            ],
+            run.Command.Arguments.Skip(4));
+    }
 
     /// <summary>
     /// More names than one pattern holds are given over several runs, every one of them once, and those that must run in
@@ -166,9 +180,59 @@ public sealed class CtestShardsTests : IDisposable
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.Equal(
-            "900 of the leg's tests must run in one ctest, and their names are longer than one command line holds: ctest 3.28.3 reads "
-            + "no file of them. Nothing of them was run. Use ctest 3.29 or later, which does.",
+            "ctest 3.28.3 reads no file of the tests it is given, and the names of 900 of them, which must run in one ctest, are longer "
+            + "than one command line holds. Nothing of them was run. Use ctest 3.29 or later, which does.",
             refused.Message);
+        Assert.Equal(
+            "ctest reads no name of several lines from a file of the tests it is given, and the name of one of them is longer than "
+            + "one command line holds. Nothing of them was run. Give it a name of one line.",
+            Assert.Throws<HarnessException>(() => Give("4.3.2", Unit(new string('x', GivenText.Longest) + "\nmore"))).Message);
+    }
+
+    /// <summary>
+    /// A file narrows what the leg's command chooses however it chooses it, and a pattern does not: beside a union of its
+    /// filters ctest runs more, and a preset that chooses by name is not overruled by it. So a ctest that reads a file is
+    /// given one there too, and one that does not is refused, as is a name no file holds.
+    /// </summary>
+    [Theory]
+    [InlineData("--union|1", "its args give '--union'")]
+    [InlineData("-U|1", "its args give '-U'")]
+    [InlineData("--preset|union", "its test preset 'union' takes the union of what its filters choose")]
+    [InlineData("--preset=named", "its test preset 'named' chooses tests by name itself")]
+    [InlineData("--preset|none", "its test preset 'none' cannot be read to say what it chooses, for no test preset 'none' is in the preset files in '{0}'")]
+    public void Where_a_pattern_would_not_narrow_the_commands_choice_only_a_file_is_given(string args, string why)
+    {
+        _temp.WriteFile(
+            "CMakePresets.json",
+            """
+            {"version": 6, "testPresets": [
+              {"name": "union", "filter": {"include": {"useUnion": true, "label": "net"}}},
+              {"name": "named", "filter": {"include": {"name": "a"}}}
+            ]}
+            """);
+
+        var tests = Tests(Unasked, _ => args.Split('|'));
+
+        Assert.Null(_strategy.Problem(tests));
+        Assert.Contains("--tests-from-file", Assert.Single(Given("3.29.0", "a")).Command.Arguments);
+
+        var old = Assert.Throws<HarnessException>(() => Given("3.28.3", "a"));
+        var lines = Assert.Throws<HarnessException>(() => Given("4.3.2", "two\nlines"));
+
+        Assert.Equal((HarnessExit.Refused, HarnessExit.Refused), (old.ExitCode, lines.ExitCode));
+        Assert.Equal(
+            $"ctest 3.28.3 reads no file of the tests it is given, and {Why()}, beside which a pattern of them may choose others. "
+            + "Nothing of them was run. Use ctest 3.29 or later, which does.",
+            old.Message);
+        Assert.Equal(
+            $"ctest reads no name of several lines from a file of the tests it is given, and {Why()}, beside which a pattern of them "
+            + "may choose others. Nothing of them was run. Give it a name of one line.",
+            lines.Message);
+
+        string Why() => string.Format(null, why, _temp.Path);
+
+        IReadOnlyList<ShardRun> Given(string version, string name)
+            => _strategy.Give(tests, new TestListing([], version), [Unit(name)], Shards.Next(tests));
     }
 
     /// <summary>A ctest that does not say which it is is refused, rather than given what it might pass over.</summary>
@@ -201,6 +265,7 @@ public sealed class CtestShardsTests : IDisposable
 
         Assert.Null(_strategy.Problem(tests));
         Assert.Single(run.Command.Arguments, argument => argument.StartsWith("--output-junit", StringComparison.Ordinal));
+        Assert.Equal("--no-tests=ignore", run.Command.Arguments[^1]);
     }
 
     /// <summary>
@@ -209,7 +274,6 @@ public sealed class CtestShardsTests : IDisposable
     /// </summary>
     [Theory]
     [InlineData("--rerun-failed", "its args give '--rerun-failed', with which ctest passes over the tests it is given and runs those that failed last")]
-    [InlineData("--union", "its args give '--union', beside which ctest runs more tests than the ones it is given")]
     [InlineData("--tests-from-file=mine.txt", "its args give '--tests-from-file', which is how each shard is given its tests, and ctest takes it once")]
     [InlineData("--output-junit=/elsewhere/r.xml", "its args write the report every shard is read by to '/elsewhere/r.xml', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
     public void What_would_break_the_shards_is_refused(string argument, string problem)
