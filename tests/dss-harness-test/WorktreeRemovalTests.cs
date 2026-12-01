@@ -1397,6 +1397,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     /// <summary>Runs before each question of what git would store for a tree's files, with the paths asked for.</summary>
     public Action<IReadOnlyList<string>>? BeforeListStagedIds { get; init; }
 
+    /// <summary>Runs before each question of which paths git ignores, with the paths asked about.</summary>
+    public Action<IReadOnlyList<string>>? BeforeFindIgnored { get; init; }
+
     /// <summary>Runs before each read of blobs' bytes, with the objects asked for.</summary>
     public Action<IReadOnlyList<string>>? BeforeReadBlobs { get; init; }
 
@@ -1729,7 +1732,10 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         });
 
     public Task<IReadOnlySet<string>> FindIgnoredAsync(string directory, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
-        => Call(() => inner.FindIgnoredAsync(directory, paths, Token(cancellationToken)));
+    {
+        BeforeFindIgnored?.Invoke(paths);
+        return Call(() => inner.FindIgnoredAsync(directory, paths, Token(cancellationToken)));
+    }
 
     public Task<string?> ResolveCommitAsync(string directory, string reference, CancellationToken cancellationToken = default)
         => Call(() => ResolveCommitFails?.Invoke(directory, reference) == true

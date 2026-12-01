@@ -379,6 +379,11 @@ public sealed class CodebaseGraphChangesTests
         Assert.True(await MayBeOthersAsync(one, two, new CodeFileSide.Unread("it could not be read")));
         Assert.Equal("1", string.Concat(read));
 
+        // Nor is the other read once what the change made is found no text.
+        read.Clear();
+        Assert.True(await MayBeOthersAsync(blob, two, Absent('3')));
+        Assert.Equal("2", string.Concat(read));
+
         read.Clear();
         Assert.True(await MayBeOthersAsync(blob, Copied("ONE\ntwo\nthree\n"), Absent('3')));
         Assert.Equal("3", string.Concat(read));
@@ -538,6 +543,10 @@ public sealed class CodebaseGraphChangesTests
         static string Sum(int first, int last) => $"    public static int Sum(int more)\n    {{\n        var first = {first};\n        var middle = more;\n        var last = {last};\n        return first + middle + last;\n    }}\n";
         static string Code(params string[] members) => $"public static class Two\n{{\n{string.Concat(members)}}}\n";
         static string Inner(string based, int made) => $"    public sealed class Inner : {based}\n    {{\n        public int Made() => {made};\n    }}\n";
+        static string Grown(bool first, string after = "") => Inner("A", 1).Replace(
+            "        public int Made() => 1;\n",
+            first ? "        public int Extra() => 3;\n        public int Made() => 1;\n" : $"        public int Made() => 1;\n        public int Extra() => 3;\n{after}",
+            StringComparison.Ordinal);
 
         const string Other = "    public static int Other() => 0;\n";
 
@@ -565,6 +574,9 @@ public sealed class CodebaseGraphChangesTests
         // What one declares inside it.
         Assert.Equal("Two.Inner", (await MayBeOthersAsync(Code(Inner("A", 1)), Code(Inner("B", 2)), Code(Inner("B", 1)))).MayBeOthers);
         Assert.Equal("Two.Inner.Made", (await MayBeOthersAsync(Code(Inner("A", 1)), Code(Inner("B", 2)), Code(Inner("A", 2)))).MayBeOthers);
+
+        // One both declare inside it, each at its own place, is no piece of it: its own line beside the one's stands apart.
+        Assert.Equal("Two.Inner.Extra", (await MayBeOthersAsync(Code(Inner("A", 1)), Code(Grown(first: false, "        // Its own line.\n")), Code(Grown(first: true)))).MayBeOthers);
     }
 
     /// <summary>What of the change of a source file may be another's: its declarations by their names, and its own.</summary>

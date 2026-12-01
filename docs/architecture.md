@@ -5362,7 +5362,9 @@ attributes and never the agent's - all of them asked of git at once (`IGitClient
 each it cannot write why, so one costs no other its side and, however many fail, the git processes are the same few. A
 tree's file is opened once, from its directory held from the tree's root with no link on the way (`UnfollowedFiles`),
 hashed as it is written and taken only as it was weighed; the graph compares that copy, gone with the question where it
-is not kept, and never the tree's file. Each content is one plain file,
+is not kept, and never the tree's file. Below a link a tree holds nothing, whatever the link leads to: nothing looks a
+path there up, and no git command is given one to read from the tree, for git looks through a junction
+(`UnfollowedFiles.IsBelowLink`). Each content is one plain file,
 `changes/contents/<sha256>` (`OrchestratorLayout.OwnContentFile`, through `KeptContents`), written before the record that
 names it and never again while it holds its bytes: a fold's cost is of what it changed, and it opens no record and no
 content but its own. The record says beside each digest whether it is a file that can be run, where the platform keeps

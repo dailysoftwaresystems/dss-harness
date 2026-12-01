@@ -514,7 +514,8 @@ public sealed class ItemChangesTests
     /// would have, for another may have folded the same - or left something else there; where what it wrote down is gone, does
     /// not read, or says it recorded what both trees hold as shared, as one after it may have; where its record is gone, or
     /// told other sides; where the main tree moved on from it; nor where another fold may have changed the path since, a
-    /// command run by hand took it, or a step took this agent's change of it. What another agent's refresh takes is none of it.
+    /// command run by hand took it, or a step took this agent's change of it. What another agent's refresh takes is none of it,
+    /// and neither is another agent's fold of other paths since.
     /// </summary>
     /// <param name="what">What is so of the fold, or came since.</param>
     /// <param name="known">Whether the item is still known to have made what its agent holds.</param>
@@ -522,10 +523,12 @@ public sealed class ItemChangesTests
     [InlineData("nothing", true)]
     [InlineData("taken by hand before", true)]
     [InlineData("taken from another agent", true)]
+    [InlineData("folded elsewhere by another agent", true)]
     [InlineData("never written", false)]
     [InlineData("written otherwise", false)]
     [InlineData("written down no more", false)]
     [InlineData("written down unread", false)]
+    [InlineData("written down unread by the next", false)]
     [InlineData("shared", false)]
     [InlineData("shared by the next", false)]
     [InlineData("told nothing", false)]
@@ -533,6 +536,7 @@ public sealed class ItemChangesTests
     [InlineData("the main tree moved", false)]
     [InlineData("folded again", false)]
     [InlineData("maybe folded again", false)]
+    [InlineData("maybe folded again, then settled", false)]
     [InlineData("taken by hand", false)]
     [InlineData("taken by a step", false)]
     public async Task WhatAFoldCutOffWrote_IsToldAgainAsItsChange_OnlyWhereEveryRecordSaysSo(string what, bool known)
@@ -579,6 +583,11 @@ public sealed class ItemChangesTests
                 File.AppendAllText(kit.Layout.FoldWritesFile(next), FlowFoldWrite.LineOf(new FlowFoldWrite(null, null, Shared: true)) + "\n");
                 break;
 
+            case "written down unread by the next":
+                var unread = await CutOffAsync(kit, items, $"{ItemSteps.One}.refold", "a1", "src/Planner.cs");
+                File.AppendAllText(kit.Layout.FoldWritesFile(unread), "{}\n");
+                break;
+
             case "told nothing":
                 File.Delete(kit.Layout.OwnChangesFile(first));
                 break;
@@ -592,14 +601,21 @@ public sealed class ItemChangesTests
                 OrchestrationKit.Write(kit.Main, "a.txt", "three\n");
                 break;
 
-            case "folded again" or "maybe folded again":
+            case "folded again" or "maybe folded again" or "maybe folded again, then settled":
                 var theirs = await items.AgentAsync(ItemSteps.Two, "a2");
                 Assert.Equal("two\n", OrchestrationKit.Read(theirs, "a.txt"));
                 Edit(theirs, "a.txt", ("two", "three"));
 
-                if (what == "maybe folded again")
+                if (what != "folded again")
                 {
                     _ = await CutOffAsync(kit, items, $"{ItemSteps.Two}.fold", "a2");
+
+                    // Settled from the tree, which holds what it held before: only the tree says the fold did not change it.
+                    if (what == "maybe folded again, then settled")
+                    {
+                        _ = await ledger.SettleInterruptedAsync(kit.Layout, kit.Main, $"{ItemSteps.Two}.fold", Token);
+                    }
+
                     break;
                 }
 
@@ -619,6 +635,12 @@ public sealed class ItemChangesTests
             case "taken from another agent":
                 _ = ledger.Move(kit.Layout, $"{ItemSteps.Two}.catch-up", "a2", ["a.txt"], told: null);
                 break;
+
+            case "folded elsewhere by another agent":
+                var elsewhere = await items.AgentAsync(ItemSteps.Two, "a2");
+                Edit(elsewhere, "b.txt", ("two", "three"));
+                await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+                break;
         }
 
         var changes = await items.ChangesAsync(ItemSteps.One, sides: true);
@@ -627,7 +649,7 @@ public sealed class ItemChangesTests
         Assert.Equal(known, Assert.Single(changes.Sides, sides => sides is { Path: "a.txt", Fold: null }).OwnerKnown);
 
         // What the main tree does not hold is the agent's alone, whatever became of the fold.
-        Assert.True(Assert.Single(changes.Declarations, node => node is { Name: "Planner.Rank", Fold: null }).OwnerKnown || what == "shared by the next");
+        Assert.True(Assert.Single(changes.Declarations, node => node is { Name: "Planner.Rank", Fold: null }).OwnerKnown || what is "shared by the next" or "written down unread by the next");
         Assert.All(changes.Files.Where(file => file.Fold is not null), file => Assert.True(file.OwnerKnown));
     }
 

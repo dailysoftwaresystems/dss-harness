@@ -1067,11 +1067,12 @@ public sealed class FoldLedgerTests
         var ledger = new FoldLedger(store, disk, new ManualClock(At));
         var shared = new FlowFoldWrite(null, null, Shared: true);
         Directory.CreateDirectory(Path.GetDirectoryName(layout.FoldWritesFile("f1"))!);
-        File.WriteAllText(layout.FoldWritesFile("f1"), "left by no fold of this ledger\n");
+        var left = FlowFoldWrite.LineOf(new FlowFoldWrite("stale.txt", null)) + "\n";
+        File.WriteAllText(layout.FoldWritesFile("f1"), left);
 
         using (var writes = ledger.WritesOf(layout, "f1"))
         {
-            Assert.Equal("left by no fold of this ledger\n", File.ReadAllText(layout.FoldWritesFile("f1")));
+            Assert.Equal(left, File.ReadAllText(layout.FoldWritesFile("f1")));
 
             writes.Wrote("a.txt", Digest);
             Assert.Equal([new FlowFoldWrite("a.txt", Digest)], store.ReadFoldWrites(layout, "f1"));
@@ -1101,12 +1102,19 @@ public sealed class FoldLedgerTests
 
         Assert.Equal([new FlowFoldWrite("a.txt", Digest), shared], store.ReadFoldWrites(layout, "f3"));
 
-        // Where not even its log can be opened.
+        // Where not even its log can be opened, as another process holds it or as this user may not write there.
         var held = new OrchestrationStore(new Held(harness.FileSystem, layout.FoldWritesFile("f4")), harness.Output);
 
         using var unopened = new FoldWrites(held, layout, "f4");
         unopened.Wrote("a.txt", Digest);
         Assert.Equal(Held.Why, Assert.Throws<IOException>(unopened.Sharing).Message);
+
+        var denied = new OrchestrationStore(new Held(harness.FileSystem, layout.FoldWritesFile("f5"), denied: true), harness.Output);
+
+        using var forbidden = new FoldWrites(denied, layout, "f5");
+        forbidden.Wrote("a.txt", Digest);
+        Assert.Equal(Held.Why, Assert.Throws<UnauthorizedAccessException>(forbidden.Sharing).Message);
+        Assert.False(File.Exists(layout.FoldWritesFile("f5")));
     }
 
     /// <summary>
@@ -1294,6 +1302,43 @@ public sealed class FoldLedgerTests
         var held = await Assert.ThrowsAsync<HarnessException>(() => sessions.CreateAsync(layout, definition, () => ChildSweep.None, FlowService.RunCommand, FlowSessionsTests.InputGround(layout), wantedName: "third", cancellationToken: Token));
 
         Assert.Contains("run 'r1' of this repository is unfinished (stopped; 1 fold in its ledger not yet committed)", held.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A stopped run's fold of a path that lies below a link in the main tree now - its directory turned into one, leading
+    /// where the rules ignore the very file - is never asked of git, which would read those rules through the link: the
+    /// tree holds nothing there, and HEAD holds nothing there either, so the run holds nothing in the tree.
+    /// </summary>
+    [Fact]
+    public async Task ARunsFoldBelowALinkNow_IsNeverAskedOfGitWhetherItIsIgnored()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "base\n");
+        _ = await harness.RunGitAsync(temp.Path, ["add", "--", "a.txt"], Token);
+        _ = await harness.RunGitAsync(temp.Path, ["commit", "--quiet", "-m", "a base"], Token);
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var asked = new List<string>();
+        var git = new InterceptingGitClient(harness.GitClient) { BeforeFindIgnored = asked.AddRange };
+        var sessions = new FlowSessions(harness.OrchestrationStore, harness.FileSystem, harness.Identity, git, harness.Platform);
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", "name: flow\nsteps:\n  - name: one\n    type: orient\n");
+        var (other, _) = await sessions.CreateAsync(layout, definition, () => ChildSweep.None, FlowService.RunCommand, FlowSessionsTests.InputGround(layout), cancellationToken: Token);
+        new FlowRunOwner(harness.OrchestrationStore, harness.Identity).Release(other);
+        harness.OrchestrationStore.WriteFlow(other, new FlowFile(1, other.Name, "flow", Digest, new Dictionary<string, string>(), "Stopped", new FlowBudgetRecord(0, 0, 0), 0, [], [], At));
+        var ledger = new FoldLedger(harness.OrchestrationStore, harness.FileSystem, TimeProvider.System);
+        var id = await ledger.IntendAsync(other, temp.Path, "one", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["docs/x.md"] }, FlowOwnChanges.None, Token);
+        OrchestrationKit.Write(temp.Path, "docs/x.md", "folded\n");
+        await OrchestrationKit.WrittenAsync(ledger, other, temp.Path, id);
+        ledger.Settle(other, id, HarnessExit.Success);
+        Directory.Delete(Path.Combine(temp.Path, "docs"), recursive: true);
+        OrchestrationKit.Write(elsewhere.Path, "x.md", "folded\n");
+        OrchestrationKit.Write(elsewhere.Path, ".gitignore", "x.md\n");
+        TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(temp.Path, "docs"), elsewhere.Path));
+
+        Assert.Equal("second", (await sessions.CreateAsync(layout, definition, () => ChildSweep.None, FlowService.RunCommand, FlowSessionsTests.InputGround(layout), wantedName: "second", cancellationToken: Token)).Run.Name);
+        Assert.Empty(asked);
     }
 
     /// <summary>

@@ -1849,8 +1849,9 @@ public sealed class AgentServiceTests
 
     /// <summary>
     /// What the main tree holds below a link of its own is never handed to an agent as the tree's. A junction, which git
-    /// looks through, refuses a refresh, a seeding and the making of an agent before anything is written, named itself,
-    /// and its files are no deletion; once it is committed past, or out of the paths refreshed, it stops nothing.
+    /// looks through, refuses a refresh, a seeding and the making of an agent before anything is written, named itself
+    /// once however many of its files git sees changed, and its files are no deletion; once it is committed past, or out
+    /// of the paths refreshed, it stops nothing.
     /// </summary>
     [Fact]
     public async Task WhatTheMainTreeHoldsBelowAJunction_IsNeitherHandedNorDeleted_AndTheJunctionIsNamed()
@@ -1863,6 +1864,7 @@ public sealed class AgentServiceTests
         var worktree = await kit.CreateAgentAsync("ag");
         OrchestrationKit.Write(kit.Main, "a.txt", "one\nmoved\n");
         OrchestrationKit.Write(elsewhere.Path, "x.md", "x\nthrough the junction\n");
+        OrchestrationKit.Write(elsewhere.Path, "z.md", "z, new through the junction\n");
         Directory.Delete(Path.Combine(kit.Main, "docs"), recursive: true);
         TestLinks.Junction(Path.Combine(kit.Main, "docs"), elsewhere.Path);
         var files = new LooksThrough(kit.Harness.FileSystem, Path.Combine(kit.Main, "docs"));
@@ -1886,7 +1888,36 @@ public sealed class AgentServiceTests
 
         Assert.True(committed.Succeeded, OrchestrationKit.Describe(committed));
         Assert.Equal("x\n", OrchestrationKit.Read(worktree, "docs/x.md"));
+        Assert.False(File.Exists(Path.Combine(worktree, "docs", "z.md")), "A file git sees through the junction was handed to the agent.");
         Assert.Empty(files.Looked);
+    }
+
+    /// <summary>
+    /// Below a symbolic link of the main tree's it holds nothing, as git has it, which looks beyond none: once the link is
+    /// committed, the file the agent holds below it is a deletion handed to it, and the link itself is named and not
+    /// handed. Nothing looks below the link, and nothing it leads to is written.
+    /// </summary>
+    [Fact]
+    public async Task WhatTheMainTreeHoldsBelowASymbolicLink_IsNothing_SoTheAgentsFileThereIsADeletionHanded()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(elsewhere.Path, "x.md", "x\n");
+        Directory.Delete(Path.Combine(kit.Main, "docs"), recursive: true);
+        TestLinks.OrSkip(() => Directory.CreateSymbolicLink(Path.Combine(kit.Main, "docs"), elsewhere.Path));
+        await kit.Harness.CommitAllAsync(kit.Main, "the directory is a symbolic link now", Token);
+        var files = new LooksThrough(kit.Harness.FileSystem, Path.Combine(kit.Main, "docs"));
+        var agents = kit.Harness.Agents(files, kit.Harness.AnchorRegistryService);
+
+        var refreshed = await agents.RefreshAsync(kit.Main, "o1", "ag", new RefreshRequest { All = true }, apply: true, Token);
+
+        Assert.True(refreshed.Succeeded, OrchestrationKit.Describe(refreshed));
+        Assert.False(File.Exists(Path.Combine(worktree, "docs", "x.md")), "The agent's file below what is a symbolic link in the main tree was kept.");
+        Assert.Contains("docs/x.md", kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "ag")!.Absent!);
+        Assert.Empty(files.Looked);
+        Assert.Equal("x\n", OrchestrationKit.Read(elsewhere.Path, "x.md"));
     }
 
     /// <summary>

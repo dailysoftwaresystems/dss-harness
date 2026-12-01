@@ -38,10 +38,11 @@ internal static class ToldAgain
         Func<FlowOwnChanges?> told)
     {
         // Each fold of the agent's that was cut off since one last began to record what both trees hold as shared, with
-        // what it wrote and what it told. Nothing is read where its last went through.
+        // what it wrote and what it told - one that never began to write wrote nothing down, and tells nothing again.
+        // Nothing is read of one that went through, which began to record it, nor of any before it.
         var cutOff = new Dictionary<string, (IReadOnlyDictionary<string, string?> Wrote, IReadOnlyDictionary<string, FlowOwnPath> Told)>(StringComparer.Ordinal);
 
-        foreach (var fold in Enumerable.Reverse(ledger?.Folds ?? []).Where(fold => fold.Agent == agent && fold.Began == true))
+        foreach (var fold in Enumerable.Reverse(ledger?.Folds ?? []).Where(fold => fold.Agent == agent))
         {
             if (fold.State == FlowFoldEntry.Applied || WroteUnshared(store, layout, fold.Id) is not { } wrote)
             {

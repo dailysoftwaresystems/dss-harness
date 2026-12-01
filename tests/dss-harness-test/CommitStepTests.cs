@@ -506,6 +506,41 @@ public sealed class CommitStepTests
     }
 
     /// <summary>
+    /// A staged set an attempt before left - a fold's deletion, cut off after its commit was made - whose directory is a
+    /// link now, to one that holds a file of that name, is settled as committed: below a link the main tree holds no file,
+    /// as the set staged, and HEAD holds none, whatever the link leads to. Nothing looks it up through the link.
+    /// </summary>
+    [Fact]
+    public async Task ASetLeftStaged_OfADeletionBelowALinkNow_IsCommitted_AndNothingLooksThroughTheLink()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var ledger = Ledger(kit);
+        var fold = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Deleted = ["docs/x.md"] }, FlowOwnChanges.None, Token);
+        File.Delete(Path.Combine(kit.Main, "docs", "x.md"));
+        await OrchestrationKit.WrittenAsync(ledger, kit.Layout, kit.Main, fold);
+        ledger.Settle(kit.Layout, fold, HarnessExit.Success);
+        var id = ledger.Staging(kit.Layout, "commit", 1, await HeadAsync(kit), [new FlowCommitPath("docs/x.md", null)], [fold]);
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-am", "the commit the crash cut off");
+        var made = await HeadAsync(kit);
+        Directory.Delete(Path.Combine(kit.Main, "docs"), recursive: true);
+        OrchestrationKit.Write(elsewhere.Path, "x.md", "x\n");
+        TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(kit.Main, "docs"), elsewhere.Path));
+        var files = new LooksThrough(kit.Harness.FileSystem, Path.Combine(kit.Main, "docs"));
+
+        var ended = await Runner(kit, fileSystem: files).RunAsync(Run(kit, Step(), "fold", attempt: 2), Token);
+
+        Assert.Equal($$"""{"committed":true,"sha":"{{made}}","paths":["docs/x.md"],"ignored":[]}""", ended.Output!.ToJsonString());
+
+        var file = kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!;
+
+        Assert.Equal((id, FlowCommitEntry.Committed, made), (Assert.Single(file.Commits).Id, file.Commits[0].State, file.Commits[0].Sha));
+        Assert.Empty(files.Looked);
+        Assert.Equal("x\n", OrchestrationKit.Read(elsewhere.Path, "x.md"));
+    }
+
+    /// <summary>
     /// A path committed by hand after a person changed it holds as HEAD does and not what the folds found there: HEAD took
     /// it, as the refusal's remedy says. One whose fold's change was undone - put back as it was - still refuses, and so
     /// does one edited and not committed.

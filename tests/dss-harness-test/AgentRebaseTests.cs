@@ -2095,6 +2095,46 @@ public sealed class AgentRebaseTests
         Assert.Equal(from, await HeadAsync(worktree));
     }
 
+    /// <summary>
+    /// A file the move takes whose directory the agent's session turns into a link after it was weighed is no file of the
+    /// worktree's any more, though the link leads to the very file that was weighed: the move stops before git writes
+    /// anything, exit 21, naming it, and nothing is written through the link.
+    /// </summary>
+    [Fact]
+    public async Task AFileWhoseDirectoryTheAgentsSessionMakesALinkAfterItWasWeighed_StopsTheMove_AndNothingIsWrittenThroughIt()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        var from = kit.Record("ag").Base!;
+        OrchestrationKit.Write(kit.Main, "docs/x.md", "x\nmoved\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "between waves", Token);
+        var to = await HeadAsync(kit.Main);
+        OrchestrationKit.Write(outside.Path, "x.md", "x\n");
+
+        // Once the move is weighed under its hold, and before git writes anything, the session makes the directory a link
+        // to a copy of what was weighed there.
+        var agents = kit.Harness.Agents(
+            new WrittenMeanwhileFileSystem(kit.Harness.FileSystem, kit.Layout.AgentRecordFile("ag"), "\"moving\"", () =>
+            {
+                Directory.Delete(Path.Combine(worktree, "docs"), recursive: true);
+                TestLinks.DirectoryLink(Path.Combine(worktree, "docs"), outside.Path);
+            }),
+            kit.Harness.AnchorRegistryService);
+
+        var stopped = await agents.RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token);
+
+        Assert.Equal(HarnessExit.Incomplete, stopped.ExitCode);
+        Assert.StartsWith(
+            $"Moving the base of agent 'ag' of 'o1' from {ReportText.Commit(from)} to the main tree's HEAD {ReportText.Commit(to)} stopped part way: 'docs/x.md' is no "
+                + "longer a file in the agent's worktree, so it was not replaced with what the new base holds there.",
+            stopped.Message,
+            StringComparison.Ordinal);
+        Assert.Equal(["x\n"], Directory.GetFiles(outside.Path).Select(File.ReadAllText));
+        Assert.Equal(from, await HeadAsync(worktree));
+    }
+
     /// <summary>--merge reaches a move from the command line, once for each path, and a path no tree could hold is a usage error there.</summary>
     [Fact]
     public async Task TheCommandLine_TakesMergeOnceForEachPath()

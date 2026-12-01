@@ -1524,6 +1524,10 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
         var links = new List<string>();
         var committedLinks = new List<string>();
 
+        // Each link named once, in the order first met: many paths below one junction stand for it alone.
+        var namedLinks = new HashSet<string>(StringComparer.Ordinal);
+        var namedCommitted = new HashSet<string>(StringComparer.Ordinal);
+
         foreach (var path in paths)
         {
             switch (Handing(main, path))
@@ -1538,9 +1542,9 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
                     directories.Add(path);
                     break;
                 case (_, var link):
-                    var named = uncommitted is null || uncommitted.Contains(path) ? links : committedLinks;
+                    var (named, met) = uncommitted is null || uncommitted.Contains(path) ? (links, namedLinks) : (committedLinks, namedCommitted);
 
-                    if (!named.Contains(link, StringComparer.Ordinal))
+                    if (met.Add(link))
                     {
                         named.Add(link);
                     }

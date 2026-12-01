@@ -163,4 +163,31 @@ public sealed class FlowInstanceIdTests
     [InlineData("notes-fold", null)]
     public void AnIdWithNoItemMarked_IsOfNoItem(string id, string? item)
         => Assert.Equal(item, FlowInstanceId.ItemOrNone(id));
+
+    /// <summary>
+    /// A later visit is one of the same member in the same scope, counted higher - never an item or an iteration a loop
+    /// opened, on either side, though its loop's own visit is counted higher.
+    /// </summary>
+    [Theory]
+    [InlineData("rounds#1.items+3", "rounds#1.items", true)]
+    [InlineData("rounds#1.items+3", "rounds#1.items+2", true)]
+    [InlineData("rounds#1.items+3", "rounds#1.items+3", false)]
+    [InlineData("rounds#1.items+2", "rounds#1.items+3", false)]
+    [InlineData("rounds#1.items+3", "rounds#2.items", false)]
+    [InlineData("rounds#1.items+3", "rounds#1.other", false)]
+    [InlineData("rounds#1.items+3[0]", "rounds#1.items", false)]
+    [InlineData("rounds#1.items+3", "rounds#1.items[0]", false)]
+    public void ALaterVisit_IsOfTheSameMemberInTheSameScope_NeverWhatALoopOpened(string id, string earlier, bool later)
+        => Assert.Equal(later, FlowInstanceId.IsLaterVisit(id, earlier));
+
+    /// <summary>The loop's own visit that opened an item or an iteration is the id up to the item's or the iteration's mark; none opened any other.</summary>
+    [Theory]
+    [InlineData("rounds#2.items+2[0]", "rounds#2.items+2")]
+    [InlineData("rounds+2#1", "rounds+2")]
+    [InlineData("rounds#2", "rounds")]
+    [InlineData("rounds#2.items+2", null)]
+    [InlineData("rounds#2.items[1].fold", null)]
+    [InlineData("prep", null)]
+    public void TheLoopThatOpenedAnId_IsItsOwnVisit_UpToTheMark(string id, string? loop)
+        => Assert.Equal(loop, FlowInstanceId.LoopOf(id));
 }
