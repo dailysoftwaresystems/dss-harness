@@ -373,15 +373,17 @@ public sealed partial class CodebaseGraphToolTests
     }
 
     /// <summary>
-    /// Every limit of each language whose files a <c>sites</c> answer read is said where the answer ends, one rule for every
-    /// language: a limit whose sign the files read show - the kind of a dynamic mark one holds, or what the linker found of its
+    /// Every limit of each language a file a <c>sites</c> answer shows a place in was read by is said where the answer ends,
+    /// and none of a language it shows nothing of - <c>docs/zoo.txt</c>, read as markdown, and a page another template engine
+    /// writes, whose sign is its language's, show no place of the data - one rule for every language: a limit whose sign the
+    /// files it shows show - the kind of a dynamic mark one holds, or what the linker found of its
     /// references and its imports, each sign one thing it knows - in full, as its help says it, with how many show it; and every
     /// other by its short name, on one line for the language that points to <c>help codebase-graph-languages</c>, which says each
     /// in full under that name - nothing left unsaid, the answer small, and no limit said in full of a file that does not show it.
     /// Read before what the answer says of their files is trusted.
     /// </summary>
     [Fact]
-    public async Task Sites_EndWithEveryLimitOfEachLanguageRead_TheOnesItsFilesShowMarkedWithHowMany()
+    public async Task Sites_EndWithEveryLimitOfEachLanguageTheyShow_TheOnesItsFilesShowMarkedWithHowMany()
     {
         // A file holding a mark of one kind; a file the linker left candidates in and holds no mark.
         using var marked = await TreeAsync(("shop/total.py", "def total(cart):\n    \"\"\"The cart's total.\"\"\"\n    return sum(getattr(line, name) for line in cart.lines)\n"));
@@ -403,8 +405,8 @@ public sealed partial class CodebaseGraphToolTests
             return answer[(last + 1)..^1];
         }
 
-        Assert.Equal([.. LimitsOf("csharp", [CodeGraphLimit.Candidates]), .. LimitsOf("markdown"), .. LimitsOf("python", [PythonReading.ComputedAttribute])], Tail(computed));
-        Assert.Equal([.. LimitsOf("csharp", [CodeGraphLimit.Candidates]), .. LimitsOf("markdown"), .. LimitsOf("python", [CodeGraphLimit.Candidates])], Tail(duck));
+        Assert.Equal([.. LimitsOf("csharp", [CodeGraphLimit.Candidates]), .. LimitsOf("python", [PythonReading.ComputedAttribute])], Tail(computed));
+        Assert.Equal([.. LimitsOf("csharp", [CodeGraphLimit.Candidates]), .. LimitsOf("python", [CodeGraphLimit.Candidates])], Tail(duck));
         Assert.Equal("coverage: 3 file(s) the graph is unsure of, searched by text too - 2 hit(s)", computed.Single(line => line.Contains("unsure of", StringComparison.Ordinal)));
 
         // The marks themselves, as the answer writes them: a limit shown by its words in full, never by the sign, so a limit that
@@ -418,7 +420,6 @@ public sealed partial class CodebaseGraphToolTests
                 $"csharp does not see {Says("a var given a call's result", "csharp")} - shown by 1 file(s) read.",
                 $"csharp does not see {Says("a generic extension method", "csharp")} - shown by 1 file(s) read.",
                 "csharp also does not see ('help codebase-graph-languages' says each): preprocessor-branches, local-functions, dynamic-calls, reflection, untyped-reads, generated-sources, same-named-types, computed-paths, other-listings, test-attributes, shared-collections, conventions, deep-nesting, huge-files.",
-                "markdown also does not see ('help codebase-graph-languages' says each): fenced-headings, html-headings, front-matter, generated-links, generated-addresses, table-cells.",
                 $"python does not see {Says("computed attribute access")} - shown by 1 file(s) read.",
                 "python also does not see ('help codebase-graph-languages' says each): dynamic-imports, found-declarations, named-by-strings, unseen-roots, ambiguous-imports, monkey-patching, plain-decorators, exec-eval, duck-typing, capital-functions, computed-all, unclosed, refused-escapes, unreadable-heads, module-getattr, unbound-names, outside-fixtures, lambdas, test-helpers, test-cases, lowercase-annotations, outside-attributes, computed-paths, other-patterns, package-files, plugin-files, manifests.",
             ],
@@ -438,15 +439,16 @@ public sealed partial class CodebaseGraphToolTests
 
         // A file whose bracket never closes; one whose call reaches through an import that names no file of the tree; one whose
         // call names what nothing the file says binds; a test given a fixture no conftest.py provides; a script whose bare import
-        // stands at two places, its call through it a candidate of each though one place alone declares it; and a page another
-        // template engine writes. Each shows the limits its own sign names, of its own language, and no other: a library's call shows
-        // no name nothing binds and no fixture, and a call through an import of two places no duck-typed receiver.
+        // stands at two places, its call through it a candidate of each though one place alone declares it - each holding the
+        // literal the answer shows it by - and a page another template engine writes, which holds no place of the data. Each file
+        // the answer shows shows the limits its own sign names, of its own language, and no other: a library's call shows no name
+        // nothing binds and no fixture, and a call through an import of two places no duck-typed receiver.
         using var signed = await TreeAsync(
             ("shop/total.py", "def total(cart):\n    return sum(\n"),
-            ("shop/rates.py", "from vendor.rates import convert\n\n\ndef rate():\n    return convert(1)\n"),
-            ("shop/tally.py", "def tally():\n    return undeclared_total()\n"),
-            ("tests/test_rates.py", "def test_rate(tmp_path):\n    assert tmp_path\n"),
-            ("tools/run.py", "import helper\n\n\ndef run():\n    return helper.pack()\n"),
+            ("shop/rates.py", "from vendor.rates import convert\n\n\ndef rate():\n    name = \"total\"\n    return convert(1)\n"),
+            ("shop/tally.py", "def tally():\n    name = \"total\"\n    return undeclared_total()\n"),
+            ("tests/test_rates.py", "def test_rate(tmp_path):\n    name = \"total\"\n    assert tmp_path\n"),
+            ("tools/run.py", "import helper\n\n\ndef run():\n    name = \"total\"\n    return helper.pack()\n"),
             ("tools/helper.py", "def pack():\n    return 1\n"),
             ("helper.py", "def other():\n    return 2\n"),
             ("web/page.html", "<main>\n  <p>{% if user %}Hello{% endif %}</p>\n</main>\n"));
@@ -466,8 +468,6 @@ public sealed partial class CodebaseGraphToolTests
         Assert.Equal(
             [
                 .. LimitsOf("csharp", [CodeGraphLimit.Candidates]),
-                .. LimitsOf("html", [HtmlExtractor.OtherEngine]),
-                .. LimitsOf("markdown"),
                 $"python does not see {Says("a root of the path")} - shown by 1 file(s) read.",
                 $"python does not see {Says("two places or more")} - shown by 1 file(s) read.",
                 $"python does not see {Says("never closes")} - shown by 1 file(s) read.",
@@ -476,7 +476,7 @@ public sealed partial class CodebaseGraphToolTests
                 "python also does not see ('help codebase-graph-languages' says each): computed-attributes, dynamic-imports, found-declarations, named-by-strings, monkey-patching, plain-decorators, exec-eval, duck-typing, capital-functions, computed-all, refused-escapes, unreadable-heads, module-getattr, lambdas, test-helpers, test-cases, lowercase-annotations, outside-attributes, computed-paths, other-patterns, package-files, plugin-files, manifests.",
             ],
             shown);
-        Assert.Contains($"html does not see {Assert.Single(CodeGraphExtractors.OfThisBuild.Find("html")!.Help.DoesNotSee, limit => limit.Signs.Contains(HtmlExtractor.OtherEngine)).Says} - shown by 1 file(s) read.", shown);
+        Assert.DoesNotContain(shown, line => line.StartsWith("html ", StringComparison.Ordinal));
 
         // Each sign the linker gives is one thing it knows, the sign of one limit of Python's alone.
         string[] Named(string sign) => [.. limits.Where(limit => limit.Signs.Contains(sign)).Select(limit => limit.Name)];

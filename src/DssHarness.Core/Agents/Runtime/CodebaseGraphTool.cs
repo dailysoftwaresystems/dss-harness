@@ -1283,7 +1283,7 @@ public sealed partial class CodebaseGraphTool(
     /// word's length and however many key paths it names); a quoted one asks by its value alone, never the symbols. Every place
     /// passes the step's reads at one gate (<see cref="SiteList"/>), and those they do not reach are counted. The coverage
     /// lines that end the answer say what the text search read, each file counted once it was read, and why; then every limit
-    /// of each language whose files the graph read (<see cref="Unseen"/>).
+    /// of each language a file the answer shows a place in was read by (<see cref="Unseen"/>), and no other's.
     /// </summary>
     private async Task<GraphToolAnswer> SitesAsync(JsonObject input, CancellationToken cancellationToken)
     {
@@ -1362,7 +1362,7 @@ public sealed partial class CodebaseGraphTool(
                 token).ConfigureAwait(false);
 
             var notes = new List<string>(Coverage(read, hits, searched, names));
-            notes.AddRange(Unseen(on));
+            notes.AddRange(Unseen(on, sites.Paths));
             notes.AddRange(search.LeftOut(ReportText.Printable));
 
             // A place left out may be a node or a literal's line where the graph read no node: places, either way.
@@ -1466,20 +1466,23 @@ public sealed partial class CodebaseGraphTool(
     }
 
     /// <summary>
-    /// Every limit of each language whose files the answer read from the graph - each file the view holds that an
+    /// Every limit of each language a file the answer shows a place in was read by - each of <paramref name="shown"/> that an
     /// implementation of a language read (<see cref="CodebaseGraphQueries.ReadByALanguage"/>) and the step may read - for each
     /// language once, in order, one rule for every language (<see cref="CodeGraphLimit"/>): a limit whose sign
     /// (<see cref="CodeGraphLimit.Signs"/>) some of those files give - the kind of a dynamic mark one holds, or what the linker found
     /// of its references and its imports, each sign one thing it knows (<see cref="CodebaseGraphQueries.SignsOf"/>) - said in full, as its help says it,
     /// with how many give it; and every other limit of the language by its short name (<see cref="CodeGraphLimit.Name"/>), on one
     /// line for the language that points to the help topic that says each in full under its name
-    /// (<see cref="HelpTopics.CodebaseGraphLanguages"/>) - none left unsaid, and the answer small.
+    /// (<see cref="HelpTopics.CodebaseGraphLanguages"/>) - none left unsaid of what the answer shows, and none said of a language
+    /// it shows nothing of, which the agent reads at the price of every answer and which says nothing of its places.
     /// What a <c>sites</c> answer ends with, read before what it says of those files is trusted. A file no implementation of
     /// a language read is said by the coverage lines: nothing is assumed of a language with no extractor.
     /// </summary>
-    private IEnumerable<string> Unseen(CodebaseGraphQueries view)
+    /// <param name="view">The view the answer was made on.</param>
+    /// <param name="shown">The files the answer shows a place in.</param>
+    private IEnumerable<string> Unseen(CodebaseGraphQueries view, IEnumerable<string> shown)
     {
-        var languages = view.Paths
+        var languages = shown
             .Where(path => _mayRead(path) && view.ReadByALanguage(path))
             .GroupBy(path => view.FileAt(path)!.Language!, StringComparer.Ordinal)
             .OrderBy(language => language.Key, StringComparer.Ordinal);
@@ -1559,6 +1562,10 @@ public sealed partial class CodebaseGraphTool(
 
         /// <summary>How many places were left out, each once: in files the step's reads do not reach.</summary>
         public int Left => _left.Count;
+
+        /// <summary>The files the answer shows a place in, each once, in ordinal order: each place's node's, and each raw line's.</summary>
+        public IReadOnlyList<string> Paths
+            => [.. _sites.Values.Select(site => site.Card.Path).Concat(_raw.Select(raw => raw.Path)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
         /// <summary>The node <paramref name="card"/> as a place that decides as <paramref name="how"/> says, where the step may read it.</summary>
         public void Add(GraphCard card, string how, string confidence = CodeConfidences.Exact)
