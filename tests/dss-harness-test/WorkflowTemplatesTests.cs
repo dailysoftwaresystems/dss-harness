@@ -1777,7 +1777,8 @@ public sealed class WorkflowTemplatesTests
     [Fact]
     public void AnItemThatSettlesAnOwedIssue_IsListedAndStartedFirst_AndBuiltBesideTheRest()
     {
-        string[] said = ["agents/pre-existing-triage.md", "prompts/plan-update.md", "prompts/plan.md", "prompts/pre-existing.md", "prompts/replan.md", "prompts/self-audit.md", "schemas/plan.schema.json", "schemas/pre-existing.schema.json"];
+        // The plan's schema is written beside the way to split tests' too, whose schema takes its work item from it.
+        string[] said = ["agents/pre-existing-triage.md", "prompts/plan-update.md", "prompts/plan.md", "prompts/pre-existing.md", "prompts/replan.md", "prompts/self-audit.md", "schemas/plan.schema.json", "schemas/pre-existing.schema.json", "shard-tests/schemas/plan.schema.json"];
 
         Assert.Equal<IEnumerable<string>>(
             said,

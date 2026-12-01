@@ -6234,6 +6234,89 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// A reason step of a used workflow whose use closes its gate never starts: validate-workflow says no level for it,
+    /// names it among no steps that would read a key, and prices no model for it - the same step under a use that opens
+    /// the gate is said, named and priced as any step is.
+    /// </summary>
+    [Fact]
+    public void AReasonStepItsUseHoldsOff_RunsOnNoModel_AndReadsNoKey()
+    {
+        var definition = Resolved(
+            """
+            name: flow
+            steps:
+              - name: shut
+                use: ./part/part.yml
+                with:
+                  open: 'false'
+              - name: wide
+                use: ./part/part.yml
+                with:
+                  open: 'true'
+            """,
+            ("flow/part/part.yml", """
+                name: part
+                inputs:
+                  - name: open
+                    kind: value
+                    required: true
+                steps:
+                  - name: think
+                    type: reason
+                    agent: thinker
+                    tier: balanced
+                    when: 'input.open'
+                    prompt: prompts/think.md
+                    outputs: schemas/think.json
+                """));
+        var providers = Providers()!;
+
+        Assert.Equal(
+            ["step 'wide.think' (balanced): glm-5.3 at its own default", "advisor (balanced): glm-5.3 at its own default"],
+            WorkflowValidator.ModelLevels(definition, providers));
+        Assert.Equal(["step 'wide.think'", "advisor"], Assert.Single(WorkflowValidator.MissingKeys(definition, providers, held: [])).ReadBy);
+        Assert.Equal(["glm-5.3"], WorkflowValidator.ModelsRunOn(definition, providers).Select(entry => entry.Model.Code));
+    }
+
+    /// <summary>
+    /// V46 in a workflow with no work-item group: a step of a used workflow whose use closes its gate never runs, so what
+    /// it would read of a piece is read by nothing there either; one whose use opens it is refused, for no piece is there.
+    /// </summary>
+    [Fact]
+    public void APieceReadOfAStepItsUseHoldsOff_IsReadByNothing_InAWorkflowWithNoWorkItemGroup()
+    {
+        const string Part = """
+            name: part
+            inputs:
+              - name: open
+                kind: value
+                required: true
+            steps:
+              - name: peek
+                type: pause
+                when: 'input.open'
+                question: 'the piece is {piece.kind}'
+                options: [continue]
+            """;
+
+        Assert.Equal(
+            ["'elsewhere.peek.question' reads 'piece.kind', whose 'piece' is the part of a plan update a work item carries, and the workflow has no work-item group: amend.whenAddScope names the step of a forEach group that builds one"],
+            UsedProblems(Caller("'true'"), ("flow/part/part.yml", Part)));
+
+        Assert.Empty(UsedProblems(Caller("'false'"), ("flow/part/part.yml", Part)));
+
+        static string Caller(string open)
+            => $"""
+                name: flow
+                steps:
+                  - name: elsewhere
+                    use: ./part/part.yml
+                    with:
+                      open: {open}
+                """;
+    }
+
+    /// <summary>
     /// V66: the settings a use that governs itself applies to its steps are held to every rule the run's own key of that
     /// name is - its limits, its maxInstances, its advisor's tier, its answers and its graph's languages - each said
     /// naming the used workflow and the step; and its advisor is one of the run's agents, whose keys the run needs beside

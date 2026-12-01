@@ -2611,9 +2611,11 @@ problem, without running anything, as a `config.json` that does not hold is refu
 `config.json` that declares no workflow has nothing to check and is refused (13), saying how to
 declare the implementation one. It holds a definition to the configuration too: a `run` step whose
 runner, or a runner its run checks name, writes the tree (`writesTree`) names with `in` the
-create-agent step whose worktree it works in; the agents a run makes, `a` and a number up to the
-workflow's `maxInstances`, fit `worktrees.maxNameLength` where the repository sets one, and the
-path budget of their worktrees in every case; and a commit step gives a value for every
+create-agent step whose worktree it works in; a workflow with a `test` step whose shards nothing
+says how to split has a `shard-form` step, which keeps a way once it is built - the problem names
+the legs, and the step to add, as the shipped workflow has it; the agents a run makes, `a` and a
+number up to the workflow's `maxInstances`, fit `worktrees.maxNameLength` where the repository
+sets one, and the path budget of their worktrees in every case; and a commit step gives a value for every
 variable `commit.template` requires and none for one it does not declare - with no template, a
 `message` and no `variables`. A repeat that says `decideAfter` names a step of each iteration the
 loop decides at, instead of at the iteration's end: where that step's newest visit ends done, the

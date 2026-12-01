@@ -177,9 +177,9 @@ public static class WorkflowValidator
 
         /// <summary>
         /// What each agent of the definition runs at, one line apiece - for a definition that holds, said by
-        /// <c>validate-workflow</c>: each reason step, the advisor and the reporter, with each model it may run on and the
-        /// level it resolves to (its own default, where the step gives it none) - the step's keys over its agent
-        /// definition's, each resolved on its own. Nothing where the caller gave no providers, which is no configuration
+        /// <c>validate-workflow</c>: each reason step a run can start, the advisor and the reporter, with each model it may
+        /// run on and the level it resolves to (its own default, where the step gives it none) - the step's keys over its
+        /// agent definition's, each resolved on its own. Nothing where the caller gave no providers, which is no configuration
         /// to resolve against; agent definitions are read only where the caller gave files.
         /// </summary>
         /// <param name="definition">A workflow's parsed definition.</param>
@@ -197,10 +197,11 @@ public static class WorkflowValidator
         }
 
         /// <summary>
-        /// Every model an agent of the definition may run on - each reason step, the advisor and the reporter, on the model
-        /// it names or every model of its tier, its agent definition's below its own - each once, in the order first met:
-        /// what <c>validate-workflow</c> says the prices of. Resolved as the definition's check resolves them; nothing
-        /// where what an agent names resolves to none, and no agent definitions are read where the caller gave no files.
+        /// Every model an agent of the definition may run on - each reason step a run can start, the advisor and the
+        /// reporter, on the model it names or every model of its tier, its agent definition's below its own - each once, in
+        /// the order first met: what <c>validate-workflow</c> says the prices of. Resolved as the definition's check
+        /// resolves them; nothing where what an agent names resolves to none, and no agent definitions are read where the
+        /// caller gave no files.
         /// </summary>
         /// <param name="definition">A workflow's parsed definition.</param>
         /// <param name="providers">The configuration's providers and tiers, resolved.</param>
@@ -253,7 +254,8 @@ public static class WorkflowValidator
     /// its agent (<see cref="DssHarness.Core.Agents.AgentNotStartedBecause.KeyMissing"/>). A step would read a provider's keys where
     /// one of its models is the provider's and the client that reaches it signs each request with the provider's key
     /// (<see cref="DssHarness.Core.Agents.AgentProviders.KeysRead"/>, the one place that says it); the advisor and the
-    /// reporter are asked the same. Every name the slot lacks is said, one beside a name it holds among them.
+    /// reporter are asked the same; a step of a used workflow whose gate its use closes never starts, and reads none. Every
+    /// name the slot lacks is said, one beside a name it holds among them.
     /// </summary>
     /// <param name="definition">A workflow's parsed definition.</param>
     /// <param name="providers">The configuration's providers and tiers, resolved.</param>
@@ -3585,6 +3587,15 @@ public static class WorkflowValidator
                     : null;
 
         /// <summary>
+        /// Each reason step a run of the definition can start, in the order declared: one of a used workflow whose gate its
+        /// use closes (<see cref="HeldOffByItsUse"/>) never starts, so it runs on no model and reads no key - what each
+        /// step runs at, the keys the steps would read and the models priced count it nowhere. Its own rules hold it still,
+        /// for the file is the same wherever a use opens the gate.
+        /// </summary>
+        private IEnumerable<Entry> ReasonStepsThatStart()
+            => _entries.Where(entry => entry.Step.Type == "reason" && !HeldOffByItsUse(entry));
+
+        /// <summary>
         /// One line for each agent of the definition that names a model, a tier or an effort: each model it may run on
         /// and the level it resolves to, so a person reads what every step will run at.
         /// </summary>
@@ -3597,7 +3608,7 @@ public static class WorkflowValidator
 
             var lines = new List<string>();
 
-            foreach (var entry in _entries.Where(entry => entry.Step.Type == "reason"))
+            foreach (var entry in ReasonStepsThatStart())
             {
                 var (root, definition) = WorksAs(entry);
                 AddLevels($"step '{entry.Path}'", root.Tier, root.Model, entry.Step.Effort, entry.Step.EffortByModel, definition, providers, lines);
@@ -3669,7 +3680,7 @@ public static class WorkflowValidator
                 Need(where, picked.Tier, picked.Model, client ?? definition?.Client);
             }
 
-            foreach (var entry in _entries.Where(entry => entry.Step.Type == "reason"))
+            foreach (var entry in ReasonStepsThatStart())
             {
                 var (root, definition) = WorksAs(entry);
                 NeedOf($"step '{entry.Path}'", root.Tier, root.Model, root.Client, definition);
@@ -3699,8 +3710,7 @@ public static class WorkflowValidator
                 return [];
             }
 
-            IEnumerable<(string? Tier, string? Model)> agents = _entries
-                .Where(entry => entry.Step.Type == "reason")
+            IEnumerable<(string? Tier, string? Model)> agents = ReasonStepsThatStart()
                 .Select(WorksAs)
                 .Select(agent => DssHarness.Core.Agents.AgentResolution.Picked(agent.Root.Tier, agent.Root.Model, agent.Definition))
                 .Concat(Advisors().Select(advisor => DssHarness.Core.Agents.AgentResolution.Picked(advisor.Advisor.Tier, advisor.Advisor.Model, DefinitionOf(advisor.Advisor.Agent, advisor.Workflow))))
@@ -3896,15 +3906,21 @@ public static class WorkflowValidator
         /// V46: <c>piece</c> is the part of a plan update one instance of the work-item group carries, so only a step of
         /// that group reads it; outside it, and in a workflow with no such group, no piece is there to read. A step of a
         /// used workflow whose gate this use closes (<see cref="HeldOffByItsUse"/>) never runs, so nothing it would read
-        /// is read; one whose gate the use opens runs, and is held to the rule as any step is.
+        /// is read, whether the workflow has a work-item group or not; one whose gate the use opens runs, and is held to
+        /// the rule as any step is.
         /// </summary>
         private void PieceRead(Entry entry, WorkflowExpressions.Read read, string what)
         {
+            if (HeldOffByItsUse(entry))
+            {
+                return;
+            }
+
             if (WorkItemGroup() is not { } group)
             {
                 _problems.Add($"'{what}' reads '{read.Whole}', whose 'piece' is the part of a plan update a work item carries, and the workflow has no work-item group: amend.whenAddScope names the step of a forEach group that builds one");
             }
-            else if (!group.Owns(entry) && !HeldOffByItsUse(entry))
+            else if (!group.Owns(entry))
             {
                 _problems.Add($"'{what}' reads '{read.Whole}', whose 'piece' is the part of a plan update a work item carries, and '{entry.Path}' is no step of the work-item group '{group.Path}'");
             }

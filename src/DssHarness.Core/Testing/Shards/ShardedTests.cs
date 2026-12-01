@@ -707,7 +707,8 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
     /// <summary>
     /// Reads the shard's reports: the units it was dealt that they do not hold every test of, by name; the tests they hold
-    /// that it was not dealt, by name; and why a report could not be read whole. What each unit they do hold took is added
+    /// that it was not dealt, by name - a report's word that a file was loaded among them only where it names a unit another
+    /// shard was dealt, for it is no test; and why a report could not be read whole. What each unit they do hold took is added
     /// to <paramref name="seconds"/>, where they say it of all its tests. A test is held as often as it was listed - each of
     /// a theory's rows its runner listed under one name - or more often: how many a theory has when it runs is its own. Where
     /// the leg's tests are known to run, a process whose whole report names tests and says none ran is asked for no match of
@@ -758,11 +759,15 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 {
                     listed[name].Add(test.Seconds);
                 }
-                else
+                else if (leg.Strategy.ListedAs(test).FirstOrDefault(dealtTo.ContainsKey) is { } other)
                 {
-                    var other = leg.Strategy.ListedAs(test).FirstOrDefault(dealtTo.ContainsKey);
-
-                    undealt[other ?? test.Full] = other is null ? null : dealtTo[other];
+                    undealt[other] = dealtTo[other];
+                }
+                else if (!test.Loaded)
+                {
+                    // A report's word that a file was loaded is no test: where it names no unit of the listing - a form's
+                    // units being what its list says - it was dealt nothing and holds nothing to be dealt.
+                    undealt[test.Full] = null;
                 }
             });
 

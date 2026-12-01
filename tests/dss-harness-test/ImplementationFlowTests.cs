@@ -8426,6 +8426,13 @@ public sealed class ImplementationFlowTests
                 commits: true,
                 legs: legs);
 
+            // init wrote the workflows of the configuration it seeds; the one this configuration adds is written as init
+            // writes it where the configuration declares it.
+            WorkflowTemplates.EnsureShipped(
+                Path.Combine(temp.Path, HarnessLayout.DirectoryName, HarnessLayout.WorkflowsDirectoryName),
+                kit.Harness.FileSystem,
+                kit.Harness.Platform.PathComparison,
+                UnshardedLegs.Workflow);
             OrchestrationKit.Write(temp.Path, Job, "on: push\njobs:\n  test:\n    steps:\n      - run: ownrunner\n");
             await kit.Harness.CommitAllAsync(temp.Path, "a job that runs the tests", Token);
 

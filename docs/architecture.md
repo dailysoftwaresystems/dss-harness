@@ -2938,7 +2938,10 @@ after its own keys; null where no entry can be made, which the check refuses wit
 the definition holds, the check says each agent's models and the level each runs
 at, one line apiece under the line that says it holds, and every key a step's model would read that
 no file of the agent clients' slot declares, one beside a key the slot holds among them, with the
-steps that would read it - as a step's first model, or as a later model of its tier. What a model
+steps that would read it - as a step's first model, or as a later model of its tier. A step of a
+used workflow whose gate its use closes never starts, so no level, price or key line counts it
+(`WorkflowValidator`'s `ReasonStepsThatStart`): the item pipeline's redo and undo are said where a
+round uses it, and nowhere the way to split tests or the recovery does. What a model
 reads is decided in one place (`AgentProviders.KeysRead`) by the client that reaches it, the step's
 own or else its provider's: `claude-api` and `glm` sign each request with the provider's key, and
 `claude-code` signs in by its entry's `auth` (`AgentAuth`, `AgentProviders.AuthOf`): the machine's
@@ -5341,8 +5344,11 @@ the next thing the tool grows.
 
 A definition is held to the `config.json` it is checked under as well: a `run` step whose runner -
 or a runner its run checks name - says `writesTree` names with `in` the create-agent step whose
-worktree it works in, since the run reads its definition in the main tree and folds into it; the
-agents a run makes, named `a` and a number that grows to the workflow's `maxInstances`, fit
+worktree it works in, since the run reads its definition in the main tree and folds into it; a
+workflow with a `test` step whose shards nothing says how to split has a `shard-form` step, which
+keeps a way once it is built (`FlowShards.Problems`) - the problem names the legs, and the step to
+add, as the shipped workflow has it; the agents a run makes, named `a` and a number that grows to
+the workflow's `maxInstances`, fit
 `worktrees.maxNameLength` where the repository sets one, and the path budget of their worktrees in
 every case; and a commit step gives a value for every variable `commit.template`
 requires and none for one it does not declare - or, with no template, a `message` and no
@@ -10673,7 +10679,9 @@ as hold them (`GivenText`), never one unit cut off. A unit is the least that is 
 GoogleTest and Catch2, a class for the .NET runners and PHPUnit, what its list says for a form, a source file for the
 others - and says which tests it
 holds, by the name a report gives each, or, where its runner lists files alone, none: such a file is told by each test a
-report says is of it, or by the report's word that it was loaded (`ReportedTest.Loaded`). Where a listing says which
+report says is of it, or by the report's word that it was loaded (`ReportedTest.Loaded`). That word is no test: where it
+names no unit of the listing - as for a form whose list names tests and whose report is jest's - a shard is not held to
+it, and the shards and the whole command are compared by their tests alone. Where a listing says which
 source file holds a unit, the unit does too (`TestUnit.Source`), by its path from where the tests start, the same on
 every machine (`SourceFiles`). A runner that cannot list its tests cannot be split: its own split would leave nothing to
 hold its shards to. Tests that two strategies would serve are refused, naming both; an invocation that has a form of its

@@ -122,9 +122,16 @@ public sealed class WorkflowValidationServiceTests
         Assert.StartsWith(
             $"no file under '{DssHarness.Core.Repository.HarnessLayout.WorkflowsEnvSlotRelative}/' declares 'ZAI_API_KEY', the name provider 'zai' appoints for its key (its apiKeyNames); "
                 + "add ZAI_API_KEY= to a file there, holding the Z.AI API key (it is read from this slot and nowhere else). "
-                + "The steps that would read it: step 'intake.priority' (a later model of its tier), step 'intake.triage' (a later model of its tier), step 'planning.plan' (a later model of its tier)",
+                + "The steps that would read it: step 'shard-ways.ways.find' (a later model of its tier), step 'shard-ways.ways.items.implement' (a later model of its tier), step 'shard-ways.ways.items.unblock' (a later model of its tier)",
             missing);
         Assert.EndsWith(", advisor (a later model of its tier), reporter (a later model of its tier)", missing);
+
+        // The item pipeline's redo and undo start only where a round uses it: where the way to split tests and the recovery
+        // use it, they never start, and read no key.
+        string[] heldOff = ["shard-ways.ways.items.redo", "shard-ways.ways.items.undo", "recover.remedies.redo", "recover.remedies.undo"];
+
+        Assert.Equal([], heldOff.Where(step => missing.Contains($"step '{step}'", StringComparison.Ordinal)));
+        Assert.Contains("step 'rounds.items.redo' (a later model of its tier), step 'rounds.items.undo' (a later model of its tier)", missing, StringComparison.Ordinal);
         Assert.DoesNotContain(report.Lines, line => line.Contains("ANTHROPIC_API_KEY", StringComparison.Ordinal));
 
         var outcome = WorkflowValidationReports.Render(report, json: false);
@@ -1124,8 +1131,9 @@ public sealed class WorkflowValidationServiceTests
 
     /// <summary>
     /// The help, the README and the architecture say what validate-workflow holds a definition to of the configuration it
-    /// is checked under: a runner that writes the tree in an agent's worktree, the agents' names within the worktrees'
-    /// bound, and a commit step's variables against the commit template.
+    /// is checked under: a runner that writes the tree in an agent's worktree, a shard-form step where tests run in shards
+    /// nothing says how to split, the agents' names within the worktrees' bound, and a commit step's variables against the
+    /// commit template.
     /// </summary>
     [Fact]
     public void TheHelpTheReadmeAndTheArchitecture_SayWhatADefinitionIsHeldToOfTheConfiguration()
@@ -1137,14 +1145,18 @@ public sealed class WorkflowValidationServiceTests
         Assert.Contains(
             "validate-workflow holds a definition to the config.json it is checked under too: a run step whose runner, or a runner its run checks "
                 + "name, writes the tree (writesTree) names with in the create-agent step whose worktree it works in, since the run reads its "
-                + "definition in the main tree and folds into it; the agents a run makes, named 'a' and a number that grows to the workflow's "
+                + "definition in the main tree and folds into it; a workflow with a test step whose shards nothing says how to split ('help "
+                + "shards') has a shard-form step, which keeps a way once it is built - the problem names the legs, and the step to add, as the "
+                + "shipped workflow has it; the agents a run makes, named 'a' and a number that grows to the workflow's "
                 + "maxInstances, fit worktrees.maxNameLength; and a commit step gives a value for every variable commit.template requires and none "
                 + "for one it does not declare - or, where none is declared, a message and no variables.",
             help,
             StringComparison.Ordinal);
         Assert.Contains(
             "It holds a definition to the configuration too: a `run` step whose runner, or a runner its run checks name, writes the tree "
-                + "(`writesTree`) names with `in` the create-agent step whose worktree it works in; the agents a run makes, `a` and a number up to "
+                + "(`writesTree`) names with `in` the create-agent step whose worktree it works in; a workflow with a `test` step whose shards "
+                + "nothing says how to split has a `shard-form` step, which keeps a way once it is built - the problem names the legs, and the step "
+                + "to add, as the shipped workflow has it; the agents a run makes, `a` and a number up to "
                 + "the workflow's `maxInstances`, fit `worktrees.maxNameLength` where the repository sets one, and the path budget of their "
                 + "worktrees in every case; and a commit step gives a value for every variable "
                 + "`commit.template` requires and none for one it does not declare - with no template, a `message` and no `variables`.",
@@ -1153,7 +1165,9 @@ public sealed class WorkflowValidationServiceTests
         Assert.Contains(
             "A definition is held to the `config.json` it is checked under as well: a `run` step whose runner - or a runner its run checks "
                 + "name - says `writesTree` names with `in` the create-agent step whose worktree it works in, since the run reads its definition "
-                + "in the main tree and folds into it; the agents a run makes, named `a` and a number that grows to the workflow's "
+                + "in the main tree and folds into it; a workflow with a `test` step whose shards nothing says how to split has a `shard-form` "
+                + "step, which keeps a way once it is built (`FlowShards.Problems`) - the problem names the legs, and the step to add, as the "
+                + "shipped workflow has it; the agents a run makes, named `a` and a number that grows to the workflow's "
                 + "`maxInstances`, fit `worktrees.maxNameLength` where the repository sets one, and the path budget of their worktrees in every "
                 + "case; and a commit step gives a value for every variable `commit.template` requires "
                 + "and none for one it does not declare - or, with no template, a `message` and no `variables`.",
@@ -1442,7 +1456,13 @@ public sealed class WorkflowValidationServiceTests
             $"{Shown("small")}: it runs the tests of 'linux-x64' in 4 shard(s), nothing says how those of 'ownrunner' are split, and no step of it builds a way: ",
             Assert.Single(without.Lines),
             StringComparison.Ordinal);
-        Assert.Equal([$"ok {Shown("small")} (3 steps, 0 reasoning)", .. AdvisorsOwn], with.Lines);
+        Assert.Equal(
+            [
+                $"ok {Shown("small")} (3 steps, 0 reasoning)",
+                "'tests' asks for 4 shards, and maxParallelProcesses lets it run no more than 1 of them at once",
+                .. AdvisorsOwn,
+            ],
+            with.Lines);
     }
 
     /// <summary>

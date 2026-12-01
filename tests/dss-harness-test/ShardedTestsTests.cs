@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
@@ -823,6 +824,27 @@ public sealed class ShardedTestsTests
         Assert.Equal((detail.Length == 0 ? LegVerdict.Passed : LegVerdict.Failed, detail), (result.Entry.Verdict, result.Entry.Detail));
     }
 
+    /// <summary>
+    /// A runner that says of each source file it loaded that it was - jest's family, Dart - says so in every shard that runs
+    /// a test of the file. That word is no test: where it names no unit of the listing, as where a list names tests, no shard
+    /// is held to it as a test it was not dealt, and the shards are held to the whole command by the tests alone, so a file
+    /// three shards each ran a test of is no test they ran three times to its once.
+    /// </summary>
+    [Fact]
+    public async Task ASourceFileEachShardSaysItLoaded_IsNoTestTheyRanMoreOftenThanTheWholeCommand()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1))) { JestSource = "suite.test.js" };
+
+        kit.Strategy.Reports = "*.json";
+
+        var result = await kit.RunAsync(new ShardSplit(3, null, Proves: true));
+
+        Assert.Equal((LegVerdict.Passed, string.Empty, 3), (result.Entry.Verdict, result.Entry.Detail, result.Entry.TestCount));
+        Assert.Equal(new LegWhole(3, 4, "passed"), result.Entry.Shards!.Whole);
+        Assert.Equal("3 shard(s) of 3 unit(s), shown to run the 3 test(s) the whole command does", result.Entry.Shards.Describe());
+        Assert.True(File.Exists(Path.Combine(kit.Records, Leg, "results", "test", "whole", "report.json")));
+    }
+
     /// <summary>What a red shard ran shows nothing of what they all do: the whole command is not run after one.</summary>
     [Fact]
     public async Task AfterARedShard_TheWholeCommandIsNotRun()
@@ -1475,6 +1497,12 @@ public sealed class ShardedTestsTests
 
         public Func<string, string?> Written { get; set; } = report => report;
 
+        /// <summary>
+        /// The source file every test is in, where its processes write jest's report of them, which says the file was
+        /// loaded beside its tests, in place of a JUnit one; none where they write JUnit's.
+        /// </summary>
+        public string? JestSource { get; set; }
+
         public Func<string, Exception?> Throws { get; set; } = _ => null;
 
         public Func<string, bool> WaitsForItsEnd { get; set; } = _ => false;
@@ -1645,9 +1673,22 @@ public sealed class ShardedTestsTests
 
                 var cases = reported.Select(test => $"<testcase name=\"{System.Security.SecurityElement.Escape(test)}\"{(Times(test) is { } time ? $" time=\"{time}\"" : string.Empty)}{(Skips(test) ? "><skipped/></testcase>" : "/>")}\n");
 
-                if (Written($"<testsuites>\n<testsuite name=\"all\">\n{string.Concat(cases)}</testsuite>\n</testsuites>\n") is { } report)
+                var written = JestSource is { } source
+                    ? new JsonObject
+                    {
+                        ["testResults"] = new JsonArray(new JsonObject
+                        {
+                            ["name"] = source,
+                            ["startTime"] = 0,
+                            ["endTime"] = 1000,
+                            ["assertionResults"] = new JsonArray([.. reported.Select(test => (JsonNode)new JsonObject { ["fullName"] = test, ["status"] = Skips(test) ? "pending" : "passed", ["duration"] = 100 })]),
+                        }),
+                    }.ToJsonString()
+                    : $"<testsuites>\n<testsuite name=\"all\">\n{string.Concat(cases)}</testsuite>\n</testsuites>\n";
+
+                if (Written(written) is { } report)
                 {
-                    await File.WriteAllTextAsync(Path.Combine(results, "report.xml"), report, cancellationToken);
+                    await File.WriteAllTextAsync(Path.Combine(results, JestSource is null ? "report.xml" : "report.json"), report, cancellationToken);
                 }
 
                 return new ProcessResult(TimesOut(process) ? -1 : Exits(process), string.Empty, string.Empty, Takes(process), TimesOut(process));
@@ -1725,7 +1766,7 @@ public sealed class ShardedTestsTests
 
         public string Runner => "a runner of the test's own";
 
-        public string Reports => "*.xml";
+        public string Reports { get; set; } = "*.xml";
 
         public string? Cannot { get; set; }
 
