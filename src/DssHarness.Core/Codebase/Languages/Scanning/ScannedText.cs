@@ -152,6 +152,8 @@ internal sealed class ScannedText
 
         for (var at = first; at < end && at < Tokens.Count; at++)
         {
+            Work.Step();
+
             if (Tokens[at].Kind == ScanTokenKind.Directive)
             {
                 continue;
@@ -169,15 +171,25 @@ internal sealed class ScannedText
         return spelled.ToString();
     }
 
-    /// <summary>Whether the token at <paramref name="at"/> is a name or a punctuator written <paramref name="text"/>.</summary>
+    /// <summary>
+    /// Whether the token at <paramref name="at"/> is a name or a punctuator written <paramref name="text"/>: a step of the
+    /// work a reader does (<see cref="Work"/>), as each look at a token is.
+    /// </summary>
     public bool Is(int at, string text)
-        => at >= 0 && at < Tokens.Count
+    {
+        Work.Step();
+        return at >= 0 && at < Tokens.Count
             && Tokens[at] is { Kind: ScanTokenKind.Name or ScanTokenKind.Punctuation } token
             && token.Length == text.Length
             && Source.At(token.Start, text);
+    }
 
-    /// <summary>Whether the token at <paramref name="at"/> is a name.</summary>
-    public bool IsName(int at) => at >= 0 && at < Tokens.Count && Tokens[at].Kind == ScanTokenKind.Name;
+    /// <summary>Whether the token at <paramref name="at"/> is a name: a step of the work a reader does (<see cref="Work"/>).</summary>
+    public bool IsName(int at)
+    {
+        Work.Step();
+        return at >= 0 && at < Tokens.Count && Tokens[at].Kind == ScanTokenKind.Name;
+    }
 
     /// <summary>Whether the token at <paramref name="at"/> is one of the brackets that open a group: <c>(</c>, <c>[</c>, <c>{</c>.</summary>
     public bool Opens(int at) => Is(at, "(") || Is(at, "[") || Is(at, "{");
@@ -230,6 +242,8 @@ internal sealed class ScannedText
     {
         for (var next = at + 1; next < Tokens.Count; next++)
         {
+            Work.Step();
+
             if (Tokens[next].Kind != ScanTokenKind.Directive)
             {
                 return next;
@@ -244,6 +258,8 @@ internal sealed class ScannedText
     {
         for (var previous = at - 1; previous >= 0; previous--)
         {
+            Work.Step();
+
             if (Tokens[previous].Kind != ScanTokenKind.Directive)
             {
                 return previous;

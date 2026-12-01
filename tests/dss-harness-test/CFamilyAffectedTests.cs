@@ -1508,19 +1508,21 @@ public sealed class CFamilyAffectedTests
         Assert.Equal(10_000, extract.Dynamic.Count(mark => mark.Unread));
     }
 
-    /// <summary>A hundred thousand declarators of one declaration are read in linear time, each headed by its own.</summary>
+    /// <summary>
+    /// The declarators of one declaration are read in work linear in how many they are - the tokens looked at, each
+    /// declarator's header among them - each headed by its own.
+    /// </summary>
     [Fact]
-    public void AHundredThousandDeclarators_AreReadInLinearTime()
+    public void ManyDeclarators_AreReadInLinearWork()
     {
-        const int Count = 100_000;
-        var names = Enumerable.Range(0, Count).Select(at => $"v{at}").ToList();
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        var variables = Read("src/a.cpp", $"int {string.Join(", ", names)};\n");
-        var aliases = Read("src/b.cpp", $"typedef int {string.Join(", ", names)};\n");
+        static string Names(int count) => string.Join(", ", Enumerable.Range(0, count).Select(at => $"v{at}"));
 
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), $"took {clock.Elapsed}");
-        Assert.Equal(names.Select(name => $"int {name}"), variables.Nodes.Select(node => node.Signature));
-        Assert.Equal(names.Select(name => $"typedef int {name}"), aliases.Nodes.Select(node => node.Signature));
+        LinearWork.Holds(count => () => Read("src/a.cpp", $"int {Names(count)};\n"), 500);
+        LinearWork.Holds(count => () => Read("src/b.cpp", $"typedef int {Names(count)};\n"), 500);
+
+        var names = Enumerable.Range(0, 3).Select(at => $"v{at}").ToList();
+        Assert.Equal(names.Select(name => $"int {name}"), Read("src/a.cpp", $"int {Names(3)};\n").Nodes.Select(node => node.Signature));
+        Assert.Equal(names.Select(name => $"typedef int {name}"), Read("src/b.cpp", $"typedef int {Names(3)};\n").Nodes.Select(node => node.Signature));
     }
 
     /// <summary>
@@ -1544,18 +1546,17 @@ public sealed class CFamilyAffectedTests
         Assert.Empty(extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses));
     }
 
-    /// <summary>A test macro's name called a hundred thousand deep in code is read in linear time: what each call holds is not looked through for the text a test is given.</summary>
+    /// <summary>A test macro's name called deep in code is read in work linear in how deep: what each call holds is not looked through for the text a test is given.</summary>
     [Fact]
-    public void TestMacrosCalledAHundredThousandDeep_AreReadInLinearTime()
+    public void TestMacrosCalledDeep_AreReadInLinearWork()
     {
-        const int Deep = 100_000;
-        var text = "void f() { " + string.Concat(Enumerable.Repeat("TEST_CASE(", Deep)) + "x" + new string(')', Deep) + "; }\n";
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        var extract = Read("tests/a.cpp", text);
+        static string Text(int deep) => "void f() { " + string.Concat(Enumerable.Repeat("TEST_CASE(", deep)) + "x" + new string(')', deep) + "; }\n";
 
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), $"took {clock.Elapsed}");
+        LinearWork.Holds(deep => () => Read("tests/a.cpp", Text(deep)), 300);
+
+        var extract = Read("tests/a.cpp", Text(300));
         Assert.Equal(["cpp:f()"], Ids(extract, _ => true));
-        Assert.Equal(Deep, extract.References.Count(reference => reference is { Kind: CodeEdgeKinds.Calls, Name: "TEST_CASE" }));
+        Assert.Equal(300, extract.References.Count(reference => reference is { Kind: CodeEdgeKinds.Calls, Name: "TEST_CASE" }));
     }
 
     /// <summary>Asserts whether making a value of a type makes its field <c>w</c>, and a program's start the file's own variable <c>w</c>, each declared so after <paramref name="head"/>.</summary>

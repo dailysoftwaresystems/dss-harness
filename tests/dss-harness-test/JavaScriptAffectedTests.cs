@@ -272,21 +272,18 @@ public sealed class JavaScriptAffectedTests
     }
 
     /// <summary>
-    /// What each <c>__dirname</c> a file declares is given is worked out no further than its value is seen: forty thousand
-    /// declarations in one statement left open are read in time, where working each one's value out to the statement's
-    /// end would read the rest of the statement again for each, billions of tokens in all.
+    /// What each <c>__dirname</c> a file declares is given is worked out no further than its value is seen: the declarations
+    /// of one statement left open are read in work linear in how many they are, where working each one's value out to the
+    /// statement's end would read the rest of the statement again for each.
     /// </summary>
     [Fact]
-    public void ManyDeclarationsOfTheFilesDirectory_InOneStatementLeftOpen_AreReadInTime()
+    public void ManyDeclarationsOfTheFilesDirectory_InOneStatementLeftOpen_AreReadInLinearWork()
     {
-        const int Many = 40_000;
+        static string Text(int many) => "import path from 'path';\n" + string.Concat(Enumerable.Repeat("const __dirname = await\n", many)) + "other();\nexport const a = path.join(__dirname, 'a.json');\n";
 
-        var text = "import path from 'path';\n" + string.Concat(Enumerable.Repeat("const __dirname = await\n", Many)) + "other();\nexport const a = path.join(__dirname, 'a.json');\n";
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var extract = new JavaScriptExtractor().Extract(new CodeFileInput("src/where.mjs", text));
+        LinearWork.Holds(many => () => new JavaScriptExtractor().Extract(new CodeFileInput("src/where.mjs", Text(many))), 200);
 
-        Assert.Equal([new ExtractPath("a.json", Many + 3) { Node = "javascript:src/where.mjs.a" }], extract.Paths);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"it took {watch.Elapsed}");
+        Assert.Equal([new ExtractPath("a.json", 203) { Node = "javascript:src/where.mjs.a" }], new JavaScriptExtractor().Extract(new CodeFileInput("src/where.mjs", Text(200))).Paths);
     }
 
     /// <summary>A module one function loads gives its calls by the names that function takes them by, as an import of the file does.</summary>
