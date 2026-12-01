@@ -48,6 +48,40 @@ public sealed class CodeFileSetTests
         Assert.Equal(except, set.Except is null ? null : string.Join(',', set.Except));
     }
 
+    /// <summary>
+    /// A set of several patterns, which begin in one directory, writes each of them and each it leaves out once in its id,
+    /// and is told back whole by it; a file is in it by any of its patterns, but what it leaves out, and those that may be
+    /// in it are found by the names its patterns end with, else below their directory, once.
+    /// </summary>
+    [Fact]
+    public void ASetOfSeveralPatterns_IsToldByItsId_AndHoldsWhatAnyOfThemMatches()
+    {
+        var set = new CodeFileSet("data/a*") { Also = ["data/b*", "data/c/**"], Except = ["data/b2.txt", "data/old/**"] };
+        var told = CodeFileSet.Of(set.Id);
+
+        Assert.Equal(("files:data/a*///data/b*///data/c/**//data/b2.txt//data/old/**", "data/a*, data/b*, data/c/** except data/b2.txt, data/old/**"), (set.Id, set.Said));
+        Assert.Equal(set.Pattern, told.Pattern);
+        Assert.Equal(set.Also, told.Also);
+        Assert.Equal(set.Except, told.Except);
+        Assert.Null(set.Problem());
+
+        var index = new CodeFileSets([set]);
+
+        Assert.Equal(
+            [[set.Id], [set.Id], [set.Id], [], [], []],
+            new[] { "data/a1.txt", "data/b1.txt", "data/c/d/e.txt", "data/b2.txt", "data/old/a1.txt", "other/a1.txt" }.Select(path => index.Holding(path, null).ToArray()));
+
+        var seen = new CodeFilesSeen([("data/a.json", null), ("data/b.txt", null), ("data/c.txt", null), ("other/a.json", null)]);
+
+        Assert.Equal(["data/a.json", "data/b.txt"], seen.MayBeIn(new CodeFileSet("data/a.json") { Also = ["data/b.txt"] }).Order(StringComparer.Ordinal));
+        Assert.Equal(["data/a.json", "data/b.txt", "data/c.txt"], seen.MayBeIn(new CodeFileSet("data/a.json") { Also = ["data/*.txt"] }).Order(StringComparer.Ordinal));
+        Assert.Equal((true, false), (new CodeFilesLeft(["data/*.tmp", "data/x.txt"]).Holds("data/a.tmp"), new CodeFilesLeft(["data/*.tmp", "data/x.txt"]).Holds("data/a.txt")));
+
+        Assert.Equal("its pattern 'other/b*' begins in another directory than 'data/a*' does", new CodeFileSet("data/a*") { Also = ["other/b*"] }.Problem());
+        Assert.Equal("another pattern it holds is empty, or it lists none", new CodeFileSet("data/a*") { Also = [] }.Problem());
+        Assert.Equal("its pattern 'App.*' is of the names files are embedded by, and it holds other patterns", new CodeFileSet("App.*") { Embedded = true, Also = ["App.b*"] }.Problem());
+    }
+
     /// <summary>A set's folder is what its pattern begins with before anything that may be several names, and its last name is never one's.</summary>
     [Theory]
     [InlineData("data/in/*.json", "data/in")]

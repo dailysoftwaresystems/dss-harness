@@ -22,19 +22,31 @@ public sealed record CodeFileSet(string Pattern)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Embedded { get; init; }
 
+    /// <summary>
+    /// The other globs of paths whose files it holds too, each from the tree's root and beginning with the directory
+    /// <see cref="Pattern"/> does: the globs of one item of a project that begin there, which are one set, what the item
+    /// leaves out said once for all of them; <see langword="null"/> where it has none.
+    /// </summary>
+    public IReadOnlyList<string>? Also { get; init; }
+
     /// <summary>The globs of the paths left out of it, each from the tree's root; <see langword="null"/> where none is.</summary>
     public IReadOnlyList<string>? Except { get; init; }
 
+    /// <summary>Each glob of paths whose files it holds: <see cref="Pattern"/>, then <see cref="Also"/>.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Patterns => Also is null ? [Pattern] : [Pattern, .. Also];
+
     /// <summary>
-    /// The id of its node: one for each set, told apart by what the set holds - the globs left out of it after a
-    /// <c>//</c>, which no path and no glob from a tree's root holds.
+    /// The id of its node: one for each set, told apart by what the set holds - each other glob it holds after a
+    /// <c>///</c>, then the globs left out of it after a <c>//</c>, which no path and no glob from a tree's root holds, nor
+    /// begins with a separator. It grows with its globs, each written once.
     /// </summary>
     [JsonIgnore]
-    public string Id => (Embedded ? EmbeddedPrefix : PathsPrefix) + string.Concat([Pattern, .. (Except ?? []).Select(except => $"//{except}")]);
+    public string Id => (Embedded ? EmbeddedPrefix : PathsPrefix) + string.Concat([Pattern, .. (Also ?? []).Select(also => $"///{also}"), .. (Except ?? []).Select(except => $"//{except}")]);
 
-    /// <summary>How an answer names it: its pattern, what is left out of it, and that it is of the names files are embedded by where it is.</summary>
+    /// <summary>How an answer names it: its patterns, what is left out of it, and that it is of the names files are embedded by where it is.</summary>
     [JsonIgnore]
-    public string Said => (Embedded ? $"embedded as {Pattern}" : Pattern) + (Except is { Count: > 0 } except ? $" except {string.Join(", ", except)}" : string.Empty);
+    public string Said => (Embedded ? $"embedded as {Pattern}" : string.Join(", ", Patterns)) + (Except is { Count: > 0 } except ? $" except {string.Join(", ", except)}" : string.Empty);
 
     /// <summary>What the id of a set of paths begins with: no language's name is <see cref="CodeNodeKinds.Files"/>.</summary>
     private const string PathsPrefix = CodeNodeKinds.Files + ":";
@@ -51,8 +63,20 @@ public sealed record CodeFileSet(string Pattern)
             return new CodeFileSet(id[EmbeddedPrefix.Length..]) { Embedded = true };
         }
 
+        // After the first glob, each that begins with a separator is another it holds, and each after those one left out.
         var globs = id[PathsPrefix.Length..].Split("//");
-        return new CodeFileSet(globs[0]) { Except = globs.Length > 1 ? globs[1..] : null };
+        var also = 1;
+
+        while (also < globs.Length && globs[also].StartsWith('/'))
+        {
+            also++;
+        }
+
+        return new CodeFileSet(globs[0])
+        {
+            Also = also > 1 ? [.. globs[1..also].Select(glob => glob[1..])] : null,
+            Except = globs.Length > also ? globs[also..] : null,
+        };
     }
 
     /// <summary>Every file at <paramref name="path"/>: the one that stands there, and those projects copy there.</summary>
@@ -88,7 +112,7 @@ public sealed record CodeFileSet(string Pattern)
         return path;
     }
 
-    /// <summary>The directory its pattern of paths begins with: its names before the first that holds a wildcard, or before its last; the tree's root is empty.</summary>
+    /// <summary>The directory its patterns of paths begin with: their names before the first that holds a wildcard, or before their last; the tree's root is empty.</summary>
     [JsonIgnore]
     public string Directory => Begins(Pattern);
 
@@ -100,9 +124,12 @@ public sealed record CodeFileSet(string Pattern)
         => string.IsNullOrEmpty(Pattern) ? "it matches nothing: its pattern is empty"
             : Embedded && Pattern.Trim('*') is var named && (named.Length == 0 || Pattern.Length > named.Length + 1) ? $"its pattern '{Pattern}' is of the names files are embedded by, and is no such name, nor a '*' and the text of one"
             : Embedded && Except is not null ? $"its pattern '{Pattern}' is of the names files are embedded by, and leaves paths out"
+            : Embedded && Also is not null ? $"its pattern '{Pattern}' is of the names files are embedded by, and it holds other patterns"
             : Except is { } except && (except.Count == 0 || except.Any(string.IsNullOrEmpty)) ? "a pattern it leaves out is empty, or it lists none"
+            : Also is { } also && (also.Count == 0 || also.Any(string.IsNullOrEmpty)) ? "another pattern it holds is empty, or it lists none"
             : Embedded ? null
-            : new[] { Pattern }.Concat(Except ?? []).Select(pattern => GlobPattern.Problem(pattern) is { } wrong ? $"its pattern '{pattern}' {wrong}" : null).FirstOrDefault(wrong => wrong is not null);
+            : Patterns.Concat(Except ?? []).Select(pattern => GlobPattern.Problem(pattern) is { } wrong ? $"its pattern '{pattern}' {wrong}" : null).FirstOrDefault(wrong => wrong is not null)
+                ?? (Also ?? []).Where(also => Begins(also) != Directory).Select(also => $"its pattern '{also}' begins in another directory than '{Pattern}' does").FirstOrDefault();
 }
 
 /// <summary>
@@ -156,7 +183,11 @@ internal sealed class CodeFilesSeen
         _backwards = Ordered(_embedded.Select(name => (Backwards(name.Seen), name.Path)));
     }
 
-    /// <summary>The path of each file that may be in <paramref name="set"/>; one seen several ways may be told as often.</summary>
+    /// <summary>
+    /// The path of each file that may be in <paramref name="set"/>; one seen several ways may be told as often. Of a set of
+    /// several patterns, which all begin in one directory, those its last names name where each is a name, and else
+    /// those below that directory, once.
+    /// </summary>
     /// <param name="set">A set of files.</param>
     public IEnumerable<string> MayBeIn(CodeFileSet set)
     {
@@ -164,7 +195,7 @@ internal sealed class CodeFilesSeen
 
         return set.Embedded
             ? set.Pattern[0] == '*' ? Beginning(_backwards, Backwards(set.Pattern[1..])) : Beginning(_embedded, set.Pattern.TrimEnd('*'))
-            : CodeGraphIds.FileName(set.Pattern) is var last && !GlobPattern.IsPattern(last) ? _byName[last]
+            : set.Patterns.Select(pattern => CodeGraphIds.FileName(pattern)).ToList() is var last && !last.Exists(name => GlobPattern.IsPattern(name)) ? last.Distinct(StringComparer.Ordinal).SelectMany(name => _byName[name])
             : Beginning(_paths, set.Directory is { Length: > 0 } directory ? directory + "/" : string.Empty);
     }
 
@@ -198,14 +229,16 @@ internal sealed class CodeFilesSeen
 }
 
 /// <summary>
-/// The files that globs leave out, by path. A glob that is one path is looked up and never matched, so a file is matched
-/// only against those that hold a wildcard, however many paths are left out by their names; and those that may leave out
-/// a file of one directory are found by the directories they begin with, however many are of others.
+/// The files that globs leave out, by path. A glob that is one path is looked up and never matched, and of those that hold
+/// a wildcard a file is matched only against those its names may meet, found as a graph's sets are; and those that may
+/// leave out a file of one directory are found by the directories they begin with, however many are of others.
 /// </summary>
 internal sealed class CodeFilesLeft
 {
     private readonly HashSet<string> _paths;
-    private readonly List<GlobPattern> _globs;
+
+    /// <summary>Those that hold a wildcard, found as a graph's sets are (<see cref="CodeFileSets"/>): each by where it begins and what it names next.</summary>
+    private readonly Lazy<CodeFileSets> _globs;
 
     /// <summary>Each of them after the directory it begins with and a separator, in that order.</summary>
     private readonly Lazy<(string Within, string Glob)[]> _begun;
@@ -224,7 +257,7 @@ internal sealed class CodeFilesLeft
 
         Globs = globs;
         _paths = globs.Where(glob => !GlobPattern.IsPattern(glob)).ToHashSet(StringComparer.Ordinal);
-        _globs = [.. globs.Where(GlobPattern.IsPattern).Select(GlobPattern.OfFiles)];
+        _globs = new(() => new CodeFileSets(globs.Where(GlobPattern.IsPattern).Select(glob => new CodeFileSet(glob))));
         _begun = new(() =>
         [
             .. globs.Select(glob => (Within: CodeGraphIds.In(CodeFileSet.Begins(glob), string.Empty), Glob: glob))
@@ -236,9 +269,12 @@ internal sealed class CodeFilesLeft
     /// <summary>The globs, as they were given.</summary>
     public IReadOnlyList<string> Globs { get; }
 
-    /// <summary>Whether the file at <paramref name="path"/> is left out.</summary>
+    /// <summary>
+    /// Whether the file at <paramref name="path"/> is left out: by a path, looked up, or by a glob found by where it begins
+    /// and the names that follow, so a file is matched only against those that may match it, however many others there are.
+    /// </summary>
     /// <param name="path">A file's path, from the tree's root with forward separators.</param>
-    public bool Holds(string path) => _paths.Contains(path) || _globs.Exists(glob => CodeFileSets.Matches(glob, path));
+    public bool Holds(string path) => _paths.Contains(path) || (_globs.Value is { None: false } globs && globs.Holding(path, null).Count > 0);
 
     /// <summary>
     /// Those that may leave out a file in <paramref name="directory"/> or below it, in order: each that begins there, and
@@ -309,7 +345,13 @@ internal sealed class CodeFileSets
                 continue;
             }
 
-            Add(set);
+            // Each of its patterns finds it, what it leaves out held once for all of them.
+            var left = new CodeFilesLeft(set.Except ?? []);
+
+            foreach (var pattern in set.Patterns)
+            {
+                Add(new Rule(set.Id, left), pattern);
+            }
         }
     }
 
@@ -418,7 +460,7 @@ internal sealed class CodeFileSets
                     }
                     else
                     {
-                        foreach (var rule in ended.Files.Where(rule => !rule.Left.Holds(path)))
+                        foreach (var rule in ended.Files.Where(rule => !into.Contains(rule.Id) && !rule.Left.Holds(path)))
                         {
                             into.Add(rule.Id);
                         }
@@ -428,10 +470,10 @@ internal sealed class CodeFileSets
         }
     }
 
-    /// <summary>Keeps <paramref name="set"/> by the names its pattern begins with, and - where any number of names may follow those - the ones it goes on with.</summary>
-    private void Add(CodeFileSet set)
+    /// <summary>Keeps the set of <paramref name="rule"/> by the names its <paramref name="pattern"/> begins with, and - where any number of names may follow those - the ones it goes on with.</summary>
+    private void Add(Rule rule, string pattern)
     {
-        var names = set.Pattern.Split('/');
+        var names = pattern.Split('/');
         var first = 0;
 
         // The last name is never a folder's: a pattern that is one path is that path's folder and its own name.
@@ -447,8 +489,6 @@ internal sealed class CodeFileSets
         {
             next++;
         }
-
-        var rule = new Rule(set.Id, new CodeFilesLeft(set.Except ?? []));
 
         if (next == first + 1)
         {
@@ -511,7 +551,7 @@ internal sealed class CodeFileSets
         /// <summary>Takes each set that holds the file at <paramref name="rest"/> below the folder, whose whole path is <paramref name="path"/>.</summary>
         public void Take(string rest, string path, SortedSet<string> into)
         {
-            foreach (var rule in _everything.Where(rule => !rule.Left.Holds(path)))
+            foreach (var rule in _everything.Where(rule => !into.Contains(rule.Id) && !rule.Left.Holds(path)))
             {
                 into.Add(rule.Id);
             }

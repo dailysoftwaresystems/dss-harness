@@ -6097,7 +6097,10 @@ item that says either deciding, as a build reads them; both are kept on its node
 
 Several files one string may mean, those copied to one path, a directory's, a glob's and those embedded by names that
 begin or end alike are one node, a set of files (`CodeNodeKinds.Files`, `CodeFileSet`), named by what it holds less what
-of that is left out (`CodeFilesLeft`), and keeping none of its files: a file is asked which sets hold it, by its path,
+of that is left out (`CodeFilesLeft`), and keeping none of its files. The globs of one project item that begin in one
+directory are one set of several patterns (`CodeFileSet.Also`), whose id writes each of them and what the item leaves
+out below that directory once, and a file is held only against the globs left out that its names may meet, so an item
+costs what it writes. A file is asked which sets hold it, by its path,
 its copies and the names it is embedded by, found by the folder each pattern begins with and the names it goes on with
 (`CodeFileSets`), and a set which files it holds among those its pattern may match, by the last name it says, the folder
 it begins with or the text an embedded name begins or ends with (`CodeFilesSeen`). So a file added to a directory

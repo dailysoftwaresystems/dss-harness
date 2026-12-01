@@ -37,11 +37,10 @@ namespace DssHarness.Core.Codebase;
 /// code's strings do, however many files one name has.
 /// </para>
 /// <para>
-/// What a project's items take in is the one part that is not so. What an item leaves out is worked out once for each
-/// directory its globs begin in (<see cref="CodeFilesLeft.Below"/>), but each of those globs is a set of its own whose
-/// id says all that may leave out a file of it, and each file a glob that copies or embeds matches is held against each
-/// wildcard of those: an item of many globs that leave out many more, all in one directory, costs the one times the
-/// other.
+/// What a project's items take in costs what they write, too: the globs of one item that begin in one directory are one
+/// set, which says each of them and what the item leaves out below that directory once (<see cref="CodeFilesLeft.Below"/>,
+/// worked out once for the directory); the files below it are asked once of all its globs, and a file is held only
+/// against the globs left out that its names may meet, each found by where it begins and what it names next.
 /// </para>
 /// </remarks>
 internal sealed class CodeFileJoin
@@ -153,19 +152,32 @@ internal sealed class CodeFileJoin
             foreach (var item in extract.Items ?? [])
             {
                 var except = new CodeFilesLeft([.. (item.Except ?? []).Select(written => Taken(directory, written)).OfType<string>().Distinct(StringComparer.Ordinal)]);
+                List<string> taken = [.. item.Files.Select(written => Taken(directory, written)).OfType<string>().Distinct(StringComparer.Ordinal).Where(glob => GlobPattern.IsPattern(glob) || !except.Holds(glob))];
 
-                foreach (var glob in item.Files.Select(written => Taken(directory, written)).OfType<string>().Where(glob => GlobPattern.IsPattern(glob) || !except.Holds(glob)))
+                // The item's globs that begin in one directory are one set, of what the item leaves out told by what may be in
+                // it alone; a file it names is a node of its own. Each is taken where the first of it is written.
+                var sets = taken.Where(GlobPattern.IsPattern).GroupBy(glob => CodeFileSet.Begins(glob), StringComparer.Ordinal)
+                    .ToDictionary(globs => globs.Key, globs => new CodeFileSet(globs.First()) { Also = globs.Skip(1).ToList() is { Count: > 0 } also ? also : null }, StringComparer.Ordinal);
+
+                foreach (var glob in taken)
                 {
-                    // Of what the item leaves out, a set is told by what may be in it alone.
-                    var left = GlobPattern.IsPattern(glob) ? except.Below(CodeFileSet.Begins(glob)) : except;
+                    var whole = GlobPattern.IsPattern(glob) ? sets[CodeFileSet.Begins(glob)] : null;
 
-                    if ((GlobPattern.IsPattern(glob) ? Keep(new CodeFileSet(glob) { Except = left.Globs.Count > 0 ? left.Globs : null }) : CodeGraphIds.FileId(glob)) is { } taken)
+                    if (whole is not null && whole.Pattern != glob)
                     {
-                        _edges.Add(new CodeEdge(from, taken, CodeEdgeKinds.Includes, item.Line, CodeConfidences.Exact));
+                        continue;
+                    }
+
+                    var left = whole is null ? except : except.Below(whole.Directory);
+                    var set = whole is null ? null : whole with { Except = left.Globs.Count > 0 ? left.Globs : null };
+
+                    if ((set is null ? CodeGraphIds.FileId(glob) : Keep(set)) is { } id)
+                    {
+                        _edges.Add(new CodeEdge(from, id, CodeEdgeKinds.Includes, item.Line, CodeConfidences.Exact));
 
                         if (item.Builds)
                         {
-                            _edges.Add(new CodeEdge(CodeGraphIds.FileId(file.Path), taken, CodeEdgeKinds.Imports, item.Line, CodeConfidences.Exact));
+                            _edges.Add(new CodeEdge(CodeGraphIds.FileId(file.Path), id, CodeEdgeKinds.Imports, item.Line, CodeConfidences.Exact));
                         }
                     }
 
@@ -175,7 +187,7 @@ internal sealed class CodeFileJoin
                         continue;
                     }
 
-                    foreach (var (path, between) in Matched(glob).Where(one => !left.Holds(one.Path)))
+                    foreach (var (path, between) in (set is null ? [(glob, string.Empty)] : Matched(set)).Where(one => !left.Holds(one.Path)))
                     {
                         var seen = item.Seen is { } template ? Filled(template, path, between, null)
                             : directory.Length == 0 || path.StartsWith(directory + "/", StringComparison.Ordinal) ? path[(directory.Length == 0 ? 0 : directory.Length + 1)..]
@@ -230,28 +242,23 @@ internal sealed class CodeFileJoin
     }
 
     /// <summary>
-    /// Each file of the tree <paramref name="glob"/> matches - the one it names, where it holds no wildcard - with the
-    /// directories between the one it begins with and the file, each followed by a separator: of the files of that
-    /// directory, each matched once.
+    /// Each file of the tree a pattern of <paramref name="set"/> matches, whatever it leaves out, with the directories
+    /// between the one its patterns begin with and the file, each followed by a separator: of the files of that
+    /// directory, each asked once of all its patterns at once, through their index (<see cref="CodeFileSets"/>), so an
+    /// item of many globs costs the files below their directory and not those times its globs.
     /// </summary>
-    private IEnumerable<(string Path, string Between)> Matched(string glob)
+    private IEnumerable<(string Path, string Between)> Matched(CodeFileSet set)
     {
-        if (!GlobPattern.IsPattern(glob))
-        {
-            yield return (glob, string.Empty);
-            yield break;
-        }
-
-        var begins = CodeFileSet.Begins(glob);
+        var begins = set.Directory;
         var first = begins.Length == 0 ? 0 : begins.Length + 1;
-        var pattern = GlobPattern.OfFiles(glob);
+        var patterns = new CodeFileSets([set with { Except = null }]);
         var (from, to) = Endings.Below(_paths, begins);
 
         for (var at = from; at < to; at++)
         {
             var path = _paths[at];
 
-            if (CodeFileSets.Matches(pattern, path))
+            if (GlobPattern.Reads(path) && patterns.Holding(path, null).Count > 0)
             {
                 yield return (path, path[first..(path.LastIndexOf('/') + 1 is var last && last > first ? last : first)]);
             }

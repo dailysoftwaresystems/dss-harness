@@ -185,6 +185,25 @@ public sealed class CodeFileJoinTests
     }
 
     /// <summary>
+    /// The globs of one item that begin in one folder are one set, which writes each of them and what the item leaves out
+    /// below that folder once: five thousand globs that leave out five thousand more are one set and one edge, whose id is
+    /// as long as they are, where a set of each would write the five thousand left out five thousand times.
+    /// </summary>
+    [Fact]
+    public void TheGlobsOfAnItemInOneFolder_AreOneSet_ThatWritesEachOnce()
+    {
+        const int Many = 5_000;
+
+        List<string> globs = [.. Enumerable.Range(0, Many).Select(at => $"data/a{at}*")];
+        List<string> left = [.. Enumerable.Range(0, Many).Select(at => $"data/b{at}*")];
+        var joined = CodeFileJoin.Of([Project(new ExtractItem(globs, 1) { Except = left }), Held("src/app/data/a1.txt")]);
+        var id = $"files:{string.Join("///", globs.Select(glob => $"src/app/{glob}"))}{string.Concat(left.Select(glob => $"//src/app/{glob}").Order(StringComparer.Ordinal))}";
+
+        Assert.Equal([id], joined.Sets.Keys);
+        Assert.Equal([$"{ProjectId} includes {id} 1"], Edges(joined));
+    }
+
+    /// <summary>
     /// The names a project gives each file are its templates filled: where it copies one - below its folder, where the
     /// file stands or where the item says - and what it embeds one by, its folders made identifiers where they are dotted;
     /// the last item that says one of a file is what holds. The folders a glob stands for are all from where it begins,
