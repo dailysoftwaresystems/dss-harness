@@ -6481,8 +6481,8 @@ internal sealed class JsReading
         return null;
     }
 
-    /// <summary><paramref name="text"/>, a string's value, as an extract keeps it (<see cref="WrittenText.Kept"/>); <see langword="null"/> where it is empty.</summary>
-    private static string? Printed(string text) => WrittenText.Kept(text) is { Length: > 0 } kept ? kept : null;
+    /// <summary><paramref name="text"/>, a string's value, as an extract keeps it (<see cref="WrittenStrings.Kept"/>); <see langword="null"/> where it is empty.</summary>
+    private static string? Printed(string text) => WrittenStrings.Kept(text) is { Length: > 0 } kept ? kept : null;
 
     /// <summary>The name the function expression at <paramref name="at"/> is written with; none where it is written with none.</summary>
     private static string? OwnName(ScannedText scan, int at)

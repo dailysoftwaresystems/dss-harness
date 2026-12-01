@@ -4,7 +4,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// The fallback: every file no other implementation claims is a node of the graph, with its size and its lines, so an
 /// agent finds it by its name and knows how large it is before it reads it - and nothing in it is read. Where its name
 /// says it is code, or what a build or a generator is told by, its extract says in which language
-/// (<see cref="FileExtract.Unread"/>, <see cref="UnreadCode"/>): what it declares, uses and tests is nothing the graph
+/// (<see cref="FileExtract.Unread"/>, <see cref="UnreadCodeFiles"/>): what it declares, uses and tests is nothing the graph
 /// can say.
 /// </summary>
 public sealed class ListedExtractor : ICodeGraphExtractor
@@ -34,6 +34,6 @@ public sealed class ListedExtractor : ICodeGraphExtractor
     public FileExtract Extract(CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        return UnreadCode.LanguageOf(input) is { } language ? new FileExtract([]) { Unread = language } : FileExtract.Empty;
+        return UnreadCodeFiles.LanguageOf(input) is { } language ? new FileExtract([]) { Unread = language } : FileExtract.Empty;
     }
 }

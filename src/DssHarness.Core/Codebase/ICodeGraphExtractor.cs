@@ -104,10 +104,10 @@ public sealed record CodeGraphClaim(string Value, Func<CodeText, bool>? ContentT
 /// <summary>
 /// What an implementation does not see: its short name, a clause the help prints after <c>does not see</c>, a line a person reads
 /// before trusting an answer of the graph, and the signs by which a file shows the limit applies to it (<see cref="Signs"/>). A
-/// <c>sites</c> answer says each limit of each language whose files it read: one some of those files show the sign of in full, with
-/// how many show it, and every other by its name alone, on one line for the language that points to
-/// <c>help codebase-graph-languages</c>, which says each in full under its name - so nothing is left unsaid, and an answer stays
-/// small.
+/// <c>sites</c> answer says each limit of each language a file it shows a place in was read by: one some file it shows the sign
+/// of in full, with how many show it, and every other by its name alone, on one line for the language that points to
+/// <c>help codebase-graph-languages</c>, which says each in full under its name - so nothing is left unsaid of what the answer
+/// shows, none of a language it shows nothing of is said, and an answer stays small.
 /// </summary>
 /// <param name="Name">
 /// Its short name, the one the help lists it under and a <c>sites</c> answer names it by: lower-case letters, digits and dashes,

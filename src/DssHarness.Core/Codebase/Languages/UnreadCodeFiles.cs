@@ -15,13 +15,13 @@ namespace DssHarness.Core.Codebase.Languages;
 /// those describe a build by, since nothing reads the projects they are of. No name and no extension here is one another
 /// implementation claims.
 /// </remarks>
-internal static class UnreadCode
+internal static class UnreadCodeFiles
 {
-    /// <summary>What stands for any characters of a name in a <see cref="UnreadLanguage.Patterns">pattern</see>.</summary>
+    /// <summary>What stands for any characters of a name in a <see cref="UnreadCodeLanguage.Patterns">pattern</see>.</summary>
     internal const char Any = '*';
 
     /// <summary>Every language, with the files it is known by: each name, pattern, extension and program once.</summary>
-    internal static IReadOnlyList<UnreadLanguage> Languages { get; } =
+    internal static IReadOnlyList<UnreadCodeLanguage> Languages { get; } =
     [
         // Languages of programs.
         new("ABAP") { Extensions = [".abap"] },
@@ -248,7 +248,7 @@ internal static class UnreadCode
     }
 
     /// <summary>Each language by what <paramref name="known"/> says it is known by.</summary>
-    private static Dictionary<string, string> By(Func<UnreadLanguage, IReadOnlyList<string>> known)
+    private static Dictionary<string, string> By(Func<UnreadCodeLanguage, IReadOnlyList<string>> known)
     {
         var by = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -266,12 +266,12 @@ internal static class UnreadCode
 
 /// <summary>A language no implementation reads, or several that share their files' names, with what its files are known by.</summary>
 /// <param name="Name">Its name, as a file's extract says it (<see cref="FileExtract.Unread"/>).</param>
-internal sealed record UnreadLanguage(string Name)
+internal sealed record UnreadCodeLanguage(string Name)
 {
     /// <summary>Whole names of its files.</summary>
     public IReadOnlyList<string> Names { get; init; } = [];
 
-    /// <summary>How names of its files begin and end, with one <see cref="UnreadCode.Any"/> between them, for at least one character.</summary>
+    /// <summary>How names of its files begin and end, with one <see cref="UnreadCodeFiles.Any"/> between them, for at least one character.</summary>
     public IReadOnlyList<string> Patterns { get; init; } = [];
 
     /// <summary>The extensions of its files, each with its dot and no other.</summary>

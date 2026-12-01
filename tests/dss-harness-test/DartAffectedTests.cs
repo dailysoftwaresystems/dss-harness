@@ -404,7 +404,7 @@ public sealed class DartAffectedTests
     [Fact]
     public void AnImport_CostsTheNamesItHidesItself()
     {
-        var library = new DartLibrary(["package:path/"], []);
+        var library = new DartImportedLibrary(["package:path/"], []);
         string[] from = ["src/path.dart", "package:path/path.dart"];
         string[] hide = ["n1", "other"];
 

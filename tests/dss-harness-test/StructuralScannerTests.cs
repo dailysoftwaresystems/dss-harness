@@ -464,8 +464,9 @@ public sealed class StructuralScannerTests
     /// <summary>
     /// A string in single quotes, double quotes or backticks, a heredoc and a nowdoc are each one token; a double-quoted
     /// string's and a heredoc's interpolations - <c>{$...}</c> from its <c>$</c>, <c>${...}</c> after its brace, holding
-    /// strings and braces of their own - are said as code, a single-quoted string's and a nowdoc's never, nor a
-    /// <c>${name}</c>'s, a variable read by its name; a string or a heredoc the text ends in is read to its end.
+    /// strings and braces of their own - are said as code, a single-quoted string's and a nowdoc's never; a <c>${name}</c>'s
+    /// and a bare <c>$name</c>'s are said too, by the name alone, which tells the reader a variable read by its name
+    /// (<see cref="PhpLexer.NamesVariable"/>) from code; a string or a heredoc the text ends in is read to its end.
     /// </summary>
     [Fact]
     public void PhpsLexer_ReadsStringsHeredocsAndNowdocs_AndSaysTheirInterpolations()
@@ -477,10 +478,9 @@ public sealed class StructuralScannerTests
         Assert.Equal(
             ["'x {$no}'", "\"y {$b->c(\"}\")} ${d} {$o->{'p'}->q()} {$a['{$']} \\\" e\"", "`f`", "<<<EOT\n  g {$h->i()}\n  EOT", "<<<'N'\n  {$j}\n  N"],
             texts.Select(at => scan.Scan.Text(at)));
-        Assert.Equal(["$b->c(\"}\")", "$o->{'p'}->q()", "$a['{$']"], scan.Interpolations[scan.Scan[texts[1]].Start].Select(span => Text[(int)span.Start..(int)span.End]));
+        Assert.Equal(["$b->c(\"}\")", "d", "$o->{'p'}->q()", "$a['{$']"], scan.Interpolations[scan.Scan[texts[1]].Start].Select(span => Text[(int)span.Start..(int)span.End]));
         Assert.Equal(["$h->i()"], scan.Interpolations[scan.Scan[texts[3]].Start].Select(span => Text[(int)span.Start..(int)span.End]));
-        Assert.False(scan.Interpolations.ContainsKey(scan.Scan[texts[0]].Start));
-        Assert.False(scan.Interpolations.ContainsKey(scan.Scan[texts[4]].Start));
+        Assert.Equal([false, true, false, true, false], texts.Select(at => scan.Interpolations.ContainsKey(scan.Scan[at].Start)));
         Assert.Equal(";", scan.Scan.Text(scan.Scan.Count - 1));
 
         foreach (var unended in (string[])["<?php a = 'abc", "<?php a = \"x {$b", "<?php a = <<<EOT\nabc {$d"])

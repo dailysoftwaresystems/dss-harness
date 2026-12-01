@@ -5,7 +5,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <summary>
 /// How Dart makes a path, in the names <see cref="ScanPaths"/> reads one by: texts joined by <c>+</c>, written side by
 /// side and by their own holes; what a call of <c>package:path</c>'s means, and a <c>Glob</c> of <c>package:glob</c>'s,
-/// each told by what the file imports (<see cref="DartLibrary"/>), so a list's <c>join</c> and another package's make
+/// each told by what the file imports (<see cref="DartImportedLibrary"/>), so a list's <c>join</c> and another package's make
 /// none; and <c>dart:io</c>'s classes and <c>Uri</c>, whatever prefix they stand after, with the members of a path that
 /// keep it, climb from it or list it. Nothing Dart writes stands for the file's own folder: <c>Platform.script</c> is
 /// the program's, and <c>Directory.current</c> where it runs, so each is a value not seen.
@@ -59,7 +59,7 @@ internal static class DartPaths
     /// <summary>How a file makes a path.</summary>
     /// <param name="paths">How it names what <c>package:path</c> gives it.</param>
     /// <param name="globs">How it names what <c>package:glob</c> gives it.</param>
-    public static ScanPathRules Of(DartLibrary paths, DartLibrary globs) => new(
+    public static ScanPathRules Of(DartImportedLibrary paths, DartImportedLibrary globs) => new(
         names => names[^1] switch
         {
             "pathSeparator" when Typed(names) == "Platform.pathSeparator" => "/",
@@ -91,7 +91,7 @@ internal static class DartPaths
     };
 
     /// <summary>The name of <c>package:path</c>'s the chain <paramref name="names"/> names, past its prefix and its contexts; <see langword="null"/> where it names none.</summary>
-    private static string? Own(DartLibrary paths, IReadOnlyList<string> names)
+    private static string? Own(DartImportedLibrary paths, IReadOnlyList<string> names)
         => paths.Named(names) is { } own && own.SkipLast(1).All(Contexts.Contains) ? own[^1] : null;
 
     /// <summary>The chain <paramref name="names"/> joined by dots, from its type's name on where that stands after one name more, an import's prefix: <c>File</c> for <c>io.File</c>.</summary>

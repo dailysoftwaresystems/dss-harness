@@ -213,7 +213,7 @@ internal sealed class PhpMarks
             // methodName: 'rows': the argument's name, and a colon.
             var at = scan.IsName(start) && scan.Is(scan.Next(start), ":") ? scan.Next(scan.Next(start)) : start;
 
-            text ??= WrittenText.Of(scan, at, end);
+            text ??= WrittenStrings.Of(scan, at, end);
 
             if (at < end && scan.IsName(at) && scan.Is(scan.Next(at), "::") && scan.Is(scan.Next(scan.Next(at)), "class"))
             {
@@ -309,7 +309,7 @@ internal sealed class PhpMarks
             yield break;
         }
 
-        var text = WrittenText.Kept(scan.Source.Slice(documentation.Start, documentation.Start + documentation.Length));
+        var text = WrittenStrings.Kept(scan.Source.Slice(documentation.Start, documentation.Start + documentation.Length));
         var line = documentation.Line;
 
         foreach (var written in (text.EndsWith("*/", StringComparison.Ordinal) ? text[..^2] : text).Split('\n'))

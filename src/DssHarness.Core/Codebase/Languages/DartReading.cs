@@ -184,7 +184,7 @@ internal sealed class DartReading
     private readonly ScanPaths _paths;
 
     /// <summary>The libraries from outside the repository that give code names the reading knows, each told by what the file imports.</summary>
-    private readonly DartLibrary
+    private readonly DartImportedLibrary
         _pathLibrary = new(["package:path/"], ["p", "path"]),
         _globLibrary = new(["package:glob/"], []),
         _mirrorsLibrary = new(["dart:mirrors"], ["mirrors"]),
@@ -193,13 +193,13 @@ internal sealed class DartReading
         _goldenLibrary = new(["package:golden_toolkit/"], []);
 
     /// <summary>The libraries whose annotations the reading knows (<see cref="Marking"/>), and those that give them too: Flutter's, <c>package:meta</c>'s and <c>package:test</c>'s.</summary>
-    private readonly DartLibrary _marking = new(["dart:core", "package:meta/", "package:flutter/", "package:flutter_test/", "package:test/", "package:test_api/"], []);
+    private readonly DartImportedLibrary _marking = new(["dart:core", "package:meta/", "package:flutter/", "package:flutter_test/", "package:test/", "package:test_api/"], []);
 
     /// <summary>The names the file's imports of other libraries than those (<see cref="_marking"/>), with no prefix, show.</summary>
     private readonly HashSet<string> _others = new(StringComparer.Ordinal);
 
     /// <summary>The calls that declare a test or a group of them, each with the library that gives it.</summary>
-    private readonly Dictionary<string, DartLibrary> _testCalls;
+    private readonly Dictionary<string, DartImportedLibrary> _testCalls;
 
     /// <summary>Whether the file's name is one a runner looks for tests by.</summary>
     private readonly bool _suite;
@@ -515,7 +515,7 @@ internal sealed class DartReading
     }
 
     /// <summary>Every library from outside the repository that gives code names the reading knows: those that give annotations are told together (<see cref="_marking"/>).</summary>
-    private IEnumerable<DartLibrary> Libraries => [_pathLibrary, _globLibrary, _mirrorsLibrary, _testLibrary, _blocLibrary, _goldenLibrary];
+    private IEnumerable<DartImportedLibrary> Libraries => [_pathLibrary, _globLibrary, _mirrorsLibrary, _testLibrary, _blocLibrary, _goldenLibrary];
 
     /// <summary>An import of the file <paramref name="uri"/> names: by its address where it has a scheme (<c>package:</c>, <c>dart:</c>), else by a path relative to this file.</summary>
     private static ExtractImport File(string uri, int line) => new(HasScheme(uri) ? CodeImportForms.Address : CodeImportForms.Relative, uri, line);
@@ -524,7 +524,7 @@ internal sealed class DartReading
     private static bool HasScheme(string uri) => uri.IndexOf(':', StringComparison.Ordinal) is var colon and > 1 && uri[..colon].All(char.IsAsciiLetter);
 
     /// <summary>The URI the string at <paramref name="at"/> holds, its value as Dart reads it; <see langword="null"/> where it is none - blank, interpolated, or left open.</summary>
-    private string? Uri(int at) => WrittenText.Of(_scan, at, at + 1) is { } uri && !string.IsNullOrWhiteSpace(uri) ? uri : null;
+    private string? Uri(int at) => WrittenStrings.Of(_scan, at, at + 1) is { } uri && !string.IsNullOrWhiteSpace(uri) ? uri : null;
 
     private bool IsText(int at) => at < _scan.Count && _scan[at].Kind == ScanTokenKind.Text;
 
@@ -696,7 +696,7 @@ internal sealed class DartReading
         => Annotated(_scan, at, end).Exists(annotation => Marking(annotation.Written) switch
         {
             null => true,
-            "pragma" => annotation.Arguments >= 0 && Arguments(_scan, annotation.Arguments) is [var kind, ..] && WrittenText.Of(_scan, kind.Start, kind.End) == "vm:entry-point",
+            "pragma" => annotation.Arguments >= 0 && Arguments(_scan, annotation.Arguments) is [var kind, ..] && WrittenStrings.Of(_scan, kind.Start, kind.End) == "vm:entry-point",
             var name => !Descriptive.Contains(name),
         });
 
@@ -741,7 +741,7 @@ internal sealed class DartReading
         }
 
         List<(int Start, int End)> pieces = scan.Is(start, "[") || scan.Is(start, "{") ? Arguments(scan, start) : [(start, end)];
-        return pieces.Select(piece => WrittenText.Of(scan, piece.Start, piece.End)).OfType<string>();
+        return pieces.Select(piece => WrittenStrings.Of(scan, piece.Start, piece.End)).OfType<string>();
     }
 
     /// <summary>
@@ -3410,7 +3410,7 @@ internal sealed class DartReading
         var line = scan[at].Line;
         var group = known && word == "group";
         var named = place.Named && at >= run.LocalEnd;
-        var title = known ? WrittenText.Of(scan, begins, ends) : null;
+        var title = known ? WrittenStrings.Of(scan, begins, ends) : null;
         var cases = !known || at < run.LoopEnd || pieces.Exists(piece => IsNamed(scan, piece.Start) && scan.Is(piece.Start, "variant"));
         List<string> tags = [.. pieces.Where(piece => IsNamed(scan, piece.Start) && scan.Is(piece.Start, "tags")).SelectMany(piece => Texts(scan, Value(scan, piece.Start), piece.End))];
         var listed = group ? null : TitledGroup.Test([CodeTestFrameworks.Dart], place.Group, title, cases, tags);

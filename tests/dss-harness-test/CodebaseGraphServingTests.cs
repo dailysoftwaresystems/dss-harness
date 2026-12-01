@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Codebase;
@@ -22,7 +23,7 @@ namespace DssHarness.Tests;
 /// them, or drops a place from a sites answer - a use, a literal's place, a key's join, a selector's reach, an override - goes
 /// red, saying every share as it is now and what each that moved was served (<see cref="AssertPinned"/>).
 /// </summary>
-public sealed class CodebaseGraphServingTests
+public sealed partial class CodebaseGraphServingTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -170,8 +171,12 @@ public sealed class CodebaseGraphServingTests
                 ("vue", "Change what a line of the cart shows", 757.6),
                 ("angular", "Show a cart's lines with a button that adds one and its total", 210.1),
                 ("angular", "Change what a line of the cart shows", 644.1),
-                ("razor-blazor", "Add a Line from a Blazor cart's button", 188.8),
-                ("razor-blazor", "Render a cart's receipt total", 242.1),
+                // The two of Razor and Blazor moved with the view a type over its lines: served as `type partial class Receipt`
+                // where the base served `section Receipt`, 11 bytes more a view - one in the first task's pack, two in the second's.
+                // The second serves 184 bytes less beyond that: the same two bodies, and a pack of 21 nodes, every needed
+                // declaration among them; what the base's pack held more, no log says.
+                ("razor-blazor", "Add a Line from a Blazor cart's button", 189.5),
+                ("razor-blazor", "Render a cart's receipt total", 229.4),
                 ("config", "Read the payment timeout and the retries from the configuration", 129.1),
                 ("config", "Find the most items an order may hold", 132.9),
                 ("config", "Tell whether shipping is free for a cart", 165.5),
@@ -188,8 +193,10 @@ public sealed class CodebaseGraphServingTests
     /// place held by the card of the node at its line saying that way, or by its literal's or its hit's line, never by a card
     /// that only spans it - and the bytes it serves are a pinned share of the whole files those places stand in. A change that
     /// drops a use, a literal's place, a key's join, a selector's reach or an override from the answer turns it red. The share is
-    /// of the whole answer, the lines that end it among them: every limit of each language whose files the answer read, those a
-    /// file shows the sign of in full with how many, every other by its short name on one line a language.
+    /// of the whole answer, the lines that end it among them: every limit of each language a file the answer shows a place in
+    /// was read by, those a file it shows the sign of in full with how many, every other by its short name on one line a
+    /// language, and no other language's - the README every fixture tree holds, which no answer shows a place in, among them:
+    /// each section's kind that a language reads is said once, in order, and nothing else is.
     /// </summary>
     [Fact]
     public async Task EverySiteTask_IsAnsweredWithEveryPlaceThatDecides_AtFullRecall_ForAPinnedShareOfTheWholeFiles()
@@ -219,46 +226,61 @@ public sealed class CodebaseGraphServingTests
                 var missed = site.Sites.Where(place => !Covers(lines, queries, place)).Select(place => $"{place.Place} {place.How}").ToList();
 
                 Assert.True(missed.Count == 0, $"{language} '{site.Data}': the sites answer held {site.Sites.Length - missed.Count} of {site.Sites.Length} places ({string.Join(", ", missed)}):\n{answer}");
+
+                // The limits the answer ends with are the languages its places stand in, each once in order, and no other's.
+                var shown = lines.Where(line => SectionOf().Match(line) is { Success: true }).Select(line => SectionOf().Match(line).Groups["kind"].Value);
+                var said = lines.Where(line => line.Contains(" does not see ", StringComparison.Ordinal)).Select(line => line[..line.IndexOf(" does not see ", StringComparison.Ordinal)]);
+
+                Assert.Equal(shown.Where(kind => CodeGraphExtractors.OfThisBuild.Find(kind) is not null).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), said.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
                 ratios.Add(new Share(language, site.Data, Math.Round(Bytes(answer.ToString()) * 100.0 / whole, 1), answer.ToString()));
             }
         }
 
+        // Measured on the run this change was built for. Of C# and C the answers are shorter by the README's line, which no
+        // answer shows a place in (170 bytes a fixture tree's markdown adds), and 'Items' also by the two limits said in full
+        // for a file it does not show (410) and their two names (36); of the other languages the limits each names changed in
+        // the same change - Python's grew by 129 bytes of names and lost the README's 105 - and a limit is said in full of the
+        // files shown alone.
         AssertPinned(
             [
-                ("csharp", "Largest", 29.9),
-                ("csharp", "Describe", 32.5),
-                ("csharp", "Items", 27.5),
-                ("c", "largest_area", 11.5),
-                ("c", "area_circle", 28.9),
-                ("dart", "largest", 33.4),
-                ("dart", "describe", 26.3),
-                ("web", "money", 47.2),
-                ("web", "total", 45.8),
-                ("web", ".btn-primary", 46.9),
-                ("web", "\"Your receipt\"", 34.6),
-                ("vue", "total", 76.8),
-                ("vue", "add", 87.1),
-                ("vue", ".btn-primary", 104.8),
-                ("vue", "lineText", 73.2),
-                ("angular", "total", 73.5),
-                ("angular", "app-line", 78.2),
-                ("angular", ".btn-primary", 102.9),
-                ("angular", "lineText", 74.4),
-                ("razor-blazor", "Total", 103.2),
-                ("razor-blazor", "AddTea", 95.2),
-                ("razor-blazor", "Add", 118.9),
-                ("razor-blazor", ".btn-primary", 101.4),
-                ("config", "TimeoutSeconds", 66.7),
-                ("config", "Retries", 61.0),
-                ("config", "MaxItems", 51.9),
-                ("config", "freeOverCents", 59.9),
-                ("config", "rules", 49.3),
-                ("python", "largest", 38.4),
-                ("python", "describe", 33.5),
-                ("python", "Shape.name", 36.3),
+                ("csharp", "Largest", 27.4),
+                ("csharp", "Describe", 30.0),
+                ("csharp", "Items", 19.4),
+                ("c", "largest_area", 10.1),
+                ("c", "area_circle", 27.6),
+                ("dart", "largest", 33.5),
+                ("dart", "describe", 18.9),
+                ("web", "money", 34.2),
+                ("web", "total", 32.7),
+                ("web", ".btn-primary", 50.2),
+                ("web", "\"Your receipt\"", 21.6),
+                ("vue", "total", 55.6),
+                ("vue", "add", 65.9),
+                ("vue", ".btn-primary", 92.2),
+                ("vue", "lineText", 52.0),
+                ("angular", "total", 73.0),
+                ("angular", "app-line", 77.6),
+                ("angular", ".btn-primary", 110.0),
+                ("angular", "lineText", 73.8),
+                ("razor-blazor", "Total", 97.9),
+                ("razor-blazor", "AddTea", 69.3),
+                ("razor-blazor", "Add", 113.0),
+                ("razor-blazor", ".btn-primary", 87.6),
+                ("config", "TimeoutSeconds", 56.7),
+                ("config", "Retries", 51.0),
+                ("config", "MaxItems", 43.6),
+                ("config", "freeOverCents", 52.4),
+                ("config", "rules", 41.1),
+                ("python", "largest", 38.9),
+                ("python", "describe", 33.9),
+                ("python", "Shape.name", 36.7),
             ],
             ratios);
     }
+
+    /// <summary>A sites answer's section header: the kind of file its places stand in, and the directory (<see cref="SiteList.Sections"/>).</summary>
+    [GeneratedRegex(@"^(?<kind>\S+) in .+ \(\d+\):$")]
+    private static partial Regex SectionOf();
 
     /// <summary>One share a task or a site task is served: its fixture's language, the task, its ratio, and the text served.</summary>
     private sealed record Share(string Language, string Task, double Ratio, string Served);

@@ -718,7 +718,7 @@ internal sealed class PhpReading
 
         past = held >= 0 ? scan.Next(held) : scan.Next(at);
 
-        if (at >= to || (held >= 0 ? scan.Next(at) != held : !EndsInclusion(scan, past, to)) || WrittenText.Of(scan, at, at + 1) is not { } written)
+        if (at >= to || (held >= 0 ? scan.Next(at) != held : !EndsInclusion(scan, past, to)) || WrittenStrings.Of(scan, at, at + 1) is not { } written)
         {
             return null;
         }
@@ -2612,7 +2612,7 @@ internal sealed class PhpReading
 
         // The text its description is, where it is one alone and holds no variable: by which a dataset is named, on one line.
         var (begins, from) = pieces.Count > 0 ? pieces[0] : (call.Open + 1, call.Open + 1);
-        var said = WrittenText.Of(scan, begins, from);
+        var said = WrittenStrings.Of(scan, begins, from);
 
         if (word == "dataset" && (string.IsNullOrWhiteSpace(said) || ExtractText.Flat(said) != said))
         {
@@ -2646,7 +2646,7 @@ internal sealed class PhpReading
 
         foreach (var (method, open, close) in chained)
         {
-            var texts = () => ScanCalls.Split(scan, open + 1, close, null).Select(piece => WrittenText.Of(scan, piece.Start, piece.End)).OfType<string>().Select(text => (Name: text, scan[method].Line));
+            var texts = () => ScanCalls.Split(scan, open + 1, close, null).Select(piece => WrittenStrings.Of(scan, piece.Start, piece.End)).OfType<string>().Select(text => (Name: text, scan[method].Line));
 
             switch (scan.Text(method))
             {
@@ -2745,7 +2745,7 @@ internal sealed class PhpReading
         var (start, end) = pieces[0];
 
         // One token, a text with no hole in it: its value is the name.
-        if (scan.Next(start) < end || scan[start].Kind != ScanTokenKind.Text || text.Interpolations.ContainsKey(scan[start].Start) || WrittenText.Of(scan, start, end) is not { } value)
+        if (scan.Next(start) < end || scan[start].Kind != ScanTokenKind.Text || text.Interpolations.ContainsKey(scan[start].Start) || WrittenStrings.Of(scan, start, end) is not { } value)
         {
             return null;
         }

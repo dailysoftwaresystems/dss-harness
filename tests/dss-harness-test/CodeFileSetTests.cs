@@ -51,15 +51,16 @@ public sealed class CodeFileSetTests
     /// <summary>
     /// A set of several patterns, which begin in one directory, writes each of them and each it leaves out once in its id,
     /// and is told back whole by it; a file is in it by any of its patterns, but what it leaves out, and those that may be
-    /// in it are found by the names its patterns end with, else below their directory, once.
+    /// in it are found by the names its patterns end with, else below their directory, once. A pattern that begins in
+    /// another directory is no set with the first: the join makes one set for each directory an item's globs begin in.
     /// </summary>
     [Fact]
     public void ASetOfSeveralPatterns_IsToldByItsId_AndHoldsWhatAnyOfThemMatches()
     {
-        var set = new CodeFileSet("data/a*") { Also = ["data/b*", "data/c/**"], Except = ["data/b2.txt", "data/old/**"] };
+        var set = new CodeFileSet("data/a*") { Also = ["data/b*", "data/**/e.txt"], Except = ["data/b2.txt", "data/old/**"] };
         var told = CodeFileSet.Of(set.Id);
 
-        Assert.Equal(("files:data/a*///data/b*///data/c/**//data/b2.txt//data/old/**", "data/a*, data/b*, data/c/** except data/b2.txt, data/old/**"), (set.Id, set.Said));
+        Assert.Equal(("files:data/a*///data/b*///data/**/e.txt//data/b2.txt//data/old/**", "data/a*, data/b*, data/**/e.txt except data/b2.txt, data/old/**"), (set.Id, set.Said));
         Assert.Equal(set.Pattern, told.Pattern);
         Assert.Equal(set.Also, told.Also);
         Assert.Equal(set.Except, told.Except);
@@ -69,7 +70,7 @@ public sealed class CodeFileSetTests
 
         Assert.Equal(
             [[set.Id], [set.Id], [set.Id], [], [], []],
-            new[] { "data/a1.txt", "data/b1.txt", "data/c/d/e.txt", "data/b2.txt", "data/old/a1.txt", "other/a1.txt" }.Select(path => index.Holding(path, null).ToArray()));
+            new[] { "data/a1.txt", "data/b1.txt", "data/c/d/e.txt", "data/b2.txt", "data/old/e.txt", "other/a1.txt" }.Select(path => index.Holding(path, null).ToArray()));
 
         var seen = new CodeFilesSeen([("data/a.json", null), ("data/b.txt", null), ("data/c.txt", null), ("other/a.json", null)]);
 

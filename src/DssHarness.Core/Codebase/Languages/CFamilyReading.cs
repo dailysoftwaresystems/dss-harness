@@ -3066,7 +3066,7 @@ internal sealed class CFamilyReading
             }
         }
 
-        if (holder is not null && (function is null || written.Arguments.Where((_, place) => place != macro.Function).Any(given => WrittenText.Of(_scan, given.Start, given.End) is null)))
+        if (holder is not null && (function is null || written.Arguments.Where((_, place) => place != macro.Function).Any(given => WrittenStrings.Of(_scan, given.Start, given.End) is null)))
         {
             _extract.Reference(key, CodeEdgeKinds.Uses, _extract.Node(holder).Name, line, qualifier: new ExtractQualifier(CodeQualifierKinds.Own, holder));
         }
@@ -3276,8 +3276,8 @@ internal sealed class CFamilyReading
     private string? TextAt(TestMacro written, int place)
         => place >= 0 && place < written.Arguments.Count && TextOf(written, place) is var (start, end) ? Said(start, end) : null;
 
-    /// <summary>The text written from <paramref name="start"/> to <paramref name="end"/>, texts side by side one (<see cref="WrittenText"/>); <see langword="null"/> where code makes it, or it is empty.</summary>
-    private string? Said(int start, int end) => WrittenText.Of(_scan, start, end) is { Length: > 0 } text ? text : null;
+    /// <summary>The text written from <paramref name="start"/> to <paramref name="end"/>, texts side by side one (<see cref="WrittenStrings"/>); <see langword="null"/> where code makes it, or it is empty.</summary>
+    private string? Said(int start, int end) => WrittenStrings.Of(_scan, start, end) is { Length: > 0 } text ? text : null;
 
     /// <summary>A test's name as its runner prints it, where its macro gives a text of it (<see cref="CFamilyTests.Printed"/>); <see langword="null"/> where code makes it, or which runner prints it, and so how, is not told.</summary>
     private string? Title(TestMacro written) => TextAt(written, written.Macro.Name) is { } text ? CFamilyTests.Printed(written.Macro, written.Frameworks, text) : null;

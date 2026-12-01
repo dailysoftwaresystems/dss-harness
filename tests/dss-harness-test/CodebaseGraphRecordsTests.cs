@@ -274,7 +274,7 @@ public sealed class CodebaseGraphRecordsTests
     /// the names it parametrizes the tests of the types built on it by, whether it is the own member of the type it extends; an import's prefix
     /// standing for the name it shows, whether its names are its importers' too, whether it takes a file's published names, whether it
     /// names a place of a layout, whether it is one of two places, whether it is under a root of the layout and the qualifier it
-    /// serves; a reference that is a probe, and one made around its node; the names a file publishes, whether what its imports take
+    /// serves, and whether it is looked for at every level above the file; a reference that is a probe, and one made around its node; the names a file publishes, whether what its imports take
     /// is among them, whether its names are bound within it, whether it keeps its names' kinds apart, whether it writes its type names whole,
     /// whether its directory is a unit of its layout and the roots it declares; a dynamic mark's kind, and whether it finds declarations or is
     /// code nothing reads; what a runner lists each test by, each group once, however many tests are in it, one code names among them; what
@@ -350,9 +350,11 @@ public sealed class CodebaseGraphRecordsTests
                 (CodeImportForms.Rooted, null, null, false, false, false, false, false, true, null),
                 (CodeImportForms.Directory, null, null, false, false, false, false, false, false, CodeQualifierKinds.Fixture),
                 (CodeImportForms.Relative, null, null, false, false, false, false, false, false, null),
+                (CodeImportForms.Relative, null, null, false, false, false, false, false, false, null),
             ],
             back.Imports.Select(import => (import.Form, import.Prefix, import.Show is { } show ? string.Join(',', show) : null, import.Binds, import.Reexports, import.Published, import.Layout, import.Either, import.Fallback, import.Serves)));
-        Assert.Equal([null, null, null, null, ".."], back.Imports.Select(import => import.From));
+        Assert.Equal([null, null, null, null, "..", null], back.Imports.Select(import => import.From));
+        Assert.Equal([false, false, false, false, false, true], back.Imports.Select(import => import.EveryLevel));
         Assert.Equal([(true, false), (false, true)], back.References.Select(reference => (reference.Probe, reference.Around)));
         Assert.Equal(["A", "b"], back.Published!);
         Assert.Equal((true, true, true), (back.PublishesTaken, back.BoundWithin, back.FolderUnit));

@@ -1379,7 +1379,8 @@ public static class CodeGraphLinker
                     return new Finding([], External: false, null, _reads.Kept());
                 }
 
-                var (all, confidence, doubt) = Found(LookedFrom(from, reference), reference, new ReferenceAt(file, at));
+                var foundAll = Found(LookedFrom(from, reference), reference, new ReferenceAt(file, at));
+                var (all, confidence, doubt) = foundAll;
                 var found = Bodied(all);
 
                 if (found.Count == 0)
@@ -1387,7 +1388,8 @@ public static class CodeGraphLinker
                     return new Finding([], External: true, SignOf(from, reference, file, found, doubt), _reads.Kept());
                 }
 
-                var sure = found.Count == 1 ? confidence : CodeConfidences.Candidates;
+                // Several found are candidates for one another, whichever was meant - save where every one of them is (<see cref="Finds.Every"/>).
+                var sure = found.Count == 1 || foundAll.Every ? confidence : CodeConfidences.Candidates;
 
                 return new Finding(
                     [.. found.Select(target => new CodeEdge(
@@ -1849,7 +1851,7 @@ public static class CodeGraphLinker
 
                     if (qualifier.Name is { } shared)
                     {
-                        return new Finds(Distinct(RepositoryNamed(from.File, name).Where(target => Provided(target) && target.File.Language is { } language && shared.Is(language))), CodeConfidences.Exact);
+                        return new Finds(Distinct(RepositoryNamed(from.File, name).Where(target => Provided(target) && target.File.Language is { } language && shared.Is(language))), CodeConfidences.Exact) { Every = true };
                     }
 
                     if (Scoped(from, name, Provided) is { Count: > 0 } near)
@@ -3202,6 +3204,13 @@ public static class CodeGraphLinker
         /// </summary>
         private readonly record struct Finds(IReadOnlyList<Declaration> Found, string Confidence, ImportDoubt Doubt = ImportDoubt.None)
         {
+            /// <summary>
+            /// Whether every one found is meant, however many there are, so each is as sure as the way it was found makes it
+            /// (<see cref="Confidence"/>): a fixture a test shares by a name alone, which each file of its language provides. Where
+            /// false, several found are candidates for one another, whichever was meant.
+            /// </summary>
+            public bool Every { get; init; }
+
             /// <summary>Nothing found: what is known of a finding while it is being made, and of one of a cycle kept (<see cref="Cached"/>).</summary>
             public static Finds None { get; } = new([], CodeConfidences.Exact);
         }

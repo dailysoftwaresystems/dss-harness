@@ -7,7 +7,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// The text a scanned file's code gives where the code is strings alone - a test's title, a tag - as an extract keeps a
 /// literal's: its line endings one newline, whatever the file's are, and whole UTF-16.
 /// </summary>
-internal static class WrittenText
+internal static class WrittenStrings
 {
     /// <summary>
     /// The text the tokens from <paramref name="start"/> to <paramref name="end"/> are: one string, or several side by side

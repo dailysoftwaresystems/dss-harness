@@ -8,7 +8,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// </summary>
 /// <param name="addresses">What the address of each file that gives the library's names begins with: <c>package:path/</c>.</param>
 /// <param name="usual">The prefixes it is usually imported by.</param>
-internal sealed class DartLibrary(IReadOnlyList<string> addresses, IReadOnlyList<string> usual)
+internal sealed class DartImportedLibrary(IReadOnlyList<string> addresses, IReadOnlyList<string> usual)
 {
     private readonly HashSet<string> _prefixes = new(StringComparer.Ordinal);
 

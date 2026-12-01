@@ -117,23 +117,23 @@ public sealed class ListedExtractorTests : CodeGraphExtractorContractTests<Liste
     [Fact]
     public void WhatCodeIsKnownBy_IsClaimedByNoOther_AndIsOneLanguagesAlone()
     {
-        static IEnumerable<string> Twice(Func<UnreadLanguage, IEnumerable<string>> known)
-            => UnreadCode.Languages.SelectMany(known).GroupBy(one => one, StringComparer.OrdinalIgnoreCase).Where(same => same.Count() > 1).Select(same => same.Key);
+        static IEnumerable<string> Twice(Func<UnreadCodeLanguage, IEnumerable<string>> known)
+            => UnreadCodeFiles.Languages.SelectMany(known).GroupBy(one => one, StringComparer.OrdinalIgnoreCase).Where(same => same.Count() > 1).Select(same => same.Key);
 
         Assert.Empty(Twice(language => language.Names));
         Assert.Empty(Twice(language => language.Patterns));
         Assert.Empty(Twice(language => language.Extensions));
         Assert.Empty(Twice(language => language.Programs));
         Assert.Empty(Twice(language => [language.Name]));
-        Assert.All(UnreadCode.Languages.SelectMany(language => language.Patterns), pattern => Assert.True(pattern.Split(UnreadCode.Any).Length == 2, pattern));
-        Assert.All(UnreadCode.Languages.SelectMany(language => language.Extensions), extension => Assert.True(extension.Length > 1 && extension.LastIndexOf('.') == 0, extension));
+        Assert.All(UnreadCodeFiles.Languages.SelectMany(language => language.Patterns), pattern => Assert.True(pattern.Split(UnreadCodeFiles.Any).Length == 2, pattern));
+        Assert.All(UnreadCodeFiles.Languages.SelectMany(language => language.Extensions), extension => Assert.True(extension.Length > 1 && extension.LastIndexOf('.') == 0, extension));
 
-        foreach (var language in UnreadCode.Languages)
+        foreach (var language in UnreadCodeFiles.Languages)
         {
             IReadOnlyList<(string Path, string Text)> files =
             [
                 .. language.Names.Select(name => (name, "x\n")),
-                .. language.Patterns.Select(pattern => (pattern.Replace(UnreadCode.Any, 'x'), "x\n")),
+                .. language.Patterns.Select(pattern => (pattern.Replace(UnreadCodeFiles.Any, 'x'), "x\n")),
                 .. language.Extensions.Select(extension => ($"x{extension}", "x\n")),
                 .. language.Programs.Select(program => ("x", $"#!/bin/{program}\n")),
             ];
