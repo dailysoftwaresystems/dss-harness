@@ -998,7 +998,7 @@ internal sealed class CFamilyReading
 
         foreach (var declared in Declarators(after, end2).Where(found => found.Name is not null))
         {
-            var header = typed is null ? _scan.Signature(start, declared.End) : HeaderAfter(typed, declared);
+            var header = typed is null ? HeaderText.Whole(_scan.Signature(start, declared.End)) : HeaderAfter(typed, declared);
             typed ??= _scan.Signature(start, declared.Own);
 
             var key = Declare(start, end2 - 1, frame, local, declared.Name!, CodeNodeKinds.Type, "typedef", frame.Qualify(declared.Name!), signatureEnd: end2 - 1, templated: false, header);
@@ -2315,7 +2315,9 @@ internal sealed class CFamilyReading
     /// The variables or the fields <paramref name="declarators"/> name, in the declaration from <paramref name="start"/> to
     /// <paramref name="last"/>: what it says of them all is read once, however many they are, and nothing of it in the
     /// body its type has there, whose brace is at <paramref name="body"/> - -1 where it has none. The first is headed as
-    /// the declaration is, up to its own end; each other, and each after a body, by the type and what is its own.
+    /// the declaration is, up to its own end; each other, and each after a body, by the type and what is its own - the type
+    /// one text every one of them holds, each own part its own, joined only when a header is read (<see cref="HeaderText"/>),
+    /// so many names of a long type cost the type once.
     /// </summary>
     private void Variables(int start, int last, int body, IReadOnlyList<DeclaratorName> declarators, ScanFrame frame, bool local, bool prototype, QualifiedName? valueType, TypeMaking making)
     {
@@ -2331,12 +2333,16 @@ internal sealed class CFamilyReading
 
         foreach (var declared in declarators)
         {
-            Variable(said, declared, body < 0 && declared.At == first.At ? _scan.Signature(start, declared.End) : HeaderAfter(type, declared));
+            Variable(said, declared, body < 0 && declared.At == first.At ? HeaderText.Whole(_scan.Signature(start, declared.End)) : HeaderAfter(type, declared));
         }
     }
 
-    /// <summary>The header of what <paramref name="declared"/> names, whose declaration's type is written <paramref name="type"/> before another declarator or a body: that type, and what is its own.</summary>
-    private string HeaderAfter(string type, DeclaratorName declared) => $"{type} {_scan.Signature(declared.Own, declared.End)}";
+    /// <summary>
+    /// The header of what <paramref name="declared"/> names, whose declaration's type is written <paramref name="type"/> before
+    /// another declarator or a body: that type - one text, shared by every later declarator of the declaration - and what is
+    /// its own, joined only when the header is read (<see cref="HeaderText.After"/>).
+    /// </summary>
+    private HeaderText HeaderAfter(string type, DeclaratorName declared) => HeaderText.After(type, _scan.Signature(declared.Own, declared.End));
 
     /// <summary>
     /// A variable or a field, as its declaration says (<paramref name="said"/>) and its own declarator. A static member
@@ -2352,7 +2358,7 @@ internal sealed class CFamilyReading
     /// one that is only declared, and a constant the compiler makes, is not. What a constructor gives a field is that
     /// constructor's code.
     /// </remarks>
-    private void Variable(VariablesSaid said, DeclaratorName declared, string signature)
+    private void Variable(VariablesSaid said, DeclaratorName declared, HeaderText signature)
     {
         var (frame, modifiers) = (said.Frame, said.Modifiers);
         var name = declared.Name!;
@@ -2376,8 +2382,9 @@ internal sealed class CFamilyReading
         var made = _cpp && !prototype && !constant
             && ((!declared.Refers && (said.Making == TypeMaking.Value || (said.Making == TypeMaking.Given && Gives(initializer, to)))) || Runs(initializer, to));
 
-        var key = _extract.Add(new ExtractNode(Id(qualified, said.Local), CodeNodeKinds.Member, name, qualified, _scan[said.Start].Line, _scan[said.Last].EndLine, signature)
+        var key = _extract.Add(new ExtractNode(Id(qualified, said.Local), CodeNodeKinds.Member, name, qualified, _scan[said.Start].Line, _scan[said.Last].EndLine, string.Empty)
         {
+            Signed = signature,
             SubKind = owner is not null ? "field" : "variable",
             Scope = Placed(scope ?? frame.Scope, said.Local && owner is null),
             Parent = frame.Parent,
@@ -2655,12 +2662,13 @@ internal sealed class CFamilyReading
 
     /// <summary>
     /// A node over the tokens from <paramref name="start"/> to <paramref name="last"/>, its signature
-    /// <paramref name="header"/> - the tokens before <paramref name="signatureEnd"/>, where that is
-    /// <see langword="null"/>; answers its key.
+    /// <paramref name="header"/> - whole, or a type shared by every later declarator and the own part (<see cref="HeaderText"/>) -
+    /// the tokens before <paramref name="signatureEnd"/> where that is <see langword="null"/>; answers its key.
     /// </summary>
-    private QualifiedName Declare(int start, int last, ScanFrame frame, bool local, string name, string kind, string subKind, QualifiedName qualified, int signatureEnd, bool templated, string? header = null)
-        => _extract.Add(new ExtractNode(Id(qualified, local), kind, name, qualified, _scan[start].Line, _scan[Math.Clamp(last, start, _scan.Count - 1)].EndLine, header ?? _scan.Signature(start, signatureEnd))
+    private QualifiedName Declare(int start, int last, ScanFrame frame, bool local, string name, string kind, string subKind, QualifiedName qualified, int signatureEnd, bool templated, HeaderText? header = null)
+        => _extract.Add(new ExtractNode(Id(qualified, local), kind, name, qualified, _scan[start].Line, _scan[Math.Clamp(last, start, _scan.Count - 1)].EndLine, string.Empty)
         {
+            Signed = header ?? HeaderText.Whole(_scan.Signature(start, signatureEnd)),
             SubKind = subKind,
             Scope = Placed(frame.Scope, local && frame.Owner is null),
             Parent = frame.Parent,

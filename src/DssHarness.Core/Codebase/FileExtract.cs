@@ -597,9 +597,16 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
         return null;
     }
 
-    /// <summary>Every text the extract holds, each of which a store writes.</summary>
+    /// <summary>The texts of <paramref name="node"/>'s header as a store writes them: its type and its own part where it is held so (<see cref="ExtractNode.Signed"/>), else the whole header.</summary>
+    private static IEnumerable<string> HeaderOf(ExtractNode node)
+        => node.Signed is { Head: { } shared } ? [shared, node.Signed.Own] : [node.Signature];
+
+    /// <summary>
+    /// Every text the extract holds, each of which a store writes. A header held in parts (<see cref="ExtractNode.Signed"/>)
+    /// is its type and its own part, as a store writes them, and is not joined.
+    /// </summary>
     private IEnumerable<string> Texts()
-        => (Nodes ?? []).SelectMany(node => (string?[])[node.Id.ToString(), node.Kind, node.Name, node.Qualified.ToString(), node.Signature, node.SubKind, node.Scope?.ToString(), node.Parent?.ToString(), node.Summary, node.ValueType, node.Extends, node.SeenIn?.ToString(), .. node.Modifiers ?? [], .. node.Exports ?? [], .. (node.SuffixOf ?? []).Select(id => id.ToString()), .. node.Selectors ?? [], .. node.Templates ?? []])
+        => (Nodes ?? []).SelectMany(node => (string?[])[node.Id.ToString(), node.Kind, node.Name, node.Qualified.ToString(), .. HeaderOf(node), node.SubKind, node.Scope?.ToString(), node.Parent?.ToString(), node.Summary, node.ValueType, node.Extends, node.SeenIn?.ToString(), .. node.Modifiers ?? [], .. node.Exports ?? [], .. (node.SuffixOf ?? []).Select(id => id.ToString()), .. node.Selectors ?? [], .. node.Templates ?? []])
             .Concat((Scopes ?? []).SelectMany(scope => (string?[])[scope.Name.ToString(), scope.Parent?.ToString()]))
             .Concat((Imports ?? []).SelectMany(import => (string?[])[import.Form, import.Target, import.From, import.Prefix, import.Serves, .. import.Show ?? [], .. import.Hide ?? []]))
             .Concat((AddressRoots ?? []).SelectMany(root => (string?[])[root.Prefix, root.Directory]))
@@ -628,6 +635,53 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
         => string.Create(CultureInfo.InvariantCulture, $"{node.Start}-{node.End}");
 }
 
+/// <summary>
+/// A declaration's header as a node holds it (<see cref="ExtractNode.Signed"/>): whole, or the type its declaration writes
+/// - one text, shared by every later declarator of the declaration - and the declarator's own part. The whole text is made
+/// the first time it is asked for and kept then, so a declaration of many names of a long type holds the type once and each
+/// name's own part, and nothing more until a header is read. Two are equal, and hash alike, as their whole texts are.
+/// </summary>
+/// <param name="Head">The type the declaration writes, shared by every later declarator of it; <see langword="null"/> where the header is whole (<see cref="Own"/>).</param>
+/// <param name="Own">The declarator's own part after the type, or the whole header where <paramref name="Head"/> is <see langword="null"/>.</param>
+internal sealed class HeaderText(string? head, string own) : IEquatable<HeaderText>
+{
+    /// <summary>The whole text, made once it is first asked for.</summary>
+    private string? _whole;
+
+    /// <summary>The type the declaration writes, shared by every later declarator of it; <see langword="null"/> where the header is whole.</summary>
+    public string? Head { get; } = head;
+
+    /// <summary>The declarator's own part after the type, or the whole header.</summary>
+    public string Own { get; } = own;
+
+    /// <summary>Whether the whole text was made: a header was read.</summary>
+    public bool Joined => _whole is not null;
+
+    /// <summary>The whole header on one line.</summary>
+    public string Text => _whole ??= Head is { } shared ? string.Concat(shared, " ", Own) : Own;
+
+    /// <summary>A header whole, as a declaration's first declarator's is.</summary>
+    /// <param name="text">The whole header.</param>
+    public static HeaderText Whole(string text) => new(null, text);
+
+    /// <summary>A later declarator's header: the declaration's type and its own part.</summary>
+    /// <param name="head">The type the declaration writes, one text shared by every later declarator of it.</param>
+    /// <param name="own">The declarator's own part.</param>
+    public static HeaderText After(string head, string own) => new(head, own);
+
+    /// <inheritdoc/>
+    public bool Equals(HeaderText? other) => other is not null && string.Equals(Text, other.Text, StringComparison.Ordinal);
+
+    /// <inheritdoc/>
+    public override bool Equals(object? obj) => obj is HeaderText other && Equals(other);
+
+    /// <inheritdoc/>
+    public override int GetHashCode() => Text.GetHashCode(StringComparison.Ordinal);
+
+    /// <inheritdoc/>
+    public override string ToString() => Text;
+}
+
 /// <summary>One declaration of a file's extract.</summary>
 /// <param name="Id">
 /// Its id: the implementation's <see cref="ICodeGraphExtractor.Language"/>, a colon and its qualified name, with its
@@ -643,9 +697,35 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
 /// </param>
 /// <param name="Start">Its first line, from 1.</param>
 /// <param name="End">Its last line.</param>
-/// <param name="Signature">Its header on one line, whole however long it is: what serves it gives a wide one in pieces.</param>
+/// <param name="Signature">
+/// Its header on one line, whole however long it is: what serves it gives a wide one in pieces. Held whole, or - for a
+/// declaration's later declarator, whose header is its type and what is its own (<see cref="Signed"/>) - as a type every
+/// declarator of it holds the once and its own part, joined when it is read.
+/// </param>
 public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, QualifiedName Qualified, int Start, int End, string Signature)
 {
+    /// <summary>The header as it is held: whole, or a type shared with every other declarator of its declaration and the own part.</summary>
+    private HeaderText? _signature;
+
+    /// <summary>
+    /// The header as it is held (<see cref="HeaderText"/>): whole where <see cref="HeaderText.Head"/> is <see langword="null"/>,
+    /// else a type shared by every later declarator of its declaration and the declarator's own part, joined only when
+    /// <see cref="Signature"/> is read - so a declaration of many names of a long type costs the type once.
+    /// </summary>
+    [JsonIgnore]
+    internal HeaderText? Signed
+    {
+        get => _signature;
+        init => _signature = value;
+    }
+
+    /// <summary>Its header on one line: the whole text, made where it is held in parts the first time it is read.</summary>
+    public string Signature
+    {
+        get => (_signature ??= HeaderText.Whole(string.Empty)).Text;
+        init => _signature = HeaderText.Whole(value);
+    }
+
     /// <summary>
     /// The kind within its kind, which the implementation names freely - a <c>class</c>, a <c>method</c> - but for the
     /// kinds of data the linker reads (<see cref="CodeSubKinds"/>): a configuration key, an element, a style rule.

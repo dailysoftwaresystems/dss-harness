@@ -161,8 +161,12 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 StoredName Name(string field, QualifiedName name) => named is null ? new StoredName(name.Whole()) : StoredName.Against(name.Whole(), BasesOf(named, field));
                 StoredName Text(string field, string name) => named is null ? new StoredName(name) : StoredName.Against(name, BasesOf(named, field));
 
-                stored[at] = new StoredNode(Name("id", node.Id), node.Kind, node.Name, Name("qualified", node.Qualified), node.Start, node.End, Text("signature", node.Signature))
+                // A header held as a type and an own part is written so: the type once in the record's table (<see cref="StoredTexts"/>), the part the declarator's own.
+                var shared = node.Signed is { Head: { } head } ? head : null;
+
+                stored[at] = new StoredNode(Name("id", node.Id), node.Kind, node.Name, Name("qualified", node.Qualified), node.Start, node.End, Text("signature", shared is null ? node.Signature : node.Signed!.Own))
                 {
+                    SignatureHead = shared,
                     SubKind = node.SubKind,
                     Scope = node.Scope is { } scope ? Name("scope", scope) : null,
                     Parent = parent,
@@ -329,11 +333,13 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
                     var scope = stored.Scope is { } scoped ? Name(scoped, "scope") : null;
 
-                    // The signature is text, not a name: read back against the parent's name it was written against.
+                    // The signature is text, not a name: read back against the parent's name it was written against. A type
+                    // the record names beside it is the one every later declarator of its declaration shares (<see cref="HeaderText"/>).
                     string Signature(StoredName text) => text.Text(parent is null ? null : NameOf(parent, text.Field ?? "signature"));
 
-                    nodes[at] = new ExtractNode(Name(stored.Id, "id"), stored.Kind, stored.Name, Name(stored.Qualified, "qualified"), stored.Start, stored.End, Signature(stored.Signature))
+                    nodes[at] = new ExtractNode(Name(stored.Id, "id"), stored.Kind, stored.Name, Name(stored.Qualified, "qualified"), stored.Start, stored.End, string.Empty)
                     {
+                        Signed = stored.SignatureHead is { } shared ? HeaderText.After(shared, Signature(stored.Signature)) : HeaderText.Whole(Signature(stored.Signature)),
                         SubKind = stored.SubKind,
 
                         // A scope that is its parent's qualified name is that very name: held once.
@@ -515,6 +521,13 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
     /// <summary>One node as its record holds it: its names written against its parent's, its parent by its place.</summary>
     private sealed record StoredNode(StoredName Id, string Kind, string Name, StoredName Qualified, int Start, int End, StoredName Signature)
     {
+        /// <summary>
+        /// The type every later declarator of a declaration shares, where the node's signature (<see cref="Signature"/>) is the
+        /// declarator's own part after it (<see cref="ExtractNode.Signed"/>); <see langword="null"/> where the signature is the whole header.
+        /// Written once in the record however many declarators hold it (<see cref="StoredTexts"/>).
+        /// </summary>
+        public string? SignatureHead { get; init; }
+
         public string? SubKind { get; init; }
 
         public StoredName? Scope { get; init; }

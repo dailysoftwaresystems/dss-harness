@@ -1,6 +1,8 @@
+using System.Text.Json;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Codebase.Languages.Scanning;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Tests;
 
@@ -594,6 +596,59 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
 
         // In the record the holder's header is the base of each part's, kept whole.
         Assert.Equal(new StoredName(string.Empty, "namespace app::lib::detail".Length), StoredName.Against(parts[1].Signature, [("signature", parts[0].Signature)]));
+    }
+
+    /// <summary>
+    /// A declaration's later declarators, and each after a body, are headed by the declaration's type and their own part: the type is
+    /// one text every one of them holds, each own part its own, and nothing is joined until a header is read; a header written whole
+    /// and one held in parts are equal as their texts are. The record writes the type once and each part, and reads back the type
+    /// shared again. So many names of a long type cost the type once, in memory and in the record.
+    /// </summary>
+    [Fact]
+    public void LaterDeclaratorsHoldTheTypeOnce_AndAreJoinedOnlyWhenRead()
+    {
+        var extract = Read("d.cc", "unsigned long long int first, second, third;\nstruct S { int x; } s, t;\n");
+        var first = Node(extract, "cpp:first");
+        var second = Node(extract, "cpp:second");
+        var third = Node(extract, "cpp:third");
+
+        // The first declarator's header is the declaration as written; each other's is the type, held once, and its own part.
+        Assert.Null(first.Signed!.Head);
+        Assert.Equal("unsigned long long int first", first.Signed.Own);
+        Assert.Equal("unsigned long long int", second.Signed!.Head);
+        Assert.Same(second.Signed.Head, third.Signed!.Head);
+        Assert.Equal(["second", "third"], [second.Signed.Own, third.Signed!.Own]);
+        Assert.False(second.Signed.Joined);
+
+        // Joined when read, once.
+        Assert.Equal("unsigned long long int second", second.Signature);
+        Assert.True(second.Signed.Joined);
+        Assert.Same(second.Signature, second.Signature);
+        Assert.Equal(second, second with { Signature = "unsigned long long int second" });
+
+        var s = Node(extract, "cpp:s");
+        var t = Node(extract, "cpp:t");
+
+        // Each declarator after a body is headed by the type as the declaration writes it before the body.
+        Assert.Equal("struct S", s.Signed!.Head);
+        Assert.Same(s.Signed.Head, t.Signed!.Head);
+        Assert.Equal(["struct S s", "struct S t"], [s.Signature, t.Signature]);
+
+        // The record: the type once, each part its own; read back, the type is shared again and each header reads as before.
+        var text = JsonSerializer.Serialize(extract, JsonStateFile.LineOptions);
+
+        Assert.Equal(1, text.Split("\"signatureHead\":\"unsigned long long int\"").Length - 1);
+        Assert.Equal(1, text.Split("\"signatureHead\":\"struct S\"").Length - 1);
+        Assert.Contains("\"signature\":\"second\"", text, StringComparison.Ordinal);
+        Assert.Contains("\"signature\":\"third\"", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("unsigned long long int second", text, StringComparison.Ordinal);
+
+        var back = JsonSerializer.Deserialize<FileExtract>(text, JsonStateFile.LineOptions)!;
+
+        Assert.Equal(text, JsonSerializer.Serialize(back, JsonStateFile.LineOptions));
+        Assert.Same(Node(back, "cpp:second").Signed!.Head, Node(back, "cpp:third").Signed!.Head);
+        Assert.Same(Node(back, "cpp:s").Signed!.Head, Node(back, "cpp:t").Signed!.Head);
+        Assert.Equal(["unsigned long long int second", "struct S t"], [Node(back, "cpp:second").Signature, Node(back, "cpp:t").Signature]);
     }
 
     /// <summary>What a header's anonymous namespace declares is each includer's: the repository's, as its macros are.</summary>
