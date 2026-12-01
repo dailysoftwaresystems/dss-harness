@@ -112,6 +112,7 @@ public sealed class VerifiedFileCopyTests
             var written = await VerifiedFileCopy.RewriteAsync(
                 harness.FileSystem,
                 harness.FilePermissions,
+                temp.Path,
                 source,
                 destination,
                 FileContentHash.Of(Merged),
@@ -143,7 +144,7 @@ public sealed class VerifiedFileCopyTests
         var said = $"'{source}' holds other content now than when it was measured - SHA-256 {now}, where it was {measured} - so it was not copied.";
 
         var rewritten = await Assert.ThrowsAsync<IOException>(() => VerifiedFileCopy.RewriteAsync(
-            harness.FileSystem, harness.FilePermissions, source, temp.Combine("rewritten"), measured, executable: false, TestContext.Current.CancellationToken));
+            harness.FileSystem, harness.FilePermissions, sourceRoot: null, source, temp.Combine("rewritten"), measured, executable: false, TestContext.Current.CancellationToken));
         var copied = await Assert.ThrowsAsync<IOException>(() => VerifiedFileCopy.CopyAsync(
             harness.FileSystem, source, temp.Combine("copied"), measured, TestContext.Current.CancellationToken));
 
@@ -173,11 +174,51 @@ public sealed class VerifiedFileCopyTests
             .When(asked => asked.SetExecutable(Arg.Any<string>(), Arg.Any<bool>()))
             .Do(call => given.Add((call.ArgAt<bool>(1), File.ReadAllText(destination) != "what was there")));
 
-        var written = await VerifiedFileCopy.RewriteAsync(fileSystem, permissions, source, destination, FileContentHash.Of(contents), executable: true, TestContext.Current.CancellationToken);
+        var written = await VerifiedFileCopy.RewriteAsync(fileSystem, permissions, temp.Path, source, destination, FileContentHash.Of(contents), executable: true, TestContext.Current.CancellationToken);
 
         Assert.Equal(FileContent.Of(contents), written);
         Assert.Equal(contents, File.ReadAllBytes(destination));
         Assert.Equal([(true, false)], given);
+    }
+
+    /// <summary>
+    /// A file of a tree written anew is opened once, so what is written is what was measured; and one a link put on its way
+    /// leads to is never it, though it holds the same bytes.
+    /// </summary>
+    [Fact]
+    public async Task AFileOfATreeWrittenAnew_IsOpenedOnce_AndNoLinkPutOnItsWayLeadsToAnother()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var harness = new HarnessFactory();
+        var tree = Path.Combine(temp.Path, "tree");
+        var source = Path.Combine(tree, "deep", "source.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        File.WriteAllBytes(source, Merged);
+        outside.WriteFile("source.txt", Encoding.UTF8.GetString(Merged));
+        var meanwhile = new AgentFoldMergeTests.MeanwhileFileSystem(harness.FileSystem, source, 2, () => File.WriteAllText(source, "put there since"));
+        var token = TestContext.Current.CancellationToken;
+
+        var written = await VerifiedFileCopy.RewriteAsync(
+            meanwhile, harness.FilePermissions, tree, source, temp.Combine("kept", "copy"), FileContentHash.Of(Merged), executable: false, token);
+
+        Assert.Equal(FileContent.Of(Merged), written);
+        Assert.Equal(Merged, File.ReadAllBytes(temp.Combine("kept", "copy")));
+        Assert.Equal(Merged, File.ReadAllBytes(source));
+
+        // The same bytes, so nothing but the link itself tells the two files apart.
+        _ = await Assert.ThrowsAsync<LinkOnTheWayException>(() => VerifiedFileCopy.RewriteAsync(
+            new LinkedAtOpen(harness.FileSystem, Path.Combine(tree, "deep"), outside.Path),
+            harness.FilePermissions,
+            tree,
+            source,
+            temp.Combine("linked", "copy"),
+            FileContentHash.Of(Merged),
+            executable: false,
+            token));
+
+        Assert.Equal(["copy"], Directory.EnumerateFiles(temp.Combine("kept")).Select(Path.GetFileName));
+        Assert.False(Directory.Exists(temp.Combine("linked")) && Directory.EnumerateFileSystemEntries(temp.Combine("linked")).Any(), "What the link leads to was written.");
     }
 
     /// <summary>A file written anew that does not read back as it was read is not put in place, and what was written is taken back.</summary>
@@ -192,7 +233,7 @@ public sealed class VerifiedFileCopyTests
         var destination = temp.WriteFile("kept.txt", "what was there");
 
         var refusal = await Assert.ThrowsAsync<IOException>(() => VerifiedFileCopy.RewriteAsync(
-            new WritingOtherBytes(harness.FileSystem), harness.FilePermissions, source, destination, FileContentHash.Of(Merged), executable: false, TestContext.Current.CancellationToken));
+            new WritingOtherBytes(harness.FileSystem), harness.FilePermissions, sourceRoot: null, source, destination, FileContentHash.Of(Merged), executable: false, TestContext.Current.CancellationToken));
 
         Assert.Equal(
             $"'{destination}' was written as 5 byte(s) with SHA-256 {FileContentHash.Of("other"u8)}, where it was given "
@@ -208,7 +249,12 @@ public sealed class VerifiedFileCopyTests
         public override Task WriteAllBytesAtomicAsync(string path, byte[] contents, CancellationToken cancellationToken = default)
             => base.WriteAllBytesAtomicAsync(path, "other"u8.ToArray(), cancellationToken);
 
-        public override void WriteAtomic(string path, Action<Stream> write) => base.WriteAtomic(path, into => into.Write("other"u8));
+        public override void WriteAtomic(string path, Action<Stream> write)
+            => base.WriteAtomic(path, into =>
+            {
+                write(Stream.Null);
+                into.Write("other"u8);
+            });
     }
 
     /// <summary>A file system that writes no bytes already in hand: what is written is made as it is written.</summary>

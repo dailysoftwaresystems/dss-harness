@@ -107,9 +107,10 @@ public interface IFileSystem
     bool IsLink(string path);
 
     /// <summary>
-    /// Where the symbolic link at <paramref name="path"/> itself leads, as it names it and never followed; null where
-    /// <paramref name="path"/> is no symbolic link - where nothing is there, and where what is there is a file, a directory
-    /// or a junction, which is a link no commit holds.
+    /// Where the symbolic link at <paramref name="path"/> itself leads, never followed, as git stores it: as the link names
+    /// it, on Windows with forward slashes, whichever it names it with. Null where <paramref name="path"/> is no symbolic
+    /// link - where nothing is there, and where what is there is a file, a directory or a junction, which is a link no
+    /// commit holds.
     /// </summary>
     /// <param name="path">The path to look at, fully qualified.</param>
     /// <exception cref="IOException">What is there could not be asked.</exception>

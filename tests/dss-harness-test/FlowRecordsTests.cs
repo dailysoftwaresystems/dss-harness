@@ -547,8 +547,8 @@ public sealed class FlowRecordsTests
     /// <summary>
     /// What a plan update did to an instance is held to its own rules in the instance's record: it was ended for an
     /// update by that update's id, and only an instance of the work-item group carries an update's piece or visits
-    /// another again - for a piece, by that instance's id - and says whose work item it carries on: that instance's, where
-    /// it visits one again.
+    /// another again, for a piece, by that instance's id. Only an item's own record says whose work item it carries on:
+    /// an item's, with a piece or with none, and that of the instance it visits again, where it visits one.
     /// </summary>
     [Fact]
     public void WhatAPlanUpdateDidToAnInstance_IsHeldToItsOwnRules()
@@ -569,11 +569,48 @@ public sealed class FlowRecordsTests
 
         Assert.Null(carries.Problem());
         Assert.Null((carries with { CarriesOn = "rounds.items[0]" }).Problem());
-        Assert.Equal("it carries a piece of a plan update, and only an instance of the work-item group does", (step with { CarriesOn = "rounds.items[0]" }).Problem());
-        Assert.Equal("it carries on the work item of 'nowhere!', which is not an instance id", (carries with { CarriesOn = "nowhere!" }).Problem());
-        Assert.Equal("it says whose work item it carries on for no piece of a plan update", (carries with { PieceOf = null }).Problem());
+        Assert.Null((carries with { CarriesOn = "rounds.items[0]", PieceOf = null }).Problem());
         Assert.Null((group with { CarriesOn = "rounds.items[0]" }).Problem());
         Assert.Equal("it visits 'rounds.items[0]' again, and says it carries on the work item of 'rounds.items[1]'", (group with { CarriesOn = "rounds.items[1]" }).Problem());
+
+        foreach (var other in new[] { step, carries with { Instance = "rounds.items" }, carries with { Instance = "rounds#1" }, carries with { Instance = "rounds.items[1].part" } })
+        {
+            Assert.Equal(
+                "it says whose work item it carries on, and only an item's own record does",
+                (other with { PieceOf = null, CarriesOn = "rounds.items[0]" }).Problem());
+        }
+
+        foreach (var other in new[] { "nowhere!", "rounds.items", "rounds#1", "rounds.items[0].build" })
+        {
+            Assert.Equal($"it carries on the work item of '{other}', which is no item's instance", (carries with { CarriesOn = other }).Problem());
+        }
+    }
+
+    /// <summary>
+    /// Only a group's own visit says whose place it took: an earlier visit's of the same member of the same scope, or
+    /// itself, where it took none.
+    /// </summary>
+    [Fact]
+    public void WhosePlaceAGroupsVisitTook_IsAnEarlierVisitsOfIt_OrItself()
+    {
+        var visit = new FlowStepRecord("rounds#1.items+3", "rounds.items", true, "Running", 1, 3, [], []);
+
+        foreach (var place in new[] { "rounds#1.items", "rounds#1.items+2", "rounds#1.items+3" })
+        {
+            Assert.Null((visit with { InPlaceOf = place }).Problem());
+        }
+
+        foreach (var other in new[] { visit with { Group = false }, visit with { Instance = "rounds#1.items+3[0]" }, visit with { Instance = "rounds#2" } })
+        {
+            Assert.Equal("it says whose place it took, and only a group's visit does", (other with { InPlaceOf = "rounds#1.items" }).Problem());
+        }
+
+        Assert.Equal("it took the place of 'nowhere!', which is not an instance id", (visit with { InPlaceOf = "nowhere!" }).Problem());
+
+        foreach (var other in new[] { "rounds#1.items+4", "rounds#1.other", "rounds#2.items", "items", "rounds#1.items[0]" })
+        {
+            Assert.Equal($"it took the place of '{other}', which is no earlier visit of it", (visit with { InPlaceOf = other }).Problem());
+        }
     }
 
     /// <summary>

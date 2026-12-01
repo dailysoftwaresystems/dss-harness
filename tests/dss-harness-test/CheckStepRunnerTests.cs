@@ -683,6 +683,48 @@ public sealed class CheckStepRunnerTests : IDisposable
 
         Assert.True(audited.Output!["passed"]!.GetValue<bool>());
 
+        // The group is opened again: its first item does the first one's work again, so that one's commit is its own. Its
+        // other may be doing the second's again, and what may be another item's work counts as other work.
+        var opened = new FlowStepRecord("rounds#1.items+2", "rounds.items", Group: true, nameof(FlowInstanceState.Running), 1, 2, [], [], InPlaceOf: "rounds#1.items");
+        kit.Harness.OrchestrationStore.WriteFlow(
+            layout,
+            new FlowFile(
+                1,
+                OrchestrationKit.Orchestrator,
+                "flow",
+                "digest",
+                new Dictionary<string, string>(),
+                nameof(FlowRunStatus.Running),
+                new FlowBudgetRecord(0, 0, 0),
+                0,
+                [
+                    ItemSteps.Group("rounds#1.items[0]", "one"),
+                    ItemSteps.Group("rounds#1.items[1]", "two"),
+                    ItemSteps.Working("rounds#1.items[1].implement", "a2") with { StartedAt = DateTimeOffset.UtcNow },
+                    opened,
+                    ItemSteps.Group("rounds#1.items+2[0]", "one", carriesOn: "rounds#1.items[0]"),
+                    ItemSteps.Group("rounds#1.items+2[1]", "three"),
+                ],
+                [],
+                DateTimeOffset.UtcNow));
+
+        async Task<int> ByOthersAsync(string item)
+            => (await ClosureAsync(kit, agents, graphs, baseCommit, homeAudit: true, instance: $"{item}.class-closure")).Output!["touches"]!.AsArray().Single()!["byOthers"]!.GetValue<int>();
+
+        Assert.Equal((1, 1, 2, 2), (
+            await ByOthersAsync("rounds#1.items[0]"),
+            await ByOthersAsync("rounds#1.items+2[0]"),
+            await ByOthersAsync("rounds#1.items[1]"),
+            await ByOthersAsync("rounds#1.items+2[1]")));
+
+        kit.Harness.OrchestrationStore.UpdateFolds(layout, ledger => ledger with { Folds = [ledger.Folds[0] with { Instance = "rounds#1.items[1].fold" }] });
+
+        Assert.Equal((2, 2, 1, 2), (
+            await ByOthersAsync("rounds#1.items[0]"),
+            await ByOthersAsync("rounds#1.items+2[0]"),
+            await ByOthersAsync("rounds#1.items[1]"),
+            await ByOthersAsync("rounds#1.items+2[1]")));
+
         // Outside every forEach a step is an item of itself: a fold no forEach holds is another step's work, never the
         // check's own, so both commits are other work's.
         kit.Harness.OrchestrationStore.UpdateFolds(layout, ledger => ledger with { Folds = [ledger.Folds[0] with { Instance = "notes-fold" }] });

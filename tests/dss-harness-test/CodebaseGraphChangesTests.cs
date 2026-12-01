@@ -296,8 +296,8 @@ public sealed class CodebaseGraphChangesTests
         {
             var file = Assert.Single((await tree.Service.CompareAsync(tree.Request(), [new CodeFileSides(path, Held(kept, before), Held(kept, after))], reach: false, _token)).Files);
 
-            Assert.Equal((path, null, false), (file.Path, file.Uncompared, file.OwnAlike));
-            Assert.Empty(file.Alike);
+            Assert.Equal((path, null, false), (file.Path, file.Uncompared, file.OwnMayBeOthers));
+            Assert.Empty(file.MayBeOthers);
             return string.Join(", ", file.Nodes.Select(node => $"{node.Change} {node.Qualified}").Append(file.Own is { } own ? $"{own.Change} file: {own.Kind}" : "no more"));
         }
 
@@ -331,20 +331,37 @@ public sealed class CodebaseGraphChangesTests
     }
 
     /// <summary>
-    /// A file no graph of the run lists is named as changed, its sides never read: only whether each holds a file, and the
-    /// same bytes - which is all that says another changed it alike too.
+    /// A file no graph of the run lists is named as changed by whether each side holds a file, and the same bytes: none is
+    /// read. Its text is read only where another changed it too, neither as it was nor alike, and only to tell whose the
+    /// change is: nobody's known where a side is no text, is not there, or cannot be told apart from the other's.
     /// </summary>
     [Fact]
-    public async Task AFileNoGraphLists_IsToldByItsPath_AndNeverRead()
+    public async Task AFileNoGraphLists_IsToldByItsPath_AndItsTextReadOnlyWhereAnotherChangedItToo()
     {
+        using var kept = new TempDirectory();
         using var tree = await SidesTreeAsync();
+        var read = new List<char>();
 
-        CodeFileSide.Bytes Unread(char digest) => new(Path.Combine(tree.Tree, "absent"), new string(digest, 64));
+        // One that says each time it is asked for, and has nothing.
+        CodeFileSide Absent(char digest) => new CodeFileSide.Copied(new string(digest, 64), _ =>
+        {
+            read.Add(digest);
+            return Task.FromResult<(string?, string?)>((null, "it is not there"));
+        });
 
-        var (one, two) = (Unread('1'), Unread('2'));
+        // One another process may write, copied as it is read.
+        CodeFileSide Copied(string text)
+        {
+            var held = Assert.IsType<CodeFileSide.Bytes>(Held(kept, text));
+            return new CodeFileSide.Copied(held.Digest, _ => Task.FromResult<(string?, string?)>((held.At, null)));
+        }
 
-        async Task<bool> AlikeAsync(CodeFileSide other)
-            => Assert.Single((await tree.Service.CompareAsync(tree.Request(), [new CodeFileSides("gen/Made.cs", one, two) { Other = other }], reach: false, _token)).Files).OwnAlike;
+        tree.Write("gen/Made.cs", "one\ntwo\nthree\n");
+        var blob = new CodeFileSide.Blob((await tree.RunGitAsync("hash-object", "-w", "gen/Made.cs")).Trim());
+        var (one, two) = (Absent('1'), Absent('2'));
+
+        async Task<bool> MayBeOthersAsync(CodeFileSide before, CodeFileSide after, CodeFileSide other)
+            => Assert.Single((await tree.Service.CompareAsync(tree.Request(), [new CodeFileSides("gen/Made.cs", before, after) { Other = other }], reach: false, _token)).Files).OwnMayBeOthers;
 
         async Task<(string, string)?> OwnAsync(CodeFileSide before, CodeFileSide after)
             => Assert.Single((await tree.Service.CompareAsync(tree.Request(), [new CodeFileSides("gen/Made.cs", before, after)], reach: true, _token)).Files).Own;
@@ -353,8 +370,77 @@ public sealed class CodebaseGraphChangesTests
         Assert.Equal((CodeChanges.Added, CodeFileChanges.Unlisted), await OwnAsync(CodeFileSide.Nothing, one));
         Assert.Equal((CodeChanges.Removed, CodeFileChanges.Unlisted), await OwnAsync(one, CodeFileSide.Nothing));
         Assert.Null(await OwnAsync(one, one));
-        Assert.True(await AlikeAsync(two));
-        Assert.False(await AlikeAsync(Unread('3')));
+        Assert.True(await MayBeOthersAsync(one, two, two));
+        Assert.False(await MayBeOthersAsync(one, two, one));
+        Assert.True(await MayBeOthersAsync(one, two, CodeFileSide.Nothing));
+        Assert.True(await MayBeOthersAsync(CodeFileSide.Nothing, one, two));
+        Assert.False(await MayBeOthersAsync(one, CodeFileSide.Nothing, two));
+        Assert.Empty(read);
+        Assert.True(await MayBeOthersAsync(one, two, new CodeFileSide.Unread("it could not be read")));
+        Assert.Equal("1", string.Concat(read));
+
+        read.Clear();
+        Assert.True(await MayBeOthersAsync(blob, Copied("ONE\ntwo\nthree\n"), Absent('3')));
+        Assert.Equal("3", string.Concat(read));
+        Assert.False(await MayBeOthersAsync(blob, Copied("ONE\ntwo\nthree\n"), Copied("one\ntwo\nTHREE\n")));
+        Assert.False(await MayBeOthersAsync(blob, Copied("ONE\ntwo\nTHREE\n"), Copied("one\ntwo\nTHREE\n")));
+        Assert.False(await MayBeOthersAsync(blob, Copied("ONE\ntwo\nthree\n"), blob));
+        Assert.True(await MayBeOthersAsync(blob, Copied("ONE\ntwo\nthree\n"), Copied("uno\ntwo\nTHREE\n")));
+        Assert.True(await MayBeOthersAsync(blob, Copied("ONE\ntwo\nthree\n"), Copied("ONE\ntwo\nTHREE\n")));
+        Assert.True(await MayBeOthersAsync(blob, Copied("ONE\ntwo\nthree\n"), Copied("one\ntwo\nthree\n\0")));
+        Assert.True(await MayBeOthersAsync(blob, Copied("\0ONE\ntwo\nthree\n"), Copied("one\ntwo\nTHREE\n")));
+        Assert.True(await MayBeOthersAsync(new CodeFileSide.Blob(new string('0', 40)), Copied("ONE\ntwo\nthree\n"), Copied("one\ntwo\nTHREE\n")));
+
+        // A blob that is not there was no file of no line, as the other is.
+        Assert.True(await MayBeOthersAsync(new CodeFileSide.Blob(new string('0', 40)), Copied("ONE\ntwo\nthree\n"), Copied(string.Empty)));
+    }
+
+    /// <summary>
+    /// However large a blob of a file no graph lists is, its text is read where it tells whose a change is: one as large as
+    /// a part is read of a file git writes it to, and never with the rest. Where git cannot write one, that file's change
+    /// alone is nobody's known.
+    /// </summary>
+    [Fact]
+    public async Task ALargeBlobOfAFileNoGraphLists_IsReadFromAFile_AndOneThatCannotBeCostsNoOther()
+    {
+        using var kept = new TempDirectory();
+        using var tree = await SidesTreeAsync();
+        tree.Write("gen/large.txt", "one\ntwo\nthree\n");
+        tree.Write("gen/small.txt", "un\ndeux\ntrois\n");
+        var (large, small) = ((await tree.RunGitAsync("hash-object", "-w", "gen/large.txt")).Trim(), (await tree.RunGitAsync("hash-object", "-w", "gen/small.txt")).Trim());
+        var (together, unpacked) = (new List<string>(), new List<string>());
+        var fails = false;
+        tree.WithGit(new InterceptingGitClient(tree.Harness.GitClient)
+        {
+            BeforeReadBlobs = together.AddRange,
+            AfterReadBlobSizes = (blobs, sizes) => [.. blobs.Select((blob, at) => blob == large ? CodebaseGraphService.BaseBlobsTogether : sizes[at])],
+            UnpackFailure = blob =>
+            {
+                unpacked.Add(blob);
+                return fails ? new HarnessException(HarnessExit.CommandFailed, "git is gone.") : null;
+            },
+        });
+
+        async Task<IEnumerable<(string, bool)>> MayBeOthersAsync(string other = "one\ntwo\nTHREE\n")
+            => (await tree.Service.CompareAsync(
+                tree.Request(),
+                [
+                    new CodeFileSides("gen/large.txt", new CodeFileSide.Blob(large), Held(kept, "ONE\ntwo\nthree\n")) { Other = Held(kept, other) },
+                    new CodeFileSides("gen/small.txt", new CodeFileSide.Blob(small), Held(kept, "UN\ndeux\ntrois\n")) { Other = Held(kept, "un\ndeux\nTROIS\n") },
+                ],
+                reach: false,
+                _token)).Files.Select(file => (file.Path, file.OwnMayBeOthers));
+
+        Assert.Equal([("gen/large.txt", false), ("gen/small.txt", false)], await MayBeOthersAsync());
+        Assert.Equal([small], together);
+        Assert.Equal([large], unpacked);
+
+        fails = true;
+
+        Assert.Equal([("gen/large.txt", true), ("gen/small.txt", false)], await MayBeOthersAsync());
+
+        // What could not be read was no file of no line, as the other is.
+        Assert.Equal([("gen/large.txt", true), ("gen/small.txt", false)], await MayBeOthersAsync(string.Empty));
     }
 
     /// <summary>
@@ -385,49 +471,108 @@ public sealed class CodebaseGraphChangesTests
         Assert.Equal("as it was before the change, its blob could not be read", await WhyAsync(new CodeFileSide.Blob(new string('0', 40)), code));
         Assert.Equal("as the change made it, it holds other content now than when it was weighed", await WhyAsync(code, moved));
         Assert.Equal("as the change made it, it is no longer there", await WhyAsync(code, new CodeFileSide.Bytes(Path.Combine(kept.Path, "absent"), new string('1', 64))));
+        Assert.Equal(
+            "as the change made it, it could not be copied",
+            await WhyAsync(code, new CodeFileSide.Copied(new string('1', 64), _ => Task.FromResult<(string?, string?)>((null, "it could not be copied")))));
         Assert.Equal("as the change made it, kept out as generated code", await WhyAsync(code, Held(kept, "// <auto-generated/>\npublic static class A\n{\n}\n")));
         Assert.StartsWith("as the change made it, ", await WhyAsync(code, Held(kept, "\0\0")), StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// Where another changed the file too, what it made alike may be either's: each declaration the two do not differ in,
-    /// and the file's own change where they do not differ in that - whether or not either declares anything, and whatever
-    /// they differ in of its layout alone. All of it, where what the other made was not read.
+    /// Where another changed the file too, what is not proved to stand apart from what it made may be either's: each
+    /// declaration both changed, alike or not, and the file's own change where both changed that - whether or not either
+    /// declares anything; each declaration both added, and the file where both did; each both took out, and the file where
+    /// both did. All of it, where a side is no text or was not read; and none of it, where the other holds what both did.
     /// </summary>
     [Fact]
-    public async Task WhatAnotherMadeOfAFileAlike_IsMarked_AndWhatItDidNot_IsNot()
+    public async Task WhatIsNotProvedApartFromWhatAnotherMadeOfAFile_IsMarked()
     {
         using var kept = new TempDirectory();
         using var tree = await SidesTreeAsync();
 
         static string Code(string use, int one, int other) => $"using {use};\n\npublic static class Two\n{{\n    public static int One() => {one};\n    public static int Other() => {other};\n}}\n";
 
-        async Task<(string Alike, bool OwnAlike)> AlikeAsync(string? before, string? after, CodeFileSide other)
-        {
-            var file = Assert.Single((await tree.Service.CompareAsync(tree.Request(), [new CodeFileSides("src/Two.cs", Held(kept, before), Held(kept, after)) { Other = other }], reach: false, _token)).Files);
-
-            return (string.Join(",", file.Nodes.Where(node => file.Alike.Contains(node.Id)).Select(node => node.Qualified)), file.OwnAlike);
-        }
+        Task<(string MayBeOthers, bool Own)> MayBeOthersAsync(string? before, string? after, CodeFileSide other) => this.MayBeOthersAsync(tree, Held(kept, before), Held(kept, after), other);
 
         var (was, made) = (Code("System", 1, 1), Code("System.IO", 2, 2));
 
-        Assert.Equal((string.Empty, false), await AlikeAsync(was, made, Held(kept, Code("System.Text", 3, 1))));
-        Assert.Equal(("Two.One", false), await AlikeAsync(was, made, Held(kept, Code("System", 2, 1))));
-        Assert.Equal(("Two.Other", true), await AlikeAsync(was, made, Held(kept, Code("System.IO", 3, 2))));
-        Assert.Equal(("Two.One,Two.Other", true), await AlikeAsync(was, made, Held(kept, made)));
-        Assert.Equal(("Two.One,Two.Other", true), await AlikeAsync(was, made, new CodeFileSide.Unread("it could not be read")));
-        Assert.Equal((string.Empty, false), await AlikeAsync(was, made, CodeFileSide.Nothing));
-        Assert.Equal(("Two,Two.One,Two.Other", true), await AlikeAsync(null, was, Held(kept, was)));
-        Assert.Equal(("Two", true), await AlikeAsync(null, was, Held(kept, made)));
-        Assert.Equal(("Two,Two.One,Two.Other", true), await AlikeAsync(was, null, CodeFileSide.Nothing));
-        Assert.Equal((string.Empty, false), await AlikeAsync(was, null, Held(kept, was)));
-        Assert.Equal((string.Empty, true), await AlikeAsync("// One.\n", "// Two.\n", Held(kept, "// Two.\n" + Code("System", 1, 1)[15..])));
-        Assert.Equal((string.Empty, false), await AlikeAsync("// One.\n", "// Two.\n", Held(kept, "// Three.\n" + Code("System", 1, 1)[15..])));
-        Assert.Equal(("Two,Two.One,Two.Other", true), await AlikeAsync(was, "// Two.\n", Held(kept, "// Two.\n")));
-        Assert.Equal(("Two,Two.One,Two.Other", false), await AlikeAsync(was, "// Two.\n", Held(kept, "// Three.\n")));
-        Assert.Equal((string.Empty, true), await AlikeAsync("// One.\n", "// Two.\n", Held(kept, "// Two.\r\n")));
-        Assert.Equal((string.Empty, true), await AlikeAsync("// One.\n", "// One.\r\n", Held(kept, "// Two.\n")));
-        Assert.Equal((string.Empty, false), await AlikeAsync("// One.\n", "// One.\r\n", Held(kept, "// One.\n")));
+        Assert.Equal((string.Empty, false), await MayBeOthersAsync(was, made, Held(kept, was)));
+        Assert.Equal((string.Empty, false), await MayBeOthersAsync(was, made, Held(kept, was.Replace("}\n", "}\n// The end.\n", StringComparison.Ordinal))));
+        Assert.Equal(("Two.One", true), await MayBeOthersAsync(was, made, Held(kept, Code("System.Text", 3, 1))));
+        Assert.Equal(("Two.One", false), await MayBeOthersAsync(was, made, Held(kept, Code("System", 2, 1))));
+        Assert.Equal(("Two.One,Two.Other", true), await MayBeOthersAsync(was, made, Held(kept, Code("System.IO", 3, 2))));
+        Assert.Equal(("Two.One,Two.Other", true), await MayBeOthersAsync(was, made, Held(kept, made)));
+        Assert.Equal(("Two.One,Two.Other", true), await MayBeOthersAsync(was, made, new CodeFileSide.Unread("it could not be read")));
+        Assert.Equal(("Two.One,Two.Other", true), await MayBeOthersAsync(was, made, Held(kept, "\0\0")));
+        Assert.Equal(("Two.One,Two.Other", true), await MayBeOthersAsync(was, made, CodeFileSide.Nothing));
+        Assert.Equal((string.Empty, false), await MayBeOthersAsync(null, was, CodeFileSide.Nothing));
+        Assert.Equal(("Two,Two.One,Two.Other", true), await MayBeOthersAsync(null, was, Held(kept, was)));
+        Assert.Equal(("Two,Two.One,Two.Other", true), await MayBeOthersAsync(null, was, Held(kept, made)));
+        Assert.Equal((string.Empty, true), await MayBeOthersAsync(null, was, Held(kept, "// Another.\n")));
+        Assert.Equal(("Two,Two.One,Two.Other", true), await MayBeOthersAsync(was, null, CodeFileSide.Nothing));
+        Assert.Equal((string.Empty, false), await MayBeOthersAsync(was, null, Held(kept, was)));
+        Assert.Equal((string.Empty, false), await MayBeOthersAsync(was, null, Held(kept, made)));
+        Assert.Equal(("Two,Two.One,Two.Other", false), await MayBeOthersAsync(was, null, Held(kept, "// Another.\n")));
+        Assert.Equal((string.Empty, true), await MayBeOthersAsync("// One.\n", "// Two.\n", Held(kept, "// Two.\n" + was[15..])));
+        Assert.Equal((string.Empty, true), await MayBeOthersAsync("// One.\n", "// Two.\n", Held(kept, "// Three.\n" + was[15..])));
+        Assert.Equal((string.Empty, false), await MayBeOthersAsync("// One.\n// Of them.\n", "// Two.\n// Of them.\n", Held(kept, "// One.\n// Of them.\n" + was[15..])));
+        Assert.Equal(("Two,Two.One,Two.Other", true), await MayBeOthersAsync(was, "// Two.\n", Held(kept, "// Two.\n")));
+        Assert.Equal(("Two,Two.One,Two.Other", true), await MayBeOthersAsync(was, "// Two.\n", Held(kept, "// Three.\n")));
+        Assert.Equal((string.Empty, true), await MayBeOthersAsync("// One.\n", "// Two.\n", Held(kept, "// Two.\r\n")));
+        Assert.Equal((string.Empty, true), await MayBeOthersAsync("// One.\n", "// One.\r\n", Held(kept, "// Two.\n")));
+        Assert.Equal((string.Empty, false), await MayBeOthersAsync("// One.\n", "// One.\r\n", Held(kept, "// One.\n")));
+    }
+
+    /// <summary>
+    /// A changed declaration is the change's own where one piece at least of its own lines stands apart from all the other
+    /// made of them, whatever else of them both changed, and is held to the other's of its name, wherever that stands: it
+    /// is not where every piece is one both made, alike or not, though a third's edit of it makes the two differ. A
+    /// declaration inside it is no part of it, and says nothing of it.
+    /// </summary>
+    [Fact]
+    public async Task AChangedDeclaration_IsTheChangesOwn_WhereOnePieceOfItStandsApart()
+    {
+        using var kept = new TempDirectory();
+        using var tree = await SidesTreeAsync();
+
+        static string Sum(int first, int last) => $"    public static int Sum(int more)\n    {{\n        var first = {first};\n        var middle = more;\n        var last = {last};\n        return first + middle + last;\n    }}\n";
+        static string Code(params string[] members) => $"public static class Two\n{{\n{string.Concat(members)}}}\n";
+        static string Inner(string based, int made) => $"    public sealed class Inner : {based}\n    {{\n        public int Made() => {made};\n    }}\n";
+
+        const string Other = "    public static int Other() => 0;\n";
+
+        Task<(string MayBeOthers, bool Own)> MayBeOthersAsync(string before, string after, string other) => this.MayBeOthersAsync(tree, Held(kept, before), Held(kept, after), Held(kept, other));
+
+        // Each piece of it alike, though a third's edit of another piece makes the two differ.
+        Assert.Equal(("Two.Sum", false), await MayBeOthersAsync(Code(Sum(1, 1)), Code(Sum(2, 1)), Code(Sum(2, 2))));
+        Assert.Equal((string.Empty, false), await MayBeOthersAsync(Code(Sum(1, 1)), Code(Sum(2, 1)), Code(Sum(1, 2))));
+
+        // One of two pieces alike, and the other its own, or on top of the other's.
+        Assert.Equal((string.Empty, false), await MayBeOthersAsync(Code(Sum(1, 1)), Code(Sum(2, 2)), Code(Sum(2, 1))));
+        Assert.Equal(("Two.Sum", false), await MayBeOthersAsync(Code(Sum(1, 1)), Code(Sum(2, 2)), Code(Sum(2, 3))));
+
+        // Moved by the one or the other, and by both.
+        Assert.Equal(("Two.Sum", false), await MayBeOthersAsync(Code(Sum(1, 1), Other), Code(Sum(2, 1), Other), Code(Other, Sum(2, 1))));
+        Assert.Equal((string.Empty, false), await MayBeOthersAsync(Code(Sum(1, 1), Other), Code(Sum(2, 1), Other), Code(Other, Sum(1, 1))));
+        Assert.Equal("Two.Sum", (await MayBeOthersAsync(Code(Sum(1, 1), Other), Code(Other, Sum(2, 1)), Code(Sum(2, 1), Other))).MayBeOthers);
+        Assert.Equal("Two.Sum", (await MayBeOthersAsync(Code(Sum(1, 1), Other), Code(Other, Sum(2, 1)), Code(Other, Sum(2, 1)))).MayBeOthers);
+
+        // Added by both at different places, alike or not, and by the one alone.
+        Assert.Equal("Two.Sum", (await MayBeOthersAsync(Code(Other), Code(Other, Sum(1, 1)), Code(Sum(1, 1), Other))).MayBeOthers);
+        Assert.Equal("Two.Sum", (await MayBeOthersAsync(Code(Other), Code(Other, Sum(1, 1)), Code(Sum(2, 2), Other))).MayBeOthers);
+        Assert.Equal(string.Empty, (await MayBeOthersAsync(Code(Other), Code(Other, Sum(1, 1)), Code(Other, Inner("A", 1)))).MayBeOthers);
+
+        // What one declares inside it.
+        Assert.Equal("Two.Inner", (await MayBeOthersAsync(Code(Inner("A", 1)), Code(Inner("B", 2)), Code(Inner("B", 1)))).MayBeOthers);
+        Assert.Equal("Two.Inner.Made", (await MayBeOthersAsync(Code(Inner("A", 1)), Code(Inner("B", 2)), Code(Inner("A", 2)))).MayBeOthers);
+    }
+
+    /// <summary>What of the change of a source file may be another's: its declarations by their names, and its own.</summary>
+    private async Task<(string MayBeOthers, bool Own)> MayBeOthersAsync(CodebaseGraphTree tree, CodeFileSide before, CodeFileSide after, CodeFileSide other)
+    {
+        var file = Assert.Single((await tree.Service.CompareAsync(tree.Request(), [new CodeFileSides("src/Two.cs", before, after) { Other = other }], reach: false, _token)).Files);
+
+        return (string.Join(",", file.Nodes.Where(node => file.MayBeOthers.Contains(node.Id)).Select(node => node.Qualified)), file.OwnMayBeOthers);
     }
 
     /// <summary>

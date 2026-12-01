@@ -1505,13 +1505,55 @@ public sealed class AgentRebaseTests
         TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(worktree, "src"), outside.Path));
         OrchestrationKit.Write(kit.Main, Both, AgentFoldMergeTests.Text((9, "MAIN 9")));
         await kit.Harness.CommitAllAsync(kit.Main, "the main tree's change", Token);
+        var files = new LooksThrough(kit.Harness.FileSystem, Path.Combine(worktree, "src"));
 
-        var refused = await RebaseAsync(kit, apply: true, Merging(Both));
+        var refused = await kit.Harness.Agents(files, kit.Harness.AnchorRegistryService).RebaseAsync(kit.Main, "o1", "ag", Merging(Both), apply: true, Token);
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.Contains(refused.Details!, line => line.StartsWith($"  '{Both}': ", StringComparison.Ordinal)
             && line.EndsWith("; no three-way merge is offered: one of its versions is a link, or is reached through one, and only files are merged", StringComparison.Ordinal));
         Assert.Equal(AgentFoldMergeTests.Text((2, "AGENT 2")), OrchestrationKit.Read(outside.Path, "m.txt"));
+        Assert.Empty(files.Looked);
+    }
+
+    /// <summary>
+    /// Below a link the agent made of its directory nothing is looked at, and nothing is written or deleted, though the
+    /// link leads to the very files its base and the new one hold: a path its base held is refused where the main tree
+    /// changed it, as the agent's change - one the main tree deleted too, where git looks through the link, and gone from
+    /// both where it does not - and the link is in the way of one that is new there.
+    /// </summary>
+    [Fact]
+    public async Task NothingBelowALinkTheAgentMade_IsLookedAt_Written_OrDeleted()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, "docs/y.md", "y\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "another file the agent will reach through a link", Token);
+        var worktree = await kit.CreateAgentAsync("ag");
+        var from = kit.Record("ag").Base!;
+        Directory.Delete(Path.Combine(worktree, "docs"), recursive: true);
+        OrchestrationKit.Write(outside.Path, "x.md", "x\n");
+        OrchestrationKit.Write(outside.Path, "y.md", "y\n");
+        OrchestrationKit.Write(outside.Path, "new.md", "new\n");
+        TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(worktree, "docs"), outside.Path));
+        OrchestrationKit.Write(kit.Main, "docs/x.md", "x\nmoved\n");
+        OrchestrationKit.Write(kit.Main, "docs/new.md", "new\n");
+        File.Delete(Path.Combine(kit.Main, "docs", "y.md"));
+        await kit.Harness.CommitAllAsync(kit.Main, "between waves", Token);
+        var files = new LooksThrough(kit.Harness.FileSystem, Path.Combine(worktree, "docs"));
+
+        var refused = await kit.Harness.Agents(files, kit.Harness.AnchorRegistryService).RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token);
+
+        var at = ReportText.Commit(from);
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Contains(refused.Details!, line => line.StartsWith($"  'docs/x.md': the agent changed it, and the main tree committed a change to it since the agent's base {at}", StringComparison.Ordinal));
+        Assert.Contains($"  'docs': the agent made it, and the main tree committed 'docs/new.md' under it since the agent's base {at}, which needs a directory there: move it aside, and run again", refused.Details!);
+        Assert.Equal(
+            OperatingSystem.IsWindows(),
+            refused.Details!.Contains($"  'docs/y.md': the agent changed it, and the main tree committed a change to it since the agent's base {at}"));
+        Assert.Equal(["new\n", "x\n", "y\n"], Directory.GetFiles(outside.Path).Order(StringComparer.Ordinal).Select(File.ReadAllText));
+        Assert.Empty(files.Looked);
     }
 
     /// <summary>

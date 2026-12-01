@@ -185,6 +185,22 @@ public sealed class ArchitectureTests
     }
 
     /// <summary>
+    /// What an orchestrator does never turns on which system it runs on: what differs between them is asked of the
+    /// platform's own layers - its file system, its permissions - which answer it.
+    /// </summary>
+    [Fact]
+    public void TheOrchestration_NeverAsksWhichSystemItRunsOn()
+    {
+        string[] asking = ["PlatformId.", "OperatingSystem.", "RuntimeInformation."];
+
+        Assert.Empty(SourcesUnderSrc()
+            .Where(source => source.Relative.StartsWith(@"DssHarness.Core\Orchestration\", StringComparison.Ordinal))
+            .SelectMany(source => source.Lines
+                .Where(line => asking.Any(asked => line.Contains(asked, StringComparison.Ordinal)))
+                .Select(line => $"{source.Relative}: {line.Trim()}")));
+    }
+
+    /// <summary>
     /// No regex is made outside the one owner of the code's patterns: no member of any of Core's types but the owner's own
     /// (<c>Text\LinearRegex.cs</c>) is a source-generated pattern (<c>[GeneratedRegex]</c>), and no instruction of theirs
     /// reaches a <see cref="Regex"/>'s constructor - a construction, however its source spells it, <c>new Regex(</c> or a

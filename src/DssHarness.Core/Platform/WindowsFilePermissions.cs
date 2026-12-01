@@ -40,6 +40,8 @@ public sealed class WindowsFilePermissions : IFilePermissions
         file.SetAccessControl(security);
     }
 
+    public bool KeepsExecutable => false;
+
     public bool IsExecutable(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);

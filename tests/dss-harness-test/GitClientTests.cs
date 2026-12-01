@@ -2034,11 +2034,11 @@ public sealed class GitClientTests
     /// <summary>
     /// Files checked out together are each as the work tree would hold it - the attributes read for each path, and a name
     /// git could take for an option or a pattern checked out as any other - in two git processes however many they are,
-    /// with nothing of the repository's written and the directory they were handed over in gone. Where git cannot check one
-    /// of them out, none is handed over, and it is refused.
+    /// with nothing of the repository's written and the directory they were handed over in gone. One whose blob is not
+    /// there is said not to have been written, in git's own words, and costs no other its file.
     /// </summary>
     [Fact]
-    public async Task FilesCheckedOutTogether_AreEachAsTheWorkTreeWouldHoldThem_InTwoProcesses_OrNoneIsHandedOver()
+    public async Task FilesCheckedOutTogether_AreEachAsTheWorkTreeWouldHoldThem_InTwoProcesses_AndOneThatCannotBeCostsNoOtherItsOwn()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -2055,9 +2055,10 @@ public sealed class GitClientTests
         var read = await git.CheckedOutTogetherAsync(
             temp.Path,
             [.. paths.Select(path => (path, blob))],
-            written =>
+            (written, unwritten) =>
             {
                 handed = written;
+                Assert.Empty(unwritten);
                 return Task.FromResult(paths.Select(path => Text(File.ReadAllBytes(Path.Combine(written, path)))).ToList());
             },
             cancellationToken);
@@ -2066,24 +2067,23 @@ public sealed class GitClientTests
         Assert.Equal(2, processes.Started.Count);
         Assert.False(Directory.Exists(handed), "The directory of a question's own was left behind.");
 
-        var refused = await Assert.ThrowsAsync<HarnessException>(() => git.CheckedOutTogetherAsync<int>(
-            temp.Path,
-            [("a.txt", blob), ("b.txt", new string('1', blob.Length))],
-            _ => throw new InvalidOperationException("what could not be checked out whole was handed over"),
-            cancellationToken));
+        var missing = new string('1', blob.Length);
+        var (held, why) = await CheckedOutTogetherAsync(git, temp.Path, [("a.txt", blob), ("b.txt", missing), ("c.txt", blob)], cancellationToken);
 
-        Assert.StartsWith("Could not write 2 file(s) as git would check them out: ", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(["a.txt: one\r\ntwo\r\n", "c.txt: one\r\ntwo\r\n"], held);
+        Assert.StartsWith("b.txt: git wrote no 'b.txt': ", Assert.Single(why), StringComparison.Ordinal);
+        Assert.Contains(missing, why[0], StringComparison.Ordinal);
         Assert.Equal(objects, ObjectFiles(temp.Path));
         Assert.Equal(indexed, File.ReadAllBytes(index));
     }
 
     /// <summary>
     /// Nothing of the repository's is written where it splits its indexes either, which would keep a shared one of the
-    /// question's own beside its index; and a file git ends well without writing, as an older git does, is refused by name,
-    /// with none handed over.
+    /// question's own beside its index; and a file git ends well without writing, as an older git does, is said by name not
+    /// to have been written, and costs no other its own.
     /// </summary>
     [Fact]
-    public async Task FilesCheckedOutTogether_LeaveNoSharedIndex_AndOneGitDidNotWriteIsRefused()
+    public async Task FilesCheckedOutTogether_LeaveNoSharedIndex_AndOneGitDidNotWriteIsSaid()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -2095,15 +2095,154 @@ public sealed class GitClientTests
         var written = await harness.GitClient.CheckedOutTogetherAsync(
             temp.Path,
             files,
-            directory => Task.FromResult(Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Count()),
+            (directory, _) => Task.FromResult(Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Count()),
             cancellationToken);
-        var refused = await Assert.ThrowsAsync<HarnessException>(() => new GitClient(new NotWriting(harness.ProcessRunner, "b.txt"), harness.Output, localVariables: harness.LocalVariables)
-            .CheckedOutTogetherAsync<int>(temp.Path, files, _ => throw new InvalidOperationException("what was not checked out whole was handed over"), cancellationToken));
+        var notWriting = new GitClient(new NotWriting(harness.ProcessRunner, "b.txt"), harness.Output, localVariables: harness.LocalVariables);
+        var (held, why) = await CheckedOutTogetherAsync(notWriting, temp.Path, files, cancellationToken);
 
         Assert.Equal(2, written);
         Assert.Empty(Directory.EnumerateFiles(Path.Combine(temp.Path, ".git"), "sharedindex.*"));
-        Assert.Equal("Could not write 2 file(s) as git would check them out: git wrote no 'deep/b.txt'.", refused.Message);
+        Assert.Equal(["a.txt: one\r\ntwo\r\n"], held);
+        Assert.Equal(["deep/b.txt: git wrote no 'deep/b.txt'"], why);
     }
+
+    /// <summary>
+    /// A file a filter git requires fails on - or that has none to check it out, or that is not there to run - is said not to
+    /// have been checked out, and why, and every other is checked out as the work tree would hold it: through the same
+    /// filter, whatever its name, its command and the file's name hold; through one that is not required, where that fails
+    /// too; and through none. However many the files, and however many fail, git is started the same few times.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(40)]
+    public async Task FilesCheckedOutTogetherThatARequiredFilterFailsOn_AreEachSaid_AndEveryOtherIsCheckedOutThroughIt(int failing)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        File.AppendAllText(
+            temp.Combine(".gitattributes"),
+            "*.upper filter=a.b=c's\n*.loose filter=loose\n*.none filter=none\n*.gone filter=gone\n*.same filter=same\n");
+
+        // Run for each file: in capitals, but for one named bad. It ends in a comment, and its name holds what a setting's
+        // name and a shell read as their own.
+        await SetFilterAsync("a.b=c's", "smudge", "case %f in *bad*) exit 1 ;; esac; tr a-z A-Z # in capitals");
+        await SetFilterAsync("a.b=c's", "required", "yes");
+        await SetFilterAsync("loose", "smudge", "exit 1");
+        await SetFilterAsync("none", "required", "true");
+        await SetFilterAsync("gone", "smudge", "dss-harness-no-such-filter");
+        await SetFilterAsync("gone", "required", "true");
+        await SetFilterAsync("same", "smudge", "cat");
+        await SetFilterAsync("same", "required", "true");
+
+        var processes = new CountingProcesses(harness.ProcessRunner);
+        var git = new GitClient(processes, harness.Output, localVariables: harness.LocalVariables);
+        string[] bad = [.. Enumerable.Range(0, failing).Select(at => FormattableString.Invariant($"deep/{at} bad.upper"))];
+        string[] good = [.. Enumerable.Range(0, 40).Select(at => FormattableString.Invariant($"it's {at} 100% café.upper"))];
+
+        // The first fails, where git stops; the rest are after it.
+        string[] paths = [.. bad, "a.txt", "a.loose", "a.none", "a.gone", "a.same", .. good];
+        var (held, why) = await CheckedOutTogetherAsync(git, temp.Path, [.. paths.Select(path => (path, blob))], cancellationToken);
+
+        Assert.Equal(
+            ["a.txt: one\r\ntwo\r\n", "a.loose: one\ntwo\n", "a.same: one\ntwo\n", .. good.Select(path => $"{path}: ONE\nTWO\n")],
+            held);
+        Assert.Equal(
+            [.. bad.Select(path => $"{path}: its filter 'a.b=c's' failed on it"), "a.none: its filter 'none' failed on it", "a.gone: its filter 'gone' failed on it"],
+            why);
+        Assert.Equal(
+            ["update-index", "checkout-index", "check-attr", "config", "config", "checkout-index"],
+            processes.Started.Select(started => CountingProcesses.Named(started)["git ".Length..]));
+
+        Task SetFilterAsync(string name, string setting, string value) => harness.RunGitAsync(temp.Path, ["config", $"filter.{name}.{setting}", value], cancellationToken);
+    }
+
+    /// <summary>
+    /// Where a filter git requires serves every file by one process, as a large file store's does, each file it fails on is
+    /// told by what git writes without it: it is said, as is one the filter leaves as git stores it, which looks the same,
+    /// and every other is checked out through the filter. Where none fails, none is told apart, and each is checked out.
+    /// </summary>
+    [Fact]
+    public async Task FilesCheckedOutTogetherThatOneProcessOfAFilterServes_AreToldApart_WhereItFailsOnOne()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        File.WriteAllText(temp.Combine("numbers"), "1\n");
+        File.AppendAllText(temp.Combine(".gitattributes"), "*.served filter=served\n");
+        var numbers = (await harness.RunGitAsync(temp.Path, ["hash-object", "-w", "numbers"], cancellationToken)).StandardOutput.Trim();
+        var program = TestHost.AssemblyProgram.Replace('\\', '/');
+        _ = await harness.RunGitAsync(temp.Path, ["config", "filter.served.process", $"{TestHost.ChildModeVariable}=git-filter '{program}' bad"], cancellationToken);
+        _ = await harness.RunGitAsync(temp.Path, ["config", "filter.served.required", "true"], cancellationToken);
+        var processes = new CountingProcesses(harness.ProcessRunner);
+        var git = new GitClient(processes, harness.Output, localVariables: harness.LocalVariables);
+        (string, string)[] good = [("a.txt", blob), ("a.served", blob), ("numbers.served", numbers), ("z.served", blob)];
+
+        var (held, why) = await CheckedOutTogetherAsync(git, temp.Path, good, cancellationToken);
+
+        Assert.Equal(["a.txt: one\r\ntwo\r\n", "a.served: ONE\nTWO\n", "numbers.served: 1\n", "z.served: ONE\nTWO\n"], held);
+        Assert.Empty(why);
+        Assert.Equal(2, processes.Started.Count);
+
+        (held, why) = await CheckedOutTogetherAsync(git, temp.Path, [("bad.served", blob), .. good], cancellationToken);
+
+        Assert.Equal(["a.txt: one\r\ntwo\r\n", "a.served: ONE\nTWO\n", "z.served: ONE\nTWO\n"], held);
+        Assert.Equal(
+            [
+                "bad.served: its filter 'served' failed on it, or left it as git stores it, and the two cannot be told apart",
+                "numbers.served: its filter 'served' failed on it, or left it as git stores it, and the two cannot be told apart",
+            ],
+            why);
+        Assert.Equal(
+            ["update-index", "checkout-index", "check-attr", "config", "config", "checkout-index", "checkout-index"],
+            processes.Started.Skip(2).Select(started => CountingProcesses.Named(started)["git ".Length..]));
+    }
+
+    /// <summary>
+    /// A file whose blob is not there and one a filter git requires fails on are each said, with its own reason, and every
+    /// other is handed over, through that filter too: what git wrote beside the one it could not is written again without it.
+    /// </summary>
+    [Fact]
+    public async Task FilesCheckedOutTogether_OneMissingAndOneItsFilterFailsOn_AreBothSaid_AndEveryOtherIsHandedOver()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        File.AppendAllText(temp.Combine(".gitattributes"), "*.upper filter=upper\n");
+        _ = await harness.RunGitAsync(temp.Path, ["config", "filter.upper.smudge", "case %f in *bad*) exit 1 ;; esac; tr a-z A-Z"], cancellationToken);
+        _ = await harness.RunGitAsync(temp.Path, ["config", "filter.upper.required", "true"], cancellationToken);
+
+        var (held, why) = await CheckedOutTogetherAsync(
+            harness.GitClient,
+            temp.Path,
+            [("a.upper", blob), ("missing.upper", new string('1', blob.Length)), ("bad.upper", blob), ("z.upper", blob), ("z.txt", blob)],
+            cancellationToken);
+
+        Assert.Equal(["a.upper: ONE\nTWO\n", "z.upper: ONE\nTWO\n", "z.txt: one\r\ntwo\r\n"], held);
+        Assert.Equal(2, why.Count);
+        Assert.StartsWith("missing.upper: git wrote no 'missing.upper': ", why[0], StringComparison.Ordinal);
+        Assert.Equal("bad.upper: its filter 'upper' failed on it", why[1]);
+    }
+
+    /// <summary>
+    /// What <paramref name="git"/> checks out of <paramref name="files"/> together, in their order: each it handed over with
+    /// what it holds, and each it did not with why.
+    /// </summary>
+    private static Task<(IReadOnlyList<string> Held, IReadOnlyList<string> Why)> CheckedOutTogetherAsync(
+        IGitClient git,
+        string repository,
+        IReadOnlyList<(string Path, string Blob)> files,
+        CancellationToken cancellationToken)
+        => git.CheckedOutTogetherAsync<(IReadOnlyList<string>, IReadOnlyList<string>)>(
+            repository,
+            files,
+            (written, unwritten) => Task.FromResult<(IReadOnlyList<string>, IReadOnlyList<string>)>((
+                [.. files.Where(file => !unwritten.ContainsKey(file.Path)).Select(file => $"{file.Path}: {Text(File.ReadAllBytes(Path.Combine(written, file.Path)))}")],
+                [.. files.Where(file => unwritten.ContainsKey(file.Path)).Select(file => $"{file.Path}: {unwritten[file.Path]}")])),
+            cancellationToken);
 
     /// <summary>Runs every program through <paramref name="inner"/>, and leaves what it wrote of each file named <paramref name="name"/> unwritten.</summary>
     private sealed class NotWriting(IProcessRunner inner, string name) : IProcessRunner
@@ -2788,6 +2927,46 @@ public sealed class GitClientTests
         await harness.RunGitAsync(temp.Path, ["add", "sub/a.txt"], cancellationToken);
 
         Assert.Equal((await harness.RunGitAsync(temp.Path, ["rev-parse", ":sub/a.txt"], cancellationToken)).StandardOutput.Trim(), Assert.Single(ids));
+    }
+
+    /// <summary>
+    /// Whether the work tree holds an attribute file as one is the file system's to say, in one look that follows no link:
+    /// git is asked what a file's attributes are where that says it is a link, a directory or not there, and where it
+    /// cannot say, and not where it says it is a file.
+    /// </summary>
+    [Theory]
+    [InlineData(PathKind.File, false)]
+    [InlineData(PathKind.Link, true)]
+    [InlineData(PathKind.Directory, true)]
+    [InlineData(PathKind.None, true)]
+    [InlineData(null, true)]
+    public async Task WhetherAnAttributeFileIsThere_IsTheFileSystemsToSay(PathKind? kind, bool asks)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(temp.Path, cancellationToken);
+        temp.WriteFile("sub/.gitattributes", "*.txt text eol=lf\n");
+        temp.WriteFile("sub/a.txt", "one\n");
+        await harness.CommitAllAsync(temp.Path, "text, said so in the directory", cancellationToken);
+        temp.WriteFile("sub/a.txt", "one\r\ntwo\r\n");
+        var attributes = temp.Combine("sub", ".gitattributes");
+        var processes = new CountingProcesses(harness.ProcessRunner);
+        var files = new SaysOf(harness.FileSystem, attributes, () => kind ?? throw new UnauthorizedAccessException("the disk would not say."));
+        var git = new GitClient(processes, harness.Output, localVariables: harness.LocalVariables, fileSystem: files);
+
+        var ids = await git.ListStagedIdsAsync(temp.Path, ["sub/a.txt"], cancellationToken);
+
+        await harness.RunGitAsync(temp.Path, ["add", "sub/a.txt"], cancellationToken);
+        Assert.Equal((await harness.RunGitAsync(temp.Path, ["rev-parse", ":sub/a.txt"], cancellationToken)).StandardOutput.Trim(), Assert.Single(ids));
+        Assert.Equal(asks, processes.Started.Any(request => CountingProcesses.Named(request) == "git check-attr"));
+    }
+
+    /// <summary>The real file system, save for what it says is at one path.</summary>
+    private sealed class SaysOf(IFileSystem inner, string path, Func<PathKind> kind) : PassThroughFileSystem(inner)
+    {
+        public override PathKind KindOf(string asked)
+            => string.Equals(Path.GetFullPath(asked), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase) ? kind() : base.KindOf(asked);
     }
 
     /// <summary>

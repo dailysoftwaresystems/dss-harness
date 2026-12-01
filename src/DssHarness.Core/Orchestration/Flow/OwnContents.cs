@@ -3,6 +3,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
+using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -16,22 +17,35 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// They are kept byte for byte, as plain files; whether one can be run, or is a link, is said beside its digest
 /// (<see cref="FlowOwnSide"/>). A file a commit holds is kept as the main checkout would check it out, by its attributes
 /// and never the agent's, for those are the bytes its tree holds it in. A side that cannot be kept is a doubt, and stops
-/// nothing. A content is written before anything names it, and one that is kept already is never written again.
+/// nothing. A content is written before anything names it, and one that is kept already is never written again. What a
+/// tree holds is opened once, from its directory held from the tree's root with no link on the way
+/// (<see cref="UnfollowedFiles"/>), and is taken only where what was read is what was weighed: whatever else reads it
+/// reads what was written of it here, which is gone with this one where it is not kept.
 /// </remarks>
 /// <param name="git">Checks out what a commit holds.</param>
 /// <param name="fileSystem">Reads each side, and keeps and reads each content.</param>
 /// <param name="permissions">How a content is kept.</param>
+/// <param name="warn">Says that what was written and not kept could not be removed, and why.</param>
 /// <param name="main">The main checkout's root.</param>
 /// <param name="layout">The run's layout.</param>
-internal sealed class OwnContents(IGitClient git, IFileSystem fileSystem, IFilePermissions permissions, string main, OrchestratorLayout layout)
+internal sealed class OwnContents(
+    IGitClient git,
+    IFileSystem fileSystem,
+    IFilePermissions permissions,
+    Action<string> warn,
+    string main,
+    OrchestratorLayout layout) : IDisposable
 {
-    /// <summary>What the three sides of a file a change is taken out of are called.</summary>
-    private static readonly GitMergeNames WithoutIt = new("the main tree", "with the change", "without it");
-
     private readonly KeptContents _kept = new(fileSystem, permissions, layout.OwnContentFile);
 
     /// <summary>Each content kept or looked for: where it is, or why it is not to be used, so one that many changes name is read once.</summary>
     private readonly Dictionary<string, (string? File, string? Why)> _found = new(StringComparer.Ordinal);
+
+    /// <summary>Where what is read and not kept is written.</summary>
+    private ScratchDirectory? _scratch;
+
+    /// <inheritdoc/>
+    public void Dispose() => _scratch?.Dispose();
 
     /// <summary>Where the tree at <paramref name="root"/> holds <paramref name="path"/>.</summary>
     /// <param name="root">The tree.</param>
@@ -75,9 +89,40 @@ internal sealed class OwnContents(IGitClient git, IFileSystem fileSystem, IFileP
     }
 
     /// <summary>
+    /// A file that holds what the tree at <paramref name="root"/> was weighed to hold at <paramref name="path"/>, which
+    /// nothing but this writes or moves: the content the run keeps, kept now where <paramref name="keep"/> asks for it, and
+    /// otherwise one that is gone with this. Or why there is none, to follow the side it is.
+    /// </summary>
+    /// <param name="root">The tree.</param>
+    /// <param name="path">The path, as git names it.</param>
+    /// <param name="held">What it was weighed to hold there.</param>
+    /// <param name="keep">Whether the run is to keep it.</param>
+    /// <param name="cancellationToken">Stops the reading and the writing.</param>
+    public async Task<(string? File, string? Why)> CopyAsync(string root, string path, FileIdentity held, bool keep, CancellationToken cancellationToken)
+    {
+        if (keep)
+        {
+            _ = await KeepFileAsync(held, root, In(root, path), cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_found.TryGetValue(held.Digest, out var found) && found.File is not null)
+        {
+            return found;
+        }
+
+        var scratch = _scratch ??= new ScratchDirectory(fileSystem, "changes", warn);
+        var copies = new KeptContents(fileSystem, permissions, digest => Path.Combine(scratch.Path, digest));
+
+        return await copies.KeepAsync(held.Digest, root, In(root, path), cancellationToken).ConfigureAwait(false) is { } why
+            ? (null, $"it could not be read as it was weighed: {why}")
+            : (Path.Combine(scratch.Path, held.Digest), null);
+    }
+
+    /// <summary>
     /// Keeps both sides of each of <paramref name="own"/> and answers them, in its order, each with whether some of what lies
-    /// between them may be another's: none of a path whose sides are not given (<see cref="AgentOwnPath.Unread"/>) or hold the
-    /// same, nor of one whose sides could not both be kept, which is added to <paramref name="doubts"/>.
+    /// between them may be another's (<see cref="MayBeOthers"/>): none of a path whose sides are not given
+    /// (<see cref="AgentOwnPath.Unread"/>) or hold the same, nor of one whose sides could not both be kept, which is added
+    /// to <paramref name="doubts"/>.
     /// </summary>
     /// <param name="own">What the agent changed itself.</param>
     /// <param name="worktree">The agent's worktree.</param>
@@ -105,10 +150,10 @@ internal sealed class OwnContents(IGitClient git, IFileSystem fileSystem, IFileP
                 _ => committed[path.Path],
             };
             var after = path.Link is { } target ? await KeepBytesAsync(WholeFiles.BytesOf(target), executable: false, link: true, cancellationToken).ConfigureAwait(false)
-                : path.After is { } file ? await KeepFileAsync(file, In(worktree, path.Path), cancellationToken).ConfigureAwait(false)
+                : path.After is { } file ? await KeepFileAsync(file, worktree, In(worktree, path.Path), cancellationToken).ConfigureAwait(false)
                 : Kept.Nothing;
 
-            var unknown = ownerUnknown.Contains(path.Path) || await HeldAlikeAsync(path, before.Side, after.Side, cancellationToken).ConfigureAwait(false);
+            var unknown = ownerUnknown.Contains(path.Path) || MayBeOthers(path, before.Side, after.Side, cancellationToken);
 
             Add(new FlowOwnSides(path.Path, before.Side, after.Side, unknown ? true : null), before.Why, after.Why, sides, doubts);
         }
@@ -129,7 +174,7 @@ internal sealed class OwnContents(IGitClient git, IFileSystem fileSystem, IFileP
 
         foreach (var registry in registries)
         {
-            var before = await KeepFileAsync(registry.Before, In(main, registry.Path), cancellationToken).ConfigureAwait(false);
+            var before = await KeepFileAsync(registry.Before, main, In(main, registry.Path), cancellationToken).ConfigureAwait(false);
             var after = await KeepBytesAsync(WholeFiles.BytesOf(registry.After), registry.Before.Executable, link: false, cancellationToken).ConfigureAwait(false);
 
             Add(new FlowOwnSides(registry.Path, before.Side, after.Side, Rows: true), before.Why, after.Why, sides, doubts);
@@ -149,43 +194,52 @@ internal sealed class OwnContents(IGitClient git, IFileSystem fileSystem, IFileP
     }
 
     /// <summary>
-    /// Whether the main tree holds some of the change of <paramref name="path"/> alike, however little of a declaration it
-    /// is, or that cannot be told: taken out of the main tree's file, into which nothing of it was folded, as it is taken out
-    /// of any (<see cref="ItemFileSides"/>), the change is to leave that file as it is. A change that cannot be taken out of
-    /// it, for it conflicts or is no text, takes nothing of another's out with it.
+    /// Whether the change of <paramref name="path"/> may be the main tree's too, however little of it: it moved there, and
+    /// it is not proved that every piece of the change, however little of a declaration it is, stands apart from all the
+    /// main tree made of the file (<see cref="SequenceApart"/>). The three are held to each other line by line and byte for
+    /// byte, as they were kept and weighed, so nothing is proved of what is no text in lines, holds other content now or
+    /// cannot be read, nor where the main tree added the file too, or took it out. Whether it can be run is a piece of its own.
     /// </summary>
     /// <param name="path">The path, as it was weighed.</param>
     /// <param name="before">What both trees held there, as it is kept; null where that was no file, or it could not be kept.</param>
     /// <param name="after">What the agent made of it, as it is kept; null where it left no file, or that could not be kept.</param>
-    /// <param name="cancellationToken">Stops the merge.</param>
-    private async Task<bool> HeldAlikeAsync(AgentOwnPath path, FlowOwnSide? before, FlowOwnSide? after, CancellationToken cancellationToken)
+    /// <param name="cancellationToken">Stops the reading.</param>
+    private bool MayBeOthers(AgentOwnPath path, FlowOwnSide? before, FlowOwnSide? after, CancellationToken cancellationToken)
     {
-        // The main tree's file is named where it moved alone: where it did not, it holds none of the change.
-        if (path.Main is not { } theirs || before is null || after is null)
+        if (!path.MainMoved)
         {
             return false;
         }
 
-        if (theirs.Digest == after.Digest)
+        if (path.Main is not { } theirs
+            || before is null or { Link: true }
+            || after is { Link: true }
+            || (after is not null && before.Executable != after.Executable && theirs.Executable == (after.Executable == true)))
         {
             return true;
         }
 
-        try
+        IReadOnlyList<UInt128>? Lines(string? root, string file, string digest)
         {
-            var without = await git.MergeAsync(
-                main,
-                path.Path,
-                [new GitContent.File(layout.OwnContentFile(after.Digest)), new GitContent.File(In(main, path.Path)), new GitContent.File(layout.OwnContentFile(before.Digest))],
-                WithoutIt,
-                cancellationToken).ConfigureAwait(false);
+            try
+            {
+                using var read = UnfollowedFiles.OpenReadIn(fileSystem, root, file);
+                var held = ContentLines.Of(read, cancellationToken);
 
-            return without.Blob is { } left && (await git.HashWorkingFilesAsync(main, [path.Path], cancellationToken).ConfigureAwait(false))[0] != left;
+                return held.Content == digest ? held.Lines : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
         }
-        catch (HarnessException)
-        {
-            return true;
-        }
+
+        // What it holds is what both held, and only whether it can be run moved.
+        return theirs.Digest != before.Digest
+            && (Lines(root: null, layout.OwnContentFile(before.Digest), before.Digest) is not { } was
+                || (after is null ? [] : Lines(root: null, layout.OwnContentFile(after.Digest), after.Digest)) is not { } made
+                || Lines(main, In(main, path.Path), theirs.Digest) is not { } others
+                || !SequenceApart.Of(was, made, others).All);
     }
 
     /// <summary>
@@ -217,8 +271,8 @@ internal sealed class OwnContents(IGitClient git, IFileSystem fileSystem, IFileP
 
     /// <summary>
     /// Keeps what the agent's base holds at each path of <paramref name="own"/> told from it, by path: each file as the main
-    /// checkout would check it out - all of them asked of git at once, and each alone where that failed, so one it cannot
-    /// write costs no other its side - and each link's target as git stores it.
+    /// checkout would check it out - all of them asked of git at once, which says of each it cannot write why, so that one
+    /// costs no other its side - and each link's target as git stores it.
     /// </summary>
     private async Task<IReadOnlyDictionary<string, Kept>> KeepCommittedAsync(IReadOnlyList<AgentOwnPath> own, CancellationToken cancellationToken)
     {
@@ -234,35 +288,24 @@ internal sealed class OwnContents(IGitClient git, IFileSystem fileSystem, IFileP
                 _ = await git.CheckedOutTogetherAsync(
                     main,
                     [.. files.Select(one => (one.Path, one.Entry.Blob))],
-                    async written =>
+                    async (written, unwritten) =>
                     {
                         foreach (var (path, entry) in files)
                         {
-                            kept[path] = await KeepWrittenAsync(In(written, path), entry.Executable, cancellationToken).ConfigureAwait(false);
+                            kept[path] = unwritten.TryGetValue(path, out var why)
+                                ? Kept.Not(why)
+                                : await KeepWrittenAsync(In(written, path), entry.Executable, cancellationToken).ConfigureAwait(false);
                         }
 
                         return true;
                     },
                     cancellationToken).ConfigureAwait(false);
             }
-            catch (HarnessException)
+            catch (HarnessException ex)
             {
-                foreach (var (path, entry) in files)
+                foreach (var (path, _) in files)
                 {
-                    try
-                    {
-                        kept[path] = await git.CheckedOutAsync(
-                            main,
-                            path,
-                            entry.Blob,
-                            executable: false,
-                            written => KeepWrittenAsync(written, entry.Executable, cancellationToken),
-                            cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (HarnessException ex)
-                    {
-                        kept[path] = Kept.Not(ex.Message);
-                    }
+                    kept[path] = Kept.Not(ex.Message);
                 }
             }
         }
@@ -289,7 +332,7 @@ internal sealed class OwnContents(IGitClient git, IFileSystem fileSystem, IFileP
 
         return file is null
             ? new Kept(null, why)
-            : await KeepFileAsync(new FileIdentity(held.Digest, held.Executable), file, cancellationToken).ConfigureAwait(false);
+            : await KeepFileAsync(new FileIdentity(held.Digest, held.Executable), root: null, file, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Keeps the file git wrote to <paramref name="written"/>.</summary>
@@ -299,7 +342,7 @@ internal sealed class OwnContents(IGitClient git, IFileSystem fileSystem, IFileP
         {
             var content = await FileContentHash.OfAsync(fileSystem, written, cancellationToken).ConfigureAwait(false);
 
-            return await KeepFileAsync(new FileIdentity(content.Content, executable), written, cancellationToken).ConfigureAwait(false);
+            return await KeepFileAsync(new FileIdentity(content.Content, executable), root: null, written, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -307,9 +350,18 @@ internal sealed class OwnContents(IGitClient git, IFileSystem fileSystem, IFileP
         }
     }
 
-    /// <summary>Keeps <paramref name="file"/>, whose bytes <paramref name="holding"/> holds.</summary>
-    private async Task<Kept> KeepFileAsync(FileIdentity file, string holding, CancellationToken cancellationToken)
-        => KeptAs(file.Digest, file.Executable, link: false, await _kept.KeepAsync(file.Digest, holding, cancellationToken).ConfigureAwait(false));
+    /// <summary>
+    /// Keeps <paramref name="file"/>, whose bytes <paramref name="holding"/> holds: read from <paramref name="root"/> with no
+    /// link on the way, or as it is where that is null, and not at all where its content is found already.
+    /// </summary>
+    private async Task<Kept> KeepFileAsync(FileIdentity file, string? root, string holding, CancellationToken cancellationToken)
+        => KeptAs(
+            file.Digest,
+            file.Executable,
+            link: false,
+            _found.TryGetValue(file.Digest, out var found) && found.File is not null
+                ? null
+                : await _kept.KeepAsync(file.Digest, root, holding, cancellationToken).ConfigureAwait(false));
 
     /// <summary>Keeps <paramref name="contents"/>, bytes no file holds.</summary>
     private async Task<Kept> KeepBytesAsync(byte[] contents, bool executable, bool link, CancellationToken cancellationToken)

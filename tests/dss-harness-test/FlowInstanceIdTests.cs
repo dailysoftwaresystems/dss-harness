@@ -140,10 +140,10 @@ public sealed class FlowInstanceIdTests
         => Assert.Equal(precedes, FlowInstanceId.Precedes(earlier, later));
 
     /// <summary>
-    /// The work item an id is a step of is the id through its last item segment - every step of one item's use, its folds
-    /// and checkpoints among them, is of that item - and the whole id where no item is marked, for no forEach holds it: a
-    /// step outside every forEach is an item of itself, never of the empty name every other such step would share, which
-    /// would make every fold outside a forEach one item's own commit.
+    /// The item an id is a step of is the id through its last item segment - every step of one item's use, its folds and
+    /// checkpoints among them, is of that item - and the whole id where no item is marked, for no forEach holds it: a step
+    /// outside every forEach is a step of itself, never of the empty name every other such step would share, which would
+    /// make every fold outside a forEach one item's own commit.
     /// </summary>
     [Theory]
     [InlineData("rounds#2.items[2].fix#3.review.correctness", "rounds#2.items[2]")]
@@ -152,7 +152,7 @@ public sealed class FlowInstanceIdTests
     [InlineData("notes-fold", "notes-fold")]
     [InlineData("fix#2.revise.refold+2", "fix#2.revise.refold+2")]
     public void AnIdsItem_IsTheIdThroughItsLastItem_OrTheWholeIdWhereNoneIsMarked(string id, string item)
-        => Assert.Equal(item, FlowInstanceId.ItemOf(id));
+        => Assert.Equal(item, FlowItems.Of(null).KnownItemOf(id));
 
     /// <summary>A step of no item is of none, where the one above answers its whole id: no step takes itself for a work item.</summary>
     [Theory]

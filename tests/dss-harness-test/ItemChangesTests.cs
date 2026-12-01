@@ -235,7 +235,12 @@ public sealed class ItemChangesTests
 
         await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
         await EachOwnsAsync(items, [Planned], [Ranked]);
-        await EachIsKnownAsync(items);
+
+        // What the refresh took in is recorded as nobody's known change, and what was left of it as the item's own.
+        Assert.Equal(
+            [("Planner.Plan", "m1", false), ("Planner.Plan", "f2", true)],
+            (await items.ChangesAsync(ItemSteps.One)).Declarations.Select(node => (node.Name, node.Fold, node.OwnerKnown)));
+        await EachIsKnownAsync(items, ItemSteps.Two);
     }
 
     /// <summary>
@@ -372,10 +377,14 @@ public sealed class ItemChangesTests
     /// A crash part way through a fold's write, two of its three files written: the item's changes are the same - what the
     /// fold took, said to be part of one cut off, and what the agent has still to fold - and so they are once the next
     /// attempt folds the rest, each and its sides still known as the item's though the main tree held two of them alike
-    /// when they were told again: one by its declaration, and one by the file itself.
+    /// when they were told again: one by its declaration, and one by the file itself. Which fold told each first is
+    /// recorded as the next one's write begins, and is told by what each wrote down, however many were cut off.
     /// </summary>
-    [Fact]
-    public async Task ACrashPartWayThroughAFoldsWrite_LosesAndAddsNothing()
+    /// <param name="twice">Whether the attempt after it is cut off too, once it wrote the third.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACrashPartWayThroughAFoldsWrite_LosesAndAddsNothing(bool twice)
     {
         using var temp = new TempDirectory();
         var (kit, items) = await ReadyAsync(temp);
@@ -385,28 +394,325 @@ public sealed class ItemChangesTests
         Edit(mine, Pricer, Answer);
         Edit(mine, "a.txt", ("one", "two"));
 
-        async Task EachIsTheItemsAsync()
+        async Task EachIsTheItemsAsync(int told)
         {
             await EachOwnsAsync(items, said, []);
             await EachIsKnownAsync(items);
 
             var sides = (await items.ChangesAsync(ItemSteps.One, sides: true)).Sides;
-            Assert.Equal(6, sides.Count);
+            Assert.Equal(3 * told, sides.Count);
             Assert.All(sides, one => Assert.True(one.OwnerKnown, one.Path));
         }
 
-        var (intent, _) = await IntendAsync(kit, items, $"{ItemSteps.One}.fold", "a1");
-        await OrchestrationKit.WritingAsync(kit.Harness.FoldLedger, kit.Layout, kit.Main, intent);
-        File.Copy(Path.Combine(mine, Planner), Path.Combine(kit.Main, Planner), overwrite: true);
-        File.Copy(Path.Combine(mine, "a.txt"), Path.Combine(kit.Main, "a.txt"), overwrite: true);
+        FlowToldAgain[] first = [new("a.txt", "f1"), new("src/Planner.cs", "f1")];
+        var intent = await CutOffAsync(kit, items, $"{ItemSteps.One}.fold", "a1", "a.txt", "src/Planner.cs");
 
-        await EachIsTheItemsAsync();
+        await EachIsTheItemsAsync(told: 2);
         Assert.All((await items.ChangesAsync(ItemSteps.One)).Declarations, node => Assert.Equal(node.Fold == intent, node.Partly));
+
+        if (twice)
+        {
+            _ = await kit.Harness.FoldLedger.SettleInterruptedAsync(kit.Layout, kit.Main, $"{ItemSteps.One}.fold", Token);
+            Assert.Equal("f2", await CutOffAsync(kit, items, $"{ItemSteps.One}.fold", "a1", "src/Pricer.cs"));
+            Assert.Equal(first, items.Ledger.Of("f2")!.Again);
+            await EachIsTheItemsAsync(told: 3);
+        }
 
         await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
 
-        Assert.Equal([("f1", FlowFoldEntry.Interrupted, (bool?)true), ("f2", FlowFoldEntry.Applied, (bool?)true)], items.Ledger.Folds.Select(fold => (fold.Id, fold.State, fold.Began)));
-        await EachIsTheItemsAsync();
+        Assert.Equal(
+            [.. Enumerable.Repeat((FlowFoldEntry.Interrupted, (bool?)true), twice ? 2 : 1), (FlowFoldEntry.Applied, true)],
+            items.Ledger.Folds.Select(fold => (fold.State, fold.Began)));
+        Assert.Equal(twice ? [.. first, new("src/Pricer.cs", "f2")] : first, items.Ledger.Folds[^1].Again);
+        Assert.Null(items.Ledger.Folds[0].Again);
+        await EachIsTheItemsAsync(told: twice ? 3 : 2);
+    }
+
+    /// <summary>
+    /// A fold's write that ends part way as no failed write does - it throws, past everything that records how it ended - is
+    /// one cut off: what it wrote down, of the one file it wrote, is all that is told again of it.
+    /// </summary>
+    [Fact]
+    public async Task AWriteThatEndsPartWay_WroteDownWhatItWrote_WhichIsToldAgainOfIt()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        Edit(mine, "a.txt", ("one", "two"));
+        Edit(mine, Planner, Answer);
+        Edit(mine, Pricer, Answer);
+        var ending = kit.Harness.Agents(new EndingAt(kit.Harness.FileSystem, Path.Combine(kit.Main, Planner)), kit.Harness.AnchorRegistryService);
+        var run = items.Run($"{ItemSteps.One}.fold", "a1", new WorkflowStep { Name = "fold", Type = "fold", Of = "made" });
+
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => items.Folding(ending).RunAsync(run, Token));
+
+        Assert.Equal([new FlowFoldWrite("a.txt", FileContentHash.Of("two\n"u8))], kit.Harness.OrchestrationStore.ReadFoldWrites(kit.Layout, "f1"));
+        Assert.Equal(("two\n", "two\n"), (OrchestrationKit.Read(kit.Main, "a.txt"), OrchestrationKit.Read(mine, "a.txt")));
+        await EachOwnsAsync(items, [Ranked, Priced, "changed undeclared | a.txt"], []);
+        await EachIsKnownAsync(items);
+
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+
+        Assert.Equal([new FlowToldAgain("a.txt", "f1")], items.Ledger.Of("f2")!.Again);
+        await EachOwnsAsync(items, [Ranked, Priced, "changed undeclared | a.txt"], []);
+        await EachIsKnownAsync(items);
+    }
+
+    /// <summary>
+    /// A fold's write writes down each path it left otherwise in the main tree, with what it left there - one it removed,
+    /// one it wrote, and one it merged by what both trees then hold - and last that it records what both hold as shared.
+    /// Where it cannot say so it records none of it, so nothing is shared that it did not say.
+    /// </summary>
+    [Fact]
+    public async Task AFoldsWrite_WritesDownEachPathItLeftOtherwise_ThenThatItSharesThem_OrSharesNone()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        Edit(mine, "a.txt", ("one", "two"));
+        File.Delete(Path.Combine(mine, "b.txt"));
+        OrchestrationKit.Write(mine, "added.txt", "added\n");
+        Edit(mine, Planner, FirstOfPlan);
+        Edit(kit.Main, Planner, LastOfPlan);
+
+        string Digest(string path) => FileContentHash.Of(File.ReadAllBytes(Path.Combine(kit.Main, path)));
+
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1", Merging("src/Planner.cs"));
+
+        Assert.Equal(
+            [
+                new FlowFoldWrite("b.txt", null),
+                new FlowFoldWrite("a.txt", Digest("a.txt")),
+                new FlowFoldWrite("added.txt", Digest("added.txt")),
+                new FlowFoldWrite("src/Planner.cs", Digest(Planner)),
+                new FlowFoldWrite(null, null, Shared: true),
+            ],
+            kit.Harness.OrchestrationStore.ReadFoldWrites(kit.Layout, "f1"));
+
+        Edit(mine, Pricer, Answer);
+        var seed = File.ReadAllText(kit.Layout.SeedFile("a1"));
+        var held = new Held(kit.Harness.FileSystem, kit.Layout.FoldWritesFile("f2"));
+        var (intent, planned) = await IntendAsync(kit, items, $"{ItemSteps.One}.refold", "a1");
+
+        var stopped = await kit.Harness.AgentService.FoldAsync(
+            Request(kit, "a1", apply: true) with
+            {
+                Expected = planned,
+                Intent = new FoldIntent(new FoldLedger(new OrchestrationStore(held, kit.Harness.Output), kit.Harness.FileSystem, TimeProvider.System), kit.Layout, intent),
+            },
+            Token);
+
+        Assert.False(stopped.Outcome.Succeeded);
+        Assert.Contains(Held.Why, OrchestrationKit.Describe(stopped.Outcome), StringComparison.Ordinal);
+        Assert.Equal(OrchestrationKit.Read(mine, Pricer), OrchestrationKit.Read(kit.Main, Pricer));
+        Assert.Equal(seed, File.ReadAllText(kit.Layout.SeedFile("a1")));
+    }
+
+    /// <summary>
+    /// What a fold cut off before told and wrote is told again as its change only where every record says it is that very
+    /// change. Nobody is said to have made it where that fold never wrote the path - though the main tree holds just what it
+    /// would have, for another may have folded the same - or left something else there; where what it wrote down is gone, does
+    /// not read, or says it recorded what both trees hold as shared, as one after it may have; where its record is gone, or
+    /// told other sides; where the main tree moved on from it; nor where another fold may have changed the path since, a
+    /// command run by hand took it, or a step took this agent's change of it. What another agent's refresh takes is none of it.
+    /// </summary>
+    /// <param name="what">What is so of the fold, or came since.</param>
+    /// <param name="known">Whether the item is still known to have made what its agent holds.</param>
+    [Theory]
+    [InlineData("nothing", true)]
+    [InlineData("taken by hand before", true)]
+    [InlineData("taken from another agent", true)]
+    [InlineData("never written", false)]
+    [InlineData("written otherwise", false)]
+    [InlineData("written down no more", false)]
+    [InlineData("written down unread", false)]
+    [InlineData("shared", false)]
+    [InlineData("shared by the next", false)]
+    [InlineData("told nothing", false)]
+    [InlineData("told otherwise", false)]
+    [InlineData("the main tree moved", false)]
+    [InlineData("folded again", false)]
+    [InlineData("maybe folded again", false)]
+    [InlineData("taken by hand", false)]
+    [InlineData("taken by a step", false)]
+    public async Task WhatAFoldCutOffWrote_IsToldAgainAsItsChange_OnlyWhereEveryRecordSaysSo(string what, bool known)
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        var (store, ledger) = (kit.Harness.OrchestrationStore, kit.Harness.FoldLedger);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        Edit(mine, "a.txt", ("one", "two"));
+        Edit(mine, Planner, Answer);
+
+        if (what == "taken by hand before")
+        {
+            _ = ledger.Move(kit.Layout, instance: null, "a1", ["a.txt"], told: null);
+        }
+
+        var first = await CutOffAsync(kit, items, $"{ItemSteps.One}.fold", "a1", what == "never written" ? [] : ["a.txt"]);
+        var writes = kit.Layout.FoldWritesFile(first);
+
+        switch (what)
+        {
+            case "never written":
+                OrchestrationKit.Write(kit.Main, "a.txt", "two\n");
+                break;
+
+            case "written otherwise":
+                File.WriteAllText(writes, FlowFoldWrite.LineOf(new FlowFoldWrite("a.txt", FileContentHash.Of("three\n"u8))) + "\n");
+                break;
+
+            case "written down no more":
+                File.Delete(writes);
+                break;
+
+            case "written down unread":
+                File.AppendAllText(writes, "{}\n");
+                break;
+
+            case "shared":
+                File.AppendAllText(writes, FlowFoldWrite.LineOf(new FlowFoldWrite(null, null, Shared: true)) + "\n");
+                break;
+
+            case "shared by the next":
+                var next = await CutOffAsync(kit, items, $"{ItemSteps.One}.refold", "a1", "src/Planner.cs");
+                File.AppendAllText(kit.Layout.FoldWritesFile(next), FlowFoldWrite.LineOf(new FlowFoldWrite(null, null, Shared: true)) + "\n");
+                break;
+
+            case "told nothing":
+                File.Delete(kit.Layout.OwnChangesFile(first));
+                break;
+
+            case "told otherwise":
+                var told = store.ReadOwnChanges(kit.Layout, first)!;
+                store.WriteOwnChanges(kit.Layout, first, told with { Paths = [.. told.Paths.Select(path => path with { Before = new FlowOwnHeld(new string('1', 40)) })] });
+                break;
+
+            case "the main tree moved":
+                OrchestrationKit.Write(kit.Main, "a.txt", "three\n");
+                break;
+
+            case "folded again" or "maybe folded again":
+                var theirs = await items.AgentAsync(ItemSteps.Two, "a2");
+                Assert.Equal("two\n", OrchestrationKit.Read(theirs, "a.txt"));
+                Edit(theirs, "a.txt", ("two", "three"));
+
+                if (what == "maybe folded again")
+                {
+                    _ = await CutOffAsync(kit, items, $"{ItemSteps.Two}.fold", "a2");
+                    break;
+                }
+
+                await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+                Edit(theirs, "a.txt", ("three", "two"));
+                await items.FoldAsync($"{ItemSteps.Two}.refold", "a2");
+                break;
+
+            case "taken by hand":
+                _ = ledger.Move(kit.Layout, instance: null, "a2", ["a.txt"], told: null);
+                break;
+
+            case "taken by a step":
+                _ = ledger.Move(kit.Layout, $"{ItemSteps.One}.catch-up", "a1", ["a.txt"], told: null);
+                break;
+
+            case "taken from another agent":
+                _ = ledger.Move(kit.Layout, $"{ItemSteps.Two}.catch-up", "a2", ["a.txt"], told: null);
+                break;
+        }
+
+        var changes = await items.ChangesAsync(ItemSteps.One, sides: true);
+
+        Assert.Equal(known, Assert.Single(changes.Files, file => file is { Path: "a.txt", Fold: null }).OwnerKnown);
+        Assert.Equal(known, Assert.Single(changes.Sides, sides => sides is { Path: "a.txt", Fold: null }).OwnerKnown);
+
+        // What the main tree does not hold is the agent's alone, whatever became of the fold.
+        Assert.True(Assert.Single(changes.Declarations, node => node is { Name: "Planner.Rank", Fold: null }).OwnerKnown || what == "shared by the next");
+        Assert.All(changes.Files.Where(file => file.Fold is not null), file => Assert.True(file.OwnerKnown));
+    }
+
+    /// <summary>
+    /// A change an item makes again of what another made since is nobody's known, though the item is known to have made
+    /// that change of the very same sides before: it may be the other's, which the main tree now holds. So it is of the
+    /// sides, which taken out would take the other's with them.
+    /// </summary>
+    [Fact]
+    public async Task AChangeMadeAgainOnceAnotherMadeIt_IsNobodysKnown_ThoughItWasTheItemsBefore()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        OrchestrationKit.Write(kit.Main, "flag.txt", "off\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "a flag", Token);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        Edit(mine, "flag.txt", ("off", "on"));
+        Edit(mine, Planner, Answer);
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        var theirs = await items.AgentAsync(ItemSteps.Two, "a2");
+
+        void Back(string tree)
+        {
+            Edit(tree, "flag.txt", ("on", "off"));
+            Edit(tree, Planner, (Answer.To, Answer.From));
+        }
+
+        void On(string tree)
+        {
+            Edit(tree, "flag.txt", ("off", "on"));
+            Edit(tree, Planner, Answer);
+        }
+
+        Back(theirs);
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        var refreshed = await items.RefreshAsync($"{ItemSteps.One}.catch-up", "a1");
+        Assert.True(refreshed.Passed, refreshed.Error);
+        Assert.Empty(items.Ledger.Moves);
+        On(theirs);
+        await items.FoldAsync($"{ItemSteps.Two}.refold", "a2");
+        On(mine);
+
+        var changes = await items.ChangesAsync(ItemSteps.One, sides: true);
+
+        Assert.Equal([("flag.txt", "f1", true), ("flag.txt", (string?)null, false)], changes.Files.Select(file => (file.Path, file.Fold, file.OwnerKnown)));
+        Assert.Equal([("Planner.Rank", "f1", true), ("Planner.Rank", (string?)null, false)], changes.Declarations.Select(node => (node.Name, node.Fold, node.OwnerKnown)));
+        Assert.Equal(
+            [("flag.txt", "f1", true), ("src/Planner.cs", "f1", true), ("flag.txt", (string?)null, false), ("src/Planner.cs", null, false)],
+            changes.Sides.Select(sides => (sides.Path, sides.Fold, sides.OwnerKnown)));
+        Assert.Equal(changes.Sides.Take(2).Select(sides => (sides.Before!.Digest, sides.After!.Digest)), changes.Sides.Skip(2).Select(sides => (sides.Before!.Digest, sides.After!.Digest)));
+        await EachIsKnownAsync(items, ItemSteps.Two);
+    }
+
+    /// <summary>
+    /// What an item added, another took out and the item then took out too is nobody's known removal, though the item is
+    /// known to have added it: each is a change of its own, in the opposite direction.
+    /// </summary>
+    [Fact]
+    public async Task WhatAnItemAddedAndBothTookOut_IsNobodysKnownRemoval()
+    {
+        using var temp = new TempDirectory();
+        var (_, items) = await ReadyAsync(temp);
+        string[] added = ["added.txt", Path.Combine("src", "Added.cs")];
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, added[0], "added\n");
+        OrchestrationKit.Write(mine, added[1], "public static class Added\n{\n}\n");
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        var theirs = await items.AgentAsync(ItemSteps.Two, "a2");
+
+        void TakeOut(string tree) => Array.ForEach(added, path => File.Delete(Path.Combine(tree, path)));
+
+        TakeOut(theirs);
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        TakeOut(mine);
+
+        var changes = await items.ChangesAsync(ItemSteps.One, sides: true);
+
+        Assert.Equal(
+            [("added.txt", CodeChanges.Added, true), ("src/Added.cs", CodeChanges.Added, true), ("added.txt", CodeChanges.Removed, false), ("src/Added.cs", CodeChanges.Removed, false)],
+            changes.Files.Select(file => (file.Path, file.Change, file.OwnerKnown)));
+        Assert.Equal([(CodeChanges.Added, true), (CodeChanges.Removed, false)], changes.Declarations.Select(node => (node.Change, node.OwnerKnown)));
+        Assert.Equal(
+            [("added.txt", "f1", true), ("src/Added.cs", "f1", true), ("added.txt", (string?)null, false), ("src/Added.cs", null, false)],
+            changes.Sides.Select(sides => (sides.Path, sides.Fold, sides.OwnerKnown)));
+        await EachIsKnownAsync(items, ItemSteps.Two);
     }
 
     /// <summary>
@@ -620,6 +926,56 @@ public sealed class ItemChangesTests
         await EachOwnsAsync(items, [Ranked], [Ranked]);
         Assert.True(Assert.Single((await items.ChangesAsync(ItemSteps.One)).Declarations).OwnerKnown);
         Assert.Equal(("f2", false), (Assert.Single((await items.ChangesAsync(ItemSteps.Two)).Declarations).Fold, Assert.Single((await items.ChangesAsync(ItemSteps.Two)).Declarations).OwnerKnown));
+    }
+
+    /// <summary>
+    /// An edit two items made alike is nobody's known still once a third changes the same declaration, and the same file,
+    /// elsewhere: that makes the two trees differ there, and proves nothing of the edit both hold. What the item changes
+    /// beside it is proved its own, which makes the change of that declaration its own in part, and its sides nobody's
+    /// known still.
+    /// </summary>
+    [Fact]
+    public async Task AnEditMadeAlike_IsNobodysKnownStill_OnceAThirdChangesTheSameDeclarationElsewhere()
+    {
+        const string Three = "rounds#1.items[2]";
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        OrchestrationKit.Write(kit.Main, "notes.txt", "first\ntwo\nthree\nfour\nlast\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "notes", Token);
+        var theirs = await items.AgentAsync(ItemSteps.One, "a1");
+        var mine = await items.AgentAsync(ItemSteps.Two, "a2");
+        var third = await items.AgentAsync(Three, "a3");
+
+        foreach (var tree in new[] { theirs, mine })
+        {
+            Edit(tree, Planner, FirstOfPlan);
+            Edit(tree, "notes.txt", ("first", "first, by both"));
+        }
+
+        Edit(third, Planner, LastOfPlan);
+        Edit(third, "notes.txt", ("last", "last, by a third"));
+
+        async Task IsAsync(bool known)
+        {
+            var changes = await items.ChangesAsync(ItemSteps.Two, sides: true);
+
+            Assert.Equal([("Planner.Plan", known)], changes.Declarations.Select(node => (node.Name, node.OwnerKnown)));
+            Assert.Equal([("notes.txt", known)], changes.Files.Select(file => (file.Path, file.OwnerKnown)));
+            Assert.Equal([("notes.txt", false), ("src/Planner.cs", false)], changes.Sides.Select(sides => (sides.Path, sides.OwnerKnown)));
+        }
+
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        await IsAsync(known: false);
+
+        await items.FoldAsync($"{Three}.fold", "a3", new FlowAllow([], null, [], new FlowList(["notes.txt", "src/Planner.cs"], null), []));
+        Assert.Contains(FirstOfPlan.To, OrchestrationKit.Read(kit.Main, Planner), StringComparison.Ordinal);
+        Assert.Contains(LastOfPlan.To, OrchestrationKit.Read(kit.Main, Planner), StringComparison.Ordinal);
+        Assert.Equal("first, by both\ntwo\nthree\nfour\nlast, by a third\n", OrchestrationKit.Read(kit.Main, "notes.txt"));
+        await IsAsync(known: false);
+
+        Edit(mine, Planner, ("var third = 3;", "var third = 30;"));
+        Edit(mine, "notes.txt", ("three", "three, alone"));
+        await IsAsync(known: true);
     }
 
     /// <summary>
@@ -923,9 +1279,14 @@ public sealed class ItemChangesTests
             [false, false, true, true],
             sides.Select(one => File.ReadAllText(one.Before!.File)).Select(before => before.Contains(LastOfPlan.To, StringComparison.Ordinal) || before.Contains("last, by both", StringComparison.Ordinal)));
 
+        // Nor is what was taken in known beside what is left of the same declaration and file, which the item made alone.
+        var changes = await items.ChangesAsync(ItemSteps.One);
+        Assert.Equal([("Planner.Plan", "m1", false), ("Planner.Plan", (string?)null, true)], changes.Declarations.Select(node => (node.Name, node.Fold, node.OwnerKnown)));
+        Assert.Equal([("notes.txt", "m1", false), ("notes.txt", (string?)null, true)], changes.Files.Select(file => (file.Path, file.Fold, file.OwnerKnown)));
+
         Edit(mine, Planner, (FirstOfPlan.To, FirstOfPlan.From));
         Edit(mine, "notes.txt", ("first, by one", "first"));
-        var changes = await items.ChangesAsync(ItemSteps.One);
+        changes = await items.ChangesAsync(ItemSteps.One);
         Assert.Equal([("Planner.Plan", "m1", false)], changes.Declarations.Select(node => (node.Name, node.Fold, node.OwnerKnown)));
         Assert.Equal([("notes.txt", "m1", false)], changes.Files.Select(file => (file.Path, file.Fold, file.OwnerKnown)));
     }
@@ -1568,7 +1929,8 @@ public sealed class ItemChangesTests
 
     /// <summary>
     /// What is read to tell an item's changes grows with that item's changes alone: no record of another item's fold is
-    /// opened. Where the run's record of its steps is gone, each is, for nothing else says whose it is.
+    /// opened. Where the run's record of its steps is gone, each is, for nothing else says whose it is. What a fold's write
+    /// wrote down is not where none was cut off.
     /// </summary>
     [Fact]
     public async Task AnotherItemsRecords_AreNotRead_UnlessNothingElseSaysWhoseTheyAre()
@@ -1581,6 +1943,7 @@ public sealed class ItemChangesTests
         await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
         var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
         string[] records = [kit.Layout.OwnChangesFile("f1"), kit.Layout.OwnChangesFile("f2")];
+        Assert.True(File.Exists(kit.Layout.FoldWritesFile("f1")));
 
         async Task<IEnumerable<string>> ReadAsync()
         {
@@ -1591,9 +1954,11 @@ public sealed class ItemChangesTests
                 kit.Harness.CodebaseGraph,
                 kit.Harness.GitClient,
                 files,
-                kit.Harness.FilePermissions);
+                kit.Harness.FilePermissions,
+                kit.Harness.Output);
 
             Assert.Equal("Planner.Rank", Assert.Single((await changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides: false, Token))!.Declarations).Name);
+            Assert.DoesNotContain(files.Opened, file => file == kit.Layout.FoldWritesFile("f1") || file == kit.Layout.FoldWritesFile("f2"));
             return records.Where(files.Opened.Contains);
         }
 
@@ -1943,10 +2308,10 @@ public sealed class ItemChangesTests
         Assert.Equal(two, await items.SaidAsync(ItemSteps.Two));
     }
 
-    /// <summary>Asserts each item is known to have made every change of its own.</summary>
-    private static async Task EachIsKnownAsync(ItemSteps items)
+    /// <summary>Asserts each item, or <paramref name="one"/> alone where given, is known to have made every change of its own.</summary>
+    private static async Task EachIsKnownAsync(ItemSteps items, string? one = null)
     {
-        foreach (var item in new[] { ItemSteps.One, ItemSteps.Two })
+        foreach (var item in one is null ? [ItemSteps.One, ItemSteps.Two] : new[] { one })
         {
             var changes = await items.ChangesAsync(item);
 
@@ -1983,6 +2348,32 @@ public sealed class ItemChangesTests
     }
 
     /// <summary>
+    /// A fold of <paramref name="agent"/> by the step <paramref name="instance"/>, its intent's id, as a crash part way
+    /// through its write leaves it: the write begun, and each of <paramref name="written"/> the agent's in the main tree and
+    /// written down, under that tree's lock.
+    /// </summary>
+    private static async Task<string> CutOffAsync(OrchestrationKit kit, ItemSteps items, string instance, string agent, params string[] written)
+    {
+        var (id, _) = await IntendAsync(kit, items, instance, agent);
+        var intent = new FoldIntent(kit.Harness.FoldLedger, kit.Layout, id);
+        using var hold = await MainTreeWriteLock.HoldAsync(kit.Main, Token) ?? throw new OperationCanceledException("the test was stopped while it waited for the main tree");
+
+        intent.Writing(hold);
+
+        using var writes = intent.Writes();
+
+        foreach (var path in written)
+        {
+            var held = Path.Combine(kit.Worktree(agent), path);
+
+            File.Copy(held, Path.Combine(kit.Main, path), overwrite: true);
+            writes.Wrote(path, FileContentHash.Of(File.ReadAllBytes(held)));
+        }
+
+        return id;
+    }
+
+    /// <summary>
     /// Leaves the run as the release before this one wrote it: in its ledger no entry says what its agent changed was told,
     /// or that its write began, and no move is named, with nothing kept beside it; and no agent's record says its changes
     /// are kept.
@@ -2007,16 +2398,21 @@ public sealed class ItemChangesTests
         }
     }
 
+    /// <summary>The real file system, but that what would write <paramref name="file"/> throws as no failed write does, so nothing takes it for one.</summary>
+    private sealed class EndingAt(IFileSystem inner, string file) : PassThroughFileSystem(inner)
+    {
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+            => make && asked is not null && Path.GetFullPath(asked) == Path.GetFullPath(file)
+                ? throw new InvalidOperationException("the write ends here")
+                : base.Hold(anchor, directory, make, asked);
+    }
+
     /// <summary>The real file system, which keeps the path of each file opened to be read.</summary>
-    private sealed class OpenedFileSystem(IFileSystem inner) : PassThroughFileSystem(inner)
+    private sealed class OpenedFileSystem(IFileSystem inner) : OpeningFileSystem(inner)
     {
         /// <summary>Every file opened.</summary>
         public HashSet<string> Opened { get; } = new(StringComparer.Ordinal);
 
-        public override Stream OpenRead(string path)
-        {
-            _ = Opened.Add(path);
-            return base.OpenRead(path);
-        }
+        protected override void Opening(string path) => _ = Opened.Add(path);
     }
 }

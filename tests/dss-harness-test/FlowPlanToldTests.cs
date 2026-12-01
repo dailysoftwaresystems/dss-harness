@@ -1548,6 +1548,9 @@ public sealed class FlowPlanToldTests
                 (nameof(FlowInstanceState.Done), nameof(FlowInstanceState.Done), nameof(FlowInstanceState.Done)),
                 (steps["rounds.items"].State, steps["rounds.items+2"].State, steps["rounds"].State));
 
+            // The round added took no other's place: what it builds is work of its own.
+            Assert.Equal(("rounds.items+2", "rounds.items+2[0]"), (steps["rounds.items+2"].InPlaceOf, steps["rounds.items+2[0]"].CarriesOn));
+
             // The report and the listing say the round added.
             _ = FlowReports.Write(harness.FileSystem, new FlowRunReportSource(layout, harness.OrchestrationStore.ReadFlow(layout)!, harness.OrchestrationStore.ReadFlowQuestions(layout), harness.OrchestrationStore.ReadFlowUpdates(layout)), end.Summary, 0, DateTimeOffset.UtcNow);
             var report = File.ReadAllText(layout.ReportFile);

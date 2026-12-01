@@ -13,6 +13,12 @@ public interface IFilePermissions
     void ProtectSecret(string path);
 
     /// <summary>
+    /// Whether the platform keeps with a file whether it can be run, as git does with a file it holds: on Unix its execute
+    /// bits. Never on Windows, where a file's name decides it, so nothing of it is read, compared or recorded there.
+    /// </summary>
+    bool KeepsExecutable { get; }
+
+    /// <summary>
     /// Whether <paramref name="path"/> is a file this platform would run. On Unix a file
     /// without an execute bit is not a program however it is named; on Windows that is
     /// decided by extension, which the caller has already applied.

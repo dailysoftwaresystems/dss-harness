@@ -887,6 +887,59 @@ public sealed class FlowRunReportTests
     }
 
     /// <summary>
+    /// A work item opened again in the place of its group's earlier visit is told once, by the instance that first carried
+    /// it: by the newest check that judged it, its rounds of review counted over both. One that may be doing another's work
+    /// again is told by its own, so neither hides the other's record.
+    /// </summary>
+    [Fact]
+    public void AnItemOpenedAgain_IsToldOnce_AndOneThatMayBeAnothersIsToldByItsOwn()
+    {
+        static JsonNode Checked(string named) => JsonNode.Parse($$"""
+            {"passed":true,"problems":[],"hotspots":[{"class":"{{named}}","path":"src/Home.cs","touches":6}],"touches":[],
+             "record":[{"class":"{{named}}","claim":"it holds","sites":[{"path":"src/Home.cs","after":"home"}],"universe":{"axes":[],"cellsPinned":1,"cellsArmed":0},"neighbours":[]}]}
+            """)!;
+
+        FlowStepRecord Check(string item, string named)
+            => Step($"{item}.check", FlowClosureRecords.CheckType, "Done", Began, Began.AddSeconds(1), output: Checked(named));
+
+        FlowStepRecord Route(string item)
+            => Step($"{item}.route", FlowClosureRecords.RouteType, "Done", Began, Began.AddSeconds(1), output: JsonNode.Parse("""{"reopened":[]}"""));
+
+        var source = Source();
+        var report = FlowRunReport.Of(source with
+        {
+            Flow = source.Flow with
+            {
+                Steps =
+                [
+                    .. source.Flow.Steps,
+                    ItemSteps.Group("items[0]", "one"),
+                    Route("items[0]"),
+                    Check("items[0]", "c-first"),
+                    ItemSteps.Group("items[1]", "two"),
+                    Route("items[1]"),
+                    Check("items[1]", "c-two"),
+                    new FlowStepRecord("items+2", "items", Group: true, nameof(FlowInstanceState.Done), 1, 2, [], [], InPlaceOf: "items"),
+                    ItemSteps.Group("items+2[0]", "one", carriesOn: "items[0]"),
+                    Route("items+2[0]"),
+                    Check("items+2[0]", "c-again"),
+                    ItemSteps.Group("items+2[1]", "three"),
+                    Check("items+2[1]", "c-three"),
+                ],
+            },
+        });
+
+        Assert.Equal(
+            [("items[0]", 2, "c-again"), ("items[1]", 1, "c-two"), ("items+2[1]", 0, "c-three")],
+            report["convergence"]!["items"]!.AsArray()
+                .Select(FlowClosureItem.In)
+                .Select(item => (item.Item, item.ReviewRounds, string.Join(", ", item.Classes.Select(found => found.Class)))));
+        Assert.Equal(
+            ["c-again", "c-two", "c-three"],
+            report["convergence"]!["hotspots"]!.AsArray().Select(hotspot => hotspot!["class"]!.GetValue<string>()));
+    }
+
+    /// <summary>
     /// The records of a run that exercises every signal: three steps in a chain, one retried, one cold, one that asked a
     /// person, one whose leg printed lines no parser read; two item agents, each with a class reopened twice.
     /// </summary>

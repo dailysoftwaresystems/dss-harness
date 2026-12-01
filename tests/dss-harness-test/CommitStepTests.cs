@@ -467,6 +467,45 @@ public sealed class CommitStepTests
     }
 
     /// <summary>
+    /// A path a fold wrote that lies below a link now - its directory turned into one - is none the main tree holds,
+    /// though the link leads to the very file the fold left: changed since, refused and nothing staged, until HEAD holds
+    /// none either. Nothing looks it up through the link, and git is not asked to read it.
+    /// </summary>
+    [Fact]
+    public async Task APathBelowALinkNow_IsChangedSince_UntilHeadHoldsNoneEither_AndNothingLooksThroughTheLink()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await FoldedAsync(kit, "fold", ("docs/x.md", "folded\n"), ("a.txt", "folded\n"));
+        Directory.Delete(Path.Combine(kit.Main, "docs"), recursive: true);
+        OrchestrationKit.Write(elsewhere.Path, "x.md", "folded\n");
+        TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(kit.Main, "docs"), elsewhere.Path));
+        var files = new LooksThrough(kit.Harness.FileSystem, Path.Combine(kit.Main, "docs"));
+        var read = new List<string>();
+        var git = new InterceptingGitClient(kit.Harness.GitClient) { BeforeListStagedIds = read.AddRange };
+
+        var refused = await Runner(kit, git, fileSystem: files).RunAsync(Run(kit, Step(), "fold"), Token);
+
+        Assert.Equal(
+            (HarnessExit.Refused, "'docs/x.md' (folded by 'fold') has changed since; commit or restore it, then resume. Nothing was staged."),
+            (refused.Exit, refused.Error));
+
+        // Taken out of HEAD by hand, with what git would see through the link left where it is.
+        await kit.GitAsync(kit.Main, "rm", "--quiet", "--cached", "--", "docs/x.md");
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-m", "the directory is a link now");
+        File.AppendAllText(Path.Combine(kit.Main, ".git", "info", "exclude"), "/docs\n");
+
+        var ended = await Runner(kit, git, fileSystem: files).RunAsync(Run(kit, Step(), "fold"), Token);
+
+        Assert.True(ended.Passed, ended.Error);
+        Assert.Equal(["a.txt"], ended.Output!["paths"]!.AsArray().Select(path => path!.GetValue<string>()));
+        Assert.DoesNotContain("docs/x.md", read);
+        Assert.Empty(files.Looked);
+        Assert.Equal("folded\n", OrchestrationKit.Read(elsewhere.Path, "x.md"));
+    }
+
+    /// <summary>
     /// A path committed by hand after a person changed it holds as HEAD does and not what the folds found there: HEAD took
     /// it, as the refusal's remedy says. One whose fold's change was undone - put back as it was - still refuses, and so
     /// does one edited and not committed.
@@ -1205,7 +1244,7 @@ public sealed class CommitStepTests
             => throw new NotSupportedException("a commit opens nothing");
     }
 
-    private static CommitStepRunner Runner(OrchestrationKit kit, IGitClient? git = null, IGitPublisher? publisher = null, IAgentIsolation? isolation = null)
+    private static CommitStepRunner Runner(OrchestrationKit kit, IGitClient? git = null, IGitPublisher? publisher = null, IAgentIsolation? isolation = null, IFileSystem? fileSystem = null)
         => new(
             kit.Harness.ContextLoader,
             kit.Harness.Platform,
@@ -1213,7 +1252,7 @@ public sealed class CommitStepTests
             Ledger(kit),
             git ?? kit.Harness.GitClient,
             publisher ?? kit.Harness.GitPublisher,
-            kit.Harness.FileSystem,
+            fileSystem ?? kit.Harness.FileSystem,
             isolation ?? new TestIsolation());
 
     /// <summary>

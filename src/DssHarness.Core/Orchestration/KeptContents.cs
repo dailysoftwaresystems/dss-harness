@@ -27,16 +27,17 @@ internal sealed class KeptContents(IFileSystem fileSystem, IFilePermissions perm
 {
     /// <summary>
     /// Keeps the bytes of the file at <paramref name="holding"/> under <paramref name="digest"/>, where no file kept under
-    /// it holds them already: a file of any size.
+    /// it holds them already: a file of any size, opened once, whose bytes as they are read are what is hashed and kept.
     /// </summary>
     /// <param name="digest">The SHA-256 to keep them under, which <paramref name="holding"/> must hold.</param>
+    /// <param name="root">The root of the tree <paramref name="holding"/> is read from with no link on the way, where an agent works over it; null for a file none does.</param>
     /// <param name="holding">A file that holds those bytes.</param>
     /// <param name="cancellationToken">Stops it before the file is put in place.</param>
     /// <returns>Why they could not be kept; null where they were, or are already.</returns>
-    public Task<string?> KeepAsync(string digest, string holding, CancellationToken cancellationToken)
+    public Task<string?> KeepAsync(string digest, string? root, string holding, CancellationToken cancellationToken)
         => KeepWrittenAsync(
             digest,
-            file => VerifiedFileCopy.RewriteAsync(fileSystem, permissions, holding, file, digest, executable: false, cancellationToken),
+            file => VerifiedFileCopy.RewriteAsync(fileSystem, permissions, root, holding, file, digest, executable: false, cancellationToken),
             cancellationToken);
 
     /// <summary>Keeps <paramref name="contents"/>, bytes no file holds, under their own digest, where no file kept under it holds them already.</summary>

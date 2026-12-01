@@ -824,7 +824,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
                 if (keeping)
                 {
                     // Kept so the search is made once; where it cannot be, it is made again, and nothing is lost.
-                    await git.UnpackedAsync(main, stored, file => kept.KeepAsync(digest, file, cancellationToken), cancellationToken).ConfigureAwait(false);
+                    await git.UnpackedAsync(main, stored, file => kept.KeepAsync(digest, root: null, file, cancellationToken), cancellationToken).ConfigureAwait(false);
                 }
 
                 return (new GitContent.BlobAsFile(stored, CheckedOutIn: null), null);
@@ -864,7 +864,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
 
             if (keeping)
             {
-                await kept.KeepAsync(digest, file, cancellationToken).ConfigureAwait(false);
+                await kept.KeepAsync(digest, root: null, file, cancellationToken).ConfigureAwait(false);
             }
 
             return true;

@@ -234,15 +234,57 @@ public sealed class JsonWalkTests
     }
 
     /// <summary>
-    /// A node 100,000 deep is copied and compared whole: the copy the same JSON, and a node whose bottom differs not. Done in
-    /// a child on a small stack, so a copy or a comparison that recursed would end that child, never this run.
+    /// What a node says is told apart by a hash that is the same wherever the comparison is, whatever order an object's
+    /// members are in and however a number or a text is written, or the value is held.
+    /// </summary>
+    /// <param name="one">One document.</param>
+    /// <param name="other">The same JSON, written otherwise.</param>
+    [Theory]
+    [InlineData("""{"a":1,"b":[1,{"c":null}]}""", """{"b":[1.0,{"c":null}],"a":1e0}""")]
+    [InlineData("100", "1E+2")]
+    [InlineData("0", "-0.0")]
+    [InlineData("\"é/\"", "\"\\u00e9\\/\"")]
+    [InlineData("null", "null")]
+    public void WhatANodeSays_HasOneHash_HoweverItIsWritten(string one, string other)
+    {
+        Assert.True(JsonWalk.BySaid.Equals(JsonNode.Parse(one), JsonNode.Parse(other)));
+        Assert.Equal(HashOf(JsonNode.Parse(one)), HashOf(JsonNode.Parse(other)));
+    }
+
+    /// <summary>
+    /// Values held as what they were made of hash as their JSON does, and nodes that say other things are kept apart - by
+    /// their hash too, so a lookup of any number of them takes no longer for each.
+    /// </summary>
+    [Fact]
+    public void NodesThatSayOtherThings_AreKeptApart()
+    {
+        var at = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        JsonNode?[] made = [JsonValue.Create(at), JsonValue.Create('c'), JsonValue.Create(5m)];
+
+        Assert.All(made, node => Assert.Equal(HashOf(JsonNode.Parse(node!.ToJsonString())), HashOf(node)));
+
+        string[] said = ["null", "0", "\"0\"", "true", "false", "[]", "{}", "[0]", "[null]", "[1,2]", "[2,1]", """{"a":1}""", """{"b":1}""", """{"a":{"b":1}}""", """{"b":{"a":1}}"""];
+        var set = new HashSet<JsonNode?>(said.Concat(said).Select(text => JsonNode.Parse(text)), JsonWalk.BySaid);
+
+        Assert.Equal(said.Length, set.Count);
+        Assert.Equal(said.Length, said.Select(text => HashOf(JsonNode.Parse(text))).Distinct().Count());
+        Assert.InRange(Enumerable.Range(0, 1000).Select(number => HashOf(new JsonObject { ["name"] = "one", ["number"] = number })).Distinct().Count(), 990, 1000);
+    }
+
+    /// <summary>The hash of what <paramref name="node"/> says.</summary>
+    private static int HashOf(JsonNode? node) => JsonWalk.BySaid.GetHashCode(node!);
+
+    /// <summary>
+    /// A node 100,000 deep is copied, compared and told apart whole: the copy the same JSON, of the same hash, and a node
+    /// whose bottom differs neither. Done in a child on a small stack, so one that recursed would end that child, never
+    /// this run.
     /// </summary>
     [Fact]
     public async Task ACopyAndAComparison_OfAHundredThousandDeepNode()
     {
         var answer = await ChildRun.MethodAsync(typeof(JsonWalkTests), nameof(CopyDeep), TestContext.Current.CancellationToken);
 
-        Assert.Equal(new ChildRunAnswer(0, "copied: the same; changed at the bottom: another\n", string.Empty), answer);
+        Assert.Equal(new ChildRunAnswer(0, "copied: the same, of one hash; changed at the bottom: another, of another\n", string.Empty), answer);
     }
 
     /// <summary><see cref="ACopyAndAComparison_OfAHundredThousandDeepNode"/>'s child.</summary>
@@ -252,7 +294,8 @@ public sealed class JsonWalkTests
         var copy = JsonWalk.Copy(original);
         var changed = JsonDepth.ParseNode(string.Concat(Enumerable.Repeat("[", Deep)) + "1" + new string(']', Deep));
 
-        return $"copied: {(JsonWalk.Same(original, copy) ? "the same" : "another")}; changed at the bottom: {(JsonWalk.Same(original, changed) ? "the same" : "another")}\n";
+        return $"copied: {(JsonWalk.Same(original, copy) ? "the same" : "another")}, of {(HashOf(original) == HashOf(copy) ? "one hash" : "another")}; "
+            + $"changed at the bottom: {(JsonWalk.Same(original, changed) ? "the same" : "another")}, of {(HashOf(original) == HashOf(changed) ? "one hash" : "another")}\n";
     });
 
     /// <summary>What a walk met: how many places, the deepest one's depth, whether its path is <paramref name="path"/>, and what it holds.</summary>

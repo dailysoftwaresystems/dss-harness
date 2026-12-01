@@ -28,14 +28,16 @@ internal sealed class SharedCopies(IFileSystem fileSystem, IFilePermissions perm
 
     /// <summary>
     /// Keeps the bytes of the file at <paramref name="holding"/> under <paramref name="digest"/>, where no copy kept under
-    /// it holds them already (<see cref="KeptContents.KeepAsync(string, string, CancellationToken)"/>): a file of any size,
-    /// since a merge of any size starts from them.
+    /// it holds them already (<see cref="KeptContents.KeepAsync(string, string?, string, CancellationToken)"/>): a file of
+    /// any size, since a merge of any size starts from them.
     /// </summary>
     /// <param name="digest">The SHA-256 the seed records, which <paramref name="holding"/> must hold.</param>
+    /// <param name="root">The root of the tree whose copy <paramref name="holding"/> is, read with no link on the way; null for a version the main tree's history held.</param>
     /// <param name="holding">A file that holds those bytes: one of the two trees' copies, or a version the main tree's history held.</param>
     /// <param name="cancellationToken">Stops it before the copy is put in place.</param>
     /// <returns>Why they could not be kept; null where they were, or are already.</returns>
-    public Task<string?> KeepAsync(string digest, string holding, CancellationToken cancellationToken) => _kept.KeepAsync(digest, holding, cancellationToken);
+    public Task<string?> KeepAsync(string digest, string? root, string holding, CancellationToken cancellationToken)
+        => _kept.KeepAsync(digest, root, holding, cancellationToken);
 
     /// <summary>The copy kept under <paramref name="digest"/>, read again and hashed, or null where none was kept (<see cref="KeptContents.FindAsync"/>).</summary>
     /// <param name="digest">A SHA-256 the seed records.</param>

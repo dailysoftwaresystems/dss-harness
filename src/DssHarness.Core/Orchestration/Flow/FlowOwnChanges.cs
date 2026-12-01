@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Serialization;
 using DssHarness.Core.Codebase;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -37,6 +38,12 @@ public sealed record FlowOwnChanges(
     /// <summary>The schema this build writes and reads.</summary>
     public const int CurrentSchema = 1;
 
+    /// <summary>
+    /// Each path of it with what both sides were weighed to hold, whatever was kept of them: none of one that was not
+    /// read. What a later telling of the same agent is held to, where its fold is cut off (<see cref="ToldAgain"/>).
+    /// </summary>
+    public IReadOnlyList<FlowOwnPath> Paths { get; init; } = [];
+
     /// <summary>Nothing changed, and no doubt of it.</summary>
     public static FlowOwnChanges None { get; } = new(CurrentSchema, null, [], [], [], [], []);
 
@@ -60,6 +67,8 @@ public sealed record FlowOwnChanges(
             : Sides.GroupBy(one => (one.Path, one.Rows)).FirstOrDefault(group => group.Count() > 1) is { } again ? $"it keeps the sides of '{again.Key.Path}' twice"
             : Reached.Select(ReachProblem).FirstOrDefault(problem => problem is not null) is { } reach ? reach
             : Doubts.Select(doubt => doubt.Problem()).FirstOrDefault(problem => problem is not null) is { } unsound ? unsound
+            : Paths.Select(path => path.Problem()).FirstOrDefault(problem => problem is not null) is { } path ? path
+            : Paths.GroupBy(path => path.Path, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1) is { } repeated ? $"it says what was weighed at '{repeated.Key}' twice"
             : null;
 
     /// <summary>What is wrong with one edge that touched something taken out; null when nothing is.</summary>
@@ -79,8 +88,9 @@ public sealed record FlowOwnChanges(
 /// <param name="Path">The file it is declared in, or was.</param>
 /// <param name="Parent">The declaration it is declared inside, by id; null for one at a file's top.</param>
 /// <param name="OwnerUnknown">
-/// True where the main tree holds it as the agent does and not as both did, or a refresh or a rebase took it in, so the
-/// change may be another's: it counts for what is tested, and nobody is said to have made it. Null otherwise; never false.
+/// True where the main tree moved in its file too and no piece of the change is proved to stand apart from what it made
+/// there, or a refresh or a rebase took it in, so all of the change may be another's: it counts for what is tested, and
+/// nobody is said to have made it. Null otherwise; never false.
 /// </param>
 public sealed record FlowOwnDeclaration(string Id, string Kind, string Name, string Change, string Path, string? Parent = null, bool? OwnerUnknown = null)
 {
@@ -110,8 +120,8 @@ public sealed record FlowOwnDeclaration(string Id, string Kind, string Name, str
 /// <see cref="Mode"/> or <see cref="Rows"/>.
 /// </param>
 /// <param name="OwnerUnknown">
-/// True where the main tree made that change of the file alike, or a refresh or a rebase took it in, so it may be
-/// another's; null otherwise, never false.
+/// True where the main tree moved there too and no piece of that change is proved to stand apart from what it made of the
+/// file, or a refresh or a rebase took it in, so all of it may be another's; null otherwise, never false.
 /// </param>
 public sealed record FlowOwnFile(string Path, string Change, string Kind, bool? OwnerUnknown = null)
 {
@@ -155,9 +165,9 @@ public sealed record FlowOwnFile(string Path, string Change, string Kind, bool? 
 /// </param>
 /// <param name="After">What the agent's worktree held there, or the registry with its rows applied; null where it held none.</param>
 /// <param name="OwnerUnknown">
-/// True where some of what lies between them may be another's: the main tree holds some of it alike, however little of a
-/// declaration, or moved there too and nothing told what it holds alike, or a refresh or a rebase took it in. Null
-/// otherwise, never false. Whose each change told of the file is, the change itself says.
+/// True where some of what lies between them may be another's: the main tree moved there too and some piece of it,
+/// however little of a declaration, is not proved to stand apart from what it made there, or a refresh or a rebase took
+/// it in. Null otherwise, never false. Whose each change told of the file is, the change itself says.
 /// </param>
 /// <param name="Rows">True of an anchor registry the rows the agent filed change (<see cref="FlowOwnFile.Rows"/>); null of a file it changed, never false.</param>
 public sealed record FlowOwnSides(
@@ -189,6 +199,61 @@ public sealed record FlowOwnSide(string Digest, bool? Executable = null, bool? L
         => !OrchestrationRules.IsDigest(Digest) ? $"a side of '{path}' is kept under '{Digest}', which is no SHA-256 digest"
             : Executable == false || Link == false ? $"a side of '{path}' says what it is not, which it says by leaving it out"
             : Executable == true && Link == true ? $"a side of '{path}' is a link, which cannot be run"
+            : null;
+}
+
+/// <summary>One path of an agent's own change, by what each side of it was weighed to hold: the very change, where a later one holds the same on both.</summary>
+/// <param name="Path">The path, relative to the tree and spelt with forward slashes.</param>
+/// <param name="Before">What both trees held there; null where there was nothing.</param>
+/// <param name="After">What the agent's worktree held there; null where it held nothing.</param>
+/// <param name="InMain">
+/// True where the main tree moved there too, to just what the agent's worktree held - the same file, or none; null
+/// otherwise, never false.
+/// </param>
+public sealed record FlowOwnPath(
+    string Path,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] FlowOwnHeld? Before,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] FlowOwnHeld? After,
+    bool? InMain = null)
+{
+    /// <summary>What <paramref name="path"/>, which was read, was weighed to hold.</summary>
+    /// <param name="path">A path of an agent's own change.</param>
+    internal static FlowOwnPath Of(AgentOwnPath path) => new(
+        path.Path,
+        path.Before switch
+        {
+            TwoChangeAncestor.Committed held => FlowOwnHeld.Of(held.Blob, held.Executable, held.Link),
+            TwoChangeAncestor.Shared held => FlowOwnHeld.Of(held.Digest, held.Executable, link: false),
+            _ => null,
+        },
+        path.Link is { } target ? FlowOwnHeld.Of(FileContentHash.Of(WholeFiles.BytesOf(target)), executable: false, link: true)
+            : path.After is { } file ? FlowOwnHeld.Of(file.Digest, file.Executable, link: false)
+            : null,
+        path is { MainMoved: true, Untold: null, Link: null } && path.Main == path.After ? true : null);
+
+    /// <summary>What is wrong with this path; null when nothing is.</summary>
+    public string? Problem()
+        => OrchestrationRules.RelativePathProblem(Path, "a path it weighed") is { } path ? path
+            : new[] { Before, After }.OfType<FlowOwnHeld>().Select(held => held.Problem(Path)).FirstOrDefault(problem => problem is not null) is { } held ? held
+            : Before == After ? $"both sides of '{Path}' were weighed to hold the same"
+            : InMain == false ? $"it says the main tree did not hold '{Path}' alike, which it says by leaving it out"
+            : null;
+}
+
+/// <summary>What one side of a path was weighed to hold.</summary>
+/// <param name="Content">What names its bytes: their SHA-256, or, of what a commit holds, the id git stores them by.</param>
+/// <param name="Executable">True where it is a file that can be run, on a platform that keeps such a bit; null otherwise, never false.</param>
+/// <param name="Link">True where it is a symbolic link, its bytes the target it names; null of a file, never false.</param>
+public sealed record FlowOwnHeld(string Content, bool? Executable = null, bool? Link = null)
+{
+    /// <summary>What <paramref name="content"/> names the bytes of.</summary>
+    internal static FlowOwnHeld Of(string content, bool executable, bool link) => new(content, executable ? true : null, link ? true : null);
+
+    /// <summary>What is wrong with this side of the file at <paramref name="path"/>; null when nothing is.</summary>
+    /// <param name="path">The file it is a side of, as the problem names it.</param>
+    public string? Problem(string path)
+        => !OrchestrationRules.IsDigest(Content) && OrchestrationRules.CommitProblem(Content, "content") is not null ? $"a side of '{path}' was weighed to hold '{Content}', which names no content"
+            : Executable == false || Link == false ? $"what was weighed at a side of '{path}' says what it is not, which it says by leaving it out"
             : null;
 }
 

@@ -3196,7 +3196,7 @@ public sealed class FlowPlanPiecesTests
             Prose.Words(DssHarness.Core.Help.HelpTopics.Render("orchestrators")),
             StringComparison.Ordinal);
         Assert.Contains(
-            "Which work item an instance carries is what its record says from its first piece, never its name: what a piece adds is an item of its own though "
+            "Which work item an instance carries is what its record says, never its name: what a piece adds is an item of its own though "
                 + "one whose work is over is named alike, and a piece that does work again or takes it back carries on the item whose work it starts from.",
             Prose.Words(DssHarness.Core.Help.HelpTopics.Render("orchestrators")),
             StringComparison.Ordinal);
@@ -3208,8 +3208,8 @@ public sealed class FlowPlanPiecesTests
             StringComparison.Ordinal);
         Assert.Contains(
             "What its name never says is which work item an instance carries: a flow need not check its pieces, so work a piece adds may be named as an item "
-                + "whose work is over. Its record says it (`FlowStepRecord.CarriesOn`), settled by the first piece it is given and changed by none after "
-                + "(`FlowCoordinator.Give`, the one owner of what a piece makes of an instance):",
+                + "whose work is over. Its record says it (`FlowStepRecord.CarriesOn`), settled once and changed by none after. The first piece it is given "
+                + "settles it (`FlowCoordinator.Give`, the one owner of what a piece makes of an instance):",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
@@ -3330,6 +3330,71 @@ public sealed class FlowPlanPiecesTests
 
         var added = harness.OrchestrationStore.ReadFlow(layout)!.Steps.Single(step => step.Instance == "rounds.items[2]");
         Assert.Equal(("u2", "rounds.items[2]", null), (added.PieceOf, added.CarriesOn, added.AgainOf));
+    }
+
+    /// <summary>
+    /// A work item an update has visited again is carried on once its group is opened anew, whole: the instance its list
+    /// makes of the very item the plan had carries on the visit again, the newest instance of that work item, though only
+    /// the one it visits holds that item as the list does.
+    /// </summary>
+    [Fact]
+    public async Task AWorkItemVisitedAgain_IsCarriedOn_OnceItsGroupIsOpenedAnew()
+    {
+        using var temp = new TempDirectory();
+
+        // The agents of the visit that fails stay open, and there is room for those of the next.
+        var definition = Parse(Flow.Replace("        forEach: 'item-check.items'\n", "        forEach: 'item-check.items'\n        onFailure: pause\n", StringComparison.Ordinal)) with
+        {
+            MaxOpenAgents = 9,
+        };
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var again = Item("one");
+        again["title"] = "The one item, done differently";
+        var runner = new FakeRunner()
+            .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Concluded(Item("one"), Item("two"))))
+            .On("item-check", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject
+            {
+                ["ok"] = true,
+                ["problems"] = new JsonArray(),
+                ["items"] = run.Read!["items"]!.ToNode()!.DeepClone(),
+            }))
+            .On("rebuild", _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "it did not build"))
+            .On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output:
+                Concluded(new JsonArray(Piece("changed", again.DeepClone(), "the one item is done differently")), again.DeepClone(), Item("two"))));
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
+
+            // The first item is done differently, and fails at that; the other ends, and so the group fails and asks.
+            _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            _ = await GoAsync(coordinator, "ask");
+            await AmendAsync(coordinator, "do the one item differently");
+            _ = await GoAsync(coordinator, "rounds.items[1].probe");
+
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(asked => asked.Instance == "rounds.items").Id, "retry", null, out var refused), refused);
+            _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            _ = await GoAsync(coordinator, "rounds.items+2[0].probe");
+            var end = await GoAsync(coordinator, "rounds.items+2[1].probe");
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+        }
+
+        var flow = harness.OrchestrationStore.ReadFlow(layout)!;
+        var counted = FlowItems.Of(flow);
+
+        Assert.Equal("rounds.items", flow.Steps.Single(step => step.Instance == "rounds.items+2").InPlaceOf);
+        Assert.Equal(
+            [
+                ("rounds.items+2[0]", "one", "rounds.items[2]", "rounds.items[0]"),
+                ("rounds.items+2[1]", "two", "rounds.items[1]", "rounds.items[1]"),
+                ("rounds.items[0]", "one", "rounds.items[0]", "rounds.items[0]"),
+                ("rounds.items[1]", "two", null, "rounds.items[1]"),
+                ("rounds.items[2]", "one", "rounds.items[0]", "rounds.items[0]"),
+            ],
+            flow.Steps
+                .Where(step => FlowInstanceId.ItemOrNone(step.Instance) == step.Instance)
+                .OrderBy(step => step.Instance, StringComparer.Ordinal)
+                .Select(step => (step.Instance, FlowWorkItems.NameOf(step.Item), step.CarriesOn, counted.OwnerNamed(step.Instance))));
     }
 
     /// <summary>

@@ -20,8 +20,8 @@ internal sealed record AgentOwnPath(string Path, TwoChangeAncestor? Before, File
 
     /// <summary>
     /// Whether the main tree moved there too: it holds otherwise than <see cref="Before"/>, or something that cannot be
-    /// read. What the agent holds that the main tree now holds alike may be either's change, so neither is known to have
-    /// made it.
+    /// read. What of the agent's change is not proved to stand apart from what the main tree made there may be either's,
+    /// so neither is known to have made it.
     /// </summary>
     public bool MainMoved { get; init; }
 

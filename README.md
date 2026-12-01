@@ -457,6 +457,7 @@ is enforced by tests that read the built command line itself. The
 .orchestrators/<o>/artifacts/                ignored; the run's artifacts, made with the run and kept for its life: read and copied wherever they are asked for while it runs, and taken away with the run's directory
 .orchestrators/<o>/inputs/<input>/           ignored; the file one of the run's own file inputs named, copied as the run starts and kept for its life: what every step of every session reads for that input, whatever became of the file since, and every agent of the run reads; taken away with the run's directory
 .orchestrators/<o>/changes/<id>.json         ignored; what one fold, refresh or rebase of a run took of its agent's own change - each declaration and file, both sides of each file by their digests, what reached anything it took out, and each doubt - written before the entry of folds.json that names it and kept for the run's life
+.orchestrators/<o>/changes/<id>.jsonl        ignored; what the write of one fold of a run wrote into the main tree, written down as it goes: a line for each path with what it left there, and one more before it records what both trees hold as shared - so, where it is cut off, what it wrote is told from what another did; kept for the run's life
 .orchestrators/<o>/changes/contents/<sha256> ignored; the bytes of one side of a file an agent of a run changed itself, or of an anchor registry its rows change, each content once: what both trees held or the agent's own, never what a fold merged them to; written before the record that names it and kept for the run's life
 .orchestrators/<o>/.../<instance>/children/<session>.json ignored; in either kind of step, on Linux and macOS: a session a contained child of the step leads while it runs, or the process group a phase of its legs - a set-up's up line apart - its keepAwake command or what carries a leg to a host leads while anything is in it, ended by the next command over the orchestrator - and by stop-orchestrator --now - once its starter has gone, by one that runs outside it
 .orchestrators/<o>/asks/                     ignored; one directory for each call of ask-orchestrator and ask-orchestrator-status: the facts it was given, the files of its reporter's attempt, the conversations its client stores (sessions/) and ask.json; the engine never reads it
@@ -2710,7 +2711,8 @@ none appeared, some are still running, or one ended neither green nor red; and t
 consent, a path outside a fold's `within`, conflicting merges - with what it is about, a fold and a deletion applying
 only what it named, keep what the agent changed itself - with both sides of each file, and nothing it was handed - before
 any of the four takes it (`changes/<id>.json`), so what a work item changed is told the same after it, what cannot be told
-a doubt and never nothing, write each path a fold means to write to the run's ledger of its folds (`folds.json`) before the
+a doubt and never nothing, write down each path as a fold writes it (`changes/<id>.jsonl`), so what one cut off wrote is
+known from what another did, write each path a fold means to write to the run's ledger of its folds (`folds.json`) before the
 verb and, before the fold lets go of the main tree's lock it wrote under, what it left - so a side-task's write made once
 it let go is never taken for the fold's, whatever comes after: the verb's answer, a throw, a crash, a stop. The one limit
 is a fold that dies inside its own hold, part way through its write: the next attempt reads what it left from the tree,

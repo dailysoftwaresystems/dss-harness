@@ -121,6 +121,7 @@ public static partial class HelpTopics
                 ($"  {OrchestratorLayout.QuestionsFileName}", "every question the run raised, its answers, and who gave each"),
                 ($"  {OrchestratorLayout.FoldsFileName}", "the ledger of the run's folds: each path a fold means to write, what the main tree held there before it and what it left, and each commit a commit step staged of them and what became of it; and each time an agent's own change left it otherwise: by a refresh or a rebase that takes in what both trees changed, or by a command run by hand - a fold, a deletion, a refresh, a rebase or a seed"),
                 ($"  {OrchestratorLayout.OwnChangesDirectoryName}/<id>.json", "what one entry of that ledger - a fold, or a refresh or a rebase - took of its agent's own change, never of what the agent was handed: each declaration it added, changed or took out, each file no declaration tells with what of it changed, both sides of each file by their digests, what reached anything it took out, and each thing that could not be told, with why; written before the entry that names it, and kept for the run's life"),
+                ($"  {OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl", "what one fold's write wrote into the main tree, written down as it goes: a line for each path with what it left there, and one more before it records what both trees hold as shared; so, where it is cut off, what it wrote is told from what another did"),
                 ($"  {OrchestratorLayout.OwnChangesDirectoryName}/{OrchestratorLayout.OwnContentsDirectoryName}/<sha256>", "the bytes of one side of a file an agent changed itself - what both trees held, or the agent's own, never what a fold merged them to, so its change can be taken out and everyone else's left - and, of an anchor registry its rows change, the file before and after them; one file for each content, whatever names it, written before any record that names it, and kept for the run's life"),
                 ($"  <step>/{OrchestratorLayout.StepCommitMessageFileName}", "a commit step: the message it commits with"),
                 ($"  <step>/{OrchestratorLayout.StepPullRequestBodyFileName}", "a pull-request step that opened one: the body it opened it with"),
@@ -285,9 +286,13 @@ public static partial class HelpTopics
             + "added, changed or removed - and the step its kind names runs in the place of the one amend.whenAddScope names, "
             + "under its name, the other two skipped saying why; the steps of the group read {piece.kind}, {piece.changed}, "
             + "{piece.keep}, {piece.undo}, {piece.instead} and {piece.before}, the engine's account of the work a piece that "
-            + "runs again or takes back starts from. Which work item an instance carries is what its record says from its first "
-            + "piece, never its name: what a piece adds is an item of its own though one whose work is over is named alike, and a piece "
-            + "that does work again or takes it back carries on the item whose work it starts from. A validate-plan step checks the pieces with the items where its scope "
+            + "runs again or takes back starts from. Which work item an instance carries is what its record says, never its "
+            + "name: what a piece adds is an item of its own though one whose work is over is named alike, and a piece "
+            + "that does work again or takes it back carries on the item whose work it starts from. Where a forEach is opened again, "
+            + "whole - retried, sent back over, raised again for its ending, or run again by a session that takes the run up - "
+            + "each item it opens carries on the item of the visit it replaces that is the very same value, where that is the "
+            + "only one; where it cannot be told, it is read as one item with each it may be, and nobody is said to have made "
+            + "its changes. A validate-plan step checks the pieces with the items where its scope "
             + "names them, so a piece that cannot be placed comes back to the planner as a problem of the plan. A told piece "
             + "tells: a reason step in flight that one names - its own instance, or a scope around it - is sent one message "
             + "into the conversation it is in, which lands when its calls have finished and never cuts its turn; one that "

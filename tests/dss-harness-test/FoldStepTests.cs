@@ -1541,15 +1541,18 @@ public sealed class FoldStepTests
     }
 
     /// <summary>The real file system, except that one file cannot be read while <see cref="Unreadable"/> says so, as while another program holds it.</summary>
-    private sealed class UnreadableWhenAsked(DssHarness.Core.FileSystem.IFileSystem inner, string held) : PassThroughFileSystem(inner)
+    private sealed class UnreadableWhenAsked(DssHarness.Core.FileSystem.IFileSystem inner, string held) : OpeningFileSystem(inner)
     {
         public const string Message = "the file is held by another program";
 
         public bool Unreadable { get; set; }
 
-        public override Stream OpenRead(string path)
-            => Unreadable && string.Equals(Path.GetFullPath(path), Path.GetFullPath(held), StringComparison.OrdinalIgnoreCase)
-                ? throw new IOException(Message)
-                : base.OpenRead(path);
+        protected override void Opening(string path)
+        {
+            if (Unreadable && string.Equals(Path.GetFullPath(path), Path.GetFullPath(held), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new IOException(Message);
+            }
+        }
     }
 }

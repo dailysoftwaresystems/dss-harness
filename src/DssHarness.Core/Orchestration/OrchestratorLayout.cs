@@ -229,7 +229,10 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <summary>The name of the run's write-ahead ledger of its folds, and of each commit a commit step staged of them.</summary>
     public const string FoldsFileName = "folds.json";
 
-    /// <summary>The directory, in the run's own, each entry of its ledger of folds keeps what its agent changed itself in, as <c>&lt;id&gt;.json</c>.</summary>
+    /// <summary>
+    /// The directory, in the run's own, each entry of its ledger of folds keeps what its agent changed itself in, as
+    /// <c>&lt;id&gt;.json</c>, and each fold what its write wrote, as <c>&lt;id&gt;.jsonl</c>.
+    /// </summary>
     public const string OwnChangesDirectoryName = "changes";
 
     /// <summary>
@@ -629,6 +632,13 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// </summary>
     /// <param name="id">The entry's id: a fold's, or a move's.</param>
     public string OwnChangesFile(string id) => Path.Combine(Directory, OwnChangesDirectoryName, id + ".json");
+
+    /// <summary>
+    /// What the write of the fold <paramref name="id"/> wrote down of itself as it went, beside what it took: a line for
+    /// each path it wrote, and one more before it records what both trees hold as shared.
+    /// </summary>
+    /// <param name="id">The fold's id.</param>
+    public string FoldWritesFile(string id) => Path.Combine(Directory, OwnChangesDirectoryName, id + ".jsonl");
 
     /// <summary>
     /// The bytes of the side of an agent's own change <paramref name="digest"/> names, kept for the run's life: written

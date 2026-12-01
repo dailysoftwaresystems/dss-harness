@@ -237,18 +237,26 @@ public interface IGitClient
     /// Hands <paramref name="use"/> the directory under which git wrote each of <paramref name="files"/>, at its own path,
     /// as it would write it into the work tree at <paramref name="directory"/> - as <see cref="CheckedOutAsync"/> writes
     /// one, none of them made one that can be run - in a directory of the question's own, removed once
-    /// <paramref name="use"/> has answered: two git processes, however many the files.
+    /// <paramref name="use"/> has answered; with each git cannot check out, and why: a filter it requires that failed on
+    /// the file, or a blob it does not hold, costs no other file. Two git processes where it can check them all out, and a
+    /// few more where it cannot, however many the files and however many of those it cannot. One checked out through a
+    /// filter it requires whose one process serves every file is said not to be where any file is not and the filter left
+    /// it as git stores it, for nothing then tells that from one it failed on.
     /// </summary>
     /// <typeparam name="T">What <paramref name="use"/> answers.</typeparam>
     /// <param name="directory">The work tree's root, whose attributes and configuration say how each path is checked out.</param>
     /// <param name="files">Each path, relative to the root with forward separators and once, with the blob checked out there.</param>
-    /// <param name="use">Reads the files, given the directory they are under; they are gone once it answers.</param>
+    /// <param name="use">
+    /// Reads the files, given the directory they are under and, by its path, why each that could not be checked out was
+    /// not, whatever is at that path; they are gone once it answers.
+    /// </param>
     /// <param name="cancellationToken">Cancels the git processes.</param>
-    /// <exception cref="HarnessException">
-    /// git could not check them all out: a filter that failed on one, or a blob it does not hold - which of them, and why,
-    /// each says asked alone.
-    /// </exception>
-    Task<T> CheckedOutTogetherAsync<T>(string directory, IReadOnlyList<(string Path, string Blob)> files, Func<string, Task<T>> use, CancellationToken cancellationToken = default);
+    /// <exception cref="HarnessException">git could not be asked: an entry it refuses, or a failure that is of no one file.</exception>
+    Task<T> CheckedOutTogetherAsync<T>(
+        string directory,
+        IReadOnlyList<(string Path, string Blob)> files,
+        Func<string, IReadOnlyDictionary<string, string>, Task<T>> use,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Hands <paramref name="use"/> a file holding the bytes of <paramref name="blob"/> as git stores them, unpacked by git

@@ -1019,11 +1019,12 @@ public sealed class PhysicalFileSystemTests
     }
 
     /// <summary>
-    /// What a symbolic link names is told as it names it, never followed: a path of its own, one nothing is at, and a
-    /// directory alike. A file, a directory, what is below a link and nothing at all name nothing.
+    /// What a symbolic link names is told as git stores it, never followed: a path of its own, one nothing is at, and a
+    /// directory alike, its separators forward slashes where the platform's own are not. A file, a directory, what is below
+    /// a link and nothing at all name nothing.
     /// </summary>
     [Fact]
-    public void SymbolicLinkTarget_IsWhatTheLinkItselfNames_NeverWhereItLeads()
+    public void SymbolicLinkTarget_IsWhatTheLinkItselfNames_AsGitStoresIt_NeverWhereItLeads()
     {
         using var temp = new TempDirectory();
         temp.WriteFile(Path.Combine("target", "file.txt"), "x");
@@ -1036,7 +1037,7 @@ public sealed class PhysicalFileSystemTests
         });
 
         Assert.Equal(
-            [nowhere, "target", null, null, null, null],
+            ["no/where.txt", "target", null, null, null, null],
             new[] { "dangling", "link", "target", Path.Combine("target", "file.txt"), Path.Combine("link", "file.txt"), "absent" }
                 .Select(path => Create().SymbolicLinkTarget(temp.Combine(path))));
     }

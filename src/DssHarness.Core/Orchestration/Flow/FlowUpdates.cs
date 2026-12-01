@@ -70,8 +70,9 @@ public static class FlowWorkItems
 
     /// <summary>
     /// What a work item is named by: its group, over all of the group's rounds, and its name; null for an item with no
-    /// name. It is no identity, for work a plan update adds may be named as an item that ended was: whose work item an
-    /// instance that carries a piece of an update carries is what its record says (<see cref="FlowStepRecord.CarriesOn"/>).
+    /// name. It is no identity, for work a plan update adds may be named as an item that ended was, and a list made again
+    /// may name two items alike: whose work item an instance carries is what its record says
+    /// (<see cref="FlowStepRecord.CarriesOn"/>).
     /// Only where an earlier release kept none of that is one named alike all there is to go by.
     /// </summary>
     /// <param name="group">The path of the group's declaration.</param>

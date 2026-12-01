@@ -7,10 +7,11 @@ namespace DssHarness.Core.Codebase;
 /// pass for a file that changed nothing else.
 /// </summary>
 /// <remarks>
-/// A changed line is held by the innermost declaration that spans it: one added or changed holds a line that is new, one
-/// changed or taken out a line that was taken out. A blank line outside every declaration counts only where the run of
-/// blank lines it is in stands apart from each declaration and from the file's ends, for one beside a declaration is how
-/// declarations are set apart. Each side's lines are gone through once, whatever the declarations nest.
+/// A changed line is held by the innermost declaration that spans it (<see cref="CodeHeldLines"/>): one added or changed
+/// holds a line that is new, one changed or taken out a line that was taken out. A blank line outside every declaration
+/// counts only where the run of blank lines it is in stands apart from each declaration and from the file's ends, for one
+/// beside a declaration is how declarations are set apart. Each side's lines are gone through once, whatever the
+/// declarations nest.
 /// </remarks>
 internal static class CodeUntoldLines
 {
@@ -44,7 +45,7 @@ internal static class CodeUntoldLines
     private static bool[] Held(IReadOnlyList<ExtractNode> nodes, IReadOnlyList<string> lines, HashSet<string> told)
     {
         var telling = new HashSet<ExtractNode>(nodes.Where(node => told.Contains(node.Id.Whole())), ReferenceEqualityComparer.Instance);
-        var innermost = Innermost(nodes, lines.Count);
+        var innermost = CodeHeldLines.Innermost(nodes, lines.Count);
         var held = new bool[lines.Count + 1];
 
         for (var line = 1; line <= lines.Count; line++)
@@ -74,32 +75,5 @@ internal static class CodeUntoldLines
         }
 
         return held;
-    }
-
-    /// <summary>
-    /// For each line of one side, from 1: the innermost of <paramref name="nodes"/> that spans it, or null where none does.
-    /// </summary>
-    private static ExtractNode?[] Innermost(IReadOnlyList<ExtractNode> nodes, int lines)
-    {
-        var innermost = new ExtractNode?[lines + 1];
-        var opening = new Queue<ExtractNode>(nodes.OrderBy(node => node.Start).ThenByDescending(node => node.End));
-        var open = new Stack<ExtractNode>();
-
-        for (var line = 1; line <= lines; line++)
-        {
-            while (opening.Count > 0 && opening.Peek().Start <= line)
-            {
-                open.Push(opening.Dequeue());
-            }
-
-            while (open.Count > 0 && open.Peek().End < line)
-            {
-                open.Pop();
-            }
-
-            innermost[line] = open.Count > 0 ? open.Peek() : null;
-        }
-
-        return innermost;
     }
 }

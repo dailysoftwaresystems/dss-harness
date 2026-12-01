@@ -1,0 +1,867 @@
+using System.Text.Json.Nodes;
+using DssHarness.Core.Orchestration;
+using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
+using DssHarness.Core.Runners;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// Which work item each instance of a run carries, where a group is opened again in the place of an earlier visit of it -
+/// by a retry, a resume, a redirect or a raise made again, in the group itself or one around it: what each of its items
+/// carries on is told by its whole value among the items of the visit whose place it took, and by nothing else; what
+/// cannot be told is one item, whose changes nobody is known to have made; and so is what an earlier release recorded.
+/// </summary>
+public sealed class FlowItemsTests
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    /// <summary>
+    /// A work item whose group is opened again - by a retry, by a resume of a failure that stopped the run, by one after a
+    /// crash right after that retry was recorded, or by a redirect - is the same item: what it changed holds what its
+    /// first agent folded, and what that agent still holds - or, sent back by a redirect, what its deletion folded - though
+    /// its second changed something else, with nothing in doubt and all of it known to be its own.
+    /// </summary>
+    [Theory]
+    [InlineData("retry")]
+    [InlineData("resume")]
+    [InlineData("crash")]
+    [InlineData("redirect")]
+    public async Task AnItemWhoseGroupIsOpenedAgain_KeepsWhatItChangedBefore(string how)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var definition = Parse($$"""
+            name: flow
+            steps:
+              - name: plan
+                type: orient
+              - name: items
+                dependsOn: [plan]
+                forEach: plan.items
+            {{(how == "retry" ? "    onFailure: pause" : "    onFailure: stop")}}
+                steps:
+                  - name: make
+                    type: create-agent
+                    agent: builder
+                  - name: fold
+                    type: fold
+                    of: make
+                    dependsOn: [make]
+                  - name: verify
+                    type: build
+                    dependsOn: [fold]
+            {{(how == "redirect" ? "      - {name: close, type: delete-agent, of: make, dependsOn: [verify]}" : string.Empty)}}
+              - name: check
+                type: build
+                dependsOn: [items]
+              - name: back
+                type: orient
+                on: {step: check, outcome: failure}
+                then: items
+            """);
+        var asked = new List<ItemOwnChanges>();
+        var failed = false;
+        var runner = new Runner()
+            .On("plan", _ => Task.FromResult(Planned(new JsonObject { ["name"] = "one" })))
+            .On("make", async run =>
+            {
+                var worktree = await kit.CreateAgentAsync(run.Made!.Name);
+
+                // The second agent finds what the first folded, and changes another file.
+                OrchestrationKit.Write(worktree, run.Instance == "items[0].make" ? "a.txt" : "b.txt", "changed\n");
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            })
+            .On("fold", async run =>
+            {
+                var folded = await new ItemSteps(kit).Folding().RunAsync(run, Token);
+
+                if (run.Instance == "items[0].fold")
+                {
+                    OrchestrationKit.Write(kit.Worktree(run.WorksIn!), "docs/x.md", "not folded\n");
+                }
+
+                return folded;
+            })
+
+            // A run goes back only once each agent made since is closed, which folds what it still holds.
+            .On("close", run => new ItemSteps(kit).Deleting().RunAsync(run, Token))
+            .On(how == "redirect" ? "check" : "verify", _ => Task.FromResult(!failed && (failed = true) ? Red : Green))
+            .On(how == "redirect" ? "verify" : "check", _ => Task.FromResult(Green))
+            .Before("verify", async run => asked.Add(await new ItemSteps(kit).ChangesAsync(run.Instance, sides: true)));
+        var place = new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, definition) { StartTree = TreeDirectories.Of("start", []) };
+
+        FlowCoordinator Over(IFlowRecords records, bool resumes)
+            => TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, place: place, resume: resumes ? ResumeOf(kit.Harness, kit.Layout, definition) : null);
+
+        FlowRunRecords Records() => new(kit.Harness.FileSystem, kit.Harness.OrchestrationStore, kit.Layout, FlowRunContext.Of(OrchestrationKit.Orchestrator, definition));
+
+        FlowSessionEnd end;
+
+        using (var records = Records())
+        {
+            var first = Over(records, resumes: false);
+            end = await first.RunAsync(Token).WaitAsync(Bound, Token);
+
+            if (how == "retry")
+            {
+                Assert.Equal(FlowRunStatus.Paused, end.Status);
+                Assert.True(first.TryAnswer(Assert.Single(first.OpenQuestions).Id, "retry", out _));
+                end = await first.RunAsync(Token).WaitAsync(Bound, Token);
+            }
+        }
+
+        if (how == "crash")
+        {
+            Assert.Equal(FlowRunStatus.Failed, end.Status);
+            var settling = false;
+
+            // The retry the resume makes is written, and the process ends there: the visit it opens is never drawn.
+            using (var cut = Records())
+            {
+                var cutting = new CrashingRecords(cut, _ => false, picksStep: (instance, _) => settling && instance == "items");
+                var second = TestAdvice.Coordinator(definition, new Runner(), new RunnerFacts(), new JumpingClock(), records: cutting, place: place, resume: ResumeOf(kit.Harness, kit.Layout, definition));
+                settling = true;
+                _ = await second.RunAsync(Token).WaitAsync(Bound, Token);
+                Assert.True(cutting.Ended);
+            }
+
+            Assert.True(kit.Harness.OrchestrationStore.ReadFlow(kit.Layout)!.Steps.Single(step => step.Instance == "items").Retried);
+        }
+
+        if (how is "resume" or "crash")
+        {
+            using var records = Records();
+            end = await Over(records, resumes: true).RunAsync(Token).WaitAsync(Bound, Token);
+        }
+
+        Assert.True(FlowRunStatus.Done == end.Status, $"{end.Summary}: {string.Join("; ", end.OpenQuestions.Select(question => question.Problem))}");
+
+        var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.Layout)!;
+        Assert.Equal(("items", "items[0]"), (Step(flow, "items+2").InPlaceOf, Step(flow, "items+2[0]").CarriesOn));
+
+        Assert.Equal(2, asked.Count);
+        Assert.All(asked, changes => Assert.Equal(("items[0]", 0), (changes.Item, changes.Doubts.Count)));
+        Assert.Equal(["a.txt", "docs/x.md"], asked[0].Files.Select(file => file.Path));
+        Assert.Equal(["a.txt", "b.txt", "docs/x.md"], asked[1].Files.Select(file => file.Path).Order(StringComparer.Ordinal));
+        Assert.Equal(["a.txt", "b.txt", "docs/x.md"], asked[1].Sides.Select(side => side.Path).Order(StringComparer.Ordinal));
+        Assert.All(asked[1].Files, file => Assert.True(file.OwnerKnown, file.Path));
+        Assert.All(asked[1].Sides, side => Assert.True(side.OwnerKnown, side.Path));
+    }
+
+    /// <summary>
+    /// What an item of a visit that took another's place carries on is the one earlier item of its whole value, wherever
+    /// either stands in its list and whatever is named alike: one whose value changed may be any earlier item that began
+    /// and is none of those, and is one item with them, whose owner is not known. Where each earlier item is found again,
+    /// any other is its own, though it is named as one of them is.
+    /// </summary>
+    [Fact]
+    public async Task AnItemCarriesOnTheOneOfItsWholeValue_AndOneThatCannotBeTold_IsOneItemWithAllItMayBe()
+    {
+        JsonObject[][] lists =
+        [
+            [Item("one", "1"), Item("two", "2"), Item("three", "3"), Item("four", "4")],
+
+            // In another order; three and four are done differently, and a second item is named one.
+            [Item("two", "2"), Item("one", "1"), Item("four", "4, done differently"), Item("one", "new")],
+
+            // All of the last are found again, and one more is named two.
+            [Item("one", "new"), Item("two", "more"), Item("four", "4, done differently"), Item("one", "1"), Item("two", "2")],
+        ];
+        var flow = await AgainAsync(lists, "then: plan", """
+                steps:
+                  - name: work
+                    type: orient
+            """);
+        var items = FlowItems.Of(flow);
+
+        Assert.Equal(
+            [
+                ("items[0]", null, "items[0]", true),
+                ("items[1]", null, "items[1]", true),
+                ("items[2]", null, "items[2]", false),
+                ("items[3]", null, "items[2]", false),
+                ("items+2[0]", "items[1]", "items[1]", true),
+                ("items+2[1]", "items[0]", "items[0]", true),
+                ("items+2[2]", null, "items[2]", false),
+                ("items+2[3]", null, "items[2]", false),
+                ("items+3[0]", "items+2[3]", "items[2]", false),
+                ("items+3[1]", "items+3[1]", "items+3[1]", true),
+                ("items+3[2]", "items+2[2]", "items[2]", false),
+                ("items+3[3]", "items+2[1]", "items[0]", true),
+                ("items+3[4]", "items+2[0]", "items[1]", true),
+            ],
+            ItemsOf(flow).Select(item => (item.Instance, item.CarriesOn, items.ItemOf(item.Instance), items.OwnerNamed(item.Instance) is not null)));
+        Assert.Equal((null, "items", "items+2"), (Step(flow, "items").InPlaceOf, Step(flow, "items+2").InPlaceOf, Step(flow, "items+3").InPlaceOf));
+
+        // What each is known to be a step of, which is all that counts as its own: its item, or its instance alone.
+        Assert.Equal(
+            ("items[0]", "items+2[2]", "items[2]", "plan"),
+            (items.KnownItemOf("items+3[3].work"), items.KnownItemOf("items+2[2].work"), items.KnownItemOf("items[2].work"), items.KnownItemOf("plan")));
+    }
+
+    /// <summary>
+    /// Two earlier items of one value cannot be told apart, nor can two opened for one: each that may be either is one
+    /// item with both. And an earlier item no step of which began is nobody's work, so what took its place is its own.
+    /// </summary>
+    [Fact]
+    public async Task ItemsOfOneValueAreNotToldApart_AndOneThatNeverBeganIsCarriedOnByNothing()
+    {
+        var alike = await AgainAsync([[Item("one", "1"), Item("one", "1"), Item("two", "2")], [Item("one", "1"), Item("two", "2"), Item("two", "2")]], "then: plan", """
+                steps:
+                  - name: work
+                    type: orient
+            """);
+        var items = FlowItems.Of(alike);
+
+        Assert.Equal(
+            [("items+2[0]", null, "items[0]"), ("items+2[1]", null, "items[0]"), ("items+2[2]", null, "items[0]")],
+            ItemsOf(alike).Skip(3).Select(item => (item.Instance, item.CarriesOn, items.ItemOf(item.Instance))));
+        Assert.Equal("items[0]", items.ItemOf("items[2]"));
+        Assert.All(ItemsOf(alike), item => Assert.Null(items.OwnerNamed(item.Instance)));
+
+        var never = await AgainAsync([[Item("one", "1"), Item("two", "2")], [Item("one", "other"), Item("three", "3")]], "then: plan", """
+                steps:
+                  - name: work
+                    type: orient
+                    when: item.value != '1' && item.value != '2'
+            """);
+        items = FlowItems.Of(never);
+
+        Assert.Equal(
+            [("items+2[0]", "items+2[0]", "items+2[0]"), ("items+2[1]", "items+2[1]", "items+2[1]")],
+            ItemsOf(never).Skip(2).Select(item => (item.Instance, item.CarriesOn, items.OwnerNamed(item.Instance))));
+    }
+
+    /// <summary>
+    /// A visit that opened no item passes on the place it took: what the next opens carries on the items of the visit
+    /// before it, the same where the group around it is what opened nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AVisitThatOpenedNothing_PassesOnThePlaceItTook(bool around)
+    {
+        JsonObject[]?[] lists = [[Item("one", "1")], null, [Item("one", "1")]];
+        var flow = await AgainAsync(
+            lists,
+            "then: plan",
+            """
+                steps:
+                  - name: work
+                    type: orient
+            """,
+            around);
+        var (group, inner) = around ? ("phase", ".items") : ("items", string.Empty);
+
+        Assert.Equal((group, $"{group}+2"), (Step(flow, $"{group}+2").InPlaceOf, Step(flow, $"{group}+3").InPlaceOf));
+        Assert.Equal([$"{group}{inner}[0]", $"{group}+3{inner}[0]"], ItemsOf(flow).Select(item => item.Instance));
+        Assert.Equal($"{group}{inner}[0]", Step(flow, $"{group}+3{inner}[0]").CarriesOn);
+        Assert.Equal($"{group}{inner}[0]", FlowItems.Of(flow).OwnerNamed($"{group}+3{inner}[0]"));
+    }
+
+    /// <summary>
+    /// Where the group around one that expands items is opened again, the items inside carry on those of the group there
+    /// before - a block's, and, of an item's own forEach, those of the item it carries on and of no other: where which
+    /// item that is cannot be told, they may be those of any it may be, and are told by nothing. A round of a repeat that
+    /// begins again may be any round before it.
+    /// </summary>
+    [Fact]
+    public async Task ItemsInsideAGroupOpenedAgain_CarryOnThoseThatWereThereBefore()
+    {
+        var block = await AgainAsync([[Item("one", "1"), Item("two", "2")], [Item("two", "2"), Item("one", "1")]], "then: plan", """
+                steps:
+                  - name: work
+                    type: orient
+            """, around: true);
+
+        Assert.Equal(
+            [("phase+2.items[0]", "phase.items[1]"), ("phase+2.items[1]", "phase.items[0]")],
+            ItemsOf(block).Skip(2).Select(item => (item.Instance, item.CarriesOn)));
+        Assert.Equal((null, "phase"), (Step(block, "phase+2.items").InPlaceOf, Step(block, "phase+2").InPlaceOf));
+
+        JsonObject[] parts = [Item("left", "l"), Item("right", "r")];
+        var nested = await AgainAsync(
+            [
+                [With("one", "1", parts), With("two", "2", parts), With("three", "3", parts)],
+                [With("two", "2", parts), With("one", "1", parts), With("three", "3, done differently", parts)],
+            ],
+            "then: plan",
+            """
+                steps:
+                  - name: parts
+                    forEach: item.parts
+                    steps:
+                      - name: work
+                        type: orient
+            """);
+        var items = FlowItems.Of(nested);
+
+        Assert.Equal(
+            [
+                ("items+2[0].parts[0]", "items[1].parts[0]", "items[1].parts[0]"),
+                ("items+2[0].parts[1]", "items[1].parts[1]", "items[1].parts[1]"),
+                ("items+2[1].parts[0]", "items[0].parts[0]", "items[0].parts[0]"),
+                ("items+2[1].parts[1]", "items[0].parts[1]", "items[0].parts[1]"),
+                ("items+2[2].parts[0]", null, null),
+                ("items+2[2].parts[1]", null, null),
+            ],
+            ItemsOf(nested).Where(item => item.Instance.StartsWith("items+2", StringComparison.Ordinal) && item.Instance.Contains(".parts[", StringComparison.Ordinal))
+                .OrderBy(item => item.Instance, StringComparer.Ordinal)
+                .Select(item => (item.Instance, item.CarriesOn, items.OwnerNamed(item.Instance))));
+        Assert.Equal(("items[2].parts[0]", "items[2].parts[1]"), (items.ItemOf("items+2[2].parts[0]"), items.ItemOf("items+2[2].parts[1]")));
+        Assert.Null(items.OwnerNamed("items[2].parts[0]"));
+
+        var rounds = await AgainAsync(
+            [[Item("one", "1"), Item("two", "2")], [Item("one", "1"), Item("three", "3")]],
+            "then: plan",
+            """
+                steps:
+                  - name: work
+                    type: orient
+            """,
+            around: true,
+            repeat: 2);
+        items = FlowItems.Of(rounds);
+
+        // Each round made two items, and the rounds of the first visit hold the same two values each.
+        Assert.Equal(["phase#1.items[0]", "phase#1.items[1]", "phase#2.items[0]", "phase#2.items[1]"], ItemsOf(rounds).Take(4).Select(item => item.Instance));
+        Assert.All(ItemsOf(rounds).Skip(4), item => Assert.Equal((null, "phase#1.items[0]", null), (item.CarriesOn, items.ItemOf(item.Instance), items.OwnerNamed(item.Instance))));
+    }
+
+    /// <summary>
+    /// A handler's and a recovery's group raised anew is new work: its items are their own, though of the same value. One
+    /// raised again for the ending it was raised for - a retry of it - carries on the items of the visit that failed.
+    /// </summary>
+    [Theory]
+    [InlineData("handler")]
+    [InlineData("recovery")]
+    public async Task ItemsOfARaiseMadeAgain_CarryOnThoseOfTheOneThatFailed_AndThoseOfANewOneDoNot(string raised)
+    {
+        using var temp = new TempDirectory();
+        var group = raised == "handler" ? "fix" : "recover";
+        var definition = Parse(raised == "handler"
+            ? """
+                name: flow
+                steps:
+                  - name: plan
+                    type: orient
+                  - name: build
+                    type: build
+                    dependsOn: [plan]
+                  - name: fix
+                    on: {step: build, outcome: failure}
+                    then: build
+                    maxVisits: 9
+                    onFailure: pause
+                    steps:
+                      - name: remedies
+                        forEach: plan.items
+                        steps:
+                          - name: work
+                            type: orient
+                      - name: fixed
+                        type: build
+                        dependsOn: [remedies]
+                """
+            : """
+                name: flow
+                recover:
+                  onSuccess: failed-step
+                  onFailure: pause
+                  maxVisits: 9
+                  steps:
+                    - name: remedies
+                      forEach: plan.items
+                      steps:
+                        - name: work
+                          type: orient
+                    - name: fixed
+                      type: build
+                      dependsOn: [remedies]
+                steps:
+                  - name: plan
+                    type: orient
+                  - name: build
+                    type: build
+                    dependsOn: [plan]
+                    onFailure: recover
+                """);
+        var builds = 0;
+        var fixes = 0;
+        var runner = new Runner()
+            .On("plan", _ => Task.FromResult(Planned(Item("one", "1"))))
+            .On("build", _ => Task.FromResult(++builds < 3 ? Red : Green))
+            .On("fixed", _ => Task.FromResult(++fixes == 1 ? Red : Green));
+        var (harness, layout) = RunIn(temp.Path);
+
+        using (var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
+            var end = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+
+            Assert.Equal(FlowRunStatus.Paused, end.Status);
+            Assert.True(coordinator.TryAnswer(Assert.Single(coordinator.OpenQuestions).Id, "retry", out _));
+            end = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+        }
+
+        var flow = harness.OrchestrationStore.ReadFlow(layout)!;
+        var items = FlowItems.Of(flow);
+
+        Assert.Equal((null, group, $"{group}+3"), (Step(flow, group).InPlaceOf, Step(flow, $"{group}+2").InPlaceOf, Step(flow, $"{group}+3").InPlaceOf));
+        Assert.Equal(
+            [
+                ($"{group}.remedies[0]", null, $"{group}.remedies[0]"),
+                ($"{group}+2.remedies[0]", $"{group}.remedies[0]", $"{group}.remedies[0]"),
+                ($"{group}+3.remedies[0]", null, $"{group}+3.remedies[0]"),
+            ],
+            ItemsOf(flow).Select(item => (item.Instance, item.CarriesOn, items.OwnerNamed(item.Instance))));
+    }
+
+    /// <summary>
+    /// A handler's and a recovery's group that an earlier release raised says whose place it took no more than its attempt
+    /// did: one raised by the same ending as one before is one item with it, whose owner is not known - where no attempt
+    /// is named, only one that failed was raised again - and one raised by any other ending is new work.
+    /// </summary>
+    [Fact]
+    public void AnEarlierReleasesRaise_IsOfTheSameItems_OnlyWhereTheSameEndingMayHaveRaisedBoth()
+    {
+        static FlowStepRecord Raised(string visit, string by, int? attempt, string state = "Done")
+            => new(visit, "fix", true, state, 1, FlowInstanceId.VisitOf(visit), [], [], RaisedBy: by, RaisedByAttempt: attempt);
+
+        static FlowStepRecord[] Opened(FlowStepRecord visit) => [visit, Loop($"{visit.Instance}.remedies"), Of($"{visit.Instance}.remedies[0]", Item("one", "1")), Worked($"{visit.Instance}.remedies[0]")];
+
+        var items = FlowItems.Of(Flow(
+        [
+            .. Opened(Raised("fix", "build", 1)),
+            .. Opened(Raised("fix+2", "test", 1)),
+            .. Opened(Raised("fix+3", "build", 1)),
+            .. Opened(Raised("fix+4", "build", 2, "Failed")),
+            .. Opened(Raised("fix+5", "build", null)),
+            .. Opened(Raised("fix+6", "build", null)),
+        ]));
+
+        Assert.Equal(
+            [("fix", null), ("fix+2", "fix+2"), ("fix", null), ("fix+4", null), ("fix+4", null), ("fix+6", "fix+6")],
+            new[] { "fix", "fix+2", "fix+3", "fix+4", "fix+5", "fix+6" }.Select(visit =>
+                (items.ItemOf($"{visit}.remedies[0]")!.Split('.')[0], items.OwnerNamed($"{visit}.remedies[0]")?.Split('.')[0])));
+    }
+
+    /// <summary>
+    /// An earlier release said which visit it left or retried, and never whose place the next took, nor which item of it
+    /// each of its own carries on: each is told as the engine tells it, and nobody is known to have made its changes. A
+    /// round such a release added for plan updates alone took no place, so the items it was owed are told as their pieces
+    /// tell them, and never as those of the round before.
+    /// </summary>
+    [Fact]
+    public void AnEarlierReleasesGroupOpenedAgain_IsOfTheSameItems_WhoseOwnerIsNotKnown()
+    {
+        static FlowStepRecord[] Worked(string item, JsonObject value, string? pieceOf = null) => [Of(item, value) with { PieceOf = pieceOf }, FlowItemsTests.Worked(item)];
+
+        foreach (var left in new[] { Loop("items") with { Retried = true }, Loop("items") with { LeftBy = "back" } })
+        {
+            var items = FlowItems.Of(Flow(
+            [
+                left,
+                .. Worked("items[0]", Item("one", "1")),
+                .. Worked("items[1]", Item("two", "2")),
+                Loop("items+2"),
+                .. Worked("items+2[0]", Item("two", "2")),
+                .. Worked("items+2[1]", Item("one", "changed"), "u1"),
+                .. Worked("items+2[2]", Item("named otherwise", "changed"), "u1"),
+            ]));
+
+            Assert.Equal(("items[1]", "items[0]", "items[0]"), (items.ItemOf("items+2[0]"), items.ItemOf("items+2[1]"), items.ItemOf("items+2[2]")));
+            Assert.Equal((null, null, null, null), (items.OwnerNamed("items[0]"), items.OwnerNamed("items[1]"), items.OwnerNamed("items+2[0]"), items.OwnerNamed("items+2[1]")));
+        }
+
+        // So is one in a block opened again, whose first visit there took the place of the first before it.
+        var inside = FlowItems.Of(Flow(
+        [
+            Loop("phase") with { Retried = true },
+            Loop("phase.items"),
+            .. Worked("phase.items[0]", Item("one", "1")),
+            Loop("phase+2"),
+            Loop("phase+2.items"),
+            .. Worked("phase+2.items[0]", Item("named otherwise", "changed"), "u1"),
+        ]));
+
+        Assert.Equal(("phase.items[0]", null), (inside.ItemOf("phase+2.items[0]"), inside.OwnerNamed("phase.items[0]")));
+
+        // An item began where only a step of an item inside it did; one that never did is nobody's work to carry on.
+        var began = FlowItems.Of(Flow(
+        [
+            Loop("items") with { Retried = true },
+            Of("items[0]", Item("one", "1")),
+            Loop("items[0].parts"),
+            .. Worked("items[0].parts[0]", Item("left", "l")),
+            Of("items[1]", Item("two", "2")),
+            Loop("items+2"),
+            .. Worked("items+2[0]", Item("three", "3")),
+        ]));
+
+        Assert.Equal(("items[0]", null, "items[1]"), (began.ItemOf("items+2[0]"), began.OwnerNamed("items[0]"), began.OwnerNamed("items[1]")));
+
+        var never = FlowItems.Of(Flow([Loop("items") with { Retried = true }, Of("items[0]", Item("one", "1")), Loop("items+2"), .. Worked("items+2[0]", Item("three", "3"))]));
+
+        Assert.Equal(("items+2[0]", "items[0]"), (never.OwnerNamed("items+2[0]"), never.OwnerNamed("items[0]")));
+
+        // One added for two pieces: the first is named as an item before is, and the second as none. An item its own list
+        // opened there may have been there before all the same.
+        var added = FlowItems.Of(Flow(
+        [
+            Loop("items"),
+            .. Worked("items[0]", Item("one", "1")),
+            .. Worked("items[1]", Item("two", "2")),
+            Loop("items+2"),
+            .. Worked("items+2[0]", Item("one", "changed"), "u1"),
+            .. Worked("items+2[1]", Item("three", "3"), "u1"),
+        ]));
+
+        Assert.Equal(("items[0]", "items+2[1]"), (added.ItemOf("items+2[0]"), added.OwnerNamed("items+2[1]")));
+        Assert.Equal((null, "items[1]"), (added.OwnerNamed("items[0]"), added.OwnerNamed("items[1]")));
+
+        // What one of them opened inside it may carry on what is in the item its piece may be of.
+        var parts = FlowItems.Of(Flow(
+        [
+            Loop("items"),
+            Of("items[0]", Item("one", "1")),
+            Loop("items[0].parts"),
+            .. Worked("items[0].parts[0]", Item("left", "l")),
+            Loop("items+2"),
+            Of("items+2[0]", Item("one", "changed")) with { PieceOf = "u1" },
+            Loop("items+2[0].parts"),
+            .. Worked("items+2[0].parts[0]", Item("left", "l")),
+        ]));
+
+        Assert.Equal(("items[0].parts[0]", null), (parts.ItemOf("items+2[0].parts[0]"), parts.OwnerNamed("items[0].parts[0]")));
+
+        var unsaid = FlowItems.Of(Flow([Loop("items"), .. Worked("items[0]", Item("one", "1")), Loop("items+2"), .. Worked("items+2[0]", Item("one", "1"))]));
+
+        Assert.Equal(("items[0]", null), (unsaid.ItemOf("items+2[0]"), unsaid.OwnerNamed("items[0]")));
+
+        // The engine said that one took no place: what it opened is its own, though nothing else is different.
+        var said = FlowItems.Of(Flow([Loop("items"), .. Worked("items[0]", Item("one", "1")), Loop("items+2") with { InPlaceOf = "items+2" }, .. Worked("items+2[0]", Item("one", "1"))]));
+
+        Assert.Equal(("items+2[0]", "items[0]"), (said.OwnerNamed("items+2[0]"), said.OwnerNamed("items[0]")));
+    }
+
+    /// <summary>
+    /// An item of a visit that may have taken the place of any of several is told among the items of them all, and leaves
+    /// none of those to itself: each round of a repeat that begins again may be any before it, so one whose value none
+    /// holds may be any item of any of them, whichever another of its own round is.
+    /// </summary>
+    [Fact]
+    public void AnItemOfARoundThatBeginsAgain_MayBeAnyItemOfAnyRoundBeforeIt()
+    {
+        FlowStepRecord[] Round(string visit, int round, params JsonObject[] items) =>
+        [
+            new($"{visit}#{round}", "phase", true, "Done", 1, FlowInstanceId.VisitOf(visit), [], [], Iteration: round),
+            Loop($"{visit}#{round}.items"),
+            .. items.SelectMany((item, at) => new[] { Of($"{visit}#{round}.items[{at}]", item), Worked($"{visit}#{round}.items[{at}]") }),
+        ];
+
+        var items = FlowItems.Of(Flow(
+        [
+            Loop("phase"),
+            .. Round("phase", 1, Item("one", "1")),
+            .. Round("phase", 2, Item("two", "2")),
+            Loop("phase+2") with { InPlaceOf = "phase" },
+            .. Round("phase+2", 1, Item("one", "1"), Item("three", "3")),
+        ]));
+
+        Assert.Equal(
+            ("phase#1.items[0]", "phase#1.items[0]", "phase#1.items[0]", "phase#1.items[0]"),
+            (items.ItemOf("phase#1.items[0]"), items.ItemOf("phase#2.items[0]"), items.ItemOf("phase+2#1.items[0]"), items.ItemOf("phase+2#1.items[1]")));
+        Assert.Null(items.OwnerNamed("phase#1.items[0]"));
+    }
+
+    /// <summary>
+    /// Inside a group opened again, only the visits that stood when it was are taken the place of, so an item one of them
+    /// left behind is no item of theirs; and what an ending raises there is new work, whatever it is raised in.
+    /// </summary>
+    [Fact]
+    public void InsideAGroupOpenedAgain_OnlyTheVisitsThatStoodAreTakenThePlaceOf_AndARaiseIsNew()
+    {
+        var items = FlowItems.Of(Flow(
+        [
+            Loop("phase"),
+            Loop("phase.items"),
+            Of("phase.items[0]", Item("one", "1")),
+            Worked("phase.items[0]"),
+            Of("phase.items[1]", Item("two", "2")),
+            Worked("phase.items[1]"),
+            Loop("phase.items+2") with { InPlaceOf = "phase.items" },
+            Of("phase.items+2[0]", Item("one", "1")) with { CarriesOn = "phase.items[0]" },
+            Worked("phase.items+2[0]"),
+            Loop("phase.fix") with { RaisedBy = "phase.build", RaisedByAttempt = 1 },
+            Loop("phase.fix.remedies"),
+            Of("phase.fix.remedies[0]", Item("remedy", "r")),
+            Worked("phase.fix.remedies[0]"),
+            Loop("phase+2") with { InPlaceOf = "phase" },
+            Loop("phase+2.items"),
+            Of("phase+2.items[0]", Item("two", "2")) with { CarriesOn = "phase+2.items[0]" },
+            Worked("phase+2.items[0]"),
+            Of("phase+2.items[1]", Item("one", "1")),
+            Worked("phase+2.items[1]"),
+            Loop("phase+2.fix") with { RaisedBy = "phase+2.build", RaisedByAttempt = 1 },
+            Loop("phase+2.fix.remedies"),
+            Of("phase+2.fix.remedies[0]", Item("remedy", "r")),
+            Worked("phase+2.fix.remedies[0]"),
+        ]));
+
+        Assert.Equal(("phase.items[1]", "phase+2.items[0]"), (items.OwnerNamed("phase.items[1]"), items.OwnerNamed("phase+2.items[0]")));
+        Assert.Equal(("phase.items[0]", null), (items.ItemOf("phase+2.items[1]"), items.OwnerNamed("phase.items[0]")));
+        Assert.Equal(("phase.fix.remedies[0]", "phase+2.fix.remedies[0]"), (items.OwnerNamed("phase.fix.remedies[0]"), items.OwnerNamed("phase+2.fix.remedies[0]")));
+
+        // Told to the engine alike: the items of the visit that stood, and none of the one it took the place of.
+        var places = new FlowPlaces(Found(
+            new("phase"), new("phase.items"), new("phase.items[0]"), new("phase.items+2") { InPlaceOf = "phase.items" }, new("phase.items+2[0]"),
+            new("phase+2") { InPlaceOf = "phase" }, new("phase+2.items")));
+
+        Assert.Equal((true, "phase.items+2[0]"), (places.ItemsBefore("phase+2.items").Told, Assert.Single(places.ItemsBefore("phase+2.items").Ids)));
+    }
+
+    /// <summary>
+    /// Whose items a visit's carry on is told only where each place on the way to them is: not past a visit that opened
+    /// none and whose own place an earlier release never said, nor inside an item such a release gave a piece of a plan
+    /// update, which may be another's too.
+    /// </summary>
+    [Fact]
+    public void WhoseItemsAVisitsCarryOn_IsToldOnlyWhereEachPlaceOnTheWayIs()
+    {
+        static FlowEarlier Before(string visit, params FlowItemStep[] groups) => new FlowPlaces(Found(groups)).ItemsBefore(visit);
+
+        var told = Before("items+3", new("items"), new("items[0]"), new("items+2") { InPlaceOf = "items" }, new("items+3") { InPlaceOf = "items+2" });
+        var untold = Before("items+3", new("items"), new("items[0]"), new("items+2"), new("items+3") { InPlaceOf = "items+2" });
+
+        Assert.Equal((true, "items[0]"), (told.Told, Assert.Single(told.Ids)));
+        Assert.Equal((false, "items[0]"), (untold.Told, Assert.Single(untold.Ids)));
+        Assert.Same(FlowEarlier.None, Before("items+2", new("items"), new("items[0]"), new("items+2") { InPlaceOf = "items+2" }));
+        Assert.Same(FlowEarlier.None, Before("items[0].parts", new("items"), new("items[0]"), new("items[0].parts")));
+        Assert.False(Before("items[0].parts", new("items"), new("items[0]") { PieceOf = "u1" }, new("items[0].parts")).Told);
+    }
+
+    /// <summary>
+    /// What an item carries on is told by its value among the earlier items no other is known to carry on, as the newest
+    /// instance of the one that is: an item carried on under another value is one item of both, so two opened with one
+    /// each are not told apart. Where others may have taken the same place, what one carries on is left to any other too.
+    /// </summary>
+    [Fact]
+    public void WhatAnItemCarriesOn_IsTheNewestInstanceOfTheOneEarlierItemOfItsValue()
+    {
+        static FlowItemStep Opened(string instance, string value) => new(instance) { Value = () => Item("one", value), Began = true };
+
+        var earlier = new FlowEarlierItems([Opened("a[0]", "1"), Opened("a[1]", "2"), Opened("a[2]", "1, done again") with { CarriesOn = "a[0]" }]);
+
+        string Carried(string[] values, string[]? carried = null, bool alone = true)
+            => string.Join("; ", earlier.CarriedBy([.. values.Select((value, at) => Opened($"b[{at}]", value))], carried ?? [], alone)
+                .OrderBy(item => item.Key, StringComparer.Ordinal)
+                .Select(item => item.Value.One ?? $"any of {string.Join(", ", item.Value.Any)}"));
+
+        Assert.Equal("a[2]", Carried(["1"]));
+        Assert.Equal("a[2]; a[1]", Carried(["1, done again", "2"]));
+        Assert.Equal("any of a[2], a[1]; any of a[2], a[1]", Carried(["1", "1, done again"]));
+        Assert.Equal("a[1]; any of a[2]", Carried(["2", "another"]));
+        Assert.Equal("a[1]; any of a[2], a[1]", Carried(["2", "another"], alone: false));
+        Assert.Equal("any of a[2]", Carried(["2"], ["a[1]"]));
+        Assert.Equal("a[1]", Carried(["2"], ["a[1]"], alone: false));
+    }
+
+    /// <summary>
+    /// An item that cannot be told, given a piece of a plan update after, is still told by nothing: its name, which an
+    /// earlier release alone leaves it to, says nothing of it.
+    /// </summary>
+    [Fact]
+    public void AnItemThatCannotBeTold_GivenAPieceAfter_IsNeverToldByItsName()
+    {
+        var items = FlowItems.Of(Flow(
+        [
+            Loop("rounds") with { Step = "rounds" },
+            new("rounds#1", "rounds", true, "Done", 1, 1, [], [], Iteration: 1),
+            Loop("rounds#1.items"),
+            Of("rounds#1.items[0]", Item("one", "older")),
+            Worked("rounds#1.items[0]"),
+            new("rounds#2", "rounds", true, "Done", 1, 1, [], [], Iteration: 2),
+            Loop("rounds#2.items"),
+            Of("rounds#2.items[0]", Item("two", "2")),
+            Worked("rounds#2.items[0]"),
+            Loop("rounds#2.items+2") with { InPlaceOf = "rounds#2.items" },
+            Of("rounds#2.items+2[0]", Item("one", "new")) with { PieceOf = "u1" },
+            Worked("rounds#2.items+2[0]"),
+        ]));
+
+        Assert.Equal(("rounds#1.items[0]", "rounds#2.items[0]", null), (items.OwnerNamed("rounds#1.items[0]"), items.ItemOf("rounds#2.items+2[0]"), items.OwnerNamed("rounds#2.items[0]")));
+    }
+
+    /// <summary>
+    /// What an item is known to have done counts as its own whichever instance carried it: the sweep of its own arms takes
+    /// its newest commit, though an earlier instance's step folded it, and one of an item that may be it is taken too. A
+    /// commit counts as its own touch of a home only where it is known to be.
+    /// </summary>
+    [Fact]
+    public void AnItemsCommits_AreThoseOfEveryInstanceThatCarriesIt()
+    {
+        static FlowFoldEntry Fold(string id, string instance) => new(id, instance, 1, "fold", "a1", FlowFoldEntry.Applied, DateTimeOffset.UnixEpoch, [], [], DateTimeOffset.UnixEpoch);
+
+        static FlowCommitEntry Commit(string id, string state, string? sha, params string[] folds)
+            => new(id, "checkpoint", 1, state, null, [new FlowCommitPath("a.txt", null)], folds, DateTimeOffset.UnixEpoch, state == FlowCommitEntry.Staged ? null : DateTimeOffset.UnixEpoch, sha);
+
+        var ledger = new FlowFoldLedgerFile(1, "r1", [Fold("f1", "items[0].fold"), Fold("f2", "items[1].fold"), Fold("f3", "items+2[0].fold")])
+        {
+            Commits =
+            [
+                Commit("c1", FlowCommitEntry.Committed, "aaa", "f1"),
+                Commit("c2", FlowCommitEntry.Committed, "bbb", "f2"),
+                Commit("c3", FlowCommitEntry.Staged, null, "f3"),
+            ],
+        };
+
+        Assert.Equal(["aaa"], FoldLedger.CommitsOf(ledger, step => step is "items[0].fold" or "items+2[0].fold"));
+        Assert.Equal(["aaa", "bbb"], FoldLedger.CommitsOf(ledger, _ => true));
+        Assert.Empty(FoldLedger.CommitsOf(ledger, step => step == "items+2[0].fold"));
+        Assert.Empty(FoldLedger.CommitsOf(null, _ => true));
+    }
+
+    /// <summary>
+    /// A run whose group <c>items</c> - in a block, or a repeat, named <c>phase</c> where <paramref name="around"/> says so -
+    /// expands each of <paramref name="lists"/> in turn, sent back by <paramref name="then"/> until the last: what its
+    /// records hold. A null list is one that cannot be expanded: the group fails, the run goes on, and is sent back as of any other.
+    /// </summary>
+    private static async Task<FlowFile> AgainAsync(JsonObject[]?[] lists, string then, string steps, bool around = false, int repeat = 0)
+    {
+        using var temp = new TempDirectory();
+
+        // What it holds is given as deep as it stands in a group of the file's own steps.
+        var group = $"""
+            - name: items
+            {(around ? string.Empty : "  dependsOn: [plan]")}
+              forEach: plan.items
+              onFailure: continue
+            {string.Join('\n', steps.Split('\n').Select(line => line[2..]))}
+            """;
+        var phase = around
+            ? $"""
+                - name: phase
+                  dependsOn: [plan]
+                {(repeat > 0 ? $"  repeat: {{until: iteration == {repeat}, maxIterations: 9}}" : string.Empty)}
+                  steps:
+                {Indented(group, 4)}
+                """
+            : group;
+        var definition = Parse($$"""
+            name: flow
+            steps:
+              - name: plan
+                type: orient
+            {{Indented(phase, 2)}}
+              - name: check
+                type: build
+                dependsOn: [{{(around ? "phase" : "items")}}]
+              - name: back
+                type: orient
+                on: {step: check, outcome: failure}
+                {{then}}
+                maxVisits: 9
+            """);
+        var plans = 0;
+        var runner = new Runner()
+            .On("plan", _ => Task.FromResult(lists[Math.Min(plans++, lists.Length - 1)] is { } list
+                ? Planned([.. list])
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["items"] = "no list" })))
+            .On("check", _ => Task.FromResult(plans < lists.Length ? Red : Green));
+        var (harness, layout) = RunIn(temp.Path);
+
+        using (var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
+        {
+            var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records).RunAsync(Token).WaitAsync(Bound, Token);
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+        }
+
+        return harness.OrchestrationStore.ReadFlow(layout)!;
+    }
+
+    private static string Indented(string text, int by)
+        => string.Join('\n', text.Split('\n').Where(line => line.Trim().Length > 0).Select(line => new string(' ', by) + line.TrimEnd('\r')));
+
+    private static (HarnessFactory Harness, OrchestratorLayout Layout) RunIn(string directory)
+        => (new HarnessFactory(), OrchestratorLayout.Of(new HarnessLayout(directory, directory), "r1"));
+
+    private static WorkflowDefinition Parse(string text) => WorkflowFileParser.Parse("workflows/flow/flow.yml", text);
+
+    private static FlowResumeState ResumeOf(HarnessFactory harness, OrchestratorLayout layout, WorkflowDefinition definition)
+        => new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition);
+
+    private static FlowStepResult Green => FlowStepResult.Ended(passed: true, HarnessExit.Success);
+
+    private static FlowStepResult Red => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)");
+
+    private static FlowStepResult Planned(params JsonObject[] items)
+        => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["items"] = new JsonArray([.. items.Select(item => item.DeepClone())]) });
+
+    private static JsonObject Item(string name, string value) => new() { ["name"] = name, ["value"] = value };
+
+    private static JsonObject With(string name, string value, JsonObject[] parts)
+        => new() { ["name"] = name, ["value"] = value, ["parts"] = new JsonArray([.. parts.Select(part => part.DeepClone())]) };
+
+    private static FlowStepRecord Step(FlowFile flow, string instance) => flow.Steps.Single(step => step.Instance == instance);
+
+    /// <summary>Each item's own record of <paramref name="flow"/>, in the order the run made them.</summary>
+    private static IEnumerable<FlowStepRecord> ItemsOf(FlowFile flow)
+        => flow.Steps.Where(step => step.Group && FlowInstanceId.ItemOrNone(step.Instance) == step.Instance);
+
+    private static FlowStepRecord Loop(string instance)
+        => new(instance, FlowInstanceId.PathOf(instance), true, "Done", 1, FlowInstanceId.VisitOf(instance), [], []);
+
+    private static FlowStepRecord Of(string instance, JsonObject item)
+        => new(instance, FlowInstanceId.PathOf(instance), true, "Done", 1, 1, [], [], Item: item, Index: 0);
+
+    private static FlowStepRecord Worked(string item)
+        => new($"{item}.work", FlowInstanceId.PathOf($"{item}.work"), false, "Done", 1, 1, [], [], Type: "orient", StartedAt: DateTimeOffset.UnixEpoch);
+
+    private static Func<string, FlowItemStep?> Found(params FlowItemStep[] groups)
+        => groups.ToDictionary(group => group.Instance, StringComparer.Ordinal).GetValueOrDefault;
+
+    private static FlowFile Flow(IReadOnlyList<FlowStepRecord> steps)
+        => new(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, steps, [], DateTimeOffset.UnixEpoch);
+
+    /// <summary>A runner that ends each step as its test says, and green where it says nothing.</summary>
+    private sealed class Runner : IFlowStepRunner
+    {
+        private readonly Dictionary<string, Func<FlowStepRun, Task<FlowStepResult>>> _steps = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Func<FlowStepRun, Task>> _before = new(StringComparer.Ordinal);
+
+        public Runner On(string step, Func<FlowStepRun, Task<FlowStepResult>> ends)
+        {
+            _steps[step] = ends;
+            return this;
+        }
+
+        public Runner Before(string step, Func<FlowStepRun, Task> does)
+        {
+            _before[step] = does;
+            return this;
+        }
+
+        public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
+        {
+            if (_before.TryGetValue(run.Step.Name, out var before))
+            {
+                await before(run);
+            }
+
+            return _steps.TryGetValue(run.Step.Name, out var ends) ? await ends(run) : Green;
+        }
+
+        public Task<string?> HandoffAsync(FlowStepRun run, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+    }
+
+    private sealed class RunnerFacts : IFlowRunnerFacts
+    {
+        public bool WritesTree(string runner) => false;
+    }
+}

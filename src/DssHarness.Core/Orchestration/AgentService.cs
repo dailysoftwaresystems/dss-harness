@@ -760,7 +760,7 @@ public sealed class AgentService(
                         previous,
                         [],
                         TwoChangePolicy.Of(context, []),
-                        Changes(context, layout, record.Name, keeping: false),
+                        changes: null,
                         Floor(context),
                         cancellationToken).ConfigureAwait(false);
 
@@ -1761,12 +1761,14 @@ public sealed class AgentService(
         bool apply,
         CancellationToken cancellationToken = default,
         bool json = false)
-        => FoldHeldAsync(startDirectory, orchestrator, agent, allowances, expected: null, intent: null, byRun: false, apply, json, cancellationToken);
+        => FoldHeldAsync(startDirectory, orchestrator, agent, allowances, expected: null, intent: null, byRun: false, ownOnly: false, apply, json, cancellationToken);
 
     /// <summary>
     /// Folding an agent, its <c>--apply</c> held to what its dry run named where <paramref name="expected"/> is given, and its
     /// write recorded under its hold in the run's ledger of its folds where <paramref name="intent"/> is; held to no
-    /// <c>closure.json</c> where a run asks it (<paramref name="byRun"/>, <see cref="FoldAgentRequest.ByRun"/>).
+    /// <c>closure.json</c> where a run asks it (<paramref name="byRun"/>, <see cref="FoldAgentRequest.ByRun"/>), and its dry
+    /// run measuring no merge where only what the agent changed is asked (<paramref name="ownOnly"/>,
+    /// <see cref="FoldAgentRequest.OwnOnly"/>).
     /// </summary>
     private async Task<CommandOutcome> FoldHeldAsync(
         string startDirectory,
@@ -1776,6 +1778,7 @@ public sealed class AgentService(
         AgentPlanned? expected,
         Flow.FoldIntent? intent,
         bool byRun,
+        bool ownOnly,
         bool apply,
         bool json,
         CancellationToken cancellationToken)
@@ -1795,7 +1798,7 @@ public sealed class AgentService(
         }
 
         var met = new HoldersMet();
-        var outcome = await FoldLiveAsync(at, allowances, expected, intent, byRun, apply, json, met, cancellationToken).ConfigureAwait(false);
+        var outcome = await FoldLiveAsync(at, allowances, expected, intent, byRun, ownOnly, apply, json, met, cancellationToken).ConfigureAwait(false);
         var answered = apply ? Recorded(at.Layout!, agent, FoldCommand, outcome, met) : outcome;
 
         // Asked for one document, what the live agent answered brings one, and what was returned above brings the same
@@ -1804,7 +1807,17 @@ public sealed class AgentService(
     }
 
     /// <summary>Folding a live agent, once it is found.</summary>
-    private async Task<CommandOutcome> FoldLiveAsync(AgentAt at, FoldAllowances allowances, AgentPlanned? expected, Flow.FoldIntent? intent, bool byRun, bool apply, bool json, HoldersMet met, CancellationToken cancellationToken)
+    private async Task<CommandOutcome> FoldLiveAsync(
+        AgentAt at,
+        FoldAllowances allowances,
+        AgentPlanned? expected,
+        Flow.FoldIntent? intent,
+        bool byRun,
+        bool ownOnly,
+        bool apply,
+        bool json,
+        HoldersMet met,
+        CancellationToken cancellationToken)
     {
         var (context, layout, record, path) = (at.Context!, at.Layout!, at.Record!, at.Path!);
         var policy = TwoChangePolicy.Of(context, []);
@@ -1820,7 +1833,7 @@ public sealed class AgentService(
 
         if (!apply)
         {
-            var measured = await MeasureAsync(context, layout, record, path, seed!, allowances, deleting: false, byRun, AnchorBatchMode.Plan, cancellationToken).ConfigureAwait(false);
+            var measured = await MeasureAsync(context, layout, record, path, seed!, allowances, deleting: false, byRun, AnchorBatchMode.Plan, cancellationToken, ownOnly).ConfigureAwait(false);
 
             var (standing, typed) = Consents(measured, policy);
 
@@ -2864,7 +2877,8 @@ public sealed class AgentService(
     /// An agent's fold and rows, measured and checked: nothing is written, and every refusal of either is collected.
     /// <paramref name="mode"/> is how far the rows are held to what applying them would refuse: a dry run shows a cell
     /// that would lose stored text, and a run that goes on to write refuses it unless it was accepted. A run's fold
-    /// (<paramref name="byRun"/>) holds its rows to no <c>closure.json</c>.
+    /// (<paramref name="byRun"/>) holds its rows to no <c>closure.json</c>. Asked only what the agent changed itself
+    /// (<paramref name="ownOnly"/>), it measures no merge, and no plan of it is to be written.
     /// </summary>
     private async Task<Measured> MeasureAsync(
         HarnessContext context,
@@ -2876,7 +2890,8 @@ public sealed class AgentService(
         bool deleting,
         bool byRun,
         AnchorBatchMode mode,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool ownOnly = false)
     {
         var main = context.Layout.MainCheckoutRoot;
         var verb = deleting ? "deleted" : "folded";
@@ -2896,7 +2911,7 @@ public sealed class AgentService(
                 seed,
                 allowances.Settled,
                 policy,
-                Changes(context, layout, record.Name, keeping: mode != AnchorBatchMode.Plan),
+                ownOnly ? null : Changes(context, layout, record.Name, keeping: mode != AnchorBatchMode.Plan),
                 Floor(context),
                 cancellationToken).ConfigureAwait(false);
         }
@@ -3537,15 +3552,17 @@ public sealed class AgentService(
     /// it is done - or has thrown part way, before the throw goes on - both under <paramref name="tree"/>, before it is let
     /// go. Whatever comes after - the verb's answer, a throw, a crash, a side-task's write let in once the hold is let go -
     /// the fold is settled by what it left; only a crash part way through the write itself leaves the ledger to read the
-    /// tree. A fold a person ran has no entry there, and nothing of its write is recorded: of an agent of a
-    /// run, only each path it changed itself is, and each registry its rows change (<see cref="TakenByHand"/>).
+    /// tree, with what the write wrote down of itself as it went all that is certain to be its own
+    /// (<see cref="Flow.FoldWrites"/>). A fold a person ran has no entry there, and nothing of its write is recorded: of
+    /// an agent of a run, only each path it changed itself is, and each registry its rows change
+    /// (<see cref="TakenByHand"/>).
     /// </summary>
     private async Task<Written> WriteRecordedAsync(HarnessContext context, OrchestratorLayout layout, AgentRecord record, string path, SeedRecord seed, Measured measured, MachineWideHold tree, Flow.FoldIntent? intent, HoldersMet met)
     {
         if (intent is null)
         {
             TakenByHand(layout, record.Name, measured.Plan!.Own.Select(own => own.Path).Concat(RegistriesOf(measured.Rows.Batch.Rows)), met);
-            return await WriteAsync(context, layout, record, path, seed, measured, tree).ConfigureAwait(false);
+            return await WriteAsync(context, layout, record, path, seed, measured, tree, writes: null).ConfigureAwait(false);
         }
 
         var main = context.Layout.MainCheckoutRoot;
@@ -3555,7 +3572,8 @@ public sealed class AgentService(
 
         try
         {
-            written = await WriteAsync(context, layout, record, path, seed, measured, tree).ConfigureAwait(false);
+            using var writes = intent.Writes();
+            written = await WriteAsync(context, layout, record, path, seed, measured, tree, writes).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -3677,10 +3695,19 @@ public sealed class AgentService(
     /// anew and records them as applied, never interrupted: the rows as written and the seed as recorded, or - once anything
     /// is written - what stopped it, as a change begun and not finished. All of it under <paramref name="tree"/>, the main
     /// tree's lock its caller took before it measured, so what is written is what was weighed - the rows it applies among
-    /// it, for they write the registries the repository keeps in its tree.
+    /// it, for they write the registries the repository keeps in its tree. What it writes into the main tree it writes down
+    /// in <paramref name="writes"/> as it goes, where that is given, and there that it records it as shared before it does.
     /// </summary>
     /// <exception cref="InvalidOperationException"><paramref name="tree"/> was let go: nothing is written outside the lock.</exception>
-    private async Task<Written> WriteAsync(HarnessContext context, OrchestratorLayout layout, AgentRecord record, string path, SeedRecord seed, Measured measured, MachineWideHold tree)
+    private async Task<Written> WriteAsync(
+        HarnessContext context,
+        OrchestratorLayout layout,
+        AgentRecord record,
+        string path,
+        SeedRecord seed,
+        Measured measured,
+        MachineWideHold tree,
+        Flow.FoldWrites? writes)
     {
         if (tree.Released)
         {
@@ -3689,7 +3716,7 @@ public sealed class AgentService(
 
         var main = context.Layout.MainCheckoutRoot;
         var plan = measured.Plan!;
-        var applied = await _fold.ApplyAsync(main, path, plan).ConfigureAwait(false);
+        var applied = await _fold.ApplyAsync(main, path, plan, writes is null ? null : writes.Wrote).ConfigureAwait(false);
         var progress = $"after writing {applied.Written.Count} of {ReportText.Counted(plan.Written.Count, "path")}"
             + (plan.Merged.Count == 0 ? string.Empty : $", merging {applied.Merged.Count} of {plan.Merged.Count}")
             + $" and removing {applied.Deleted.Count} of {plan.Deleted.Count}"
@@ -3701,6 +3728,7 @@ public sealed class AgentService(
         {
             var ledger = Ledger(layout, record.Name, seed);
             await _fold.FoldedAsync(ledger, plan, applied, main, path).ConfigureAwait(false);
+            writes?.Sharing();
             (folded, notes) = WriteSeed(layout, record.Name, ledger);
         }
         catch (Exception ex) when (Unfinished(ex))
@@ -4811,8 +4839,23 @@ public sealed class AgentService(
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        return UseCaseResult<AgentVerbFacts>.From(
-            await FoldHeldAsync(request.StartDirectory, request.Orchestrator, request.Agent, request.Allowances, request.Expected, request.Intent, request.ByRun, request.Apply, request.Json, cancellationToken).ConfigureAwait(false));
+        if (request is { OwnOnly: true, Apply: true })
+        {
+            throw new InvalidOperationException("A fold that measures no merge is never applied.");
+        }
+
+        return UseCaseResult<AgentVerbFacts>.From(await FoldHeldAsync(
+            request.StartDirectory,
+            request.Orchestrator,
+            request.Agent,
+            request.Allowances,
+            request.Expected,
+            request.Intent,
+            request.ByRun,
+            request.OwnOnly,
+            request.Apply,
+            request.Json,
+            cancellationToken).ConfigureAwait(false));
     }
 
     /// <inheritdoc cref="IAgentService.DeleteAsync(DeleteAgentRequest, CancellationToken)"/>

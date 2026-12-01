@@ -147,6 +147,13 @@ public sealed record FoldAgentRequest(string StartDirectory, string Orchestrator
     /// <c>closure.json</c>: <c>anchors.closure</c> is the rule of a lane folded by hand. False from the command line.
     /// </summary>
     public bool ByRun { get; init; }
+
+    /// <summary>
+    /// Whether a dry run is asked only what the agent changed itself (<see cref="AgentPlanned.Own"/>), its rows among it:
+    /// no merge of what both trees changed changes that, so none is measured, and what is merged is not to be read from
+    /// its answer. Never asked of an <c>--apply</c>, nor from the command line.
+    /// </summary>
+    internal bool OwnOnly { get; init; }
 }
 
 /// <summary>What deleting an agent was asked, beside the allowances its last fold is let through with.</summary>

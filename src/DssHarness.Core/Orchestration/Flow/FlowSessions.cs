@@ -351,10 +351,11 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
             return null;
         }
 
-        // A path git ignores is one no commit takes, whatever it holds, so it holds no run unfinished.
+        // A path git ignores is one no commit takes, whatever it holds, so it holds no run unfinished. One below a link,
+        // which the tree does not hold, is not asked of git, which may look for rules through the link.
         var main = layout.MainCheckoutRoot;
         var asked = owed.Distinct(StringComparer.Ordinal).ToList();
-        var ignored = await _git.FindIgnoredAsync(main, asked, cancellationToken).ConfigureAwait(false);
+        var ignored = await _git.FindIgnoredAsync(main, [.. asked.Where(path => !UnfollowedFiles.IsBelowLink(_fileSystem, main, path))], cancellationToken).ConfigureAwait(false);
 
         return await FoldLedger.DifferingAsync(_git, _fileSystem, main, [.. asked.Where(path => !ignored.Contains(path))], cancellationToken).ConfigureAwait(false);
     }

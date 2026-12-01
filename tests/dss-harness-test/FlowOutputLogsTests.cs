@@ -421,7 +421,7 @@ public sealed class FlowOutputLogsTests
         {
             "logs/a1/session.jsonl", "agents/a1/shared/0123", "agents/a1/rows/r.json", "work/a1/scratch.txt", "plans/a1/plan.md", "inputs/spec/spec.md", "notes/kept.txt",
             "remote-workflows/blobs/ab", "agents/a1/evidence/r1/TestResults/env.txt", "agents/a1/sessions/s1/conversation.jsonl",
-            "changes/contents/0123", "changes/f1.json",
+            "changes/contents/0123", "changes/f1.json", "changes/f1.jsonl",
             "steps/ci/logs/build.log", "steps/ci/step.json", "agents/a1/steps/fix/logs/a.build.log", "agents/a1/steps/fix/measures/m1/logs/a.test.log",
             "agents/a1/steps/fix/measures/m1/ledger.json", "agents/a1/steps/fix/handed/skills/s/SKILL.md", $"agents/a1/steps/fix/tool-results/{continuation}",
             "agents/a1/steps/fix/tool-results/call-other.txt", "agents/a1/steps/fix/ledger.json", "agents/a1/steps/fix/advice/1/work/x.txt",

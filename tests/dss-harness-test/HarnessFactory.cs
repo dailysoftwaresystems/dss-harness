@@ -296,7 +296,7 @@ public sealed class HarnessFactory
 
     /// <summary>What a run's work items changed themselves, as the tool registers it.</summary>
     public DssHarness.Core.Orchestration.Flow.ItemChanges ItemChanges
-        => new(OrchestrationStore, AgentService, CodebaseGraph, GitClient, FileSystem, FilePermissions);
+        => new(OrchestrationStore, AgentService, CodebaseGraph, GitClient, FileSystem, FilePermissions, Output);
 
     /// <summary>The engine's own syncs of a run's codebase graph, over <see cref="CodebaseGraph"/>.</summary>
     public DssHarness.Core.Orchestration.Flow.FlowGraphSyncs GraphSyncs

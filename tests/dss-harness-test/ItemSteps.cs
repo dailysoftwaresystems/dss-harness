@@ -114,18 +114,20 @@ internal sealed class ItemSteps(OrchestrationKit kit)
     /// <summary>Deletes <paramref name="agent"/>, folding it, as the step <paramref name="instance"/>, failing the test where it does not pass.</summary>
     public async Task DeleteAsync(string instance, string agent)
     {
-        var deleted = await new DeleteAgentStepRunner(
-                kit.Harness.ContextLoader,
-                kit.Harness.Platform,
-                kit.Harness.OrchestrationStore,
-                kit.Harness.AgentService,
-                kit.Harness.FoldLedger,
-                kit.Harness.GraphSyncs,
-                kit.Harness.ItemChanges)
-            .RunAsync(Run(instance, agent, new WorkflowStep { Name = "delete", Type = "delete-agent", Of = "made" }), Token);
+        var deleted = await Deleting().RunAsync(Run(instance, agent, new WorkflowStep { Name = "delete", Type = "delete-agent", Of = "made" }), Token);
 
         Assert.True(deleted.Passed, Describe(deleted));
     }
+
+    /// <summary>What runs a <c>delete-agent</c> step.</summary>
+    public DeleteAgentStepRunner Deleting() => new(
+        kit.Harness.ContextLoader,
+        kit.Harness.Platform,
+        kit.Harness.OrchestrationStore,
+        kit.Harness.AgentService,
+        kit.Harness.FoldLedger,
+        kit.Harness.GraphSyncs,
+        kit.Harness.ItemChanges);
 
     /// <summary>
     /// Refreshes <paramref name="agent"/> with everything the main tree moved as the step <paramref name="instance"/>,
@@ -164,7 +166,7 @@ internal sealed class ItemSteps(OrchestrationKit kit)
 
     /// <summary>What tells an item's changes over the kit, its agents weighed through <paramref name="agents"/>.</summary>
     private ItemChanges ChangesOver(IAgentService agents)
-        => new(kit.Harness.OrchestrationStore, agents, kit.Harness.CodebaseGraph, kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions);
+        => new(kit.Harness.OrchestrationStore, agents, kit.Harness.CodebaseGraph, kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Output);
 
     /// <summary>The fold step's runner over the kit, its verbs <paramref name="agents"/> where given.</summary>
     public FoldStepRunner Folding(IAgentService? agents = null)

@@ -261,11 +261,12 @@ public sealed record FlowEvent(
 /// the duplicates and the joins that had ended when it was made.
 /// </param>
 /// <param name="RaisedByAttempt">
-/// A handler's visit: the attempt of the instance <paramref name="RaisedBy"/> names whose ending raised it, written with its
-/// first record - a source run again as a new attempt raises its handlers anew for that attempt's ending, so which raise
-/// answers which ending is read from here. Null for every other record, and for a visit a build that kept none recorded,
-/// whose attempt is read once from its source's record (<see cref="FlowInstance.AttemptRaisedFor"/>) by the first resume
-/// that reads it, which writes it here before anything rewrites its source's.
+/// A handler's or a recovery's visit: the attempt of the instance <paramref name="RaisedBy"/> names whose ending raised
+/// it, written with its first record - a source run again as a new attempt raises its handlers anew for that attempt's
+/// ending, so which raise answers which ending is read from here. Null for every other record, and for a visit a build
+/// that kept none recorded: the attempt of a handler's is read once from its source's record
+/// (<see cref="FlowInstance.AttemptRaisedFor"/>) by the first resume that reads it, which writes it here before anything
+/// rewrites its source's.
 /// </param>
 /// <param name="Reruns">
 /// A visit of the recovery that ended done: what it sent the run back to as what it put right runs again - each by the id
@@ -283,12 +284,22 @@ public sealed record FlowEvent(
 /// record.
 /// </param>
 /// <param name="CarriesOn">
-/// An instance of the work-item group's own record: whose work item it carries on, settled by the first piece of a plan
-/// update it was given - its own, by its own id, where it was there before that piece or was made for work the plan did
-/// not have, whatever else is named so; or, by its id, that of the instance it visits again
-/// (<paramref name="AgainOf"/>), or that a redo or an undo started from. Null where it carries no piece, and in a record
-/// of a release that kept none of it, which visited one again for work the plan did not have too: there, whether the two
-/// are one work item is not known, nor whether two of one name are.
+/// An item's own record: the instance whose work item it carries on, or its own id, where its work item is its own.
+/// It is settled once and never changes after. Where its group's visit took another's place (<paramref name="InPlaceOf"/>)
+/// and which item of that visit it is can be told, it is settled as it is opened. Otherwise, in the work-item group, the
+/// first piece of a plan update it is given settles it: as the instance it visits again (<paramref name="AgainOf"/>), or
+/// the one a redo or an undo started from, or as itself, where it was there before that piece or was made for work the
+/// plan did not have, whatever else is named so. Null where nothing settled it. Where its visit took another's place,
+/// that says it cannot be told: it may carry on any item of that visit that no other is known to
+/// (<see cref="FlowItems"/>). An earlier release kept none of this, and visited one again for work the plan did not have
+/// too: there, whether two instances are one work item is not known, however they are named.
+/// </param>
+/// <param name="InPlaceOf">
+/// A group's visit after the first of its name in its scope: the visit whose place it took, whose work it does again
+/// whole - one retried, sent back over by a redirect, raised again for the ending it was raised for, or run again as an
+/// <c>always</c> step by a session that takes the run up - or itself, where it took none, as a handler or a recovery
+/// raised anew and a round a plan update added did not. Null for a first visit, for every other record, and for a visit
+/// an earlier release made, which recorded none of it: there, whether it took a place is not known.
 /// </param>
 public sealed record FlowStepRecord(
     string Instance,
@@ -349,7 +360,8 @@ public sealed record FlowStepRecord(
     int? RaisedByAttempt = null,
     IReadOnlyList<string>? Reruns = null,
     bool? Retried = null,
-    string? CarriesOn = null)
+    string? CarriesOn = null,
+    string? InPlaceOf = null)
 {
     /// <summary>Where a failure can leave the run, as the record names each of <see cref="FlowFailure"/>'s values.</summary>
     public static readonly IReadOnlyList<string> Failures = [.. Enum.GetValues<FlowFailure>().Select(NameOf)];
@@ -395,13 +407,16 @@ public sealed record FlowStepRecord(
             : Told?.Any(told => !FlowUpdateIds.IsId(told.Update) || string.IsNullOrWhiteSpace(told.How)) == true ? "one it was told holds no update or no way it reached it"
             : EndedFor is not null && !FlowUpdateIds.IsId(EndedFor) ? $"it was ended for '{EndedFor}', which is not an update's id"
             : PieceOf is not null && !FlowUpdateIds.IsId(PieceOf) ? $"it carries a piece of '{PieceOf}', which is not an update's id"
-            : (PieceOf ?? AgainOf ?? CarriesOn) is not null && !Group ? "it carries a piece of a plan update, and only an instance of the work-item group does"
+            : (PieceOf ?? AgainOf) is not null && !Group ? "it carries a piece of a plan update, and only an instance of the work-item group does"
             : AgainOf is not null && !FlowInstanceId.IsWellFormed(AgainOf) ? $"it visits '{AgainOf}' again, which is not an instance id"
             : AgainOf is not null && AgainOf == Instance ? "it visits itself again"
             : AgainOf is not null && PieceOf is null ? "it visits an instance again for no piece of a plan update"
-            : CarriesOn is not null && !FlowInstanceId.IsWellFormed(CarriesOn) ? $"it carries on the work item of '{CarriesOn}', which is not an instance id"
-            : CarriesOn is not null && PieceOf is null ? "it says whose work item it carries on for no piece of a plan update"
+            : CarriesOn is not null && (!Group || FlowInstanceId.ItemOrNone(Instance) != Instance) ? "it says whose work item it carries on, and only an item's own record does"
+            : CarriesOn is not null && (!FlowInstanceId.IsWellFormed(CarriesOn) || FlowInstanceId.ItemOrNone(CarriesOn) != CarriesOn) ? $"it carries on the work item of '{CarriesOn}', which is no item's instance"
             : CarriesOn is not null && AgainOf is not null && CarriesOn != AgainOf ? $"it visits '{AgainOf}' again, and says it carries on the work item of '{CarriesOn}'"
+            : InPlaceOf is not null && (!Group || FlowInstanceId.LoopOf(Instance) is not null) ? "it says whose place it took, and only a group's visit does"
+            : InPlaceOf is not null && !FlowInstanceId.IsWellFormed(InPlaceOf) ? $"it took the place of '{InPlaceOf}', which is not an instance id"
+            : InPlaceOf is not null && InPlaceOf != Instance && !FlowInstanceId.IsLaterVisit(Instance, InPlaceOf) ? $"it took the place of '{InPlaceOf}', which is no earlier visit of it"
             : Handoff?.Problem() is { } handoff ? $"its handoff: {handoff}"
             : Targets?.FirstOrDefault(target => target.Problem() is not null) is { } target ? $"its target '{target.Agent}': {target.Problem()}"
             : Targets?.GroupBy(target => target.Agent, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1) is { } twice ? $"it names target '{twice.Key}' twice"
@@ -1332,10 +1347,11 @@ public static class FlowClosureRecords
 
     /// <summary>One step of the run as the engine and its records both hold it.</summary>
     /// <param name="Instance">Its instance id.</param>
+    /// <param name="Item">What it is known to be a step of, whichever instance carries the item (<see cref="FlowItems.KnownItemOf"/>).</param>
     /// <param name="Type">Its type; null for a group.</param>
     /// <param name="Done">Whether it ended done.</param>
     /// <param name="Output">What it answered; null for none.</param>
-    public readonly record struct Step(string Instance, string? Type, bool Done, JsonNode? Output);
+    public readonly record struct Step(string Instance, string Item, string? Type, bool Done, JsonNode? Output);
 
     /// <summary>
     /// Each item's record as the newest check that judged it read it, one list of its entries an item, with the item, in
@@ -1376,7 +1392,7 @@ public static class FlowClosureRecords
         var all = steps.ToList();
         var routed = all
             .Where(step => step.Done && string.Equals(step.Type, RouteType, StringComparison.Ordinal))
-            .GroupBy(step => FlowInstanceId.ItemOf(step.Instance), StringComparer.Ordinal)
+            .GroupBy(step => step.Item, StringComparer.Ordinal)
             .ToDictionary(item => item.Key, item => item.Select(step => step.Instance).Distinct(StringComparer.Ordinal).Count(), StringComparer.Ordinal);
         var sentBack = NewestOfEach(all, RouteType)
             .ToDictionary(
@@ -1409,7 +1425,7 @@ public static class FlowClosureRecords
     private static IEnumerable<(string Item, JsonObject Output)> NewestOfEach(IEnumerable<Step> steps, string type)
         => steps
             .Where(step => step.Done && string.Equals(step.Type, type, StringComparison.Ordinal) && step.Output is JsonObject)
-            .GroupBy(step => FlowInstanceId.ItemOf(step.Instance), StringComparer.Ordinal)
+            .GroupBy(step => step.Item, StringComparer.Ordinal)
             .Select(item => (item.Key, (JsonObject)item.Last().Output!));
 
     /// <summary>Each class a routing's output says the item's reviews reopened, with how many rounds.</summary>
@@ -1431,7 +1447,7 @@ public static class FlowClosureRecords
 /// it, and each class of the record its newest check judged - said in one sentence by the run's words and the report
 /// alike (<see cref="Said"/>), and kept in the report's document as <see cref="ToJson"/> writes it.
 /// </summary>
-/// <param name="Item">The item, by its instance id.</param>
+/// <param name="Item">The item, by the instance that first carried it - by its own, where that cannot be told.</param>
 /// <param name="ReviewRounds">How many rounds of review routed it.</param>
 /// <param name="Classes">Each class of its record, in the record's order.</param>
 public sealed record FlowClosureItem(string Item, int ReviewRounds, IReadOnlyList<FlowClosureClass> Classes)
@@ -1755,10 +1771,11 @@ public sealed record FlowStartsStanding(DateTimeOffset At, FlowPauseRequest? Pau
 /// <param name="DrawnIn">Where the pass that drew it stands in the run's own order (<see cref="FlowStepRecord.DrawnIn"/>); null until the engine draws it.</param>
 /// <param name="Counted">A repeat's that a plan update was planned in: where its bound counts from (<see cref="FlowStepRecord.Counted"/>); null for every other.</param>
 /// <param name="Thread">A visit of the recovery's: what it puts right, as it was decided when the visit was made (<see cref="FlowStepRecord.Thread"/>); null for every other.</param>
-/// <param name="RaisedByAttempt">A handler's visit: the attempt of its source whose ending raised it (<see cref="FlowStepRecord.RaisedByAttempt"/>); null for every other.</param>
+/// <param name="RaisedByAttempt">A handler's or a recovery's visit: the attempt of its source whose ending raised it (<see cref="FlowStepRecord.RaisedByAttempt"/>); null for every other.</param>
 /// <param name="Reruns">A visit of the recovery that ended done: what it sent the run back to, each decided once (<see cref="FlowStepRecord.Reruns"/>); null for every other.</param>
 /// <param name="Retried">A group's visit that failed: its retry the schedule opens (<see cref="FlowStepRecord.Retried"/>); null for every other.</param>
-/// <param name="CarriesOn">An instance of the work-item group's that carries a piece: the instance whose work item it carries on (<see cref="FlowStepRecord.CarriesOn"/>); null otherwise.</param>
+/// <param name="CarriesOn">An item's own: the instance whose work item it carries on, where that is settled (<see cref="FlowStepRecord.CarriesOn"/>); null otherwise.</param>
+/// <param name="InPlaceOf">A group's visit after its first: the visit whose place it took, or itself (<see cref="FlowStepRecord.InPlaceOf"/>); null otherwise.</param>
 public sealed record FlowSnapshotStep(
     string Instance,
     string Step,
@@ -1818,4 +1835,5 @@ public sealed record FlowSnapshotStep(
     int? RaisedByAttempt = null,
     IReadOnlyList<string>? Reruns = null,
     bool? Retried = null,
-    string? CarriesOn = null);
+    string? CarriesOn = null,
+    string? InPlaceOf = null);

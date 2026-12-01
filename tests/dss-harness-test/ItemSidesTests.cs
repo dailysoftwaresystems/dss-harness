@@ -4,6 +4,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
@@ -169,7 +170,7 @@ public sealed class ItemSidesTests
         Assert.Equal([("f2", false)], await KnownAsync(ItemSteps.One));
         Assert.Equal([("f1", true)], await KnownAsync(ItemSteps.Two));
         Assert.Contains(
-            "the change is taken out of its file as that stood, before any of it was folded there, by the very same merge, and must leave it as it is (`OwnContents`).",
+            "what the agent changed between two of them stands apart only where the main tree holds that place as it was, and nowhere a line the agent made new there.",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
@@ -202,45 +203,308 @@ public sealed class ItemSidesTests
     }
 
     /// <summary>
-    /// Whether the main tree holds some of a change alike is asked of git only where it moved there too and holds another
-    /// file than the agent's: where that cannot be asked, whose the change is is not known, and its sides are kept. One
-    /// that conflicts with the main tree's cannot be taken out of it, so it takes nothing of another's out with it.
+    /// Where the main tree moved on a file too, the sides are its item's known only where every piece of the change is
+    /// proved to stand apart from what the main tree made of the file: an edit with an unchanged line between it and each of
+    /// the main tree's is. Nothing is proved of an edit on top of the main tree's or beside it, where the main tree moved
+    /// what it changed, of one both made, whatever else either changed - though they conflict there - of a line both added,
+    /// wherever each did, of bytes that are no text, of a file both trees added, or of one the agent took out or the main
+    /// tree did. What is told of the file itself is the item's where one piece at least stands apart.
     /// </summary>
     [Fact]
-    public async Task AChangeThatCannotBeHeldAgainstTheMainTrees_IsNobodysKnown_AndItsSidesAreKept()
+    public async Task TheSidesOfAChangeBesideTheMainTreesOwn_AreKnownOnlyWhereEveryPieceStandsApart()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        (string Path, (int, string)[]? Mine, (int, string)[]? Theirs, bool Sides, bool File)[] edits =
+        [
+            ("edits/apart.txt", [(2, "MINE 2"), (10, "MINE 10")], [(6, "THEIRS 6")], true, true),
+            ("edits/beside.txt", [(2, "MINE 2")], [(3, "THEIRS 3")], false, false),
+            ("edits/conflicting.txt", [(6, "THE SAME 6"), (10, "MINE 10")], [(6, "THE SAME 6"), (10, "THEIRS 10")], false, false),
+            ("edits/moved.txt", [(2, "MINE 2")], [(2, "line 3"), (3, "line 2")], false, false),
+            ("edits/over.txt", [(6, "MINE 6")], [(6, "THEIRS 6")], false, false),
+            ("edits/shared.txt", [(2, "MINE 2"), (6, "THE SAME 6")], [(6, "THE SAME 6")], false, true),
+            ("edits/taken-out-there.txt", [(6, "MINE 6")], null, false, false),
+            ("edits/taken-out.txt", null, [(6, "THEIRS 6")], false, true),
+            ("edits/twice.txt", [(2, "line 2\nADDED")], [(10, "line 10\nADDED")], false, false),
+        ];
+
+        foreach (var (path, _, _, _, _) in edits)
+        {
+            OrchestrationKit.Write(kit.Main, path, AgentFoldMergeTests.Text());
+        }
+
+        await kit.Harness.CommitAllAsync(kit.Main, "files two will change", Token);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+
+        foreach (var (path, own, theirs, _, _) in edits)
+        {
+            Make(mine, path, own);
+            Make(kit.Main, path, theirs);
+        }
+
+        OrchestrationKit.Write(mine, "a.txt", "mine\n");
+        OrchestrationKit.Write(mine, "added.txt", "mine\n");
+        OrchestrationKit.Write(kit.Main, "added.txt", "theirs\n");
+        OrchestrationKit.Write(mine, "b.txt", "the same\n");
+        OrchestrationKit.Write(kit.Main, "b.txt", "the same\n");
+        File.WriteAllBytes(Path.Combine(mine, "data.bin"), [0, 1, 10, 2, 10, 3, 255]);
+        File.WriteAllBytes(Path.Combine(kit.Main, "data.bin"), [0, 1, 2, 255, 10, 4]);
+
+        var changes = await items.ChangesAsync(ItemSteps.One, sides: true);
+
+        Assert.Empty(changes.Doubts);
+        Assert.Equal(
+            [("a.txt", true), ("added.txt", false), ("b.txt", false), ("data.bin", false), .. edits.Select(edit => (edit.Path, edit.Sides))],
+            changes.Sides.Select(sides => (sides.Path, sides.OwnerKnown)).OrderBy(sides => sides.Path, StringComparer.Ordinal));
+        Assert.Equal(
+            [("a.txt", true), ("added.txt", false), ("b.txt", false), ("data.bin", false), .. edits.Select(edit => (edit.Path, edit.File))],
+            changes.Files.Select(file => (file.Path, file.OwnerKnown)).OrderBy(file => file.Path, StringComparer.Ordinal));
+
+        static void Make(string tree, string path, (int, string)[]? edited)
+        {
+            if (edited is null)
+            {
+                File.Delete(Path.Combine(tree, path));
+            }
+            else
+            {
+                OrchestrationKit.Write(tree, path, AgentFoldMergeTests.Text(edited));
+            }
+        }
+    }
+
+    /// <summary>
+    /// A file is held to the main tree's byte for byte, as each was weighed, so one git stores with the carriage returns
+    /// <c>core.autocrlf</c> would take out of a new one is proved apart as any other is.
+    /// </summary>
+    [Fact]
+    public async Task TheSidesOfAFileStoredWithCarriageReturns_AreHeldByteForByte()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        OrchestrationKit.Write(kit.Main, "stored.crlf", Returned());
+        await kit.GitAsync(kit.Main, "-c", "core.autocrlf=false", "add", "stored.crlf");
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-m", "carriage returns git stores");
+        await kit.GitAsync(kit.Main, "config", "core.autocrlf", "true");
+        Assert.Equal(Returned(), Encoding.UTF8.GetString(Assert.Single(await kit.Harness.GitClient.ReadBlobsAsync(kit.Main, ["HEAD:stored.crlf"], Token))!));
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, "stored.crlf", Returned((2, "MINE 2")));
+        OrchestrationKit.Write(kit.Main, "stored.crlf", Returned((6, "THEIRS 6")));
+
+        var sides = Assert.Single((await items.ChangesAsync(ItemSteps.One, sides: true)).Sides);
+
+        Assert.Equal(("stored.crlf", true), (sides.Path, sides.OwnerKnown));
+        Assert.Equal((Returned(), Returned((2, "MINE 2"))), (File.ReadAllText(sides.Before!.File), File.ReadAllText(sides.After!.File)));
+
+        static string Returned(params (int, string)[] edited) => AgentFoldMergeTests.Text(edited).Replace("\n", "\r\n", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What the main tree holds is proved nothing of where it is no longer what was weighed, though what it holds now would
+    /// prove the whole change the item's own: of the change nothing is said to be known, and its sides are kept.
+    /// </summary>
+    [Fact]
+    public async Task AMainTreeFileThatMovedSinceItWasWeighed_ProvesNothing()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Both, AgentFoldMergeTests.Text((2, "MINE 2")));
+        OrchestrationKit.Write(kit.Main, Both, AgentFoldMergeTests.Text((2, "MINE 2"), (6, "THEIRS 6")));
+        var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+        var planned = (await kit.Harness.AgentService.FoldAsync(
+            new FoldAgentRequest(kit.Main, OrchestrationKit.Orchestrator, "a1", new FoldAllowances(), Apply: false) { ByRun = true },
+            Token)).Facts!.Planned!;
+        OrchestrationKit.Write(kit.Main, Both, AgentFoldMergeTests.Text((6, "THEIRS 6")));
+
+        var told = await kit.Harness.ItemChanges.TellAsync(items.Place(), context, $"{ItemSteps.One}.fold", "a1", planned, Token);
+
+        Assert.Equal([(Both, (bool?)true)], told.Sides.Select(sides => (sides.Path, sides.OwnerUnknown)));
+        Assert.Equal([(Both, (bool?)true)], told.Files.Select(file => (file.Path, file.OwnerUnknown)));
+        Assert.Empty(told.Doubts);
+    }
+
+    /// <summary>Whether a file can be run is a piece of its change of its own: nobody's known where the main tree made that change of it too, and else the item's.</summary>
+    [Fact]
+    public async Task WhetherAFileCanBeRun_IsAPieceOfItsChange()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows keeps no such bit: what runs there is decided by a file's name.");
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        OrchestrationKit.Write(kit.Main, "too.sh", "echo one\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "another to run", Token);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        _ = MakeRunnable(Path.Combine(mine, "run.sh"));
+        _ = MakeRunnable(Path.Combine(mine, "too.sh"));
+        _ = MakeRunnable(Path.Combine(kit.Main, "run.sh"));
+        OrchestrationKit.Write(kit.Main, "run.sh", "echo two\n");
+        OrchestrationKit.Write(kit.Main, "too.sh", "echo two\n");
+
+        var changes = await items.ChangesAsync(ItemSteps.One, sides: true);
+
+        Assert.Equal([("run.sh", false), ("too.sh", true)], changes.Sides.Select(sides => (sides.Path, sides.OwnerKnown)));
+        Assert.Equal([("run.sh", false), ("too.sh", true)], changes.Files.Select(file => (file.Path, file.OwnerKnown)).OrderBy(file => file.Path, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// However many files both trees changed, telling an agent's change of them and asking for its sides start the same git
+    /// processes as for one, none of them a merge, and add no object to the repository - the same where git cannot check
+    /// one of them out, which costs none of the others its sides.
+    /// </summary>
+    [Fact]
+    public async Task HoweverManyFilesBothTreesChanged_TellingAndAskingStartTheSameGitProcesses_AndAddNoObject()
+    {
+        var one = await StartedAsync(1);
+
+        Assert.DoesNotContain(one, started => started.Contains("merge", StringComparison.Ordinal));
+        Assert.Equal(one, await StartedAsync(10));
+        Assert.Equal(one, await StartedAsync(100));
+
+        static async Task<IReadOnlyList<string>> StartedAsync(int files)
+        {
+            using var temp = new TempDirectory();
+            CountingProcesses? processes = null;
+            var (kit, items) = await ReadyAsync(temp, inner => processes = new CountingProcesses(inner));
+            string[] paths = [.. Enumerable.Range(0, files).Select(at => FormattableString.Invariant($"many/{at}.txt"))];
+
+            foreach (var path in paths)
+            {
+                OrchestrationKit.Write(kit.Main, path, AgentFoldMergeTests.Text());
+            }
+
+            OrchestrationKit.Write(kit.Main, ".gitattributes", $"{Attributes}b.txt filter=broken\n");
+            await kit.Harness.CommitAllAsync(kit.Main, "files two will change", Token);
+            var mine = await items.AgentAsync(ItemSteps.One, "a1");
+            OrchestrationKit.Write(mine, "b.txt", "mine\n");
+
+            foreach (var path in paths)
+            {
+                OrchestrationKit.Write(mine, path, AgentFoldMergeTests.Text((2, "MINE 2")));
+                OrchestrationKit.Write(kit.Main, path, AgentFoldMergeTests.Text((6, "THEIRS 6")));
+            }
+
+            await BreakAsync(kit);
+
+            var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+            var planned = (await kit.Harness.AgentService.FoldAsync(
+                new FoldAgentRequest(kit.Main, OrchestrationKit.Orchestrator, "a1", new FoldAllowances(), Apply: false) { ByRun = true },
+                Token)).Facts!.Planned!;
+            var objects = Objects();
+            var before = processes!.Started.Count;
+
+            _ = await kit.Harness.ItemChanges.TellAsync(items.Place(), context, $"{ItemSteps.One}.fold", "a1", planned, Token);
+
+            var told = processes.Started.Count;
+            var changes = await items.ChangesAsync(ItemSteps.One, sides: true);
+
+            Assert.Equal(paths.Order(StringComparer.Ordinal), changes.Sides.Where(sides => sides.OwnerKnown).Select(sides => sides.Path).Order(StringComparer.Ordinal));
+            Assert.Equal("b.txt", Assert.Single(changes.Doubts).Path);
+            Assert.Equal(objects, Objects());
+
+            return
+            [
+                .. processes.Started.Take(told).Skip(before).Select(CountingProcesses.Named).Order(StringComparer.Ordinal),
+                "and asking",
+                .. processes.Started.Skip(told).Select(CountingProcesses.Named).Order(StringComparer.Ordinal),
+            ];
+
+            IEnumerable<string> Objects()
+                => Directory.EnumerateFiles(Path.Combine(kit.Main, ".git", "objects"), "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToList();
+        }
+    }
+
+    /// <summary>
+    /// Once it is weighed, an agent's file is opened once, whatever reads what it held - the content kept of it, or what is
+    /// compared of it - and what is written only to be compared is gone with the question.
+    /// </summary>
+    /// <param name="sides">Whether the sides are asked for, and kept.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAgentsFile_IsOpenedOnceAfterItWasWeighed_AndWhatIsOnlyComparedIsGoneAfter(bool sides)
     {
         using var temp = new TempDirectory();
         var (kit, items) = await ReadyAsync(temp);
         var mine = await items.AgentAsync(ItemSteps.One, "a1");
         OrchestrationKit.Write(mine, "a.txt", "mine\n");
-        OrchestrationKit.Write(mine, "b.txt", "the same\n");
-        OrchestrationKit.Write(kit.Main, "b.txt", "the same\n");
         OrchestrationKit.Write(mine, Both, AgentFoldMergeTests.Text((2, "MINE 2")));
         OrchestrationKit.Write(kit.Main, Both, AgentFoldMergeTests.Text((6, "THEIRS 6")));
-        OrchestrationKit.Write(mine, "open.txt", "mine too\n");
-        OrchestrationKit.Write(kit.Main, "open.txt", "theirs too\n");
         var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
-        var asked = new List<string>();
+        var files = new TouchedFileSystem(kit.Harness.FileSystem);
 
-        async Task<IEnumerable<(string Path, bool OwnerKnown)>> KnownAsync(HarnessException? failure)
+        var changes = await Over(kit, files).Changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides, Token);
+
+        Assert.Equal((2, sides ? 2 : 0, 0), (changes!.Files.Count, changes.Sides.Count, changes.Doubts.Count));
+        Assert.Equal(
+            [Path.Combine(mine, "a.txt"), Path.Combine(mine, Both)],
+            files.Opened.Where(file => file.StartsWith(mine, StringComparison.Ordinal)).Order(StringComparer.Ordinal));
+
+        // The main tree's file is compared as the agent's is, and never kept.
+        var compared = files.Put.Where(file => !file.StartsWith(kit.Main, StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(compared);
+        Assert.All(compared, file => Assert.False(Directory.Exists(Path.GetDirectoryName(file)), file));
+        Assert.Equal(
+            sides,
+            Directory.Exists(ContentsDirectory(kit)) && Contents(kit).Contains(Digest(AgentFoldMergeTests.Text((2, "MINE 2")))));
+        Assert.DoesNotContain(Digest(AgentFoldMergeTests.Text((6, "THEIRS 6"))), Directory.Exists(ContentsDirectory(kit)) ? Contents(kit) : []);
+    }
+
+    /// <summary>
+    /// A link put on the way to an agent's file once it was weighed leads nothing to be kept or compared, though the file it
+    /// leads to holds the very same bytes: the file is in doubt, and has no sides.
+    /// </summary>
+    /// <param name="sides">Whether the sides are asked for.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALinkPutOnTheWayToAnAgentsFileOnceItWasWeighed_LeadsToNothingKeptOrCompared(bool sides)
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, "docs/x.md", "mine\n");
+        outside.WriteFile("x.md", "mine\n");
+        var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+        var linking = new LinkedAtOpen(kit.Harness.FileSystem, Path.Combine(mine, "docs"), outside.Path);
+
+        var changes = await Over(kit, linking).Changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides, Token);
+
+        Assert.Equal((0, 0), (changes!.Files.Count, changes.Sides.Count));
+        Assert.NotEmpty(changes.Doubts);
+        Assert.All(changes.Doubts, doubt =>
         {
-            var git = new InterceptingGitClient(kit.Harness.GitClient)
-            {
-                MergeFailure = path =>
-                {
-                    asked.Add(path);
-                    return failure;
-                },
-            };
-            var changes = await Over(kit, kit.Harness.FileSystem, git: git).Changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides: true, Token);
+            Assert.Equal("docs/x.md", doubt.Path);
+            Assert.Contains("link", doubt.Why, StringComparison.Ordinal);
+        });
+        Assert.DoesNotContain(Digest("mine\n"), Directory.Exists(ContentsDirectory(kit)) ? Contents(kit) : []);
+    }
 
-            Assert.Empty(changes!.Doubts);
-            return changes.Sides.Select(sides => (sides.Path, sides.OwnerKnown));
-        }
+    /// <summary>
+    /// A link put on the way to the main tree's file once it was weighed proves nothing of what the main tree made of it,
+    /// though the file it leads to holds the very same bytes: whose the change is is not known, and its sides are kept.
+    /// </summary>
+    [Fact]
+    public async Task ALinkPutOnTheWayToTheMainTreesFileOnceItWasWeighed_ProvesNothing()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        OrchestrationKit.Write(kit.Main, "docs/both.txt", AgentFoldMergeTests.Text());
+        await kit.Harness.CommitAllAsync(kit.Main, "a file two will change", Token);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, "docs/both.txt", AgentFoldMergeTests.Text((2, "MINE 2")));
+        OrchestrationKit.Write(kit.Main, "docs/both.txt", AgentFoldMergeTests.Text((6, "THEIRS 6")));
+        outside.WriteFile("both.txt", AgentFoldMergeTests.Text((6, "THEIRS 6")));
+        var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
 
-        Assert.Equal([("a.txt", true), ("b.txt", false), (Both, true), ("open.txt", true)], await KnownAsync(failure: null));
-        Assert.Equal([("a.txt", true), ("b.txt", false), (Both, false), ("open.txt", false)], await KnownAsync(new HarnessException(HarnessExit.ToolMissing, "git is gone.")));
-        Assert.Equal([Both, "open.txt", Both, "open.txt"], asked);
+        Assert.True(Assert.Single((await items.ChangesAsync(ItemSteps.One, sides: true)).Sides).OwnerKnown);
+
+        var linking = new LinkedAtOpen(kit.Harness.FileSystem, Path.Combine(kit.Main, "docs"), outside.Path);
+        var changes = await Over(kit, linking).Changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides: true, Token);
+
+        Assert.False(Assert.Single(changes!.Sides).OwnerKnown);
+        Assert.All(changes.Files, file => Assert.False(file.OwnerKnown));
     }
 
     /// <summary>
@@ -302,8 +566,8 @@ public sealed class ItemSidesTests
     }
 
     /// <summary>
-    /// A file of the base that git cannot check out costs that file alone its sides: it is a doubt, and never a file that
-    /// was not there, and each of the others is asked for alone and has its own.
+    /// A file of the base that git cannot check out costs that file alone its sides: it is a doubt, which says why, and
+    /// never a file that was not there, and each of the others has its own.
     /// </summary>
     [Fact]
     public async Task AFileGitCannotCheckOut_IsADoubtOfItsOwn_AndCostsNoOtherItsSides()
@@ -315,17 +579,12 @@ public sealed class ItemSidesTests
         var mine = await items.AgentAsync(ItemSteps.One, "a1");
         OrchestrationKit.Write(mine, "a.txt", "mine\n");
         OrchestrationKit.Write(mine, "b.txt", "mine too\n");
-
-        foreach (var (key, value) in new[] { ("clean", "cat"), ("smudge", "false"), ("required", "true") })
-        {
-            await kit.GitAsync(kit.Main, "config", $"filter.broken.{key}", value);
-        }
+        await BreakAsync(kit);
 
         var doubt = Assert.Single((await items.ChangesAsync(ItemSteps.One, sides: true)).Doubts);
 
         Assert.Equal([("a.txt", "file one\n", "file mine\n", (string?)null)], await SidesAsync(items, ItemSteps.One));
-        Assert.Equal("b.txt", doubt.Path);
-        Assert.StartsWith("as it was before the change, it could not be kept: ", doubt.Why, StringComparison.Ordinal);
+        Assert.Equal(("b.txt", "as it was before the change, it could not be kept: its filter 'broken' failed on it"), (doubt.Path, doubt.Why));
     }
 
     /// <summary>
@@ -361,8 +620,9 @@ public sealed class ItemSidesTests
     }
 
     /// <summary>
-    /// A content looked for before any was kept is found once it is: where the copy of what one file held is gone, another
-    /// file that holds the same bytes has its sides all the same, and only the first is in doubt.
+    /// A content looked for before any was kept is found once it is: where the copy of what one file held is gone, so it
+    /// could not be compared and is in doubt, both its sides are there all the same once another file that holds the same
+    /// bytes has them kept.
     /// </summary>
     [Fact]
     public async Task AContentLookedForBeforeItWasKept_IsFoundOnceItIs()
@@ -376,9 +636,10 @@ public sealed class ItemSidesTests
         OrchestrationKit.Write(mine, "z.txt", "handed\n");
 
         var changes = await items.ChangesAsync(ItemSteps.One, sides: true);
-        var sides = Assert.Single(changes.Sides);
 
-        Assert.Equal(("z.txt", null, "handed\n"), (sides.Path, sides.Before, File.ReadAllText(sides.After!.File)));
+        Assert.Equal(
+            [("a.txt", "handed\n", "mine\n"), ("z.txt", null, "handed\n")],
+            changes.Sides.Select(sides => (sides.Path, sides.Before is { } before ? File.ReadAllText(before.File) : null, File.ReadAllText(sides.After!.File))));
         Assert.Equal([new ItemDoubt("a.txt", "as it was before the change, no copy of what both trees held was kept", Fold: null)], changes.Doubts);
     }
 
@@ -619,7 +880,7 @@ public sealed class ItemSidesTests
         Assert.Equal([true, false, true, false], changes.Sides.Select(sides => sides.OwnerKnown));
         Assert.Equal(["a.txt", "b.txt", "link.txt", "old.txt"], changes.Doubts.Select(doubt => doubt.Path).Order(StringComparer.Ordinal));
         Assert.StartsWith(
-            "it is reached through a symbolic link or junction in the agent's worktree, where it leads to ",
+            "it is reached through a symbolic link or junction in the agent's worktree, at '",
             Assert.Single(changes.Doubts, doubt => doubt.Path == "a.txt").Why,
             StringComparison.Ordinal);
         Assert.Equal($"the agent's base {OrchestrationReports.Base(kit.Record("a1").Base!)} holds a symbolic link there", Assert.Single(changes.Doubts, doubt => doubt.Path == "old.txt").Why);
@@ -887,10 +1148,19 @@ public sealed class ItemSidesTests
         Assert.All(contents, content => Assert.True(TreeFloor.Covers(SyncConfig.NeverTransferFloor, content), content));
     }
 
-    /// <summary>The kit with files of each kind committed, and the steps of its two items.</summary>
-    private static async Task<(OrchestrationKit Kit, ItemSteps Items)> ReadyAsync(TempDirectory temp)
+    /// <summary>Has the filter <c>broken</c> of the main tree take a file in as it is, and fail on one checked out.</summary>
+    private static async Task BreakAsync(OrchestrationKit kit)
     {
-        var kit = await OrchestrationKit.PrepareAsync(temp);
+        foreach (var (key, value) in new[] { ("clean", "cat"), ("smudge", "false"), ("required", "true") })
+        {
+            await kit.GitAsync(kit.Main, "config", $"filter.broken.{key}", value);
+        }
+    }
+
+    /// <summary>The kit with files of each kind committed, every program it starts through <paramref name="processes"/> where given, and the steps of its two items.</summary>
+    private static async Task<(OrchestrationKit Kit, ItemSteps Items)> ReadyAsync(TempDirectory temp, Func<IProcessRunner, IProcessRunner>? processes = null)
+    {
+        var kit = await OrchestrationKit.PrepareAsync(temp, processes: processes);
         OrchestrationKit.Write(kit.Main, ".gitattributes", Attributes);
         OrchestrationKit.Write(kit.Main, "crlf.txt", "one\r\ntwo\r\n");
         File.WriteAllBytes(Path.Combine(kit.Main, "data.bin"), [0, 1, 2, 255]);
@@ -903,12 +1173,12 @@ public sealed class ItemSidesTests
     }
 
     /// <summary>What tells an item's changes and the ledger it records in, their files read and written through <paramref name="files"/>.</summary>
-    private static (ItemChanges Changes, FoldLedger Ledger) Over(OrchestrationKit kit, IFileSystem files, TimeProvider? clock = null, IAgentService? agents = null, IGitClient? git = null)
+    private static (ItemChanges Changes, FoldLedger Ledger) Over(OrchestrationKit kit, IFileSystem files, TimeProvider? clock = null, IAgentService? agents = null)
     {
         var store = new OrchestrationStore(files, kit.Harness.Output);
         var ledger = new FoldLedger(store, files, clock ?? TimeProvider.System);
 
-        return (new ItemChanges(store, agents ?? kit.Harness.AgentService, kit.Harness.CodebaseGraph, git ?? kit.Harness.GitClient, files, kit.Harness.FilePermissions), ledger);
+        return (new ItemChanges(store, agents ?? kit.Harness.AgentService, kit.Harness.CodebaseGraph, kit.Harness.GitClient, files, kit.Harness.FilePermissions, kit.Harness.Output), ledger);
     }
 
     /// <summary>
@@ -988,7 +1258,7 @@ public sealed class ItemSidesTests
     }
 
     /// <summary>The real file system, which keeps the path of each file opened to be read, and of each put in place, in order.</summary>
-    private sealed class TouchedFileSystem(IFileSystem inner) : PassThroughFileSystem(inner)
+    private sealed class TouchedFileSystem(IFileSystem inner) : OpeningFileSystem(inner)
     {
         /// <summary>Every file opened, once for each time it was.</summary>
         public List<string> Opened { get; } = [];
@@ -996,11 +1266,7 @@ public sealed class ItemSidesTests
         /// <summary>Every file put in place: written whole, or made of one that was.</summary>
         public List<string> Put { get; } = [];
 
-        public override Stream OpenRead(string path)
-        {
-            Opened.Add(path);
-            return base.OpenRead(path);
-        }
+        protected override void Opening(string path) => Opened.Add(path);
 
         public override void WriteAtomic(string path, Action<Stream> write)
         {

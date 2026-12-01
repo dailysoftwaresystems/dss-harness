@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace DssHarness.Core.Codebase;
 
-/// <summary>What one side of a file's change holds: one of the four kinds below, and no other.</summary>
+/// <summary>What one side of a file's change holds: one of the five kinds below, and no other.</summary>
 public abstract record CodeFileSide
 {
     private CodeFileSide()
@@ -20,9 +20,14 @@ public abstract record CodeFileSide
     public sealed record Blob(string Id) : CodeFileSide;
 
     /// <summary>The bytes of a file: one that no longer hashes to what it did is never read as them.</summary>
-    /// <param name="At">The file, absolute.</param>
+    /// <param name="At">The file, absolute: one nothing else writes or moves, for it may be opened more than once.</param>
     /// <param name="Digest">The SHA-256 of its content as it was weighed.</param>
     public sealed record Bytes(string At, string Digest) : CodeFileSide;
+
+    /// <summary>The bytes of a file another process may write or move: read from a copy nothing does, made only where they are read.</summary>
+    /// <param name="Digest">The SHA-256 of its content as it was weighed.</param>
+    /// <param name="CopyAsync">Answers a file that holds that content and nothing else writes or moves; or why there is none, to follow the side it is.</param>
+    public sealed record Copied(string Digest, Func<CancellationToken, Task<(string? File, string? Why)>> CopyAsync) : CodeFileSide;
 
     /// <summary>A file whose bytes cannot be read: what it held is not known.</summary>
     /// <param name="Why">Why not, to follow the side it is.</param>
@@ -36,8 +41,8 @@ public abstract record CodeFileSide
 public sealed record CodeFileSides(string Path, CodeFileSide Before, CodeFileSide After)
 {
     /// <summary>
-    /// What another made of <see cref="Before"/>, where another changed the file too: what <see cref="After"/> and it hold
-    /// alike may be either's change. Null where nothing else did.
+    /// What another made of <see cref="Before"/>, where another changed the file too: what is not proved to stand apart
+    /// from all of it may be either's change. Null where nothing else did.
     /// </summary>
     public CodeFileSide? Other { get; init; }
 
@@ -72,8 +77,11 @@ public sealed record CodeComparedFile(string Path)
     /// <summary>Each declaration it added, changed or took out (<see cref="CodebaseGraphChanges.Compared"/>).</summary>
     public IReadOnlyList<CodeChangedNode> Nodes { get; init; } = [];
 
-    /// <summary>The ids of <see cref="Nodes"/> that <see cref="CodeFileSides.Other"/> holds as the file was made: either may have changed them.</summary>
-    public IReadOnlySet<string> Alike { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+    /// <summary>
+    /// The ids of <see cref="Nodes"/> that may be all another's change too: no piece of what changed in them is proved to
+    /// stand apart from what <see cref="CodeFileSides.Other"/> holds. All of them where that, or a side, was not read as text.
+    /// </summary>
+    public IReadOnlySet<string> MayBeOthers { get; init; } = new HashSet<string>(StringComparer.Ordinal);
 
     /// <summary>
     /// What became of the file and what of it no declaration of <see cref="Nodes"/> tells, where there is any: one of
@@ -82,8 +90,11 @@ public sealed record CodeComparedFile(string Path)
     /// </summary>
     public (string Change, string Kind)? Own { get; init; }
 
-    /// <summary>Whether <see cref="CodeFileSides.Other"/> holds <see cref="Own"/> alike: either may have changed it.</summary>
-    public bool OwnAlike { get; init; }
+    /// <summary>
+    /// Whether <see cref="Own"/> may be all another's change too, as <see cref="MayBeOthers"/> says of the declarations:
+    /// so it is of a file both added, and of one both took out.
+    /// </summary>
+    public bool OwnMayBeOthers { get; init; }
 }
 
 /// <summary>
