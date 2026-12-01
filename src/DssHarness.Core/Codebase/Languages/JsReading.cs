@@ -59,7 +59,7 @@ internal sealed class JsReading
         AnyValue = "any-value";
 
     /// <summary>The words that begin a declaration of locals, none of which an expression holds where code is strict, as a module's is.</summary>
-    private static readonly HashSet<string> Declares = new(StringComparer.Ordinal) { "const", "let", "var" };
+    private static readonly HashSet<string> DeclaringWords = new(StringComparer.Ordinal) { "const", "let", "var" };
 
     /// <summary>JavaScript's reserved words, and the few TypeScript reserves beside them.</summary>
     private static readonly HashSet<string> Reserved = new(StringComparer.Ordinal)
@@ -4932,7 +4932,7 @@ internal sealed class JsReading
 
     /// <summary>
     /// The names of the functions the tokens from <paramref name="from"/> to <paramref name="to"/> declare outside every
-    /// group they hold - a <c>function</c> where a statement begins (<see cref="Declares"/>) - each a local function of the
+    /// group they hold - a <c>function</c> where a statement begins (<see cref="Declares(ScannedText, int, int)"/>) - each a local function of the
     /// innermost scope of <paramref name="locals"/>: a group's own are bound as its scope opens.
     /// </summary>
     private static void Hoisted(ScannedText scan, int from, int to, Locals locals)
@@ -5408,7 +5408,7 @@ internal sealed class JsReading
             }
         }
 
-        foreach (var later in ScanCalls.LaterDeclarators(scan, at, Math.Min(to, scan.Count), lineEnds: true, Declares))
+        foreach (var later in ScanCalls.LaterDeclarators(scan, at, Math.Min(to, scan.Count), lineEnds: true, DeclaringWords))
         {
             var after = scan.Next(later);
 
@@ -6029,7 +6029,7 @@ internal sealed class JsReading
     }
 
     /// <summary>Whether the token at <paramref name="at"/> declares the variable after it: <c>const</c>, <c>let</c>, <c>var</c>.</summary>
-    private static bool IsDeclaring(ScannedText scan, int at) => scan.Is(at, "const") || scan.Is(at, "let") || scan.Is(at, "var");
+    private static bool IsDeclaring(ScannedText scan, int at) => scan.IsName(at) && DeclaringWords.Contains(scan.Text(at));
 
     /// <summary>
     /// What the code takes of the module the tokens from <paramref name="first"/> to <paramref name="last"/> answer -
