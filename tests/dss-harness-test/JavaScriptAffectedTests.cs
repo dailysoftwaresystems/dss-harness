@@ -229,43 +229,32 @@ public sealed class JavaScriptAffectedTests
     }
 
     /// <summary>
-    /// Where a statement ends is found once for the file, however many declarations stand in one left open: four thousand
-    /// of them allocate no more than their own reading, where one that looked for the end of each would allocate hundreds of megabytes.
-    /// What one of them declares by a <c>require</c> is imported once.
+    /// Where a statement ends is found once for the file, however many declarations stand in one left open: they are read
+    /// in work linear in how many they are - the tokens looked at - where one that looked for the end of each would read
+    /// the rest again for each. What one of them declares by a <c>require</c> is imported once.
     /// </summary>
     [Fact]
     public void AStatementLeftOpen_IsReadOnce_HoweverManyDeclarationsItHolds()
     {
-        var text = "import path from 'path';\n" + string.Concat(Enumerable.Repeat("const __dirname = await\n", 4_000)) + "other();\nexport const a = path.join(__dirname, 'a.json');\n";
-        var input = new CodeFileInput("src/where.mjs", text);
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        var extract = new JavaScriptExtractor().Extract(input);
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        static string Text(int many) => "import path from 'path';\n" + string.Concat(Enumerable.Repeat("const __dirname = await\n", many)) + "other();\nexport const a = path.join(__dirname, 'a.json');\n";
 
-        Assert.Equal([new ExtractPath("a.json", 4_003) { Node = "javascript:src/where.mjs.a" }], extract.Paths);
-        Assert.True(allocated < 64 * 1024 * 1024, $"{allocated:N0} bytes");
+        LinearWork.Holds(many => () => new JavaScriptExtractor().Extract(new CodeFileInput("src/where.mjs", Text(many))), 200);
+
+        Assert.Equal([new ExtractPath("a.json", 203) { Node = "javascript:src/where.mjs.a" }], new JavaScriptExtractor().Extract(new CodeFileInput("src/where.mjs", Text(200))).Paths);
         Assert.Equal(
             [("./data.js", "data")],
             Read("src/open.js", "const first = await\nconst second = 1, data = require('./data.js');\n").Imports.Select(import => (import.Target, import.Prefix)));
     }
 
     /// <summary>
-    /// The declarations of one line that leaves out what ends each are each read up to the next: ten thousand of them, each
-    /// with a later declarator, allocate no more than their own reading, where reading each to the line's end would
-    /// allocate the later declarators of all that follow it, hundreds of megabytes; a later declarator after one is still
-    /// read.
+    /// The declarations of one line that leaves out what ends each are each read up to the next, in work linear in how
+    /// many they are - the tokens looked at - where reading each to the line's end would read the later declarators of
+    /// all that follow it again; a later declarator after one is still read.
     /// </summary>
     [Fact]
     public void DeclarationsOfOneLineLeftOpen_AreEachReadUpToTheNext()
     {
-        const int Many = 10_000;
-
-        var input = new CodeFileInput("src/many.js", string.Concat(Enumerable.Range(0, Many).Select(at => $"const a{at} = {at}, b{at} = {at} ")) + "\n");
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        _ = new JavaScriptExtractor().Extract(input);
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-
-        Assert.True(allocated < 128 * 1024 * 1024, $"{allocated:N0} bytes");
+        LinearWork.Holds(many => () => new JavaScriptExtractor().Extract(new CodeFileInput("src/many.js", string.Concat(Enumerable.Range(0, many).Select(at => $"const a{at} = {at}, b{at} = {at} ")) + "\n")), 200);
         Assert.Equal(
             [("./m.js", "m")],
             Read("src/open.js", "const first = 1 const second = 2, m = require('./m.js')\n").Imports.Select(import => (import.Target, import.Prefix)));
