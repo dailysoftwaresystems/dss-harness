@@ -58,8 +58,11 @@ public sealed class PhpUnitShards : ITestShardStrategy
         ["--no-logging"] = "with which it writes no report, by which each shard is read",
     };
 
-    /// <summary>A filter that is an expression without delimiters, and nothing else.</summary>
-    private static readonly Regex Plain = LinearRegex.Compile(@"^[A-Za-z0-9][^/@#\r\n]*\z");
+    /// <summary>
+    /// A <c>--filter</c> PHPUnit reads as an expression whole, without delimiters and naming no data set: one that begins
+    /// with a letter or a digit and holds no <c>/</c>, <c>@</c> or <c>#</c>.
+    /// </summary>
+    internal static readonly Regex Plain = LinearRegex.Compile(@"^[A-Za-z0-9][^/@#\r\n]*\z");
 
     /// <summary>A class by its whole name.</summary>
     private static readonly Regex ClassName = LinearRegex.Compile(@"^[A-Za-z0-9_\\\u0080-\uFFFF]+\z");
@@ -120,6 +123,15 @@ public sealed class PhpUnitShards : ITestShardStrategy
 
         return RunnerStart.OfPhpUnit(tests, tests.Command) is not null;
     }
+
+    /// <summary>
+    /// How <paramref name="command"/> starts PHPUnit, read in <paramref name="tree"/>; null where it does not, or not so
+    /// that it is known: what a filter's units are given as, and what it is given already, is told by it
+    /// (<see cref="FilterUnits"/>).
+    /// </summary>
+    /// <param name="tree">Where the command starts, and its files; <see langword="null"/> where that is not known.</param>
+    /// <param name="command">The command.</param>
+    internal static RunnerStart? StartIn(RunnerTree? tree, TestCommand command) => RunnerStart.OfPhpUnit(tree, command);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

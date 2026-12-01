@@ -37,8 +37,8 @@ internal static class OptionValues
     /// What is wrong with how <paramref name="invocation"/>'s options give their values to a runner this knows, as the
     /// file's reader says it. GoogleTest reads a value only after a <c>=</c>: given one apart it prints its help, runs no
     /// test and exits 0, and its filter chooses tests, whatever it is declared for. One of ctest's options, or the filter
-    /// option of <c>dotnet test</c> or <c>dart test</c>, is known by its own name alone, and by that name every other rule
-    /// of it is held: one that ends with a <c>=</c> would pass them all by.
+    /// option of a runner <see cref="FilterUnits"/> knows by its command, is known by its own name alone, and by that name
+    /// every other rule of it is held: one that ends with a <c>=</c> would pass them all by.
     /// </summary>
     /// <param name="invocation">The invocation, merged for one operating system.</param>
     public static IEnumerable<string> Misread(ResolvedTestInvocation invocation)

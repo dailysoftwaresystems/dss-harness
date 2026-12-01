@@ -220,11 +220,21 @@ public sealed class PlaywrightShards : ITestShardStrategy
         return test is { Source: { } source, Project: { } project } ? [NameOf(project, source, test.Name)] : [];
     }
 
+    /// <summary>
+    /// How <paramref name="command"/> starts Playwright's tests, read in <paramref name="tree"/>; null where it does not, or not so
+    /// that it is known: what a filter's units are given as, and what it is given already, is told by it
+    /// (<see cref="FilterUnits"/>).
+    /// </summary>
+    /// <param name="tree">Where the command starts, and its files; <see langword="null"/> where that is not known.</param>
+    /// <param name="command">The command.</param>
+    internal static RunnerStart? StartIn(RunnerTree? tree, TestCommand command) => Started(RunnerStart.OfNode(tree, command, "playwright", Modules));
+
     /// <summary>How a command starts Playwright's tests, its own first word being what has it do so.</summary>
-    private static RunnerStart? StartOf(SplitTests tests, TestCommand command)
-        => RunnerStart.OfNode(tests, command, "playwright", Modules) is { Own: [Test, ..] } start
-            ? start with { Before = [.. start.Before, Test], Own = [.. start.Own.Skip(1)] }
-            : null;
+    private static RunnerStart? StartOf(SplitTests tests, TestCommand command) => Started(RunnerStart.OfNode(tests, command, "playwright", Modules));
+
+    /// <summary>A start of Playwright's, as one of its tests, where its own first word has it test.</summary>
+    private static RunnerStart? Started(RunnerStart? start)
+        => start is { Own: [Test, ..] } ? start with { Before = [.. start.Before, Test], Own = [.. start.Own.Skip(1)] } : null;
 
     /// <summary>What the command is told to test, after a <c>--</c> where its options are ended by one.</summary>
     private static IReadOnlyList<string> TargetsOf(RunnerWords words) => words.Ended ? [RunnerOptions.Ends, .. words.Targets] : words.Targets;

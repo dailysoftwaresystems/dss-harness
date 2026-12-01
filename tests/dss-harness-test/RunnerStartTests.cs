@@ -1,3 +1,6 @@
+using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
+using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
@@ -295,6 +298,58 @@ public sealed class RunnerStartTests : IDisposable
     [InlineData("flutter|test|b&c", "windows", null)]
     public void What_cmd_would_read_again_is_told(string command, string platform, string? reread)
         => Assert.Equal(reread, RunnerStart.Reread(Tests(command).Command, platform));
+
+    /// <summary>
+    /// A command cmd.exe would read again is refused with the code its caller says - a usage error before a leg is built,
+    /// the leg's failure after - naming the program, the argument and what to start instead; one it would not read again,
+    /// or that starts where no cmd.exe reads it, passes.
+    /// </summary>
+    [Fact]
+    public void What_cmd_would_read_again_is_refused_with_the_code_asked()
+    {
+        var joined = new TestCommand("fvm", ["flutter", "test", "--name", "parser|lexer"], new Dictionary<string, string>());
+
+        foreach (var code in new[] { HarnessExit.UsageError, HarnessExit.CommandFailed })
+        {
+            var refused = Assert.Throws<HarnessException>(() => RunnerStart.RefuseReread(joined, "windows", code));
+
+            Assert.Equal(
+                (code, "cmd.exe reads again what 'fvm' is given, and one argument of it - 'parser|lexer' - holds what cmd reads as its own: "
+                    + $"one of {BatchFiles.Said}. No test was run. Start the program that 'fvm' starts instead."),
+                (refused.ExitCode, refused.Message));
+        }
+
+        RunnerStart.RefuseReread(joined, "linux", HarnessExit.UsageError);
+        RunnerStart.RefuseReread(joined with { Arguments = ["flutter", "test", "--name", "parser"] }, "windows", HarnessExit.UsageError);
+    }
+
+    /// <summary>
+    /// Where the tree a command starts in is not known - a configuration read before any leg is placed - no file there is:
+    /// a runner its own program, an exec or Node.js starts is told all the same, one a script of its project starts is not,
+    /// and dart run test is package:test's, no file being known to stand in its place.
+    /// </summary>
+    [Fact]
+    public void With_no_tree_known_only_a_command_that_starts_the_runner_itself_is_told()
+    {
+        Scripts("package.json", ("test", "runner"));
+        Scripts("composer.json", ("test", "phpunit"));
+        _temp.WriteFile("test");
+
+        Assert.NotNull(RunnerStart.OfNode(NoTree, Tests("npx|runner|a").Command, "runner", Module));
+        Assert.NotNull(RunnerStart.OfNode(NoTree, Tests("node|node_modules/runner/bin/runner.js").Command, "runner", Module));
+        Assert.Null(RunnerStart.OfNode(NoTree, Tests("npm|test").Command, "runner", Module));
+        Assert.NotNull(Start("npm|test"));
+
+        Assert.NotNull(RunnerStart.OfPhpUnit(NoTree, Tests("vendor/bin/phpunit|--ci").Command));
+        Assert.Null(RunnerStart.OfPhpUnit(NoTree, Tests("composer|test").Command));
+        Assert.NotNull(RunnerStart.OfPhpUnit(Tests("composer|test"), Tests("composer|test").Command));
+
+        Assert.NotNull(RunnerStart.OfDart(NoTree, Tests("dart|run|test").Command, "dart"));
+        Assert.Null(RunnerStart.OfDart(Tests("dart|run|test"), Tests("dart|run|test").Command, "dart"));
+    }
+
+    /// <summary>No tree, typed so that the overload that reads none is the one called.</summary>
+    private static RunnerTree? NoTree => null;
 
     private void Scripts(string file, params (string Name, string Script)[] scripts)
         => _temp.WriteFile(file, $$"""{ "scripts": { {{string.Join(", ", scripts.Select(script => $"{System.Text.Json.JsonSerializer.Serialize(script.Name)}: {System.Text.Json.JsonSerializer.Serialize(script.Script)}"))}} } }""");

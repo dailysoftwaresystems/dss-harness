@@ -79,8 +79,8 @@ public static class TestInvocationResolver
     /// by name or by label, and one declared for another purpose does the opposite of what was asked without a word: an
     /// excludeArg of -L runs only the tests --exclude names. And ctest reads a joined value as one regular expression, so a
     /// join other than '|' leaves out nothing, and chooses nothing: measured with ctest 4.3.2, -LE "slow;gpu" ran every
-    /// test. How several filter units reach ctest, dotnet test and dart test - none of which runs the tests any of them
-    /// names given apart - is <see cref="FilterUnits"/>'s to say.
+    /// test. How several filter units reach the runners the harness knows - none of which runs the tests any of them names
+    /// given apart - is <see cref="FilterUnits"/>'s to say.
     /// </summary>
     /// <param name="invocation">The invocation, merged for one operating system.</param>
     public static IEnumerable<string> Misread(ResolvedTestInvocation invocation)
@@ -160,7 +160,10 @@ public static class TestInvocationResolver
     /// the shape of the command and not a command anybody should run.
     /// </param>
     /// <param name="labels">Labels the tests to run must carry, as the caller asked for them.</param>
-    /// <param name="fileSystem">What a ctest test preset the args name is read through, where one must be read.</param>
+    /// <param name="fileSystem">
+    /// What a ctest test preset the args name is read through, where one must be read, and a script of the project a
+    /// filter's runner is started by.
+    /// </param>
     /// <remarks>
     /// The core count goes through <c>coresEnv</c> where the runner reads a variable and
     /// <c>coresArgs</c> where it does not. A variable is preferred because an explicit option in the
@@ -168,9 +171,11 @@ public static class TestInvocationResolver
     /// option would contradict it and the runner would pick one without saying which.
     /// <para>
     /// The filter chooses the tests to run - those any of its units names - each exclusion leaves its tests out and each
-    /// label is one more the tests to run must carry, whatever else the invocation chooses them by. Several units reach
-    /// ctest, dotnet test and dart test only joined, and none is given a filter beside the same option its args give,
-    /// since none runs the tests any value names given its filter option twice (see <see cref="FilterUnits"/>). ctest
+    /// label is one more the tests to run must carry, whatever else the invocation chooses them by. Several units reach a
+    /// runner the harness knows only joined - one its command starts by a script of its project where
+    /// <paramref name="fileSystem"/> and <paramref name="paths"/> show the script - and none is given a filter beside the
+    /// same option its args give, since none runs the tests any value names given its filter option twice (see
+    /// <see cref="FilterUnits"/>). ctest
     /// reads each of its options that choose tests beside another of the same kind - given twice, or set by a test
     /// preset - keeping only the last where it names tests, and taking only a test every one matches
     /// where it names labels. So exclusions are added to the args' own where they stand (see
@@ -217,11 +222,13 @@ public static class TestInvocationResolver
                     + "how to pass one to this runner.");
             }
 
-            var join = FilterUnits.JoinOf(invocation);
+            // Where the leg's tree is known, a runner its command starts by a script of its project is told too.
+            var tree = fileSystem is null || paths is null ? null : new RunnerTree(fileSystem, StartDirectory(workingDirectory, paths.TreeRoot));
+            var join = FilterUnits.JoinOf(invocation, tree);
 
             RefuseBeside(invocation, preset, Ctest.SelectionOf(invocation.Runner, invocation.FilterArg), "A filter", sameFilterRefuses: true);
-            FilterUnits.RefuseGivenInArgs(invocation);
-            FilterUnits.RefuseApart(invocation, filters);
+            FilterUnits.RefuseGivenInArgs(invocation, tree);
+            FilterUnits.RefuseApart(invocation, filters, tree);
 
             foreach (var value in join is null ? filters : [string.Join(join, filters)])
             {

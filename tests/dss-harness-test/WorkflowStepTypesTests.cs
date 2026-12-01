@@ -216,16 +216,17 @@ public sealed class WorkflowStepTypesTests
 
     /// <summary>
     /// The keys of a step that hold an expression, and those that take a list or an expression yielding one, are each
-    /// one list - read by the grammar, never filled as a template - and every one is a key a step takes.
+    /// one list - read by the grammar, never filled as a template - drawn from what each key's declaration says, in the
+    /// order help lists them, and every one is a key a step takes.
     /// </summary>
     [Fact]
     public void TheKeysHoldingAnExpression_AreOneListEach_AndEachIsAStepsKey()
     {
         Assert.Equal(
-            ["when", "filterWhen", "forEach", "repeat.until", "repeat.blocking", "repeat.leftover", "items", "scope", "questions", "preAnswer.when", "preAnswer.quote.text", "leg", "shards", "form"],
+            ["when", "forEach", "repeat.until", "repeat.blocking", "repeat.leftover", "filterWhen", "shards", "leg", "form", "items", "scope", "classes", "record", "findings", "questions", "preAnswer.when", "preAnswer.quote.text"],
             WorkflowStepTypes.ExpressionKeys);
         Assert.Equal(
-            ["writes", "filter", "within", "paths", "except", "stale", "merge", "rows", "allow.new", "allow.merge"],
+            ["writes", "filter", "arms", "allow.new", "allow.merge", "within", "paths", "except", "stale", "merge", "rows"],
             WorkflowStepTypes.ListOrExpressionKeys);
 
         var keys = new HashSet<string>(
@@ -241,6 +242,54 @@ public sealed class WorkflowStepTypesTests
             StringComparer.Ordinal);
 
         Assert.All(WorkflowStepTypes.ExpressionKeys.Concat(WorkflowStepTypes.ListOrExpressionKeys), key => Assert.Contains(key, keys));
+    }
+
+    /// <summary>
+    /// Every expression a step's runner reads where it starts stands under a key its type declares read so - a value
+    /// under one read as an expression, names under one read as a list or an expression - so the file's reader reads the
+    /// key as the engine does, never as text it refuses a placeholder in; and a key is read one way wherever a type
+    /// declares it, as the file's reader, which reads a key by its path alone, takes it.
+    /// </summary>
+    [Fact]
+    public void EveryKeyAStepReadsAsItStarts_IsDeclaredReadSoByItsType_AndAKeyIsReadOneWayEverywhere()
+    {
+        var everywhere = new Dictionary<string, KeyReading>(StringComparer.Ordinal);
+
+        foreach (var type in WorkflowStepTypes.All)
+        {
+            var declared = Readings(type.Keys);
+
+            foreach (var (key, _, _, yields) in FlowCoordinator.StartReadsOf(new WorkflowStep { Name = "step", Type = type.Type }))
+            {
+                var expected = yields == FlowCoordinator.StartRead.Names ? KeyReading.ListOrExpression : KeyReading.Expression;
+
+                Assert.Equal((type.Type, key, expected), (type.Type, key, declared.GetValueOrDefault(key)));
+            }
+
+            foreach (var (path, reading) in declared)
+            {
+                Assert.Equal((path, reading), (path, everywhere.TryAdd(path, reading) ? reading : everywhere[path]));
+            }
+        }
+
+        // Every key under a type's, by its path in the step, with how it is read.
+        static Dictionary<string, KeyReading> Readings(IReadOnlyList<KeyDescription> keys)
+        {
+            var readings = new Dictionary<string, KeyReading>(StringComparer.Ordinal);
+            var waiting = new Stack<(string Path, KeyDescription Key)>(keys.Select(key => (key.Name, key)));
+
+            while (waiting.TryPop(out var next))
+            {
+                readings[next.Path] = next.Key.Reading;
+
+                foreach (var nested in next.Key.Keys)
+                {
+                    waiting.Push(($"{next.Path}.{nested.Name}", nested));
+                }
+            }
+
+            return readings;
+        }
     }
 
     /// <summary>

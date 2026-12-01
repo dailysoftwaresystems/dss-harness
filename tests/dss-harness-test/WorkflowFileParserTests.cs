@@ -1431,6 +1431,41 @@ public sealed class WorkflowFileParserTests
     }
 
     /// <summary>
+    /// A key a step's runner reads as an expression where it starts is the grammar's to read, as when is: a class
+    /// closure's classes, record and arms, and a finding router's findings, each given one expression, take a placeholder
+    /// as every expression does; arms written out as a list are names, and refuse one.
+    /// </summary>
+    [Fact]
+    public void APlaceholderInAKeyReadAsAnExpressionWhereTheStepStarts_IsTheGrammarsToRead()
+    {
+        Assert.Equal(
+            ["line 20, column 12: 'sweep.arms' holds {input.arm}, and arms is no template: it is read as it is written, never filled; a check-mutations step fills base."],
+            Problems(
+                """
+                name: flow
+                steps:
+                  - name: make
+                    type: create-agent
+                    agent: worker
+                  - name: close
+                    type: class-closure
+                    in: make
+                    classes: '{plan.latest.classes}'
+                    record: '{item.record}'
+                    arms: '{item.arms}'
+                  - name: route
+                    type: route-findings
+                    in: make
+                    findings: '{review.findings}'
+                    classes: plan.latest.classes
+                    record: item.record
+                  - name: sweep
+                    type: check-mutations
+                    arms: ['{input.arm}']
+                """));
+    }
+
+    /// <summary>
     /// A workflow's codebaseGraph is read as written - each list kept as given, an empty one too, for the check to say
     /// what it means - and refused where it is not a mapping, names a key it has not, or gives a value of the wrong shape.
     /// </summary>

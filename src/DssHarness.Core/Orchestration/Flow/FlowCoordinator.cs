@@ -16262,7 +16262,7 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>What an expression a step reads where it starts yields, as its runner is handed it.</summary>
-    private enum StartRead
+    internal enum StartRead
     {
         /// <summary>The value as it reads.</summary>
         Value,
@@ -16275,10 +16275,13 @@ public sealed class FlowCoordinator
     /// Each expression <paramref name="step"/> reads where it starts, under the key its runner reads it by: whether it may
     /// read nothing (which reads as none), and what it yields - a list of names is read as one, so the runner is handed
     /// names. The one table of them, read where the step starts (<see cref="ReadAtStart"/>) and where a reason step whose
-    /// answer it judges starts (<see cref="AnswerChecksOf"/>).
+    /// answer it judges starts (<see cref="AnswerChecksOf"/>). Each key is one its type declares read so - a value under
+    /// <see cref="DssHarness.Core.Configuration.KeyReading.Expression"/>, names under
+    /// <see cref="DssHarness.Core.Configuration.KeyReading.ListOrExpression"/> - which the file's reader
+    /// reads it by (<see cref="WorkflowStepTypes.ExpressionKeys"/>).
     /// </summary>
     /// <param name="step">The step's declaration.</param>
-    private static IEnumerable<(string Key, string? Expression, bool MayReadNothing, StartRead Yields)> StartReadsOf(WorkflowStep step)
+    internal static IEnumerable<(string Key, string? Expression, bool MayReadNothing, StartRead Yields)> StartReadsOf(WorkflowStep step)
         => step.Type switch
         {
             "validate-plan" => [("items", step.Items, false, StartRead.Value), ("scope", step.Scope, true, StartRead.Value)],

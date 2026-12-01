@@ -148,6 +148,15 @@ public sealed class JestShards : ITestShardStrategy
     /// <inheritdoc/>
     public IEnumerable<string> ListedAs(ReportedTest test) => SourceFiles.ListedAs(test);
 
+    /// <summary>
+    /// How <paramref name="command"/> starts jest, read in <paramref name="tree"/>; null where it does not, or not so
+    /// that it is known: what a filter's units are given as, and what it is given already, is told by it
+    /// (<see cref="FilterUnits"/>).
+    /// </summary>
+    /// <param name="tree">Where the command starts, and its files; <see langword="null"/> where that is not known.</param>
+    /// <param name="command">The command.</param>
+    internal static RunnerStart? StartIn(RunnerTree? tree, TestCommand command) => RunnerStart.OfNode(tree, command, "jest", Modules);
+
     private static RunnerStart? StartOf(SplitTests tests, TestCommand command) => RunnerStart.OfNode(tests, command, "jest", Modules);
 
     /// <summary>The paths <paramref name="line"/> lists; null where it is no list of them.</summary>

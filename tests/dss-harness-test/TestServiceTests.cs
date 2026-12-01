@@ -1166,6 +1166,31 @@ public sealed class TestServiceTests
     }
 
     /// <summary>
+    /// fvm hands what it is given to cmd.exe on Windows, which reads a '|' as its own: several filter units joined for the
+    /// Flutter tests it starts are refused there before the build, naming the argument and what to start instead, as no
+    /// test runner is started with what cmd would read again; one unit, or a leg on Linux, where no cmd.exe reads them,
+    /// passes.
+    /// </summary>
+    [Fact]
+    public void SeveralUnitsJoinedForWhatFvmStartsOnWindows_AreRefusedBeforeTheBuild_AndPassWhereNoCmdReadsThem()
+    {
+        using var temp = new TempDirectory();
+        var service = Service(new HarnessFactory());
+        var fvm = new TestInvocation { Runner = "fvm", Args = ["flutter", "test"], SuccessPattern = "All tests passed" };
+        var request = Request(temp, fvm, filterArg: "--name") with { Filters = ["parser", "lexer"] };
+
+        var refusal = Assert.Throws<HarnessException>(() => service.Check(Config(), request));
+
+        Assert.Equal(
+            (HarnessExit.UsageError,
+                "cmd.exe reads again what 'fvm' is given, and one argument of it - 'parser|lexer' - holds what cmd reads as its own: "
+                + $"one of {BatchFiles.Said}. No test was run. Start the program that 'fvm' starts instead."),
+            (refusal.ExitCode, refusal.Message));
+        service.Check(Config(), request with { Filters = ["parser"] });
+        service.Check(Config(), request with { PlatformKey = PlatformNames.Linux });
+    }
+
+    /// <summary>
     /// A test invocation naming one of the leg's compilers passes the check made before the build - the build is what
     /// identifies the compiler, so the name stands until then - and is filled in once the leg is built, with what its
     /// build identified. Where the build identified none, the leg is refused before its runner starts, saying why; and

@@ -667,6 +667,10 @@ public sealed class TestService(
                 refused);
         }
 
+        // As no process of a split leg's tests is, nothing cmd.exe would read again as its own is started: refused before
+        // the build, as what the filter joins for a runner fvm starts on Windows may hold.
+        RunnerStart.RefuseReread(command, request.PlatformKey, HarnessExit.UsageError);
+
         // Compiled before anything starts, with what starting the phase compiles first: a pattern that is
         // not a regular expression is a mistake in tracked configuration, and finding it after the build or
         // the suite would turn a leg that finished into one that reached no verdict.

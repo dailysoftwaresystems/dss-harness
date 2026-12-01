@@ -110,6 +110,26 @@ internal sealed record RunnerStart
     }
 
     /// <summary>
+    /// Refuses <paramref name="command"/> where cmd.exe would read one of its arguments again as its own
+    /// (<see cref="Reread"/>), with <paramref name="code"/>: no test runner, its listing and its shards among them, is ever
+    /// started with one, which would run or change another command than the one asked.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <param name="platform">The operating system it starts on, as a configuration names it.</param>
+    /// <param name="code">What the refusal exits with: a usage error before the leg is built, its leg's failure after.</param>
+    /// <exception cref="HarnessException">An argument holds what cmd.exe reads as its own.</exception>
+    public static void RefuseReread(TestCommand command, string platform, int code)
+    {
+        if (Reread(command, platform) is { } reread)
+        {
+            throw new HarnessException(
+                code,
+                $"cmd.exe reads again what '{command.Program}' is given, and one argument of it - '{reread}' - holds what cmd reads as its own: "
+                + $"one of {BatchFiles.Said}. No test was run. Start the program that '{command.Program}' starts instead.");
+        }
+    }
+
+    /// <summary>
     /// How <paramref name="command"/> starts the tests of <paramref name="program"/>'s: its <c>test</c> command, <c>dart
     /// run</c> of what that runs, or either by fvm; null where it does not, or not so that it is known.
     /// </summary>
@@ -119,6 +139,20 @@ internal sealed record RunnerStart
     public static RunnerStart? OfDart(SplitTests tests, TestCommand command, string program)
     {
         ArgumentNullException.ThrowIfNull(tests);
+
+        return OfDart(TreeOf(tests), command, program);
+    }
+
+    /// <summary>
+    /// How <paramref name="command"/> starts the tests of <paramref name="program"/>'s, read in <paramref name="tree"/>: as
+    /// <see cref="OfDart(SplitTests, TestCommand, string)"/> says. Where the tree is not known - a configuration read before
+    /// any leg is placed - no file there is taken to stand in the runner's place.
+    /// </summary>
+    /// <param name="tree">Where the command starts, and its files; <see langword="null"/> where that is not known.</param>
+    /// <param name="command">The command.</param>
+    /// <param name="program">The program: <c>dart</c> or <c>flutter</c>.</param>
+    public static RunnerStart? OfDart(RunnerTree? tree, TestCommand command, string program)
+    {
         ArgumentNullException.ThrowIfNull(command);
 
         var arguments = command.Arguments;
@@ -142,7 +176,7 @@ internal sealed record RunnerStart
 
         // 'dart run' runs a file of that name before anything else called so.
         return at < arguments.Count
-            && (arguments[at] == Test ? !run || !tests.Files.FileExists(Path.Combine(tests.Start, Test)) : run && arguments[at] == $"{Test}:{Test}")
+            && (arguments[at] == Test ? !run || tree is null || !tree.Files.FileExists(Path.Combine(tree.Start, Test)) : run && arguments[at] == $"{Test}:{Test}")
                 ? new RunnerStart { Program = command.Program, Before = [.. arguments.Take(at + 1)], Own = [.. arguments.Skip(at + 1)], ByShell = byFvm }
                 : null;
     }
@@ -155,6 +189,21 @@ internal sealed record RunnerStart
     public static RunnerStart? OfNode(SplitTests tests, TestCommand command, string name, params IReadOnlyList<string> modules)
     {
         ArgumentNullException.ThrowIfNull(tests);
+
+        return OfNode(TreeOf(tests), command, name, modules);
+    }
+
+    /// <summary>
+    /// How <paramref name="command"/> starts a runner of JavaScript's, read in <paramref name="tree"/>: as
+    /// <see cref="OfNode(SplitTests, TestCommand, string, IReadOnlyList{string})"/> says. Where the tree is not known, no
+    /// script of a project is: a command that starts the runner by one is not known to.
+    /// </summary>
+    /// <param name="tree">Where the command starts, and its files; <see langword="null"/> where that is not known.</param>
+    /// <param name="command">The command.</param>
+    /// <param name="name">The runner's program, as a project's dependency installs it.</param>
+    /// <param name="modules">The ends of the paths of the files Node.js starts it by, with <c>/</c> between.</param>
+    public static RunnerStart? OfNode(RunnerTree? tree, TestCommand command, string name, params IReadOnlyList<string> modules)
+    {
         ArgumentNullException.ThrowIfNull(command);
 
         var arguments = command.Arguments;
@@ -261,7 +310,7 @@ internal sealed record RunnerStart
                 ?? (manager == "yarn" || !run ? Binary(at) : null);
 
             RunnerStart? Binary(int named)
-                => named < arguments.Count && IsOf(arguments[named], name) && !Scripts(tests).ContainsKey(name) && !Ends(named + 1)
+                => named < arguments.Count && IsOf(arguments[named], name) && !Scripts(tree).ContainsKey(name) && !Ends(named + 1)
                     ? new RunnerStart { Program = command.Program, Before = [.. arguments.Take(named + 1)], Own = [.. arguments.Skip(named + 1)], ByShell = true }
                     : null;
         }
@@ -272,7 +321,7 @@ internal sealed record RunnerStart
         // The runner started as 'before' starts it, with what the script gives it ahead of what the command does.
         RunnerStart? OfScript(string script, IReadOnlyList<string> own, IReadOnlyList<string> before)
         {
-            var scripts = Scripts(tests);
+            var scripts = Scripts(tree);
 
             // A script of the runner's own name would be what starts it in place of the runner.
             if (scripts.ContainsKey(name) || own.FirstOrDefault() == RunnerOptions.Ends || WordsOf(scripts.GetValueOrDefault(script)) is not (var program, var words))
@@ -312,6 +361,19 @@ internal sealed record RunnerStart
     public static RunnerStart? OfPhpUnit(SplitTests tests, TestCommand command)
     {
         ArgumentNullException.ThrowIfNull(tests);
+
+        return OfPhpUnit(TreeOf(tests), command);
+    }
+
+    /// <summary>
+    /// How <paramref name="command"/> starts PHPUnit, read in <paramref name="tree"/>: as
+    /// <see cref="OfPhpUnit(SplitTests, TestCommand)"/> says. Where the tree is not known, no Composer script is: a command
+    /// that starts PHPUnit by one is not known to.
+    /// </summary>
+    /// <param name="tree">Where the command starts, and its files; <see langword="null"/> where that is not known.</param>
+    /// <param name="command">The command.</param>
+    public static RunnerStart? OfPhpUnit(RunnerTree? tree, TestCommand command)
+    {
         ArgumentNullException.ThrowIfNull(command);
 
         var arguments = command.Arguments;
@@ -357,7 +419,7 @@ internal sealed record RunnerStart
 
         if (at >= arguments.Count
             || (at + 1 < arguments.Count && arguments[at + 1] != RunnerOptions.Ends)
-            || WordsOf(Scripts(tests, "composer.json").GetValueOrDefault(arguments[at])) is not (var program, var words)
+            || WordsOf(Scripts(tree, "composer.json").GetValueOrDefault(arguments[at])) is not (var program, var words)
             || words.Any(word => word.StartsWith('@'))
             || Php(program == "@php" ? "php" : program, words) is not { } started)
         {
@@ -462,16 +524,25 @@ internal sealed record RunnerStart
     private static (string Program, IReadOnlyList<string> Words)? WordsOf(string? script)
         => script?.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 0 } words && words.All(word => PlainWord.IsMatch(word)) ? (words[0], words[1..]) : null;
 
-    /// <summary>The scripts of the project whose file is beside where the tests start, by name, each its text; a list of one is that one, and any other is none.</summary>
-    private static IReadOnlyDictionary<string, string> Scripts(SplitTests tests, string file = "package.json")
+    /// <summary>
+    /// The scripts of the project whose file is beside where the tests start, by name, each its text; a list of one is that
+    /// one, and any other is none. None where <paramref name="tree"/> is not known.
+    /// </summary>
+    private static IReadOnlyDictionary<string, string> Scripts(RunnerTree? tree, string file = "package.json")
     {
-        var path = Path.Combine(tests.Start, file);
         var scripts = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        if (tree is null)
+        {
+            return scripts;
+        }
+
+        var path = Path.Combine(tree.Start, file);
 
         try
         {
-            if (tests.Files.FileExists(path)
-                && JsonDepth.ParseNode(tests.Files.ReadAllText(path)) is JsonObject project
+            if (tree.Files.FileExists(path)
+                && JsonDepth.ParseNode(tree.Files.ReadAllText(path)) is JsonObject project
                 && project.TryGetPropertyValue("scripts", out var held)
                 && held is JsonObject named)
             {
@@ -488,4 +559,12 @@ internal sealed record RunnerStart
 
         return scripts;
     }
+
+    /// <summary>Where <paramref name="tests"/> start, and their files.</summary>
+    private static RunnerTree TreeOf(SplitTests tests) => new(tests.Files, tests.Start);
 }
+
+/// <summary>Where a runner's command starts, and the files there: what tells how a command starts its runner, beside the command.</summary>
+/// <param name="Files">The file system the tree is on.</param>
+/// <param name="Start">Where the command starts, whole.</param>
+internal sealed record RunnerTree(IFileSystem Files, string Start);

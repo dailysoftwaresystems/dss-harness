@@ -4,7 +4,6 @@ using System.Text;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
-using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 
@@ -335,16 +334,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// Refuses what cmd.exe would read again as its own, and so run or change, of what <paramref name="command"/> is given
     /// (<see cref="RunnerStart.Reread"/>): neither a listing nor a shard's process is ever started with it.
     /// </summary>
-    private static void RefuseReread(ShardedLeg leg, TestCommand command)
-    {
-        if (RunnerStart.Reread(command, leg.Tests.Platform) is { } reread)
-        {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"cmd.exe reads again what '{command.Program}' is given, and one argument of it - '{reread}' - holds what cmd reads as its own: "
-                + $"one of {BatchFiles.Said}. No test was run. Start the program that '{command.Program}' starts instead.");
-        }
-    }
+    private static void RefuseReread(ShardedLeg leg, TestCommand command) => RunnerStart.RefuseReread(command, leg.Tests.Platform, HarnessExit.CommandFailed);
 
     /// <summary>
     /// How many of its shards the machine that dispatched <paramref name="leg"/> lets run at once, of
@@ -853,6 +843,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// <param name="Ran">Whether it ran.</param>
     private readonly record struct Told(string? Project, string? Source, string Full, bool Ran)
     {
+        /// <summary>It as a line names it: its project, its source and its name, those it has, and that it was not run where it was not.</summary>
         public string Describe()
             => string.Join(" > ", new[] { Project, Source, Full }.Where(part => !string.IsNullOrEmpty(part))) + (Ran ? string.Empty : " (reported, not run)");
     }

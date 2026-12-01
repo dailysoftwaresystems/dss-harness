@@ -1140,7 +1140,17 @@ joins them, as `test --filter`, given more than once, gives them. None of ctest,
 `dotnet test` refuses a second `--filter`, `dart test` runs only a test every `--name` matches - so
 where an invocation of one declares no `filterJoin` its units are joined by `|`, the join the harness
 knows each reads as alternatives, and `init` writes none; each is refused, when `config.json` is
-read, an empty `filterJoin` or a join but `|`. GoogleTest keeps only the last `--gtest_filter=`, so its
+read, an empty `filterJoin` or a join but `|`. So are `flutter test`, `dart test` started by
+`dart run` or `fvm`, jest, vitest, Playwright and PHPUnit, each known by how its command starts it -
+or, read as a run starts, by the script of its project that starts it - none of which runs them given
+apart either: package:test runs only a test every `--name` matches, jest reads every `-t` as one
+expression joined by `,`, vitest refuses a second `-t`, and Playwright's `--grep` and PHPUnit's
+`--filter` keep only the last. One of several units Playwright would read as an expression between
+two `/` - one that begins with `/` - or PHPUnit as no expression whole - one that does not begin with
+a letter or a digit, or holds `/`, `@` or `#` - is refused, to be given in a run of its own. A run
+whose command `cmd.exe` would read again - a batch file's, or on Windows `fvm`'s, which hands what it
+is given to `cmd.exe` - is refused where an argument holds what cmd reads as its own, a `|` joining
+units among it, and no test runs. GoogleTest keeps only the last `--gtest_filter=`, so its
 units are joined by `:`, and one of several that holds a `-`, after which it leaves out what it reads, is
 refused. An option whose runner reads its value only in the same argument, as GoogleTest's do, is
 declared with the `=` that ends it, and refused without it. A filter that reads no unit runs

@@ -200,6 +200,15 @@ public sealed class VitestShards : ITestShardStrategy
     /// <inheritdoc/>
     public IEnumerable<string> ListedAs(ReportedTest test) => SourceFiles.ListedAs(test);
 
+    /// <summary>
+    /// How <paramref name="command"/> starts vitest, read in <paramref name="tree"/>; null where it does not, or not so
+    /// that it is known: what a filter's units are given as, and what it is given already, is told by it
+    /// (<see cref="FilterUnits"/>).
+    /// </summary>
+    /// <param name="tree">Where the command starts, and its files; <see langword="null"/> where that is not known.</param>
+    /// <param name="command">The command.</param>
+    internal static RunnerStart? StartIn(RunnerTree? tree, TestCommand command) => RunnerStart.OfNode(tree, command, "vitest", Modules);
+
     private static RunnerStart? StartOf(SplitTests tests, TestCommand command) => RunnerStart.OfNode(tests, command, "vitest", Modules);
 
     /// <summary>

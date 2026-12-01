@@ -2853,14 +2853,31 @@ left out reading as the one value that works, so no `config.json` an earlier `in
 and no join - is refused for it, and `init` writes none; the file's reader refuses an empty `filterJoin` and a join but
 `|` (`TestInvocationResolver.Misread`), and dart's `--plain-name`, which reads plain text and takes several units
 neither way, for `--name`; and `CommandFor` refuses several units apart and a filter beside the same option the args
-give. GoogleTest, known by its `--gtest_filter=`, keeps only the last and is given its units joined by `:`, but one of
-several that holds a `-`, after the first of which it reads every pattern as one to leave out, is refused. A
+give. The other runners a command is known to start (`RunnerStart`, and each strategy's `StartIn`) are held to the same,
+each with its own reason: `flutter test` hands package:test its `--name`, and `dart run test` and `fvm` start one or the
+other (test_core 0.6.18's and Flutter 3.47.2's sources); jest makes a list of a `-t` given twice and reads it as one
+regular expression joined by `,`; vitest 4.1.12 refuses a second `-t`, running no test; and Playwright's `--grep`,
+read by commander, and PHPUnit's `--filter` keep only the last (`FilterUnits.Reading`). One started by a script of its
+project - `npm test` starting jest - is known only where the tree holding the script is (`RunnerTree`), as a run's own
+command is, so `CommandFor` joins its units and refuses a join but its own there, while the file's reader, which sees no
+tree, holds only what a command shows; and a filter is refused beside the same option the script gives the runner, as
+beside the args' (`Reading.Given`). A unit that would change what the joined value is read as goes alone
+(`Reading.Apart`): Playwright reads a value that begins and ends with `/` as the expression between, and PHPUnit
+reads one as an expression only where it begins with a letter or a digit and holds no `/`, `@` or `#`
+(`PhpUnitShards.Plain`). And a run whose command cmd.exe would read again - a batch file's, or `fvm`'s on Windows - is
+refused where an argument holds what cmd reads as its own, a `|` joining units among it (`RunnerStart.RefuseReread`,
+which `TestService` and `ShardedTests` both call). GoogleTest, known by its `--gtest_filter=`, keeps only the last
+and is given its units joined by `:`, but one of several that holds a `-`, after the first of which it reads every
+pattern as one to leave out, is refused. A
 `filterArg`, `excludeArg` or `labelArg` that ends with `=` is given its value in its own argument (`OptionValues`, the
 one owner of how an option is given one): the file's reader refuses an option of GoogleTest's without it, which would
-print its help, run no test and exit 0, its filter as an `excludeArg` or a `labelArg`, and a known option of ctest,
-`dotnet test` or `dart test` with it, which every other rule would pass by. How the run stands without its `always` steps (`run.status`, `run.done` and the
-rest) is read by an `always` step alone; a placeholder stands in a key that is a template and is
-refused in any other where the file is read; a pull request's `base` reads nothing but the run's
+print its help, run no test and exit 0, its filter as an `excludeArg` or a `labelArg`, and a known option of ctest, or
+the filter option of a runner `FilterUnits` knows by its command, with it, which every other rule would pass by. How the run stands without its `always` steps (`run.status`, `run.done` and the
+rest) is read by an `always` step alone; a placeholder stands in a key that is a template, and in one
+the grammar reads - each key's declaration says how it is read (`KeyDescription.Reading`), from which
+`WorkflowStepTypes.ExpressionKeys` and `ListOrExpressionKeys` are drawn, and every key a step's runner reads as
+it starts (`FlowCoordinator.StartReadsOf`) is one its type declares an expression - and is refused in any
+other where the file is read; a pull request's `base` reads nothing but the run's
 inputs and `run.name`, one base for every pull request; and a prompt's own placeholders - a reason
 step's `prompt` and `resumePrompt`, a pull request's `body` - are read as the step reads, each said at
 its line, the iteration before only in a `resumePrompt`. A skill a prompt names is looked for by

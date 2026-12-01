@@ -53,7 +53,7 @@ public sealed record ShardSplit(int Shards, int? Shard = null, bool Proves = fal
     /// <exception cref="HarnessException">What was asked is no split, which names what is wrong with it.</exception>
     public static ShardSplit? Of(int? shards, int? shard, bool isolated, bool proves = false)
     {
-        if (Problem(shards, shard, isolated) ?? (proves ? Unprovable(shards, shard) : null) is { } problem)
+        if ((Problem(shards, shard, isolated) ?? (proves ? Unprovable(shards, shard) : null)) is { } problem)
         {
             throw new HarnessException(HarnessExit.UsageError, problem);
         }
@@ -64,7 +64,7 @@ public sealed record ShardSplit(int Shards, int? Shard = null, bool Proves = fal
     /// <summary>Why shards asked for so cannot be held to what the whole command runs: there is one alone, or only one is run here.</summary>
     private static string? Unprovable(int? shards, int? shard)
         => shards is null or ShardDealer.Fewest
-            ? $"{ProveOption} holds a leg's shards to what its whole command runs, so it is given only with {ShardsOption}, of 2 or more."
+            ? $"{ProveOption} holds a leg's shards to what its whole command runs, so it is given only with {ShardsOption}, of {ShardDealer.Fewest + 1} or more."
             : shard is null
                 ? null
                 : $"{ProveOption} needs every shard, so it is not given with {ShardOption}, which runs one alone.";
