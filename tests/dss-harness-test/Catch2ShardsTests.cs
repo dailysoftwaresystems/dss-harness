@@ -1,4 +1,5 @@
 using System.Xml.Linq;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -39,7 +40,7 @@ public sealed class Catch2ShardsTests : IDisposable
             listing.Units.Select(unit => (unit.Name, string.Join('|', unit.Tests.Select(test => test.Given)), unit.Together)));
         Assert.All(listing.Units, unit => Assert.All(unit.Tests, test => Assert.Equal((unit.Name, false), (test.Name, test.Off))));
         Assert.Equal(
-            ["./unit --order rand -sb --list-tests --reporter=xml::out={list} [fast] ~[slow],Adds"],
+            ["./unit --order rand -sb --list-tests --reporter=xml::out={list} --reporter=xml::out=- [fast] ~[slow],Adds"],
             answers.Asked.Select(command => Line(command).Replace(ListOf(command), "{list}", StringComparison.Ordinal)));
     }
 
@@ -70,12 +71,14 @@ public sealed class Catch2ShardsTests : IDisposable
         var refused = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(
             Tests("./unit|--rng-seed|1", new Answers((command, _) =>
             {
+                var listing = written is null ? string.Empty : written.StartsWith('<') ? written : Listed("Adds", written);
+
                 if (written is not null)
                 {
-                    File.WriteAllText(ListOf(command), written.StartsWith('<') ? written : Listed("Adds", written));
+                    File.WriteAllText(ListOf(command), listing);
                 }
 
-                return new ShardAnswer(exit, string.Empty, "Unrecognised token: --list-tests\n");
+                return new ShardAnswer(exit, listing, "Unrecognised token: --list-tests\n");
             })),
             TestContext.Current.CancellationToken));
 
@@ -95,6 +98,49 @@ public sealed class Catch2ShardsTests : IDisposable
             TestContext.Current.CancellationToken));
 
         Assert.StartsWith("Catch2 could not list its tests: it is no XML: ", refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A command that starts more than one program - a script that hands its args to each - lists only the last one's tests,
+    /// each writing over the file of the one before it, and would run the others' in no shard while every shard passed: it
+    /// is refused, by the lists printed beside that file, one for each program. So is one that prints none.
+    /// </summary>
+    [Theory]
+    [InlineData(2, "printed 2 list(s) of its tests beside the one it wrote")]
+    [InlineData(0, "printed 0 list(s) of its tests beside the one it wrote")]
+    public async Task A_command_that_starts_more_than_one_program_is_refused(int programs, string printed)
+    {
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(
+            Tests("./run_unit_tests.sh|--rng-seed|1", new Answers((command, _) =>
+            {
+                // Each program writes its list over the one before it, and prints it.
+                string[] lists = [Listed("adds"), Listed("clears")];
+                var started = lists.Take(programs).ToList();
+
+                File.WriteAllText(ListOf(command), lists[^1]);
+                return new ShardAnswer(0, string.Concat(started.Select(list => $"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{list}\n")), string.Empty);
+            })),
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed, $"Catch2 {printed}, where one program prints one - as where its command starts more than one program, each writing over "
+                + "the list of the one before it, and runs tests no shard would be dealt. Start one test program itself. No test was run."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>What a program prints around its one list is no list: one is counted where its root begins, and nowhere else.</summary>
+    [Fact]
+    public async Task What_a_program_prints_around_its_list_is_no_list()
+    {
+        var listing = await _strategy.ListAsync(
+            Tests("./unit|--rng-seed|1", new Answers((command, _) =>
+            {
+                File.WriteAllText(ListOf(command), Listed("adds"));
+                return new ShardAnswer(0, $"set up <MatchingTestsMore\n{Listed("adds")}\ntorn down\n", string.Empty);
+            })),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["adds"], listing.Units.Select(unit => unit.Name));
     }
 
     /// <summary>What starts the program in place of it is refused before anything is asked, where its own program is given as a test: a file is no spec of one.</summary>
@@ -138,13 +184,20 @@ public sealed class Catch2ShardsTests : IDisposable
     [InlineData("./unit|--shard-count|2", "", "its args give '--shard-count', which splits its tests again in each shard")]
     [InlineData("./unit|--shard-index:1", "", "its args give '--shard-index', which splits its tests again in each shard")]
     [InlineData("./unit|--rng-seed|1", "BAZEL_TEST", "its environment sets BAZEL_TEST, with which Catch2 takes its tests and its shards from Bazel")]
-    [InlineData("./unit|--rng-seed|1|/path", "", "its args give '/path', which Catch2 reads as an option on Windows: put it in quotes of its own, as in '\"/path\"'")]
     [InlineData("./unit|-r|junit::out=r.xml", "", "its args write a report to 'r.xml', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     [InlineData("./unit|--rng-seed|1|-o|o.txt", "", "its args write a report to 'o.txt', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     [InlineData("./unit|--unheard-of|x", "", "its args give '--unheard-of x', and nothing says whether that is an option and its value or a test beside it: join the two with '=', or give the test first")]
     [InlineData("./unit|-r|junit::out={results}/r.xml|-r|console::out=-::colour-mode=none|--out=%stdout|-sba|[fast]|~[slow]", "", null)]
     public void What_would_not_be_the_shards_own_is_refused(string command, string variable, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests(command) with { Variable = name => name == variable ? "1" : null }));
+
+    /// <summary>Only on Windows does Catch2 read a spec that begins with '/' as an option, so only there is one refused.</summary>
+    [Theory]
+    [InlineData(PlatformNames.Windows, "its args give '/path', which Catch2 reads as an option on Windows: put it in quotes of its own, as in '\"/path\"'")]
+    [InlineData(PlatformNames.Linux, null)]
+    [InlineData(PlatformNames.MacOs, null)]
+    public void A_spec_that_begins_with_a_slash_is_refused_on_Windows_alone(string platform, string? problem)
+        => Assert.Equal(problem, _strategy.Problem(Tests("./unit|--rng-seed|1|/path") with { Platform = platform }));
 
     /// <summary>A program is known by a reporter given a file of its own, or an option only Catch2 takes; ctest, which may hand one on, never is.</summary>
     [Theory]
@@ -167,9 +220,9 @@ public sealed class Catch2ShardsTests : IDisposable
 
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
 
-    /// <summary>Where a listing is asked to be written.</summary>
+    /// <summary>Where a listing is asked to be written: the file, not the output it is printed to beside it.</summary>
     private static string ListOf(TestCommand command)
-        => command.Arguments.Single(argument => argument.StartsWith("--reporter=xml::out=", StringComparison.Ordinal))["--reporter=xml::out=".Length..];
+        => command.Arguments.Single(argument => argument.StartsWith("--reporter=xml::out=", StringComparison.Ordinal) && argument != "--reporter=xml::out=-")["--reporter=xml::out=".Length..];
 
     /// <summary>A listing of tests of these names, as Catch2's source has its XML reporter write one.</summary>
     private static string Listed(params string[] names)
@@ -182,11 +235,12 @@ public sealed class Catch2ShardsTests : IDisposable
                 new XElement("Tags", "[fast]"),
                 new XElement("SourceInfo", new XElement("File", "unit.cpp"), new XElement("Line", 3))))).ToString();
 
+    /// <summary>Writes a listing of tests of these names where it is told to, and prints it, as one program does.</summary>
     private static Answers Listing(params string[] names)
         => new((command, _) =>
         {
             File.WriteAllText(ListOf(command), Listed(names));
-            return new ShardAnswer(0, string.Empty, string.Empty);
+            return new ShardAnswer(0, Listed(names), string.Empty);
         });
 
     private SplitTests Tests(string command, Answers? answers = null, string? filter = null)

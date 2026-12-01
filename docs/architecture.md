@@ -10738,12 +10738,18 @@ the projects in `ShardProjects`), for a capture is never made up.
   command's specs. Names that differ in their case alone choose each other and are kept in one shard, and one that no
   quoted name can be is refused. Its JUnit report holds no test that asserts nothing, so a shard is read by an XML
   report added beside every reporter of the command's.
+- GoogleTest and Catch2 are known by their args, which a script may hand to several programs, each writing its list
+  over the one before it: a list of the last one's tests alone would have every shard run none of the others' and pass.
+  So each program's list is also printed - GoogleTest always prints it, Catch2 by a second XML reporter to its output -
+  and a listing whose printed tests are not those of the list written, or where Catch2 printed other than one list, is
+  refused, naming the start of one test program as the way.
 - **jest** (`JestShards`) lists files by `--listTests --json`, and is given them by `--runTestsByPath`, which takes each
   as a path and never as an expression. **vitest** (`VitestShards`) lists them by `list --filesOnly --json` from 3.0,
   where its version says it has that: one that did not would read `list` as a file and run it, so the version is asked
   first, and an older one is refused. It takes no path as itself alone, so files that one path may choose
   are found at once, whatever directory each project is read below (`PartsOfPaths`), and are kept in one shard (`Ties`,
-  which ctest's are kept by too) where a listing given that path has them.
+  which ctest's are kept by too) where the one listing given every such path has them. A listing reads every file, so
+  there is no second: where one command line holds no such listing, each is kept with every file it may choose.
 - **Playwright** (`PlaywrightShards`) lists each test as JSON by `--list`, and from 1.56 is given its files in a
   `--test-list`, a line for each project and file. A line chooses by the file that defines a test, so a unit also has a
   line for each other file that defines a test of its file. Where there are several projects, each is listed again by

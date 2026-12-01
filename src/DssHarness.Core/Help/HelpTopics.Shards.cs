@@ -123,7 +123,10 @@ public static partial class HelpTopics
         builder.AppendLine("option's value after a '=' alone, and without one prints its help, runs nothing and");
         builder.AppendLine("passes, so that is refused. Catch2 is 3.0 or later. It takes names that differ in");
         builder.AppendLine("their case alone for one another, so those tests are in one shard, and each shard's");
-        builder.AppendLine("tests stand in place of the specs that chose them.");
+        builder.AppendLine("tests stand in place of the specs that chose them. A command of either starts one");
+        builder.AppendLine("test program: one that starts several, as a script that hands its args to each, has");
+        builder.AppendLine("each write its list over the one before it, and its listing fails, as what it");
+        builder.AppendLine("printed does not agree with that list.");
         builder.AppendLine();
         builder.AppendLine("jest, vitest, Dart's runner and Flutter's are given their shard's files in place of");
         builder.AppendLine("the ones their command names. vitest is 3.0 or later: nothing would show that the");

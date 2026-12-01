@@ -2,6 +2,8 @@ using System.Text;
 using System.Xml;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Mutations;
+using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -15,7 +17,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// <para>
 /// Read from the source and the documentation of Catch2 3.16.1; not measured. A listing is of what the command's own specs
 /// choose, its hidden tests only where one chooses them, whatever shard it is told it is, and Catch2's XML reporter writes
-/// it as XML. A name is matched whatever its case and the blanks around it, so names that differ in those alone run
+/// it as XML: to a file, which is read, and printed beside it, where one program prints one. Where the command starts
+/// several programs, each writes over the file the one before it wrote, and as many are printed. Only on Windows does it
+/// read a spec that begins with <c>/</c> as an option. A name is matched whatever its case and the blanks around it, so names that differ in those alone run
 /// together. Two specs given apart are read as one that both must match, a file of them as ones any of which may; so each
 /// shard is given its names in such a file, in place of the command's own specs and file. There each is in quotes, with
 /// <c>\</c> before the characters Catch2 reads as its own in them; a <c>*</c> at either end of a name, <c>exclude:</c> at
@@ -44,6 +48,9 @@ public sealed class Catch2Shards : ITestShardStrategy
 
     /// <summary>How a reporter is given the file it writes, after its name.</summary>
     private const string ReporterOut = "::out=";
+
+    /// <summary>How a listing its XML reporter writes begins: its root.</summary>
+    private const string ListingRoot = "<MatchingTests";
 
     /// <summary>What Catch2 reads as its own in quotes.</summary>
     private const string Special = "\\\",";
@@ -126,7 +133,7 @@ public sealed class Catch2Shards : ITestShardStrategy
         return words.UnclearProblem
             ?? words.Refused(Refused)
             ?? (tests.Variable("BAZEL_TEST") is null ? null : "its environment sets BAZEL_TEST, with which Catch2 takes its tests and its shards from Bazel")
-            ?? (words.Targets.FirstOrDefault(target => target.StartsWith('/')) is { } slashed
+            ?? (tests.Platform == PlatformNames.Windows && words.Targets.FirstOrDefault(target => target.StartsWith('/')) is { } slashed
                 ? $"its args give '{slashed}', which Catch2 reads as an option on Windows: put it in quotes of its own, as in '\"{slashed}\"'"
                 : null)
             ?? words.Values(Reporter)
@@ -153,8 +160,9 @@ public sealed class Catch2Shards : ITestShardStrategy
 
         tests.Files.DeleteFile(list);
 
+        // Written to a file, which is read, and printed beside it, which is counted.
         var answer = await tests.Ask(
-            tests.Command with { Arguments = words.With(["--list-tests", $"{Reporter}=xml{ReporterOut}{list}"], null, Reporter, Out) },
+            tests.Command with { Arguments = words.With(["--list-tests", $"{Reporter}=xml{ReporterOut}{list}", $"{Reporter}=xml{ReporterOut}-"], null, Reporter, Out) },
             cancellationToken).ConfigureAwait(false);
 
         if (answer.ExitCode != 0 || !tests.Files.FileExists(list))
@@ -167,6 +175,13 @@ public sealed class Catch2Shards : ITestShardStrategy
         if (Read(() => new StreamReader(tests.Files.OpenRead(list), Encoding.UTF8), names.Add) is { } problem)
         {
             throw Unlisted($"could not list its tests: {problem}");
+        }
+
+        if (Listings(answer.Output) is not 1 and var printed)
+        {
+            throw Unlisted(
+                $"printed {ReportText.Counted(printed, "list")} of its tests beside the one it wrote, where one program prints one - as where its command starts "
+                + "more than one program, each writing over the list of the one before it, and runs tests no shard would be dealt. Start one test program itself");
         }
 
         if (names.FirstOrDefault(name => !Nameable(name)) is { } unnameable)
@@ -257,6 +272,27 @@ public sealed class Catch2Shards : ITestShardStrategy
         }
 
         return quoted.Append('"').ToString();
+    }
+
+    /// <summary>
+    /// How many listings its XML reporter printed in <paramref name="output"/>: each begins with its own root, whatever the
+    /// program prints around it, and is counted without being read, so no name of it is read as the output's encoding has it.
+    /// </summary>
+    private static int Listings(string output)
+    {
+        var count = 0;
+
+        for (var at = output.IndexOf(ListingRoot, StringComparison.Ordinal); at >= 0; at = output.IndexOf(ListingRoot, at + ListingRoot.Length, StringComparison.Ordinal))
+        {
+            var after = at + ListingRoot.Length;
+
+            if (after == output.Length || output[after] is '>' or '/' || char.IsWhiteSpace(output[after]))
+            {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     /// <summary>

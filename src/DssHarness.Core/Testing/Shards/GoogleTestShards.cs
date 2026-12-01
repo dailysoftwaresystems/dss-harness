@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using System.Xml;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Mutations;
+using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
@@ -18,8 +19,10 @@ namespace DssHarness.Core.Testing.Shards;
 /// Read from the source of GoogleTest 1.17.0, and of some of 1.18.0; not measured. A listing is of what its filter chooses,
 /// its disabled tests among them, whatever shard it is told it is; the report of a run is of those its filter chooses too,
 /// a disabled one told apart. Asked for an XML report as it lists, it writes the list as one, which is read in place of what
-/// it prints, where its program's own lines may stand too; one that writes none is read by what it prints, each line of
-/// which must be one of a list's. Of one option given twice it takes the last. An option it does not know, and one whose
+/// it prints, where its program's own lines may stand too; but it prints its list all the same, and the two must hold the
+/// same tests, each as often: where its command starts several programs, each writes over the list of the one before it,
+/// and what it printed shows the tests the written list leaves out. One that writes none is read by what it prints, each
+/// line of which must be one of a list's. Of one option given twice it takes the last. An option it does not know, and one whose
 /// value is not joined to it, has it print its help, run nothing and exit 0.
 /// </para>
 /// <para>
@@ -174,11 +177,17 @@ public sealed class GoogleTestShards : ITestShardStrategy
             }
 
             string? problem;
-            var found = tests.Files.FileExists(list)
+            var written = tests.Files.FileExists(list);
+            var found = written
                 ? Read(() => new StreamReader(tests.Files.OpenRead(list), Encoding.UTF8), out problem)
                 : Printed(answer.Output, out problem);
 
-            return problem is null ? found : throw Unlisted($"could not list its tests: {problem}");
+            if (problem is not null)
+            {
+                throw Unlisted($"could not list its tests: {problem}");
+            }
+
+            return written && Unmatched(found, answer.Output) is { } unmatched ? throw Unlisted(unmatched) : found;
         }
 
         static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"GoogleTest {why}. No test was run.");
@@ -282,6 +291,62 @@ public sealed class GoogleTestShards : ITestShardStrategy
         }
 
         return tests;
+    }
+
+    /// <summary>
+    /// Why the list a program wrote as XML is not shown to be every test its command runs: the program prints its list as
+    /// it writes it, and the two differ, as where the command starts more than one program, each of which writes over the
+    /// list of the one before it and runs tests no shard would be dealt. Null where they hold the same tests, each as
+    /// often. What is printed is read as a list wherever it is one: a suite's line and the tests under it.
+    /// </summary>
+    private static string? Unmatched(IReadOnlyList<(string Suite, string Name)> written, string output)
+    {
+        var printed = new List<string>();
+        string? suite = null;
+
+        foreach (var line in output.Split('\n').Select(line => line.TrimEnd('\r')))
+        {
+            if (suite is not null && TestLine.Match(line) is { Success: true } test)
+            {
+                printed.Add($"{suite}.{test.Groups["test"].Value}");
+            }
+            else
+            {
+                suite = SuiteLine.Match(line) is { Success: true } named ? named.Groups["suite"].Value : null;
+            }
+        }
+
+        var listed = written.Select(test => $"{test.Suite}.{test.Name}").ToList();
+        var more = Unlike(printed, listed);
+        var fewer = Unlike(listed, printed);
+
+        return more.Count == 0 && fewer.Count == 0
+            ? null
+            : $"printed {ReportText.Counted(printed.Count, "test")} as it listed them and wrote {listed.Count} in its list as XML, "
+                + (more.Count > 0 ? $"'{more[0]}' printed more often than written" : $"'{fewer[0]}' written more often than printed")
+                + " - as where its command starts more than one program, each writing over the list of the one before it, and "
+                + "runs tests no shard would be dealt. Start one test program itself";
+
+        // Each name the first holds more often than the second, in order.
+        static List<string> Unlike(List<string> some, List<string> others)
+        {
+            var left = others.GroupBy(name => name, StringComparer.Ordinal).ToDictionary(same => same.Key, same => same.Count(), StringComparer.Ordinal);
+            var unlike = new List<string>();
+
+            foreach (var name in some)
+            {
+                if (left.GetValueOrDefault(name) > 0)
+                {
+                    left[name]--;
+                }
+                else
+                {
+                    unlike.Add(name);
+                }
+            }
+
+            return unlike;
+        }
     }
 
     /// <summary>

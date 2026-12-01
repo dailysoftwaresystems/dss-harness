@@ -22,8 +22,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// <para>
 /// A path given to vitest chooses every file whose own begins with it, or, below the directory its project is read from,
 /// holds it, whatever its case; it reads no file of them, and takes them no other way. Files that are chosen together are
-/// kept together: those that a path may choose (<see cref="PartsOfPaths"/>), where a listing given that path has them. Of
-/// several projects that hold a file, each runs and reports it.
+/// kept together: those that a path may choose (<see cref="PartsOfPaths"/>), where the one listing given every such path
+/// has them, or each that it may, where one command line holds no such listing: a listing reads every file, and more than
+/// one would read them all again for each. Of several projects that hold a file, each runs and reports it.
 /// </para>
 /// <para>
 /// A reporter given on its command line replaces every one its configuration names, though one of the same name keeps its
@@ -144,27 +145,20 @@ public sealed class VitestShards : ITestShardStrategy
 
         return new TestListing([.. units.Select(unit => tied.Contains(ties.Of(unit.Name)) ? unit with { Together = ties.Of(unit.Name) } : unit)]);
 
-        // Those a path may choose another with are given to one listing together, which has every file they do choose.
+        // Those a path may choose another with are given to one listing together, which has every file they do choose. Each
+        // listing reads every file, so there is one at most: where one command line does not hold them all, each is kept
+        // with every file it may choose, unasked, which keeps more together and never fewer.
         async Task<IReadOnlyList<(string Chosen, string With)>> ChosenWithAsync(IReadOnlyList<TestUnit> units)
         {
-            var sources = new SourceFiles(tests.Files, tests.Start);
             var may = PartsOfPaths.Of(units.Select(unit => unit.Name)).Distinct().ToLookup(pair => pair.Chosen, pair => pair.With, StringComparer.Ordinal);
-            var together = new List<(string Chosen, string With)>();
 
             IReadOnlyList<TestUnit> asked = [.. units.Where(unit => may.Contains(unit.Name))];
-            var parts = GivenText.Divide(asked, unit => GivenText.LengthOf(unit.Given!), around: 0, out _, GivenText.RoomOf(tests.Command, start.ByShell));
+            var sources = new SourceFiles(tests.Files, tests.Start);
+            var chosen = GivenText.Divide(asked, unit => GivenText.LengthOf(unit.Given!), around: 0, out _, GivenText.RoomOf(tests.Command, start.ByShell)) is [_]
+                ? (await FilesAsync([.. asked.Select(unit => unit.Given!)]).ConfigureAwait(false)).Select(sources.Name).ToHashSet(StringComparer.Ordinal)
+                : null;
 
-            foreach (var part in parts ?? [asked])
-            {
-                // What no line holds is refused when it is given; until then it is kept with all it may choose.
-                var chosen = parts is null
-                    ? units.Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal)
-                    : (await FilesAsync([.. part.Select(unit => unit.Given!)]).ConfigureAwait(false)).Select(sources.Name).ToHashSet(StringComparer.Ordinal);
-
-                together.AddRange(part.SelectMany(unit => may[unit.Name].Where(chosen.Contains).Select(with => (unit.Name, with))));
-            }
-
-            return together;
+            return [.. asked.SelectMany(unit => may[unit.Name].Where(with => chosen?.Contains(with) ?? true).Select(with => (unit.Name, with)))];
         }
 
         async Task<IReadOnlyList<string>> FilesAsync(IReadOnlyList<string> files)

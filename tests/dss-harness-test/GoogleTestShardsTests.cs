@@ -1,3 +1,5 @@
+using System.Text;
+using System.Xml.Linq;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -19,12 +21,13 @@ public sealed class GoogleTestShardsTests : IDisposable
     /// <summary>
     /// Each test is a unit by its suite and its name, a typed or a parameterised one with which of its types or values it
     /// has, once however often it is listed; and one that is disabled, or whose suite is, never runs. It is asked by the
-    /// whole command, its own report and whatever its program prints left unread.
+    /// whole command, its own report left unread, and what its program prints beside the list it prints, on lines a
+    /// Windows program ends with a carriage return, passed over.
     /// </summary>
     [Fact]
     public async Task Each_test_is_a_unit()
     {
-        var answers = Listing(
+        const string Written =
             """
             <?xml version="1.0" encoding="UTF-8"?>
             <testsuites tests="7" name="AllTests">
@@ -44,8 +47,8 @@ public sealed class GoogleTestShardsTests : IDisposable
                 <testcase name="Holds/DISABLED_two" value_param="2" file="v.cc" line="9" />
               </testsuite>
             </testsuites>
-            """,
-            output: "Running main() from main.cc\nNot of the list\nMathTest.\n  Adds\n");
+            """;
+        var answers = Listing(Written, output: $"Running main() from main.cc\nNot of the list\n{Printed(Written)}Torn down:\n  every environment\n".Replace("\n", "\r\n", StringComparison.Ordinal));
         var listing = await _strategy.ListAsync(Tests("./unit|--gtest_filter=*|--gtest_output=xml:{results}/own.xml|--fast", answers), TestContext.Current.CancellationToken);
 
         Assert.Equal(
@@ -106,9 +109,30 @@ public sealed class GoogleTestShardsTests : IDisposable
     public async Task What_is_no_whole_list_or_cannot_be_chosen_is_refused(int exit, string? list, string output, string why)
     {
         var refused = await Assert.ThrowsAsync<HarnessException>(
-            () => _strategy.ListAsync(Tests("./unit|--gtest_shuffle", Listing(list, exit, output)), TestContext.Current.CancellationToken));
+            () => _strategy.ListAsync(Tests("./unit|--gtest_shuffle", Listing(list, exit, output.Length == 0 ? null : output)), TestContext.Current.CancellationToken));
 
         Assert.Equal((HarnessExit.CommandFailed, $"GoogleTest {why}. No test was run."), (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
+    /// A command that starts more than one program - a script that hands its args to each - leaves the list of the last one
+    /// written, each writing over the one before it, and would run the others' tests in no shard while every shard passed:
+    /// what they printed as they listed holds those, and the listing is refused. So is one that prints fewer than it wrote,
+    /// and one whose programs list the same test.
+    /// </summary>
+    [Theory]
+    [InlineData("ATest.\n  One\n  Two\nRunning main() from gtest_main.cc\nBTest.\n  Three\n", 3, "'ATest.One' printed more often than written")]
+    [InlineData("BTest.\n  Three\nBTest.\n  Three\n", 2, "'BTest.Three' printed more often than written")]
+    [InlineData("", 0, "'BTest.Three' written more often than printed")]
+    public async Task A_command_that_starts_more_than_one_program_is_refused(string output, int printed, string unlike)
+    {
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => _strategy.ListAsync(Tests("./run_unit_tests.sh|--gtest_color=no", Listing(List("BTest", "Three"), output: output)), TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed, $"GoogleTest printed {printed} test(s) as it listed them and wrote 1 in its list as XML, {unlike} - as where its command starts "
+                + "more than one program, each writing over the list of the one before it, and runs tests no shard would be dealt. Start one test program itself. No test was run."),
+            (refused.ExitCode, refused.Message));
     }
 
     /// <summary>A list that breaks off is refused: what stands before the break is never read as all of it.</summary>
@@ -174,7 +198,7 @@ public sealed class GoogleTestShardsTests : IDisposable
                 chosen = File.ReadAllText(command.Arguments.Single(argument => argument.StartsWith("--gtest_flagfile=", StringComparison.Ordinal))["--gtest_flagfile=".Length..]);
             }
 
-            return new ShardAnswer(at == 0 ? 0 : exit, string.Empty, string.Empty);
+            return new ShardAnswer(at == 0 ? 0 : exit, at == 0 ? Printed(all) : string.Empty, string.Empty);
         });
         var tests = Tests("./unit|--gtest_shuffle", answers);
         var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
@@ -259,8 +283,11 @@ public sealed class GoogleTestShardsTests : IDisposable
             .Replace(ListOf(command), "{list}", StringComparison.Ordinal)
             .Replace(Path.GetDirectoryName(ListOf(command))!, "{results}", StringComparison.Ordinal);
 
-    /// <summary>Writes <paramref name="list"/> as XML where it is told to, unless that is null, prints and ends.</summary>
-    private static Answers Listing(string? list, int exit = 0, string output = "")
+    /// <summary>
+    /// Writes <paramref name="list"/> as XML where it is told to, unless that is null, prints and ends: what it is told to
+    /// print, or where nothing is said, the list as GoogleTest prints it as it writes one.
+    /// </summary>
+    private static Answers Listing(string? list, int exit = 0, string? output = null)
         => new((command, _) =>
         {
             if (list is not null)
@@ -268,8 +295,42 @@ public sealed class GoogleTestShardsTests : IDisposable
                 File.WriteAllText(ListOf(command), list);
             }
 
-            return new ShardAnswer(exit, output, string.Empty);
+            return new ShardAnswer(exit, output ?? (list is null ? string.Empty : Printed(list)), string.Empty);
         });
+
+    /// <summary>
+    /// A list written as XML as GoogleTest prints it: each suite's line, with its type where it has one, and its tests under
+    /// it, each with its value where it has one; nothing where it is no XML.
+    /// </summary>
+    private static string Printed(string list)
+    {
+        XDocument document;
+
+        try
+        {
+            document = XDocument.Parse(list);
+        }
+        catch (System.Xml.XmlException)
+        {
+            return string.Empty;
+        }
+
+        var printed = new StringBuilder();
+
+        foreach (var suite in document.Root!.Elements("testsuite"))
+        {
+            var type = suite.Elements("testcase").Select(test => (string?)test.Attribute("type_param")).FirstOrDefault(type => type is not null);
+
+            printed.Append($"{(string?)suite.Attribute("name")}.{(type is null ? string.Empty : $"  # TypeParam = {type}")}\n");
+
+            foreach (var test in suite.Elements("testcase"))
+            {
+                printed.Append($"  {(string?)test.Attribute("name")}{((string?)test.Attribute("value_param") is { } value ? $"  # GetParam() = {value}" : string.Empty)}\n");
+            }
+        }
+
+        return printed.ToString();
+    }
 
     private SplitTests Tests(string command, Answers? answers = null, string? filter = null)
     {

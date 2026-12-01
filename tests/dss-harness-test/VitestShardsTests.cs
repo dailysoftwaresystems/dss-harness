@@ -67,6 +67,32 @@ public sealed class VitestShardsTests : IDisposable
             asked);
     }
 
+    /// <summary>
+    /// Each listing reads every file, so the files paths may choose are listed once, however many there are: given every
+    /// such path where one command line holds them all, and otherwise not, each being kept with every file it may choose.
+    /// </summary>
+    [Theory]
+    [InlineData(10, true)]
+    [InlineData(2_000, false)]
+    public async Task Files_paths_may_choose_are_listed_once_however_many(int pairs, bool fits)
+    {
+        var asked = new List<string>();
+        var named = Enumerable.Range(0, pairs).Select(at => $"t{at}.test.ts").ToList();
+        var tests = Tests("node|node_modules/vitest/vitest.mjs", Answering(asked, _ => named.SelectMany(name => (string[])[name, $"sub/{name}"])));
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            named.Select(name => $"sub/{name}+{name}").Order(StringComparer.Ordinal),
+            listing.Units.GroupBy(unit => unit.Together).Select(group => string.Join('+', group.Select(unit => unit.Name).Order(StringComparer.Ordinal))).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            [
+                "node node_modules/vitest/vitest.mjs --version",
+                "node node_modules/vitest/vitest.mjs list --filesOnly --json={list}",
+                .. fits ? (string[])[$"node node_modules/vitest/vitest.mjs list --filesOnly --json={{list}} {string.Join(' ', named.Select(Whole))}"] : [],
+            ],
+            asked);
+    }
+
     /// <summary>One whose use of a listing of files alone is not known is refused, and is asked for none: the first that is known lists its files.</summary>
     [Fact]
     public async Task One_before_3_is_refused_and_asked_for_no_list()

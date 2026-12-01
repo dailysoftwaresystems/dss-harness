@@ -63,6 +63,8 @@ public sealed partial class HelpTests
             "GoogleTest's filter holds no name that has a ':', '*', '?' or '-' in it.",
             "Catch2's holds none that is empty, of several lines, begins or ends with '*', or begins with exclude:.",
             "so those tests are in one shard, and each shard's tests stand in place of the specs that chose them.",
+            "A command of either starts one test program: one that starts several, as a script that hands its args to each, has each write its "
+                + "list over the one before it, and its listing fails, as what it printed does not agree with that list.",
             "jest, vitest, Dart's runner and Flutter's are given their shard's files in place of the ones their command names.",
             "vitest is 3.0 or later: nothing would show that the shards of an older one ran every file between them.",
             "Playwright is 1.56 or later, which reads the tests it runs from a file.",

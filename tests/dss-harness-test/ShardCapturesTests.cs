@@ -113,8 +113,19 @@ public sealed class ShardCapturesTests : IDisposable
     {
         return folder switch
         {
-            "googletest" => new(new GoogleTestShards(), ShardProjects.GoogleTest, "./units|--gtest_color=no", "report.xml", (command, _) => Written("list.xml", After(command, "--gtest_output=xml:"))),
-            "catch2" => new(new Catch2Shards(), ShardProjects.Catch2, "./units|--allow-running-no-tests", "report.xml", (command, _) => Written("list.xml", After(command, "--reporter=xml::out="))),
+            // Each prints its list as it writes it: GoogleTest as it prints one alone, Catch2 as it writes it.
+            "googletest" => new(
+                new GoogleTestShards(),
+                ShardProjects.GoogleTest,
+                "./units|--gtest_color=no",
+                "report.xml",
+                (command, _) => Written("list.xml", After(command, "--gtest_output=xml:"), Text(folder, "printed.txt"))),
+            "catch2" => new(
+                new Catch2Shards(),
+                ShardProjects.Catch2,
+                "./units|--allow-running-no-tests",
+                "report.xml",
+                (command, _) => Written("list.xml", command.Arguments.First(argument => argument.StartsWith("--reporter=xml::out=", StringComparison.Ordinal))["--reporter=xml::out=".Length..], Text(folder, "list.xml"))),
             "jest" => new(new JestShards(), ShardProjects.Jest, "npx|jest", "report.json", (_, _) => Said("list.txt")),
             "vitest" => new(
                 new VitestShards(),
@@ -140,10 +151,10 @@ public sealed class ShardCapturesTests : IDisposable
 
         ShardAnswer Said(string capture) => new(0, Text(folder, capture), string.Empty);
 
-        ShardAnswer Written(string capture, string path)
+        ShardAnswer Written(string capture, string path, string printed = "")
         {
             File.WriteAllText(path, Text(folder, capture));
-            return new ShardAnswer(0, string.Empty, string.Empty);
+            return new ShardAnswer(0, printed, string.Empty);
         }
 
         // What follows an option, the last time it is given.
