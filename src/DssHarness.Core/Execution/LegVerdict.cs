@@ -116,7 +116,7 @@ public enum LegVerdict
     /// A mutation arm's declaration did not hold: a site or a cited text is not there, or a site is spelt otherwise than
     /// the tree spells it or is no file the sweep's reading of the tree holds; the text it mutates is not in its site exactly once, or is replaced by itself; its target or
     /// its runner is not built, or no object they build depends on a site; its mutation reddened other cases than it
-    /// declares, ran another number of cases, left a neighbour declared green unrun or left out its diagnostic; a
+    /// declares, ran another number of cases, left a neighbour declared green unrun or skipped, or left out its diagnostic; a
     /// mutation declared to redden a test does not compile; or one declared to stop the build built, or its paired
     /// control did not. The registry's words, or the code the arm guards, are wrong - distinct from
     /// <see cref="Survived"/>, where the declaration held and the tests did not fail.
@@ -177,6 +177,23 @@ public sealed record ReachedVerdict(LegVerdict Verdict, string Detail)
     /// list.
     /// </summary>
     public IReadOnlyList<string> Named { get; init; } = [];
+
+    /// <summary>The first of <paramref name="reached"/> whose verdict is the worst of them (<see cref="Verdicts.Worst"/>): the one its whole is named by.</summary>
+    /// <param name="reached">What was reached, at least one, in the order a tie is settled by.</param>
+    /// <exception cref="ArgumentException"><paramref name="reached"/> is empty.</exception>
+    public static ReachedVerdict WorstOf(IReadOnlyList<ReachedVerdict> reached)
+    {
+        ArgumentNullException.ThrowIfNull(reached);
+
+        if (reached.Count == 0)
+        {
+            throw new ArgumentException("A span of work that decided nothing has no verdict to reach.", nameof(reached));
+        }
+
+        var worst = Verdicts.Worst(reached.Select(candidate => candidate.Verdict));
+
+        return reached.First(candidate => candidate.Verdict == worst);
+    }
 
     /// <summary>
     /// <paramref name="verdict"/> when the leg reached one, and <see cref="LegVerdict.Poisoned"/>

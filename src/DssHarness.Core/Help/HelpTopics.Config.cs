@@ -25,6 +25,7 @@ using DssHarness.Core.Secrets;
 using DssHarness.Core.SetUps;
 using DssHarness.Core.Sync;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Tools;
 using DssHarness.Core.Worktrees;
 
@@ -373,7 +374,8 @@ public static partial class HelpTopics
         builder.AppendLine();
         builder.AppendLine("  build    host env, developer environment, then the variant's (toolchain, build");
         builder.AppendLine("           config, sanitizer, project)");
-        builder.AppendLine("  test     host env, developer environment, then the test invocation's env");
+        builder.AppendLine("  test     host env, developer environment, then the test invocation's env, and its");
+        builder.AppendLine("           shard form's where its tests are split by one");
         builder.AppendLine("  run      host env, developer environment, then the runner's values and secrets,");
         builder.AppendLine($"           its env, the action's inputs as INPUT_<NAME> where a {PredefinedActions.ReadInputs}");
         builder.AppendLine("           step read them, the phase's or step's");
@@ -455,7 +457,9 @@ public static partial class HelpTopics
         builder.AppendLine("per-system setting is read.");
         builder.AppendLine();
         builder.AppendLine("'test --filter', '--exclude' and '--label' reach the runner through the invocation's");
-        builder.AppendLine("filterArg, excludeArg and labelArg, so one set of options serves every runner. For");
+        builder.AppendLine("filterArg, excludeArg and labelArg, so one set of options serves every runner. Each is");
+        builder.AppendLine("given its value in the next argument, or in its own where it ends with '=', as");
+        builder.AppendLine("GoogleTest's --gtest_filter= must, for it reads a value nowhere else. For");
         builder.AppendLine("ctest, '-R' chooses tests by name, '-L' chooses them by label and '-LE' leaves a label");
         builder.AppendLine("out; a label could otherwise be left out but never chosen. The filter chooses the tests");
         builder.AppendLine("to run, each --exclude leaves its tests out, and each --label names one more the tests");
@@ -472,6 +476,20 @@ public static partial class HelpTopics
         builder.AppendLine("--filter, and dart test runs only a test every --name matches - so the units reach");
         builder.AppendLine("each as one value joined by '|', the join the harness knows each of the three reads");
         builder.AppendLine("as alternatives, where its invocation declares no filterJoin; init writes none.");
+        builder.AppendLine("So are flutter test, dart test started by dart run or fvm, jest, vitest, Playwright");
+        builder.AppendLine("and PHPUnit, each known by how its command starts it - by a script of its project once");
+        builder.AppendLine("a run reads the script - none of which runs them given apart either: package:test runs");
+        builder.AppendLine("only a test every --name matches, jest reads every -t as one expression joined by ',',");
+        builder.AppendLine("vitest refuses a second -t, and Playwright's --grep and PHPUnit's --filter keep only");
+        builder.AppendLine("the last. One of several units Playwright would read as an expression between two '/'");
+        builder.AppendLine("- one that begins with '/' - and one PHPUnit reads as no expression whole - one that");
+        builder.AppendLine("does not begin with a letter or a digit, or holds '/', '@' or '#' - is refused, to be");
+        builder.AppendLine("given in a run of its own. A run whose command cmd.exe reads again - a batch file's,");
+        builder.AppendLine("or fvm's on Windows, which hands what it is given to cmd.exe - is refused where an");
+        builder.AppendLine("argument holds what cmd reads as its own, a '|' joining units among it.");
+        builder.AppendLine("GoogleTest keeps only the last --gtest_filter=, and reads every pattern after a '-' as");
+        builder.AppendLine("one to leave out: its units are joined by ':', and one of several that holds a '-' is");
+        builder.AppendLine("refused, to be given in a run of its own.");
         builder.AppendLine("Another runner is given each unit after a filterArg of its own where it declares no");
         builder.AppendLine("filterJoin, and an empty filterJoin does that over a join the shared section");
         builder.AppendLine("declares. A workflow's test step gives its filter's units the same way.");
@@ -507,7 +525,7 @@ public static partial class HelpTopics
             + "and refused when config.json is read where one names anything else. Each run of the invocation has a results "
             + "directory of its own, in the leg's records of the run (<run>/<leg>/results/<phase>/), made empty before the "
             + $"runner starts; its args point the runner there through {{{LegPathNames.ResultsDirectory}}}, which nothing but a test "
-            + "invocation's args and results may name, so a file read there is that run's and never an earlier run's. Where "
+            + "invocation's args, results and shard form may name, so a file read there is that run's and never an earlier run's. Where "
             + "the tests' failure is the leg's verdict, each file is read where it is - nothing is copied, nothing is read "
             + "through a link, a file is read as a stream however large, a result or a case at a time - and digested with "
             + "every other into the typed diagnostics and test failures the leg's entry carries, so a red result starts from "
@@ -540,6 +558,14 @@ public static partial class HelpTopics
             + "refuses VSTest's --logger before a test runs, dotnet test is seeded --results-directory alone and no file, for "
             + "a report there is each test framework's own option and every test application of the solution is given the "
             + "same arguments - a repository whose test projects share one adds it, with the files it writes.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"A test invocation's {ConfiguredShardStrategy.Key} says how its tests are split into shards, for a runner whose tests "
+            + $"nothing else says how to split: its list, run, env and report, in that runner's own terms ('{ToolPackage.Command} help "
+            + "shards'). Nobody needs to write it. It is the one key of this file that a workflow's run writes, and only once every "
+            + "leg that would use it was shown to run in its shards what its whole command runs. One that could not list its tests, "
+            + "give a shard its own or say where a shard's report goes is refused when config.json is read.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -676,7 +702,14 @@ public static partial class HelpTopics
         builder.AppendLine("filterJoin other than '|', which each would read as part of one pattern or filter");
         builder.AppendLine("expression; dart test's --plain-name, which reads plain text, takes several units");
         builder.AppendLine("neither way, and is refused for --name. Each is refused a filter beside the same");
-        builder.AppendLine("option its args give, as a run starts.");
+        builder.AppendLine("option its args give, as a run starts. An option of GoogleTest's that is declared");
+        builder.AppendLine("without its '=' is refused, for given its value apart GoogleTest prints its help, runs");
+        builder.AppendLine("no test and exits 0; so are its filter declared as an excludeArg or a labelArg, any");
+        builder.AppendLine("join of its units but ':', and an option the harness knows of ctest, dotnet test or");
+        builder.AppendLine("dart test that is declared with a '='. The other runners the harness knows a filter of");
+        builder.AppendLine("are held to the same where their command shows them; one started by a script of its");
+        builder.AppendLine("project, as a run starts, where a join but its own is refused too, and so is a filter");
+        builder.AppendLine("beside the same option the script gives it.");
         builder.AppendLine();
         builder.AppendLine("The file is checked when it is read: unknown keys, a key written twice, and");
         builder.AppendLine("references to undeclared names are rejected, with every problem listed at once.");

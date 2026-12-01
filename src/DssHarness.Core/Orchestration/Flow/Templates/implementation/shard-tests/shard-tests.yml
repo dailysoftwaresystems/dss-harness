@@ -1,0 +1,152 @@
+# A way to run one leg's tests in shards, built where nothing says how they are split: the arguments that have the
+# leg's runner list its tests and run the ones a shard is given, whatever change those need, and the CI job that runs
+# the tests as a matrix - written once and used by the implementation workflow, before a step of its runs any test in
+# shards, and by the shard-tests workflow, which builds one on its own.
+#
+# An agent finds the way and answers two things. Its work items - a change to the tests' entry point where the runner
+# cannot do it as it is, the CI job's own - are built by the item pipeline, as every item is: tested, reviewed, folded
+# and committed. Its form is the engine's to write, and no agent's: config.json says what every later run of the tests
+# does. The step named form writes it in a copy of the tree that nothing else works in, runs the tests of every leg
+# that would use it in shards and then whole, and keeps it only where the two ran the same tests: each once, none
+# missed, none added. Only then is it folded, as the very file that was tried, and committed on its own. Where they did
+# not, the agent is asked again with what they came to, three times at most, and then a person is.
+#
+# Whatever uses this hands it the leg, the count and the run's orientation, and declares a recover, which takes every
+# failure of its machine steps: the two workflows above both do, and a step of a used workflow cannot hand one on.
+name: shard-tests
+description: A way to run one leg's tests in shards, where nothing says how they are split - found, built and shown to run what the leg's whole command runs.
+inputs:
+  - name: leg
+    kind: value
+    required: true
+    description: The leg whose tests are to run in shards. Its form is kept for it and for every other leg that would use it, and shown to hold on each.
+  - name: shards
+    kind: value
+    required: true
+    description: How many shards its tests are to run in, from 2 to 64.
+  - name: orient
+    kind: value
+    required: true
+    description: The run's orientation - hasLegs, hasMutations, anchors, startCommit, hasRemote, tests - which the item pipeline and the steps here read.
+steps:
+  - name: ways
+    repeat:
+      until: 'form.passed ?? false'
+      maxIterations: 3
+      leftover: 'find.latest.summary'
+    onFailure: recover
+    steps:
+      # Its form and its items are judged as it gives them: it is told, in its own conversation, what is wrong with
+      # either, and answers again.
+      - name: find
+        type: reason
+        agent: shard-builder
+        tier: high
+        effort: high
+        resume: find
+        retries: 3
+        backoffSeconds: 30
+        onFailure: pause
+        onPreExisting: triage-pre-existing-issue
+        prompt: prompts/find.md
+        resumePrompt: prompts/again.md
+        outputs: schemas/find.schema.json
+      - name: no-way
+        type: pause
+        person: true
+        dependsOn: [find]
+        when: 'empty(find.latest.form)'
+        question: |-
+          No way was found to run the tests of '{input.leg}' in {input.shards} shards.
+          {find.latest.summary}
+          Answer continue, with what to try or what was given, and it is looked for again; or abort, and take shards out of what runs these tests.
+        options: [continue]
+        text: [continue]
+      - name: check
+        type: validate-plan
+        dependsOn: [find]
+        when: '!empty(find.latest.form) && !empty(find.latest.items)'
+        items: 'find.latest.items'
+      # Read from the answer, which the check passed, and not from the check: in a loop, a check whose output a forEach
+      # reads opens a round of the run, whose items have to settle the issues owed to it, and these are not for them.
+      - name: items
+        dependsOn: [check]
+        when: '!empty(find.latest.form) && (check.ok ?? false)'
+        forEach: 'find.latest.items'
+        # The item pipeline, as the rounds and the recovery use it: no plan update reaches these items, so redo and undo
+        # are held off, and nothing the run planned was tested before them.
+        use: ../item-pipeline/item-pipeline.yml
+        with:
+          item: 'item'
+          implementPrompt: prompts/implement.md
+          alternatives: 'false'
+          failTo: recover
+          orient: 'input.orient'
+          baselinePassed: 'null'
+          baselineRed: 'null'
+          planSummary: 'find.latest.summary'
+          testsKey: 'shards of {input.leg}, attempt {iteration}, {item.name}'
+      # A copy of the tree as the items left it, which holds the form alone and no agent's work.
+      - name: form-agent
+        type: create-agent
+        agent: shard-builder
+        dependsOn: [items]
+        when: '!empty(find.latest.form) && (check.ok ?? true)'
+      - name: form
+        type: shard-form
+        in: form-agent
+        leg: 'input.leg'
+        shards: 'input.shards'
+        form: 'find.latest.form'
+        failOn: never
+        dependsOn: [form-agent]
+        when: '!empty(find.latest.form) && (check.ok ?? true)'
+      # Nothing is merged: what is folded is the file the form was shown to hold in. Where the main tree's has changed
+      # since the copy was made, as where another leg's form was kept beside this one, a new copy is made and the form
+      # is shown to hold there.
+      - name: form-fold
+        type: fold
+        of: form-agent
+        within: [.harness-config/config.json]
+        answers:
+          foldTwoChanges: fail
+          foldConflicts: fail
+          foldOutside: fail
+        dependsOn: [form]
+        when: 'form.passed ?? false'
+      - name: form-again
+        type: delete-agent
+        of: form-agent
+        discardUncommitted: true
+        on:
+          step: form-fold
+          outcome: failure
+          codes: [13]
+        when: "form-fold.question == 'foldTwoChanges' || form-fold.question == 'foldConflicts'"
+        then: form-agent
+        maxVisits: 3
+      - name: form-commit
+        type: commit
+        dependsOn: [form-fold]
+        when: 'form.passed ?? false'
+        message: |-
+          Say how the tests of {input.leg} are split
+
+          Kept in config.json once its shards were shown to run what the whole command runs, each test once.
+          Checked:
+          {carried.ran}
+          Not checked:
+          {carried.notRun}
+          Known red:
+          {carried.red}
+      - name: form-push
+        type: push
+        checkpoint: true
+        dependsOn: [form-commit]
+        when: 'input.orient.hasRemote && (form.passed ?? false)'
+      - name: form-release
+        type: delete-agent
+        of: form-agent
+        discardUncommitted: true
+        dependsOn: [form-push]
+        when: '!empty(find.latest.form) && (check.ok ?? true)'

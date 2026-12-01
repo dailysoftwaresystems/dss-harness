@@ -58,6 +58,15 @@ internal static class ProcStat
     }
 
     /// <summary>
+    /// What tells a process from another later given its id: the boot it runs in, and the tick within it that it started
+    /// at. <see langword="null"/> when the text is not a stat file.
+    /// </summary>
+    /// <param name="stat">The contents of its <c>stat</c> file.</param>
+    /// <param name="boot">The boot's id (<see cref="BootIdPath"/>), and nothing where the kernel publishes none.</param>
+    public static string? Stamp(string stat, string boot)
+        => Number(FieldsAfterName(stat), StartTicksField) is { } ticks ? $"{boot}:{ticks.ToString(CultureInfo.InvariantCulture)}" : null;
+
+    /// <summary>
     /// One number among the fields after the name, or <see langword="null"/> when it is not there or
     /// is not a number.
     /// </summary>

@@ -141,7 +141,10 @@ public sealed class TestInvocation
     /// Argument introducing a test filter, such as <c>-R</c> for ctest or
     /// <c>--filter</c> for dotnet, so one <c>--filter</c> option works everywhere. For ctest, one of
     /// its options that choose tests: one that leaves them out is refused when the configuration is
-    /// read, since <c>--filter</c> would run every test but those it names.
+    /// read, since <c>--filter</c> would run every test but those it names. Its value is given in the
+    /// argument after it, or in its own where it ends with <c>=</c>, such as GoogleTest's
+    /// <c>--gtest_filter=</c>, as <see cref="ExcludeArg"/>'s and <see cref="LabelArg"/>'s are
+    /// (<see cref="Testing.OptionValues"/>).
     /// </summary>
     public string? FilterArg { get; init; }
 
@@ -149,19 +152,25 @@ public sealed class TestInvocation
     /// What joins several filter units - each a value <see cref="FilterArg"/> takes, a test class, a test name, a
     /// name pattern - into the one value <see cref="FilterArg"/> is given. Unset, a runner the harness knows is given them
     /// joined by its own, <c>|</c>: ctest, whose <c>-R</c> keeps only the last it is given; <c>dotnet test</c>, which
-    /// refuses a second <c>--filter</c> and whose filter expression joins alternatives so; and <c>dart test</c>, which runs
-    /// only a test every <c>--name</c> matches. Unset for any other runner, or empty, each unit is given a
-    /// <see cref="FilterArg"/> of its own; empty says so in an operating system's section over a join the shared one
-    /// declares.
+    /// refuses a second <c>--filter</c> and whose filter expression joins alternatives so; package:test - <c>dart test</c>,
+    /// <c>flutter test</c>, either started by <c>dart run</c> or <c>fvm</c> - which runs only a test every <c>--name</c>
+    /// matches; jest, which reads every <c>-t</c> as one expression joined by <c>,</c>; vitest, which refuses a second
+    /// <c>-t</c>; and Playwright and PHPUnit, which keep only the last <c>--grep</c> or <c>--filter</c>. GoogleTest, which
+    /// keeps only the last <c>--gtest_filter=</c>, is given them joined by <c>:</c>. Unset for any other runner, or empty,
+    /// each unit is given a <see cref="FilterArg"/> of its own; empty says so in an operating system's section over a join
+    /// the shared one declares.
     /// </summary>
     /// <remarks>
     /// A run that names several units - <c>test --filter</c> given more than once, a workflow's test step given a list -
-    /// runs the tests any of them names. So ctest, <c>dotnet test</c> and <c>dart test</c>, none of which runs those given
-    /// its filter option apart, are given them joined where no join is declared - the harness owns the join of each, so
-    /// a file that leaves it out, as every one an earlier init wrote does, reads the one value that works - and are
-    /// refused when the file is read an empty join and any join but <c>|</c>, which each reads as part of one pattern or
-    /// expression that chooses other tests; and dart's <c>--plain-name</c>, which reads plain text and so takes several
-    /// units neither way, is refused for <c>--name</c> (<see cref="Testing.FilterUnits"/>).
+    /// runs the tests any of them names. So each runner the harness knows a filter of, none of which runs those given its
+    /// filter option apart, is given them joined where no join is declared - the harness owns the join of each, so a file
+    /// that leaves it out, as every one an earlier init wrote does, reads the one value that works - and is refused an
+    /// empty join and any join but its own, which it reads as part of one pattern or expression that chooses other tests:
+    /// when the file is read where its command shows the runner, and as a run starts where a script of its project starts
+    /// it. package:test's <c>--plain-name</c>, which reads plain text and so takes several units neither way, is refused for
+    /// <c>--name</c>, and a unit the runner would read otherwise beside others - GoogleTest's holding a <c>-</c>,
+    /// Playwright's beginning with a <c>/</c>, PHPUnit's that is no expression whole - goes in a run of its own
+    /// (<see cref="Testing.FilterUnits"/>).
     /// </remarks>
     public string? FilterJoin { get; init; }
 
@@ -334,4 +343,11 @@ public sealed class TestInvocation
     /// the file, it is refused when the file is read; a name <c>results.matchers</c> does not declare is refused too.
     /// </summary>
     public List<string>? Matchers { get; init; }
+
+    /// <summary>
+    /// How this invocation's tests are run in shards, for a runner the harness knows no way to split: the shard builder's
+    /// to find and the engine's to write, never needed by hand. A system's own replaces the shared one whole. One that
+    /// could not list its tests, give a shard its own or say where a shard's report goes is refused when the file is read.
+    /// </summary>
+    public ShardForm? Shard { get; init; }
 }

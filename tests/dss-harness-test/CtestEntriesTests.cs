@@ -88,6 +88,26 @@ public sealed class CtestEntriesTests
     }
 
     /// <summary>
+    /// A property whose value is no string, number, boolean or list of strings - RESOURCE_GROUPS, as ctest 4.3.2 writes it -
+    /// is read as its JSON, and the description it is in is read whole.
+    /// </summary>
+    [Fact]
+    public void APropertyOfAnyShape_IsRead()
+    {
+        var read = CtestEntries.Read(
+            """
+            {"kind": "ctestInfo", "version": {"major": 1}, "tests": [{"name": "gpu", "properties": [
+            {"name": "RESOURCE_GROUPS", "value": [{"requirements": [{".type": "gpus", "slots": 1}]}]},
+            {"name": "TIMEOUT", "value": 5.0}]}]}
+            """);
+
+        Assert.Null(read.Why);
+        Assert.Equal(
+            [("RESOURCE_GROUPS", """[{"requirements": [{".type": "gpus", "slots": 1}]}]"""), ("TIMEOUT", "5")],
+            Assert.Single(read.Tests!).Properties.Select(property => (property.Name, string.Join("|", property.Value.Shown))));
+    }
+
+    /// <summary>
     /// A binary one test starts is that test: the whole entry is its, its cases beside it, and nothing is said of the
     /// other tests of the description, which start another binary.
     /// </summary>

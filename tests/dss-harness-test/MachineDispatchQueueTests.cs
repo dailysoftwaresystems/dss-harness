@@ -639,8 +639,8 @@ public sealed class MachineDispatchQueueTests
     /// <summary>
     /// The queue as the command reads it: each class with its capacity - the heavy class's the machine's own count - its
     /// holders in the order they asked and its waiting units in the order served, each with its tenant, cost, share and its
-    /// tenant's deficit, an older build's entry said as that build's; the process and agent classes the rule's, asked by no
-    /// unit yet.
+    /// tenant's deficit, an older build's entry said as that build's; the process class its own, asked by none
+    /// here, and the agent class the rule's, asked by no unit yet.
     /// </summary>
     [Fact]
     public void TheQueue_AnswersEachClass_WithWhatItsOrderRestsOn()
@@ -661,7 +661,7 @@ public sealed class MachineDispatchQueueTests
         var heavy = classes[0];
 
         Assert.Equal(
-            [(DispatchClassName.Heavy, 2, true), (DispatchClassName.Process, 12, false), (DispatchClassName.Agent, 3, false)],
+            [(DispatchClassName.Heavy, 2, true), (DispatchClassName.Process, 12, true), (DispatchClassName.Agent, 3, false)],
             classes.Select(@class => (@class.Class, @class.Capacity ?? -1, @class.Asked)));
         Assert.Equal(
             [("older", (string?)null), ("a-1", "local/src/a")],

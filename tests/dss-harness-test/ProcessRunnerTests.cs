@@ -1224,6 +1224,44 @@ public sealed class ProcessRunnerTests
     }
 
     /// <summary>
+    /// Further lines are written on an input held open as they come, each whole and in order, with a beat between them or
+    /// with none; and none is written on one that is not held open, which is closed once it is.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task RunAsync_WritesFurtherLinesOnAnInputHeldOpen_AsTheyCome(bool hold, bool beats)
+    {
+        var written = new ChildLines();
+
+        written.Write("one");
+        written.Write("two");
+
+        var result = await CreateRunner().RunAsync(
+            TestHost.ChildRequest("read-lines-for", "1500") with
+            {
+                StandardInput = "request\n",
+                HoldStandardInputOpen = hold,
+                StandardInputBeat = beats ? new InputBeat(TimeSpan.FromMilliseconds(100), "still here") : null,
+                StandardInputLines = written,
+
+                // Come as it runs, where those before it were there as it started.
+                OnStarted = () => written.Write("three"),
+                Timeout = TimeSpan.FromSeconds(60),
+            },
+            TestContext.Current.CancellationToken);
+
+        var lines = Lines(result.StandardOutput);
+
+        Assert.Null(result.BeatLost);
+        Assert.Equal(
+            hold ? ["[request]", "[one]", "[two]", "[three]"] : ["[request]"],
+            lines.Where(line => line != "[still here]"));
+        Assert.Equal(hold && beats, lines.Contains("[still here]"));
+    }
+
+    /// <summary>
     /// A beat stops when the child has gone, however long its interval: a run is never held for a beat still to be
     /// written, and a child that exited took no beat that was lost.
     /// </summary>

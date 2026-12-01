@@ -1066,7 +1066,7 @@ public sealed class TestServiceTests
         // existed, so the result says nothing about the code and calls for a different remedy.
         Assert.Equal(LegVerdict.InputsMoved, result.Verdict.Verdict);
         Assert.Contains(Fixture, result.Verdict.Detail, StringComparison.Ordinal);
-        Assert.Equal(1, result.Phase.ExitCode);
+        Assert.Equal(1, result.Phase!.ExitCode);
 
         // What the suite printed last is on the leg's line, for a reader whose log is on another host.
         Assert.Equal(["2 tests failed"], result.Entry.LogTail);
@@ -1090,7 +1090,7 @@ public sealed class TestServiceTests
         Assert.NotNull(result.Inputs);
         Assert.Equal(InputChange.Unmeasured, result.Inputs.Change);
         Assert.Equal(LegExit.InputsMoved, Verdicts.ExitCodeFor(result.Verdict.Verdict));
-        Assert.True(result.Phase.Passed, "the suite itself passed; it is the measurement that did not");
+        Assert.True(result.Phase!.Passed, "the suite itself passed; it is the measurement that did not");
     }
 
     [Fact]
@@ -1210,6 +1210,31 @@ public sealed class TestServiceTests
             refusal.Message,
             StringComparison.Ordinal);
         service.Check(Config(), request);
+    }
+
+    /// <summary>
+    /// fvm hands what it is given to cmd.exe on Windows, which reads a '|' as its own: several filter units joined for the
+    /// Flutter tests it starts are refused there before the build, naming the argument and what to start instead, as no
+    /// test runner is started with what cmd would read again; one unit, or a leg on Linux, where no cmd.exe reads them,
+    /// passes.
+    /// </summary>
+    [Fact]
+    public void SeveralUnitsJoinedForWhatFvmStartsOnWindows_AreRefusedBeforeTheBuild_AndPassWhereNoCmdReadsThem()
+    {
+        using var temp = new TempDirectory();
+        var service = Service(new HarnessFactory());
+        var fvm = new TestInvocation { Runner = "fvm", Args = ["flutter", "test"], SuccessPattern = "All tests passed" };
+        var request = Request(temp, fvm, filterArg: "--name") with { Filters = ["parser", "lexer"] };
+
+        var refusal = Assert.Throws<HarnessException>(() => service.Check(Config(), request));
+
+        Assert.Equal(
+            (HarnessExit.UsageError,
+                "cmd.exe reads again what 'fvm' is given, and one argument of it - 'parser|lexer' - holds what cmd reads as its own: "
+                + $"one of {BatchFiles.Said}. No test was run. Start the program that 'fvm' starts instead."),
+            (refusal.ExitCode, refusal.Message));
+        service.Check(Config(), request with { Filters = ["parser"] });
+        service.Check(Config(), request with { PlatformKey = PlatformNames.Linux });
     }
 
     /// <summary>

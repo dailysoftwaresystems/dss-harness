@@ -179,17 +179,11 @@ public sealed class ProcessIdentity(IHostPlatform platform) : IProcessIdentity
         try
         {
             var stat = File.ReadAllText($"/proc/{processId.ToString(CultureInfo.InvariantCulture)}/stat");
-
-            if (ProcStat.Number(ProcStat.FieldsAfterName(stat), ProcStat.StartTicksField) is not { } ticks)
-            {
-                return null;
-            }
-
             var boot = File.Exists(ProcStat.BootIdPath)
                 ? File.ReadAllText(ProcStat.BootIdPath).Trim()
                 : string.Empty;
 
-            return $"{boot}:{ticks.ToString(CultureInfo.InvariantCulture)}";
+            return ProcStat.Stamp(stat, boot);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {

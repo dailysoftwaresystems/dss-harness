@@ -4,18 +4,29 @@ using DssHarness.Core.Processes;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// What a test that really builds needs on the machine running it: cmake, ninja, a compiler, or Visual Studio's own.
+/// What a test that really builds needs on the machine running it: cmake, ninja, a compiler, or Visual Studio's own. And
+/// what one that really runs another runner's tests needs: that runner, and what it needs itself.
 /// </summary>
 /// <remarks>
 /// A machine without them skips such a test, since nothing about the code can be said there - and a skip is green. So a
-/// machine meant to hold them says so, by setting <see cref="RequiredVariable"/>, and fails the test instead: the
-/// continuous integration runners set it, where a runner image that lost a tool would otherwise have every real build
-/// skipped on it for good, and nothing say so.
+/// machine meant to hold them says so, by setting <see cref="RequiredVariable"/> for the first and
+/// <see cref="RunnersVariable"/> for the second, and fails the test instead: every continuous integration runner sets the
+/// first, and one of them the second, where a runner image that lost a tool would otherwise have every test of it skipped
+/// for good, and nothing say so.
 /// </remarks>
 internal static class BuildTools
 {
     /// <summary>The environment variable a machine sets, to anything but nothing, to say it is meant to hold every build tool.</summary>
     public const string RequiredVariable = "DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS";
+
+    /// <summary>
+    /// The environment variable a machine sets, to anything but nothing, to say it is meant to hold every test runner whose
+    /// tests the harness splits, and that the packages of the projects they are run over may be fetched.
+    /// </summary>
+    public const string RunnersVariable = "DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS";
+
+    /// <summary>Whether this machine says it is meant to hold every test runner (<see cref="RunnersVariable"/>).</summary>
+    public static bool HoldsRunners => Says(Environment.GetEnvironmentVariable, RunnersVariable);
 
     /// <summary>
     /// Skips the test where this machine lacks one of <paramref name="programs"/>, naming each it lacks - or fails it,
@@ -61,10 +72,33 @@ internal static class BuildTools
     /// <param name="couldHold">Whether a machine of this kind could hold it at all.</param>
     [DoesNotReturn]
     public static void Lacks(Func<string, string?> variable, string lacked, bool couldHold = true)
+        => Lacks(variable, RequiredVariable, "build tool", lacked, couldHold);
+
+    /// <summary>
+    /// Skips the test for the test runner, or what one needs, that <paramref name="lacked"/> says this machine lacks - or
+    /// fails it, where the machine says it is meant to hold every test runner.
+    /// </summary>
+    /// <param name="lacked">What this machine lacks, a sentence: the skip's reason, and how the failure begins.</param>
+    [DoesNotReturn]
+    public static void LacksRunner(string lacked) => LacksRunner(Environment.GetEnvironmentVariable, lacked);
+
+    /// <inheritdoc cref="LacksRunner(string)"/>
+    /// <param name="variable">What an environment variable holds, or <see langword="null"/>.</param>
+    /// <param name="lacked">What this machine lacks, a sentence.</param>
+    [DoesNotReturn]
+    public static void LacksRunner(Func<string, string?> variable, string lacked)
+        => Lacks(variable, RunnersVariable, "test runner", lacked, couldHold: true);
+
+    /// <summary>Skips the test, or fails it where the machine says by <paramref name="required"/> that it is meant to hold every <paramref name="held"/>.</summary>
+    [DoesNotReturn]
+    private static void Lacks(Func<string, string?> variable, string required, string held, string lacked, bool couldHold)
     {
         Assert.False(
-            couldHold && variable(RequiredVariable) is { Length: > 0 },
-            $"{lacked} {RequiredVariable} is set, which says this machine is meant to hold every build tool: install what it lacks, or unset it.");
+            couldHold && Says(variable, required),
+            $"{lacked} {required} is set, which says this machine is meant to hold every {held}: install what it lacks, or unset it.");
         Assert.Skip(lacked);
     }
+
+    /// <summary>Whether an environment variable is set, to anything but nothing.</summary>
+    private static bool Says(Func<string, string?> variable, string name) => variable(name) is { Length: > 0 };
 }

@@ -3738,7 +3738,7 @@ public sealed class ReasonStepRunnerTests
             WorkflowFileParser.Parse("workflows/implementation/implementation.yml", File.ReadAllText(Path.Combine(workflows, "implementation", "implementation.yml"))),
             "implementation",
             relative => File.ReadAllText(Path.Combine([workflows, .. relative.Split('/')]))).Definition;
-        var mend = FlowScope.Declared(definition).First(one => one.Step.Name == "mend" && !one.Path.StartsWith(FlowScope.Recovery + ".", StringComparison.Ordinal));
+        var mend = FlowScope.Declared(definition).First(one => one.Step.Name == "mend" && one.Path.StartsWith("rounds.", StringComparison.Ordinal));
         var implement = ResumeChain.Root(definition, mend.Path, mend.Step);
 
         Assert.Equal(("implement", WorkflowStep.GraphFromChanges, (string?)null), (implement.Name, mend.Step.GraphFrom, implement.GraphFrom));

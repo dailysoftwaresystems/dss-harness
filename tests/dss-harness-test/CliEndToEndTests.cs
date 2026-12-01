@@ -1953,7 +1953,7 @@ public sealed partial class CliEndToEndTests
                 "heavy: 1 unit(s) at once",
                 $"  holding (tenant 'local/src/a', cost 1, weight 1, priority 1): {holding.Entry.Describe()}",
                 waitingLine,
-                "process: 6 unit(s) at once, asked by no unit yet",
+                "process: 6 unit(s) at once",
                 "agent: 2 unit(s) at once, asked by no unit yet",
             ],
             lines.Where(line => !line.Contains("unit(s) holding and", StringComparison.Ordinal)));
@@ -1965,7 +1965,7 @@ public sealed partial class CliEndToEndTests
 
         Assert.Equal((0, "1 unit(s) holding and 1 unit(s) waiting, in 3 class(es)"), (root.GetProperty("exitCode").GetInt32(), root.GetProperty("summary").GetString()));
         Assert.Equal(
-            [("heavy", 1, true, 1, 1), ("process", 6, false, 0, 0), ("agent", 2, false, 0, 0)],
+            [("heavy", 1, true, 1, 1), ("process", 6, true, 0, 0), ("agent", 2, false, 0, 0)],
             root.GetProperty("queue").EnumerateArray().Select(@class => (
                 @class.GetProperty("class").GetString(),
                 @class.GetProperty("capacity").GetInt32(),
@@ -1980,6 +1980,50 @@ public sealed partial class CliEndToEndTests
             (unit.GetProperty("tenant").GetString(), unit.GetProperty("priority").GetInt32(), unit.GetProperty("cost").GetDouble(),
                 unit.GetProperty("share").GetDouble(), unit.GetProperty("deficit").GetDouble(), unit.GetProperty("leg").GetString(),
                 unit.GetProperty("tree").GetString(), unit.GetProperty("runId").GetString(), unit.GetProperty("unit").GetString()));
+    }
+
+    /// <summary>
+    /// Each class a unit asks is held to what this machine's own settings file declares of it, whatever the config.json its
+    /// holders were admitted by says: the real binary reads both counts there.
+    /// </summary>
+    [Fact]
+    public async Task TheQueueCommand_SaysEachCountTheMachinesOwnSettingsFileDeclares()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var (environment, holds) = OwnUserState(temp);
+
+        await harness.InitializeHarnessAsync(temp.Path, token, new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Defaults = new HarnessDefaults { Admission = new AdmissionSettings { HeavyLegs = 1, Processes = 6 } },
+        });
+        temp.WriteFile(
+            Path.Combine(Path.GetDirectoryName(holds)!, MachineSettingsFile.FileNameFor(harness.Platform.MachineId.Id)),
+            """{ "admission": { "heavyLegs": 3, "processes": 2 } }""");
+
+        // A unit of each class holding a slot, admitted where the count was its config.json's: the count the machine
+        // declares now is the one that stands.
+        var slots = AdmissionKit.Slots(harness, Path.Combine(Path.GetDirectoryName(holds)!, MachineDispatchQueue.FileNameFor(harness.Platform.MachineId.Id)));
+        using var leg = slots.Ask("run-a", "test", "linux", "local", "/src/a", "debug", 1);
+        using var shard = slots.Ask("run-a", "test", "linux/s1of2", "local", "/src/a", "debug", 6, @class: DispatchClassName.Process);
+
+        Assert.True(slots.Look(leg).Holding);
+        Assert.True(slots.Look(shard).Holding);
+
+        var shown = await CliRunner.RunAsync(["queue", "--json", "-C", temp.Path], token, environment: environment);
+
+        Assert.True(shown.ExitCode == HarnessExit.Success, shown.StandardError + shown.StandardOutput);
+
+        using var document = JsonDocument.Parse(shown.StandardOutput);
+
+        Assert.Equal(
+            [("heavy", 3, 1), ("process", 2, 1)],
+            document.RootElement.GetProperty("queue").EnumerateArray().Take(2).Select(@class => (
+                @class.GetProperty("class").GetString(),
+                @class.GetProperty("capacity").GetInt32(),
+                @class.GetProperty("holding").GetArrayLength())));
     }
 
     /// <summary>

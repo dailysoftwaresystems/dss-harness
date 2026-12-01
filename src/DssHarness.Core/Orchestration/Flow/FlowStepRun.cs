@@ -269,6 +269,12 @@ public sealed record FlowStepRun(
     public string DeclarationPath => Path ?? FlowInstanceId.PathOf(Instance);
 
     /// <summary>
+    /// How many of the run's parallel processes the step holds while it runs: one, and for a test step in shards as many
+    /// as its legs together may run at once.
+    /// </summary>
+    public int Processes { get; init; } = 1;
+
+    /// <summary>
     /// A reason step's: the earlier work its conversation goes on with, in the order that work went, oldest first - the
     /// step its resume names, then its own earlier visits of the same work item (within the recovery, of visits for the
     /// same failure or issue), the newest last - each that began once and no other. The one owner of what a step goes on with: its continuation record is the record of this work, the

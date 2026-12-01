@@ -39,7 +39,7 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             "A test step's filter names the tests it runs as units - a list, or an expression read where it starts - each given after "
-                + "the invocation's filterArg, all joined into one value by its filterJoin - by '|' for ctest, dotnet test and dart test "
+                + "the invocation's filterArg, all joined into one value by its filterJoin - by '|' for ctest, dotnet test, dart test and each other runner 'help config' names, and ':' for GoogleTest, "
                 + "where it declares none; a filter that reads no unit runs no test, and the step ends skipped, saying its noTests. Its "
                 + "filterWhen switches the filter: where it reads "
                 + "false every test of its legs runs, as the shipped gate does where the run's input finalTests is all. Its affected keeps "
@@ -110,7 +110,12 @@ public sealed partial class HelpTests
                 + "digest's ranges number as the file numbers them - the copy kept in the step's directory in an agent's worktree, "
                 + "else the run's own, a leg's a host ran brought back by its run as the leg ended - null only where a host's could "
                 + "not be brought back; the digest of a leg a host ran, made there, travels on its "
-                + "line. The ledger's --json keeps the digest typed for a reader that asks, its bounds said - the first 50 diagnostics "
+                + "line. A red leg whose tests ran in shards ('help shards') also carries, in shards, each of them that did not pass: "
+                + "which it is (s2of4), its verdict, why, the units it was dealt and did not report (unreported), the tests it reported "
+                + "and was not dealt (undealt), and its own log. Where each of them passed, and the whole command they were held to ran "
+                + "other tests, it carries that instead, in whole: its verdict, why, each test the shards missed (missed) and each they "
+                + "added (added), and its log. "
+                + "The ledger's --json keeps the digest typed for a reader that asks, its bounds said - the first 50 diagnostics "
                 + "of each severity, the first 50 failures and the last 50 lines no parser held, the rest counted, a stack held to its "
                 + "first 48 and last 16 frames with the cut counted - the text ledger says each red leg's first error in a block below "
                 + "its table, and {run.red} says it on its line. Where the run keeps a codebase graph of the tree the step's legs ran "
@@ -527,7 +532,7 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             "Worked examples, each a whole workflow as a file holds it: the two ways a step is raised by another step's ending - a repair that goes back to what failed, and a check that runs whenever a builder ends - and two loops a repository can build its own work around. Each holds as it is printed, read by the same reader that reads a workflow's own file. "
-                + "Each names the advisor init writes beside the shipped workflow, as every workflow a run is started of names one: every question its steps raise is recommended before it is asked.",
+                + "Each names the advisor init writes beside each shipped workflow, as every workflow a run is started of names one: every question its steps raise is recommended before it is asked.",
             Prose.Words(topic),
             StringComparison.Ordinal);
 
@@ -624,7 +629,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "This build checks a workflow's definition, with 'dssharness validate-workflow <name>', and starts and drives a run of one with "
                 + "'dssharness run-orchestrator <name>' (see 'help orchestrators'). The steps served so far are orient, graphify-codebase, validate-plan, "
-                + "create-agent, reason, build, test, run, check-mutations, anchor-balance, anchor-citations, class-closure, route-findings, ci-read, ci-wait, fold, delete-agent, "
+                + "create-agent, reason, build, test, run, check-mutations, shard-form, anchor-balance, anchor-citations, class-closure, route-findings, ci-read, ci-wait, fold, delete-agent, "
                 + "refresh, rebase, commit, push, pull-request, each below; a step of "
                 + "any other type fails, saying no runner serves its type.",
             prose,
@@ -686,7 +691,7 @@ public sealed partial class HelpTests
             Assert.Contains(said, readme, StringComparison.Ordinal);
         }
         Assert.Contains(
-            "create-agent makes the agent the engine named for it - a<N>, one past the highest the run's agent directories and step records hold, never given twice - for the model of the first reason step that works in it, or the default tier's first model where none does, both written to the step's record before the agent is made.",
+            "create-agent makes the agent the engine named for it - a<N>, one past the highest the run's agent directories and step records hold, never given twice - for the model of the first reason step that works in it, or the default tier's first model where none does, or, where there is none, that of the first reason step of its workflow that names the same definition, both written to the step's record before the agent is made.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -793,9 +798,20 @@ public sealed partial class HelpTests
         // InitServiceTests, and this sentence says what those hold. The flow's own head and graph serving are said with it:
         // the build first, the graph after it, and each type of reason step's keys.
         Assert.Contains(
-            "init writes one - the implementation workflow, from a request to a pull request whose checks are green - and declares it in "
-                + "the config it creates. It builds first - a build step, which fails red and is taken by the recovery and built again - and "
-                + "makes its codebase graph after that build, beside the CI read, passed over where it cannot be made. Its baseline waits for "
+            "This tool ships two. shard-tests builds a way to run a leg's tests in shards, where nothing says how they are split ('help "
+                + "shards'), and does nothing else. The other, which the config init creates declares, is the implementation workflow, "
+                + "from a request to a pull request whose checks are green. It builds first - a build step, which fails red and is taken "
+                + "by the recovery and built again - and "
+                + "makes its codebase graph after that build, beside the CI read, passed over where it cannot be made. Where a test step "
+                + "of it has shards - none does until a repository adds them - and nothing says how to split what it tests "
+                + "(orient.unsharded), it then builds the way, before it reads its request, by the same steps as the other workflow: an "
+                + "agent finds it and writes the work items it needs, which the item pipeline builds - the CI job of those tests made a "
+                + "matrix among them - and its shard form is kept, in a commit of its own, only where every leg that would use it was "
+                + "shown to run in its shards what its whole command runs. Its pull request says so, and no later run builds it again. "
+                + "The way follows the graph, which its agents read, so the build before it holds none of its changes: each leg a later "
+                + "step runs is built again with them. A failure of its steps goes to the nearest recover - this workflow's, or the "
+                + "other's, which asks a person. Where the agent finds no way, or three of its "
+                + "forms were not shown to hold, a person is asked. Its baseline waits for "
                 + "the approved plan: before any item is built, it runs the tests the plan names that are there already "
                 + "(planning.check.existingTests) on the code as it is, and is told to each who judges a red test after it - a builder's "
                 + "repair, the recovery's diagnosis and the self-audit - to say where to look: a test red there too has a cause older than "
@@ -818,7 +834,8 @@ public sealed partial class HelpTests
                 + "finished by the next - where a file is missing and the definition there does not read, or uses a workflow of the "
                 + "repository's that does not resolve, init refuses (12, naming each problem; 13 where it "
                 + "cannot be read), since which files it names cannot be told; nothing that exists is ever overwritten, and a config that "
-                + "does not declare it gets none of it. A file such a definition names that this tool ships elsewhere now - one of the item "
+                + "does not declare it gets none of it; and so it does for shard-tests, where config.json declares that. A file such a "
+                + "definition names that this tool ships elsewhere now - one of the item "
                 + "pipeline's, moved into its own folder - is not brought back, and init says so.",
             prose,
             StringComparison.Ordinal);
@@ -942,7 +959,19 @@ public sealed partial class HelpTests
                 + "could not be taken away (left); it holds no tree while it sweeps, so other items folding into the main tree never "
                 + "move the bytes under it nor wait for it; an item whose ledger holds no commit that was made, and a base that named "
                 + "nothing as the step started, are refused, nothing swept; and 'item' is refused where the file is read in a step no "
-                + "forEach holds, a forEach that uses its file among them. Each answers passed, true where every leg passed; exitCode, the command's; "
+                + "forEach holds, a forEach that uses its file among them. shard-form runs tests as 'test --prove-shards' does, to keep a "
+                + "shard form ('help shards') that holds. Its leg, its shards and its form are expressions: the leg a way is for, a whole "
+                + "number from 2 to 64, and the form, with the keys config.json gives one, but its env as a list of {name, value}. It writes "
+                + "the form, and nothing else, into the config.json of its agent's worktree, for that leg and every other that would use it, "
+                + "builds and tests them all in as many shards as any of them is asked for, and then runs each one's whole command. Where "
+                + "each was shown to run the same tests both ways, the form stays, for a fold to bring; where one was not, or the step ended "
+                + "any other way, the file is put back as it was. What a leg came to decides the step, as of the others. Where each that ran "
+                + "passed and one was not shown to hold, as on a machine whose dssharness is an older one, it fails, refused (13). So it does "
+                + "where the form is null, or the worktree has no config.json of its own; and where what its keys yield is no leg that runs "
+                + "tests, no such number, or a form that could not be used, it fails (12): with nothing written or run. Where its form reads "
+                + "the output of a reason step of its own scope, as a plan check's items may, what it would find wrong with the form goes "
+                + "back to that step's agent, in its own conversation. "
+                + "Each answers passed, true where every leg passed; exitCode, the command's; "
                 + "verdicts, each leg's own; red, the red legs alone - a leg that failed, with the phase that did not pass, the ledger's "
                 + "line and, in tail, what it printed that its digest does not say, and of a sweep each arm that violated, survived or was unattributed, with its arm "
                 + "and its line; runDirectory, null where the run made none; and isolation, what the work of its legs ran under. Each "
@@ -957,7 +986,12 @@ public sealed partial class HelpTests
                 + "digest's ranges number as the file numbers them - the copy kept in the step's directory in an agent's worktree, "
                 + "else the run's own, a leg's a host ran brought back by its run as the leg ended - null only where a host's could "
                 + "not be brought back; the digest of a leg a host ran, made there, travels on its "
-                + "line. The ledger's --json keeps the digest typed for a reader that asks, its bounds said - the first 50 diagnostics "
+                + "line. A red leg whose tests ran in shards ('help shards') also carries, in shards, each of them that did not pass: "
+                + "which it is (s2of4), its verdict, why, the units it was dealt and did not report (unreported), the tests it reported "
+                + "and was not dealt (undealt), and its own log. Where each of them passed, and the whole command they were held to ran "
+                + "other tests, it carries that instead, in whole: its verdict, why, each test the shards missed (missed) and each they "
+                + "added (added), and its log. "
+                + "The ledger's --json keeps the digest typed for a reader that asks, its bounds said - the first 50 diagnostics "
                 + "of each severity, the first 50 failures and the last 50 lines no parser held, the rest counted, a stack held to its "
                 + "first 48 and last 16 frames with the cut counted - the text ledger says each red leg's first error in a block below "
                 + "its table, and {run.red} says it on its line. Where the run keeps a codebase graph of the tree the step's legs ran "
@@ -982,7 +1016,7 @@ public sealed partial class HelpTests
                 + "again as each leg ends, so a crash while they work is read where their work stopped (a write of it the file system "
                 + "refuses while they work is said once, and they work on: the write as their run ends is the one that must succeed) - "
                 + "and, in an agent's worktree, "
-                + "the log of each red leg's phase that did not pass, whole, as it is on this machine "
+                + "the log of each red leg's phase that did not pass, and of each of its shards that did not, whole, as it is on this machine "
                 + $"({OrchestratorLayout.StepLogsDirectoryName}/<leg>.<phase>{PhaseLogs.Extension}, the phase named as its log is), "
                 + "each attempt's own.",
             prose,
@@ -997,10 +1031,10 @@ public sealed partial class HelpTests
                 + "config.json that does not hold is refused. A schema may share a definition with the schema files beside it: a "
                 + "$ref of the form plan.schema.json#/$defs/workItem names one, and where the schema is read - the check, a run, "
                 + "a path typed by it - the definition is taken into the schema's own $defs, so the work-item shape the shipped "
-                + "plan, self-audit and diagnosis schemas hold is one definition among them; a reference nothing beside the schema "
+                + "plan, self-audit, diagnosis and shard builder's schemas hold is one definition among them; a reference nothing beside the schema "
                 + "answers is refused where the schema is checked, naming the file. Where config.json declares no workflow there is nothing to check, and it "
                 + $"is refused ({HarnessExit.Refused}), saying that \"workflows\": [\"{WorkflowTemplates.ShippedWorkflowName}\"] "
-                + "declares the one init writes.",
+                + "declares the implementation workflow, whose files init writes.",
             prose,
             StringComparison.Ordinal);
 

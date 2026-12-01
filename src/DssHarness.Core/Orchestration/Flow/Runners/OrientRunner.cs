@@ -10,6 +10,7 @@ using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -17,14 +18,14 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <summary>
 /// The <c>orient</c> step: what the run's repository is and has, read once at the start of the flow, so later steps
 /// decide by its output - the branch and the one its pull request goes to, the commit the run started on, a remote and
-/// whether it is on a forge, legs and how each tests, anchors, CI, mutation arms - with what is dirty, which agents are open and who holds the
-/// main tree now. Its checkout is read by the probe the run's start reads (<see cref="FlowCheckout"/>), and each fact by
+/// whether it is on a forge, legs and how each tests, those whose tests the run's workflow runs in shards and nothing says
+/// how to split, anchors, CI, mutation arms - with what is dirty, which agents are open and who holds the main tree now. Its checkout is read by the probe the run's start reads (<see cref="FlowCheckout"/>), and each fact by
 /// the owner of its rule.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
 /// <param name="gitClient">Reads the checkout.</param>
-/// <param name="fileSystem">Reads the mutation registry's file.</param>
+/// <param name="fileSystem">Reads the mutation registry's file, and the files a test runner is told by.</param>
 /// <param name="store">Reads the orchestrators and their agents.</param>
 /// <param name="worktrees">Lists git's worktrees, which name agents beside their records.</param>
 /// <param name="runLock">Spells the request for the main tree, as a hold asks it.</param>
@@ -89,6 +90,16 @@ public sealed class OrientRunner(
             ["ciConfigured"] = config.Ci.Unset().Count == 0 && baseBranch is not null && checkout.OnForge,
             ["hasMutations"] = MutationService.Declares(context, fileSystem),
             ["tests"] = new JsonArray([.. legs.Select(leg => TestsOf(config, leg)).OfType<JsonNode>()]),
+
+            // One for each way that is missing, named by the first leg asked for that would use it: what builds one
+            // builds it for them all.
+            ["unsharded"] = new JsonArray([.. UnshardedLegs.Of(config, root, fileSystem, FlowShards.Asked(place.Definition, config)).Select(alike => (JsonNode)new JsonObject
+            {
+                ["leg"] = alike.Leg,
+                ["legs"] = new JsonArray([.. alike.Legs.Select(leg => (JsonNode)leg.Name)]),
+                ["program"] = alike.Invocation.Runner,
+                ["shards"] = alike.Shards,
+            })]),
             ["dirtyPaths"] = new JsonArray([.. checkout.Dirty.Select(path => (JsonNode)path)]),
             ["openAgents"] = new JsonArray([.. store.Orchestrators(context.Layout)
                 .SelectMany(orchestrator => OrchestrationRules.OpenAgents(orchestrator.Name, store.Agents(orchestrator), listed.Select(worktree => worktree.Name))

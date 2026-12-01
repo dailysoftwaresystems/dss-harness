@@ -77,6 +77,9 @@ the real client and intercept one call.
   since macOS and Windows fold case and Linux does not.
 - `BuildTools.Need(...)` skips a test whose tools are missing, naming them, and fails it instead when
   `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS` is set. Visual Studio on a machine that cannot hold it always skips.
+  `BuildTools.LacksRunner(...)` is the same for another test runner, by `DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS`. A
+  test that skips for a tool it lacks runs on one continuous integration runner at least, which installs the tool and
+  sets its variable.
 - Tests that measure memory or count system instances sit in non-parallel collections.
 
 ## 5. Documents and help are held to the code

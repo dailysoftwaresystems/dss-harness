@@ -347,6 +347,30 @@ public sealed class MxcProcessContainerTests
     }
 
     /// <summary>
+    /// A program inside MXC's container for real that is asked for its output in UTF-8 writes it so, as one outside does:
+    /// the console the container gives it, which is its own, is made UTF-8 by the step that starts it inside.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_AProgramInside_AskedForIt_WritesItsOutputInUtf8_ForReal()
+    {
+        var version = Supported();
+        using var temp = new TempDirectory();
+
+        var result = await RealIsolation.Runner().RunAsync(
+            TestHost.ChildRequest("print-code-page") with
+            {
+                WorkingDirectory = temp.Path,
+                Timeout = TimeSpan.FromSeconds(60),
+                Contained = true,
+                Utf8Console = true,
+                Isolation = new ProcessIsolation(new MxcProcessContainer(version, (CliRunner.CliProgram, [])), IsolationProfile.Nothing),
+            },
+            Token);
+
+        Assert.Equal((0, "65001\n", string.Empty), (result.ExitCode, result.StandardOutput, result.StandardError));
+    }
+
+    /// <summary>
     /// The probe's decision on this machine for real, as node, git and Git Bash's sh really behave inside MXC's container
     /// here: where each found answers inside it, the probe proves the container; where one does not, the probe says there is
     /// none, naming the first that did not - so what the probe says is what the container does.

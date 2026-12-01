@@ -235,6 +235,12 @@ public sealed record LegEntry
     public ResultDigest? Digest { get; init; }
 
     /// <summary>
+    /// What the leg's tests ran as where they were split into shards (<see cref="Testing.Shards.ShardedTests"/>): how many,
+    /// of how many units, and each shard's time and verdict. <see langword="null"/> on every other leg.
+    /// </summary>
+    public Testing.Shards.LegShards? Shards { get; init; }
+
+    /// <summary>
     /// The units the leg's build failed to build, where its build's own tool failed it and that failure is its verdict:
     /// each by its source, how many, and how far a tool that stops at its first failures got (<see cref="Build.FailedUnits"/>).
     /// <see langword="null"/> on every other leg.

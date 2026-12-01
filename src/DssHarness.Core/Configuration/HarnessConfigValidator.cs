@@ -2282,7 +2282,7 @@ public static partial class HarnessConfigValidator
             }
         }
 
-        // How --filter, --label and --exclude reach ctest, and several filter units ctest, dotnet test and dart test, each
+        // How --filter, --label and --exclude reach ctest, and several filter units each runner FilterUnits knows, each
         // problem said once with the systems it holds for: read otherwise, they run what was not asked, and say nothing.
         var misread = merged
             .SelectMany(entry => TestInvocationResolver.Misread(entry.Invocation).Select(problem => (entry.Platform, Problem: problem)))

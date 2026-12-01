@@ -1,0 +1,1 @@
+Option '--list-tests' from provider 'Platform command line provider' (UID: PlatformCommandLineProvider) expects no arguments

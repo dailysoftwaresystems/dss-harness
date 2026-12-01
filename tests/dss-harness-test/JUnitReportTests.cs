@@ -114,7 +114,7 @@ public sealed class JUnitReportTests
 
     /// <summary>
     /// GoogleTest's report: <c>Suite.Case</c>, and <c>Prefix/Suite.Case/0</c> for a parameterized case; a skipped case ran,
-    /// a disabled one did not; the failure is the one red.
+    /// a disabled one did not, and neither passed; the failure is the one red.
     /// </summary>
     [Fact]
     public void GoogleTestsReport_NamesSuiteDotCase_AndADisabledCaseDidNotRun()
@@ -133,8 +133,23 @@ public sealed class JUnitReportTests
             report.Cases.Select(@case => (@case.Id, @case.Ran, @case.Red)));
         Assert.Equal(4, report.Ran);
         Assert.Equal(["Fixture.TheChargeMatchesTheStoredCount"], report.Reds);
-        Assert.DoesNotContain("Fixture.DISABLED_NotYet", report.RanCases);
-        Assert.Contains("Range/Param.Holds/0", report.RanCases);
+        Assert.Equal(["Fixture.TheDepthBoundIsPinned", "Range/Param.Holds/0"], report.PassedCases.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// CTest's report, which a runner may give as its own: a test it says is disabled did not run, as one GoogleTest says
+    /// is <c>notrun</c> did not, so it is in no count of those that did, and did not pass.
+    /// </summary>
+    [Fact]
+    public void ACTestReportsDisabledTest_DidNotRun()
+    {
+        var report = JUnitReport.Read(ShardFixtures.Text("ctest", "results.xml"));
+
+        Assert.NotNull(report);
+        Assert.Equal(["off.off"], report.Cases.Where(@case => !@case.Ran).Select(@case => @case.Id));
+        Assert.Equal((5, 4), (report.Cases.Count, report.Ran));
+        Assert.Equal(["fails.fails"], report.Reds);
+        Assert.Equal(3, report.PassedCases.Count);
     }
 
     /// <summary>
@@ -176,7 +191,7 @@ public sealed class JUnitReportTests
         Assert.NotNull(report);
         Assert.Equal(3, report.Ran);
         Assert.Equal(["fixture.global.charge matches the count", "fixture.global.throws/the section"], report.Reds);
-        Assert.Contains("fixture.global.depth bound is pinned", report.RanCases);
+        Assert.Contains("fixture.global.depth bound is pinned", report.PassedCases);
     }
 
     /// <summary>doctest's report, its class the file the case is in.</summary>

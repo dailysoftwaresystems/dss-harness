@@ -80,7 +80,8 @@ public static partial class HelpTopics
         builder.AppendLine();
         builder.AppendLine("  A | arm | site | before | after | red kind | target | runner | cases | diag | why");
         builder.AppendLine("  C | arm | case | why                          a case the mutation must redden");
-        builder.AppendLine("  G | arm | case | why                          a neighbour that must run and stay green");
+        builder.AppendLine("  G | arm | case | why                          a neighbour that must run, not be");
+        builder.AppendLine("                                                skipped, and stay green");
         builder.AppendLine("  B | arm | control before | control after | why");
         builder.AppendLine("                                                a BUILD-RED arm's paired control");
         builder.AppendLine("  M | arm | site | before | after | why         another site, mutated, put back and");
@@ -98,7 +99,7 @@ public static partial class HelpTopics
             + "a checkout with either. red kind is "
             + $"{MutationRegistryParser.TestRed} or {MutationRegistryParser.BuildRed}, declared and never inferred. target is the "
             + "build target the mutation is built as, and runner the test target whose binary runs, found through the build's "
-            + "own manifest; cases is how many cases it runs, skipped ones included. A case is named as its report names it, "
+            + "own manifest; cases is how many cases it runs, skipped ones included and disabled ones not. A case is named as its report names it, "
             + "classname.name: Suite.Case for GoogleTest. A BUILD-RED arm runs nothing: its runner is "
             + $"'{MutationRegistryParser.NoRunner}', its cases 0 and its diag {MutationRegistryParser.PairedControlToken}, and "
             + "it has exactly one B row, no C or G row, and no M row but for its own file, which its paired control rewrites "
@@ -492,9 +493,9 @@ public static partial class HelpTopics
         builder.AppendLine("                sweep's reading of the tree holds; its before-text not in its");
         builder.AppendLine("                site exactly once, or replaced by itself; its target or its runner not");
         builder.AppendLine("                built, or no object they build depending on a site; other cases red than");
-        builder.AppendLine("                its C rows, another number of cases run, a G row's case not run, or its");
-        builder.AppendLine("                diagnostic not said; a TEST-RED mutation that does not compile; or a");
-        builder.AppendLine("                BUILD-RED one that does, or whose control does not");
+        builder.AppendLine("                its C rows, another number of cases run, a G row's case not run or");
+        builder.AppendLine("                skipped, or its diagnostic not said; a TEST-RED mutation that does not");
+        builder.AppendLine("                compile; or a BUILD-RED one that does, or whose control does not");
         builder.AppendLine("  survived      the mutation built and ran, and no case failed");
         builder.AppendLine("  unattributed  the run failed and nothing ties that to a case: no report, one that is no");
         builder.AppendLine("                JUnit report - its line says why - a failing exit whose report names no");

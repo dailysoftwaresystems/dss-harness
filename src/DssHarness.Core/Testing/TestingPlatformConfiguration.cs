@@ -1,0 +1,119 @@
+using System.Text.Json;
+using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
+
+namespace DssHarness.Core.Testing;
+
+/// <summary>
+/// The configuration file of a test application of Microsoft.Testing.Platform, as the platform reads it: the one
+/// <see cref="Option"/> names, or else the one beside the application (<see cref="Beside"/>). The one reader of it, for
+/// whatever reads what it gives an application.
+/// </summary>
+/// <remarks>
+/// The platform reads it as JSON with comments and trailing commas, an object whose sections and names it reads in any case;
+/// a section that is no object gives nothing. Measured with Microsoft.Testing.Platform 2.5.1: what an application's
+/// <see cref="OptionsSection"/> gives it, it takes as it takes an option of its command line, and one the command line gives
+/// too is read there alone; nothing that <c>commandLineOptionDefaults</c> or <c>environmentVariables</c> held changed what
+/// an application did. Platform 1.9.1 read none of the three.
+/// </remarks>
+internal static class TestingPlatformConfiguration
+{
+    /// <summary>The option that names an application's configuration file in place of the one beside it.</summary>
+    public const string Option = "--config-file";
+
+    /// <summary>The section whose options are an application's as its command line's are, each named without its dashes.</summary>
+    public const string OptionsSection = "commandLineOptions";
+
+    /// <summary>What the configuration file beside an application ends with, in place of the application's own ending.</summary>
+    private const string Kind = ".testconfig.json";
+
+    /// <summary>What an application's name ends with that its configuration file's does not.</summary>
+    private static readonly string[] Programs = [".dll", ".exe"];
+
+    /// <summary>
+    /// The configuration file beside <paramref name="application"/>: named for it, without <c>.dll</c> or <c>.exe</c>, which
+    /// is all a name it was built with may end with, so a name of other dots keeps them.
+    /// </summary>
+    /// <param name="application">The application, as it is started.</param>
+    public static string Beside(string application)
+    {
+        ArgumentNullException.ThrowIfNull(application);
+
+        return (Programs.Contains(Path.GetExtension(application), StringComparer.OrdinalIgnoreCase) ? application[..^4] : application) + Kind;
+    }
+
+    /// <summary>
+    /// What <paramref name="file"/> holds, read through no link (<see cref="UnfollowedFiles"/>): one below
+    /// <paramref name="tree"/> from the tree's root, and any other from its volume's, for a process of the leg's tests may
+    /// have put a link anywhere it writes.
+    /// </summary>
+    /// <param name="fileSystem">Reads it.</param>
+    /// <param name="tree">The tree of the leg whose tests it configures.</param>
+    /// <param name="file">The file, whole.</param>
+    /// <param name="comparison">How paths compare where the tree is.</param>
+    /// <exception cref="IOException">A link stands on the way to it or at it, or it is not there, or is no regular file.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
+    public static byte[] Read(IFileSystem fileSystem, string tree, string file, StringComparison comparison)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tree);
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(tree));
+
+        using var stream = UnfollowedFiles.OpenRead(fileSystem, SpeltPath.Holds(root, file, comparison) ? root : Path.GetPathRoot(file)!, file);
+        using var copy = new MemoryStream();
+
+        stream.CopyTo(copy);
+
+        return copy.ToArray();
+    }
+
+    /// <summary>Every entry of each section of <paramref name="held"/> that is an object, in the order the file has them.</summary>
+    /// <param name="held">What the file holds.</param>
+    /// <exception cref="JsonException">It is no JSON object.</exception>
+    public static IReadOnlyList<Entry> Entries(byte[] held)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+
+        using var stream = new MemoryStream(held);
+        using var document = JsonDocument.Parse(stream, JsonDepth.Document with { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            throw new JsonException("a test application's configuration is no object");
+        }
+
+        return
+        [
+            .. document.RootElement
+                .EnumerateObject()
+                .Where(section => section.Value.ValueKind == JsonValueKind.Object)
+                .SelectMany(section => section.Value.EnumerateObject().Select(entry => new Entry(section.Name, entry.Name, IsOn(entry.Value), ScalarOf(entry.Value)))),
+        ];
+    }
+
+    /// <summary>
+    /// Whether a value turns its option on, as the platform reads one of <see cref="OptionsSection"/>: anything but
+    /// <c>false</c>, as a boolean or as text, or an array of none.
+    /// </summary>
+    private static bool IsOn(JsonElement value)
+        => value.ValueKind == JsonValueKind.Array ? value.GetArrayLength() > 0 : !(ScalarOf(value) is { } scalar && bool.TryParse(scalar, out var on) && !on);
+
+    /// <summary>What a value says as the platform reads a scalar; <see langword="null"/> for one that is none.</summary>
+    private static string? ScalarOf(JsonElement value)
+        => value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString(),
+            JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => value.GetRawText(),
+            _ => null,
+        };
+
+    /// <summary>One entry of a section of a configuration file.</summary>
+    /// <param name="Section">The section's name, as the file spells it.</param>
+    /// <param name="Name">The entry's name, as the file spells it.</param>
+    /// <param name="On">Whether it turns its option on, were it one of <see cref="OptionsSection"/>.</param>
+    /// <param name="Scalar">What it says as a scalar; <see langword="null"/> where it is none.</param>
+    public sealed record Entry(string Section, string Name, bool On, string? Scalar);
+}

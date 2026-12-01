@@ -165,8 +165,10 @@ public static class ServiceRegistration
         services.AddSingleton<SyncedCopyToolCheck>();
 
         // How a command this machine's host agent runs for another machine tells that machine something while it runs:
-        // notes on its standard error, read by the machine that asked and relayed by nobody.
+        // notes on its standard error, read by the machine that asked and relayed by nobody; and asks it something, which
+        // that machine answers on the standard input it holds open.
         services.AddSingleton<HostNotes>();
+        services.AddSingleton<HostAsks>();
         services.AddSingleton<IHarnessContextLoader, HarnessContextLoader>();
         services.AddSingleton<IWorktreeService, WorktreeService>();
         services.AddSingleton<IAnchorRegistryLocator, AnchorRegistryLocator>();
@@ -229,6 +231,7 @@ public static class ServiceRegistration
         services.AddSingleton<IFlowStepTypeRunner, TestStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, RunStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, SweepStepRunner>();
+        services.AddSingleton<IFlowStepTypeRunner, ShardFormStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, AnchorBalanceStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, AnchorCitationsStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, ClassClosureStepRunner>();
@@ -480,7 +483,8 @@ public static class ServiceRegistration
             provider.GetRequiredService<IProcessIdentity>(),
             () => MachineDispatchQueue.PathFor(provider.GetRequiredService<IHostPlatform>(), provider.GetRequiredService<IHarnessOutput>()),
             () => provider.GetRequiredService<MachineSettingsFile>().Read().Admission?.HeavyLegs,
-            provider.GetRequiredService<IHostPlatform>().PathComparer()));
+            provider.GetRequiredService<IHostPlatform>().PathComparer(),
+            machineProcesses: () => provider.GetRequiredService<MachineSettingsFile>().Read().Admission?.Processes));
         services.AddSingleton<IShowQueue, ShowQueue>();
         services.AddSingleton(provider => new TreeHolders(
             provider.GetRequiredService<RunLock>(),

@@ -258,9 +258,12 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         // which an interruption typed at this process's console never reaches. On Linux and macOS a
         // bound child under no scope starts as any other: nothing there ends a child with the process
         // that started it. An isolated child always does, contained or not: the step becomes the mechanism in
-        // its place, so the child never runs outside it for an instant.
+        // its place, so the child never runs outside it for an instant. On Windows a child whose output is to be UTF-8 does
+        // too: the step shares the child's console, and makes it so before the child starts.
         var bound = request.Bound && !request.Contained && windows;
-        var throughStep = request.Contained || (apart && !windows) || bound || request.Isolation is not null;
+        var utf8 = request.Utf8Console && windows;
+        var throughStep = request.Contained || (apart && !windows) || bound || utf8 || request.Isolation is not null;
+        var self = throughStep ? Self() : default;
 
         // A child that leads a group of the step's making, on Linux and macOS: stopped by its group as well as its tree,
         // and its record kept while anything is left in the group.
@@ -274,11 +277,17 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             throw StartFailure(request.FileName, resolved, new Win32Exception(ErrorFileNotFound), request.WorkingDirectory);
         }
 
+        // What isolates a child may give it a console of its own, which nothing outside can change: the step that makes it
+        // UTF-8 stands inside, and starts the program there.
+        (string Program, IReadOnlyList<string> Arguments) inside = utf8 && request.Isolation is not null
+            ? (self.Program, [.. self.Leading, ContainExec.CommandName, ContainExec.Utf8Option, ContainExec.Separator, resolved, .. request.Arguments])
+            : (resolved, request.Arguments);
+
         // An isolated child is started by the mechanism the step becomes in its place, the program and its arguments handed
         // to it whole: the step's own placing stands as for any child it starts, and the program starts inside.
         var (startedProgram, startedArguments) = request.Isolation is { } isolation
-            ? isolation.Mechanism.Command(isolation.Profile, resolved, request.Arguments)
-            : (resolved, request.Arguments);
+            ? isolation.Mechanism.Command(isolation.Profile, inside.Program, inside.Arguments)
+            : inside;
 
         // The job a contained run on Windows is held in, kept for as long as the run: terminated as
         // the child ends, it ends whatever the child left behind, and closed by this process's own
@@ -309,10 +318,9 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             // Placed before it runs a line of its own, through this tool's own step: the container
             // is joined and the program started from inside it, so no child is ever outside for an
             // instant, which a child put in after its start would be.
-            var (self, leading) = Self();
-            startInfo.FileName = self;
+            startInfo.FileName = self.Program;
 
-            foreach (var argument in leading)
+            foreach (var argument in self.Leading)
             {
                 startInfo.ArgumentList.Add(argument);
             }
@@ -334,6 +342,11 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             if (request.Isolation?.Mechanism.Scoped == true)
             {
                 startInfo.ArgumentList.Add(ContainExec.ScopeOption);
+            }
+
+            if (utf8 && request.Isolation is null)
+            {
+                startInfo.ArgumentList.Add(ContainExec.Utf8Option);
             }
 
             startInfo.ArgumentList.Add(ContainExec.StatusOption);
@@ -486,6 +499,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             request.StandardInput,
             close: !request.HoldStandardInputOpen,
             request.HoldStandardInputOpen ? request.StandardInputBeat : null,
+            request.HoldStandardInputOpen ? request.StandardInputLines : null,
             () => ProcessGoing.IsGoing(process),
             exited.Token);
 
@@ -1908,21 +1922,30 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// Written on a thread of its own: a writer writes as it makes what it writes, for as long as the child takes to read
     /// it. An input that could not be written whole is closed whatever <paramref name="close"/> says - a child holding its
     /// input open waits for the rest of it, which would never come - and what stopped it, where that was not the child
-    /// ceasing to read, is raised once the child has gone. An input held open is then written <paramref name="beat"/>,
-    /// where one is given, until <paramref name="exited"/> says the child has gone.
+    /// ceasing to read, is raised once the child has gone. An input held open is then written <paramref name="beat"/> and
+    /// <paramref name="lines"/>, where they are given, until <paramref name="exited"/> says the child has gone.
     /// </remarks>
     /// <param name="writer">The child's input.</param>
     /// <param name="input">What is written to it, or <see langword="null"/> where nothing is.</param>
     /// <param name="close">Whether it is closed once written.</param>
     /// <param name="beat">What is written again and again on an input held open, or <see langword="null"/>.</param>
+    /// <param name="lines">What else is written on an input held open, as it comes, or <see langword="null"/>.</param>
     /// <param name="going">Whether the child is ended or in its exit, as the system says it the moment it is asked (<see cref="ProcessGoing"/>).</param>
     /// <param name="exited">Cancelled once the child has been seen to exit.</param>
     /// <returns>
-    /// Why the beat stopped while the child was still running, or <see langword="null"/> where it did not. The input is
-    /// closed then, nothing more being written to it; and the reason is handed back, because a beat that fails without a
-    /// word leaves whoever started the child with nothing to say why its far end gave this process up.
+    /// Why the beat, or a line, could not be written while the child was still running, or <see langword="null"/> where
+    /// each could. The input is closed then, nothing more being written to it; and the reason is handed back, because a
+    /// beat that fails without a word leaves whoever started the child with nothing to say why its far end gave this
+    /// process up.
     /// </returns>
-    private static async Task<string?> WriteInputAsync(StreamWriter writer, ChildInput? input, bool close, InputBeat? beat, Func<bool> going, CancellationToken exited)
+    private static async Task<string?> WriteInputAsync(
+        StreamWriter writer,
+        ChildInput? input,
+        bool close,
+        InputBeat? beat,
+        ChildLines? lines,
+        Func<bool> going,
+        CancellationToken exited)
     {
         var whole = false;
         string? beatLost = null;
@@ -1937,9 +1960,9 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             await writer.BaseStream.FlushAsync().ConfigureAwait(false);
             whole = true;
 
-            if (!close && beat is not null)
+            if (!close && (beat is not null || lines is not null))
             {
-                beatLost = await BeatAsync(writer.BaseStream, beat, going, exited).ConfigureAwait(false);
+                beatLost = await GoOnAsync(writer.BaseStream, beat, lines, going, exited).ConfigureAwait(false);
             }
         }
         catch (IOException)
@@ -1958,21 +1981,37 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         return beatLost;
     }
 
-    /// <summary>Writes <paramref name="beat"/> to <paramref name="input"/>, a line each time its interval passes, until <paramref name="exited"/>.</summary>
-    /// <returns>Why a beat could not be written to a child that was still running, or <see langword="null"/> where every one was.</returns>
-    private static async Task<string?> BeatAsync(Stream input, InputBeat beat, Func<bool> going, CancellationToken exited)
+    /// <summary>
+    /// Writes to <paramref name="input"/>, until <paramref name="exited"/>, <paramref name="beat"/> each time its interval
+    /// passes and each of <paramref name="lines"/> as it comes, a whole line at a time.
+    /// </summary>
+    /// <returns>Why one could not be written to a child that was still running, or <see langword="null"/> where every one was.</returns>
+    private static async Task<string?> GoOnAsync(Stream input, InputBeat? beat, ChildLines? lines, Func<bool> going, CancellationToken exited)
     {
-        var line = Utf8NoBom.GetBytes(beat.Line + "\n");
-
         try
         {
+            var due = beat is null ? null : Task.Delay(beat.Every, exited);
+            var next = lines?.NextAsync(exited);
+
             while (true)
             {
-                await Task.Delay(beat.Every, exited).ConfigureAwait(false);
+                string line;
+
+                if (next is not null && (due is null || await Task.WhenAny(next, due).ConfigureAwait(false) == next))
+                {
+                    line = await next.ConfigureAwait(false);
+                    next = lines!.NextAsync(exited);
+                }
+                else
+                {
+                    await due!.ConfigureAwait(false);
+                    line = beat!.Line;
+                    due = Task.Delay(beat.Every, exited);
+                }
 
                 try
                 {
-                    await input.WriteAsync(line, exited).ConfigureAwait(false);
+                    await input.WriteAsync(Utf8NoBom.GetBytes(line + "\n"), exited).ConfigureAwait(false);
                     await input.FlushAsync(exited).ConfigureAwait(false);
                 }
                 catch (IOException ex)

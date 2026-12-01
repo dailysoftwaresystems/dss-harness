@@ -1,0 +1,656 @@
+using System.Text.Json;
+using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
+using DssHarness.Core.Processes;
+using DssHarness.Core.Projects;
+using DssHarness.Core.Results;
+using DssHarness.Core.SetUps;
+using DssHarness.Core.Testing;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// The built CLI's <c>test --shards</c> over real runners, end to end: each shard a process of the runner, admitted by this
+/// test run's own dispatch queue, whose reports together are the run that was not split.
+/// </summary>
+public sealed partial class ShardsEndToEndTests
+{
+    /// <summary>The solution of the two .NET test projects (<see cref="DotnetRepositoryAsync"/>).</summary>
+    private const string Solution = "Tests.slnx";
+
+    /// <summary>
+    /// The tests of one project: a theory whose rows hold what each runner's filters read as their own, a class within
+    /// another, a class whose one test is skipped, and a class the other project has too.
+    /// </summary>
+    private const string FirstTests = """
+        using Xunit;
+
+        namespace Shared
+        {
+            public class Both { [Fact] public void One() { } [Fact] public void Two() { } }
+        }
+
+        namespace First
+        {
+            public class Rows
+            {
+                [Theory]
+                [InlineData("a|b & (c=1)!~\\")]
+                [InlineData("a, b; %41 né 你好")]
+                public void Each(string text) => Assert.NotEmpty(text);
+            }
+
+            public class Outer
+            {
+                [Fact] public void Shallow() { }
+
+                public class Inner { [Fact] public void Deep() { } }
+            }
+
+            public class Quiet { [Fact(Skip = "not today")] public void Skipped() { } }
+        }
+        """;
+
+    /// <summary>The tests of the other.</summary>
+    private const string SecondTests = """
+        using Xunit;
+
+        namespace Shared
+        {
+            public class Both { [Fact] public void One() { } [Fact] public void Three() { } }
+        }
+
+        namespace Second
+        {
+            public class Only { [Fact] public void Ran() { } }
+        }
+        """;
+
+    /// <summary>What <see cref="FirstTests"/> reports, each as often as it does, in order.</summary>
+    private static readonly string[] FirstReports =
+    [
+        "First.Outer+Inner.Deep", "First.Outer.Shallow", "First.Quiet.Skipped", "First.Rows.Each", "First.Rows.Each", "Shared.Both.One", "Shared.Both.Two",
+    ];
+
+    /// <summary>
+    /// This suite's own executable, xUnit v3's, runs the classes chosen in one shard each where more were asked for: every
+    /// test of the run that was not split is in exactly one of them, by name and by count, and the leg's count is the same.
+    /// One of two shards alone, and then the other, run them all between them too.
+    /// </summary>
+    [Fact]
+    public async Task AnXunitExecutablesShards_AreItsRunThatWasNotSplit_ByNameAndCount()
+    {
+        using var temp = new TempDirectory();
+
+        await RepositoryAsync(
+            temp,
+            new TestInvocation
+            {
+                Runner = TestHost.DotnetExecutable,
+                Args = ["exec", TestHost.AssemblyPath, "--results-directory", "{resultsDir}", "--report-xunit-trx"],
+                FilterArg = "--filter-class",
+                SuccessPattern = "Passed!",
+                CountPattern = @"total:\s+(?<total>\d+)",
+            });
+
+        string[] chosen = [.. new[] { nameof(ShardDealerTests), nameof(BuildToolsTests), nameof(ReportedTestsTests) }.SelectMany(name => new[] { "--filter", $"DssHarness.Tests.{name}" })];
+
+        var whole = await TestedAsync(temp, HarnessExit.Success, "*.trx", chosen);
+        var split = await TestedAsync(temp, HarnessExit.Success, "*.trx", ["--shards", "4", .. chosen]);
+        var first = await TestedAsync(temp, HarnessExit.Success, "*.trx", ["--shards", "2", "--shard", "1", .. chosen]);
+        var second = await TestedAsync(temp, HarnessExit.Success, "*.trx", ["--shards", "2", "--shard", "2", .. chosen]);
+
+        Assert.NotEmpty(whole.Reported);
+        Assert.Equal(whole.Reported, split.Reported);
+        Assert.Equal(whole.Count, split.Count);
+        Assert.Equal((3, 3, whole.Count), Shards(split));
+        Assert.Contains("3 shard(s) of the 4 asked for: its 3 unit(s) can be dealt to no more", split.Said, StringComparison.Ordinal);
+
+        Assert.NotEmpty(first.Reported);
+        Assert.NotEmpty(second.Reported);
+        Assert.Equal(whole.Reported, first.Reported.Concat(second.Reported).Order(StringComparer.Ordinal));
+        Assert.Equal((1, 3, first.Count), Shards(first));
+
+        Assert.False(whole.Leg.TryGetProperty("shards", out _));
+        Assert.False(whole.Leg.TryGetProperty("admission", out _));
+    }
+
+    /// <summary>
+    /// A solution's projects, which the harness built and <c>dotnet test</c> runs as init seeds it, run in three shards every
+    /// test of the run that was not split, by name and as often, and so do two shards run alone, one after the other: on
+    /// VSTest, and on Microsoft.Testing.Platform with xUnit v3's report or the platform's own. A shard of nothing but a
+    /// skipped test passes, as the run that was not split does.
+    /// </summary>
+    /// <param name="report">The report asked of the platform's applications; <see langword="null"/> for VSTest, whose logger init seeds.</param>
+    /// <param name="listed">How many tests are listed: VSTest names a theory once, and an application each row.</param>
+    [Theory]
+    [InlineData(null, 9)]
+    [InlineData("--report-xunit-trx", 10)]
+    [InlineData("--report-trx", 10)]
+    public async Task DotnetTestsShards_AreItsRunThatWasNotSplit_ByNameAndCount(string? report, int listed)
+    {
+        using var temp = new TempDirectory();
+
+        // A real build, ordered by the times of the files it writes: on a clock that steps, it proves nothing.
+        using var clock = new ClockWatch();
+
+        await DotnetRepositoryAsync(
+            temp,
+            testingPlatform: report is not null,
+            extension: report == "--report-trx",
+            (seeded, _) =>
+            {
+                if (report is not null)
+                {
+                    seeded.Args!.Add(report);
+                }
+
+                return seeded;
+            });
+
+        try
+        {
+            string[] few = ["--filter", "FullyQualifiedName~First.Quiet", "--filter", "FullyQualifiedName~Second.Only"];
+
+            await BuildAsync(temp);
+
+            var whole = await TestedAsync(temp, HarnessExit.Success, "*.trx");
+            var split = await TestedAsync(temp, HarnessExit.Success, "*.trx", "--shards", "3");
+            var first = await TestedAsync(temp, HarnessExit.Success, "*.trx", "--shards", "2", "--shard", "1");
+            var second = await TestedAsync(temp, HarnessExit.Success, "*.trx", "--shards", "2", "--shard", "2");
+            var wholeFew = await TestedAsync(temp, HarnessExit.Success, "*.trx", few);
+            var splitFew = await TestedAsync(temp, HarnessExit.Success, "*.trx", ["--shards", "2", .. few]);
+
+            Assert.Equal(
+                new[] { "Second.Only.Ran", "Shared.Both.One", "Shared.Both.Three" }.Concat(FirstReports).Order(StringComparer.Ordinal),
+                whole.Reported);
+            Assert.Equal(whole.Reported, split.Reported);
+            Assert.Equal((3, 6, listed), Shards(split));
+
+            Assert.NotEmpty(first.Reported);
+            Assert.NotEmpty(second.Reported);
+            Assert.Equal(whole.Reported, first.Reported.Concat(second.Reported).Order(StringComparer.Ordinal));
+            Assert.Equal(Listing(first), Listing(second));
+            Assert.Equal(Listing(split), Listing(first));
+
+            Assert.Equal(["First.Quiet.Skipped", "Second.Only.Ran"], wholeFew.Reported);
+            Assert.Equal(wholeFew.Reported, splitFew.Reported);
+            Assert.Equal((2, 2, 2), Shards(splitFew));
+
+            // VSTest says a total of each assembly, and a line's count is the first that its run says: never all of them.
+            if (report is not null)
+            {
+                Assert.Equal(((int?)10, (int?)10, (int?)2, (int?)2), (whole.Count, split.Count, wholeFew.Count, splitFew.Count));
+            }
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
+
+        static string Listing((JsonElement Leg, IReadOnlyList<string> Reported, int? Count, string Said) tested)
+            => tested.Leg.GetProperty("shards").GetProperty("listing").GetString()!;
+    }
+
+    /// <summary>
+    /// xUnit v3's own executable, on its own command line, runs in three shards every test of its run that was not split, by
+    /// name and by count.
+    /// </summary>
+    [Fact]
+    public async Task AnXunitExecutablesShards_OnItsOwnCommandLine_AreItsRunThatWasNotSplit()
+    {
+        using var temp = new TempDirectory();
+
+        // A real build, ordered by the times of the files it writes: on a clock that steps, it proves nothing.
+        using var clock = new ClockWatch();
+
+        await DotnetRepositoryAsync(
+            temp,
+            testingPlatform: false,
+            extension: false,
+            (_, dotnet) => new TestInvocation
+            {
+                Runner = dotnet,
+                Args = ["exec", "{buildDir}/bin/First/debug/First.dll", "-result-trx", "{resultsDir}/whole.trx"],
+                FilterArg = "-class",
+                SuccessPattern = "Errors: 0, Failed: 0",
+                CountPattern = @"Total: (?<total>\d+)",
+            });
+
+        try
+        {
+            await BuildAsync(temp);
+
+            var whole = await TestedAsync(temp, HarnessExit.Success, "*.trx");
+            var split = await TestedAsync(temp, HarnessExit.Success, "*.trx", "--shards", "3");
+
+            Assert.Equal(FirstReports, whole.Reported);
+            Assert.Equal(whole.Reported, split.Reported);
+            Assert.Equal(((int?)7, (int?)7), (whole.Count, split.Count));
+            Assert.Equal((3, 5, 6), Shards(split));
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// ctest, as init seeds it, runs four shards whose reports together are the run that was not split, whatever its tests
+    /// are named. One of them fails, so its shard and the leg are red, the failure named with its shard; an empty selection
+    /// runs nothing and fails.
+    /// </summary>
+    [Fact]
+    public async Task CtestsShards_AreItsRunThatWasNotSplit_AndTheRedOneNamesItsFailure()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a real run of ctest", "cmake", "ctest");
+
+        using var temp = new TempDirectory();
+        var seeded = DefaultConfigFactory.Create([new DetectedProject("cmake", ".", "CMakeLists.txt")], harness.Platform.PlatformKey, harness.Platform.Processor);
+
+        await RepositoryAsync(temp, seeded.Projects.Single().Test!.All!);
+
+        // The tests a configure would write, which is all ctest reads of a build.
+        string[] names = ["plain", "with spaces", "a+b(c)[d]", "x;y", "fails", "Plain", "dollar$", "Réservé 你好"];
+
+        temp.WriteFile(
+            Path.Combine(Build(harness), "CTestTestfile.cmake"),
+            string.Concat(names.Select(name => $"add_test([=[{name}]=] \"cmake\" \"-E\" \"{(name == "fails" ? "false" : "true")}\")\n")));
+
+        var whole = await TestedAsync(temp, HarnessExit.CommandFailed, "*.xml");
+        var split = await TestedAsync(temp, HarnessExit.CommandFailed, "*.xml", "--shards", "4");
+        var none = await TestedAsync(temp, HarnessExit.CommandFailed, "*.xml", "--shards", "4", "--filter", "nothing-is-named-so");
+
+        Assert.Equal(names.Order(StringComparer.Ordinal), whole.Reported);
+        Assert.Equal(whole.Reported, split.Reported);
+        Assert.Equal(((int?)8, (int?)8), (whole.Count, split.Count));
+        Assert.Equal((4, 8, 8), Shards(split));
+
+        var red = Assert.Single(split.Leg.GetProperty("shards").GetProperty("ran").EnumerateArray(), shard => shard.GetProperty("verdict").GetString() != "passed");
+        var index = red.GetProperty("index").GetInt32();
+        var failure = Assert.Single(split.Leg.GetProperty("digest").GetProperty("failures").EnumerateArray());
+
+        Assert.Equal(("failed", $"test.s{index}of4"), (red.GetProperty("verdict").GetString(), split.Leg.GetProperty("tailPhase").GetString()));
+        Assert.Equal(("fails", index, 4), (failure.GetProperty("id").GetString(), failure.GetProperty("shard").GetProperty("index").GetInt32(), failure.GetProperty("shard").GetProperty("count").GetInt32()));
+
+        Assert.Empty(none.Reported);
+        Assert.Contains("No test was run.", none.Leg.GetProperty("detail").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A shard that holds nothing but a disabled test of ctest's passes, its test reported, as the whole run does: ctest
+    /// says it found no test there, and prints no summary for the success pattern to match. Where every test is disabled,
+    /// the listing says so, and the leg is red before any shard runs, as its whole run is red: one shard run alone too.
+    /// </summary>
+    [Fact]
+    public async Task AShardOfADisabledTestAlone_PassesWhereTheWholeRunDoes()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a real run of ctest", "cmake", "ctest");
+
+        using var temp = new TempDirectory();
+        var seeded = DefaultConfigFactory.Create([new DetectedProject("cmake", ".", "CMakeLists.txt")], harness.Platform.PlatformKey, harness.Platform.Processor);
+        const string off = "add_test(off \"cmake\" \"-E\" \"false\")\nset_tests_properties(off PROPERTIES DISABLED TRUE)\n";
+
+        await RepositoryAsync(temp, seeded.Projects.Single().Test!.All!);
+        temp.WriteFile(Path.Combine(Build(harness), "CTestTestfile.cmake"), $"{off}add_test(on \"cmake\" \"-E\" \"true\")\n");
+
+        var whole = await TestedAsync(temp, HarnessExit.Success, "*.xml");
+        var split = await TestedAsync(temp, HarnessExit.Success, "*.xml", "--shards", "2");
+        var alone = await TestedAsync(temp, HarnessExit.Success, "*.xml", "--shards", "2", "--shard", "1");
+
+        Assert.Equal(["off", "on"], whole.Reported);
+        Assert.Equal(whole.Reported, split.Reported);
+        Assert.Equal((2, 2, 2), Shards(split));
+        Assert.Equal((whole.Count, 1), (split.Count, whole.Count));
+        Assert.Equal(["off"], alone.Reported);
+
+        temp.WriteFile(Path.Combine(Build(harness), "CTestTestfile.cmake"), $"{off}{off.Replace("off", "dark", StringComparison.Ordinal)}");
+
+        var dark = await TestedAsync(temp, HarnessExit.CommandFailed, "*.xml");
+
+        Assert.Equal(["dark", "off"], dark.Reported);
+        Assert.Equal("failed", dark.Leg.GetProperty("verdict").GetString());
+
+        foreach (string[] shard in (string[][])[[], ["--shard", "1"]])
+        {
+            var darkShards = await TestedAsync(temp, HarnessExit.CommandFailed, "*.xml", ["--shards", "2", .. shard]);
+
+            Assert.Empty(darkShards.Reported);
+            Assert.Equal(
+                ("failed",
+                    "ctest lists 2 test(s) of the leg's build that its command chooses, and says it would run none of them: each is skipped or "
+                    + "disabled, or runs only where that is asked for. No test was run."),
+                (darkShards.Leg.GetProperty("verdict").GetString(), darkShards.Leg.GetProperty("detail").GetString()));
+        }
+    }
+
+    /// <summary>
+    /// On a machine that takes one process unit, the shards of two commands in two repositories, each with two legs at
+    /// once, run one at a time - every test holds one file for itself as it runs, and fails where another has it - and both
+    /// commands end: no leg, which holds its heavy slot while its shards wait, keeps another's from their turn.
+    /// </summary>
+    [Fact]
+    public async Task EveryCommandsShards_RunOneAtATime_WhereTheMachineTakesOneProcessUnit()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a real run of ctest", "cmake", "ctest");
+
+        using var machine = new TempDirectory();
+        using var first = new TempDirectory();
+        using var second = new TempDirectory();
+        var alone = machine.WriteFile(
+            "alone.cmake",
+            """
+            file(LOCK "${CMAKE_CURRENT_LIST_DIR}/held" GUARD PROCESS RESULT_VARIABLE held TIMEOUT 0)
+            if(NOT held EQUAL 0)
+              message(FATAL_ERROR "another shard is running: ${held}")
+            endif()
+            execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 0.2)
+            """).Replace('\\', '/');
+        var admission = new AdmissionSettings { HeavyLegs = 4, Processes = 1, PollSeconds = 1, MaxMemoryPercent = 100, SettleSeconds = [0, 0], MaxWaitMinutes = 5 };
+        var state = CliRunner.OwnUserState(machine.Combine("state"));
+
+        foreach (var repository in (TempDirectory[])[first, second])
+        {
+            await RepositoryAsync(
+                repository,
+                new TestInvocation { Runner = Ctest.Program, Args = ["--test-dir", "{buildDir}", "--output-on-failure", "-j", "1"], SuccessPattern = "tests passed" },
+                admission,
+                setUp: null,
+                "debug",
+                "release");
+
+            foreach (var build in (string[])["debug", "release"])
+            {
+                repository.WriteFile(
+                    Path.Combine(Build(harness, build), "CTestTestfile.cmake"),
+                    string.Concat(Enumerable.Range(1, 3).Select(test => $"add_test(test{test} \"cmake\" \"-P\" \"{alone}\")\n")));
+            }
+        }
+
+        var ran = await Task.WhenAll(((TempDirectory[])[first, second]).Select(repository => CliRunner.RunAsync(
+            ["test", "--no-build", "--shards", "3", "--json", "-C", repository.Path],
+            TestContext.Current.CancellationToken,
+            environment: state)));
+
+        foreach (var tested in ran)
+        {
+            Assert.True(tested.ExitCode == HarnessExit.Success, tested.StandardError + tested.StandardOutput);
+
+            using var document = JsonDocument.Parse(tested.StandardOutput);
+
+            Assert.Equal(
+                [3, 3],
+                document.RootElement.GetProperty("legs").EnumerateArray().Select(leg => leg.GetProperty("shards").GetProperty("ran").GetArrayLength()));
+        }
+
+        // Nothing is left holding a slot or waiting for one.
+        var record = Path.Combine(machine.Combine("state"), MachineDispatchQueue.FileNameFor(harness.Platform.MachineId.Id));
+
+        Assert.True(File.Exists(MachineDispatchQueue.ProcessPathFor(record)));
+        Assert.Empty(AdmissionKit.Read(record));
+        Assert.Empty(AdmissionKit.Read(MachineDispatchQueue.ProcessPathFor(record)));
+    }
+
+    /// <summary>
+    /// A leg's set-ups come up once, before the first of its shards, and go down once, after the last, however many it
+    /// runs: every shard runs over the one instance of each.
+    /// </summary>
+    [Fact]
+    public async Task ALegsSetUps_ComeUpOnce_AroundAllItsShards()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a real run of ctest", "cmake", "ctest");
+
+        using var temp = new TempDirectory();
+        var log = temp.Combine(SetUpScripts.LogName).Replace('\\', '/');
+        var said = temp.WriteFile("said.cmake", $"file(LOCK \"{log}.lock\")\nfile(APPEND \"{log}\" \"tested\\n\")\n").Replace('\\', '/');
+
+        SetUpScripts.Write(temp.Path);
+        await RepositoryAsync(
+            temp,
+            new TestInvocation
+            {
+                Runner = Ctest.Program,
+                Args = ["--test-dir", "{buildDir}", "--output-on-failure"],
+                SuccessPattern = "tests passed",
+                SetUp = ["db"],
+            },
+            setUp: ("db", SetUpScripts.SetUp("db")));
+        temp.WriteFile(
+            Path.Combine(Build(harness), "CTestTestfile.cmake"),
+            string.Concat(Enumerable.Range(1, 3).Select(test => $"add_test(test{test} \"cmake\" \"-P\" \"{said}\")\n")));
+
+        var tested = await TestedAsync(temp, HarnessExit.Success, "*.xml", LegSetUps.Option, "--shards", "3");
+
+        Assert.Equal((3, 3, 3), Shards(tested));
+        Assert.Equal<string>(["up-db", "tested", "tested", "tested", "down-db"], SetUpScripts.Logged(temp.Path));
+    }
+
+    /// <summary>The build directory of a leg built by the configuration <paramref name="build"/>, relative to its repository.</summary>
+    private static string Build(HarnessFactory harness, string build = "debug") => Path.Combine("build", $"{harness.Platform.Processor}-cc-{build}");
+
+    /// <summary>How many shards ran, how many units they were dealt, and how many tests.</summary>
+    private static (int Ran, int Units, int? Tests) Shards((JsonElement Leg, IReadOnlyList<string> Reported, int? Count, string Said) tested)
+    {
+        var shards = tested.Leg.GetProperty("shards");
+        var ran = shards.GetProperty("ran").EnumerateArray().ToList();
+
+        return (ran.Count, shards.GetProperty("units").GetInt32(), ran.Sum(shard => shard.GetProperty("tests").GetInt32()));
+    }
+
+    /// <summary>
+    /// Tests the repository's leg with <paramref name="options"/>, and gives its line, every test its reports hold - each as
+    /// often as they do, in order - how many tests it counted, and what was said.
+    /// </summary>
+    private static async Task<(JsonElement Leg, IReadOnlyList<string> Reported, int? Count, string Said)> TestedAsync(
+        TempDirectory temp,
+        int exit,
+        string reports,
+        params string[] options)
+    {
+        var tested = await CliRunner.RunAsync(["test", "--no-build", "--json", .. options, "-C", temp.Path], TestContext.Current.CancellationToken);
+
+        Assert.True(tested.ExitCode == exit, tested.StandardError + tested.StandardOutput);
+
+        using var document = JsonDocument.Parse(tested.StandardOutput);
+        var leg = document.RootElement.GetProperty("legs")[0].Clone();
+        var results = Path.Combine(document.RootElement.GetProperty("runDirectory").GetString()!, "debug", "results", "test");
+
+        return (
+            leg,
+            ReportedIn(Directory.EnumerateFiles(results, reports, SearchOption.AllDirectories)),
+            leg.TryGetProperty("testCount", out var count) ? count.GetInt32() : null,
+            tested.StandardError);
+    }
+
+    /// <summary>Every test <paramref name="reports"/> hold, each as often as they do, in order; that a file was loaded is none.</summary>
+    private static IReadOnlyList<string> ReportedIn(IEnumerable<string> reports)
+    {
+        var reported = new List<ReportedTest>();
+
+        foreach (var report in reports)
+        {
+            Assert.Null(ResultFiles.ReadTests(() => File.OpenRead(report), reported.Add));
+        }
+
+        return [.. reported.Where(test => !test.Loaded).Select(test => test.Full).Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>Builds the repository's leg, as the harness does.</summary>
+    private static async Task BuildAsync(TempDirectory temp)
+    {
+        var built = await CliRunner.RunAsync(["build", "-C", temp.Path], TestContext.Current.CancellationToken);
+
+        Assert.True(built.ExitCode == HarnessExit.Success, built.StandardError + built.StandardOutput);
+    }
+
+    /// <summary>
+    /// A repository of two .NET test projects in a solution, with one leg, tested as <paramref name="tests"/> makes of what
+    /// init seeds. Their packages are restored here first, from what this machine keeps of them where it holds them: one
+    /// that can restore none lacks what the test needs, as one without dotnet does.
+    /// </summary>
+    /// <param name="temp">Where it is made.</param>
+    /// <param name="testingPlatform">
+    /// Whether <c>dotnet test</c> runs it on Microsoft.Testing.Platform, its projects being xUnit v3's. On VSTest they are
+    /// xUnit v2's, unless <paramref name="tests"/> runs no <c>dotnet test</c>, which takes xUnit v3's as they are by themselves.
+    /// </param>
+    /// <param name="extension">Whether the projects reference the platform's own TRX extension.</param>
+    /// <param name="tests">The leg's invocation, of the one init seeds and of the program that runs <c>dotnet</c>.</param>
+    private static async Task DotnetRepositoryAsync(
+        TempDirectory temp,
+        bool testingPlatform,
+        bool extension,
+        Func<TestInvocation, string, TestInvocation> tests)
+    {
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+
+        BuildTools.Need(harness.ProcessRunner, "a real run of dotnet test", "dotnet");
+
+        var seeded = DefaultConfigFactory
+            .Create([new DetectedProject("dotnet", Solution, Solution, testingPlatform)], harness.Platform.PlatformKey, harness.Platform.Processor)
+            .Projects.Single();
+        var invocation = tests(seeded.Test!.All!, TestHost.DotnetExecutable);
+        var alone = !invocation.Args!.Contains("test", StringComparer.Ordinal);
+
+        string[] packages =
+        [
+            .. testingPlatform || alone
+                ? (string[])["xunit.v3.mtp-v2 4.0.2"]
+                : ["Microsoft.NET.Test.Sdk 17.14.1", "xunit 2.9.3", "xunit.runner.visualstudio 3.1.5"],
+            .. extension ? (string[])["Microsoft.Testing.Extensions.TrxReport 2.5.1"] : [],
+        ];
+        var references = string.Concat(packages
+            .Select(package => package.Split(' '))
+            .Select(package => $"    <PackageReference Include=\"{package[0]}\" Version=\"{package[1]}\" />\n"));
+        var executable = testingPlatform || alone
+            ? $"    <OutputType>Exe</OutputType>\n    <UseMicrosoftTestingPlatformRunner>{(alone ? "false" : "true")}</UseMicrosoftTestingPlatformRunner>\n"
+            : string.Empty;
+
+        await harness.InitializeHarnessAsync(
+            temp.Path,
+            token,
+            new HarnessConfig
+            {
+                BuildConfigs = { ["debug"] = new BuildConfiguration { DotnetConfiguration = "Debug" } },
+                Projects =
+                {
+                    new ProjectConfig
+                    {
+                        Name = seeded.Name,
+                        Type = seeded.Type,
+                        Path = seeded.Path,
+                        BuildOutputs = [.. new[] { "First", "Second" }.Select(name => (BuildOutput)$"bin/{name}/{BuildOutput.ConfigDirectoryPlaceholder}/{name}.dll")],
+                        Test = new TestConfig { All = invocation },
+                    },
+                },
+                Legs = { ["debug"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Project = seeded.Name, Config = "debug" } },
+            });
+
+        foreach (var (name, source) in ((string, string)[])[("First", FirstTests), ("Second", SecondTests)])
+        {
+            temp.WriteFile($"{name}/{name}.cs", source + "\n");
+            temp.WriteFile(
+                $"{name}/{name}.csproj",
+                $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+                    <NuGetAudit>false</NuGetAudit>
+                {executable}  </PropertyGroup>
+                  <ItemGroup>
+                {references}  </ItemGroup>
+                </Project>
+
+                """);
+        }
+
+        temp.WriteFile(Solution, "<Solution>\n  <Project Path=\"First/First.csproj\" />\n  <Project Path=\"Second/Second.csproj\" />\n</Solution>\n");
+
+        // The one source, whatever this user's own settings add, disable or map. A package this machine holds is asked of none.
+        temp.WriteFile(
+            "nuget.config",
+            """
+            <configuration>
+              <packageSources>
+                <clear />
+                <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+              </packageSources>
+              <disabledPackageSources>
+                <clear />
+              </disabledPackageSources>
+              <packageSourceMapping>
+                <clear />
+              </packageSourceMapping>
+            </configuration>
+
+            """);
+
+        if (testingPlatform)
+        {
+            temp.WriteFile("global.json", "{ \"test\": { \"runner\": \"Microsoft.Testing.Platform\" } }\n");
+        }
+
+        // Ignored, as a repository ignores its builds: committed, a build's own files would be inputs it changes.
+        File.AppendAllText(temp.Combine(".gitignore"), "build/\nbin/\nobj/\n");
+        await harness.CommitAllAsync(temp.Path, "two projects of tests", token);
+
+        using var artifacts = new TempDirectory();
+        var restored = await harness.ProcessRunner.RunAsync(
+            new ProcessRequest
+            {
+                FileName = TestHost.DotnetExecutable,
+                Arguments = ["restore", Solution, "--artifacts-path", artifacts.Path, "-nodeReuse:false"],
+                WorkingDirectory = temp.Path,
+                Timeout = TimeSpan.FromMinutes(5),
+            },
+            token);
+
+        if (restored.ExitCode != 0)
+        {
+            BuildTools.Lacks($"This machine could not restore {string.Join(", ", packages)}: {restored.StandardOutput.Trim()} {restored.StandardError.Trim()}");
+        }
+    }
+
+    /// <summary>
+    /// A repository with a leg for each configuration of <paramref name="builds"/> - one, where none is given - each built
+    /// already, whose tests are <paramref name="tests"/>, whose machine admits by <paramref name="admission"/>, and which
+    /// declares <paramref name="setUp"/>.
+    /// </summary>
+    private static async Task RepositoryAsync(
+        TempDirectory temp,
+        TestInvocation tests,
+        AdmissionSettings? admission = null,
+        (string Name, SetUpConfig SetUp)? setUp = null,
+        params string[] builds)
+    {
+        var harness = new HarnessFactory();
+        var config = new HarnessConfig
+        {
+            Toolchains = { ["cc"] = new ToolchainConfig { Platforms = [harness.Platform.PlatformKey], Env = { ["CC"] = "cc" } } },
+            Projects = { new ProjectConfig { Name = "app", Type = "cmake", Path = ".", Test = new TestConfig { All = tests } } },
+            Defaults = new HarnessDefaults { Admission = admission },
+        };
+
+        if (setUp is { } declared)
+        {
+            config.SetUp[declared.Name] = declared.SetUp;
+        }
+
+        foreach (var build in builds is [] ? ["debug"] : builds)
+        {
+            config.BuildConfigs[build] = new BuildConfiguration();
+            config.Legs[build] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = build, Toolchain = "cc" };
+            temp.WriteFile(Path.Combine(Build(harness, build), ".keep"), string.Empty);
+        }
+
+        await harness.InitializeHarnessAsync(temp.Path, TestContext.Current.CancellationToken, config);
+    }
+}

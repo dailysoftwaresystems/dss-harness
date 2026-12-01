@@ -22,32 +22,34 @@ public sealed class WorkflowExportServiceTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary>
-    /// The shipped workflow, exported with --shipped, is the files init writes, each byte for byte, the yml written last,
+    /// A shipped workflow, exported with --shipped, is the files init writes, each byte for byte, the yml written last,
     /// in a folder of its own named as the workflow under the one asked for, made with every folder above it; no
     /// repository is read.
     /// </summary>
-    [Fact]
-    public async Task TheShippedWorkflow_IsExportedAsInitWritesIt_IntoAFolderOfItsOwn()
+    [Theory]
+    [InlineData(Shipped)]
+    [InlineData("shard-tests")]
+    public async Task AShippedWorkflow_IsExportedAsInitWritesIt_IntoAFolderOfItsOwn(string shipped)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
-        WorkflowTemplates.EnsureShipped(temp.Combine("init"), harness.FileSystem, harness.Platform.PathComparison);
+        WorkflowTemplates.EnsureShipped(temp.Combine("init"), harness.FileSystem, harness.Platform.PathComparison, shipped);
 
         var export = await Service(harness).ExportAsync(
             temp.Combine("no-repository"),
-            new WorkflowExportRequest(Shipped, temp.Combine("exports", "deeper"), Shipped: true),
+            new WorkflowExportRequest(shipped, temp.Combine("exports", "deeper"), Shipped: true),
             Token);
 
-        var destination = temp.Combine("exports", "deeper", Shipped);
+        var destination = temp.Combine("exports", "deeper", shipped);
 
-        Assert.Equal((Shipped, true, destination), (export.Workflow, export.Shipped, export.Destination));
-        Assert.Equal($"{Shipped}.yml", export.Files[^1]);
-        Assert.Equal(WorkflowTemplates.Files.Order(StringComparer.Ordinal), export.Files.Order(StringComparer.Ordinal));
+        Assert.Equal((shipped, true, destination), (export.Workflow, export.Shipped, export.Destination));
+        Assert.Equal($"{shipped}.yml", export.Files[^1]);
+        Assert.Equal(WorkflowTemplates.FilesOf(shipped).Order(StringComparer.Ordinal), export.Files.Order(StringComparer.Ordinal));
         Assert.Equal(export.Files.Order(StringComparer.Ordinal), FilesUnder(destination));
 
         foreach (var file in export.Files)
         {
-            Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(temp.Combine("init", Shipped), file), Token), await File.ReadAllBytesAsync(Path.Combine(destination, file), Token));
+            Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(temp.Combine("init", shipped), file), Token), await File.ReadAllBytesAsync(Path.Combine(destination, file), Token));
         }
     }
 
@@ -76,7 +78,7 @@ public sealed class WorkflowExportServiceTests
             WorkflowFileParser.Parse("x.yml", await File.ReadAllTextAsync(Path.Combine(directory, $"{Shipped}.yml"), Token)),
             Shipped,
             relative => File.ReadAllText(Path.Combine([workflows, .. relative.Split('/')]))).Definition;
-        var named = NamedFiles.AllUnder(resolved);
+        var named = NamedFiles.AllUnder(resolved, file => WorkflowTemplates.TextOf(file));
 
         Assert.Empty(named.Beyond);
         Assert.Equal((Shipped, false, destination), (export.Workflow, export.Shipped, export.Destination));
@@ -161,7 +163,7 @@ public sealed class WorkflowExportServiceTests
         var nowhere = await Assert.ThrowsAsync<HarnessException>(() => service.ExportAsync(repository.Path, new WorkflowExportRequest(Shipped, " ", Shipped: true), Token));
 
         Assert.Equal(HarnessExit.UsageError, shipped.ExitCode);
-        Assert.Equal($"this tool ships one workflow, '{Shipped}', not 'mine'; 'dssharness export-workflow {Shipped} --shipped --to <dir>' exports it.", shipped.Message);
+        Assert.Equal("this tool ships the workflows 'implementation' and 'shard-tests', not 'mine'; 'dssharness export-workflow implementation --shipped --to <dir>' exports the first.", shipped.Message);
         Assert.Equal(HarnessExit.UsageError, declared.ExitCode);
         Assert.StartsWith("'mine' is not ", declared.Message, StringComparison.Ordinal);
         Assert.Equal(HarnessExit.UsageError, nowhere.ExitCode);
@@ -358,13 +360,16 @@ public sealed class WorkflowExportServiceTests
         var architecture = Prose.Document("docs", "architecture.md");
 
         Assert.Contains(
-            "'dssharness export-workflow <name> --to <dir>' copies a workflow - its yml and every file it names, and no other - into <dir>/<name>/, a folder of its own that must not be "
-                + $"there (13 where it is): a declared one once it holds (12 where it does not), byte for byte, or, with --shipped, the {Shipped} workflow as this tool ships it, to make a "
+            "'dssharness export-workflow <name> --to <dir>' copies a workflow - its yml, every file it names and each a schema of it takes definitions from, and no other - "
+                + "into <dir>/<name>/, a folder of its own that must not be "
+                + "there (13 where it is): a declared one once it holds (12 where it does not), byte for byte, or, with --shipped, one this tool ships "
+                + $"({string.Join(" or ", WorkflowTemplates.ShippedWorkflows)}) as it ships it, to make a "
                 + "version of your own. A file that cannot be written takes back what was written before it, or says why it could not.",
             help,
             StringComparison.Ordinal);
         Assert.Contains(
-            "`export-workflow <workflow> --to <dir>` copies a workflow - its yml and every file it names, and no other - into `<dir>/<workflow>/`, a folder of its own that must not be there (13 where it is)",
+            "`export-workflow <workflow> --to <dir>` copies a workflow - its yml, every file it names and each a schema of it takes definitions from, and no other - "
+                + "into `<dir>/<workflow>/`, a folder of its own that must not be there (13 where it is)",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -538,7 +543,7 @@ public sealed class WorkflowExportServiceTests
 
     /// <summary>The order the shipped workflow's files are exported in: every file its definition names, then the definition.</summary>
     private static IReadOnlyList<string> ExportOrder()
-        => [.. NamedFiles.AllUnder(WorkflowTemplates.ShippedDefinition()).Files, $"{Shipped}.yml"];
+        => [.. NamedFiles.AllUnder(WorkflowTemplates.ShippedDefinition(), file => WorkflowTemplates.TextOf(file)).Files, $"{Shipped}.yml"];
 
     /// <summary>Every file under <paramref name="directory"/>, relative to it with '/', in ordinal order.</summary>
     private static IReadOnlyList<string> FilesUnder(string directory)

@@ -1591,7 +1591,7 @@ public sealed record ResultDigest
     {
         private readonly List<Diagnostic> _held = [];
         private readonly Dictionary<(string Tool, string? Code, string Message, string? File, int? Line, int? Column), int> _heldAt = [];
-        private readonly HashSet<(string Tool, string? Code, string Message, string? File, int? Line, int? Column)> _counted = [];
+        private readonly Dictionary<(string Tool, string? Code, string Message, string? File, int? Line, int? Column), (string Severity, int Printings)> _counted = [];
         private readonly Dictionary<string, int> _bySeverity = new(StringComparer.Ordinal);
         private readonly Dictionary<string, int> _heldBySeverity = new(StringComparer.Ordinal);
         private readonly Dictionary<string, int> _byOutcome = new(StringComparer.Ordinal);
@@ -1655,18 +1655,10 @@ public sealed record ResultDigest
 
             var identity = held.Identity;
 
-            if (_heldAt.TryGetValue(identity, out var at))
-            {
-                _held[at] = _held[at] with { Count = _held[at].Count + held.Count };
-                return;
-            }
-
-            if (!_counted.Add(identity))
+            if (!Meet(identity, held.Severity, held.Count))
             {
                 return;
             }
-
-            _bySeverity[held.Severity] = _bySeverity.GetValueOrDefault(held.Severity) + 1;
 
             if (_heldBySeverity.GetValueOrDefault(held.Severity) < Bound)
             {
@@ -1674,6 +1666,102 @@ public sealed record ResultDigest
                 _heldAt[identity] = _held.Count;
                 _held.Add(held);
             }
+        }
+
+        /// <summary>
+        /// Counts <paramref name="printings"/> more of the diagnostic <paramref name="identity"/> names, among its severity's
+        /// where this is the first met of it and else in the one held; whether it is the first.
+        /// </summary>
+        private bool Meet((string Tool, string? Code, string Message, string? File, int? Line, int? Column) identity, string severity, int printings)
+        {
+            if (_counted.TryGetValue(identity, out var met))
+            {
+                _counted[identity] = met with { Printings = met.Printings + printings };
+
+                if (_heldAt.TryGetValue(identity, out var at))
+                {
+                    _held[at] = _held[at] with { Count = _held[at].Count + printings };
+                }
+
+                return false;
+            }
+
+            _counted[identity] = (severity, printings);
+            _bySeverity[severity] = _bySeverity.GetValueOrDefault(severity) + 1;
+
+            return true;
+        }
+
+        /// <summary>
+        /// Gathers everything <paramref name="other"/> gathered, after everything gathered here: another process's own
+        /// account of its part of one leg's tests, its files and its log read (<see cref="Beside"/>), each failure kept with
+        /// the shard that ran it. Counted as though one gathering had met it all - a diagnostic both met, a build warning
+        /// each process printed, is one, its printings added, held or past the bound alike - and held to the same bounds.
+        /// </summary>
+        /// <param name="other">What another process of the leg gathered, which gathers nothing more.</param>
+        /// <param name="shard">The shard that process ran, of those the leg's tests were dealt to; null where they were not.</param>
+        /// <param name="ranges">
+        /// Whether what it holds keeps its ranges of that process's log: only for the one log a reader of the digest is
+        /// given, for a range of another's lines would be read in it.
+        /// </param>
+        /// <exception cref="InvalidOperationException">This, or <paramref name="other"/>, is a masked view (<see cref="Through"/>).</exception>
+        internal void Join(Gathering other, (int Index, int Count)? shard, bool ranges)
+        {
+            ArgumentNullException.ThrowIfNull(other);
+
+            if (_into is not null || other._into is not null)
+            {
+                throw new InvalidOperationException("A masked view gathers a results file's findings; two accounts are joined by the gatherings that hold them.");
+            }
+
+            var firsts = new HashSet<(string Tool, string? Code, string Message, string? File, int? Line, int? Column)>();
+
+            foreach (var (identity, met) in other._counted)
+            {
+                if (Meet(identity, met.Severity, met.Printings))
+                {
+                    firsts.Add(identity);
+                }
+            }
+
+            // What it counted past its own bound it met after a whole bound of what it holds, so this bound is filled by
+            // what the two hold before any of it.
+            foreach (var diagnostic in other._held.Where(diagnostic => firsts.Contains(diagnostic.Identity)))
+            {
+                if (_heldBySeverity.GetValueOrDefault(diagnostic.Severity) < Bound)
+                {
+                    _heldBySeverity[diagnostic.Severity] = _heldBySeverity.GetValueOrDefault(diagnostic.Severity) + 1;
+                    _heldAt[diagnostic.Identity] = _held.Count;
+                    _held.Add(ranges ? diagnostic : diagnostic with { Log = null });
+                }
+            }
+
+            foreach (var counted in other._byCode)
+            {
+                Count(_byCode, _codeAt, counted.Of, counted.Count);
+            }
+
+            foreach (var counted in other._byFile)
+            {
+                Count(_byFile, _fileAt, counted.Of, counted.Count);
+            }
+
+            foreach (var (outcome, count) in other._byOutcome)
+            {
+                _byOutcome[outcome] = _byOutcome.GetValueOrDefault(outcome) + count;
+            }
+
+            foreach (var failure in other._failures.Take(Bound - _failures.Count))
+            {
+                _failures.Add(failure with { Shard = shard, Log = ranges ? failure.Log : null });
+            }
+
+            foreach (var line in other._unparsed)
+            {
+                Unparsed(line);
+            }
+
+            _unparsedCount += other._unparsedCount - other._unparsed.Count;
         }
 
         /// <summary>Gathers <paramref name="failure"/>, the next the runner met.</summary>
@@ -1980,7 +2068,7 @@ public sealed record ResultDigest
                 throw new InvalidOperationException("A masked view gathers a results file's findings; a log's are gathered beside them by the gathering itself.");
             }
 
-            var filed = _counted.Select(identity => Same(identity.Code, identity.File, identity.Line, identity.Column, identity.Message)).ToHashSet();
+            var filed = _counted.Keys.Select(identity => Same(identity.Code, identity.File, identity.Line, identity.Column, identity.Message)).ToHashSet();
             var anyFiled = _byOutcome.Count > 0;
             var unnamed = new List<TestFailure>();
             var heldAt = new Dictionary<string, int>(StringComparer.Ordinal);

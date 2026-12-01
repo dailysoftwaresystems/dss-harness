@@ -1183,12 +1183,73 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "runner": "ctest", "successPattern": "ok", "excludeArg": "-L" }""", "test on windows, linux, macos: excludeArg '-L' chooses tests to ctest, so --exclude would run only the tests it names; declare an option that leaves them out, such as '-LE'")]
     [InlineData("""{ "runner": "ctest", "successPattern": "ok", "excludeArg": "-LE", "excludeJoin": ";" }""", "test on windows, linux, macos: excludeJoin ';' joins nothing to ctest, which reads what it joins as one pattern holding ';', so joined exclusions would leave out no test; declare \"excludeJoin\": \"|\"")]
     [InlineData("""{ "runner": "ctest", "successPattern": "ok", "filterArg": "-R", "filterJoin": ";" }""", "test on windows, linux, macos: filterJoin ';' joins nothing to ctest, which reads what it joins as one regular expression holding ';', so joined filter units would not choose the tests any of them names; leave filterJoin out, and they reach it joined by '|'")]
+    [InlineData("""{ "runner": "./unit", "successPattern": "ok", "filterArg": "--gtest_filter" }""", "test on windows, linux, macos: filterArg '--gtest_filter' is an option of GoogleTest's, which reads its value only after a '=': given it apart, it prints its help, runs no test and exits 0; declare '--gtest_filter='")]
+    [InlineData("""{ "runner": "./unit", "successPattern": "ok", "filterArg": "--gtest_filter=", "filterJoin": "|" }""", "test on windows, linux, macos: filterJoin '|' joins nothing to GoogleTest, which reads what it joins as one filter holding '|', so joined filter units would not choose the tests any of them names; leave filterJoin out, and they reach it joined by ':'")]
+    [InlineData("""{ "runner": "./unit", "successPattern": "ok", "excludeArg": "--gtest_filter=" }""", "test on windows, linux, macos: excludeArg '--gtest_filter=' chooses tests by name to GoogleTest, so --exclude would run only the tests it names; leave it out, for GoogleTest has no option of its own for that")]
+    [InlineData("""{ "runner": "./unit", "successPattern": "ok", "labelArg": "--gtest_filter" }""", "test on windows, linux, macos: labelArg '--gtest_filter' chooses tests by name to GoogleTest, so --label would read a label as a name; leave it out, for GoogleTest has no option of its own for that")]
+    [InlineData("""{ "runner": "ctest", "successPattern": "ok", "filterArg": "-R=" }""", "test on windows, linux, macos: filterArg '-R=' ends with a '=', which is for a runner that reads a value only after one, and this one's option is known as '-R' alone, which it reads a value after; declare '-R'")]
+    [InlineData("""{ "runner": "ctest", "successPattern": "ok", "excludeArg": "-LE=" }""", "test on windows, linux, macos: excludeArg '-LE=' ends with a '='")]
+    [InlineData("""{ "runner": "dart", "args": ["test"], "successPattern": "ok", "filterArg": "--name=" }""", "test on windows, linux, macos: filterArg '--name=' ends with a '='")]
+    [InlineData("""{ "runner": "npx", "args": ["playwright", "test"], "successPattern": "ok", "filterArg": "--grep=" }""", "test on windows, linux, macos: filterArg '--grep=' ends with a '=', which is for a runner that reads a value only after one, and this one's option is known as '--grep' alone, which it reads a value after; declare '--grep'")]
     public void Load_RejectsATestInvocationThatCannotWork(string invocation, string expected)
     {
         var exception = LoadInvalid(
             $$"""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": {{invocation}} } } ] }""");
 
         Assert.Contains(expected, exception.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A shard form that could not list its tests, give a shard its own or say where a report goes is refused as the file
+    /// is read, and so is a name nothing fills in there, whether another part of the form may hold it or not. One that can
+    /// do each loads, whichever of its parts says where its report goes.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "run": ["{units}"], "report": ["{resultsDir}"] }""", "its shard form has no list, the arguments that have its runner name each test and run none: without them nothing would show that its shards ran every test between them")]
+    [InlineData("""{ "list": [], "run": ["{units}"], "report": ["{resultsDir}"] }""", "its shard form has no list, the arguments that have its runner name each test and run none: without them nothing would show that its shards ran every test between them")]
+    [InlineData("""{ "list": ["--list={units}"], "run": ["{units}"], "report": ["{resultsDir}"] }""", "its shard form's list names '{units}', and nothing is filled in there; a brace it means is written twice")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}", "{resultsDir}"], "report": ["{resultsDir}"] }""", "its shard form's run names '{resultsDir}', and it can hold only {units}, {shard}, {shards}")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}"], "report": ["{resultsDir}/{shard}"] }""", "its shard form's report names '{shard}', and it can hold only {resultsDir}")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}"], "env": { "OUT": "{buildDir}" }, "report": ["{resultsDir}"] }""", "its shard form's env names '{buildDir}', and it can hold only {units}, {shard}, {shards}, {resultsDir}")]
+    [InlineData("""{ "list": ["--list"], "run": ["{shard}/{shards}"], "env": { "ONLY": "{{units}}" }, "report": ["{resultsDir}"] }""", "its shard form never names {units}, the file of the units a shard runs, so each shard would run every test; name it in the form's run or its env")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}"], "env": { "BOTH": "{units} {resultsDir}" } }""", "nothing of it names {resultsDir}, where the report that shows what a process ran must go; name it in args, in its shard form's report, or in a value of the form's env that does not name {units}")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}"], "report": ["--report={resultsDir}"] }""", null)]
+    [InlineData("""{ "list": ["--list"], "env": { "ONLY": "{shard} of {shards}: {units}", "REPORT": "{resultsDir}/r.xml" } }""", null)]
+    public void Load_RejectsAShardFormThatCannotWork(string form, string? problem)
+    {
+        var json = $$"""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": { "runner": "mytool", "successPattern": "ok", "shard": {{form}} } } } ] }""";
+
+        if (problem is null)
+        {
+            Assert.Equal(["--list"], Assert.Single(LoadValid(json).Projects).Test!.All!.Shard!.List);
+
+            return;
+        }
+
+        Assert.Contains($"test on windows, linux, macos: {problem}\n", LoadInvalid(json).Message + "\n", StringComparison.Ordinal);
+    }
+
+    /// <summary>A form is held to the args of each system it is for: where one's name a directory for its report and another's do not, the other is named.</summary>
+    [Fact]
+    public void Load_HoldsAShardFormToTheArgsOfEachSystem()
+    {
+        var exception = LoadInvalid("""
+            {
+              "projects": [
+                {
+                  "name": "main",
+                  "type": "cmake",
+                  "test": {
+                    "all": { "runner": "mytool", "args": ["--report={resultsDir}"], "successPattern": "ok", "shard": { "list": ["--list"], "run": ["{units}"] } },
+                    "macos": { "args": ["--all"] }
+                  }
+                }
+              ]
+            }
+            """);
+
+        Assert.Contains("test on macos: nothing of it names {resultsDir}", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("test on windows", exception.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1227,11 +1288,13 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
-    /// ctest, dotnet test and dart test are refused, when the file is read, an invocation that declares a filterJoin that
-    /// would give them several filter units as anything but the tests any of them names: an empty one - each unit after
-    /// an option of its own, of which ctest keeps the last, dotnet test refuses a second and dart test runs only a test
-    /// every one matches - and a join but '|', each problem naming the join a filterJoin left out gives them; and dart's
-    /// --plain-name, which takes several units neither way, naming --name.
+    /// Each runner the harness knows a filter of by its command - ctest, dotnet test, package:test however it is started,
+    /// jest, vitest, Playwright, PHPUnit - is refused, when the file is read, an invocation that declares a filterJoin that
+    /// would give it several filter units as anything but the tests any of them names: an empty one - each unit after an
+    /// option of its own, of which ctest keeps the last, dotnet test refuses a second, package:test runs only a test every
+    /// one matches, vitest refuses a second and Playwright keeps the last - and a join but '|', each problem naming the
+    /// join a filterJoin left out gives it; and package:test's --plain-name, which takes several units neither way,
+    /// naming --name.
     /// </summary>
     [Theory]
     [InlineData("""{ "runner": "ctest", "successPattern": "ok", "filterArg": "--label-regex", "filterJoin": "" }""", "filterArg '--label-regex' would reach ctest once for each filter unit, an empty filterJoin joining none of them, and of --label-regex it reads each as one more that a test must match - never the tests any unit names; leave filterJoin out, and they reach it as one regular expression, joined by '|'")]
@@ -1240,6 +1303,13 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "runner": "dart", "args": ["test"], "successPattern": "ok", "filterArg": "-n", "filterJoin": "," }""", "filterJoin ',' joins nothing to dart test, which reads what it joins as one regular expression holding ',', so joined filter units would not choose the tests any of them names; leave filterJoin out, and they reach it joined by '|'")]
     [InlineData("""{ "runner": "dart", "args": ["test"], "successPattern": "ok", "filterArg": "--plain-name" }""", "filterArg '--plain-name' gives dart test plain text, so several filter units would reach it neither apart, where it runs only a test whose name holds every one, nor joined, where it would look for the join as text; declare '--name', which reads a regular expression, and they reach it joined by '|'")]
     [InlineData("""{ "runner": "dart", "args": ["test"], "successPattern": "ok", "filterArg": "--plain-name", "filterJoin": "|" }""", "filterArg '--plain-name' gives dart test plain text, so several filter units would reach it neither apart, where it runs only a test whose name holds every one, nor joined, where it would look for the join as text; declare '--name', which reads a regular expression, and they reach it joined by '|'")]
+    [InlineData("""{ "runner": "flutter", "args": ["test"], "successPattern": "ok", "filterArg": "--name", "filterJoin": "" }""", "filterArg '--name' would reach flutter test once for each filter unit, an empty filterJoin joining none of them, and of --name it runs only a test whose name matches every one - never the tests any unit names; leave filterJoin out, and they reach it as one regular expression, joined by '|'")]
+    [InlineData("""{ "runner": "fvm", "args": ["flutter", "test"], "successPattern": "ok", "filterArg": "--plain-name" }""", "filterArg '--plain-name' gives flutter test plain text, so several filter units would reach it neither apart, where it runs only a test whose name holds every one, nor joined, where it would look for the join as text; declare '--name', which reads a regular expression, and they reach it joined by '|'")]
+    [InlineData("""{ "runner": "dart", "args": ["run", "test"], "successPattern": "ok", "filterArg": "-n", "filterJoin": "," }""", "filterJoin ',' joins nothing to dart test, which reads what it joins as one regular expression holding ',', so joined filter units would not choose the tests any of them names; leave filterJoin out, and they reach it joined by '|'")]
+    [InlineData("""{ "runner": "npx", "args": ["jest"], "successPattern": "ok", "filterArg": "-t", "filterJoin": "," }""", "filterJoin ',' joins nothing to jest, which reads what it joins as one regular expression holding ',', so joined filter units would not choose the tests any of them names; leave filterJoin out, and they reach it joined by '|'")]
+    [InlineData("""{ "runner": "npx", "args": ["vitest", "run"], "successPattern": "ok", "filterArg": "-t", "filterJoin": "" }""", "filterArg '-t' would reach vitest once for each filter unit, an empty filterJoin joining none of them, and of -t it refuses more than one, running no test - never the tests any unit names; leave filterJoin out, and they reach it as one regular expression, joined by '|'")]
+    [InlineData("""{ "runner": "npx", "args": ["playwright", "test"], "successPattern": "ok", "filterArg": "--grep", "filterJoin": "" }""", "filterArg '--grep' would reach Playwright once for each filter unit, an empty filterJoin joining none of them, and of --grep it keeps only the last - never the tests any unit names; leave filterJoin out, and they reach it as one regular expression, joined by '|'")]
+    [InlineData("""{ "runner": "vendor/bin/phpunit", "successPattern": "ok", "filterArg": "--filter", "filterJoin": ";" }""", "filterJoin ';' joins nothing to PHPUnit, which reads what it joins as one expression holding ';', so joined filter units would not choose the tests any of them names; leave filterJoin out, and they reach it joined by '|'")]
     public void Load_RefusesAFilterArgSeveralUnitsWouldNotReachAsAlternatives_NamingTheJoin(string invocation, string problem)
     {
         var exception = LoadInvalid(
@@ -1292,9 +1362,12 @@ public sealed class ConfigStoreTests
     /// A runner the harness does not know reads its filter option given twice as its own, so a filterArg with no join
     /// loads for it - dotnet and dart run with a command other than test among them - as it does for a known runner whose
     /// filterJoin is '|', or left out (<see cref="Load_AFilterArgWithNoFilterJoin_OfARunnerTheHarnessKnows_LoadsAndJoinsSeveralUnitsAsAlternatives"/>).
+    /// A runner a script of its project starts is not known while the file is read, which sees no tree: its join is held
+    /// as a run starts (<see cref="TestInvocationResolverTests.SeveralFilterUnits_ReachARunnerAScriptStartsJoined_WhereTheTreeIsKnown"/>).
     /// </summary>
     [Theory]
     [InlineData("""{ "runner": "run-suite", "successPattern": "ok", "filterArg": "--name" }""")]
+    [InlineData("""{ "runner": "npm", "args": ["test", "--"], "successPattern": "ok", "filterArg": "-t", "filterJoin": "," }""")]
     [InlineData("""{ "runner": "dotnet", "args": ["run", "--project", "tests"], "successPattern": "ok", "filterArg": "--filter" }""")]
     [InlineData("""{ "runner": "dart", "args": ["run", "tool/test.dart"], "successPattern": "ok", "filterArg": "--name" }""")]
     [InlineData("""{ "runner": "dotnet", "args": ["test"], "successPattern": "ok", "filterArg": "--filter-class" }""")]
@@ -1310,8 +1383,9 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
-    /// The harness owns the join of each runner it knows, so an invocation of ctest, dotnet test or dart test that
-    /// declares a filterArg and no filterJoin - every config.json an earlier init wrote - loads, and several filter units
+    /// The harness owns the join of each runner it knows, so an invocation of ctest, dotnet test, package:test, jest,
+    /// vitest, Playwright or PHPUnit that declares a filterArg and no filterJoin - every config.json an earlier init wrote
+    /// among them - loads, and several filter units
     /// reach the runner as one value joined by '|', the tests any of them names, on every operating system: a key left
     /// out reads as the one value that works, never as a refusal of the whole file.
     /// </summary>
@@ -1321,6 +1395,10 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "runner": "ctest", "successPattern": "ok", "filterArg": "-R" }""", new[] { "-R", "parser|lexer" })]
     [InlineData("""{ "runner": "dotnet", "args": ["test"], "successPattern": "ok", "filterArg": "--filter" }""", new[] { "test", "--filter", "parser|lexer" })]
     [InlineData("""{ "runner": "dart", "args": ["test"], "successPattern": "ok", "filterArg": "--name" }""", new[] { "test", "--name", "parser|lexer" })]
+    [InlineData("""{ "runner": "flutter", "args": ["test"], "successPattern": "ok", "filterArg": "--name" }""", new[] { "test", "--name", "parser|lexer" })]
+    [InlineData("""{ "runner": "npx", "args": ["jest"], "successPattern": "ok", "filterArg": "--testNamePattern" }""", new[] { "jest", "--testNamePattern", "parser|lexer" })]
+    [InlineData("""{ "runner": "npx", "args": ["playwright", "test"], "successPattern": "ok", "filterArg": "-g" }""", new[] { "playwright", "test", "-g", "parser|lexer" })]
+    [InlineData("""{ "runner": "php", "args": ["vendor/bin/phpunit"], "successPattern": "ok", "filterArg": "--filter" }""", new[] { "vendor/bin/phpunit", "--filter", "parser|lexer" })]
     public void Load_AFilterArgWithNoFilterJoin_OfARunnerTheHarnessKnows_LoadsAndJoinsSeveralUnitsAsAlternatives(string invocation, string[] expected)
     {
         var config = LoadValid(

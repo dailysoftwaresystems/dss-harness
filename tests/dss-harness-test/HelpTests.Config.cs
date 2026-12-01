@@ -251,7 +251,7 @@ public sealed partial class HelpTests
 
         foreach (var text in new[]
         {
-            "filterArg, excludeArg and labelArg, so one set of options serves every runner. For",
+            "filterArg, excludeArg and labelArg, so one set of options serves every runner. Each is",
             "ctest, '-R' chooses tests by name, '-L' chooses them by label and '-LE' leaves a label",
             "apart - ctest leaves out only what every -LE matches - declares excludeJoin, and several",
             "one the sync made, or one it took over. Each sync makes its HEAD name the commit this",
@@ -281,7 +281,20 @@ public sealed partial class HelpTests
             "--filter, and dart test runs only a test every --name matches - so the units reach",
             "each as one value joined by '|', the join the harness knows each of the three reads",
             "as alternatives, where its invocation declares no filterJoin; init writes none.",
+            "So are flutter test, dart test started by dart run or fvm, jest, vitest, Playwright",
+            "only a test every --name matches, jest reads every -t as one expression joined by ',',",
+            "vitest refuses a second -t, and Playwright's --grep and PHPUnit's --filter keep only",
+            "does not begin with a letter or a digit, or holds '/', '@' or '#' - is refused, to be",
+            "argument holds what cmd reads as its own, a '|' joining units among it.",
+            "are held to the same where their command shows them; one started by a script of its",
+            "given its value in the next argument, or in its own where it ends with '=', as",
+            "GoogleTest keeps only the last --gtest_filter=, and reads every pattern after a '-' as",
+            "one to leave out: its units are joined by ':', and one of several that holds a '-' is",
+            "without its '=' is refused, for given its value apart GoogleTest prints its help, runs",
+            "dart test that is declared with a '='.",
             "declares. A workflow's test step gives its filter's units the same way.",
+            "the test invocation's env, and its",
+            "shard form's where its tests are split by one",
             "given - of several filter units, where it is so of every one. With excludeArg '-LE',",
         })
         {
@@ -442,7 +455,7 @@ public sealed partial class HelpTests
             layout.StandardOutput,
             StringComparison.Ordinal);
         Assert.Contains(
-            "each missing file written by init where config.json declares the implementation one",
+            "each missing file of one this tool ships (implementation, shard-tests) written by init where config.json declares it",
             Prose.Words(layout.StandardOutput),
             StringComparison.Ordinal);
 
