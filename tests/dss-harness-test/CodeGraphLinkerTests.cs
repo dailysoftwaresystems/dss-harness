@@ -192,6 +192,42 @@ public sealed class CodeGraphLinkerTests
     }
 
     /// <summary>
+    /// An import looked for upwards is of the nearest file of its name, of the directory it begins at and each above: one
+    /// nearer is none where it begins above that, and one it finds nowhere is of no file. One that begins a hundred
+    /// thousand directories deep, where the tree has none, costs no walk of them.
+    /// </summary>
+    [Fact]
+    public void AnImportLookedForUpwards_IsOfTheNearestFileOfItsName()
+    {
+        static ExtractImport Above(string target, string from, int line) => Import(CodeImportForms.Relative, target) with { From = from, Line = line };
+
+        var deep = string.Concat(Enumerable.Repeat("x/", 100_000));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var linked = Link(
+            File("base.t", []),
+            File("set/only.t", []),
+            File("a/base.t", []),
+            File("a/b/base.t", []),
+            File("a/b/deep.t", []),
+            File("a/b/use.t", [], imports:
+            [
+                Above("base.t", ".", 1), Above("base.t", "..", 2), Above("base.t", "../..", 3), Above("set/only.t", ".", 4), Above("none.t", ".", 5), Above("base.t", "../../..", 6),
+                .. Enumerable.Range(7, 20).Select(line => Above("deep.t", deep, line)),
+            ]));
+
+        Assert.Equal(
+            [
+                new CodeEdge("file:a/b/use.t", "file:a/b/base.t", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact),
+                new CodeEdge("file:a/b/use.t", "file:a/base.t", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact),
+                new CodeEdge("file:a/b/use.t", "file:base.t", CodeEdgeKinds.Imports, 3, CodeConfidences.Exact),
+                new CodeEdge("file:a/b/use.t", "file:set/only.t", CodeEdgeKinds.Imports, 4, CodeConfidences.Exact),
+            ],
+            linked.Edges.Where(edge => edge.From == "file:a/b/use.t" && edge.Line < 7).OrderBy(edge => edge.Line));
+        Assert.Equal(["file:a/b/deep.t"], linked.Edges.Where(edge => edge.From == "file:a/b/use.t" && edge.Line >= 7).Select(edge => edge.To).Distinct());
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"it took {watch.Elapsed}");
+    }
+
+    /// <summary>
     /// A declaration with no body found beside the one with a body it declares - of its language, qualified name and
     /// parameters - is that one: a call is its edge alone, where both were candidates; one of another name is no such pair.
     /// </summary>
@@ -2049,6 +2085,27 @@ public sealed class CodeGraphLinkerTests
             null,
             new CodeGraphFile("pkg/sub/init.t", "t", Extract([]) with { FolderUnit = true }));
 
+        // Where another file's export is looked for from: moved up, past the nearest.
+        Case(
+            "where an export is looked for from",
+            [
+                Within(File("use.t", [go], [Call("Go", "Run", 0)], imports: [Import(CodeImportForms.Relative, "a/b/mid.t")])),
+                File("run.t", [RunAt("t:far.Run")]),
+                File("a/run.t", [RunAt("t:near.Run")]),
+            ],
+            File("a/b/mid.t", [], imports: [Import(CodeImportForms.Relative, "run.t") with { Export = true, From = "." }]),
+            File("a/b/mid.t", [], imports: [Import(CodeImportForms.Relative, "run.t") with { Export = true, From = "../.." }]));
+
+        // The files of an import's name above where it is looked for from: a nearer one come.
+        Case(
+            "the files above an import",
+            [
+                Within(File("a/b/use.t", [go], [Call("Go", "Run", 0, Prefix("x"))], imports: [Import(CodeImportForms.Relative, "run.t") with { Prefix = "x", From = "." }])),
+                File("run.t", [RunAt("t:far.Run")]),
+            ],
+            null,
+            File("a/run.t", [RunAt("t:near.Run")]));
+
         // The roots of the layout an import under one is found through: a root a project file declares moved, and a unit come
         // that makes the directory it stands in one.
         var rooted = Within(File("use.t", [go], [Call("Go", "Run", 0, Prefix("x"))], imports: [Import(CodeImportForms.Rooted, "x/run.t") with { Prefix = "x" }]));
@@ -2262,6 +2319,61 @@ public sealed class CodeGraphLinkerTests
         Assert.Empty(Reached(Type("c.sample") with { SubKind = CodeSubKinds.Fixture }));
         Assert.Empty(Reached(Member("c.sample", 0)));
     }
+
+    /// <summary>
+    /// An import that serves fixtures serves those it lets through alone - where it shows some, no other, and never one it
+    /// hides - and one it does not is looked for in the next.
+    /// </summary>
+    [Fact]
+    public void AnImportThatServesFixtures_ServesThoseItLetsThroughAlone()
+    {
+        var test = File("tests/t.t", [Member("Go", 0)], [Asked("sample"), Asked("other")]);
+        var serving = Import(CodeImportForms.Directory, "c") with { Serves = CodeQualifierKinds.Fixture };
+        string[] Reached(params ExtractImport[] imports)
+            => [.. Link(test, File("tests/conf.t", [Provided("c.sample"), Provided("c.other"), Provided("d.other")], scopes: [Open("c"), Open("d")], imports: imports))
+                .Edges.Where(edge => edge.From == "t:Go").Select(edge => edge.To).Order(StringComparer.Ordinal)];
+
+        Assert.Equal(["t:c.other", "t:c.sample"], Reached(serving));
+        Assert.Equal(["t:c.sample"], Reached(serving with { Show = ["sample"] }));
+        Assert.Equal(["t:c.other"], Reached(serving with { Hide = ["sample"] }));
+        Assert.Equal(["t:c.sample", "t:d.other"], Reached(serving with { Show = ["sample"] }, serving with { Target = "d" }));
+    }
+
+    /// <summary>
+    /// A fixture qualifier that names a language reaches every fixture of the name of that language, wherever it is
+    /// declared and whatever the test's own scopes and the imports made for it hold, exact - never another language's, a
+    /// member that is no fixture, nor what it is made from - and what links again after one comes finds it.
+    /// </summary>
+    [Fact]
+    public void AFixtureQualifierOfALanguage_ReachesEachOfItsFixturesOfTheName_WhereverItIs()
+    {
+        var qualifier = new ExtractQualifier(CodeQualifierKinds.Fixture, "t");
+        CodeGraphFile[] before =
+        [
+            File("tests/t.t", [Member("Go", 0), Provided("shared") with { Id = "t:own" }], [Asked("shared") with { Qualifier = qualifier }, Asked("shared") with { From = "t:own", Qualifier = qualifier }]),
+            File("tests/conf.t", [Provided("c.shared")], scopes: [Open("c")], imports: [Import(CodeImportForms.Directory, "c") with { Serves = CodeQualifierKinds.Fixture }]),
+            File("far/plain.t", [Member("far.shared", 0)]),
+            File("far/a.u", [Provided("u.shared")]) with { Language = "u" },
+        ];
+        var linked = Again(before, [.. before, File("far/b.t", [Provided("far.in.shared")])]);
+
+        Assert.Equal(
+            [
+                Edge("t:Go", "t:c.shared", CodeEdgeKinds.References, CodeConfidences.Exact), Edge("t:Go", "t:far.in.shared", CodeEdgeKinds.References, CodeConfidences.Exact),
+                Edge("t:Go", "t:own", CodeEdgeKinds.References, CodeConfidences.Exact),
+            ],
+            linked.Edges.Where(edge => edge.From == "t:Go").OrderBy(edge => edge.To, StringComparer.Ordinal));
+        Assert.Equal(["t:c.shared", "t:far.in.shared"], linked.Edges.Where(edge => edge.From == "t:own").Select(edge => edge.To).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(
+            Link(File("t.t", [Member("Go", 0), Provided("shared")], [Asked("shared") with { Qualifier = new ExtractQualifier(CodeQualifierKinds.Fixture, "u") }])).Edges,
+            edge => edge.From == "t:Go");
+    }
+
+    /// <summary>A reference <c>Go</c> makes to the fixture <paramref name="name"/> names.</summary>
+    private static ExtractReference Asked(string name) => Ref("Go", CodeEdgeKinds.References, name) with { Qualifier = new ExtractQualifier(CodeQualifierKinds.Fixture) };
+
+    /// <summary>A fixture of <paramref name="qualified"/> name.</summary>
+    private static ExtractNode Provided(string qualified) => Member(qualified, 0) with { SubKind = CodeSubKinds.Fixture };
 
     /// <summary>
     /// What a reference found - nothing, or several - gives its node the sign of why, as the way it is written tells it, no language
@@ -3999,13 +4111,14 @@ public sealed class CodeGraphLinkerTests
 
     private static QualifiedName? ScopeOf(string qualified) => qualified.LastIndexOf('.') is var dot and > 0 ? QualifiedName.Of(qualified[..dot]) : null;
 
-    /// <summary>Symbols compared by their id, kind and paths.</summary>
+    /// <summary>Symbols compared by all they hold.</summary>
     private sealed class SymbolComparer : IEqualityComparer<CodeGraphSymbol>
     {
         public static SymbolComparer Instance { get; } = new();
 
         public bool Equals(CodeGraphSymbol? x, CodeGraphSymbol? y)
-            => x is not null && y is not null && x.Id == y.Id && x.Kind == y.Kind && x.Paths.SequenceEqual(y.Paths);
+            => x is not null && y is not null && x.Id == y.Id && x.Kind == y.Kind && x.Paths.SequenceEqual(y.Paths) && x.Set?.Id == y.Set?.Id
+                && (x.Names?.Copied ?? []).SequenceEqual(y.Names?.Copied ?? []) && (x.Names?.Embedded ?? []).SequenceEqual(y.Names?.Embedded ?? []);
 
         public int GetHashCode(CodeGraphSymbol obj) => obj.Id.GetHashCode(StringComparison.Ordinal);
     }

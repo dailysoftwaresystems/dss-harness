@@ -71,12 +71,13 @@ namespace DssHarness.Core.Codebase;
 /// </para>
 /// <para>
 /// <c>dispatches</c>, <c>declares</c>, <c>tests</c> and <c>partOf</c> are derived after, from the <c>implements</c> edges and
-/// the marks every extract may set, and so is the keys' join - the <c>uses</c> a configuration key gains from the literals
-/// and the values that name it. The extracts keep names and not targets, so linking again after a file changed binds a name it
-/// added to callers in files that did not change: each reference keeps what its finding read - the names it looked up,
-/// the scopes it climbed, the types whose bases it went through, the imports and paths it followed - and linking again
-/// (<see cref="Relink"/>) finds again only the references of the files that changed and those that read something a
-/// change altered, every other one keeping what it found.
+/// the marks every extract may set, and so are the keys' join - the <c>uses</c> a configuration key gains from the literals
+/// and the values that name it - and the files' join, the <c>reads</c> of the files code names and the <c>includes</c> of
+/// those a project takes in (<see cref="CodeFileJoin"/>). The extracts keep names and not targets, so linking again after
+/// a file changed binds a name it added to callers in files that did not change: each reference keeps what its finding
+/// read - the names it looked up, the scopes it climbed, the types whose bases it went through, the imports and paths it
+/// followed - and linking again (<see cref="Relink"/>) finds again only the references of the files that changed and
+/// those that read something a change altered, every other one keeping what it found.
 /// </para>
 /// </remarks>
 public static class CodeGraphLinker
@@ -86,7 +87,7 @@ public static class CodeGraphLinker
     /// revision that made it (<see cref="CodeGraphSymbolsFile.Linker"/>), so a graph linked by another one is linked again
     /// though no file changed, and no file is read again.
     /// </summary>
-    public const int Revision = 12;
+    public const int Revision = 13;
 
     /// <summary>
     /// Links <paramref name="files"/>, one tree's every file, into its symbols and edges. The keys of the configuration
@@ -108,7 +109,8 @@ public static class CodeGraphLinker
     /// object that link was given is unchanged, and only the references a change could have changed are found again -
     /// those of the files that changed, and those whose finding read something a change altered. What it gives is what
     /// <see cref="Link"/> gives for the same files; <see cref="CodeGraphLinked.References"/> counts what it found again.
-    /// The keys' join is made again whole, for it is derived and not found.
+    /// The keys' join and the files' join are made again whole, for they are derived and not found: what a path names
+    /// follows from every file the tree holds.
     /// </summary>
     /// <param name="previous">What an earlier link of the tree gave.</param>
     /// <param name="files">Every file the graph keeps now, each once.</param>
@@ -530,6 +532,9 @@ public static class CodeGraphLinker
         private readonly Dictionary<string, FolderRead> _folders = new(StringComparer.Ordinal);
         private readonly HashSet<string> _paths;
 
+        /// <summary>How long the longest path of a file of the tree is.</summary>
+        private readonly int _longest;
+
         /// <summary>The directories a file of the tree says are a unit of their language's layout (<see cref="FileExtract.FolderUnit"/>): what an import of a layout's place in one is passed over by (<see cref="IsUnit"/>).</summary>
         private readonly HashSet<string> _units = new(StringComparer.Ordinal);
 
@@ -761,6 +766,7 @@ public static class CodeGraphLinker
             _keys = previous?.Keys ?? new LinkKeys();
             _keyNaming = keyNaming;
             _paths = new HashSet<string>(StringComparer.Ordinal);
+            _longest = _files.Select(file => file.Path.Length).DefaultIfEmpty().Max();
 
             foreach (var file in _files)
             {
@@ -815,7 +821,7 @@ public static class CodeGraphLinker
                 // The file that says its directory is a unit of its language's layout: the files in it look a bare name up from above it.
                 if (extract.FolderUnit)
                 {
-                    _units.Add(DirectoryOf(file.Path));
+                    _units.Add(CodeGraphIds.DirectoryOf(file.Path));
                 }
 
                 // A root a project file declares that climbs out of the tree stands for nothing in it.
@@ -1081,11 +1087,15 @@ public static class CodeGraphLinker
             Parts();
             Keys();
 
+            var joined = CodeFileJoin.Of(_files);
+            _edges.AddRange(joined.Edges);
+
             // Every edge once: one found more than one way is as sure as its surest finding.
             var edges = _edges.GroupBy(edge => (edge.From, edge.To, edge.Kind, edge.Line))
                 .Select(alike => alike.First() with { Confidence = alike.Select(edge => edge.Confidence).Aggregate(CodeConfidences.Surer) })
                 .ToList();
-            var symbols = _files.Select(file => new CodeGraphSymbol(FileIdOf(file.Path), CodeNodeKinds.File, [file.Path]))
+            var symbols = _files.Select(file => new CodeGraphSymbol(FileIdOf(file.Path), CodeNodeKinds.File, [file.Path]) { Names = joined.Names.GetValueOrDefault(file.Path) })
+                .Concat(joined.Sets.Select(set => new CodeGraphSymbol(set.Key, CodeNodeKinds.Files, []) { Set = set.Value }))
                 .Concat(_byId.Select(pair => new CodeGraphSymbol(pair.Key.Whole(), pair.Value[0].Node.Kind, [.. pair.Value.Select(declaration => declaration.File.Path).Distinct(StringComparer.Ordinal)])))
                 .ToList();
 
@@ -1793,14 +1803,21 @@ public static class CodeGraphLinker
                     // declarations. Takes keeps it to fixtures (<see cref="CodeSubKinds.Fixture"/>). What the reference is made
                     // from is never what it reaches: a fixture that asks for its own name overrides the one a level out - its
                     // module's, a conftest.py's above - and is given that one, as pytest gives it.
+                    // With a language's name, one of that language wherever it is declared: what a test says it shares by a
+                    // name alone.
                     bool Provided(Declaration target) => accepts(target) && target.Id != from.Id;
+
+                    if (qualifier.Name is { } shared)
+                    {
+                        return new Finds(Distinct(RepositoryNamed(from.File, name).Where(target => Provided(target) && target.File.Language is { } language && shared.Is(language))), CodeConfidences.Exact);
+                    }
 
                     if (Scoped(from, name, Provided) is { Count: > 0 } near)
                     {
                         return new Finds(near, CodeConfidences.Exact);
                     }
 
-                    foreach (var serving in ServingImports(from.File, CodeQualifierKinds.Fixture))
+                    foreach (var serving in ServingImports(from.File, CodeQualifierKinds.Fixture).Where(serving => serving.Lets(name)))
                     {
                         if (InScope(OpenKey(serving.Target), name, Provided, withBases: false) is { Count: > 0 } provided)
                         {
@@ -2045,23 +2062,11 @@ public static class CodeGraphLinker
 
         /// <summary>
         /// Whether <paramref name="member"/> is an instance's: a type of its file holds it, and its own code does not say it is the
-        /// type's own (<see cref="StaticModifier"/>) - a method, a member a prototype is given in the type's own file.
+        /// type's own (<see cref="CodeModifiers.Static"/>) - a method, a member a prototype is given in the type's own file.
         /// </summary>
         private bool OfAnInstance(Declaration member)
-            => !member.Node.Modifiers.Contains(StaticModifier, StringComparer.Ordinal)
+            => !member.Node.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal)
                 && member.Node.Parent is { } parent && _owners[member.File].TryGetValue(parent, out var holder) && holder.Node.Kind == CodeNodeKinds.Type;
-
-        /// <summary>
-        /// The modifier a member's own code says it is its type's own and no instance's by, as the readers of the languages that
-        /// write it name it (<see cref="ExtractNode.Modifiers"/>): JavaScript's and TypeScript's - a class's <c>static</c> members,
-        /// and Backbone's second object - Dart's, PHP's, C#'s, and C's and C++'s, whose
-        /// <c>static</c> a function or variable outside any type carries too, no type's member to be its own. Python's reader writes
-        /// none - its <c>@staticmethod</c> is read as a call that takes no receiver - and a chain never reaches a Python member
-        /// through it: a chain is read so (<see cref="FunctionsCalled"/>) for what an extension extends, and only C#, Dart and
-        /// JavaScript declare extensions, or for the receivers a value's chain gives an extension of those languages, which no
-        /// Python member is the type of.
-        /// </summary>
-        private const string StaticModifier = "static";
 
         /// <summary>
         /// Whether <paramref name="function"/> is a constructor function another file writes the prototype of: a function some member
@@ -3465,6 +3470,9 @@ public static class CodeGraphLinker
         {
             switch (import.Form)
             {
+                case CodeImportForms.Relative when import.From is { } from:
+                    return Nearest(file.Path, from, import.Target) is { } nearest ? [nearest] : [];
+
                 case CodeImportForms.Relative:
                     // A place of a layout (<see cref="ExtractImport.Layout"/>) in a directory that is a unit of it around the file is
                     // passed over: the name is looked for from the first directory above the units the file is in.
@@ -3515,6 +3523,35 @@ public static class CodeGraphLinker
             }
         }
 
+        /// <summary>
+        /// The file <paramref name="target"/> names in the nearest directory that holds it, of the one <paramref name="from"/>
+        /// names from that of the file at <paramref name="path"/> and each above it; <see langword="null"/> where none does.
+        /// A file of that name come or gone is what may change it, and a directory with a path longer than every file's
+        /// holds none, so its cost is that of the tree's own paths, however many directories <paramref name="from"/> names.
+        /// </summary>
+        private string? Nearest(string path, string from, string target)
+        {
+            if (CodeGraphIds.Beside(path, from) is not { } first || CodeGraphIds.Normalize(target) is not { Length: > 0 } named)
+            {
+                return null;
+            }
+
+            Touch(Read.FileName, CodeGraphIds.FileName(named));
+
+            for (var directory = first.Length <= _longest ? first : CodeGraphIds.DirectoryOf(first[..(_longest + 1)]); ; directory = CodeGraphIds.DirectoryOf(directory))
+            {
+                if (CodeGraphIds.In(directory, named) is var at && _paths.Contains(at))
+                {
+                    return at;
+                }
+
+                if (directory.Length == 0)
+                {
+                    return null;
+                }
+            }
+        }
+
         /// <summary>Whether <paramref name="directory"/> is a unit of its language's layout: a file in it says so (<see cref="FileExtract.FolderUnit"/>).</summary>
         private bool IsUnit(string directory)
         {
@@ -3532,8 +3569,8 @@ public static class CodeGraphLinker
         {
             Touch(Read.LayoutRoots, string.Empty);
 
-            return _layoutRoots ??= [.. _units.Where(unit => unit.Length > 0 && !_units.Contains(DirectoryOf(unit)))
-                .Select(DirectoryOf)
+            return _layoutRoots ??= [.. _units.Where(unit => unit.Length > 0 && !_units.Contains(CodeGraphIds.DirectoryOf(unit)))
+                .Select(CodeGraphIds.DirectoryOf)
                 .Concat(_declaredRoots)
                 .Distinct(StringComparer.Ordinal)
                 .Order(StringComparer.Ordinal)];
@@ -3542,19 +3579,15 @@ public static class CodeGraphLinker
         /// <summary>The directory a relative <paramref name="target"/> is read from for the file at <paramref name="path"/>: the file's own, one level less for each <c>../</c> the target begins with.</summary>
         private static string ReadFrom(string path, string target)
         {
-            var directory = DirectoryOf(path);
+            var directory = CodeGraphIds.DirectoryOf(path);
 
             for (var at = 0; target.AsSpan(at).StartsWith("../"); at += 3)
             {
-                directory = DirectoryOf(directory);
+                directory = CodeGraphIds.DirectoryOf(directory);
             }
 
             return directory;
         }
-
-        /// <summary>The directory of the file at <paramref name="path"/>: the tree's root as empty.</summary>
-        private static string DirectoryOf(string path)
-            => path.LastIndexOf('/') is var slash && slash >= 0 ? path[..slash] : string.Empty;
 
         /// <summary>
         /// What <paramref name="file"/> imports, in order; then what each file it shares the imports of imports; then what
@@ -4762,8 +4795,8 @@ public static class CodeGraphLinker
             // unit come or gone may make another outermost or no longer, and so move a root.
             if (extract.FolderUnit)
             {
-                Named(Read.Unit, DirectoryOf(file.Path), file.Path);
-                Named(Read.LayoutRoots, string.Empty, $"unit{FieldEnd}{DirectoryOf(file.Path)}");
+                Named(Read.Unit, CodeGraphIds.DirectoryOf(file.Path), file.Path);
+                Named(Read.LayoutRoots, string.Empty, $"unit{FieldEnd}{CodeGraphIds.DirectoryOf(file.Path)}");
             }
 
             if (extract.LayoutRoots is { } layoutRoots)
@@ -4984,19 +5017,20 @@ public static class CodeGraphLinker
         private const string RankEnd = "\u0003";
 
         /// <summary>
-        /// What an import is, as a finding reads it: its form, target, prefix, filters, whether it stands in for the one
-        /// before it, whether it is an export, whether it shares the imports of the file it names, whether its importers reach
-        /// what it binds, whether it takes the names a file publishes, whether it is a place of a layout, whether its prefix
-        /// stands for the name it shows, whether it is one of two places a name may stand at, and the qualifier whose references
-        /// alone it serves - never its line, and not whether it is global, which only what every file of its language imports
-        /// holds it under, nor whether it names the scope a directory's files are declared in, which the files read in that
-        /// scope are read again by whenever it moves.
+        /// What an import is, as a finding reads it: its form, its target and the directory that is looked for from, its
+        /// prefix, its filters, whether it stands in for the one before it, whether it is an export, whether it shares the
+        /// imports of the file it names, whether its importers reach what it binds, whether it takes the names a file
+        /// publishes, whether it is a place of a layout, whether its prefix stands for the name it shows, whether it is one
+        /// of two places a name may stand at, and the qualifier whose references alone it serves - never its line, and not
+        /// whether it is global, which only what every file of its language imports holds it under, nor whether it names the
+        /// scope a directory's files are declared in, which the files read in that scope are read again by whenever it moves.
         /// </summary>
         private static string ImportPart(ExtractImport import)
             => string.Join(
                 FieldEnd,
                 import.Form,
                 import.Target,
+                import.From ?? None,
                 import.Prefix ?? None,
                 import.Show is { } show ? string.Join(',', show) : None,
                 import.Hide is { } hide ? string.Join(',', hide) : None,
@@ -5404,8 +5438,15 @@ public sealed record CodeEdge(string From, string To, string Kind, int Line, str
 /// <summary>One node of a linked graph: its id, its kind and every file a part of it is declared in.</summary>
 /// <param name="Id">Its id.</param>
 /// <param name="Kind">One of <see cref="CodeNodeKinds"/>.</param>
-/// <param name="Paths">The files that declare it: one, or each of a type's parts.</param>
-public sealed record CodeGraphSymbol(string Id, string Kind, IReadOnlyList<string> Paths);
+/// <param name="Paths">The files that declare it: one, or each of a type's parts; none of a set of files, which are asked of it.</param>
+public sealed record CodeGraphSymbol(string Id, string Kind, IReadOnlyList<string> Paths)
+{
+    /// <summary>The names a file is known by besides its path, where a project gives it some; <see langword="null"/> for every other node.</summary>
+    public CodeFileNames? Names { get; init; }
+
+    /// <summary>What a set of files holds (<see cref="CodeNodeKinds.Files"/>); <see langword="null"/> for every other node.</summary>
+    public CodeFileSet? Set { get; init; }
+}
 
 /// <summary>What linking one tree gave.</summary>
 /// <param name="Symbols">Every node: each file's, and each declaration's, a declaration of several parts once.</param>

@@ -73,6 +73,23 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
+            $"The files code reads. A {CodeEdgeKinds.Reads} edge is from the declaration whose code names a file to that file: by a "
+            + "path - a string, or what the language's own path calls and operators make of several, the file's own directory "
+            + "among them - by a directory it lists or a glob it looks for, or by the name a project embeds the file by; and an "
+            + $"{CodeEdgeKinds.Includes} edge from a project to each file it embeds, copies, links or packs, by name or by glob, less "
+            + "what it leaves out. A path is looked for in the directory of the file that says it, in each directory above "
+            + "that holds a project - where the copies that project makes stand too - and at the tree's root, then as the end of "
+            + "a longer path below the nearest project, and only then anywhere: one thing found is "
+            + $"{CodeConfidences.Unique}, each of several {CodeConfidences.Candidates}, one that begins at the file's own directory "
+            + $"{CodeConfidences.Exact}, and what the tree does not hold is no edge and no doubt. A file is named by its whole "
+            + "name, in its own case. A directory, which is every file in it, is named where a separator says the string is one "
+            + "(data/, lib/data) or the code joins or lists it, and no string is left out for how much it names. What reads a "
+            + "directory or a glob reads each file of it, one added later and one taken out since: an answer names the files and "
+            + "never the directory or the glob between. A path made with a value the code does not show - a variable, a helper's "
+            + "parameter - is any value there, and a limit each language names ('help codebase-graph-languages').");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
             "What it reads. The main checkout as it stands - its HEAD and whatever is uncommitted in it - listed by three calls of "
             + "git that take no lock: ls-files, status and hash-object, so a file git ignores is not in it; a path whose file git "
             + "does not look at - kept out of the checkout, as a sparse checkout or skip-worktree keeps it, or marked "

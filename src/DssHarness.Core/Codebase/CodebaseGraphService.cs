@@ -2434,7 +2434,7 @@ public sealed class CodebaseGraphService(
             CodeGraphManifest.CurrentSchema,
             digest,
             CodeGraphLinker.Revision,
-            [.. linked.Symbols.Select(symbol => new CodeGraphSymbolEntry(symbol.Id, handles[symbol.Id], symbol.Kind, symbol.Paths))],
+            [.. linked.Symbols.Select(symbol => new CodeGraphSymbolEntry(symbol.Id, handles[symbol.Id], symbol.Kind, symbol.Paths) { Names = symbol.Names, Set = symbol.Set })],
             linked.Edges,
             linked.External)
         {

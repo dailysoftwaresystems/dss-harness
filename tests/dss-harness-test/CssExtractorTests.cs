@@ -193,7 +193,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
     /// Each simple part of each selector is a rule over its own rule's lines - inside an <c>@media</c> block too, and
     /// past one - named as CSS reads it, escapes read; each custom property and <c>@property</c> a style variable; a
     /// <c>@keyframes</c> and a <c>@font-face</c> a member of their own kind; a comment above a rule its summary; a
-    /// <c>var(--x)</c> a use of the variable made from the rule that holds it; an <c>@import</c> of a file an import of it; and no
+    /// <c>var(--x)</c> a use of the variable made from the rule that holds it; an <c>@import</c> of a file, and a font's, an import of it; and no
     /// pseudo-class, <c>:not()</c> or combinator a part, though an <c>:is()</c>'s selectors are.
     /// </summary>
     [Fact]
@@ -214,7 +214,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         Assert.Equal(
             [("css:site.css#.btn", CodeEdgeKinds.Uses, "--gap", 11, CodeQualifierKinds.StyleVariable), ("css:site.css#.after", CodeEdgeKinds.Uses, "--angle", 41, CodeQualifierKinds.StyleVariable)],
             extract.References.Select(reference => (reference.From.Whole(), reference.Kind, reference.Name, reference.Line, reference.Qualifier?.Kind)));
-        Assert.Equal([("base.css", 2), ("print.css", 3)], extract.Imports.Select(import => (import.Target, import.Line)));
+        Assert.Equal([("base.css", 2), ("print.css", 3), ("inter.woff2", 34)], extract.Imports.Select(import => (import.Target, import.Line)));
         Assert.Empty(extract.Dynamic);
     }
 
@@ -747,7 +747,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
     {
         var extract = Read("a.css", "@import \"theme\\2d dark.css\";\n@import 'it\\'s.css';\n.a { content: \"hello\\A world\"; background: url( img/a.png ); }\n");
 
-        Assert.Equal(["theme-dark.css", "it's.css"], extract.Imports.Select(import => import.Target));
+        Assert.Equal(["theme-dark.css", "it's.css", "img/a.png"], extract.Imports.Select(import => import.Target));
         Assert.Equal([("hello\nworld", 3, "css:a.css#.a"), ("img/a.png", 3, "css:a.css#.a")], LiteralRow.Of(extract).Select(literal => (literal.Value, literal.Line, literal.Node)));
     }
 

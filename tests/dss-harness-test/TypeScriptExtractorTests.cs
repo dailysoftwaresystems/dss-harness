@@ -605,7 +605,8 @@ public sealed class TypeScriptExtractorTests : CodeGraphExtractorContractTests<T
 
     /// <summary>
     /// TypeScript's own imports: import type as any import, import x = require(...) a namespace's, import x = A.B an alias
-    /// of a scope, and a specifier written with .js tried as its source's .ts first, then .tsx and .d.ts, then as written.
+    /// of a scope, export type of another name a re-export by that name, and a specifier written with .js tried as its
+    /// source's .ts first, then .tsx and .d.ts, then as written.
     /// </summary>
     [Fact]
     public void TypeScriptsImports_AreImportsAsJavaScriptsAre()
@@ -623,9 +624,11 @@ public sealed class TypeScriptExtractorTests : CodeGraphExtractorContractTests<T
                 (CodeImportForms.Relative, "./shape.d.ts", null, "Shape", false), (CodeImportForms.Relative, "./shape.js", null, "Shape", false),
                 (CodeImportForms.Address, "fs", "fs", null, false), (CodeImportForms.Scope, "Outer.Inner", "Inner", null, false),
             ],
-            extract.Imports.Where(import => !import.Export && import.Form != CodeImportForms.Address || import.Target == "fs")
+            extract.Imports.Where(import => !import.Reexports && import.Form != CodeImportForms.Address || import.Target == "fs")
                 .Select(import => (import.Form, import.Target, import.Prefix, import.Show is null ? null : string.Join(',', import.Show), import.Export)));
-        Assert.All(extract.Imports.Where(import => import.Target.StartsWith("./kept", StringComparison.Ordinal)), import => Assert.True(import.Export));
+        Assert.Equal(
+            Enumerable.Repeat(("Kept", "Shape", false), 11),
+            extract.Imports.Where(import => import.Reexports).Select(import => (import.Prefix!, string.Join(',', import.Show!), import.Export)));
         Assert.Equal(
             ["./q", "./q.ts", "./q.tsx", "./q.d.ts", "./q.js", "./q.jsx", "./q/index.ts", "./q/index.tsx", "./q/index.d.ts", "./q/index.js", "./q/index.jsx"],
             Read("src/j.ts", "import { q } from './q';").Imports.Select(import => import.Target));

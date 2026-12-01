@@ -44,6 +44,14 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
           using: node20
         """;
 
+    private const string Compose = """
+        services:
+          web:
+            extends: { file: base.yaml, service: web }
+            volumes:
+              - ./conf.d:/etc/conf.d
+        """;
+
     /// <inheritdoc/>
     public override IReadOnlyList<CodeGraphFixture> Fixtures { get; } =
     [
@@ -99,6 +107,16 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
                 new("yaml:deploy/ingress.yml#job", "yaml:deploy/ingress.yml#[\".defaults\"]", CodeEdgeKinds.Uses, 8, CodeConfidences.Exact),
             ],
         },
+        new("deploy/compose.yaml", Compose)
+        {
+            Edges =
+            [
+                new("file:deploy/compose.yaml", "file:deploy/base.yaml", CodeEdgeKinds.Imports, 3, CodeConfidences.Exact),
+                new("file:deploy/compose.yaml", "files:deploy/conf.d/**", CodeEdgeKinds.Reads, 5, CodeConfidences.Exact),
+            ],
+        },
+        new("deploy/base.yaml", "services:\n  web:\n    image: nginx\n"),
+        new("deploy/conf.d/site.yml", "host: shop\n"),
     ];
 
     /// <summary>A deployment file whose keys are written by whatever scalar names them - a dotted annotation, a hidden job, an environment variable, a float.</summary>
@@ -215,7 +233,7 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
         var placeless = Read("tag.yml", "x: 1\ny: !<> b\nz: 3\n");
 
         Assert.Equal(["yaml:tag.yml#x"], placeless.Nodes.Select(node => node.Id.Whole()));
-        Assert.Equal([new ExtractDynamic(2, "the file stops reading as YAML past here (Tag value must not be empty. (Parameter 'value')), and nothing after it is read", DataNodes.Stop)], placeless.Dynamic);
+        Assert.Equal([new ExtractDynamic(2, "the file stops reading as YAML past here (Tag value must not be empty. (Parameter 'value')), and nothing after it is read", DataNodes.Stop) { Unread = true }], placeless.Dynamic);
 
         foreach (var text in new[] { string.Empty, "# a file of comments\n\n# and more\n", "---\n...\n" })
         {
@@ -415,6 +433,73 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
     }
 
     /// <summary>
+    /// A list of mappings that others merge by an alias is read once, where it is written: each that merges it is one
+    /// reference to the list, and the list one to each mapping in it - one written in a merge key's place, of aliases
+    /// alone, a section there for it - so a key's path runs on through the list to what it merges. A thousand mappings that
+    /// merge a thousand are so many references, and a list that no mapping merges refers to none.
+    /// </summary>
+    [Fact]
+    public void AListMergedByAnAlias_IsOneReference_AndItselfOneToEachMappingInIt()
+    {
+        var merged = Read("merge.yml", "a: &a { timeout: 1 }\nb: &b { level: x }\nboth: &both [*a, *b, *a, { own: 1 }, [*a]]\nc: { <<: *both }\nd: { <<: [*b, *both] }\ne: { <<: &kept [*a] }\nf: { <<: *kept }\nplain: [*a]\n");
+
+        Assert.Equal(
+            [
+                ("both", "a", 3, "a"), ("both", "b", 3, "b"), ("both", "<<", 3, "both[3]"), ("c", "both", 4, "both"), ("d", "b", 5, "b"),
+                ("e", "a", 6, "a"), ("e.<<", "a", 6, "a"), ("f", "kept", 7, "e.<<"),
+            ],
+            References(merged).Where(reference => !reference.From.EndsWith(']'))
+                .Select(reference => (reference.From["yaml:merge.yml#".Length..], reference.Name, reference.Line, reference.To?["yaml:merge.yml#".Length..])));
+
+        var code = new CSharpExtractor().Extract(new CodeFileInput("Reader.cs", "class Reader { string[] Keys() => [\"c.timeout\", \"c.own\", \"f.timeout\", \"plain.timeout\"]; }"));
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("merge.yml", "yaml", merged), new CodeGraphFile("Reader.cs", "csharp", code)]);
+
+        Assert.Equal(
+            ["yaml:merge.yml#a.timeout", "yaml:merge.yml#both[3].own"],
+            linked.Edges.Where(edge => edge is { Kind: CodeEdgeKinds.Uses, Confidence: CodeConfidences.Candidates }).Select(edge => edge.To).Distinct().Order(StringComparer.Ordinal));
+
+        const int Wide = 1_000;
+        var wide = Read(
+            ".github/workflows/wide.yml",
+            string.Concat(Enumerable.Range(0, Wide).Select(at => $"m{at}: &m{at} {{ k{at}: 1 }}\n")) + "last: &last { uses: ./actions/last }\n"
+                + $"all: &all [{string.Concat(Enumerable.Range(0, Wide).Select(at => $"*m{at}, "))}*last]\njobs:\n  build:\n    steps:\n"
+                + string.Concat(Enumerable.Repeat("      - <<: *all\n", Wide)));
+
+        // Each alias in the list refers to its mapping, as any does, and the list to each; each step to the list.
+        Assert.Equal((Wide + 1) + (Wide + 1) + Wide, wide.References.Count);
+        Assert.Equal([("../../actions/last/action.yml", Wide + 1), ("../../actions/last/action.yaml", Wide + 1)], wide.Imports.Select(import => (import.Target, import.Line)));
+    }
+
+    /// <summary>
+    /// A step is named by the text it writes itself as its <c>name:</c>, on one line however it is written, and by its
+    /// place where it writes none, a blank one, or one only an alias or a merge gives it, which is read where it is written.
+    /// </summary>
+    [Fact]
+    public void AStepIsNamedByTheTextItWritesItself_OnOneLine()
+    {
+        const string Text = """
+            title: &title Shared
+            base: &base { name: Merged }
+            jobs:
+              build:
+                steps:
+                  - name: *title
+                  - <<: *base
+                  - name: |
+                      Build and
+                      test
+                  - name: " "
+                  - name: own
+            """;
+        var extract = Read(".github/workflows/names.yml", Text);
+
+        Assert.Equal(
+            ["step 1", "step 2", "Build and test", "step 4", "own"],
+            extract.Nodes.Where(node => node.Parent == "yaml:.github/workflows/names.yml#jobs.build.steps").Select(node => node.Name));
+        Assert.Null(extract.WithDigests(Text).Problem("yaml", CodeFileText.Lines(Text).Count));
+    }
+
+    /// <summary>
     /// A job's <c>uses:</c> naming a reusable workflow of the repository is an import of that workflow's file - no
     /// <c>action.yml</c> - and a step's naming a local action an import of its <c>action.yml</c>; a job or a step reached
     /// through an alias or a merge is read once, on the line its <c>uses:</c> is written on, and a step is named where it is
@@ -510,6 +595,17 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
             "(a name holding a dot or a bracket quoted in brackets, metadata.annotations[\"nginx.ingress.kubernetes.io/rewrite-target\"], [\".defaults\"])",
             new YamlExtractor().Help.Reads,
             StringComparison.Ordinal);
+    }
+
+    /// <summary>Why a data file stops being read is whole text, though its parser repeats in it a surrogate the file cuts from its pair.</summary>
+    [Fact]
+    public void WhyReadingStopped_IsWholeText()
+    {
+        var nodes = new DataNodes("yaml", "a.yml", 1);
+
+        nodes.Stopped(1, $"it holds '{(char)0xD800}'");
+
+        Assert.Equal($"it holds '{(char)0xFFFD}'", Assert.Single(nodes.Dynamic).Why);
     }
 
     private static FileExtract Read(string path, string text) => new YamlExtractor().Extract(new CodeFileInput(path, text));

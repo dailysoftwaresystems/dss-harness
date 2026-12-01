@@ -1,0 +1,1049 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using DssHarness.Core.Codebase;
+using DssHarness.Core.FileSystem;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// The tests a change affects: what a changed declaration, file or project reaches and what it does not, and the path,
+/// the changes and the old side each test is told by. What cannot be told is <see cref="CodebaseAffectedDoubtTests"/>'s.
+/// </summary>
+public sealed class CodebaseAffectedTests
+{
+    private const string Cart = "src/Cart.cs";
+
+    // ---- Declarations ----
+
+    /// <summary>
+    /// A member's change is followed to what calls it, and to what reads or writes it - a field, a property, a constant -
+    /// and to nothing else of its type. A value's own field and property are read by what makes the value too, by equality
+    /// or a serializer; its type's own constant and static field are not.
+    /// </summary>
+    [Theory]
+    [InlineData("Add()", "Adds")]
+    [InlineData("Count", "Adds,HasRoom,Starts")]
+    [InlineData("Most", "HasRoom")]
+    [InlineData("Made", "Counts")]
+    [InlineData("_count", "Adds,HasRoom,Starts")]
+    [InlineData("Alone()", "")]
+    public void AMember_IsFollowedToWhatCallsReadsOrWritesIt(string member, string tests)
+    {
+        var tree = AffectedTree.Of(
+            (Cart, """
+                namespace Shop;
+
+                public class Cart
+                {
+                    public const int Most = 5;
+                    public static int Made;
+                    private int _count;
+                    public int Count => _count;
+                    public void Add() { _count++; }
+                    public int Room() => Most - Count;
+                    public void Alone() { }
+                }
+                """),
+            ("tests/CartTests.cs", """
+                using Shop;
+
+                public class CartTests
+                {
+                    [Fact] public void Adds() { var cart = new Cart(); cart.Add(); Assert.Equal(1, cart.Count); }
+                    [Fact] public void HasRoom() { Assert.Equal(5, new Cart().Room()); }
+                    [Fact] public void Starts() { Assert.NotNull(new Cart()); }
+                    [Fact] public void Counts() { Assert.Equal(0, Cart.Made); }
+                    [Fact] public void Other() { }
+                }
+                """));
+
+        Assert.Equal(Tests("CartTests", tests), AffectedTree.Named(tree.Affected(Cart, $"csharp:Shop.Cart.{member}").Tests));
+    }
+
+    /// <summary>
+    /// A type's own lines, what is made with it - a constructor, a field's initializer - and what disposes of it are
+    /// followed to whatever makes or names it, to the types built on it, and to the tests of each; a test that calls its
+    /// static member alone is reached only by its own lines, which change all it declares.
+    /// </summary>
+    [Theory]
+    [InlineData("csharp:Shop.Cart", "Boxes,Makes,Names,Sums")]
+    [InlineData("csharp:Shop.Cart.Cart()", "Boxes,Makes,Names")]
+    [InlineData("csharp:Shop.Cart._lines", "Boxes,Makes,Names")]
+    [InlineData("csharp:Shop.Cart.Dispose()", "Boxes,Makes,Names")]
+    [InlineData("csharp:Shop.Cart.Sum()", "Sums")]
+    [InlineData("csharp:Shop.Line", "Boxes,Makes,Names")]
+    [InlineData("csharp:Shop.Line.Line()", "Boxes,Makes,Names")]
+    public void AType_IsFollowedToWhatMakesOrNamesIt(string changed, string tests)
+    {
+        var tree = AffectedTree.Of(
+            (Cart, """
+                namespace Shop;
+
+                public class Cart : IDisposable
+                {
+                    private readonly Line _lines = new();
+                    public Cart() { }
+                    public void Dispose() { }
+                    public static int Sum() => 1;
+                }
+
+                public class Box : Cart { }
+                """),
+            ("src/Line.cs", "namespace Shop;\n\npublic class Line { public Line() { } }\n"),
+            ("tests/CartTests.cs", """
+                using Shop;
+
+                public class CartTests
+                {
+                    [Fact] public void Makes() { using var cart = new Cart(); }
+                    [Fact] public void Names() { Assert.IsType<Cart>(null); }
+                    [Fact] public void Boxes() { _ = new Box(); }
+                    [Fact] public void Sums() { Assert.Equal(1, Cart.Sum()); }
+                    [Fact] public void Other() { }
+                }
+                """));
+
+        Assert.Equal(Tests("CartTests", tests), AffectedTree.Named(tree.Affected(Cart, changed).Tests));
+    }
+
+    /// <summary>What a type runs for all of it and for no value, its static constructor, is of everything it declares, whatever makes it or not.</summary>
+    [Fact]
+    public void AStaticConstructor_IsOfEverythingItsTypeDeclares()
+    {
+        var tree = AffectedTree.Of(
+            (Cart, "public class Cart { static Cart() { } public static int Sum() => 1; }\n"),
+            ("tests/CartTests.cs", "public class CartTests { [Fact] public void Sums() { Assert.Equal(1, Cart.Sum()); } [Fact] public void Other() { } }\n"));
+
+        Assert.Equal(["csharp:CartTests.Sums()"], AffectedTree.Named(tree.Affected(Cart, "csharp:Cart.static Cart()").Tests));
+    }
+
+    /// <summary>
+    /// A change of what a call may come to is one for the caller: an override's for its base's callers, and what answers an
+    /// interface's member for that member's. It is none for another override, nor for what answers the same member
+    /// elsewhere. A change of the base's own member is one for each override too, for its signature is theirs.
+    /// </summary>
+    [Theory]
+    [InlineData("csharp:Shop.Round.Area()", "Asks,Rounds")]
+    [InlineData("csharp:Shop.Square.Area()", "Asks,Squares")]
+    [InlineData("csharp:Shop.Shape.Area()", "Asks,Rounds,Squares")]
+    [InlineData("csharp:Shop.File.Save()", "Files,Saves")]
+    [InlineData("csharp:Shop.IStore.Save()", "Disks,Files,Saves")]
+    public void WhatAnswersForAMember_IsFollowedToItsCallers_AndToNothingElseThatAnswers(string changed, string tests)
+    {
+        var tree = AffectedTree.Of(
+            ("src/Shapes.cs", """
+                namespace Shop;
+
+                public abstract class Shape { public abstract int Area(); }
+                public class Round : Shape { public override int Area() => 3; }
+                public class Square : Shape { public override int Area() => 4; }
+
+                public interface IStore { void Save(); }
+                public class File : IStore { public void Save() { } }
+                public class Disk : IStore { public void Save() { } }
+
+                public static class Asking
+                {
+                    public static int Ask(Shape shape) => shape.Area();
+                    public static void Store(IStore store) { store.Save(); }
+                }
+                """),
+            ("tests/ShapeTests.cs", """
+                using Shop;
+
+                public class ShapeTests
+                {
+                    [Fact] public void Asks() { Asking.Ask(null!); }
+                    [Fact] public void Rounds() { var round = new Round(); round.Area(); }
+                    [Fact] public void Squares() { var square = new Square(); square.Area(); }
+                    [Fact] public void Saves() { Asking.Store(null!); }
+                    [Fact] public void Files() { var file = new File(); file.Save(); }
+                    [Fact] public void Disks() { var disk = new Disk(); disk.Save(); }
+                }
+                """));
+
+        Assert.Equal(Tests("ShapeTests", tests), AffectedTree.Named(tree.Affected("src/Shapes.cs", changed).Tests));
+    }
+
+    /// <summary>
+    /// What a value holds is read by what names none of it - its text, its equality, a serializer - so what a property's or
+    /// a field's code calls or reads is followed to what makes the value. A method's, and a property's of the type itself,
+    /// is followed to what names that alone, and so is the type one is of.
+    /// </summary>
+    [Theory]
+    [InlineData("src/Sums.cs", "csharp:Sums.Sum()", "Prints")]
+    [InlineData("data/cart.txt", null, "Prints")]
+    [InlineData("src/Sums.cs", "csharp:Sums.Most()", "")]
+    [InlineData("src/Sums.cs", "csharp:Sums.Text()", "")]
+    [InlineData("src/Line.cs", "csharp:Line", "Lines")]
+    public void WhatAValueHolds_IsFollowedToWhatMakesIt(string path, string? changed, string tests)
+    {
+        var tree = AffectedTree.Of(
+            (Cart, """
+                public record Cart
+                {
+                    private Line? _line;
+                    public int Total => Sums.Sum();
+                    public string Read => System.IO.File.ReadAllText("data/cart.txt");
+                    public static int Most => Sums.Most();
+                    public string Text() => Sums.Text();
+                }
+                """),
+            ("src/Line.cs", "public class Line { }\n"),
+            ("src/Sums.cs", "public static class Sums { public static int Sum() => 1; public static int Most() => 2; public static string Text() => string.Empty; }\n"),
+            ("data/cart.txt", "text\n"),
+            ("tests/CartTests.cs", "public class CartTests { [Fact] public void Prints() { new Cart().ToString(); } [Fact] public void Lines() { _ = new Line(); } [Fact] public void Other() { } }\n"));
+
+        Assert.Equal(Tests("CartTests", tests), AffectedTree.Named(tree.Affected(path, changed).Tests));
+    }
+
+    /// <summary>The parts of one type are one: a change of either is one for what makes it, and so is one of a half of a partial method, its halves in two files or in one.</summary>
+    [Theory]
+    [InlineData("src/Cart.cs", "csharp:Shop.Cart")]
+    [InlineData("src/Cart.More.cs", "csharp:Shop.Cart")]
+    [InlineData("src/Cart.cs", "csharp:Shop.Cart.Saved()")]
+    [InlineData("src/Cart.More.cs", "csharp:Shop.Cart.Saved()")]
+    [InlineData("src/Cart.cs", "csharp:Shop.Cart.Loaded()")]
+    [InlineData("src/Cart.cs", "csharp:Shop.Cart.Loaded()~2")]
+    public void ATypesParts_AreOne(string path, string changed)
+    {
+        var tree = AffectedTree.Of(
+            (Cart, "namespace Shop;\n\npublic partial class Cart { public void Save() { Saved(); Loaded(); }\npartial void Saved();\npartial void Loaded();\npartial void Loaded() { } }\n"),
+            ("src/Cart.More.cs", "namespace Shop;\n\npublic partial class Cart { partial void Saved() { } }\n"),
+            ("tests/CartTests.cs", "using Shop;\n\npublic class CartTests { [Fact] public void Saves() { var cart = new Cart(); cart.Save(); } }\n"));
+
+        Assert.Equal(["csharp:CartTests.Saves()"], AffectedTree.Named(tree.Affected(path, changed).Tests));
+    }
+
+    // ---- What a test is run with ----
+
+    /// <summary>
+    /// A test that changed selects itself, and its class, changed or added, each of its tests. What its class is made, begun
+    /// and ended with - its constructor, a field it makes, <c>Dispose</c>, a fixture it takes, a collection it is of, a class
+    /// it is built on - selects every test of the class, and a helper those alone that call it.
+    /// </summary>
+    [Theory]
+    [InlineData("tests/CartTests.cs", "csharp:CartTests.One()", "One")]
+    [InlineData("tests/CartTests.cs", "csharp:CartTests", "One,Two")]
+    [InlineData("tests/CartTests.cs", "csharp:CartTests.CartTests()", "One,Two")]
+    [InlineData("tests/CartTests.cs", "csharp:CartTests.Dispose()", "One,Two")]
+    [InlineData("tests/CartTests.cs", "csharp:CartTests.Help()", "Two")]
+    [InlineData("tests/Support.cs", "csharp:Folder.Folder()", "One,Two")]
+    [InlineData("tests/Support.cs", "csharp:Server.Server()", "One,Two")]
+    [InlineData("tests/Support.cs", "csharp:Database.Database()", "One,Two")]
+    [InlineData("tests/Support.cs", "csharp:Based.Based()", "One,Two")]
+    [InlineData("tests/Support.cs", "csharp:Based.Ask()", "One")]
+    public void WhatATestIsRunWith_SelectsItsWholeClass_AndAHelperWhatCallsIt(string path, string changed, string tests)
+    {
+        var tree = AffectedTree.Of(
+            ("tests/Support.cs", """
+                public class Folder { public Folder() { } }
+                public class Server { public Server() { } }
+                public class Database { public Database() { } }
+                public abstract class Based { protected Based() { } protected void Ask() { } }
+
+                [CollectionDefinition("data")]
+                public class Data : ICollectionFixture<Database> { }
+                """),
+            ("tests/CartTests.cs", """
+                [Collection("data")]
+                public class CartTests : Based, IClassFixture<Server>, IDisposable
+                {
+                    private readonly Folder _folder = new();
+                    public CartTests() { }
+                    [Fact] public void One() { Ask(); }
+                    [Theory] public void Two(int number) { Help(); }
+                    private void Help() { }
+                    public void Dispose() { }
+                }
+                """),
+            ("tests/OtherTests.cs", "public class OtherTests { [Fact] public void Other() { } }\n"));
+
+        var expected = tests.Split(',').Select(name => name == "Two" ? "csharp:CartTests.Two(int)" : $"csharp:CartTests.{name}()");
+
+        Assert.Equal(expected, AffectedTree.Named(tree.Affected(path, changed).Tests));
+    }
+
+    /// <summary>
+    /// A test a base class of another file declares is run by each class built on it that a runner makes - itself where it
+    /// may be, one built on one of those, and no abstract one - so a change of it, or of what it calls, is one for each, and
+    /// a change of what one of them is made with for that one's alone.
+    /// </summary>
+    [Fact]
+    public void ATestABaseDeclares_IsRunByEachClassBuiltOnIt()
+    {
+        var tree = AffectedTree.Of(
+            (Cart, "namespace Shop;\n\npublic class Cart { public void Add() { } }\n"),
+            ("tests/Base.cs", "using Shop;\n\npublic abstract class CartCase { [Fact] public void Adds() { var cart = new Cart(); cart.Add(); } }\n"),
+            ("tests/Plain.cs", "namespace Plain;\n\npublic class Outer { public class CartTests : CartCase { public CartTests() { } [Fact] public void Own() { } } }\n"),
+            ("tests/Between.cs", "public abstract class Between : CartCase { }\n"),
+            ("tests/Last.Two.cs", "public partial class LastTests { }\n"),
+            ("tests/Last.cs", "public partial class LastTests : Between { }\n"));
+
+        var affected = tree.Affected(Cart, "csharp:Shop.Cart.Add()");
+
+        Assert.Equal(["csharp:LastTests runs csharp:CartCase.Adds()", "csharp:Plain.Outer.CartTests runs csharp:CartCase.Adds()"], AffectedTree.Named(affected.Tests));
+        Assert.Equal(
+            ["csharp:Plain.Outer.CartTests runs csharp:CartCase.Adds()", "csharp:Plain.Outer.CartTests.Own()"],
+            AffectedTree.Named(tree.Affected("tests/Plain.cs", "csharp:Plain.Outer.CartTests.CartTests()").Tests));
+
+        // Each says what a runner's listing names it by: its own name, and the type that runs it - its scope, the types
+        // around it, and the files it is in.
+        var nested = affected.Tests.Single(test => test.RunBy == "csharp:Plain.Outer.CartTests");
+        Assert.Equal(("Adds", "CartCase.Adds", "tests/Base.cs", 3, 3, "Plain"), (nested.Listed.Name, nested.Qualified, nested.Path, nested.Start, nested.End, nested.Scope));
+        Assert.Equal(["Outer", "CartTests"], nested.Types);
+        Assert.Equal(["tests/Plain.cs"], nested.Files);
+
+        var last = affected.Tests.Single(test => test.RunBy == "csharp:LastTests");
+        Assert.Null(last.Scope);
+        Assert.Equal(["LastTests"], last.Types);
+        Assert.Equal(["tests/Last.Two.cs", "tests/Last.cs"], last.Files);
+    }
+
+    /// <summary>
+    /// An override with no mark of its own is what the mark of what it overrides says, however many are between, as a test
+    /// framework reads it: a test of its type and of each built on it, or what each of their tests is begun with. An
+    /// override of what has no mark is neither.
+    /// </summary>
+    [Theory]
+    [InlineData("tests/CartTests.cs", "csharp:CartTests.Adds()", "Adds")]
+    [InlineData("src/Calls.cs", "csharp:Calls.Adding()", "Adds")]
+    [InlineData("tests/CartTests.cs", "csharp:CartTests.Begin()", "Adds,Own")]
+    [InlineData("tests/CartTests.cs", "csharp:CartTests.Help()", "")]
+    public void AnOverrideWithNoMark_IsWhatTheMarkOfWhatItOverridesSays(string path, string changed, string tests)
+    {
+        var tree = AffectedTree.Of(
+            ("src/Calls.cs", "public static class Calls { public static void Adding() { } }\n"),
+            ("tests/Based.cs", """
+                public abstract class Based
+                {
+                    [SetUp] public virtual void Begin() { }
+                    [Test] public virtual void Adds() { }
+                    [Test] public void Own() { }
+                    public virtual void Help() { }
+                }
+
+                public abstract class Between : Based { public override void Adds() { } }
+                """),
+            ("tests/CartTests.cs", """
+                public class CartTests : Between
+                {
+                    public override void Begin() { }
+                    public override void Adds() { Calls.Adding(); }
+                    public override void Help() { }
+                }
+
+                public class LastTests : CartTests { }
+                """),
+            ("tests/OtherTests.cs", "public class OtherTests : Between { }\n"));
+
+        var run = tests.Split(',', StringSplitOptions.RemoveEmptyEntries);
+
+        Assert.Equal(
+            run.Select(name => $"csharp:CartTests runs csharp:Based.{name}()").Concat(run.Select(name => $"csharp:LastTests runs csharp:Based.{name}()")),
+            AffectedTree.Named(tree.Affected(path, changed).Tests));
+    }
+
+    /// <summary>
+    /// A test no type declares is run by itself, whatever file it is of. A group's own lines and what runs around its tests
+    /// are run with each of them, what a test calls with that one alone, and what the file does outside them with all.
+    /// </summary>
+    [Fact]
+    public void ATestInAGroup_IsRunWithWhatItsGroupsDo()
+    {
+        const string Path = "test/cart.test.js";
+
+        var tree = AffectedTree.Of(
+            ("src/cart.js", "export function add() {}\nexport function begin() {}\nexport function set() {}\n"),
+            (Path, """
+                import { add, begin, set } from '../src/cart.js';
+                import { describe, test, beforeEach } from 'vitest';
+
+                set();
+
+                describe('a cart', () => {
+                  beforeEach(() => begin());
+                  test('adds', () => add());
+                  test('is empty', () => {});
+                });
+
+                test('alone', () => {});
+                """));
+
+        const string Adds = $"javascript:{Path}.'a cart'.'adds'";
+        const string Empty = $"javascript:{Path}.'a cart'.'is empty'";
+        const string Alone = $"javascript:{Path}.'alone'";
+
+        Assert.Equal([Adds], AffectedTree.Named(tree.Affected("src/cart.js", "javascript:src/cart.js.add").Tests));
+        Assert.Equal([Adds, Empty], AffectedTree.Named(tree.Affected("src/cart.js", "javascript:src/cart.js.begin").Tests));
+        Assert.Equal([Adds, Empty], AffectedTree.Named(tree.Affected(Path, $"javascript:{Path}.'a cart'").Tests));
+        Assert.Equal([Adds, Empty, Alone], AffectedTree.Named(tree.Affected("src/cart.js", "javascript:src/cart.js.set").Tests));
+
+        var adds = Assert.Single(tree.Affected(Path, Adds).Tests);
+        Assert.Equal((null, Path, Path, 8, 8), (adds.RunBy, adds.Scope, adds.Path, adds.Start, adds.End));
+        Assert.Equal(["a cart"], adds.Listed.Groups);
+        Assert.Empty(adds.Types);
+        Assert.Equal([Path], adds.Files);
+    }
+
+    /// <summary>
+    /// What an implementation says is run with what it is declared in is of that, whatever it is: of a group's tests where
+    /// the group declares it, and, in neither a group nor a type, of everything its file declares.
+    /// </summary>
+    [Theory]
+    [InlineData("toy:begin", "toy:one")]
+    [InlineData("toy:set", "toy:one,toy:two")]
+    [InlineData("toy:help", "")]
+    public void WhatIsRunWithItsHolder_IsOfAGroupOrAFileToo(string changed, string tests)
+    {
+        static ExtractNode Member(string name) => new($"toy:{name}", CodeNodeKinds.Member, name, name, 1, 1, name);
+
+        var listed = new ExtractTest([]);
+        var tree = AffectedTree.Of().With(("tests.toy", new FileExtract(
+        [
+            Member("group") with { Test = true },
+            Member("begin") with { Parent = "toy:group", WithHolder = true },
+            Member("help") with { Parent = "toy:group" },
+            Member("one") with { Parent = "toy:group", Test = true, Listed = listed },
+            Member("two") with { Test = true, Listed = listed },
+            Member("set") with { WithHolder = true },
+        ])));
+
+        Assert.Equal(tests.Split(',', StringSplitOptions.RemoveEmptyEntries), AffectedTree.Named(tree.Affected("tests.toy", changed).Tests));
+    }
+
+    /// <summary>What is run for a whole project - a module's initializer, a type run before every test - selects every test of the project and no other's, and, in none, every test.</summary>
+    [Fact]
+    public void WhatIsRunForAProject_SelectsItsTests()
+    {
+        const string Starts = "using System.Runtime.CompilerServices;\n\ninternal static class Starts { [ModuleInitializer] internal static void Run() { Helps(); } private static void Helps() { } }\n";
+        var tests = ("a/ATests.cs", "public class ATests { [Fact] public void A() { } }\n");
+        var others = ("b/BTests.cs", "public class BTests { [Fact] public void B() { } }\n");
+
+        var tree = AffectedTree.Of(("a/A.csproj", Project()), ("a/Starts.cs", Starts), tests, ("b/B.csproj", Project()), others);
+
+        Assert.Equal(["csharp:ATests.A()"], AffectedTree.Named(tree.Affected("a/Starts.cs", "csharp:Starts.Helps()").Tests));
+        Assert.Equal(["csharp:ATests.A()", "csharp:BTests.B()"], AffectedTree.Named(AffectedTree.Of(("a/Starts.cs", Starts), tests, others).Affected("a/Starts.cs", "csharp:Starts.Helps()").Tests));
+    }
+
+    // ---- Files ----
+
+    /// <summary>
+    /// Lines of a file outside its declarations are of what loading it does, so a change of them is one of everything it
+    /// declares, and of each file that loads it, on and on. A change of a declaration is none of either, and neither is one
+    /// of a file that nothing loads.
+    /// </summary>
+    [Fact]
+    public void AFilesOwnLines_AreFollowedToWhatLoadsIt()
+    {
+        var tree = AffectedTree.Of(
+            ("src/low.js", "import './other.js';\nexport function low() {}\nexport function unused() {}\n"),
+            ("src/mid.js", "import { low } from './low.js';\nexport function mid() {}\n"),
+            ("src/other.js", "export function other() {}\n"),
+            ("test/mid.test.js", "import { mid } from '../src/mid.js';\nimport { test } from 'vitest';\ntest('mid', () => mid());\n"),
+            ("test/low.test.js", "import { low } from '../src/low.js';\nimport { test } from 'vitest';\ntest('low', () => low());\n"),
+            ("test/none.test.js", "import { test } from 'vitest';\ntest('none', () => {});\n"));
+
+        Assert.Equal(["javascript:test/low.test.js.'low'", "javascript:test/mid.test.js.'mid'"], AffectedTree.Named(tree.Affected("src/low.js").Tests));
+        Assert.Equal(["javascript:test/low.test.js.'low'"], AffectedTree.Named(tree.Affected("src/low.js", "javascript:src/low.js.low").Tests));
+        Assert.Empty(tree.Affected("src/low.js", "javascript:src/low.js.unused").Tests);
+        Assert.Equal(["javascript:test/mid.test.js.'mid'"], AffectedTree.Named(tree.Affected("src/mid.js").Tests));
+    }
+
+    /// <summary>
+    /// What a file's top does is of loading it wherever what it calls is reached, and a macro is of its whole file, and of
+    /// each that takes that in, whether or not a reference of it is seen.
+    /// </summary>
+    [Fact]
+    public void WhatLoadingAFileDoes_AndAMacro_AreOfEachFileThatLoadsTheirs()
+    {
+        var script = AffectedTree.Of(
+            ("src/set.js", "export function set() {}\n"),
+            ("src/mid.js", "import { set } from './set.js';\nset();\nexport function mid() {}\n"),
+            ("test/mid.test.js", "import { mid } from '../src/mid.js';\nimport { test } from 'vitest';\ntest('mid', () => {});\n"));
+
+        Assert.Equal(["javascript:test/mid.test.js.'mid'"], AffectedTree.Named(script.Affected("src/set.js", "javascript:src/set.js.set").Tests));
+
+        var header = AffectedTree.Of(
+            ("src/size.h", "#pragma once\n#define WIDE 1\nint size();\n"),
+            ("tests/size_test.cpp", "#include <gtest/gtest.h>\n#include \"../src/size.h\"\n#if WIDE\nTEST(Size, IsWide) { }\n#endif\n"),
+            ("tests/other_test.cpp", "#include <gtest/gtest.h>\nTEST(Other, IsNone) { }\n"));
+
+        var macro = Assert.Single(header.Queries.InFile("src/size.h"), id => id.EndsWith("WIDE", StringComparison.Ordinal));
+
+        Assert.Equal(["cpp:tests/size_test.cpp:Size.IsWide"], AffectedTree.Named(header.Affected("src/size.h", macro).Tests));
+    }
+
+    /// <summary>
+    /// A file that is no code is followed from its text: to what reads it, through a set of files it is in, and to what
+    /// imports it, which is changed whole, and, where that hands on what it imports, each that imports it in turn - a
+    /// module that only exports others' is code like any other. A change of a declaration of code is none for what
+    /// imports it, whatever that hands on.
+    /// </summary>
+    [Fact]
+    public void AFilesText_IsFollowedToWhatReadsOrImportsIt()
+    {
+        var tree = AffectedTree.Of(
+            ("data/a.json", "{ \"a\": 1 }\n"),
+            ("data/b.json", "{ \"b\": 1 }\n"),
+            ("src/kept.js", "import a from '../data/a.json';\nexport function kept() {}\n"),
+            ("src/handed.js", "export { default as b } from '../data/b.json';\nexport function other() {}\n"),
+            ("src/all.js", "export * from './kept.js';\nexport * from './handed.js';\n"),
+            ("test/all.test.js", "import { kept } from '../src/all.js';\nimport { test } from 'vitest';\ntest('all', () => {});\n"),
+            ("test/kept.test.js", "import { kept } from '../src/kept.js';\nimport { test } from 'vitest';\ntest('kept', () => kept());\n"),
+            ("test/handed.test.js", "import { b } from '../src/handed.js';\nimport { test } from 'vitest';\ntest('handed', () => {});\n"),
+            ("test/reads.test.js", "import fs from 'node:fs';\nimport { test } from 'vitest';\ntest('reads', () => fs.readFileSync('data/a.json'));\n"),
+            ("test/lists.test.js", "import fs from 'node:fs';\nimport { test } from 'vitest';\ntest('lists', () => fs.readdirSync('data'));\n"));
+
+        Assert.Equal(
+            ["javascript:test/kept.test.js.'kept'", "javascript:test/lists.test.js.'lists'", "javascript:test/reads.test.js.'reads'"],
+            AffectedTree.Named(tree.Affected("data/a.json").Tests));
+        Assert.Equal(
+            ["javascript:test/all.test.js.'all'", "javascript:test/handed.test.js.'handed'", "javascript:test/lists.test.js.'lists'"],
+            AffectedTree.Named(tree.Affected("data/b.json").Tests));
+        Assert.Empty(tree.Affected("src/handed.js", "javascript:src/handed.js.other").Tests);
+
+        // A key of the file is its text too.
+        Assert.Equal(
+            ["javascript:test/kept.test.js.'kept'", "javascript:test/lists.test.js.'lists'", "javascript:test/reads.test.js.'reads'"],
+            AffectedTree.Named(tree.Affected("data/a.json", "json:data/a.json#a").Tests));
+    }
+
+    /// <summary>A part of a document, or of a data file, that names what changed is its file's text, so what reads that file is reached.</summary>
+    [Theory]
+    [InlineData(CodeNodeKinds.Section, null)]
+    [InlineData(CodeNodeKinds.Member, CodeSubKinds.Key)]
+    public void APartOfADocumentOrOfData_IsItsFilesText(string kind, string? subKind)
+    {
+        var tree = AffectedTree.Of(("tests/ReadTests.cs", "public class ReadTests { [Fact] public void Reads() { System.IO.File.ReadAllText(\"data/part.toy\"); } [Fact] public void Other() { } }\n"))
+            .With(
+                ("src/named.toy", new FileExtract([new ExtractNode("toy:Named", CodeNodeKinds.Member, "Named", "Named", 1, 1, "Named")])),
+                ("data/part.toy", new FileExtract([new ExtractNode("toy:part", kind, "part", "part", 1, 1, "part") { SubKind = subKind }])
+                {
+                    References = [new ExtractReference("toy:part", CodeEdgeKinds.Uses, "Named", 1)],
+                }));
+
+        Assert.Equal(["csharp:ReadTests.Reads()"], AffectedTree.Named(tree.Affected("src/named.toy", "toy:Named").Tests));
+    }
+
+    /// <summary>A part of a style sheet that a file of code holds is of loading that file, as the rest of it is: what imports the component is reached, and nothing else.</summary>
+    [Fact]
+    public void AStyleOfAComponent_IsOfWhatImportsIt()
+    {
+        var tree = AffectedTree.Of(
+            ("src/Cart.vue", "<template>\n  <p>one</p>\n</template>\n<style>\n.total { color: red; }\n</style>\n"),
+            ("test/cart.test.js", "import Cart from '../src/Cart.vue';\nimport { mount } from '@vue/test-utils';\nimport { test } from 'vitest';\ntest('shows', () => mount(Cart));\n"),
+            ("test/none.test.js", "import { test } from 'vitest';\ntest('none', () => {});\n"));
+
+        Assert.Equal(["javascript:test/cart.test.js.'shows'"], AffectedTree.Named(tree.Affected("src/Cart.vue", "vue:src/Cart.vue#.total").Tests));
+    }
+
+    /// <summary>A file that is added or taken out is in each folder and pattern it stands in, as what a test reads there says.</summary>
+    [Fact]
+    public void AFileAddedOrTakenOut_IsFollowedToWhatReadsItsFolder()
+    {
+        var before = AffectedTree.Of(
+            ("data/first.json", "{}\n"),
+            ("test/lists.test.js", "import fs from 'node:fs';\nimport { test } from 'vitest';\ntest('lists', () => fs.readdirSync('data'));\n"),
+            ("test/none.test.js", "import { test } from 'vitest';\ntest('none', () => {});\n"));
+        var after = before.With(("data/deep/second.json", "{}\n"));
+
+        Assert.Equal(["javascript:test/lists.test.js.'lists'"], AffectedTree.Named(after.AffectedSince(before, new GraphAffecting("data/deep/second.json")).Tests));
+        Assert.Equal(["javascript:test/lists.test.js.'lists'"], AffectedTree.Named(after.AffectedWithout(before, "data/deep/second.json").Tests));
+
+        // Its path alone says what it was in, though nothing says what it was: what reached it otherwise is in doubt.
+        Assert.Equal(["javascript:test/lists.test.js.'lists'"], AffectedTree.Named(before.Affected("data/deep/second.json").Tests));
+    }
+
+    /// <summary>
+    /// What a file imports for others is theirs: a project's global using is of each test of the project, and where no
+    /// project holds it, of the whole of its language; an import of every file below a folder is of those alone.
+    /// </summary>
+    [Fact]
+    public void AnImportMadeForOtherFiles_IsOfThose()
+    {
+        var tests = ("a/ATests.cs", "public class ATests { [Fact] public void A() { } }\n");
+        var usings = ("a/Usings.cs", "global using System.Text;\n");
+        var others = ("b/BTests.cs", "public class BTests { [Fact] public void B() { } }\n");
+
+        Assert.Equal(["csharp:ATests.A()"], AffectedTree.Named(AffectedTree.Of(("a/A.csproj", Project()), usings, tests, ("b/B.csproj", Project()), others).Affected("a/Usings.cs").Tests));
+        Assert.Equal(["csharp:ATests.A()", "csharp:BTests.B()"], AffectedTree.Named(AffectedTree.Of(usings, tests, others).Affected("a/Usings.cs").Tests));
+
+        var pages = AffectedTree.Of(
+            ("Shop/_Imports.razor", "@using Shop.Data\n@namespace Shop\n"),
+            ("Shop/Pages/Cart.razor", "<p>cart</p>\n"),
+            ("Other/Box.razor", "<p>box</p>\n"),
+            ("tests/PageTests.cs", "public class PageTests { [Fact] public void Shows() { _ = new Shop.Pages.Cart(); } [Fact] public void Boxes() { _ = new Other.Box(); } }\n"));
+
+        Assert.Equal(["csharp:PageTests.Shows()"], AffectedTree.Named(pages.Affected("Shop/_Imports.razor").Tests));
+    }
+
+    // ---- Projects ----
+
+    /// <summary>
+    /// A project's own file selects its tests, and those of each project built on it, on and on - by their folders, and by
+    /// the files each takes in from elsewhere - and no other's. What it is built by is its too: a file it imports or is
+    /// given by its folder, but none it only takes in. A solution builds nothing: what is built on a project is never one,
+    /// and its own lines are of each project it names.
+    /// </summary>
+    [Theory]
+    [InlineData("src/Core/Core.csproj", "Core,Linked,Tool")]
+    [InlineData("src/Tool/Tool.csproj", "Linked,Tool")]
+    [InlineData("tests/Core/Core.Tests.csproj", "Core")]
+    [InlineData("build/shared.props", "Linked,Tool")]
+    [InlineData("Directory.Build.props", "Core,Linked,Other,Tool")]
+    [InlineData("data/taken.txt", "")]
+    [InlineData("All.slnx", "Linked,Other,Tool")]
+    public void AProject_SelectsItsTests_AndThoseOfEachBuiltOnIt(string changed, string tests)
+    {
+        var tree = AffectedTree.Of(
+            ("Directory.Build.props", "<Project><PropertyGroup><Nullable>enable</Nullable></PropertyGroup></Project>\n"),
+            ("build/shared.props", "<Project><PropertyGroup><A>1</A></PropertyGroup></Project>\n"),
+            ("All.slnx", "<Solution><Project Path=\"tests/Tool/Tool.Tests.csproj\" /><Project Path=\"tests/Other/Other.Tests.csproj\" /></Solution>\n"),
+            ("src/Core/Core.csproj", Project("""<EmbeddedResource Include="../../data/taken.txt" />""")),
+            ("data/taken.txt", "text\n"),
+            ("src/Tool/Tool.csproj", Project("""<ProjectReference Include="../Core/Core.csproj" />""")),
+            ("tests/Core/Core.Tests.csproj", Project("""<ProjectReference Include="../../src/Core/Core.csproj" />""")),
+            ("tests/Core/CoreTests.cs", "public class CoreTests { [Fact] public void Core() { } }\n"),
+            ("tests/Tool/Tool.Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><Import Project=\"../../build/shared.props\" /><ItemGroup><ProjectReference Include=\"../../src/Tool/Tool.csproj\" /><Compile Include=\"../../shared/LinkedTests.cs\" /></ItemGroup></Project>\n"),
+            ("tests/Tool/Deep/ToolTests.cs", "public class ToolTests { [Fact] public void Tool() { } }\n"),
+            ("shared/LinkedTests.cs", "public class LinkedTests { [Fact] public void Linked() { } }\n"),
+            ("tests/Other/Other.Tests.csproj", Project()),
+            ("tests/Other/OtherTests.cs", "public class OtherTests { [Fact] public void Other() { } }\n"));
+
+        var expected = tests.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(name => $"csharp:{name}Tests.{name}()");
+        var affected = tree.Affected(changed);
+
+        // A file a project only takes in is told by that, and by no test.
+        string[] taking = changed == "data/taken.txt" ? ["src/Core/Core.csproj"] : [];
+
+        Assert.Equal(expected, AffectedTree.Named(affected.Tests));
+        Assert.Equal(taking, affected.Untested.SelectMany(affected.ReachedBy).Select(step => step.Name));
+    }
+
+    /// <summary>The tests of the files a project takes in by a pattern are its own, as they are each other project's that takes them in, and none of one that does not.</summary>
+    [Theory]
+    [InlineData("a/A.csproj", "One,Two")]
+    [InlineData("b/B.csproj", "One,Two")]
+    [InlineData("c/C.csproj", "")]
+    public void AProject_SelectsTheTestsOfTheFilesAPatternTakesIn(string changed, string tests)
+    {
+        const string Shared = """<Compile Include="../shared/*Tests.cs" />""";
+
+        var tree = AffectedTree.Of(
+            ("a/A.csproj", Project(Shared)),
+            ("b/B.csproj", Project(Shared)),
+            ("c/C.csproj", Project()),
+            ("shared/OneTests.cs", "public class OneTests { [Fact] public void One() { } }\n"),
+            ("shared/TwoTests.cs", "public class TwoTests { [Fact] public void Two() { } }\n"),
+            ("shared/Helper.cs", "public class Helper { }\n"),
+            ("shared/deep/DeepTests.cs", "public class DeepTests { [Fact] public void Deep() { } }\n"));
+
+        Assert.Equal(tests.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(name => $"csharp:{name}Tests.{name}()"), AffectedTree.Named(tree.Affected(changed).Tests));
+    }
+
+    // ---- What was there before ----
+
+    /// <summary>
+    /// What a change takes out is followed from what reached it before: its callers, what it answered for, what it was
+    /// built on - and what another change of the same took out is gone through to what is left. What the view still holds
+    /// is none of it.
+    /// </summary>
+    [Fact]
+    public void WhatIsTakenOut_IsFollowedFromWhatReachedItBefore()
+    {
+        const string Shapes = "src/Shapes.cs";
+        const string Asking = "public static class Asking { public static int Ask(Shape shape) => shape.Area(); public static int Size() => Sizing.Size(); }\n";
+
+        var before = AffectedTree.Of(
+            (Shapes, """
+                public abstract class Shape { public virtual int Area() => 0; }
+                public class Round : Shape { public override int Area() => 3; }
+                public static class Sizing { public static int Size() => 1; }
+                """),
+            ("src/Asking.cs", Asking),
+            ("tests/ShapeTests.cs", "public class ShapeTests { [Fact] public void Asks() { Asking.Ask(null!); } [Fact] public void Sizes() { Asking.Size(); } [Fact] public void Other() { } }\n"));
+
+        // An override, which no reference reaches: the base's callers are answered otherwise.
+        var plain = before.With((Shapes, "public abstract class Shape { public virtual int Area() => 0; }\npublic class Round : Shape { }\npublic static class Sizing { public static int Size() => 1; }\n"));
+        Assert.Empty(plain.Affected(Shapes, "csharp:Round.Area()").Tests);
+        Assert.Equal(["csharp:ShapeTests.Asks()"], AffectedTree.Named(before.AffectedWithout(plain, Shapes, "csharp:Round.Area()").Tests));
+
+        // A type and, with it, what it declared; the file around what still stands.
+        var unsized = before.With((Shapes, "public abstract class Shape { public virtual int Area() => 0; }\npublic class Round : Shape { public override int Area() => 3; }\n"));
+        Assert.Equal(["csharp:ShapeTests.Sizes()"], AffectedTree.Named(before.AffectedWithout(unsized, Shapes, "csharp:Sizing").Tests));
+        Assert.Equal(["csharp:ShapeTests.Asks()", "csharp:ShapeTests.Sizes()"], AffectedTree.Named(before.AffectedWithout(before.Without(Shapes), Shapes).Tests));
+
+        // Each of two taken out reaches what the other was reached from: together, or one after the other, each with what
+        // it was before it.
+        var sizes = new GraphAffecting(Shapes) { Id = "csharp:Sizing.Size()" };
+        var asks = new GraphAffecting("src/Asking.cs") { Id = "csharp:Asking.Size()" };
+        var neither = unsized.With(("src/Asking.cs", "public static class Asking { public static int Ask(Shape shape) => shape.Area(); }\n"));
+        var both = neither.AffectedSince(before, sizes, asks);
+        var test = Assert.Single(both.Tests);
+        var inTurn = CodebaseAffected.Of(neither.Queries, [sizes, asks], [before.Before(unsized, sizes), unsized.Before(neither, asks)]);
+
+        Assert.Equal("csharp:ShapeTests.Sizes()", test.Id);
+        Assert.Equal([sizes, asks], both.ChangesOf(test));
+        Assert.Empty(both.Untested);
+        Assert.Equal(["csharp:Asking.Size() taken out", "ShapeTests.Sizes tests csharp:Asking.Size()"], AffectedTree.Said(both.PathOf(test)));
+        Assert.Equal([sizes, asks], inTurn.ChangesOf(Assert.Single(inTurn.Tests)));
+        Assert.Empty(inTurn.Doubts);
+    }
+
+    /// <summary>
+    /// What a change of what stands takes away is followed too: what an override no more answers for, what an export no
+    /// more hands on, and the files an import is no more made for. What a change adds and what it leaves as it was are the
+    /// view's to say, so nothing is kept of either.
+    /// </summary>
+    [Fact]
+    public void WhatAChangeTakesAwayOfWhatStands_IsFollowedAsItWas()
+    {
+        const string Shapes = "src/Shapes.cs";
+        const string Asking = "public static class Asking { public static int Ask(Shape shape) => shape.Area(); }\n";
+        var area = new GraphAffecting(Shapes) { Id = "csharp:Round.Area()" };
+
+        AffectedTree Shaped(string modifier) => AffectedTree.Of(
+            (Shapes, $"public abstract class Shape {{ public virtual int Area() => 0; }}\npublic class Round : Shape {{ public {modifier} int Area() => 3; }}\n"),
+            ("src/Asking.cs", Asking),
+            ("tests/ShapeTests.cs", "public class ShapeTests { [Fact] public void Asks() { Asking.Ask(null!); } [Fact] public void Other() { } }\n"));
+
+        var (overriding, hiding) = (Shaped("override"), Shaped("new"));
+
+        Assert.Equal(["csharp:ShapeTests.Asks()"], AffectedTree.Named(hiding.AffectedSince(overriding, area).Tests));
+        Assert.Equal(["csharp:ShapeTests.Asks()"], AffectedTree.Named(overriding.AffectedSince(hiding, area).Tests));
+        Assert.Empty(hiding.Affected(area).Tests);
+
+        var kept = hiding.Before(overriding, area);
+
+        Assert.Equal([(area, true)], kept.Changes.Select(was => (was.Change, was.Held)));
+        Assert.Empty(kept.Changes[0].Began);
+        Assert.Empty(kept.Steps);
+        Assert.Empty(kept.Doubts);
+        Assert.Equal(["declaration csharp:Round.Area()", "raised csharp:Round.Area()"], overriding.Before(hiding, area).Steps.Keys.Order(StringComparer.Ordinal));
+
+        AffectedTree Exported(string export) => AffectedTree.Of(
+            ("src/cart.js", $"{export}function add() {{}}\n"),
+            ("test/cart.test.js", "import { add } from '../src/cart.js';\nimport { test } from 'vitest';\ntest('adds', () => add());\ntest('other', () => {});\n"));
+
+        Assert.Equal(
+            ["javascript:test/cart.test.js.'adds'"],
+            AffectedTree.Named(Exported(string.Empty).AffectedSince(Exported("export "), new GraphAffecting("src/cart.js") { Id = "javascript:src/cart.js.add" }).Tests));
+
+        AffectedTree Using(string usings) => AffectedTree.Of(
+            ("a/A.csproj", Project()),
+            ("a/Usings.cs", usings),
+            ("a/ATests.cs", "public class ATests { [Fact] public void A() { } }\n"),
+            ("b/BTests.cs", "public class BTests { [Fact] public void B() { } }\n"));
+
+        Assert.Equal(["csharp:ATests.A()"], AffectedTree.Named(Using("using System;\n").AffectedSince(Using("global using System.Text;\n"), new GraphAffecting("a/Usings.cs")).Tests));
+    }
+
+    /// <summary>
+    /// A file taken out is followed to what read it by what is no more: the last of a folder, or of those a pattern or the
+    /// beginning of an embedded name matched, and one of two that one name was of, which is now the other's alone.
+    /// </summary>
+    [Theory]
+    [InlineData("data/last/only.json", "Lists")]
+    [InlineData("data/matched/only.json", "Matches")]
+    [InlineData("data/one/two.json", "Ends")]
+    [InlineData("data/begins.txt", "Begins")]
+    [InlineData("data/one/same.txt", "Same")]
+    [InlineData("data/none.txt", "")]
+    public void AFileTakenOut_IsFollowedToWhatReadItBySomethingThatIsNoMore(string path, string test)
+    {
+        var before = AffectedTree.Of(
+            ("data/last/only.json", "{}\n"),
+            ("data/matched/only.json", "{}\n"),
+            ("data/one/two.json", "{}\n"),
+            ("data/other/two.json", "{}\n"),
+            ("data/begins.txt", "text\n"),
+            ("data/one/same.txt", "text\n"),
+            ("data/other/same.txt", "text\n"),
+            ("data/none.txt", "text\n"),
+            ("tests/Tests.csproj", Project("""
+                <EmbeddedResource Include="../data/begins.txt" LogicalName="Texts.begins" />
+                <EmbeddedResource Include="../data/one/same.txt" LogicalName="the-same" />
+                <EmbeddedResource Include="../data/other/same.txt" LogicalName="the-same" />
+                """)),
+            ("tests/ReadTests.cs", """
+                using System.IO;
+
+                public class ReadTests
+                {
+                    [Fact] public void Lists() { Directory.GetFiles("data/last"); }
+                    [Fact] public void Matches() { Directory.GetFiles("data/matched", "*.json"); }
+                    [Fact] public void Ends() { Find.Text("two.json"); }
+                    [Fact] public void Begins() { Find.Embedded("Texts." + Find.Name); }
+                    [Fact] public void Same() { Find.Embedded("the-same"); }
+                    [Fact] public void Other() { }
+                }
+                """));
+
+        Assert.Equal(Tests("ReadTests", test), AffectedTree.Named(before.AffectedWithout(before.Without(path), path).Tests));
+    }
+
+    /// <summary>A part of a type that another file holds the rest of is taken out with what it alone declared, and the type is still what it was part of.</summary>
+    [Fact]
+    public void APartTakenOut_IsOfItsType()
+    {
+        var before = AffectedTree.Of(
+            (Cart, "public partial class Cart { public void Add() { } }\n"),
+            ("src/Cart.More.cs", "public partial class Cart { public void Save() { } public static void Clear() { } }\n"),
+            ("tests/CartTests.cs", "public class CartTests { [Fact] public void Adds() { var cart = new Cart(); cart.Add(); } [Fact] public void Clears() { Cart.Clear(); } [Fact] public void Other() { } }\n"));
+
+        var after = before.Without("src/Cart.More.cs");
+
+        Assert.Equal(["csharp:CartTests.Adds()", "csharp:CartTests.Clears()"], AffectedTree.Named(before.AffectedWithout(after, "src/Cart.More.cs").Tests));
+
+        var taken = before.Before(after, new GraphAffecting("src/Cart.More.cs")).Steps;
+
+        // What it declared, which the type holds no more; and of the type's own steps none but those.
+        Assert.Contains("declaration csharp:Cart.Clear()", taken.Keys);
+        Assert.Equal(["declaration csharp:Cart.Clear()", "declaration csharp:Cart.Save()"], taken["whole csharp:Cart"].Select(step => step.To).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(taken.Keys, place => place.EndsWith("Cart.Add()", StringComparison.Ordinal) || place == "type csharp:Cart");
+    }
+
+    /// <summary>What a file's change is told of is what the file declares, and nothing else of a namespace it declares a part of.</summary>
+    [Fact]
+    public void WhatAFileWas_IsNoneOfTheRestOfItsNamespace()
+    {
+        var before = AffectedTree.Of(
+            ("src/a.cs", "namespace Shop;\n\npublic class A { public void Goes() => B.Go(); }\n"),
+            ("src/b.cs", "namespace Shop;\n\npublic class B { public static void Go() { } }\n"));
+
+        var after = before.Without("src/a.cs");
+        var taken = before.Before(after, new GraphAffecting("src/a.cs")).Steps;
+
+        Assert.Contains("whole csharp:Shop.A", taken.Keys);
+        Assert.DoesNotContain(taken.Keys, place => place.Contains("Shop.B", StringComparison.Ordinal));
+
+        // Nothing calls it any more, so it has a step less, which its own change is told of.
+        Assert.Contains("declaration csharp:Shop.B.Go()", before.Before(after, new GraphAffecting("src/b.cs")).Steps.Keys);
+    }
+
+    /// <summary>What was there before is kept in a record, and read back as it was: with no test as one is run, which is the view's it was told by.</summary>
+    [Fact]
+    public void WhatWasBefore_ReadsBackAsItWasWritten()
+    {
+        var tree = AffectedTree.Of(
+            (Cart, "public class Cart : IDisposable { public void Add() { } public void Dispose() { } }\n"),
+            ("src/Shop.csproj", Project()),
+            ("tests/CartTests.cs", "public class CartTests { [Fact] public void Adds() { var cart = new Cart(); cart.Add(); } }\n"));
+
+        var cart = new GraphAffecting(Cart);
+        var after = tree.Without(Cart);
+        var before = tree.Before(after, cart);
+        var read = JsonSerializer.Deserialize<GraphBefore>(JsonSerializer.Serialize(before, JsonStateFile.Options), JsonStateFile.Options)!;
+        var (was, same) = (Assert.Single(before.Changes), Assert.Single(read.Changes));
+
+        Assert.Equal((cart, true), (same.Change, same.Held));
+        Assert.Equal([$"loaded file:{Cart}"], was.Began.Select(step => step.To));
+        Assert.Equal(was.Began, same.Began);
+        Assert.Equal(before.Steps.Keys, read.Steps.Keys);
+        Assert.All(before.Steps, from => Assert.Equal(from.Value, read.Steps[from.Key]));
+        Assert.Equal(
+            ["declaration csharp:Cart.Add()", "declaration csharp:Cart.Dispose()"],
+            before.Steps.Keys.Where(place => place.StartsWith("declaration", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
+        Assert.Equal(["csharp:CartTests.Adds()"], AffectedTree.Named(CodebaseAffected.Of(after.Queries, [cart], [read]).Tests));
+
+        var hosted = AffectedTree.Of((Cart, "public class Cart : BackgroundService { }\n"));
+        var doubted = hosted.Before(hosted.Without(Cart), cart);
+        var doubts = JsonSerializer.Deserialize<GraphBefore>(JsonSerializer.Serialize(doubted, JsonStateFile.Options), JsonStateFile.Options)!.Doubts;
+
+        Assert.Equal(["type csharp:Cart"], doubts.Keys);
+        Assert.Equal((GraphAffectedDoubts.Unlinked, Cart, "csharp:Cart"), (doubts["type csharp:Cart"].Kind, doubts["type csharp:Cart"].Path, doubts["type csharp:Cart"].Id));
+
+        var tests = tree.Before(tree.Without("tests/CartTests.cs"), new GraphAffecting("tests/CartTests.cs")).Steps.Values.SelectMany(steps => steps).Select(step => step.To).ToList();
+
+        Assert.Contains("runs csharp:CartTests", tests);
+        Assert.DoesNotContain(tests, place => place.StartsWith("run ", StringComparison.Ordinal));
+    }
+
+    // ---- What is told of it ----
+
+    /// <summary>
+    /// Each test is told with every change that reaches it and its best path - from the change, by each node once, each as
+    /// it stands to the one before - and the tests a change is tested by directly come first. A change that reaches none
+    /// is told with all it did reach, the nearest first, and one that reaches nothing with nothing.
+    /// </summary>
+    [Fact]
+    public void EachTest_IsToldWithItsChangesAndItsPath_AndAChangeThatReachesNone_WithWhatItDid()
+    {
+        var tree = AffectedTree.Of(
+            (Cart, """
+                namespace Shop;
+
+                public class Cart
+                {
+                    public void Add() { Check(); }
+                    public static void Check() { }
+                    public static void Print() { }
+                    public static void Report() { Print(); }
+                    public static void Alone() { }
+                }
+                """),
+            ("docs/cart.md", "# Cart\n"),
+            ("data/none.txt", "text\n"),
+            ("tests/CartTests.cs", """
+                using Shop;
+
+                public class CartTests
+                {
+                    private readonly string _text = System.IO.File.ReadAllText("docs/cart.md");
+                    [Fact] public void Adds() { new Cart().Add(); }
+                    [Fact] public void Checks() { Cart.Check(); }
+                }
+                """));
+
+        var check = new GraphAffecting(Cart) { Id = "csharp:Shop.Cart.Check()" };
+        var add = new GraphAffecting(Cart) { Id = "csharp:Shop.Cart.Add()" };
+        var print = new GraphAffecting(Cart) { Id = "csharp:Shop.Cart.Print()" };
+        var none = new GraphAffecting("data/none.txt");
+        var document = new GraphAffecting("docs/cart.md");
+        var affected = tree.Affected(check, add, print, none, document);
+
+        Assert.Equal([check, add, print, none, document], affected.Changes);
+        Assert.Equal(["csharp:CartTests.Adds()", "csharp:CartTests.Checks()"], AffectedTree.Named(affected.Tests));
+        Assert.Empty(affected.Doubts);
+        Assert.Empty(affected.DoubtTests);
+        Assert.Empty(affected.Unbounded);
+        Assert.Empty(affected.Programs);
+        Assert.Equal([print, none], affected.Untested);
+
+        var adds = affected.Tests.Single(test => test.Id == "csharp:CartTests.Adds()");
+        var checks = affected.Tests.Single(test => test.Id == "csharp:CartTests.Checks()");
+
+        Assert.Equal([check, add, document], affected.ChangesOf(adds));
+        Assert.Equal([check, document], affected.ChangesOf(checks));
+        Assert.Empty(affected.DoubtsOf(adds));
+        Assert.Equal(["Shop.Cart.Check changed", "CartTests.Checks tests Shop.Cart.Check"], AffectedTree.Said(affected.PathOf(checks)));
+
+        // A path goes by each node once, however many places of it the walk went through.
+        var read = tree.Affected("docs/cart.md");
+        Assert.Equal(
+            ["docs/cart.md changed", "CartTests._text reads docs/cart.md", "CartTests holds CartTests._text", "CartTests.Adds is run by CartTests"],
+            AffectedTree.Said(read.PathOf(read.Tests.Single(test => test.Id == "csharp:CartTests.Adds()"))));
+
+        Assert.Equal(["Shop.Cart.Report calls Shop.Cart.Print", "src/Cart.cs holds Shop.Cart.Print"], AffectedTree.Said(affected.ReachedBy(print)).Order(StringComparer.Ordinal));
+        Assert.Empty(affected.ReachedBy(none));
+
+        // Only what was asked of, and what was answered, is told of.
+        Assert.Throws<ArgumentOutOfRangeException>("change", () => affected.ReachedBy(new GraphAffecting("other")));
+        Assert.Throws<ArgumentOutOfRangeException>("test", () => affected.PathOf(adds with { Id = "other" }));
+        Assert.Throws<ArgumentOutOfRangeException>("doubt", () => affected.PathOf(new GraphAffectedDoubt(GraphAffectedDoubts.Unheld, "other", "why")));
+    }
+
+    /// <summary>No change is no test and no doubt.</summary>
+    [Fact]
+    public void NoChange_AffectsNothing()
+    {
+        var affected = AffectedTree.Of(("tests/ATests.cs", "public class ATests { [Fact] public void A() { } }\n")).Affected();
+
+        Assert.Empty(affected.Changes);
+        Assert.Empty(affected.Tests);
+        Assert.Empty(affected.Doubts);
+        Assert.Empty(affected.Unbounded);
+        Assert.Empty(affected.Untested);
+    }
+
+    /// <summary>A program whose beginning is reached is told by that, since a build may run it as a test under a name no source says; one that is not reached is not.</summary>
+    [Fact]
+    public void AProgramThatIsReached_IsTold()
+    {
+        var tree = AffectedTree.Of(
+            ("src/size.hpp", "int size();\n"),
+            ("src/size.cpp", "#include \"size.hpp\"\nint size() { return 1; }\n"),
+            ("tests/size_main.cpp", "#include \"../src/size.hpp\"\nint check() { return size(); }\nint main() { return check(); }\n"),
+            ("tests/other_main.cpp", "int main() { return 0; }\n"));
+
+        var affected = tree.Affected("src/size.cpp", "cpp:size()");
+        var program = Assert.Single(affected.Programs);
+
+        Assert.Equal("cpp:tests/size_main.cpp:main()", program);
+        Assert.Equal(["size changed", "check calls size", "main calls check"], AffectedTree.Said(affected.PathOf(program)));
+    }
+
+    // ---- Any size ----
+
+    /// <summary>
+    /// A chain of calls, a chain of types and a ring of both of any length are walked to their end on no thread's stack,
+    /// each place once: twenty thousand calls deep, a test is reached, and so is one a base twenty thousand types up
+    /// declares, by its changes told of it.
+    /// </summary>
+    [Fact]
+    public void AChainAndARing_OfAnyLength_AreWalkedToTheirEnd()
+    {
+        const int Deep = 20_000;
+        var calls = new StringBuilder("public static class Calls\n{\n");
+        var types = new StringBuilder("public class T0 { public T0() { } [Fact] public void Runs() { } }\n");
+
+        for (var at = 0; at < Deep; at++)
+        {
+            calls.Append(CultureInfo.InvariantCulture, $"    public static void C{at}() {{ C{(at + 1) % Deep}(); }}\n");
+            types.Append(CultureInfo.InvariantCulture, $"public class T{at + 1} : T{at} {{ }}\n");
+        }
+
+        var tree = AffectedTree.Of(
+            ("src/Calls.cs", calls.Append("}\n").ToString()),
+            ("tests/Types.cs", types.ToString()),
+            ("tests/CallTests.cs", $"public class CallTests {{ [Fact] public void Reaches() {{ Calls.C{Deep / 2}(); }} }}\n"));
+
+        var changes = Enumerable.Range(0, 100).Select(at => new GraphAffecting("src/Calls.cs") { Id = $"csharp:Calls.C{at}()" }).ToArray();
+        var called = tree.Affected(changes);
+        var test = Assert.Single(called.Tests);
+
+        Assert.Equal("csharp:CallTests.Reaches()", test.Id);
+        Assert.Equal(changes, called.ChangesOf(test));
+
+        var run = tree.Affected("tests/Types.cs", "csharp:T0.Runs()");
+        Assert.Equal(Deep + 1, run.Tests.Count);
+        Assert.Contains($"csharp:T{Deep} runs csharp:T0.Runs()", AffectedTree.Named(run.Tests));
+    }
+
+    /// <summary>
+    /// A hub that thousands of changes lead to, and thousands of tests are reached from, is gone through once: each test is
+    /// told with every change in time to the changes and the tests, as those the same changes reach share one list of them.
+    /// </summary>
+    [Fact]
+    public void AHub_ThousandsOfChangesAndOfTestsMeetAt_IsGoneThroughOnce()
+    {
+        const int Wide = 5_000;
+        var calls = new StringBuilder("public static class Calls\n{\n    public static void Hub()\n    {\n");
+        var tests = new StringBuilder("public class HubTests\n{\n");
+
+        for (var at = 0; at < Wide; at++)
+        {
+            calls.Append(CultureInfo.InvariantCulture, $"        C{at}();\n");
+            tests.Append(CultureInfo.InvariantCulture, $"    [Fact] public void T{at}() {{ Calls.Hub(); }}\n");
+        }
+
+        calls.Append("    }\n\n");
+
+        for (var at = 0; at < Wide; at++)
+        {
+            calls.Append(CultureInfo.InvariantCulture, $"    public static void C{at}() {{ }}\n");
+        }
+
+        var tree = AffectedTree.Of(("src/Calls.cs", calls.Append("}\n").ToString()), ("tests/HubTests.cs", tests.Append("}\n").ToString()));
+        var changes = Enumerable.Range(0, Wide).Select(at => new GraphAffecting("src/Calls.cs") { Id = $"csharp:Calls.C{at}()" }).ToArray();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var affected = tree.Affected(changes);
+
+        Assert.Equal(Wide, affected.Tests.Count);
+        Assert.Empty(affected.Untested);
+
+        var reaching = affected.ChangesOf(affected.Tests[0]);
+
+        Assert.Equal(changes, reaching);
+        Assert.All(affected.Tests, test => Assert.Same(reaching, affected.ChangesOf(test)));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"it took {watch.Elapsed}");
+    }
+
+    /// <summary>An SDK project's text, with <paramref name="items"/> in one group.</summary>
+    private static string Project(string items = "") => $"<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup>{items}</ItemGroup></Project>\n";
+
+    /// <summary>The ids of the tests of <paramref name="type"/> named in <paramref name="names"/>, by a comma, in order.</summary>
+    private static IEnumerable<string> Tests(string type, string names) => names.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(name => $"csharp:{type}.{name}()");
+}

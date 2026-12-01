@@ -156,6 +156,54 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         namespace legacy { int answer(); }
         """;
 
+    internal const string ShapeFixture = """
+        #pragma once
+        #include <gtest/gtest.h>
+
+        namespace shapes {
+
+        class Traced {
+        protected:
+            void trace(int step);
+        };
+
+        class ShapeTest : public ::testing::TestWithParam<int>, public Traced {
+        protected:
+            void SetUp() override;
+            int corners() const { return GetParam(); }
+        };
+
+        }
+        """;
+
+    internal const string ShapeTest = """
+        #include "shape_fixture.hpp"
+
+        namespace shapes {
+        namespace {
+
+        TEST_P(ShapeTest, HasCorners)
+        {
+            trace(1);
+            EXPECT_EQ(GetParam(), corners());
+        }
+
+        }
+        }
+        """;
+
+    internal const string ShapeCases = """
+        #include "shape_fixture.hpp"
+
+        namespace shapes {
+
+        int sides(int count) { return count; }
+
+        INSTANTIATE_TEST_SUITE_P(Small, ShapeTest, ::testing::Values(sides(3)));
+
+        }
+        """;
+
     /// <summary>
     /// A call is qualified by its receiver where the file says what it is: <c>this</c>; the type a parameter or a variable
     /// is declared with - through a pointer, a smart pointer, <c>new</c> or a type's name after <c>auto</c>; else the value
@@ -1241,17 +1289,46 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
             [
                 new("cpp:src/main.cpp:mode()", CodeNodeKinds.Member, (6, 6)),
                 new("cpp:src/main.cpp:mode()~2", CodeNodeKinds.Member, (8, 8)),
-                new("cpp:main(int,char**)", CodeNodeKinds.Member, (11, 18)),
+                new("cpp:src/main.cpp:main(int,char**)", CodeNodeKinds.Member, (11, 18)),
+                new("cpp:src/main.cpp:Shapes.Area", CodeNodeKinds.Member, (20, 20)),
             ],
             Edges =
             [
-                new("cpp:main(int,char**)", "cpp:shapes.Circle", CodeEdgeKinds.Instantiates, 13, CodeConfidences.Unique),
-                new("cpp:main(int,char**)", "cpp:shapes.Shape.draw(Canvas&,int)", CodeEdgeKinds.Calls, 14, CodeConfidences.Exact),
-                new("cpp:main(int,char**)", "cpp:shapes.Canvas", CodeEdgeKinds.Instantiates, 14, CodeConfidences.Unique),
-                new("cpp:main(int,char**)", "cpp:shapes.Shape.area()const", CodeEdgeKinds.Calls, 16, CodeConfidences.Exact),
-                new("cpp:main(int,char**)", "cpp:legacy.answer()", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
-                new("cpp:main(int,char**)", "cpp:shapes.detail.twice(T)", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
-                new("cpp:main(int,char**)", "cpp:clamp_to(int,int)", CodeEdgeKinds.Calls, 17, CodeConfidences.Unique),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.Circle", CodeEdgeKinds.Instantiates, 13, CodeConfidences.Unique),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.Shape.draw(Canvas&,int)", CodeEdgeKinds.Calls, 14, CodeConfidences.Exact),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.Canvas", CodeEdgeKinds.Instantiates, 14, CodeConfidences.Unique),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.Shape.area()const", CodeEdgeKinds.Calls, 16, CodeConfidences.Exact),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:legacy.answer()", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.detail.twice(T)", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:clamp_to(int,int)", CodeEdgeKinds.Calls, 17, CodeConfidences.Unique),
+            ],
+        },
+        new("tests/shape_fixture.hpp", ShapeFixture),
+        new("tests/shape_test.cc", ShapeTest)
+        {
+            Nodes =
+            [
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", CodeNodeKinds.Member, (6, 10)),
+            ],
+            Edges =
+            [
+                // A test is a member of its fixture's, of what that is built on too, in whatever file they are; and it uses
+                // what another file makes its cases with.
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", "cpp:shapes.ShapeTest", CodeEdgeKinds.Instantiates, 6, CodeConfidences.Exact),
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", "cpp:tests/shape_cases.cc:shapes.Small/ShapeTest.*", CodeEdgeKinds.Uses, 6, CodeConfidences.Exact),
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", "cpp:shapes.Traced.trace(int)", CodeEdgeKinds.Calls, 8, CodeConfidences.Exact),
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", "cpp:shapes.ShapeTest.corners()const", CodeEdgeKinds.Calls, 9, CodeConfidences.Exact),
+            ],
+        },
+        new("tests/shape_cases.cc", ShapeCases)
+        {
+            Nodes =
+            [
+                new("cpp:tests/shape_cases.cc:shapes.Small/ShapeTest.*", CodeNodeKinds.Member, (7, 7)),
+            ],
+            Edges =
+            [
+                new("cpp:tests/shape_cases.cc:shapes.Small/ShapeTest.*", "cpp:shapes.sides(int)", CodeEdgeKinds.Calls, 7, CodeConfidences.Exact),
             ],
         },
         new("include/shapes/detail.ipp", Detail)

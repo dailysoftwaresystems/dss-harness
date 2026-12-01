@@ -1,0 +1,185 @@
+using DssHarness.Core.Codebase;
+using DssHarness.Core.Repository;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// The sets of files of a graph (<see cref="CodeFileSet"/>): how each is named, what makes one none, and which hold a
+/// file, by its path, where a project copies it and the names projects embed it by (<see cref="CodeFileSets"/>).
+/// </summary>
+public sealed class CodeFileSetTests
+{
+    /// <summary>A set is one node for what it holds, whatever made it, and an answer says what that is.</summary>
+    [Fact]
+    public void ASet_IsNamedByWhatItHolds()
+    {
+        Assert.Equal(("files:data/*.json", "data/*.json"), Named(new CodeFileSet("data/*.json")));
+        Assert.Equal(
+            ("files:data/**//data/a.json//data/old/**", "data/** except data/a.json, data/old/**"),
+            Named(new CodeFileSet("data/**") { Except = ["data/a.json", "data/old/**"] }));
+        Assert.Equal(("files:/App.Texts.*", "embedded as App.Texts.*"), Named(new CodeFileSet("App.Texts.*") { Embedded = true }));
+
+        Assert.Equal("**/*.json", CodeFileSet.Under(string.Empty, "**/*.json").Pattern);
+        Assert.Equal("data/*", CodeFileSet.Under("data", "*").Pattern);
+        Assert.Equal("**/a/b.json", CodeFileSet.Ending(string.Empty, "a/b.json").Pattern);
+        Assert.Equal("src/**/a/b/*.md", CodeFileSet.Ending("src", "a/b", "*.md").Pattern);
+        Assert.Equal("data/a.json", CodeFileSet.At("data/a.json").Pattern);
+
+        // A name that holds what no glob's name does is still matched.
+        Assert.Equal("d*a/a*.json", CodeFileSet.At("d***a/a**.json").Pattern);
+        Assert.Equal("d*a/**", CodeFileSet.Under("d**a", "**").Pattern);
+        Assert.Equal("d*a/**/a*/*", CodeFileSet.Ending("d**a", "a****", "*").Pattern);
+        Assert.All([CodeFileSet.At("d***a/a**.json"), CodeFileSet.Under("d**a", "**"), CodeFileSet.Ending("d**a", "a****", "*")], set => Assert.Null(set.Problem()));
+
+        static (string Id, string Said) Named(CodeFileSet set) => (set.Id, set.Said);
+    }
+
+    /// <summary>A set's id says all the set does, so one no view holds any more is told by it.</summary>
+    [Theory]
+    [InlineData("data/**", false, null)]
+    [InlineData("data/**", false, "data/a.json,data/old/**")]
+    [InlineData("App.Texts.*", true, null)]
+    [InlineData("/texts//a.json", true, null)]
+    public void ASet_IsToldByItsId(string pattern, bool embedded, string? except)
+    {
+        var set = CodeFileSet.Of(new CodeFileSet(pattern) { Embedded = embedded, Except = except?.Split(',') }.Id);
+
+        Assert.Equal((pattern, embedded), (set.Pattern, set.Embedded));
+        Assert.Equal(except, set.Except is null ? null : string.Join(',', set.Except));
+    }
+
+    /// <summary>A set's folder is what its pattern begins with before anything that may be several names, and its last name is never one's.</summary>
+    [Theory]
+    [InlineData("data/in/*.json", "data/in")]
+    [InlineData("data/in/a.json", "data/in")]
+    [InlineData("data/*/a/b.json", "data")]
+    [InlineData("data/**", "data")]
+    [InlineData("**/data/a.json", "")]
+    [InlineData("a.json", "")]
+    public void ASetsFolder_IsWhatItsPatternBeginsWith(string pattern, string folder) => Assert.Equal(folder, new CodeFileSet(pattern).Directory);
+
+    /// <summary>A set that could match nothing, or that no glob or embedded name is, is refused, with why.</summary>
+    [Fact]
+    public void ASetThatMatchesNothing_IsRefused()
+    {
+        Assert.Null(new CodeFileSet("data/**") { Except = ["data/a"] }.Problem());
+        Assert.All(["App.a.json", "App.*", "*.json", "a*b"], pattern => Assert.Null(new CodeFileSet(pattern) { Embedded = true }.Problem()));
+
+        Assert.Equal("it matches nothing: its pattern is empty", new CodeFileSet(string.Empty).Problem());
+        Assert.StartsWith("its pattern 'a/../b' ", new CodeFileSet("a/../b").Problem(), StringComparison.Ordinal);
+        Assert.StartsWith("its pattern 'a/../b' ", new CodeFileSet("a") { Except = ["b", "a/../b"] }.Problem(), StringComparison.Ordinal);
+        Assert.Equal("a pattern it leaves out is empty, or it lists none", new CodeFileSet("a") { Except = [] }.Problem());
+        Assert.Equal("a pattern it leaves out is empty, or it lists none", new CodeFileSet("a") { Except = ["a/b", string.Empty] }.Problem());
+        Assert.Equal("its pattern 'a' is of the names files are embedded by, and leaves paths out", new CodeFileSet("a") { Embedded = true, Except = ["b"] }.Problem());
+        Assert.All(["*", "**", "*a*", "**a"], pattern => Assert.StartsWith($"its pattern '{pattern}' is of the names files are embedded by, and is no such name", new CodeFileSet(pattern) { Embedded = true }.Problem(), StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The sets that hold a file are those whose pattern matches its whole path and that leave it out by none, whatever
+    /// shape each is of: found by its folders and its names, they are the ones matching each set alone gives.
+    /// </summary>
+    [Fact]
+    public void TheSetsThatHoldAFile_AreThoseThatMatchIt()
+    {
+        CodeFileSet[] sets =
+        [
+            new("**"), new("*"), new("*.json"), new("data/**"), new("data/*"), new("data/*.json"), new("data/a.json"), new("data/*/a.json"), new("data/?.json"),
+            new("**/a.json"), new("**/data/a.json"), new("data/**/a.json"), new("data/in/**/a.json"), new("**/data/**"), new("**/in/*.json"), new("data/**/in/**"),
+            new("data/**/*.json"), new("data/**/in/*.j*"), new("**/*"), new("data/**/a*"), new("**/in/**/a.json"), new("data/*/in/a.json"), new("*/in/*"),
+            new("data/**") { Except = ["data/a.json"] }, new("**/a.json") { Except = ["**/in/**", "other/*"] }, new("data/*.json") { Except = ["data/*"] },
+        ];
+        string[] paths =
+        [
+            "a.json", "b.txt", "data", "data/a.json", "data/b.json", "data/ab.json", "data/in/a.json", "data/in/in/a.json", "data/x/in/a.json", "data/x/in/y/b.json",
+            "other/a.json", "other/data/a.json", "other/data/in/a.txt", "in/a.json", "in/x/a.json", "Data/a.json", "data/a.json.txt",
+        ];
+        var index = new CodeFileSets(sets);
+
+        foreach (var path in paths)
+        {
+            Assert.Equal(
+                sets.Where(set => GlobPattern.OfFiles(set.Pattern).Matches(path) && !(set.Except ?? []).Any(except => GlobPattern.OfFiles(except).Matches(path))).Select(set => set.Id).Order(StringComparer.Ordinal),
+                index.Holding(path, names: null));
+        }
+
+        Assert.Equal(["files:*", "files:**", "files:**/*", "files:*.json"], index.Holding("z.json", names: null));
+        Assert.Empty(new CodeFileSets([]).Holding("a.json", names: null));
+        Assert.True(new CodeFileSets([]).None);
+        Assert.False(index.None);
+    }
+
+    /// <summary>
+    /// What may leave a file out of a directory, or of one below it, is what begins there, and each glob that begins above:
+    /// not a path of another directory, nor what begins in one whose name only begins alike.
+    /// </summary>
+    [Theory]
+    [InlineData("", "**/*.tmp a.txt src/**/bin/** src/a.txt src/app/*.cs src/app/b.txt src/app/deep/** src/apple/**")]
+    [InlineData("src", "**/*.tmp src/**/bin/** src/a.txt src/app/*.cs src/app/b.txt src/app/deep/** src/apple/**")]
+    [InlineData("src/app", "**/*.tmp src/**/bin/** src/app/*.cs src/app/b.txt src/app/deep/**")]
+    [InlineData("src/app/deep/in", "**/*.tmp src/**/bin/** src/app/*.cs src/app/deep/**")]
+    [InlineData("docs", "**/*.tmp")]
+    public void WhatMayBeLeftOutOfADirectory_IsFound_AndNoOther(string directory, string below)
+    {
+        var left = new CodeFilesLeft(["src/apple/**", "src/app/deep/**", "src/app/b.txt", "src/app/*.cs", "src/a.txt", "src/**/bin/**", "a.txt", "**/*.tmp"]);
+
+        Assert.Equal(below, string.Join(' ', left.Below(directory).Globs));
+    }
+
+    /// <summary>
+    /// A file is in a set by where a project copies it too, and what a set leaves out is told by where the file stands; a
+    /// set of embedded names holds it by one it is embedded by - whole, by what that begins with and by what it ends with,
+    /// at a dot or a separator alone - and by no path.
+    /// </summary>
+    [Fact]
+    public void ACopiedFile_AndAnEmbeddedOne_AreInTheSetsOfTheirNames()
+    {
+        static CodeFileSet Embedded(string pattern) => new(pattern) { Embedded = true };
+
+        var index = new CodeFileSets(
+        [
+            new("app/seen/*"), new("app/seen/**") { Except = ["shared/a.json"] }, new("app/seen/a.json") { Except = ["app/seen/*"] }, new("shared/*"),
+            Embedded("App.Texts.a.json"), Embedded("App.*"), Embedded("App.Te*"), Embedded("*Texts.a.json"), Embedded("*xts.a.json"), Embedded("*json"), Embedded("texts/*"), Embedded("shared/*"),
+        ]);
+
+        Assert.Equal(
+            ["files:app/seen/*", "files:app/seen/a.json//app/seen/*", "files:shared/*"],
+            index.Holding("shared/a.json", new CodeFileNames(["app/seen/a.json"], [])));
+        Assert.Equal(
+            ["files:/*Texts.a.json", "files:/*json", "files:/App.*", "files:/App.Texts.a.json", "files:/texts/*", "files:shared/*"],
+            index.Holding("shared/a.json", new CodeFileNames([], ["App.Texts.a.json", "texts/b"])));
+    }
+
+    /// <summary>
+    /// The files that may be in a set are found, and no other is asked: by the last name its pattern says, else by the
+    /// directory it begins with - a file at its path and wherever a project copies it - and, of embedded names, by the
+    /// text they begin or end with.
+    /// </summary>
+    [Theory]
+    [InlineData("**/a.json", false, "data/a.json,src/a.json,src/b.txt")]
+    [InlineData("none/a.json", false, "data/a.json,src/a.json,src/b.txt")]
+    [InlineData("data/*.json", false, "data/a.json,data/deep/c.json")]
+    [InlineData("out/*", false, "src/b.txt")]
+    [InlineData("*.json", false, "data/a.json,data/deep/c.json,database.json,src/a.json,src/b.txt,src/z.txt")]
+    [InlineData("none/*", false, "")]
+    [InlineData("**/none.json", false, "")]
+    [InlineData("App.a", true, "src/a.json,src/b.txt")]
+    [InlineData("App.*", true, "data/deep/c.json,src/a.json,src/b.txt")]
+    [InlineData("*.json", true, "data/deep/c.json,src/z.txt")]
+    [InlineData("*none", true, "")]
+    public void TheFilesThatMayBeInASet_AreFound_AndNoOther(string pattern, bool embedded, string files)
+    {
+        var seen = new CodeFilesSeen(
+        [
+            ("data/a.json", null),
+            ("data/deep/c.json", new CodeFileNames([], ["App.c.json"])),
+            ("database.json", null),
+            ("src/a.json", new CodeFileNames([], ["App.a"])),
+            ("src/b.txt", new CodeFileNames(["out/a.json"], ["App.ab"])),
+            ("src/z.txt", new CodeFileNames([], ["Other.json"])),
+        ]);
+
+        Assert.Equal(
+            files.Split(',', StringSplitOptions.RemoveEmptyEntries),
+            seen.MayBeIn(new CodeFileSet(pattern) { Embedded = embedded }).Distinct().Order(StringComparer.Ordinal));
+    }
+}

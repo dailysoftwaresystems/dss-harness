@@ -180,13 +180,18 @@ public sealed class JsonExtractorTests : CodeGraphExtractorContractTests<JsonExt
         Assert.Empty(extract.Dynamic);
     }
 
-    /// <summary>A local <c>$ref</c> pointer names no file, and neither does a URL: neither is an import, but each is a key like any other.</summary>
+    /// <summary>
+    /// A local <c>$ref</c> pointer names no file and is no import, and a URL is one of the file that gives it as its own
+    /// address, and of no other: each is a key like any other.
+    /// </summary>
     [Fact]
-    public void ALocalRefPointerAndAUrl_NameNoFileAndMakeNoImport()
+    public void ALocalRefPointer_IsNoImport_AndAUrlIsOneOfTheFileOfThatAddress()
     {
         var extract = Read("defs.json", """{ "$ref": "#/definitions/x", "remote": { "$ref": "https://example.com/other.json" } }""");
 
-        Assert.Empty(extract.Imports);
+        Assert.Equal([(CodeImportForms.Address, "https://example.com/other.json", 1)], extract.Imports.Select(import => (import.Form, import.Target, import.Line)));
+        Assert.Null(extract.Paths);
+        Assert.Empty(extract.AddressRoots);
         Assert.Equal([("$ref", "#/definitions/x"), ("$ref", "https://example.com/other.json")],
             extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Member).OrderBy(node => node.Id.Whole()).Select(node => (node.Name, node.Summary)));
     }
@@ -204,9 +209,9 @@ public sealed class JsonExtractorTests : CodeGraphExtractorContractTests<JsonExt
         Assert.All(broken, extract => Assert.Empty(extract.Nodes));
         Assert.Equal(
             [
-                new ExtractDynamic(2, "the file stops reading as JSON here (',' is an invalid start of a property name. Expected a '\"'), and nothing of it is read", DataNodes.Stop),
-                new ExtractDynamic(2, "the file stops reading as JSON here ('2' is an invalid end of a number. Expected a delimiter), and nothing of it is read", DataNodes.Stop),
-                new ExtractDynamic(1, "the file stops reading as JSON here ('{' is invalid after a single JSON value. Expected end of data), and nothing of it is read", DataNodes.Stop),
+                new ExtractDynamic(2, "the file stops reading as JSON here (',' is an invalid start of a property name. Expected a '\"'), and nothing of it is read", DataNodes.Stop) { Unread = true },
+                new ExtractDynamic(2, "the file stops reading as JSON here ('2' is an invalid end of a number. Expected a delimiter), and nothing of it is read", DataNodes.Stop) { Unread = true },
+                new ExtractDynamic(1, "the file stops reading as JSON here ('{' is invalid after a single JSON value. Expected end of data), and nothing of it is read", DataNodes.Stop) { Unread = true },
             ],
             broken.SelectMany(extract => extract.Dynamic));
 
@@ -280,8 +285,9 @@ public sealed class JsonExtractorTests : CodeGraphExtractorContractTests<JsonExt
     }
 
     /// <summary>
-    /// A <c>$ref</c> into another file by a relative path is an import of that file, its pointer and query left out; a
-    /// pointer into this file, an address with a scheme, a rooted path and a protocol-relative one name none.
+    /// A <c>$ref</c> into another file by a relative path is an import of that file, its pointer and query left out; one
+    /// with a scheme is of the file that gives it as its own address. A rooted path is one looked for anywhere, where its
+    /// extension says it is a file's. A pointer into this file, a protocol-relative address, a route and a folder name none.
     /// </summary>
     [Fact]
     public void ARefIntoAnotherFile_IsAnImportOfIt_ItsPointerLeftOut()
@@ -293,13 +299,130 @@ public sealed class JsonExtractorTests : CodeGraphExtractorContractTests<JsonExt
               "self": { "$ref": "#/definitions/self" },
               "remote": { "$ref": "urn:example:schema" },
               "rooted": { "$ref": "/schemas/rooted.json" },
-              "far": { "$ref": "//example.com/far.json" }
+              "far": { "$ref": "//example.com/far.json" },
+              "route": { "$ref": "/schemas/rooted" },
+              "folder": { "$ref": "definitions/" },
+              "drive": { "$ref": "C:/definitions.json" }
             }
             """);
 
         Assert.Equal(
-            [(CodeImportForms.Relative, "common.schema.json", 2), (CodeImportForms.Relative, "../shared/item.json", 3)],
+            [(CodeImportForms.Relative, "common.schema.json", 2), (CodeImportForms.Relative, "../shared/item.json", 3), (CodeImportForms.Address, "urn:example:schema", 5)],
             extract.Imports.Select(import => (import.Form, import.Target, import.Line)));
+        Assert.Equal([new ExtractPath("schemas/rooted.json", 6)], extract.Paths);
+    }
+
+    /// <summary>
+    /// Each member that refers to other files is told by its name, wherever it stands, its value a string or a list of
+    /// them - an <c>extends</c> tried as written and then with <c>.json</c>, a <c>mapping</c> a <c>discriminator</c>'s
+    /// alone - and what any other holds names none, a path among them.
+    /// </summary>
+    [Fact]
+    public void EachMemberThatRefersToOtherFiles_IsToldByItsName_WhateverElseAPathIsWrittenIn()
+    {
+        const string Text = """
+            {
+              "$schema": "schema.json",
+              "extends": ["base", ["./lib/strict.JSON"], "@scope/config", "eslint:recommended", ""],
+              "$include": "parts/a.json",
+              "examples": { "one": { "externalValue": "one%20two.txt" } },
+              "links": { "next": { "operationRef": "paths.json#/get" } },
+              "node": { "$dynamicRef": "tree.json#node" },
+              "pet": { "discriminator": { "propertyName": "kind.json", "mapping": { "cat": "Cat", "dog": "pets/dog.json#/Dog" } } },
+              "mapping": { "cat": "never.json" },
+              "discriminator": { "other": { "mapping": { "cat": "never.json" } } },
+              "readme": "docs/readme.md",
+              "$ref": { "readme": "docs/readme.md" },
+              "files": ["never.json"]
+            }
+            """;
+        var extract = Read("a/b.json", Text);
+
+        Assert.Equal(
+            [
+                (CodeImportForms.Relative, "schema.json", 2, false),
+                (CodeImportForms.Relative, "base", 3, false),
+                (CodeImportForms.Relative, "base.json", 3, true),
+                (CodeImportForms.Relative, "lib/strict.JSON", 3, false),
+                (CodeImportForms.Relative, "@scope/config", 3, false),
+                (CodeImportForms.Relative, "@scope/config.json", 3, true),
+                (CodeImportForms.Address, "eslint:recommended", 3, false),
+                (CodeImportForms.Relative, "parts/a.json", 4, false),
+                (CodeImportForms.Relative, "one two.txt", 5, false),
+                (CodeImportForms.Relative, "paths.json", 6, false),
+                (CodeImportForms.Relative, "tree.json", 7, false),
+                (CodeImportForms.Relative, "Cat", 8, false),
+                (CodeImportForms.Relative, "pets/dog.json", 8, false),
+            ],
+            extract.Imports.Select(import => (import.Form, import.Target, import.Line, import.Fallback)));
+        Assert.Null(extract.Paths);
+        Assert.Null(extract.WithDigests(Text).Problem("json", CodeFileText.Lines(Text).Count));
+    }
+
+    /// <summary>
+    /// The address the top of a file gives as its own (<c>$id</c>) is one file's, however it is written, and what a
+    /// relative reference of it is read from besides the file's folder: a file beside this one first, else the file whose
+    /// own address that makes - which is all a rooted one's and a folder's makes - and never this file itself.
+    /// </summary>
+    [Fact]
+    public void AFilesOwnAddress_IsWhatItsReferencesAreReadFrom_AndWhatItIsImportedBy()
+    {
+        var order = Read("schemas/order.json", """
+            {
+              "$id": "HTTPS://Example.com:443/v1/order.json#",
+              "a": { "$ref": "item.json#/x" },
+              "b": { "$ref": "/common/money.json" },
+              "c": { "$ref": "https://example.com/v1/tax.json#/rate" },
+              "d": { "$ref": "https://EXAMPLE.com/v1/order.json#/a" },
+              "e": { "$ref": "parts/" },
+              "f": { "$ref": "order.json#/b" }
+            }
+            """);
+
+        Assert.Equal([new ExtractAddressRoot("https://example.com/v1/order.json", "order.json") { Whole = true }], order.AddressRoots);
+        Assert.Equal(
+            [
+                (CodeImportForms.Relative, "item.json", 3, false),
+                (CodeImportForms.Address, "https://example.com/v1/item.json", 3, true),
+                (CodeImportForms.Address, "https://example.com/common/money.json", 4, false),
+                (CodeImportForms.Address, "https://example.com/v1/tax.json", 5, false),
+                (CodeImportForms.Address, "https://example.com/v1/parts/", 7, false),
+            ],
+            order.Imports.Select(import => (import.Form, import.Target, import.Line, import.Fallback)));
+        Assert.Equal([new ExtractPath("common/money.json", 4)], order.Paths);
+
+        // An address no relative one is read from is its file's own all the same, and one at no file's top is none.
+        Assert.Equal([new ExtractAddressRoot("urn:shop:order", "order.json") { Whole = true }], Read("a/order.json", """{ "$id": "urn:shop:order", "$ref": "item.json" }""").AddressRoots);
+        Assert.Single(Read("a/order.json", """{ "$id": "urn:shop:order", "$ref": "item.json" }""").Imports);
+        Assert.Empty(Read("a/order.json", """{ "$id": "order.json", "in": { "$id": "https://example.com/in.json" } }""").AddressRoots);
+
+        // The same reference is read from the file's address once, whatever its fragment: its imports share one text.
+        var same = Read("a/order.json", """{ "$id": "https://example.com/v1/order.json", "a": { "$ref": "item.json#/x" }, "b": { "$ref": " item.json#/y" } }""")
+            .Imports.Where(import => import.Form == CodeImportForms.Address).Select(import => import.Target).ToList();
+
+        Assert.Equal(["https://example.com/v1/item.json", "https://example.com/v1/item.json"], same);
+        Assert.Same(same[0], same[1]);
+
+        var linked = CodeGraphLinker.Link(
+        [
+            .. new[]
+            {
+                ("schemas/order.json", order),
+                ("schemas/parts.json", Read("schemas/parts.json", """{ "$id": "https://example.com/v1/parts.json", "$ref": "item.json" }""")),
+                ("shared/thing.json", Read("shared/thing.json", """{ "$id": "https://example.com/v1/item.json" }""")),
+                ("shared/rate.json", Read("shared/rate.json", """{ "$id": "https://example.com/v1/tax.json", "$ref": "thing.json" }""")),
+                ("other/item.json", Read("other/item.json", """{ "$id": "https://example.com/v2/item.json", "$ref": "item.json#/x" }""")),
+            }.Select(file => new CodeGraphFile(file.Item1, "json", file.Item2)),
+        ]);
+
+        Assert.Equal(
+            [
+                ("file:schemas/order.json", "file:shared/thing.json", 3),
+                ("file:schemas/order.json", "file:shared/rate.json", 5),
+                ("file:schemas/parts.json", "file:shared/thing.json", 1),
+                ("file:shared/rate.json", "file:shared/thing.json", 1),
+            ],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).OrderBy(edge => edge.From, StringComparer.Ordinal).ThenBy(edge => edge.Line).Select(edge => (edge.From, edge.To, edge.Line)));
     }
 
     /// <summary>

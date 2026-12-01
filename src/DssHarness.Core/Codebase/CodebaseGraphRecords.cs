@@ -240,9 +240,25 @@ public sealed record CodeGraphSymbolsFile(
 
         foreach (var node in Nodes)
         {
-            if (node is null || string.IsNullOrWhiteSpace(node.Id) || string.IsNullOrWhiteSpace(node.Handle) || node.Paths is not { Count: > 0 })
+            // A set of files names none of them: each is asked of it.
+            if (node is null || string.IsNullOrWhiteSpace(node.Id) || string.IsNullOrWhiteSpace(node.Handle) || node.Paths is null || (node.Paths.Count == 0) != (node.Kind == CodeNodeKinds.Files))
             {
-                return "it holds a node with no id, handle or file";
+                return "it holds a node with no id, handle or file, or a set of files that names one";
+            }
+
+            if ((node.Set is null) == (node.Kind == CodeNodeKinds.Files) || (node.Names is not null && node.Kind != CodeNodeKinds.File))
+            {
+                return $"its node '{node.Id}' is a set of files and says none, or says the files of a set or the names of a file and is neither";
+            }
+
+            if ((node.Set?.Problem() ?? node.Names?.Problem()) is { } wrongly)
+            {
+                return $"its node '{node.Id}': {wrongly}";
+            }
+
+            if (node.Set is { } set && set.Id != node.Id)
+            {
+                return $"its node '{node.Id}' is the set of files '{set.Id}', and a set's node is named by the set";
             }
 
             if (!ids.Add(node.Id))
@@ -255,7 +271,7 @@ public sealed record CodeGraphSymbolsFile(
                 return $"its node '{node.Id}' has the handle '{node.Handle}', which another node has: a handle names one node of its view";
             }
 
-            if (node.Kind != CodeNodeKinds.File && !CodeNodeKinds.Extracted.Contains(node.Kind, StringComparer.Ordinal))
+            if (node.Kind is not (CodeNodeKinds.File or CodeNodeKinds.Files) && !CodeNodeKinds.Extracted.Contains(node.Kind, StringComparer.Ordinal))
             {
                 return $"its node '{node.Id}' is of the kind '{node.Kind}', which no node of a graph is";
             }
@@ -318,7 +334,7 @@ public sealed record CodeGraphSymbolsFile(
                 ? StoredName.Against(node.Id, under, Nodes[under].Id)
                 : new StoredName(node.Id);
 
-            lines.Write(new CodeGraphSymbolLine(id, node.Handle, node.Kind, node.Paths));
+            lines.Write(new CodeGraphSymbolLine(id, node.Handle, node.Kind, node.Paths) { Names = node.Names, Set = node.Set });
         }
 
         foreach (var edge in Edges)
@@ -375,7 +391,7 @@ public sealed record CodeGraphSymbolsFile(
         string IdAt(int place, string what)
             => place >= 0 && place < ids.Length ? ids[place] : throw new JsonException(string.Create(CultureInfo.InvariantCulture, $"{what} names node {place}, and it holds {ids.Length}"));
 
-        var nodes = written.Select((line, at) => new CodeGraphSymbolEntry(ids[at], line.Handle, line.Kind, line.Paths)).ToList();
+        var nodes = written.Select((line, at) => new CodeGraphSymbolEntry(ids[at], line.Handle, line.Kind, line.Paths) { Names = line.Names, Set = line.Set }).ToList();
         var edges = new List<CodeEdge>();
 
         for (var at = 0; at < head.Edges; at++)
@@ -434,7 +450,14 @@ public sealed record CodeGraphSymbolsHead(int Schema, string Graph, int Linker, 
 /// <param name="Handle">Its handle.</param>
 /// <param name="Kind">Its kind.</param>
 /// <param name="Paths">The files that declare it.</param>
-internal sealed record CodeGraphSymbolLine(StoredName Id, string Handle, string Kind, IReadOnlyList<string> Paths);
+internal sealed record CodeGraphSymbolLine(StoredName Id, string Handle, string Kind, IReadOnlyList<string> Paths)
+{
+    /// <summary>The names a file is known by besides its path; <see langword="null"/> where it has none.</summary>
+    public CodeFileNames? Names { get; init; }
+
+    /// <summary>What a set of files holds; <see langword="null"/> for every other node.</summary>
+    public CodeFileSet? Set { get; init; }
+}
 
 /// <summary>One edge of a link result, on a line of its file: each node it joins by its place among the file's nodes.</summary>
 /// <param name="From">The place of the node it leaves.</param>
@@ -458,8 +481,15 @@ internal sealed record CodeGraphSignLine(int Node, IReadOnlyList<string> Signs);
 /// <param name="Id">Its id.</param>
 /// <param name="Handle">Its handle in the base (<see cref="CodeGraphIds.Handles"/>).</param>
 /// <param name="Kind">Its kind.</param>
-/// <param name="Paths">The files that declare it.</param>
-public sealed record CodeGraphSymbolEntry(string Id, string Handle, string Kind, IReadOnlyList<string> Paths);
+/// <param name="Paths">The files that declare it; none of a set of files, which are asked of it.</param>
+public sealed record CodeGraphSymbolEntry(string Id, string Handle, string Kind, IReadOnlyList<string> Paths)
+{
+    /// <summary>The names a file is known by besides its path, where a project gives it some; <see langword="null"/> for every other node.</summary>
+    public CodeFileNames? Names { get; init; }
+
+    /// <summary>What a set of files holds (<see cref="CodeNodeKinds.Files"/>); <see langword="null"/> for every other node.</summary>
+    public CodeFileSet? Set { get; init; }
+}
 
 /// <summary>
 /// One agent's view, <c>views/&lt;agent&gt;.json</c>: what its worktree holds that the base does not - each path whose blob

@@ -1,15 +1,17 @@
 using System.Globalization;
 using System.Text.Json.Serialization;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Repository;
 
 namespace DssHarness.Core.Codebase;
 
 /// <summary>
 /// What an implementation of <see cref="ICodeGraphExtractor"/> makes of one file: language-neutral, the model of the graph
 /// and nothing of any language - its declarations, the scopes they are put in, what the file imports, what an address
-/// means, the references it makes by name, unresolved, and five marks - a prototype, a test, a part of a declaration
-/// another file holds the rest of, generated code and what it cannot bind - of which the linker reads the first three,
-/// without knowing why they were set.
+/// means, the references it makes by name, unresolved, the strings and the paths its code holds and what a project takes
+/// in, and the marks of its declarations - a prototype, a test and what a runner lists it by, a part of a declaration
+/// another file holds the rest of - of generated code and of what it cannot bind, which the core reads without knowing
+/// why they were set.
 /// </summary>
 /// <remarks>
 /// The linker resolves every reference by the same steps for every language - the qualifier's scope, the enclosing
@@ -75,6 +77,27 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// order the file first writes each; <see langword="null"/> where the file holds none.
     /// </summary>
     public IReadOnlyList<ExtractLiteral>? Literals { get; init; }
+
+    /// <summary>
+    /// The paths the file's code makes rather than writes as one string - joined by its language's path calls and its
+    /// operators, begun at the file's own folder, a folder it lists, a pattern it looks for - each as far as the code
+    /// says it: what the files' join reads beside the literals (<see cref="CodeFileJoin"/>). One whose names are all
+    /// values the implementation does not see is not among them. <see langword="null"/> where the code makes none.
+    /// </summary>
+    public IReadOnlyList<ExtractPath>? Paths { get; init; }
+
+    /// <summary>
+    /// What a project file says the project takes in - what it embeds, copies, packs or takes from elsewhere - in its
+    /// order: of those that embed a file the last says by what name, and of those that copy it the last says where.
+    /// <see langword="null"/> where it says none.
+    /// </summary>
+    public IReadOnlyList<ExtractItem>? Items { get; init; }
+
+    /// <summary>
+    /// The language of the file's code, where the fallback knows by its name that it is code no implementation reads: what
+    /// is in it, its tests among it, is nothing the graph can say. <see langword="null"/> for every other file.
+    /// </summary>
+    public string? Unread { get; init; }
 
     /// <summary>
     /// The names an import of the file that takes what it publishes alone makes visible (<see cref="ExtractImport.Published"/>):
@@ -186,6 +209,11 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
                 {
                     return $"its node '{node.Id}' is a test by its type, and '{parent}', which holds it, is no type";
                 }
+
+                if (node is { Listed.ByType: true } && holder.Kind != CodeNodeKinds.Type)
+                {
+                    return $"its node '{node.Id}' is a test only a test type runs, and '{parent}', which holds it, is no type";
+                }
             }
         }
 
@@ -253,6 +281,17 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
                 : null).FirstOrDefault(found => found is not null)
             ?? LinkProblem()
             ?? LiteralProblem(ids, lineCount)
+            ?? (Paths is { Count: 0 } ? "it lists no path its code makes: where there is none, the list is absent" : null)
+            ?? (Paths ?? []).Select(path => path is null ? "it holds a path that is null"
+                : path.Problem(lineCount) is { } wrong ? $"the path '{path.Names}' its code makes: {wrong}"
+                : path.Node is { } holder && !ids.ContainsKey(holder) ? $"the path '{path.Names}' its code makes is made by '{holder}', which it holds no node of"
+                : null).FirstOrDefault(found => found is not null)
+            ?? (Items is { Count: 0 } ? "it lists nothing its project takes in: where there is nothing, the list is absent" : null)
+            ?? (Items ?? []).Select(item => item is null ? "it holds an item that is null"
+                : item.Problem(lineCount) is { } wrong ? $"what its project takes in on line {item.Line.ToString(CultureInfo.InvariantCulture)}: {wrong}"
+                : null).FirstOrDefault(found => found is not null)
+            ?? (Unread is { } unread && string.IsNullOrWhiteSpace(unread) ? "it says its code is in a language nothing reads and not which" : null)
+            ?? (TagsOfTests().Any(tag => string.IsNullOrEmpty(tag.Name)) ? "a tag a test of it carries is empty" : null)
             ?? (Texts().FirstOrDefault(text => !IsWhole(text)) is { } cut ? $"it holds text that is no whole UTF-16, a surrogate cut from its pair: '{cut}'" : null);
     }
 
@@ -414,7 +453,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
 
     /// <summary>
     /// This extract with every field that names a line given the line <paramref name="line"/> gives - each node's first
-    /// and last lines and the line its body begins on, and the line of each import, reference, dynamic mark and literal -
+    /// and last lines and the line its body begins on, and the line of each import, reference, dynamic mark, literal,
+    /// path its code makes and thing its project takes in -
     /// the one way an extract's lines are moved: where a markup file's reader gives embedded code a text of its own whose
     /// lines are not the host's, each written where its pieces need, and says on which of the host's lines each stands.
     /// </summary>
@@ -429,6 +469,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             References = [.. References.Select(reference => reference with { Line = line(reference.Line) })],
             Dynamic = [.. Dynamic.Select(dynamic => dynamic with { Line = line(dynamic.Line) })],
             Literals = Literals is null ? null : [.. Literals.Select(literal => literal with { Places = [.. literal.Places.Select(place => place with { Line = line(place.Line) })] })],
+            Paths = Paths is null ? null : [.. Paths.Select(path => path with { Line = line(path.Line) })],
+            Items = Items is null ? null : [.. Items.Select(item => item with { Line = line(item.Line) })],
         };
     }
 
@@ -436,7 +478,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// This extract with every field that names one of its nodes given the id <paramref name="renamed"/> gives - each
     /// node's id, the id of the node it is declared inside and of each node its name is written onto
     /// (<see cref="ExtractNode.SuffixOf"/>), the node each reference is made from and the node of its own file it names
-    /// (<see cref="CodeQualifierKinds.Own"/>), and the node each literal is held by - so no field is left naming a node by
+    /// (<see cref="CodeQualifierKinds.Own"/>), and the node each literal and each path its code makes is held by - so no field is left naming a node by
     /// an id the extract no longer gives it: the one way an
     /// extract's ids are moved, where a reader gives each node its id once the file is read, where a markup file's reader
     /// tells apart the ids of the code it embeds, and where one node is folded into another.
@@ -460,6 +502,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
                 Qualifier = reference.Qualifier is { Kind: CodeQualifierKinds.Own, Name: { } own } named ? named with { Name = renamed(own) } : reference.Qualifier,
             })],
             Literals = Literals is null ? null : [.. Literals.Select(literal => literal with { Places = [.. literal.Places.Select(place => place.Node is { } node ? place with { Node = renamed(node) } : place)] })],
+            Paths = Paths is null ? null : [.. Paths.Select(path => path.Node is { } node ? path with { Node = renamed(node) } : path)],
         };
     }
 
@@ -557,16 +600,28 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     private IEnumerable<string> Texts()
         => (Nodes ?? []).SelectMany(node => (string?[])[node.Id.ToString(), node.Kind, node.Name, node.Qualified.ToString(), node.Signature, node.SubKind, node.Scope?.ToString(), node.Parent?.ToString(), node.Summary, node.ValueType, node.Extends, node.SeenIn?.ToString(), .. node.Modifiers ?? [], .. node.Exports ?? [], .. (node.SuffixOf ?? []).Select(id => id.ToString()), .. node.Selectors ?? [], .. node.Templates ?? []])
             .Concat((Scopes ?? []).SelectMany(scope => (string?[])[scope.Name.ToString(), scope.Parent?.ToString()]))
-            .Concat((Imports ?? []).SelectMany(import => (string?[])[import.Form, import.Target, import.Prefix, import.Serves, .. import.Show ?? [], .. import.Hide ?? []]))
+            .Concat((Imports ?? []).SelectMany(import => (string?[])[import.Form, import.Target, import.From, import.Prefix, import.Serves, .. import.Show ?? [], .. import.Hide ?? []]))
             .Concat((AddressRoots ?? []).SelectMany(root => (string?[])[root.Prefix, root.Directory]))
             .Concat(Published ?? [])
             .Concat(LayoutRoots ?? [])
             .Concat((References ?? []).SelectMany(reference => (string?[])[reference.From.ToString(), reference.Kind, reference.Name, reference.Qualifier?.Kind, reference.Qualifier?.Name?.ToString()]))
             .Concat((Dynamic ?? []).SelectMany(dynamic => (string?[])[dynamic.Why, dynamic.Kind]))
             .Concat((Literals ?? []).SelectMany(literal => (string?[])[literal.Value, .. (literal.Places ?? []).Select(place => place?.Node?.ToString())]))
+            .Concat((Nodes ?? []).SelectMany(node => node.Listed is { } listed ? (string?[])[.. listed.Frameworks, listed.Name, listed.Title] : []))
+            .Concat(GroupsOfTests().Select(group => group.Name))
+            .Concat(TagsOfTests().Select(tag => tag.Name))
+            .Concat((Paths ?? []).SelectMany(path => (string?[])[path.Names, path.Within, path.Node?.ToString()]))
+            .Concat((Items ?? []).SelectMany(item => (string?[])[.. item.Files, .. item.Except ?? [], item.Seen, item.Embedded]))
             .Append(FolderScope)
             .Append(Generated)
+            .Append(Unread)
             .OfType<string>();
+
+    /// <summary>Each group a test of the extract is in, those around it before it, each once, however many tests are in it.</summary>
+    internal IEnumerable<CodeTestNames<string?>> GroupsOfTests() => CodeTestNames<string?>.Each((Nodes ?? []).Select(node => node?.Listed?.Groups));
+
+    /// <summary>Each tag a test of the extract carries, those it carries before it first, each once, however many tests carry the same ones.</summary>
+    internal IEnumerable<CodeTestNames<string>> TagsOfTests() => CodeTestNames<string>.Each((Nodes ?? []).Select(node => node?.Listed?.Tags));
 
     private static string Lines(ExtractNode node)
         => string.Create(CultureInfo.InvariantCulture, $"{node.Start}-{node.End}");
@@ -647,6 +702,74 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TestBase { get; init; }
+
+    /// <summary>
+    /// What a runner lists it by, where it is a test a runner runs, or is one wherever a type that holds it or is built on
+    /// the one that does is a test type (<see cref="ExtractTest.ByType"/>): how a runner's own listing is matched to it.
+    /// <see langword="null"/> for what only holds tests - a group of them, a type - and for everything that is none.
+    /// </summary>
+    public ExtractTest? Listed { get; init; }
+
+    /// <summary>
+    /// Whether a runner runs no test of the type itself, but only of the types built on it: an abstract class, a trait, a
+    /// generic one no runner fills. Only a type says it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RunsNone { get; init; }
+
+    /// <summary>
+    /// Whether no value is made of the type itself, but only of the types built on it - an abstract class, an interface, a
+    /// trait - or of none at all, as of a static class: what makes values of types it does not name makes none of it.
+    /// Only a type says it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Unmade { get; init; }
+
+    /// <summary>
+    /// Whether what makes or runs what it is declared in runs it too, and not a call of its name alone: a constructor, a
+    /// finalizer, what disposes of a value, and what a test framework runs around a type's, a group's or a file's tests -
+    /// a set-up, a tear-down, a fixture it takes for every test. What changes it changes what it is declared in: its type
+    /// - and where it is the type's own and no value's (<see cref="CodeModifiers.Static"/>), every member of that - its
+    /// group, or, where it is declared in neither, its file.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WithHolder { get; init; }
+
+    /// <summary>
+    /// Whether it is run for a whole project, whatever names it: a module initializer, what a test framework runs once
+    /// around every test of an assembly. What changes it changes the project. A member says it, or a type that is so run.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WithProject { get; init; }
+
+    /// <summary>
+    /// Whether code no reference of the repository names may find it and call or make it: an attribute, an annotation or a
+    /// decorator that hands it on says so - a route, a command, a component a container makes. Not what only describes it
+    /// to its compiler or its reader, nor what marks a test or what a test framework runs with one. A type or a member
+    /// says it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Found { get; init; }
+
+    /// <summary>
+    /// Whether it stands for what its file's top does outside its declarations - a module's, a script's, a program's: what
+    /// loading the file runs, so what changes it changes every file that loads this one - but where what it is declared in
+    /// runs it (<see cref="WithHolder"/>), as a Vue component runs its <c>&lt;script setup&gt;</c>.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Top { get; init; }
+
+    /// <summary>
+    /// Whether it is text that takes the place of its name wherever a file that takes its own in writes it, before that
+    /// code is read - a C or C++ macro - and a place no reference is read from may hold its name too: a conditional, a
+    /// declaration's head. What changes it changes its whole file. Only a member says it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Textual { get; init; }
+
+    /// <summary>Whether a program begins at it - a C or C++ <c>main</c> - which a build may run as a test under a name no source says.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Entry { get; init; }
 
     /// <summary>
     /// The names a type's own marks give a value to in each test it holds and in each test of every type built on it, any number
@@ -791,6 +914,13 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             : MembersByReceiver && Kind != CodeNodeKinds.Type && (Kind != CodeNodeKinds.Member || Extends is null) ? $"its members are reached by a receiver alone, and a node of kind '{Kind}' is no type, nor a member that extends one"
             : Selectors is { } selectors && (selectors.Count == 0 || !selectors.All(IsSelector)) ? "a selector it declares names no element with a dash and no pipe after a bar, or it declares none"
             : Templates is { } templates && (templates.Count == 0 || templates.Any(string.IsNullOrWhiteSpace)) ? "a template it names is empty, or it names none"
+            : Listed is { } test && (Kind != CodeNodeKinds.Member || (test.ByType ? Parent is null : !Test && !TestByType)) ? "it says what a runner lists it by, and it is no member that is a test, nor one a test type runs"
+            : Listed?.Problem() is { } listed ? listed
+            : RunsNone && Kind != CodeNodeKinds.Type ? $"a runner runs no test of it but of the types built on it, and a node of kind '{Kind}' is no type"
+            : Unmade && Kind != CodeNodeKinds.Type ? $"no value is made of it itself, and a node of kind '{Kind}' is no type"
+            : (WithProject || Found) && Kind is not (CodeNodeKinds.Type or CodeNodeKinds.Member) ? $"its project runs it, or code that does not name it may find it, and a node of kind '{Kind}' is neither a type nor a member"
+            : WithHolder && Kind != CodeNodeKinds.Member ? $"what makes or runs what it is declared in runs it, and a node of kind '{Kind}' is no member"
+            : (Top || Textual || Entry) && Kind != CodeNodeKinds.Member ? $"it stands for what its file's top does, it is text that takes its name's place, or a program begins at it, and a node of kind '{Kind}' is no member"
             : Digest is { } digest && !OrchestrationRules.IsDigest(digest) ? "its digest is no SHA-256"
             : null;
 
@@ -835,6 +965,13 @@ public sealed record ExtractScope(QualifiedName Name, bool Open)
 /// <param name="Line">The line it is written on.</param>
 public sealed record ExtractImport(string Form, string Target, int Line)
 {
+    /// <summary>
+    /// The directory, from the file's own, that <see cref="Target"/> is looked for in first, and then in each above it up
+    /// to the tree's root: the import is of the nearest one's, as MSBuild's <c>GetPathOfFileAbove</c> finds one.
+    /// <see langword="null"/> where it names one place. Only an import by a relative path says it.
+    /// </summary>
+    public string? From { get; init; }
+
     /// <summary>
     /// The name the import is reached by, where it has one (<c>as p</c>, an alias): its names are then seen only through it,
     /// and an import of a scope by it is that scope wherever its prefix is written as a type's or a scope's name.
@@ -946,6 +1083,8 @@ public sealed record ExtractImport(string Form, string Target, int Line)
         => !CodeImportForms.All.Contains(Form, StringComparer.Ordinal) ? $"its form is '{Form}', which is none of {string.Join(", ", CodeImportForms.All)}"
             : string.IsNullOrWhiteSpace(Target) ? "it names nothing"
             : !FileExtract.Within(Line, lineCount) ? string.Create(CultureInfo.InvariantCulture, $"it is on line {Line}, outside the file's {lineCount}")
+            : From is { } from && string.IsNullOrWhiteSpace(from) ? "the directory it is looked for from is empty"
+            : From is not null && (Form != CodeImportForms.Relative || Layout) ? "it is looked for in the directories above one, which only a path relative to the file, and no place of a layout, is"
             : Prefix is { } prefix && string.IsNullOrWhiteSpace(prefix) ? "its prefix is empty"
             : Fallback && Form is CodeImportForms.Scope or CodeImportForms.Directory ? "it is of a scope, and stands in for another import: only an import of a file does"
             : Export && Form is CodeImportForms.Scope or CodeImportForms.Directory ? "it is of a scope, and is an export: only an import of a file is exported"
@@ -1217,7 +1356,9 @@ public static class CodeQualifierKinds
     /// (<see cref="ExtractImport.Serves"/>), the nearest directory's first - a conftest.py's, which pytest gives every test under its
     /// directory and no test imports - the first that holds one deciding, exact; and nowhere else, so a fixture a plugin provides
     /// names nothing the repository declares. The node the reference is made from is never what it reaches: a fixture that asks for
-    /// its own name is given the one a level out, which it overrides.
+    /// its own name is given the one a level out, which it overrides. With a name, a language's: a fixture of that language
+    /// by its name, wherever the repository declares one, and nothing else - what a test says it shares by a name alone, as
+    /// xUnit's <c>[Collection("Db")]</c> names the definition of that collection.
     /// </summary>
     public const string Fixture = "fixture";
 
@@ -1233,7 +1374,23 @@ public static class CodeQualifierKinds
 /// the same word in that limit and in every mark of the kind, so an answer says in full of a file the limits its marks show. Every
 /// mark has one, a constant of the reader that makes it: a reader marks nothing its help says no limit of.
 /// </param>
-public sealed record ExtractDynamic(int Line, string Why, string Kind);
+public sealed record ExtractDynamic(int Line, string Why, string Kind)
+{
+    /// <summary>
+    /// Whether what it marks finds or makes declarations while it runs, by their names or by what they are built on -
+    /// reflection, a scan of a program's types - rather than calling something it was handed: the code there may make
+    /// each type built on a type it names.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Reflects { get; init; }
+
+    /// <summary>
+    /// Whether code written there, or from there on, is no part of the extract: a file that stops parsing, a branch of a
+    /// conditional that is not read, code a macro writes. A change of the file may be one of what is not read.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Unread { get; init; }
+}
 
 /// <summary>
 /// One string value a file's literals hold, kept once however many literals of it the file writes, with every place one
@@ -1257,4 +1414,256 @@ public sealed record ExtractLiteralPlace(int Line)
     /// what a file's top does outside its declarations; <see langword="null"/> where none does, and the file's own holds it.
     /// </summary>
     public QualifiedName? Node { get; init; }
+
+    /// <summary>
+    /// Whether its text is part of a path the code makes there (<see cref="FileExtract.Paths"/>) - an argument of a path
+    /// call, an operand joined to others, a pattern a folder is read by - so that it names no file of its own:
+    /// <c>README.md</c> in <c>Path.Combine("docs", "README.md")</c> is never the root's.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Joined { get; init; }
+}
+
+/// <summary>
+/// One path a file's code makes rather than writes as one string: what its language's path calls and its operators join,
+/// what begins at the file's own folder, a folder the code lists, a pattern it looks for. What the code says of it, and
+/// nothing of the tree: the files' join finds what it can mean (<see cref="CodeFileJoin"/>).
+/// </summary>
+/// <param name="Names">
+/// The names the code says, whole, joined by forward separators and cleaned (<see cref="CodeGraphIds.Clean"/>) - those
+/// after a first value the implementation does not see, which may be any folder, and before a later one - a <c>..</c>
+/// kept only where it climbs from where the path begins; <c>.</c> where it says none.
+/// </param>
+/// <param name="Line">The line it begins on.</param>
+public sealed record ExtractPath(string Names, int Line)
+{
+    /// <summary>The id of the node of the extract whose code makes it, as a literal's is (<see cref="ExtractLiteralPlace.Node"/>); <see langword="null"/> for the file's own.</summary>
+    public QualifiedName? Node { get; init; }
+
+    /// <summary>
+    /// Whether it begins at the folder of its own file - JavaScript's <c>__dirname</c>, Python's
+    /// <c>Path(__file__).parent</c>, PHP's <c>__DIR__</c> - and so names one place, and none elsewhere; where not, it
+    /// begins wherever the code runs, or at a value that may be any folder.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Beside { get; init; }
+
+    /// <summary>
+    /// The glob of what is read below the folder <see cref="Names"/> names (<see cref="CodeFileSet.Pattern"/>'s grammar):
+    /// the pattern the code gives, or what follows a value the implementation does not see - <c>**</c> where nothing does.
+    /// <see langword="null"/> where the names are the whole path: a file's, or a folder's, which is every file in it.
+    /// </summary>
+    public string? Within { get; init; }
+
+    /// <summary>What is wrong with it in a file of <paramref name="lineCount"/> lines; <see langword="null"/> where nothing is.</summary>
+    internal string? Problem(int lineCount)
+        => string.IsNullOrEmpty(Names) ? "it has no names: a path that says none is '.'"
+            : Names != CodeGraphIds.Clean(Names) ? "its names are not cleaned"
+            : Within is null && Names.Split('/').All(name => name is "." or "..") ? "it names nothing, and says nothing of what is read where it begins"
+            : Within is { } within && GlobPattern.Problem(within) is { } wrong ? $"what is read below it, '{within}', {wrong}"
+            : !FileExtract.Within(Line, lineCount) ? string.Create(CultureInfo.InvariantCulture, $"it begins on line {Line}, outside the file's {lineCount}")
+            : null;
+}
+
+/// <summary>
+/// Files a project file says its project takes in: what it embeds, copies, packs or takes from elsewhere, by path or by
+/// pattern. The files' join makes the project include them, and gives each the names it is found by where the project
+/// puts it (<see cref="CodeFileNames"/>).
+/// </summary>
+/// <param name="Files">
+/// The files, each a path or a glob relative to the project file's own folder, cleaned (<see cref="CodeGraphIds.Clean"/>),
+/// a <c>..</c> kept only where it climbs above that folder. A path of a folder is every file in it.
+/// </param>
+/// <param name="Line">The line it is written on.</param>
+/// <remarks>
+/// A name it gives each file is a template, its parts in braces filled for each: <c>{dir}</c>, the folders between the
+/// one the glob begins with - its names before the first that holds a wildcard - and the file, each followed by a
+/// separator, and none where it holds no wildcard; <c>{name}</c> and <c>{ext}</c>, the file's
+/// name without its last extension and that extension with its dot; and, in <see cref="Embedded"/>, <c>{path}</c>, where
+/// the project sees the file, and <c>{dotted}</c>, the folders of that, each made an identifier and followed by a dot.
+/// </remarks>
+public sealed record ExtractItem(IReadOnlyList<string> Files, int Line)
+{
+    /// <summary>What is left out of <see cref="Files"/>, each as they are written; <see langword="null"/> where nothing is.</summary>
+    public IReadOnlyList<string>? Except { get; init; }
+
+    /// <summary>
+    /// The template of where, below its own folder, the project sees each file, where it says so - an MSBuild item's
+    /// <c>Link</c>; <see langword="null"/> where it sees it where it stands, and one outside its folder as
+    /// <c>{dir}{name}{ext}</c>.
+    /// </summary>
+    public string? Seen { get; init; }
+
+    /// <summary>Whether the project puts a copy of each file beside what it builds, where it sees it: what code that is run there finds it by.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Copies { get; init; }
+
+    /// <summary>The template of the name the project embeds each file by; <see langword="null"/> where it embeds none.</summary>
+    public string? Embedded { get; init; }
+
+    /// <summary>
+    /// Whether the build makes something of the files, rather than carrying them along for code to read - each
+    /// <c>.proto</c> below a folder - so that they are part of how the project is built, and the project file imports
+    /// them, whichever they are.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Builds { get; init; }
+
+    /// <summary>What is wrong with it in a file of <paramref name="lineCount"/> lines; <see langword="null"/> where nothing is.</summary>
+    internal string? Problem(int lineCount)
+        => Files is not { Count: > 0 } ? "it names no file"
+            : Except is { Count: 0 } ? "it leaves nothing out, and lists what it does"
+            : Files.Concat(Except ?? []).FirstOrDefault(file => string.IsNullOrEmpty(file) || file != CodeGraphIds.Clean(file)) is { } unclean ? $"'{unclean}' is not cleaned"
+            : Files.Concat(Except ?? []).Select(file => (File: file, Wrong: GlobPattern.Problem(Below(file)))).FirstOrDefault(file => file.File != "." && file.Wrong is not null) is ({ } pattern, { } wrong) ? $"'{pattern}' {wrong}"
+            : Seen is { Length: 0 } || Embedded is { Length: 0 } ? "a name it gives each file is empty"
+            : Seen is { } seen && (seen.Contains("{path}", StringComparison.Ordinal) || seen.Contains("{dotted}", StringComparison.Ordinal)) ? "where the project sees a file is told from where it sees it"
+            : !FileExtract.Within(Line, lineCount) ? string.Create(CultureInfo.InvariantCulture, $"it is on line {Line}, outside the file's {lineCount}")
+            : null;
+
+    /// <summary><paramref name="file"/> past the climbs it begins with.</summary>
+    private static string Below(string file)
+    {
+        while (file.StartsWith("../", StringComparison.Ordinal))
+        {
+            file = file[3..];
+        }
+
+        return file;
+    }
+}
+
+/// <summary>
+/// What a runner lists a test by, said by the implementation that reads it in no runner's terms: with the types its node
+/// is declared in, its scope and its lines, all that says which unit of a runner's own listing holds it.
+/// </summary>
+/// <param name="Frameworks">
+/// The framework it is written for (<see cref="CodeTestFrameworks"/>) - each it may be, where the file and what it
+/// imports do not say which; empty where nothing says any.
+/// </param>
+public sealed record ExtractTest(IReadOnlyList<string> Frameworks)
+{
+    /// <summary>
+    /// The names a runner prints before its own besides the types it is declared in, outermost first - the titles of the
+    /// groups around it, a GoogleTest suite, Boost's suites - a <see langword="null"/> where code makes one;
+    /// <see langword="null"/> where there is none. Held with those of every other test in the same groups
+    /// (<see cref="CodeTestNames{T}"/>), however deep they nest.
+    /// </summary>
+    public IReadOnlyList<string?>? Groups
+    {
+        get => _groups;
+        init => _groups = CodeTestNames<string?>.Of(value);
+    }
+
+    private readonly CodeTestNames<string?>? _groups;
+
+    /// <summary>Its own name: a method's or a function's, a macro's argument, the title it is given; <see langword="null"/> where code makes it.</summary>
+    public string? Name { get; init; }
+
+    /// <summary>The title a runner prints in the place of its name, where its marks give it one - a <c>DisplayName</c>; <see langword="null"/> where they give none, or code makes it.</summary>
+    public string? Title { get; init; }
+
+    /// <summary>
+    /// Whether a runner makes several cases of it, each printed by its name and what its framework adds - a theory, a
+    /// <c>parametrize</c>, an <c>each</c>, a data provider, a value- or type-parameterized test.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Cases { get; init; }
+
+    /// <summary>
+    /// Whether only a test type runs it - a type that holds it, or is built on the one that does, and is marked a test or
+    /// is one by its type (<see cref="ExtractNode.Test"/>, <see cref="ExtractNode.TestByType"/>): a <c>test_*</c> method of
+    /// a mixin, a base class's <c>[TestMethod]</c>. Where not, every such type runs it, but for one a runner runs none of
+    /// (<see cref="ExtractNode.RunsNone"/>).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ByType { get; init; }
+
+    /// <summary>
+    /// The tags it carries, as its framework names them, where a filter may need them to name it - those of what holds it
+    /// first; <see langword="null"/> where it carries none. Held, as <see cref="Groups"/> are, with those of every other
+    /// test that carries the same ones.
+    /// </summary>
+    public IReadOnlyList<string>? Tags
+    {
+        get => _tags;
+        init => _tags = CodeTestNames<string>.Of(value);
+    }
+
+    private readonly CodeTestNames<string>? _tags;
+
+    /// <summary>What is wrong with it, but for its groups and its tags, which are its whole extract's; <see langword="null"/> where nothing is.</summary>
+    internal string? Problem()
+        => Frameworks is null || Frameworks.FirstOrDefault(framework => !CodeTestFrameworks.All.Contains(framework, StringComparer.Ordinal)) is not null ? $"the frameworks a runner lists it by are not all ones of {string.Join(", ", CodeTestFrameworks.All)}"
+            : Name is { Length: 0 } || Title is { Length: 0 } ? "a name a runner lists it by is empty"
+            : null;
+}
+
+/// <summary>
+/// The test frameworks an implementation reads tests of: the one vocabulary a test says its own by
+/// (<see cref="ExtractTest.Frameworks"/>), and a runner's strategy reads.
+/// </summary>
+public static class CodeTestFrameworks
+{
+    /// <summary>xUnit, of .NET.</summary>
+    public const string XUnit = "xunit";
+
+    /// <summary>NUnit, of .NET.</summary>
+    public const string NUnit = "nunit";
+
+    /// <summary>MSTest, of .NET.</summary>
+    public const string MSTest = "mstest";
+
+    /// <summary>GoogleTest, of C++.</summary>
+    public const string GoogleTest = "googletest";
+
+    /// <summary>Catch2, of C++.</summary>
+    public const string Catch2 = "catch2";
+
+    /// <summary>doctest, of C++.</summary>
+    public const string Doctest = "doctest";
+
+    /// <summary>Boost.Test, of C++.</summary>
+    public const string Boost = "boost";
+
+    /// <summary>Jest, of JavaScript and TypeScript.</summary>
+    public const string Jest = "jest";
+
+    /// <summary>Vitest, of JavaScript and TypeScript.</summary>
+    public const string Vitest = "vitest";
+
+    /// <summary>Playwright Test, of JavaScript and TypeScript.</summary>
+    public const string Playwright = "playwright";
+
+    /// <summary>Mocha, of JavaScript and TypeScript.</summary>
+    public const string Mocha = "mocha";
+
+    /// <summary>Jasmine, of JavaScript and TypeScript.</summary>
+    public const string Jasmine = "jasmine";
+
+    /// <summary>Node's own runner, <c>node:test</c>.</summary>
+    public const string Node = "node";
+
+    /// <summary>Cypress, of JavaScript and TypeScript.</summary>
+    public const string Cypress = "cypress";
+
+    /// <summary>Dart's <c>package:test</c>, and Flutter's on it.</summary>
+    public const string Dart = "dart";
+
+    /// <summary>PHPUnit.</summary>
+    public const string PhpUnit = "phpunit";
+
+    /// <summary>Pest, of PHP.</summary>
+    public const string Pest = "pest";
+
+    /// <summary>pytest, of Python.</summary>
+    public const string Pytest = "pytest";
+
+    /// <summary>Python's own unittest.</summary>
+    public const string Unittest = "unittest";
+
+    /// <summary>Every framework a test may say is its own.</summary>
+    public static IReadOnlyList<string> All { get; } =
+    [
+        XUnit, NUnit, MSTest, GoogleTest, Catch2, Doctest, Boost, Jest, Vitest, Playwright, Mocha, Jasmine, Node, Cypress, Dart, PhpUnit, Pest, Pytest, Unittest,
+    ];
 }

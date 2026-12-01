@@ -41,6 +41,13 @@ public interface ICodeGraphExtractor
     /// </summary>
     bool Outlines { get; }
 
+    /// <summary>
+    /// The implementations, by name, whose projects build its files by standing above them: of each, the nearest above a
+    /// file is the file's. Empty where no implementation reads what builds its files, which are then of the projects that
+    /// take them in alone; <see langword="null"/> where a file it reads may be any project's, as data may.
+    /// </summary>
+    IReadOnlyList<string>? BuiltBy => null;
+
     /// <summary>What it reads, and what it does not see, as <c>help codebase-graph-languages</c> says them for it.</summary>
     CodeGraphExtractorHelp Help { get; }
 

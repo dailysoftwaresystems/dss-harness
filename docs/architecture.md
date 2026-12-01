@@ -120,7 +120,10 @@ console or `IHarnessOutput`; and nothing in them branches on the operating syste
   is ever made again - so the answer a key keeps does not depend on which key of it is asked first, and the work is
   linear in the makings and the reads, however deep the cycles nest;
   a chain followed to its end or its first revisit (`Chain`); a step repeated until it says it is done or its state
-  repeats, which is told as a cycle (`Fixpoint`); and a recursion moved onto a thread of a larger stack where the stack
+  repeats, which is told as a cycle (`Fixpoint`); the strongly connected sets of a graph, each told after every one it
+  leads to, on a stack of its own, so what a node comes to is found from what those it leads to did (`Components`); a
+  place found among things in order, few of them asked (`Bisect`); and a recursion moved onto a thread of a larger stack
+  where the stack
   runs short - our own at each level (`DeepCalls.Run`), a library's we do not own on a thread whose stack holds the depth
   it was measured to need (`DeepCalls.RunSized`). A walk is linear in what is true, cycles included, and no depth, count
   or visit budget ends one; a .NET thread's stack is an `int` count of bytes, the runtime's fact, and a depth past it is
@@ -5985,8 +5988,8 @@ A run's `graphify-codebase` step keeps a map of the repository under the run's `
 tree lists is a node, every declaration an implementation reads is one, and the directed edges between them each say how
 sure they are (`exact`, `unique`, `candidates`). Nothing of it names a language. Everything that reads a file's contents
 is an implementation of one contract, `ICodeGraphExtractor` - its `Language`, its `Version`, its `Claims`, whether it
-`Outlines` its files rather than reading a language's declarations, a pure `Extract` and its `Help` - which answers a
-language-neutral `FileExtract`: nodes - a value's type (`ValueType`), the type an extension extends (`Extends`), the
+`Outlines` its files rather than reading a language's declarations, whose projects build them (`BuiltBy`), a pure
+`Extract` and its `Help` - which answers a language-neutral `FileExtract`: nodes - a value's type (`ValueType`), the type an extension extends (`Extends`), the
 scope whose declarations alone see it (`SeenIn`), the element selectors a component is named by (`Selectors`), the
 files that are its templates (`Templates`) and whether its members are reached from their own code by a receiver alone and
 never by a name written alone (`MembersByReceiver`: a name such members' code writes by itself is looked for past the scope
@@ -6060,6 +6063,105 @@ repository declares is the common case and counts nowhere: a use is recall, neve
 member of any arity or a type (the same steps as a call), and `query-codebase-graph`'s `node` answers a node's `users`
 and `uses` groups beside its callers and callees.
 
+Files are nodes of that walk too, in every language, by one join of the linker and none of a reader's (`CodeFileJoin`):
+`reads`, from the node whose code names a file to it, and `includes`, from a project to each file it takes in. A reader
+says what its file says and nothing of the tree, with no parse of its own for it: where a literal it keeps is part of a
+path, and so names no file of its own (`ExtractLiteralPlace.Joined`: the `README.md` of
+`Path.Combine("docs", "README.md")` is never the root's); each path its code makes (`FileExtract.Paths`, `ExtractPath`:
+what the language's path calls and operators join, what begins at the file's own directory - `Beside` - and what is
+read below one, a directory listed or a glob looked for - `Within`); and what a project takes in (`FileExtract.Items`,
+`ExtractItem`: by name or by glob, less what it leaves out, where the project sees each file - `Seen` - whether it puts
+a copy of it there beside what it builds - `Copies` - the name it embeds it by - `Embedded` - and whether the build
+makes something of it - `Builds` - which the project's file then imports). A path is worked out as text one way for
+every language (`PathText`), a value the reader does not see one mark in it and the file's own directory another: the
+first is any directory before the first name said, any names between two, and the rest of a name or any file after the
+last. C#'s reader works it out from the compiler's syntax (`CSharpPaths`), and every scanned reader from the tokens it
+reads anyway, by its language's rules in names alone (`ScanPaths`, `ScanPathRules`): from each string the widest
+expression around it that only makes a path, worked out once and on a stack of its own. No path is followed through a
+variable, a constant or a helper's parameter, which are values not seen.
+
+A path is looked for where its code may run: its file's directory, each directory above it that holds a project - one
+that only names others, a solution, is none - and the tree's root, a copy a project makes standing in that project's
+directory; and, as the end of a longer path, below the nearest project. Only where none of those holds it, it is looked
+for anywhere in the tree. One thing found is `unique`, each of several `candidates`; what begins at its own file's
+directory is looked for there alone, `exact`; and what the tree does not hold is no edge and no sign. What a string
+means follows from how it is written, never from a list of names too common to count, and nothing is dropped for how
+much it matches: a file is named by its whole name, in its own case, with either separator and whatever directories it
+says; a directory, which stands for everything in it, only where a separator says the string is one (`data/`,
+`./data`, `lib/data`) or the code joins or lists it - one name alone only where the code runs from, since every `src`
+of a tree is called so; no name at all (`.`, `..`) reads nothing but a glob given with it, which must hold a character
+that tells one name from another but at the file's own directory; and a name files are embedded by is read whole
+(`App.Texts.a.json`), by an ending of two names or more, or, where the string ends with its separator, by what it
+begins. A file is found where a project copies it as though it stood there, and by the name it is embedded by, the last
+item that says either deciding, as a build reads them; both are kept on its node (`CodeFileNames`).
+
+Several files one string may mean, those copied to one path, a directory's, a glob's and those embedded by names that
+begin or end alike are one node, a set of files (`CodeNodeKinds.Files`, `CodeFileSet`), named by what it holds less what
+of that is left out (`CodeFilesLeft`), and keeping none of its files: a file is asked which sets hold it, by its path,
+its copies and the names it is embedded by, found by the folder each pattern begins with and the names it goes on with
+(`CodeFileSets`), and a set which files it holds among those its pattern may match, by the last name it says, the folder
+it begins with or the text an embedded name begins or ends with (`CodeFilesSeen`). So a file added to a directory
+something reads, or gone from it, is in what reads it - a removed path is asked as a held one is - and the edges grow
+with the code and never with what it reads: a thousand readers of a directory of a thousand files are a thousand edges.
+An answer goes through a set and never names one (`CodebaseGraphQueries.Steps`), and a walk of many nodes takes it as
+one node, an edge to it from each file and one on to each reader, found by their kind (`StepsBySet`). The join is made
+whole at every link, as the keys' is, so a file added or taken away joins everything that could name it while no file is
+read and no reference found again. Each lookup is by a name, through an index of the endings of the tree's paths made
+once, as it is asked for, so the join costs what the paths and the strings do, however many files one name has; a
+project's glob is matched against the files below where it begins, once for each item. Rejected: an edge for each file
+and reader; no edge for a string that matches too much; a plain string with a `*` in it as a glob; a path followed
+through constants and helpers; and every string of a data file. What remains unseen each reader's help names -
+`computed-paths`, a library's own listings and globs (`other-patterns`), the directories and pages a framework serves
+files by - and one thing is wider than the code: a text that names a directory and goes on to a value not seen, as
+`"docs/a.md says " + x` does, reads everything below that directory.
+
+A test says what a runner lists it by (`ExtractNode.Listed`, `ExtractTest`), in no runner's terms: the framework it is
+written for - each it may be where the file and its imports do not say, none where nothing says any
+(`CodeTestFrameworks`) - the names of the groups around it, outermost first, its own name, the title printed in its
+place, whether a runner makes several cases of it, whether only a test type runs it (`ByType`: a mixin's `test_*`
+method, a base's `[TestMethod]`) and its tags, a name code makes left out, or null among the groups; its groups, and its
+tags, are each held as the last of them after those before it, so once however many tests share them (`CodeTestNames`),
+in memory and in the record. With the types it is declared in, its scope and its lines that is all that says which unit
+of a runner's own listing holds it. A test a base type declares is each type's that runs it, whatever file declares
+either, but one a runner runs none of (`RunsNone`: an abstract type, an open generic one). C#'s are xUnit's, NUnit's and
+MSTest's, by their attributes and the file's usings - an attribute of the repository's own whose name ends in `Test` any
+framework's until those narrow it - with what a collection, a fixture or a data source names linked to it, a collection
+by its name in quotes or by the constant that holds it. C++'s are GoogleTest's, Catch2's, doctest's and Boost.Test's,
+each macro's test in its fixture's scope, which it makes, using the suites it is in and - by its suite's name, whatever
+file holds it - what `INSTANTIATE_TEST_SUITE_P` and its like give it; a name several frameworks share (`TEST_CASE`) is
+told by what the file includes, then by what only one of them has, then by its arguments, and else is each's it may be,
+with no name where each prints another (a `SCENARIO`); a test registered by a call is a test of its own that calls the
+function; and a `SECTION` is its test's. JavaScript's and TypeScript's are those of Jest, Vitest, Playwright, Mocha,
+Jasmine, Node and Cypress, by the import that binds the name, else each framework that gives a file of that name and
+those signs the name; Dart's `test`, `testWidgets` and `group`, with `main` of a test file the test that is the whole of
+it; PHP's are PHPUnit's methods, by name, attribute or annotation, with their providers and dependencies called, and
+Pest's calls with their datasets and what `Pest.php` does; and Python's are pytest's and unittest's, a function or class
+only pytest collects pytest's alone. The graph reads no CMake: a test of ctest is a program, and the programs a change
+reaches are told by where they begin (`Entry`, below).
+
+What runs a declaration besides what names it, and what may find it with no name, each reader marks, so that a test run
+can be told what a change affects (`CodebaseAffected`, below) with no language known there. `WithHolder`: what makes or
+runs what it is declared in runs it - a constructor, a fixture's set-up, what a framework runs around a group's tests,
+an initializer of a value's own field or property, every name a Python class's body binds, a Dart `@override` member, a
+Vue component's `<script setup>`, which is run as the component is made and never as its file is loaded. `Unmade`: no
+value is made of a type itself, an abstract or a static one, whether or not it is one of tests. `WithProject`: its
+project's tests are run with it - an assembly's fixture or attribute, a module initializer, a GoogleTest environment.
+`Top`: it stands for what its file's top does, run where the file is loaded - JavaScript's and Python's `(module)`,
+PHP's `(script)`, a sheet's `(sheet)`, C#'s `<Main>$`, which is a member of the `Program` the compiler makes of those
+statements unless the file declares that itself, so `WebApplicationFactory<Program>` reaches them. `Textual`: text that
+takes its name's place, a C or C++ macro. `Entry`: a program begins at it, a C or C++ `main`, named by its file's path
+so that two programs' are two nodes. `Found`: code that does not name it may find it - an attribute, a decorator or an
+annotation hands it over, but one that only describes it; a view or a page a framework finds by where it stands. A
+dynamic mark says whether the code there finds declarations as it runs (`Reflects`: reflection, `eval`, a member by a
+computed name) and whether it stands for text nothing read (`Unread`), and a file whose code is in a language no
+implementation reads says which (`FileExtract.Unread`: `listed`'s scripts, queries, templates, schemas, grammars, build
+files and the locks of Go and Cargo, never a document or data). A member kept to its type is `private`, its type's own
+`static`, a constant `const`, in those words in every language that has them (`CodeModifiers`). And an implementation
+says which others' projects build its files (`BuiltBy`): a file is of the nearest above it of each - `msbuild`'s for C#
+and Razor, `npm`'s and `tsconfig`'s for JavaScript, TypeScript and Vue, `pubspec`'s, `composer`'s and `pyproject`'s for
+theirs, none for C and C++, whose builds nothing reads, and every kind's for data and documents - and of each project
+that takes it in, wherever it stands.
+
 The data a repository's code is configured by is read too, every data file's nodes made by one owner (`DataNodes`):
 a key a member node of SubKind `key`, an element one of SubKind `element`, a container a section inside the section that
 holds it - every one the file holds, however many and however deep, walked on a stack of the walk's own and never by
@@ -6078,32 +6180,42 @@ writing its keys' paths through the owner.
 `json` (`.json`, `.jsonc`, `.json5`, the named manifests keeping their own extractors) and `yaml` (`.yml`, `.yaml`, but
 `pubspec.yaml`) each make every scalar key anywhere in the file a key named by its path, its value as its summary, and
 each member that holds others a section over its lines. JSON is read on a stack of the reader's own however deep it
-nests (`JsonOutline`), stops where its reader does, nothing of the file read, and reads a `$schema` or `$ref` naming
-another file by a relative path - its `#` pointer left out - as an import of it. YAML reads what it repeats by reference
+nests (`JsonOutline`), stops where its reader does, nothing of the file read, and reads each reference
+to another file its formats make - `$ref`, `$dynamicRef`, `$schema`, `$include`, `extends`, `externalValue`,
+`operationRef`, a discriminator's mapping (`DataReferences`, YAML's too) - by a relative path, its `#` pointer left out,
+as an import of it. YAML reads what it repeats by reference
 once, where it is written (`YamlReading.Written` keeps an alias as the node its anchor names, never that node again): an
 alias is a key whose value is the alias, with a reference to the node its anchor names (`CodeQualifierKinds.Own`, a
 node of the file's own by its id, which the linker makes a `uses` edge of `exact`); a merge key is no key of its own,
-its mapping a reference to each mapping it merges, in order - one or a list, a mapping merged twice in one merged once -
-and a mapping written in the merge key's place is read there, at `<<`. So aliases that repeat one another, or one wide
+its mapping a reference to each mapping it merges, in order - one or a list, a mapping merged twice in one merged once,
+and a list an alias names one reference, itself one to each mapping in it, once for all that merge it - and a mapping
+written in the merge key's place is read there, at `<<`. So aliases that repeat one another, or one wide
 anchor aliased a hundred thousand times, are as many nodes as the file writes, and a workflow's jobs and steps are read
 once each however many aliases and merges reach them. YAML makes each document of a file of several a section by its
-place (`[0]`), names a GitHub Actions workflow's steps by their `name:` (else `step` and its place), reads a step's
+place (`[0]`), names a GitHub Actions workflow's steps by the text each writes itself as its `name:`, on one line (else `step` and its
+place), reads a step's
 local `uses:` as an import of its `action.yml` and a job's as an import of the workflow file it names, each `uses:` once
-on the line it is written on, and keeps what it read before the place it stops reading, marked. An empty JSON or YAML
-file, or one of comments alone, is no stop. `xml` (`.xml`, `.config`, `.props`, `.targets`, `.resx`, `.xaml`, `.manifest`, `.nuspec`, but the MSBuild projects
-and solutions `msbuild` keeps) reads every element however deep, makes its root a section, an element with an id-like
+on the line it is written on, reads what its other formats name so too - an include tag, a schema comment, and the files
+Kustomize, Helm, GitLab, Compose, Azure Pipelines, Ansible and Symfony say where each says them (`YamlReferences`) -
+and keeps what it read before the place it stops reading, marked. An empty JSON or YAML
+file, or one of comments alone, is no stop. `xml` (`.xml`, `.config`, `.props`, `.targets`, `.resx`, `.xaml`, `.axaml`, `.manifest`, `.nuspec`, `.xsd`, `.xsl`,
+`.xslt`, `.rng`, `.wsdl`, `.wxs`, `.wxi`, but the MSBuild projects and solutions `msbuild` keeps) reads every element however deep, makes its root a section, an element with an id-like
 attribute (`name`, `key`, `id`, `x:Name`) an element named by its path and that attribute - the path told only where a
 node is named by it, so elements that name nothing cost no more than their reading - and keys of a `.resx`'s
 `data name=`, of a `.props` or `.targets`'s `PropertyGroup` children and of a `.config`'s `appSettings` `<add key>` and
 `connectionStrings` `<add name>` (`appSettings.Timeout`, `connectionStrings.Main`,
 `appSettings["Serilog.MinimumLevel"]`, the value or connection string the
-summary), a `.props` or `.targets`'s `Import Project` an import of the file it names. A `.xaml` view's elements it names
+summary), and reads the files its formats name (`XmlReferences`: XInclude, a schema's, a stylesheet's, a WSDL's and a
+RELAX NG grammar's imports, a `.config`'s and a phpunit.xml's files, a `.resx`'s, a `.nuspec`'s and WiX's, a view's
+addresses, and those a refused DTD names, which are never opened); a `.props` or `.targets` gives what an MSBuild
+project does of its imports and items, at the lines it says them. A `.xaml` view's elements it names
 by `x:Name` are fields of its `x:Class` type, of the element's type, as the build generates them, so the code-behind
 reaches one by the field's name as it reaches a field of its own. An MSBuild project's own `PropertyGroup` properties
 are keys of the project's alone, in a closed scope no other file sees, and a `$(Name)` its attribute or element text
 writes - a comment never - is a `uses` of the property it reads (the `key` qualifier): the project's own of that name -
-those declared before it, where it is read as properties are, in a `PropertyGroup` or an `Import`, every one where it
-is read once all are - else the key of that name an XML file declares. A key, an element and every node a style sheet declares - a rule, a keyframes, a mixin, a
+the last declared before it under no condition and each after that one, where it is read as properties are, in a
+`PropertyGroup` or an `Import`, every one where it is read once all are - else the key of that name an XML file
+declares. A key, an element and every node a style sheet declares - a rule, a keyframes, a mixin, a
 function, a font face, a variable, each of a kind within a kind `CodeSubKinds` owns and no code's kind is spelt as -
 are reached only by a reference that says it names one - a `key` qualifier, a `selector` qualifier, a style sheet's
 `style-variable`, `style-mixin`, `style-function`, `keyframes` or `font-face` qualifier (`CodeSubKinds.ReachedBy`), a
@@ -6165,9 +6277,14 @@ fails on as it does on any file not read - never the end of a sync. Each impleme
 from one kit, `CodeGraphExtractorContractTests<T>`, whose checks (`CodeGraphContract`, each shown red on an
 implementation that breaks it) hold it to fixtures for each claim, determinism whatever the line endings, answers alike
 from many threads, a sound model, tolerance of any cut of a fixture, pure content tests that never both say yes with
-another's, the same answer read over a file in blocks of three characters as from its string, the
-extracts stored with the tests for its version (`fixtures/codebase-graph/<language>/v<version>/`,
-written where missing with `DSSHARNESS_STORE_EXTRACTS=1`), and the edges its fixtures name through the linker. The saving
+another's, the same answer read over a file in blocks of three characters as from its string, each test that holds no other to
+saying what a runner lists it by, the extracts stored with the tests for its version (`fixtures/codebase-graph/<language>/v<version>/`,
+written where missing with `DSSHARNESS_STORE_EXTRACTS=1`), and the edges its fixtures name through the linker. A test
+over the registry (`CodebaseAffectedFixtureTests`) holds every implementation to a fixture of its own
+(`AffectedFixture`) as well: a file of its kind that a test reads by its path, through a helper, by its folder and by a
+glob, and what its own language or format says that leads from a file to a test - the same four in code, a file
+embedded where it can embed one, a link, what a project takes in, copies and is built with - each changed, added and
+taken out, selecting that test, no other, and no doubt. The saving
 itself is measured (`CodebaseGraphServingTests`) over nine fixture repositories under `fixtures/codebase-graph/serving/` - C#,
 C and Dart, and one each of HTML, CSS and TypeScript, of Vue, of Angular, of Razor and Blazor, of JSON, YAML and XML read by C#, of Python
 - each with its `tasks.json`, the declarations a task's reference answer needs, and its `sites.json`, the data a site task
@@ -6206,14 +6323,15 @@ text nested any depth is read whole and none nests a reader past its stack; and 
 once the file is read - a declaration with a body before one without, so a prototype never takes its definition's id -
 with a namespace's parts in one file one node. `ScannedText.AngleEnd` and `ScanCalls.TypeArgumentsStart` find a list of
 type arguments' end and its start from either bracket, alike for every language that writes them. A language's reader
-(C and C++ share `CFamilyReading`; Dart's is `DartReading`, over `DartLexer`) says what a declaration, a scope and an
-import are. Dart's lexer keeps a string whole with every interpolation it holds and says where each `${...}` holds
+(C and C++ share `CFamilyReading`, the test macros of each framework in one table, `CFamilyTests`; Dart's is
+`DartReading`, over `DartLexer`) says what a declaration, a scope and an import are. Dart's lexer keeps a string whole with every interpolation it holds and says where each `${...}` holds
 code - through `ScanLexing.LiteralStack`, the one stack of what a literal's reading is in, JavaScript's and PHP's lexers'
 too, which passes over that code's comments by its language's rules and holds its braces alike for each
 (`LiteralStack.Past`) - which the reader scans as a text of its own; its reader puts a library's declarations - its
 file's and its parts' - in one open scope named by the library's path, keeps each private name to it (`SeenIn`), has a part share its
-library's imports (`Shares`), and reads a test framework's `test`, `testWidgets` and `group` calls in a test file as test
-nodes. Any name but a reserved word's may name a member - `of`, `show`, `get` - and a member's call is one whatever its
+library's imports (`Shares`), and reads a test framework's `test`, `testWidgets` and `group` calls in a test file - and those a file takes from a
+framework it imports - as test nodes, `main` of a test file as the test that is the whole of it, which names the
+`testExecutable` of the nearest `flutter_test_config.dart` above it. Any name but a reserved word's may name a member - `of`, `show`, `get` - and a member's call is one whatever its
 name spells after the receiver's dot (`x.when(...)`); a call's arity counts no comma that ends its arguments, where
 the language lets one (`ScanCallRules.TrailingComma`), and no comma of a type's arguments a literal's list or a type
 test holds. Declarations, interpolations, test groups, JSX elements, a list of type arguments of
@@ -6335,6 +6453,24 @@ its element; and each name it reads by itself a `this` reference, which the link
 template's file its template, where the template declares no type of its own (the `Templates` key of a link: a
 component that names, renames or drops a template file makes that file's references found again). A template's text is
 held by the innermost section around it, as a page's is.
+
+What a project is built and tested with, and what it takes in, every project's reader says by one owner
+(`ProjectFiles`). The first are imports that show nothing (`Show = []`), so a file the tree lacks is neither an edge nor
+a sign: those the project names - an MSBuild `Import`, and one that looks for its file upwards (`GetPathOfFileAbove`) of
+the nearest alone (`ExtractImport.From`), the settings its properties name (`RunSettingsFilePath`), each file its items
+name by path that the build makes something of; a package's test set-up; a `tsconfig`'s `extends` - and those its tools
+look for by names of their own, beside it and in each directory above it, every level an import of its own, since a tool
+often reads the outer ones too: lock files, runners' configurations, `Directory.Build.props` (`MsbuildItems`,
+`NpmTools`, `PackageTools`, `PyprojectFiles`) - never the project's own code or data, nor what only checks, formats or
+measures its code. The second are its items. MSBuild's are worked out as the build does (`MsbuildItems`), once every
+property is read: `Include`, `Exclude`, `Update` and `Remove` in their order, where each file is copied (`Link`,
+`LinkBase`, `TargetPath`), the name it is embedded by (`LogicalName`, or the default one), and the one kind of file the
+SDK takes in by itself that is found by another name than where it stands - a `.resx`, under the name a
+`ResourceManager` is given, with no `.resources`; code, views and a web project's content below the project need no
+item, for they are found where they stand. npm's are its `files`, pubspec's its assets and fonts by the keys code finds
+them by, Python's its package data, Composer's what it loads and packs, and a `tsconfig`'s its `files` and `include`. A
+solution (`CodeSubKinds.Solution`) is a project that only names others.
+
 `npm`, over `JsonOutline` (the reader of a project file's
 JSON, which keeps the line each value begins on as the core counts lines and says where and why a file is no object),
 names a package by its name, refers to each package it depends on, and declares its address roots: its name alone each
@@ -6377,8 +6513,11 @@ qualifier and `parent::` a `base` one. `require` and `include` of a path the cod
 its code read, as a call through a variable or of a value the code computes, `call_user_func` and `eval` are. A class
 that extends a `TestCase`, or is named for a test and extends one, is a test class, its public `test...` methods tests,
 and its methods - or a trait's - marked `#[Test]` or `@test`; in a file under
-`tests/` or `test/` Pest's `test`, `it` and `describe` calls are test nodes; and the code of a file's top is its `(script)`
-node's. `composer`, over `PackageManifest` - the one reader of a package manager's JSON manifest, `npm`'s too - names a
+`tests/` or `test/` Pest's `test`, `it`, `todo`, `arch` and `describe` calls are test nodes, with what is chained on
+them, each referring to its datasets - a dataset found by its name wherever it is declared - and to the tops of the
+`Pest.php`, `Helpers.php` and `Expectations.php` above it; a data provider and a test it depends on are called by the
+PHPUnit test that names them; an inclusion of a text alone is tried beside its file, then as the end of a path; and the
+code of a file's top is its `(script)` node's. `composer`, over `PackageManifest` - the one reader of a package manager's JSON manifest, `npm`'s too - names a
 package by its name and refers to each package its `require` and `require-dev` name, a name with no `/` - PHP's
 platform's: `php`, `ext-*`, `lib-*`, `composer-plugin-api` - none; it declares no address root, since a class is found by
 its namespace.
@@ -6409,7 +6548,9 @@ costs its lines once. `async for`, `async with` and `match` head compound statem
 `type` are soft keywords, names wherever they head no statement of their own. The module is a namespace named by its dotted
 path - `pkg/sub/mod.py` is `pkg.sub.mod`, an
 `__init__.py` its directory's package - one open scope that every name it declares is reachable from and that its own
-top-level code is looked up in. A class is a type and a scope; a function's body is a closed scope under the function's
+top-level code is looked up in, the code of a member of its own over the file's lines, `(module)`, where that names
+anything. Each file imports the `__init__.py` of its package, and each a runner collects, with each `conftest.py`, every
+`conftest.py` above it - on its first line, by a prefix no code writes - since Python and pytest run those first. A class is a type and a scope; a function's body is a closed scope under the function's
 qualified name, whose parent is the function or the module around it and never a class, as Python looks a body's names up -
 what it declares is held by the function as its `Parent` and named under it. What a function's or a class's head runs where it
 is defined - its decorators, bases, annotations and defaults, the fixtures its parameters name - is made around it
@@ -6543,7 +6684,10 @@ prefix is standing for that import, written as a value or before a type's name -
 `tests` and `partOf` from the `implements` edges and the marks - a declaration marked a test by its type a test where a
 type tests are built on is among the bases its type is built on, along the `inherits` and `mixesIn` edges any number of
 levels up and through types no file marks, each type walked once - and the keys' join from the literals and the fields
-and properties that name a key. A type is looked in before its bases and its bases a level at a
+and properties that name a key, and the files' join (above). A `fixture` qualifier that names a language reaches every
+fixture of the name of that language wherever it is declared, `exact` - what a C# test's collection, a C++ suite's
+cases and a Pest dataset are shared by; one that names none is looked for as pytest looks, through the imports that
+serve fixtures, each serving those it lets through alone. A type is looked in before its bases and its bases a level at a
 time, each level nearest first, the first rank that holds the name deciding with all it holds: the mixins each type of
 the level names, a rank each, the last first - each applied over what comes before it - then one rank of everything
 the level's types inherit and implement, a mixin's own inherited bases (what a Dart mixin is declared `on`) not followed
@@ -6657,9 +6801,13 @@ following it where its id is told apart or it is folded into one of the host's (
 landmark (`main`, `nav`, `header`, `footer`, `aside`, `article`, `section`) and each element with an `id` a `section`
 from its start tag to its end tag, a `<template>`'s content among them, and the `body` one that holds what no other
 does - named by its id where it has one, the node every reference made outside a section is made from; a custom
-element (`<my-widget>`) an `instantiates` of a component of that name; a `script src`, `link href`, `img src` and
-`a href` naming a local file by a relative path - one that climbs among them - an import of it (`HtmlExtractor.Local`,
-the one reading of what a markup's `src` or `href` names); an `on*=` attribute the body of the function HTML makes of
+element (`<my-widget>`) an `instantiates` of a component of that name; each attribute by which HTML
+or SVG names a file (`MarkupAddresses`, the one table of them, for a page, a Vue template, Razor's markup and the HTML
+in a Markdown document), an address a `style` attribute holds and an import map's files an import of the file a
+relative address names, and everything in a directory where a page's link or frame names one, each read the one way an
+address is (`FileAddress`: its query and fragment taken off, its escapes read, nothing of one with a scheme) and kept
+as what is known of where it begins says (`FileLinks`) - one at a root only a server or a build knows a path that may
+begin anywhere, and only where it has a file's extension; an `on*=` attribute the body of the function HTML makes of
 it, given `event`, read by the JavaScript reader - `return validate(this)` a call of `validate`, `go` alone a use;
 each inline `<script>` of JavaScript read by the JavaScript reader as a program of its own, from where its
 start tag ends - a module where its type is `module`, and one of another type, a template a framework reads, no code -
@@ -6669,7 +6817,11 @@ a page holds leave out a script's and a style's raw text (`MarkupText.Texts`, on
 as a template's; a page whose text or attribute values write another template engine's tags - Jinja's, Django's or
 Twig's `{% %}` and `{# #}`, Handlebars' `{{#`, `{{/`, `{{>` and `{{!--` - is read as a page and never as an Angular
 template, each of the engine's tags marked dynamic of the kind `template-engine` (`HtmlExtractor.OtherEngine`), which
-makes the file one the graph's sites search by text and is the sign of the limit that says so.
+makes the file one the graph's sites search by text and is the sign of the limit that says so. A Markdown
+document's links are read by CommonMark's rules in one pass over its lines (`MarkdownLinks`, `MarkdownInlines`): the
+blocks a line goes on in, then the text of each paragraph and heading once it ends - code links nothing - each an
+import of the file it names, or a read of the directory, from the document's own directory or, where a `/` begins it,
+the tree's root.
 
 `css` (`.css`, `.scss`, `.sass`, `.less`) reads a sheet over the structural scanner's core, as the code readers do:
 `CssLexer` cuts it into tokens - a string to its own quote not escaped, an unquoted `url(...)` one token, `/* */` a
@@ -6710,7 +6862,11 @@ file reached once - a Sass member by an import of no namespace alone; then the r
 tries them - Sass's partials, extensions and index files a fallback each, Less's `.less` - none of a package, a URL or
 one of Sass's own modules, and an `@import` Sass leaves to CSS (`url(...)`, one a media query follows) tried as
 written; a `@use` is reached by its namespace, the import's prefix, a `@forward` is an export with its `show` and
-`hide`, and a `composes: a from "./x.css"` an import of that file by its path, `a` the class it exports by that name.
+`hide`, and a `composes: a from "./x.css"` an import of that file, which its classes are found through by its line and a digest
+of what it may be, never by its path again, `a` the class it exports by that name. Each
+address a declaration names - a `url()`, an `image-set()`, Less's `data-uri()` - is an import of the file in a plain
+sheet, and a path that may begin anywhere where it is rooted, where a bundler's alias begins it, and in SCSS, Sass and
+Less, whose compiler leaves it as it is in a sheet it writes elsewhere.
 A sheet named as a CSS module (`x.module.css`) keeps each class, id and keyframes to itself (`ExtractNode.SeenIn`) -
 but one under `:global` - and exports each by its name and its camel-cased one (`ExtractNode.Exports`; a suffix
 written onto several by the forms of its suffix, matched as its names are), so a script's
@@ -6730,7 +6886,8 @@ each directory past that one a name after it, as Razor compiles it (`FileExtract
 which the linker reads the component in, its id the one its path gives), else its directory's
 path, each part made a C# name as Razor makes
 it (`my-app` is `my_app`), none at the tree's root - generic by its `@typeparam`s, named as the C# reader names a
-generic type (``Grid`1``), and a view a section over its lines. The file is read as Razor's own parser reads it, in one
+generic type (``Grid`1``), and a view the same, in its directory's namespace. The type is over every line of its file,
+whose markup is its class's code as much as what its blocks declare. The file is read as Razor's own parser reads it, in one
 walk over its text with a stack of what is open (`RazorExtractor.Syntax`), so no nesting is too deep to read: its
 comments; its `@code` and `@functions` blocks; the directives a line begins with; each statement it writes - a
 `@{ }` block, an `@if`, `@foreach`, `@try` and their kin, with their `else`, `else if`, `catch`, `finally` and a
@@ -6745,15 +6902,15 @@ property, `@inherits` and `@implements` a part of the class with that base, `@at
 each piece of C# the markup holds - each statement at the markup's top whole, the C# of the markup it switches to
 among it, a `@{ }`'s braces none, for Razor compiles its code where it stands; each expression; each directive
 attribute's value, a handler that names a method a call of it with whatever the event gives; `@layout`'s type and
-`@page`'s route - code of the file's head, a field's function of its own, so it sees the class's members, a name it
-reads by itself a member of the component (`this`) and no name one piece declares another's. Each piece is given the
+`@page`'s route - code of the file's type, a field's function of its own, so it sees the class's members, a name it
+reads by itself a member of the class (`this`) and no name one piece declares another's. Each piece is given the
 names the markup's code declares where it stands that it names, by one walk in the order the file writes them:
 each declared over the stretch C# declares it for as the C# parser reads each statement - an `@foreach`'s, a
 `catch`'s, a pattern's variable, a local a statement's body declares - and a `@{ }` block's locals, and a pattern's
 of a statement at the top, to the end of the stretch that holds them: the file's, else a component's content, which
 Razor compiles into a template of its own and which declares `context` - or the name its `Context=` gives - else a
-section's. Where that class is the component, it is the component's node, and says it is a part, which the linker
-joins to its code-behind: the partial of its qualified name, and the partial of its name its `.razor.cs` file
+section's. That class is the file's one node but for what it declares, and says it is a part, which the linker
+joins to its code-behind: the partial of its qualified name, and the partial of its name a component's `.razor.cs` file
 declares beside it, whatever namespace the tree's path gives the component - one type in every
 lookup, each finding the other's members as its own. Each `@using` is read by the C# reader
 too, so a static one imports its type and an alias names its prefix. The markup - what is no markup taken out - is
@@ -6778,7 +6935,10 @@ it holds (`data`, `setup`, a lifecycle hook) and each property `data()` and `set
 on its own lines, with the code it holds, so the template binds to them and a method's `this.save()` to the method;
 each `watch` key is a use of the member it watches, and its handler's code the component's. The props a
 `<script setup>`'s `defineProps` declares - an array's strings, an object's keys, the keys of the type it is given,
-one written there or an interface or object type the script declares - are members of the component too. A
+one written there or an interface or object type the script declares - are members of the component too. The component
+spans its file, its template code of its own, and what a `<script setup>` does is run as the component is made
+(`WithHolder` on its `(module)` node and on each value it gives a variable), never as the file is loaded. A template
+in another language (`lang="pug"`), and a style block in one no reader reads, is marked `Unread`. A
 `<template>`, `<script>` or `<style>` that names its file by `src` is an import of it, as a page's `src` is. Its
 `<template>` is read by the markup reader, nested templates among it: a component's tag - `<FooBar>` or `<foo-bar>`,
 each naming `FooBar` - an instantiates, and each class and id a use of the rule that styles it; and its code is read
@@ -6940,9 +7100,10 @@ generated code after every other, a tie by how near the step's own work each nod
 pack or a working set it was given, a file its `writes` covers, a file its agent changed, a path or a name its prompt
 holds) and then by id; `related` walks one relation (`GraphRelations.Described`, the one list of each relation and what it
 reaches, which the schema's `relation` and the help say: `callers`, `callees`, `derived`, `implementations`, `references`,
-`tests`, `includedBy`, `styledBy`, `styles`, and `bases`, `overrides`, `overriddenBy`, `dispatchers`, `users`, `uses`, `parts`
-and `tested`, which reach the edges the `node` operation groups - inheritance, implementation and mixins out of a type,
-overrides both ways, dispatches into a member, uses both ways, the parts of a declaration, a test's own `tests` edges) as
+`tests`, `includedBy`, `styledBy`, `styles`, and `bases`, `overrides`, `overriddenBy`, `dispatchers`, `users`, `uses`,
+`readers`, `reads`, `parts` and `tested`, which reach the edges the `node` operation groups - inheritance,
+implementation and mixins out of a type, overrides both ways, dispatches into a member, uses both ways, what reads a
+file and what a declaration reads, the parts of a declaration, a test's own `tests` edges) as
 many hops as asked, from 1, by distance, going through every node it reaches: it keeps the nodes it reached and never
 reaches one again, so it is linear in the edges it follows, cycles among them, and a hop that reaches nothing new ends it -
 every other part of a declaration walked as the node itself (`CodebaseGraphQueries.OneDeclaration`) but by `parts`, which
@@ -6967,9 +7128,10 @@ outermost on each side), and its callers and callees as `node` groups them, each
 impact the change-first pack leads with (`CodebaseContextPack.Impact`, over `CodebaseContextPack.Impacted`, the edges of
 `GraphRelations.Impact`) from the node and every other part of its declaration: each node it settles under the relation
 whose edge reached it - its callers at every distance, `overrides`, `overriddenBy`, `implementations`, `dispatchers`,
-`derived`, and its `tests` last, every test that reaches any of them - with how many edges its best path has and the path
-itself, each edge said as the pack says one (`CodebaseContextPack.Phrase`) with the node it leaves by its handle, nearest
-first and then best first, at `CodebaseGraphTool.RelatedLines` of each a page; a node the step may not read is neither
+`derived`, what reads the file it is (`readers`) and what imports it or takes it in (`includedBy`), and its `tests` last,
+every test that reaches any of them - with how many edges its best path has and the path itself, each edge said as the
+pack says one (`CodebaseContextPack.Phrase`) with the node it leaves by its handle, a set of files on the way by what it
+holds, nearest first and then best first, at `CodebaseGraphTool.RelatedLines` of each a page; a node the step may not read is neither
 listed nor gone through, only counted, and a hub is gone through, its many neighbours ranked down, never cut. `sites` answers "every place that decides this" of one datum
 (`data`: a symbol as `symbol` takes one - a handle, an id or a `path:line`, which names its one node, or a qualified or simple
 name - a key path, dotted - a name holding a dot or a bracket quoted in brackets, `Logging.LogLevel["Microsoft.AspNetCore"]`
@@ -7044,8 +7206,9 @@ else the nearest node they are all declared inside; at any other line, the inner
 begin last, of those the ones that end first, the innermost, one no other of them is declared inside; where several are, the
 one of those lines they are all declared inside, else the one of them that makes a reference at the line, else the nearest
 node they are all declared inside; never the file's own node where another holds the line, nor one by the order of the ids -
-so a Vue component spanning its file is never the file's node, a page's landmark never its body of the same lines, and a Razor
-page's markup never the class it compiles to - read from each file's line index, made once a file a view by one sweep of its
+so a Vue component spanning its file is never the file's node, and a page's landmark never its body of the same lines; a
+namespace whose lines are just another node's - a Python module's beside what its top does, the one a Razor file's place gives
+it - is at none of them - read from each file's line index, made once a file a view by one sweep of its
 nodes with an explicit stack of those open at a line, each node's declaration in the file looked up in an index of every
 declaration made once a view, so a search of a file's every line costs its nodes and references once, never the other files a
 node it shares - a namespace, a partial type - is declared in); or a raw line where the graph read no node of the file. The cards are grouped by file kind and tier, as part 02 has it (`CodebaseGraphQueries.KindOf`: the
@@ -7201,7 +7364,9 @@ groups of about `CodebaseGraphService.BaseBlobsTogether`
 bytes, a larger blob alone - and read in memory as a sync reads a file (`CodebaseGraphService.Read`, the one reading of a
 file's text into an extract, its size check with it) beside its extract and lines now, and
 `CodebaseGraphChanges.Compared` telling each declaration added, changed by its own lines (`CodeLineDiff`, over
-`SequenceDiff`, with no bound on the edits, lines taken out judged at the base) or taken out - a type by none of its members,
+`SequenceDiff`, with no bound on the edits, lines taken out judged at the base; its span less the spans of what is
+declared inside it - by its parent, or, with none, the type its scope names, and of a file's top everything declared
+beside it but another top - merged and ordered once, `CodeOwnLines`) or taken out - a type by none of its members,
 each declaration taken out with what it was declared in (`CodeChangedNode.Parent`), a file kept out as generated, or a
 side not read, telling none for that side and kept with why (`CodebaseGraphChanges.Uncompared`), which the pack lists
 under `could not be compared:` ahead of its other lines, never saying no declaration changed while one was not compared. The pack lists those first, each with where its lines differ - a
@@ -7210,13 +7375,100 @@ for each, one taken out said as the base held it, whether or not another file st
 went with its container said by the container alone - then their impact walked best first over
 `CodebaseContextPack.Impacted` (`CodebaseContextPack.Impact`, the one walk of a change's impact, which the graph tool's
 `impact` answers too) - their tests, at full weight, under their own section, then their
-callers as far as they go, overrides both ways, implementations and dispatches, and derived types -
+callers as far as they go, overrides both ways, implementations and dispatches, derived types, and what
+reads, imports or takes in a file reached, a set of files gone through and never listed -
 then the task's seeds;
 its first line counts the lines the changes lead with, and with no base, its changes unread (and why, on one line:
 `TextLines.OneLine`), no change, or no declaration among the files that differ and were compared, says so and the task's seeds stand
 in. `FlowGraphSyncs.ChangesBase` names the base: an agent's recorded `Base`, the run's start commit for the main
 checkout. A pack keeps, beside its text, its seeds (each node once, by its heaviest seed - the one its line says), its
 nodes and each node line it wrote (`ContextPack.Lines`, what a delta gives of a pack a conversation was not given).
+
+The tests that changes affect are told by `CodebaseAffected`, from a view of the tree with every change made and the
+changes (`GraphAffecting`): a declaration one changes, adds or takes out, or a file it adds, takes out or changes
+outside every declaration. No view says what led from a thing before a change took that away - the thing itself, an
+`override` made a `new`, an export, a file's only `global using`, the mark a framework finds a type by, the last file of
+a directory code lists - so what changes made together changed is told as it was before them (`CodebaseAffected.Before`,
+of the view without them and the view with them, kept as a `GraphBefore`): for each place of what they changed and all
+it declares - a namespace left out, which other files declare too - and of each set of files one was in and what
+generated code read one by, the steps it had and has no more; and, there and at every type built on one of them, whose
+bases say how it may be found, the doubt it was and is no more, or is of other projects now. Each is kept once for all
+the changes and what still holds is not, so it is as small as what they took away, and one thing taken out leads through
+another, taken out with it or after it, to what is left. A change that none of them is of, an added one among them, is
+in doubt, so a caller that asks for none misses no test. It answers each test a change reaches, once for each type that
+runs it, with the changes that reach it and the best path from one (`Tests`, `ChangesOf`, `PathOf`); each change that
+reaches no test and meets no doubt, with everything it did reach (`Untested`, `ReachedBy`); each doubt, with why, and
+the tests it adds (`Doubts`, `DoubtTests`, `Unbounded`); and the declarations reached that a program begins at
+(`Programs`, by `Entry`). It knows no language and no runner: a test is told with what its implementation says a runner
+lists it by (`GraphAffectedTest.Listed`), the type that runs it with those around it, their scope and their files, and
+which unit of a runner's own listing holds it is that runner's strategy's to say.
+
+It is a relation of its own beside the impact (`GraphRelations.Affected`: the impact's, then what uses a node, what
+makes or names it, and its parts), walked by the same one walk (`CodebaseContextPack.Walk`) to its end with no cap -
+over places and not nodes (`CodebaseAffectedPlaces`), since what depends on a node depends on what of it changed, and
+each place's steps are one rule whatever led there. A member leads to what calls, uses, makes or names it, and to the
+member it overrides or answers for; that one is only raised - whoever asks it may be answered otherwise - so it leads to
+what asks it and on up, and never down to what else answers for it. A type is one place as what makes it, names it, is
+built on it or runs its tests finds it - its constructors, its initializers and what a framework runs around its tests,
+all `WithHolder`, and what a field or a property of its values holds, which equality, a printer or a serializer reads
+with no name, where that changed itself or by what its code calls, reads or finds, and not where only a type it names
+did - and another whole, with everything it declares, where its own lines changed, or what it runs for all of it did (a
+static constructor). An override with no mark of its own is what the mark of what it overrides says, however many are
+between, as a test framework reads it. A file is one by its text, which leads to what reads it, to the sets it is in and
+to what imports it - a document, a data file or a project by its own text in turn, code by all it declares, and code
+that imports code not at all, since what that declares reaches it; one whole, with everything it declares; and one as it
+is loaded, where a line outside every declaration, a file's top (`Top`) or a macro's text (`Textual`) changed, which
+every file of code that imports it meets in turn - and, where it makes an import for others (C#'s `global using`,
+Razor's `_Imports.razor`), those. A part of a data file, a document or a style sheet is its file's text, and, in a file
+of code - a Vue component's rule - of its load too. A change of a `<script setup>` is its component's, which is made
+each time, and no load's. Where a project takes a file in, the walk goes on to the project and no further, since what
+reads it there is found by the name the project gives it; a changed project file, and what it is built with, leads to
+what references it and to the tests below the folder that declares it and in the files it takes in - a solution to the
+projects it names. A group's change reaches the tests in it, a base's test each type given it that a runner runs
+(`RunsNone`, `ByType`), and what is marked `WithProject` every test of its project.
+
+Three things stand for what no edge says. Code that finds declarations as it runs (`Reflects`) is reached by the
+declarations whose name a string of it holds, and by each type built on one it names. Generated code the graph keeps out
+of its links is a doubt where it names what is reached or what that answers for - a type, the type a member is in, or a
+member of none - and where it reads a file that changed, by its path, by a set it is in or by the name it is embedded
+by, its strings and the paths it makes joined to the tree's files as any code's are. And where a type is handed on - it
+or a base of it is marked `Found`, or is built on something the tree does not hold - each member of its values that is
+not kept to it reaches what makes the type, since whoever made one gave it to code no edge is from.
+
+A doubt adds the tests of the projects it names and of every project built on those, and takes none away; what is one
+both before a change and after it, or met several ways, is one, of the projects of each. A file's projects are, of each
+kind that builds its language (`ICodeGraphExtractor.BuiltBy`), the nearest at or above it, and each project that takes
+it in. One that names no project, or whose projects have no test the graph sees, is in `Unbounded`: every test is in
+doubt. Its kinds (`GraphAffectedDoubts`) are a change nothing says the before of, or of a file or a declaration neither
+view holds (`unheld`); a file the graph does not hold the content of, or keeps out of its links (`notRead`) - a link or
+a submodule, whose content is elsewhere, naming no project, and a binary file no doubt at all, since only what reads it
+depends on it; code in a language nothing reads, or that `codebaseGraph.languages` leaves out (`unreadLanguage`), which
+names none either; a part of a changed file or declaration that was not read (`unreadCode`, the marks with `Unread`);
+generated code that names or reads what is reached (`generated`); and a declaration reached that something the graph
+does not link may make or call (`unlinked`): a type that may be made (not `Unmade`), runs no tests and is no program's
+own, where nothing linked makes or names it and it is handed on, or code of its language finds declarations as it runs;
+and a type or a function in none marked `Found` where nothing but tests does. A type marked so that the product names
+too is no doubt, or almost every change would be one.
+
+Each place is gone through once, and what the walk asks of a view besides its edges (`CodebaseAffectedIndex`) is made
+once a view, in one pass: the types a test is run by and the tests a type runs through groups of types that lead to one
+another, a chain with none of those asked for passed over once for all that ask. Which changes reach a test is asked of
+all at once, when first asked, in one pass over the strongly connected sets of the places reached, with a bit a change
+for each set still to come and one list for every test the same changes reach. Rejected: a doubt wherever a file has a
+`dynamic` mark, which every file of any size has; every test where a change reaches none, which hides a change no test
+covers - it is said instead, with what it reaches; all that led from what a change changed, kept with it, which grows
+with what is built on that and not with what the change took away; a change with no before as one that took nothing
+away; every type built on the same base where nothing linked makes a type; every module-level variable whose value calls
+something as code that loading runs, which would lead from most values to every importer; and a doubt for everything a
+project has built without referencing it (`ReferenceOutputAssembly="false"`), which would be every change's. What
+remains: a test that reaches code only by running a built program as a process is reached by no edge, and `Programs`
+says which programs are affected where an implementation marks where they begin, C's and C++'s alone; what making a
+module-level variable does besides its value is seen by nothing that does not name it; a type found only by an outside
+library that looks through the assembly, with no mark, no outside base and no reflection of its language in the tree, is
+no doubt; a library that reads a value's members by no name is followed for its type's own data members, and to what
+makes that type, not to what makes one that holds it; and a file under an ending `codebaseGraph.claims` maps to a
+language that is left out is listed with no doubt.
+
 A reason step that has a graph (`FlowStepGraph`, its `graph` `map` or `tools` with its default resolved - the mode
 the `graph` of the step its chain of work began with says, `ResumeChain.Root`, and for a step that runs wherever the run
 takes it - the recovery's, and a raised one such as the pre-existing triage (`FlowStepGraph.RunsWherever`, which the
@@ -7318,8 +7570,8 @@ gave stand once in the file as the step left it, else by the first and the last 
 `replace_in_file`, `insert_in_file`) where its new text stands once there - every place, with `replace_all` - else by
 the lines it names, else counted unplaced with a deletion, which writes no lines, and a whole file's write (`Write`,
 `create_file`) by every line, counted unplaced where its file does not read as the step left it; text is found line by line, each line's trailing blanks aside, as a client may strip
-them where it writes - each matched to the declarations whose own lines it meets (`CodeOwnLines`, a member's
-lines never its type's), as the view at the step's end holds them. The coordinator names in each reason step's
+them where it writes - each matched to the declarations whose own lines it meets (`CodeOwnLines`, the one owner of them, so a member's
+lines are never its type's), as the view at the step's end holds them. The coordinator names in each reason step's
 `FlowStepRun.WorkedFrom` the instances whose sets seed its pack: the step it goes on with (`resume`), each step it
 depends on directly - its own `dependsOn` and `on` and each enclosing group's, a group by each reason step in it -
 then its own earlier visits of the same work item (`FlowInstanceId.SameStep`: the same id but for the visits and

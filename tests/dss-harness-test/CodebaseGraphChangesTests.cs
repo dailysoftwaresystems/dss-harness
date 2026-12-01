@@ -9,6 +9,8 @@ namespace DssHarness.Tests;
 /// <summary>Change-first's ground (value 371): the line diff, the declarations a change touched, and what a tree holds otherwise than its base.</summary>
 public sealed class CodebaseGraphChangesTests
 {
+    private const string Component = "<template>\n  <p>one</p>\n</template>\n<script setup>\ntrack(1);\nfunction add() {}\ntrack(2);\n</script>\n";
+
     private readonly CancellationToken _token = TestContext.Current.CancellationToken;
 
     [Fact]
@@ -110,6 +112,100 @@ public sealed class CodebaseGraphChangesTests
         var after = Extract(("N", CodeNodeKinds.Namespace, 1, 4, null, "n1"), ("N.T", CodeNodeKinds.Type, 3, 4, "N", "t0"));
 
         Assert.Empty(CodebaseGraphChanges.Compared("n.cs", before, ["namespace N", "class T", "{}"], after, ["namespace N", "using X;", "class T", "{}"]));
+    }
+
+    /// <summary>
+    /// What stands for a file's top changes by the lines of no declaration beside it, whatever holds them both - nothing,
+    /// a namespace, the type a program's statements are in or a component's script is - and by no other's; and what holds
+    /// it, or what is beside it, changes by none of its lines.
+    /// </summary>
+    [Theory]
+    [InlineData("src/Program.cs", "Run(1);\nRun(2);\nclass A { }\nclass B { }\n", "Run(2)", "Run(3)", "csharp:src/Program.cs:Program.<Main>$(string[])")]
+    [InlineData("src/Program.cs", "Run(1);\nRun(2);\nclass A { }\nclass B { }\n", "class B", "sealed class B", "csharp:B")]
+    [InlineData("app.js", "start(1);\nfunction start() {}\nstart(2);\n", "start(2)", "start(3)", "javascript:app.js.(module)")]
+    [InlineData("app.py", "start(1)\ndef start(): pass\nstart(2)\n", "start(2)", "start(3)", "python:app.py.(module)")]
+    [InlineData("app.py", "start(1)\ndef start(): pass\nstart(2)\n", "pass", "return", "python:app.start")]
+    [InlineData("Cart.vue", Component, "track(2)", "track(3)", "vue:Cart.vue.(module)")]
+    [InlineData("Cart.vue", Component, "add() {", "add(it) {", "vue:Cart.vue.add")]
+    [InlineData("Cart.vue", Component, "one", "two", "vue:Cart.vue")]
+    public void WhatAFilesTopDoes_IsChangedByItsOwnLinesAlone(string path, string text, string written, string instead, string changed)
+    {
+        var after = text.Replace(written, instead, StringComparison.Ordinal);
+
+        Assert.Equal([changed], CodebaseGraphChanges.Compared(path, Read(text), CodeFileText.Lines(text), Read(after), CodeFileText.Lines(after)).Select(node => node.Id));
+
+        FileExtract Read(string read)
+        {
+            CodeText held = read;
+            return CodeGraphExtractors.OfThisBuild.Route(path, held).Extractor!.Extract(new CodeFileInput(path, held)).WithDigests(held);
+        }
+    }
+
+    /// <summary>Two that stand for a page's top, its scripts on one line, are each changed by that line.</summary>
+    [Fact]
+    public void TwoTopsOnOneLine_AreEachChangedByIt()
+    {
+        static FileExtract Tops(string digest)
+        {
+            var extract = Extract(("a", CodeNodeKinds.Member, 1, 1, null, digest), ("b", CodeNodeKinds.Member, 1, 1, null, digest));
+            return extract with { Nodes = [.. extract.Nodes.Select(node => node with { Top = true })] };
+        }
+
+        Assert.Equal(["a", "b"], CodebaseGraphChanges.Compared("page.html", Tops("0"), ["x"], Tops("1"), ["y"]).Select(node => node.Id));
+    }
+
+    /// <summary>
+    /// A declaration that moved past others that changed is compared with the changes of its lines now and of those it had,
+    /// and with none between them.
+    /// </summary>
+    [Fact]
+    public void ADeclarationThatMoved_IsComparedWhereItIs_AndWhereItWas()
+    {
+        var before = Extract(("A", CodeNodeKinds.Member, 1, 2, null, "a0"), ("B", CodeNodeKinds.Member, 3, 4, null, "b0"), ("C", CodeNodeKinds.Member, 5, 6, null, "c0"));
+        var after = Extract(("B", CodeNodeKinds.Member, 1, 2, null, "b1"), ("C", CodeNodeKinds.Member, 3, 4, null, "c0"), ("A", CodeNodeKinds.Member, 5, 6, null, "a1"));
+
+        var changed = CodebaseGraphChanges.Compared("t.cs", before, ["a", "1", "b", "2", "c", "3"], after, ["b", "4", "c", "3", "a", "5"]);
+
+        Assert.Equal(["B", "A"], changed.Select(node => node.Id));
+        Assert.Equal([new CodeLineHunk(2, 1, 1, 4)], changed[0].Lines);
+        Assert.Equal([new CodeLineHunk(1, 0, 2, 1), new CodeLineHunk(5, 2, 0, 7)], changed[1].Lines);
+    }
+
+    /// <summary>Each of thirty thousand declarations of one file that changed is compared with the changes of its own lines, and not with every other's.</summary>
+    [Fact]
+    public void AFileOfThirtyThousandChangedDeclarations_IsComparedInTimeToThem()
+    {
+        const int Many = 30_000;
+
+        static FileExtract Read(string digest) => Extract([.. Enumerable.Range(0, Many).Select(at => ($"M{at}", CodeNodeKinds.Member, (at * 2) + 1, (at * 2) + 2, (string?)null, $"{digest}{at}"))]);
+        static string[] Lines(string body) => [.. Enumerable.Range(0, Many).SelectMany(at => new[] { $"M{at}", $"{body}{at}" })];
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var changed = CodebaseGraphChanges.Compared("t.cs", Read("0"), Lines("before"), Read("1"), Lines("after"));
+
+        Assert.Equal(Many, changed.Count);
+        Assert.All(changed, node => Assert.Equal([new CodeLineHunk(node.End, 1, 1, node.End)], node.Lines));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"it took {watch.Elapsed}");
+    }
+
+    /// <summary>
+    /// A declaration's own lines are those nothing inside it holds, however what is inside nests, meets or is ordered; a
+    /// run of lines that ends before it begins has none.
+    /// </summary>
+    [Fact]
+    public void OwnLines_AreThoseNothingInsideHolds()
+    {
+        var own = new CodeOwnLines([(12, 14), (3, 9), (4, 5), (10, 10)]);
+
+        Assert.Equal([(1, 2), (11, 11), (15, 20)], own.Runs(1, 20));
+        Assert.Equal([(11, 11)], own.Runs(5, 13));
+        Assert.Equal([(11, 11)], own.Runs(10, 12));
+        Assert.Equal([(15, 15)], own.Runs(15, 15));
+        Assert.Empty(own.Runs(4, 10));
+        Assert.Empty(own.Runs(20, 15));
+        Assert.True(own.Meet(1, 30, 2, 8));
+        Assert.False(own.Meet(1, 30, 3, 10));
+        Assert.Equal([(7, 8)], new CodeOwnLines([]).Runs(7, 8));
     }
 
     [Fact]

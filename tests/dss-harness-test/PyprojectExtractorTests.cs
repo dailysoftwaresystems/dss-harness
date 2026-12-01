@@ -57,9 +57,32 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         pythonpath = src tests
         """;
 
+    private const string Packed = """
+        [project]
+        name = "tools"
+
+        [tool.setuptools]
+        package-data = { "*" = ["*.txt"], tools = ["../*.[ch]"] }
+
+        [tool.hatch.build.targets.wheel.force-include]
+        "../pkg/pyproject.toml" = "meta/project.toml"
+
+        [tool.poetry]
+        build = "../setup.cfg"
+        include = [{ path = "data/*" }]
+        """;
+
     /// <inheritdoc/>
     public override IReadOnlyList<CodeGraphFixture> Fixtures { get; } =
     [
+        new("tools/pyproject.toml", Packed)
+        {
+            Edges =
+            [
+                new("pyproject:tools/pyproject.toml", "file:pkg/pyproject.toml", CodeEdgeKinds.Includes, 8, CodeConfidences.Exact),
+                new("file:tools/pyproject.toml", "file:setup.cfg", CodeEdgeKinds.Imports, 11, CodeConfidences.Exact),
+            ],
+        },
         new("pyproject.toml", Setuptools) { Nodes = [new("pyproject:pyproject.toml", CodeNodeKinds.Project, (1, 17))] },
         new("pkg/pyproject.toml", Tools) { Nodes = [new("pyproject:pkg/pyproject.toml", CodeNodeKinds.Project, (1, 12))] },
         new("setup.cfg", Cfg) { Nodes = [new("pyproject:setup.cfg", CodeNodeKinds.Project, (1, 13))] },
@@ -182,6 +205,234 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         var cfg = Read("setup.cfg", "[options.packages.find]\n  where = src\n  exclude = tests\n[tool:pytest]  ; pytest's\npythonpath = lib\n");
 
         Assert.Equal(["src", "lib"], cfg.LayoutRoots!);
+    }
+
+    /// <summary>
+    /// A project imports what its tools look for, a pyproject.toml's and a setup.cfg's alike: beside it what they look for
+    /// there alone, and there and in each directory above it what pytest, tox, uv, pipenv and Python's version managers do.
+    /// </summary>
+    [Fact]
+    public void WhatTheProjectsToolsLookFor_IsImported_AtEachLevelWhereTheyLookThere()
+    {
+        string[] beside =
+        [
+            "setup.py", "MANIFEST.in", "requirements.txt", "poetry.lock", "poetry.toml", "pdm.lock", "pdm.toml", "pdm_build.py", "hatch.toml", "hatch_build.py",
+            "pixi.toml", "pixi.lock", "environment.yml", "environment.yaml", "pylock.toml", "noxfile.py", "toxfile.py",
+        ];
+        string[] above =
+        [
+            "pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "tox.ini", "tox.toml", "uv.lock", "uv.toml", "Pipfile", "Pipfile.lock", ".python-version",
+        ];
+
+        ProjectExtracts.Found(new PyprojectExtractor(), "pyproject.toml", "[project]\nname = \"shop\"\n", beside, above);
+        ProjectExtracts.Found(new PyprojectExtractor(), "services/shop/setup.cfg", "[metadata]\nname = shop\n", beside, above);
+    }
+
+    /// <summary>
+    /// A project imports what its build reads by a path a pyproject.toml writes: the files setuptools takes its dynamic
+    /// version and dependencies from, its readme none of them, and the scripts Poetry, Hatch and PDM build it with.
+    /// </summary>
+    [Fact]
+    public void WhatTheBuildReads_IsImported()
+    {
+        Assert.Equal(
+            [
+                "2: VERSION", "4: requirements/base.txt", "4: requirements/more.txt", "5: requirements/dev.txt",
+                "7: build_ext.py", "9: hooks/build.py", "11: hooks/wheel.py", "13: hooks/pdm.py",
+            ],
+            ProjectExtracts.Written(new PyprojectExtractor(), "pyproject.toml", """
+                [tool.setuptools.dynamic]
+                version = { file = "VERSION" }
+                readme = { file = ["README.md"] }
+                dependencies = { file = ["requirements/base.txt", "requirements/more.txt"] }
+                optional-dependencies.dev = { file = ["requirements/dev.txt"] }
+                [tool.poetry.build]
+                script = "build_ext.py"
+                [tool.hatch.build.hooks.custom]
+                path = "hooks/build.py"
+                [tool.hatch.build.targets.wheel.hooks.custom]
+                path = "hooks/wheel.py"
+                [tool.pdm.build]
+                custom-hook = "hooks/pdm.py"
+                """));
+        Assert.Equal(["2: build.py"], ProjectExtracts.Written(new PyprojectExtractor(), "pyproject.toml", "[tool.poetry]\nbuild = \"build.py\"\n"));
+    }
+
+    /// <summary>
+    /// What a pyproject.toml says a project is packed with besides its packages is what it takes in, each as its tool
+    /// reads it: setuptools' package-data in any directory of the package's name, or of any name; a path from the
+    /// project's directory, a directory's everything in it; Hatch's patterns as Git reads them, one with no separator at
+    /// any depth; and what Hatch puts somewhere, a file there by that name or a directory's files below it. What a tool
+    /// leaves out, its packages, and what is no glob a set of files holds, are none.
+    /// </summary>
+    [Fact]
+    public void WhatAProjectIsPackedWith_IsWhatItTakesIn_AsItsToolReadsIt()
+        => Assert.Equal(
+            [
+                "2: **/*.txt",
+                "3: **/shop/data/*.json",
+                "3: **/shop/py.typed",
+                "4: **/shop/api/*.*s",
+                "6: data/a.txt",
+                "8: CHANGELOG.md",
+                "8: tests",
+                "12: **/*.so, **/*.so/**",
+                "12: made",
+                "13: src",
+                "15: docs/*.md, docs/*.md/**",
+                "16: lib/gen",
+                "17: only",
+                "19: ../shared/data -> shop/data copied",
+                "19: ../shared/data/** -> shop/data/{dir}{name}{ext} copied",
+                "21: a.txt -> {name}{ext} copied",
+                "21: a.txt/** -> {dir}{name}{ext} copied",
+                "22: b.txt",
+                "23: c.txt",
+                "26: external",
+                "28: doc",
+                "31: pkg/**/*.json, pkg/**/*.json/**",
+                "32: tests",
+                "35: scripts/**",
+                "36: data/x.txt",
+            ],
+            ProjectExtracts.Items(Read("app/pyproject.toml", """
+                [tool.setuptools.package-data]
+                "*" = ["*.txt"]
+                shop = ["data/*.json", "py.typed"]
+                "shop.api" = ["*.[jt]s"]
+                [tool.setuptools.data-files]
+                "share/shop" = ["data/a.txt"]
+                [tool.poetry]
+                include = ["CHANGELOG.md", { path = "tests", format = "sdist" }]
+                packages = [{ include = "shop", from = "../lib" }]
+                exclude = ["no.txt"]
+                [tool.hatch.build]
+                artifacts = ["*.so", "/made/", "!no.so", "/"]
+                only-include = ["src"]
+                [tool.hatch.build.targets.sdist]
+                include = ["docs/*.md"]
+                artifacts = ["lib/gen"]
+                only-include = ["only"]
+                [tool.hatch.build.force-include]
+                "../shared/data" = "shop/data"
+                [tool.hatch.build.targets.wheel.force-include]
+                "a.txt" = "/"
+                "b.txt" = "../b.txt"
+                "c.txt" = "{c}"
+                "/etc/d" = "d"
+                [tool.flit.external-data]
+                directory = "external"
+                [tool.flit.sdist]
+                include = ["doc/"]
+                exclude = ["doc/no"]
+                [tool.pdm.build]
+                includes = ["pkg/**/*.json"]
+                source-includes = ["tests"]
+                excludes = ["x"]
+                [tool.pdm.build.wheel-data]
+                scripts = ["scripts/*"]
+                data = [{ path = "data/x.txt", relative-to = "." }]
+                [tool.hatch.build.targets.sdist.force-include]
+                "e**e" = "e"
+                [tool.hatch.build.hooks.custom.force-include]
+                "f.txt" = "f"
+                [tool.hatch.build.targets.sdist.hooks.custom.path]
+                include = ["g.txt"]
+                """).Items));
+
+    /// <summary>
+    /// What can be no name is none: a project called by a blank or over several lines is named by its file, and a root
+    /// that is a blank once it is cleaned is none. A place longer than any path is none, so what stands below it is not
+    /// put there.
+    /// </summary>
+    [Fact]
+    public void WhatCanBeNoName_IsNone_AndAPlaceLongerThanAnyPathIsNone()
+    {
+        foreach (var name in new[] { " ", "a\\nb" })
+        {
+            var text = $"[project]\nname = \"{name}\"\n[tool.pytest.ini_options]\npythonpath = [\"/ /\", \"src\"]\n[tool.hatch.build.targets.wheel]\npackages = [\"/ /shop\", \"lib/shop\"]\n";
+            var extract = Read("pyproject.toml", text);
+
+            Assert.Equal("pyproject.toml", Assert.Single(extract.Nodes).Name);
+            Assert.Equal(["src", "lib"], extract.LayoutRoots!);
+            Assert.Null(extract.WithDigests(text).Problem("pyproject", 6));
+        }
+
+        string[] Forced(int length) => ProjectExtracts.Items(Read("pyproject.toml", $"[tool.hatch.build.force-include]\n\"a\" = \"{new string('b', length)}\"\n").Items);
+
+        var longest = ProjectFiles.LongestPath - "/{dir}{name}{ext}".Length;
+
+        Assert.Equal([$"2: a -> {new string('b', longest)} copied", $"2: a/** -> {new string('b', longest)}/{{dir}}{{name}}{{ext}} copied"], Forced(longest));
+        Assert.Equal([$"2: a -> {new string('b', longest + 1)} copied"], Forced(longest + 1));
+    }
+
+    /// <summary>
+    /// A table under twenty thousand keys is passed over with all it holds - a value below its header, its inline tables
+    /// and what is under their own keys - and what follows it is read.
+    /// </summary>
+    [Fact]
+    public void WhatStandsUnderMoreKeysThanAnyValueThatIsRead_IsPassedOver_AndWhatFollowsItIsRead()
+    {
+        var deep = string.Join('.', Enumerable.Repeat("a", 20_000));
+
+        Assert.Equal(
+            ["src"],
+            Read("pyproject.toml", $"[{deep}]\n{string.Concat(Enumerable.Repeat("b = [{ c = \"d\" }]\n", 1_000))}[tool]\npdm = {{ build.package-dir = \"src\", {deep} = {{ {deep} = \"e\" }} }}\n").LayoutRoots!);
+    }
+
+    /// <summary>
+    /// A setup.cfg says the same in setuptools' words: the version and the dependencies a <c>file:</c> reads are imported,
+    /// the long description and any other section's none; its package_data - each package's name as written - and its
+    /// data_files are taken in, a list its lines or its parts between commas; and what an interpolation computes is
+    /// neither.
+    /// </summary>
+    [Fact]
+    public void ASetupCfg_SaysTheSameInItsOwnWords()
+    {
+        const string Text = """
+            [metadata]
+            Version = file: VERSION
+            long_description = file: README.md
+            [options]
+            install-requires = file: requirements/base.txt, requirements/more.txt
+            [options.extras_require]
+            dev = file:
+                requirements/dev.txt
+            [options.package_data]
+            * = *.txt, *.rst
+            My-Shop.api =
+                data/*.json
+                py.typed
+            [options.data_files]
+            share/shop = data/a.txt
+                data/b.txt
+            [options.exclude_package_data]
+            * = no.txt
+            [other]
+            x = file: y.txt
+            """;
+
+        Assert.Equal(
+            ["2: VERSION", "5: requirements/base.txt", "5: requirements/more.txt", "7: requirements/dev.txt"],
+            ProjectExtracts.Written(new PyprojectExtractor(), "setup.cfg", Text));
+        Assert.Equal(
+            ["10: **/*.txt, **/*.rst", "11: **/My-Shop/api/data/*.json, **/My-Shop/api/py.typed", "15: data/a.txt, data/b.txt"],
+            ProjectExtracts.Items(Read("setup.cfg", Text).Items));
+
+        const string Computed = "[options]\ninstall_requires = file: %(a)s.txt\n[options.package_data]\n* = %(b)s.txt\n";
+
+        Assert.Empty(ProjectExtracts.Written(new PyprojectExtractor(), "setup.cfg", Computed));
+        Assert.Null(Read("setup.cfg", Computed).Items);
+    }
+
+    /// <summary>Each mark of a value that never closes says that what follows it is not read: a string's of one line, one's of several, and a bracket's.</summary>
+    [Fact]
+    public void AValueThatNeverCloses_IsMarkedAsNotRead()
+    {
+        foreach (var text in new[] { "a = \"b\n", "a = \"\"\"b\n", "a = [\n" })
+        {
+            Assert.Equal([(1, PyprojectExtractor.Unclosed, true)], Read("pyproject.toml", text).Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Unread)));
+        }
     }
 
     private static FileExtract Read(string path, string text) => new PyprojectExtractor().Extract(new CodeFileInput(path, text));

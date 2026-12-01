@@ -37,6 +37,18 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
         </Project>
         """;
 
+    private const string Assets = """
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup><Data>data</Data></PropertyGroup>
+          <ItemGroup>
+            <None Include="$(Data)/**;../Geometry/Geometry.csproj" Exclude="$(Data)/no/**" Link="seen\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="Always" />
+            <None Update="data/a/*.json"><CopyToOutputDirectory>Never</CopyToOutputDirectory></None>
+            <EmbeddedResource Include="Res/*" LogicalName="Res.%(Filename).resources" />
+            <EmbeddedResource Remove="Res/old/**;Res/a.txt" />
+          </ItemGroup>
+        </Project>
+        """;
+
     private const string Solution = """
         <Solution>
           <Folder Name="/src/">
@@ -67,6 +79,10 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
         {
             Edges = [new("msbuild:tests/Shapes.Tests/Shapes.Tests.csproj", "msbuild:src/Shapes/Shapes.csproj", CodeEdgeKinds.ProjectReference, 5, CodeConfidences.Unique)],
         },
+        new("src/Assets/Assets.csproj", Assets)
+        {
+            Edges = [new("msbuild:src/Assets/Assets.csproj", "file:src/Geometry/Geometry.csproj", CodeEdgeKinds.Includes, 4, CodeConfidences.Exact)],
+        },
         new("Shapes.slnx", Solution)
         {
             Nodes = [new("msbuild:Shapes.slnx", CodeNodeKinds.Project, (1, 7))],
@@ -80,8 +96,8 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
     ];
 
     /// <summary>
-    /// A project is named by its file name, so a solution and the project it is named after are two; its header is its
-    /// root element's line, and its summary the first sentence of its <c>Description</c>, whose key's summary is its whole
+    /// A project is named by its file name, so a solution and the project it is named after are two, and a solution alone
+    /// is marked as one; its header is its root element's line, and its summary the first sentence of its <c>Description</c>, whose key's summary is its whole
     /// value. A reference by a wildcard names
     /// no project, each project of a list is named, and each <c>$(Name)</c> the file writes - into an attribute as into
     /// an element - is a use of the key of that name.
@@ -108,7 +124,8 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
 
         // The declaration and the comment before the root are no header.
         Assert.Equal("<Project Sdk=\"Microsoft.NET.Sdk\">", Assert.Single(tests.Nodes).Signature);
-        Assert.Equal(("Shapes.slnx", null), (Assert.Single(solution.Nodes).Name, solution.Nodes[0].Summary));
+        Assert.Equal(("Shapes.slnx", null, CodeSubKinds.Solution), (Assert.Single(solution.Nodes).Name, solution.Nodes[0].Summary, solution.Nodes[0].SubKind));
+        Assert.Null(project.SubKind);
 
         // A solution's Description is no summary of it: a solution has none, and an element so named is something else's.
         Assert.Null(Assert.Single(Extractor.Extract(new CodeFileInput("All.slnx", "<Solution><Description>Not a summary.</Description></Solution>")).Nodes).Summary);
@@ -159,7 +176,7 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
 
         Assert.Equal(["One.csproj"], extract.References.Select(reference => reference.Name));
         Assert.Equal(("Broken.csproj", 1, 6), (Assert.Single(extract.Nodes).Name, extract.Nodes[0].Start, extract.Nodes[0].End));
-        Assert.Equal([new ExtractDynamic(4, "the file stops reading as XML here (The 'ItemGroup' start tag on line 2 position 4 does not match the end tag of 'Wrong'), and nothing after it is read", DataNodes.Stop)], extract.Dynamic);
+        Assert.Equal([new ExtractDynamic(4, "the file stops reading as XML here (The 'ItemGroup' start tag on line 2 position 4 does not match the end tag of 'Wrong'), and nothing after it is read", DataNodes.Stop) { Unread = true }], extract.Dynamic);
         Assert.Empty(Extractor.Extract(new CodeFileInput("src/Shapes/Shapes.csproj", Shapes)).Dynamic);
     }
 
@@ -196,7 +213,7 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
 
     /// <summary>
     /// A property the project's own <c>PropertyGroup</c> declares is a key of the project's alone, its value its summary;
-    /// a <c>$(Name)</c> read as properties are - in a <c>PropertyGroup</c> - reads those declared before it, its own
+    /// a <c>$(Name)</c> read as properties are - in a <c>PropertyGroup</c> - reads what its value may be before it, its own
     /// declaration not among them, and one read once every property is - an item's - reads every one; a name the project
     /// declares none of before it reads the key an XML file declares. No other file reaches the project's own: another
     /// project's <c>$(Name)</c> and a C# literal of its name join none of them.
@@ -266,6 +283,45 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
                 ("msbuild:App.csproj", "msbuild:App.csproj#Version~2", 11, CodeConfidences.Candidates),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).Select(edge => (edge.From, edge.To, edge.Line, edge.Confidence)).OrderBy(edge => edge.Line).ThenBy(edge => edge.To, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A use read as properties are reads the last declaration before it under no condition - its own or its group's -
+    /// which replaces those before, and each after that one: in a group's own attribute and an import's too. A property
+    /// that each of two thousand declarations adds to is two thousand uses, each of the one before.
+    /// </summary>
+    [Fact]
+    public void AUseReadInOrder_ReadsTheLastDeclarationUnderNoCondition_AndEachAfterIt()
+    {
+        const string Text = """
+            <Project>
+              <PropertyGroup>
+                <A>1</A>
+                <A>$(A);2</A>
+                <A Condition="'$(X)' == ''">$(A);3</A>
+                <B>$(A)</B>
+              </PropertyGroup>
+              <PropertyGroup Condition="'$(A)' == ''">
+                <A>$(A);4</A>
+              </PropertyGroup>
+              <PropertyGroup>
+                <C>$(A)</C>
+                <A>$(A);5</A>
+              </PropertyGroup>
+              <Import Project="$(A).props" />
+            </Project>
+            """;
+
+        Assert.Equal(
+            ["4: #A", "5: #A~2", "6: #A~2 #A~3", "8: #A~2 #A~3", "9: #A~2 #A~3", "12: #A~2 #A~3 #A~4", "13: #A~2 #A~3 #A~4", "15: #A~5"],
+            Extractor.Extract(new CodeFileInput("A.csproj", Text)).References
+                .Where(reference => reference is { Name: "A", Qualifier: { Kind: CodeQualifierKinds.Own } })
+                .GroupBy(reference => reference.Line)
+                .Select(uses => $"{uses.Key}: {string.Join(' ', uses.Select(use => use.Qualifier!.Name!.Whole()["msbuild:A.csproj".Length..]))}"));
+
+        var added = Extractor.Extract(new CodeFileInput("A.csproj", $"<Project><PropertyGroup>{string.Concat(Enumerable.Repeat("<A>$(A);x</A>", 2_000))}</PropertyGroup></Project>"));
+
+        Assert.Equal(2_000, added.References.Count);
     }
 
     /// <summary>

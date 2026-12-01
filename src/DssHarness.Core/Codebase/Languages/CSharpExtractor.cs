@@ -11,9 +11,10 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <summary>
 /// C#, through the compiler's own parser: Roslyn's syntax tree of a file - its syntax alone, with no compilation, no
 /// references and no restore, so nothing of a repository is built to graph it - gives every namespace, type and member
-/// with its lines, signature and summary; the usings, as imports; base lists, overrides and test attributes; and each
-/// call, creation and type a member names, with what its receiver is where the file says. A file that does not compile
-/// is read as far as it parses.
+/// with its lines, signature and summary; the usings, as imports; base lists, overrides and what attributes say
+/// (<see cref="CSharpMarks"/>); each call, creation and type a member names, with what its receiver is where the file
+/// says; and its strings and the paths it makes of them (<see cref="CSharpPaths"/>). A file that does not compile is read
+/// as far as it parses.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -38,8 +39,17 @@ namespace DssHarness.Core.Codebase.Languages;
 /// field is. A variable is seen
 /// where C# scopes it - a block's, a statement's, a lambda's, a clause's - and hides a field of its name there alone. A
 /// type a declaration names is a type qualifier's. A field, a property and an event say the type their value is declared
-/// with, and an extension method the type it extends. What it cannot bind - a call on a <c>dynamic</c> value, a member
-/// named by a string to reflection, <c>Activator.CreateInstance</c>, a delegate's invocation - is marked dynamic.
+/// with, and an extension method the type it extends. What it cannot bind - a call on a <c>dynamic</c> value, a
+/// delegate's invocation, what reflection finds or makes - is marked dynamic, and so is a directive's branch the parse
+/// leaves out.
+/// </para>
+/// <para>
+/// What a test is given by a name is an edge of its own. A test names the members its cases are in, by the strings its
+/// data attributes hold, in its own type and in each type they name. A type of the collection <c>[Collection("Db")]</c>
+/// uses the fixture of that name, wherever it is defined: a member of the type <c>[CollectionDefinition("Db")]</c> stands
+/// on, over that attribute alone, which names that type and what its bases are made with. It is named as no code can name
+/// a member - the collection's name in its quotes, or the constant that says it as <c>Type.Name</c> - so it is reached by
+/// that use alone. The attributes of the assembly and the module are a member of the file's own, run for its project.
 /// </para>
 /// <para>
 /// No depth is refused. The parser recurses once for each level a file nests, and a stack overflow cannot be caught, so
@@ -83,19 +93,25 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
     /// <summary>
     /// The kinds of the marks the reading makes, each the sign of a limit of C#'s help and of every implementation's whose C# it reads
-    /// (<see cref="CodeGraphLimit.Signs"/>): a call it cannot bind, a file of more characters than the compiler counts, and one that
-    /// nests deeper than any thread's stack can be given to parse.
+    /// (<see cref="CodeGraphLimit.Signs"/>): a call it cannot bind, what reflection finds or makes, a directive's branch the parse
+    /// leaves out, a file of more characters than the compiler counts, and one that nests deeper than any thread's stack can be given
+    /// to parse.
     /// </summary>
     internal const string
         DynamicCall = "dynamic-call",
+        Reflection = "reflection",
+        LeftOutBranch = "preprocessor-branch",
         HugeFile = "huge-file",
         TooDeep = "too-deep";
 
-    /// <inheritdoc/>
-    public string Language => "csharp";
+    /// <summary>The implementation's name, which its own nodes' ids begin with and a test names the fixtures of.</summary>
+    private const string Name = "csharp";
 
     /// <inheritdoc/>
-    public int Version => 4;
+    public string Language => Name;
+
+    /// <inheritdoc/>
+    public int Version => 5;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".cs");
@@ -103,27 +119,35 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// <inheritdoc/>
     public bool Outlines => false;
 
+    /// <inheritdoc/>
+    public IReadOnlyList<string>? BuiltBy { get; } = ["msbuild"];
+
     /// <summary>
     /// What the reading of C# does not see in the code it reads, wherever that code stands: a .cs file's, and that of every
     /// implementation whose C# this reader reads (<see cref="Read"/>) - a Razor file's - whose help says them too.
     /// </summary>
     internal static IReadOnlyList<CodeGraphLimit> CodeUnseen { get; } =
     [
-        ("preprocessor-branches", "code under a preprocessor branch the parse does not take: it defines no symbol, so code under #if DEBUG is out"),
+        new CodeGraphLimit("preprocessor-branches", "code under a preprocessor branch the parse does not take - it defines no symbol but those the file does, so code under #if DEBUG is out: each such branch marked where its code begins") { Signs = [LeftOutBranch] },
         new CodeGraphLimit("untyped-values", "the type of a value no declaration says - a var given a call's result, a lambda's parameter: a call on it is linked by its name alone") { Signs = [CodeGraphLimit.Candidates] },
         ("local-functions", "local functions and lambdas as nodes of their own: what they call, the member they are written in calls"),
-        new CodeGraphLimit("dynamic-calls", "a call on a dynamic value, a member named by a string to reflection, Activator.CreateInstance and a delegate's invocation: marked dynamic, and not linked") { Signs = [DynamicCall] },
+        new CodeGraphLimit("dynamic-calls", "a call on a dynamic value and a delegate's invocation: marked dynamic, and not linked") { Signs = [DynamicCall] },
+        new CodeGraphLimit("reflection", "what code finds or makes while it runs - a member or a type named by a string, a type's members, an assembly's types, an assembly loaded or handed on, a generic made of types, Activator's and ActivatorUtilities' values: marked where it does, and linked only to what it names by typeof, nameof or a type argument; a call that looks through an assembly given nothing but a type of it is not marked") { Signs = [Reflection] },
         new CodeGraphLimit("generic-extensions", "a generic extension method on a type parameter with no constraint, found by its name alone; a constructor's base(...) in a part of a partial class whose base list is in another file") { Signs = [CodeGraphLimit.Candidates] },
         ("untyped-reads", "a read of a member through a value no declaration types, linked by the member's name alone; a read of another file's field or property whose name its type's members also carry, linked to each of them"),
         ("generated-sources", "code a source generator writes while the project builds, which is in no file of the tree"),
         ("same-named-types", "two types of one name in two projects - a Program in each - which are one node, as a partial type's parts are; a record's positional property as an override of its base's"),
-        ("assembly-attributes", "what an assembly's or a module's attribute names or reads - [assembly: InternalsVisibleTo(...)] - which no node of the file declares: only its strings are kept, held by the file"),
+        ("computed-paths", "a path the code computes: a variable, a constant, a parameter such as [CallerFilePath]'s, a number a sum or a cast makes or that is not whole, where the program runs from and what any other call gives are values not seen, so a path is the names its one expression writes around them, and one with no name written whole is none; a string given to a helper - Document(\"docs\", \"a.md\") - is read by itself, and a directory's name written as one bare word names nothing"),
+        ("other-listings", "a directory or a pattern given to anything but Directory's and DirectoryInfo's listings, and the includes of a FileSystemGlobbing Matcher in a file that uses its namespace: no more than the string's own name is read"),
+        ("test-attributes", "a test marked by an attribute whose class another file declares under a name that does not end as one of xUnit's, NUnit's or MSTest's does; a title, a category or a trait that is no constant written out, or that a base type or a custom attribute gives; a case's label, and the title one case of several is given, but the one all of an xUnit test's data gives; and which framework a test is of where its attributes and its file's usings do not say, as under global usings: each it may be is said"),
+        ("shared-collections", "an xUnit collection named by a string on one side and by another file's constant on the other - where a test says it and where it is defined - unless that constant is a member of the type that defines it"),
+        ("conventions", "what a framework finds by a convention and no attribute - a controller or a page model by its name's ending, what implements an interface it looks for - which is not marked as found"),
         new CodeGraphLimit("deep-nesting", "a file that nests so deep - some hundreds of thousands of levels - that no thread can be given the stack the compiler's parser needs for it, a .NET thread's stack being counted in an Int32: nothing in it parsed, the line it nests deepest on marked dynamic, with why") { Signs = [TooDeep] },
     ];
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "C# (.cs), through the compiler's own parser and its syntax alone, nothing built: every namespace, type and member with its signature, summary and body; usings, base lists, overrides and test attributes; each call with what its receiver is where the file says; each member a member reads or writes without calling it - a field, a property, a constant, an enum member, and any name a nameof names - and each string literal the file holds, an interpolated string's constant parts each one of its own, by its value as the compiler reads it, its line and the node it is written in",
+        "C# (.cs), through the compiler's own parser and its syntax alone, nothing built: every namespace, type and member with its signature, summary and body; usings, base lists and overrides; xUnit's, NUnit's and MSTest's tests, with the name, title, cases and categories a runner lists each by, the types no runner runs the tests of, the fixtures, collections and data sources tests name and what is run around them; what an attribute hands to code that finds it; the attributes of the assembly and the module; each call with what its receiver is where the file says; each member a member reads or writes without calling it - a field, a property, a constant, an enum member, and any name a nameof names; each string literal the file holds, an interpolated string's constant parts each one of its own, by its value as the compiler reads it, its line and the node it is written in; and each path its code makes of them: joined by +, in an interpolated string, by string.Concat and by Path's calls, through FileInfo and DirectoryInfo, the directories Directory and DirectoryInfo list with their patterns, the globs a FileSystemGlobbing Matcher includes, and one that begins at ~/",
         [
             .. CodeUnseen,
             new CodeGraphLimit("huge-files", "a file of more than 2,147,483,647 characters, past the Int32 the compiler counts a text's characters in (SourceText.Length): nothing in it parsed, the line its count ends on marked dynamic, with why") { Signs = [HugeFile] },
@@ -152,9 +176,15 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         var lines = input.Text.LineIndex;
         var (root, unread) = Parse(input.Text);
 
-        return root is not null
-            ? new Reading($"{language}:", input.Path, lines, root).Read()
-            : new FileExtract([]) { Dynamic = [new ExtractDynamic(lines.LineAt(unread!.Value.At), unread.Value.Why, unread.Value.Kind)] };
+        if (root is null)
+        {
+            return new FileExtract([]) { Dynamic = [new ExtractDynamic(lines.LineAt(unread!.Value.At), unread.Value.Why, unread.Value.Kind) { Unread = true }] };
+        }
+
+        var usings = root.DescendantNodes(node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).OfType<UsingDirectiveSyntax>().ToList();
+        var paths = new CSharpPaths(usings, lines);
+
+        return new Reading($"{language}:", input.Path, lines, root, paths, new CSharpMarks(root, usings, paths.Constant)).Read();
     }
 
     /// <summary>
@@ -306,11 +336,38 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         _ => null,
     };
 
-    /// <summary>The attributes a test framework marks a test with, by their names as written: xUnit's, NUnit's and MSTest's.</summary>
-    private static readonly HashSet<string> TestAttributes = new(StringComparer.Ordinal) { "Fact", "Theory", "Test", "TestCase", "TestCaseSource", "TestMethod", "DataTestMethod" };
+    /// <summary>The members of reflection that take a member's, a nested type's or an interface's name as a string.</summary>
+    private static readonly HashSet<string> NamedLookups = new(StringComparer.Ordinal)
+    {
+        "GetMethod", "GetProperty", "GetField", "GetMember", "GetEvent", "InvokeMember", "GetNestedType", "GetInterface",
+        "GetRuntimeMethod", "GetRuntimeProperty", "GetRuntimeField", "GetRuntimeEvent",
+        "GetDeclaredMethod", "GetDeclaredMethods", "GetDeclaredProperty", "GetDeclaredField", "GetDeclaredEvent", "GetDeclaredNestedType",
+    };
 
-    /// <summary>The members of reflection that take a member's name as a string.</summary>
-    private static readonly HashSet<string> Reflection = new(StringComparer.Ordinal) { "GetMethod", "GetProperty", "GetField", "GetMember", "GetEvent", "InvokeMember" };
+    /// <summary>The members of reflection that list a type's members, given nothing or which of them to list.</summary>
+    private static readonly HashSet<string> MemberListings = new(StringComparer.Ordinal)
+    {
+        "GetMethods", "GetProperties", "GetFields", "GetMembers", "GetEvents", "GetNestedTypes", "GetInterfaces", "GetConstructors",
+        "GetRuntimeMethods", "GetRuntimeProperties", "GetRuntimeFields", "GetRuntimeEvents",
+    };
+
+    /// <summary>The members of reflection that list an assembly's types.</summary>
+    private static readonly HashSet<string> TypeListings = new(StringComparer.Ordinal) { "GetTypes", "GetExportedTypes", "GetForwardedTypes", "DefinedTypes", "ExportedTypes" };
+
+    /// <summary>The members of <c>Assembly</c> that load one.</summary>
+    private static readonly HashSet<string> Loads = new(StringComparer.Ordinal) { "Load", "LoadFrom", "LoadFile", "LoadWithPartialName", "UnsafeLoadFrom", "ReflectionOnlyLoad", "ReflectionOnlyLoadFrom" };
+
+    /// <summary>The members of <c>Assembly</c> that give one that is loaded.</summary>
+    private static readonly HashSet<string> Assemblies = new(StringComparer.Ordinal) { "GetExecutingAssembly", "GetEntryAssembly", "GetCallingAssembly", "GetAssembly" };
+
+    /// <summary>The members of <c>Activator</c>, <c>ActivatorUtilities</c> and an assembly that make a value of a type they are given.</summary>
+    private static readonly HashSet<string> Makers = new(StringComparer.Ordinal) { "CreateInstance", "CreateInstanceFrom", "GetServiceOrCreateInstance", "CreateFactory" };
+
+    /// <summary>The types of reflection whose values its members are called on, by name.</summary>
+    private static readonly HashSet<string> ReflectionTypes = new(StringComparer.Ordinal) { "Type", "TypeInfo", "IReflect", AssemblyType, "Module", "AssemblyLoadContext", "AppDomain" };
+
+    /// <summary>What <c>Assembly</c> is named, and every property that gives one.</summary>
+    private const string AssemblyType = "Assembly";
 
     /// <summary>The delegate types of the base library, by name: a variable of one is called only through the delegate.</summary>
     private static readonly HashSet<string> Delegates = new(StringComparer.Ordinal) { "Func", "Action", "Predicate", "Comparison", "Converter", "EventHandler" };
@@ -707,8 +764,11 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     }
 
     /// <summary>One file's reading: what it declares, imports, references and cannot bind, gathered as its tree is walked.</summary>
-    private sealed class Reading(string prefix, string path, CodeLineIndex lines, CompilationUnitSyntax root)
+    private sealed class Reading(string prefix, string path, CodeLineIndex lines, CompilationUnitSyntax root, CSharpPaths paths, CSharpMarks marks)
     {
+        /// <summary>What makes a use one of a fixture a name alone says, wherever a C# file declares it.</summary>
+        private static readonly ExtractQualifier Shared = new(CodeQualifierKinds.Fixture, Name);
+
         private readonly List<ExtractNode> _nodes = [];
         private readonly Dictionary<QualifiedName, ExtractScope> _scopes = new();
         private readonly List<ExtractImport> _imports = [];
@@ -723,6 +783,15 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// <summary>The class each type of the file inherits, by the type's id, as its constructors are named: a partial type's base list may be on another part.</summary>
         private readonly Dictionary<QualifiedName, string> _inherited = new();
 
+        /// <summary>What the parts of each type say of it together, by its id, put on its node once all are read.</summary>
+        private readonly Dictionary<QualifiedName, CSharpTypeMarks> _types = new();
+
+        /// <summary>The one type that declares each of the file's constants, by the constant's name; none where several do.</summary>
+        private readonly Dictionary<string, string?> _declaring = new(StringComparer.Ordinal);
+
+        /// <summary>Each constant the file's types declare, by its type's and its own name, with its text in quotes (<see cref="Quoted"/>) where the file writes that out: found the first time a constant names a collection, and held once however many say it.</summary>
+        private Dictionary<(string Type, string Name), string?>? _constants;
+
         /// <summary>The delegate types the file declares, by name: a variable of one is called only through the delegate.</summary>
         private readonly HashSet<string> _delegates = root.DescendantNodes(node => node is not BlockSyntax).OfType<DelegateDeclarationSyntax>()
             .Select(declared => declared.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
@@ -734,10 +803,9 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 Import(directive);
             }
 
-            // The assembly's and the module's attributes: their strings, which no declaration holds - the file's own does.
-            foreach (var node in root.AttributeLists.SelectMany(list => list.DescendantNodes()))
+            if (root.AttributeLists.Count > 0)
             {
-                Literal(node, holder: null);
+                UnitAttributes();
             }
 
             if (root.Members.OfType<GlobalStatementSyntax>().ToList() is { Count: > 0 } statements)
@@ -746,8 +814,9 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
             }
 
             Declare(root.Members.Where(member => member is not GlobalStatementSyntax).Select(member => new Declaration(member, Scope: null, Parent: null, Type: null)));
+            LeftOut();
 
-            return new FileExtract(_nodes)
+            return new FileExtract([.. _nodes.Select(Settled)])
             {
                 Scopes = [.. _scopes.Values],
                 Imports = _imports,
@@ -755,7 +824,288 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 Generated = Generated(),
                 Dynamic = _dynamic,
                 Literals = _literals.Kept(),
+                Paths = paths.Made,
             };
+        }
+
+        /// <summary><paramref name="node"/> with what only the whole file says: a type's with what all its parts say of it, a test with its type's tags.</summary>
+        private ExtractNode Settled(ExtractNode node)
+            => _types.TryGetValue(node.Id, out var type) ? type.Marked(node)
+                : node is { Listed: not null, Parent: { } parent } && _types.TryGetValue(parent, out var holder) ? holder.Tagged(node)
+                : node;
+
+        /// <summary>
+        /// Each branch of a directive the parse leaves out that holds more than white space, marked where that begins: code
+        /// that is no part of the extract. What is read of the tree is what holds a directive alone.
+        /// </summary>
+        private void LeftOut()
+        {
+            foreach (var trivia in root.DescendantTrivia(node => node.ContainsDirectives).Where(trivia => trivia.IsKind(SyntaxKind.DisabledTextTrivia)))
+            {
+                var text = trivia.ToFullString();
+                var blank = text.AsSpan().IndexOfAnyExcept(" \t\r\n");
+
+                if (blank >= 0)
+                {
+                    _dynamic.Add(new ExtractDynamic(Line(trivia.FullSpan.Start + blank), "code under a preprocessor branch the parse does not take", LeftOutBranch) { Unread = true });
+                }
+            }
+        }
+
+        /// <summary>
+        /// The attributes of the assembly and the module, as a member of the file's own over their lines, by a name no code
+        /// writes: what they name, read and hold is its, and it is run for the file's project.
+        /// </summary>
+        private void UnitAttributes()
+        {
+            const string Unit = "[assembly]";
+            var none = new HashSet<string>(StringComparer.Ordinal);
+
+            var node = Add(new ExtractNode(Id($"{path}:{Unit}"), CodeNodeKinds.Member, Unit, Unit, Line(root.AttributeLists[0].SpanStart), EndLine(root.AttributeLists[^1]), "assembly and module attributes")
+            {
+                SubKind = "attributes",
+                WithProject = true,
+            });
+
+            Attributes(node, root.AttributeLists, none);
+            Walk(node, type: null, root.AttributeLists, none);
+        }
+
+        /// <summary>
+        /// The xUnit collection <paramref name="node"/>, the type <paramref name="declared"/> declares or is a part of, is of or
+        /// defines, where an attribute says it by a name: a use of the fixture so named, and a reference to the type whose
+        /// constant says it, which most often defines it; or the fixture itself, over that attribute's lines - so a change of
+        /// the rest of the type is the type's - which names the type, and what its bases are made with: the first does, and
+        /// each other names the first, so any number of them costs what they write.
+        /// </summary>
+        private void Collections(ExtractNode node, QualifiedName idName, BaseTypeDeclarationSyntax declared, IReadOnlySet<string> typeParameters)
+        {
+            ExtractNode? first = null;
+
+            foreach (var attribute in declared.AttributeLists.SelectMany(list => list.Attributes))
+            {
+                var named = CSharpMarks.NameOf(attribute);
+                var defines = named == "CollectionDefinition";
+
+                if ((!defines && named != "Collection") || attribute.ArgumentList?.Arguments.FirstOrDefault(argument => argument.NameEquals is null)?.Expression is not { } written)
+                {
+                    continue;
+                }
+
+                var line = Line(attribute.SpanStart);
+
+                foreach (var name in CollectionNames(written, declared.Identifier.ValueText))
+                {
+                    if (!defines)
+                    {
+                        _references.Add(new ExtractReference(node.Id, CodeEdgeKinds.Uses, name, line) { Qualifier = Shared });
+                        continue;
+                    }
+
+                    var fixture = Add(new ExtractNode(Id(idName.Under(name)), CodeNodeKinds.Member, name, node.Qualified.Under(name), line, EndLine(attribute), ExtractText.Signature(ExtractText.Flat(attribute.ToString())))
+                    {
+                        SubKind = CodeSubKinds.Fixture,
+                        Scope = node.Qualified,
+                        Parent = node.Id,
+                    });
+
+                    _references.Add(new ExtractReference(fixture.Id, CodeEdgeKinds.References, node.Name, line) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Own, node.Id) });
+
+                    if (first is not null)
+                    {
+                        _references.Add(new ExtractReference(fixture.Id, CodeEdgeKinds.References, first.Name, line) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Own, first.Id) });
+                        continue;
+                    }
+
+                    first = fixture;
+
+                    foreach (var made in declared.BaseList?.Types ?? [])
+                    {
+                        Arguments(fixture, made.Type, typeParameters);
+                    }
+                }
+
+                if (!defines && written is MemberAccessExpressionSyntax access && Written(access.Expression) is { } holder)
+                {
+                    var dot = holder.LastIndexOf('.');
+                    Reference(node, CodeEdgeKinds.References, holder[(dot + 1)..], dot < 0 ? null : QualifiedName.Of(holder[..dot]), line);
+                }
+            }
+        }
+
+        /// <summary>
+        /// What the collection <paramref name="written"/>, in an attribute of the type <paramref name="type"/>, says is found by:
+        /// the constant that says it, after its type's name - so one another file declares is found by it alone - and its own
+        /// name in its quotes, where the file writes that out, there or at the constant. No member of a type is named so.
+        /// </summary>
+        private List<string> CollectionNames(ExpressionSyntax written, string type)
+        {
+            var names = new List<string>();
+            string? quoted;
+
+            if (ConstantOf(written, type) is { } constant)
+            {
+                names.Add($"{constant.Type}.{constant.Name}");
+                quoted = Constants().GetValueOrDefault(constant);
+            }
+            else
+            {
+                quoted = Quoted(paths.Constant(written));
+            }
+
+            if (quoted is not null)
+            {
+                names.Add(quoted);
+            }
+
+            return names;
+        }
+
+        /// <summary><paramref name="text"/> in quotes, as no name a C# file declares is; <see langword="null"/> where it is empty, or none.</summary>
+        private static string? Quoted(string? text) => text is { Length: > 0 } ? ExtractText.Whole(SymbolDisplay.FormatLiteral(text, quote: true)) : null;
+
+        /// <summary>
+        /// The constant <paramref name="written"/> names, by its type's and its own name: a member of the type written before
+        /// it, or by its name alone one of <paramref name="type"/>, else of the one type of the file that declares it;
+        /// <see langword="null"/> where it names none.
+        /// </summary>
+        private (string Type, string Name)? ConstantOf(ExpressionSyntax written, string type)
+        {
+            switch (written)
+            {
+                case MemberAccessExpressionSyntax access when access.IsKind(SyntaxKind.SimpleMemberAccessExpression) && LastName(access.Expression) is { Length: > 0 } holder && access.Name.Identifier.ValueText.Length > 0:
+                    return (holder, access.Name.Identifier.ValueText);
+
+                case IdentifierNameSyntax name when Constants().ContainsKey((type, name.Identifier.ValueText)):
+                    return (type, name.Identifier.ValueText);
+
+                case IdentifierNameSyntax name when _declaring.GetValueOrDefault(name.Identifier.ValueText) is { } declaring:
+                    return (declaring, name.Identifier.ValueText);
+
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>The constants the file's types declare (<see cref="_constants"/>), and which type alone declares each (<see cref="_declaring"/>), found once.</summary>
+        private Dictionary<(string Type, string Name), string?> Constants()
+        {
+            if (_constants is not null)
+            {
+                return _constants;
+            }
+
+            _constants = new Dictionary<(string Type, string Name), string?>();
+
+            foreach (var field in root.DescendantNodes(node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax).OfType<FieldDeclarationSyntax>())
+            {
+                if (field.Parent is not TypeDeclarationSyntax { Identifier.ValueText: var type } || !field.Modifiers.Any(SyntaxKind.ConstKeyword))
+                {
+                    continue;
+                }
+
+                foreach (var variable in field.Declaration.Variables)
+                {
+                    var name = variable.Identifier.ValueText;
+                    _constants.TryAdd((type, name), Quoted(paths.Constant(variable.Initializer?.Value)));
+
+                    if (!_declaring.TryAdd(name, type) && _declaring[name] != type)
+                    {
+                        _declaring[name] = null;
+                    }
+                }
+            }
+
+            return _constants;
+        }
+
+        /// <summary>
+        /// Where <paramref name="attributes"/> say the cases of the tests of <paramref name="from"/> are: a use of each name
+        /// they hold, in the type of those tests and in the one type its attribute says it is of - one <c>nameof</c> gives,
+        /// which is a use as it is, in that type alone. That is the type a property says for the property that gives the name
+        /// (<see cref="CSharpMarks.TypedBy"/>), else the one it says the cases are of (<see cref="CSharpMarks.MemberType"/>),
+        /// else the first it names. Of an attribute that names no member its cases are in, each type it names is used by what
+        /// reads it from its first; a property that says a text to a reader (<see cref="CSharpMarks.IsText"/>) names none.
+        /// </summary>
+        private void Sources(ExtractNode from, IEnumerable<AttributeSyntax> attributes)
+        {
+            foreach (var attribute in attributes)
+            {
+                List<AttributeArgumentSyntax> arguments = [.. attribute.ArgumentList?.Arguments.Where(argument => !CSharpMarks.IsText(PropertyOf(argument))) ?? []];
+                var line = Line(attribute.SpanStart);
+
+                // The types its cases may be in, in order, and the type each of its properties says.
+                var types = new List<ExtractQualifier>();
+                var said = new Dictionary<string, ExtractQualifier>(StringComparer.Ordinal);
+
+                foreach (var type in TypeArguments(attribute.Name))
+                {
+                    Says(property: null, type);
+                }
+
+                foreach (var argument in arguments)
+                {
+                    Says(PropertyOf(argument), (argument.Expression as TypeOfExpressionSyntax)?.Type);
+                }
+
+                var cases = said.GetValueOrDefault(CSharpMarks.MemberType) ?? types.FirstOrDefault();
+                var named = false;
+
+                foreach (var argument in arguments)
+                {
+                    var given = NamedBy(argument.Expression);
+
+                    if ((given ?? paths.Constant(argument.Expression)) is not { } member || !SyntaxFacts.IsValidIdentifier(member))
+                    {
+                        continue;
+                    }
+
+                    var by = CSharpMarks.TypedBy(PropertyOf(argument));
+                    named |= by is null;
+
+                    if (given is null)
+                    {
+                        Uses(member, new ExtractQualifier(CodeQualifierKinds.This));
+                    }
+
+                    if ((by is null ? cases : said.GetValueOrDefault(by)) is { } type)
+                    {
+                        Uses(member, type);
+                    }
+                }
+
+                if (!named)
+                {
+                    foreach (var type in types.Distinct())
+                    {
+                        Uses("GetEnumerator", type);
+                    }
+                }
+
+                void Says(string? property, TypeSyntax? type)
+                {
+                    if (type is not NameSyntax || Key(type) is not { } key)
+                    {
+                        return;
+                    }
+
+                    var qualifier = new ExtractQualifier(CodeQualifierKinds.Type, key);
+
+                    if (property is not null)
+                    {
+                        said.TryAdd(property, qualifier);
+                    }
+
+                    if (!CSharpMarks.IsTypeBeside(property))
+                    {
+                        types.Add(qualifier);
+                    }
+                }
+
+                void Uses(string member, ExtractQualifier qualifier) => _references.Add(new ExtractReference(from.Id, CodeEdgeKinds.Uses, member, line) { Qualifier = qualifier });
+            }
+
+            static string? PropertyOf(AttributeArgumentSyntax argument) => argument.NameEquals?.Name.Identifier.ValueText;
         }
 
         /// <summary>
@@ -921,8 +1271,16 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 Part = declared.Modifiers.Any(SyntaxKind.PartialKeyword),
             });
 
+            if (!_types.TryGetValue(node.Id, out var said))
+            {
+                _types[node.Id] = said = new CSharpTypeMarks();
+            }
+
+            marks.Add(said, declared, typeParameters.Count > 0);
             Scope(qualified, scope, open: !local);
             Attributes(node, declared.AttributeLists, typeParameters);
+            Collections(node, idName, declared, typeParameters);
+            Sources(node, marks.Sources(declared.AttributeLists, others: false));
 
             var isInterface = declared is InterfaceDeclarationSyntax;
             var isStruct = declared is StructDeclarationSyntax || (declared is RecordDeclarationSyntax record && record.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword));
@@ -1029,6 +1387,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 Parent = parent?.Id,
                 Summary = Summary(declared),
                 Modifiers = Modifiers(declared.Modifiers),
+                Found = marks.IsFound(declared.AttributeLists),
             });
 
             // A file-local delegate's own scope, though nothing is declared in it, says it is its file's alone.
@@ -1154,6 +1513,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                         Parent = type.Node.Id,
                         Summary = Summary(constant),
                         ValueType = type.Node.Name,
+                        Found = marks.IsFound(constant.AttributeLists),
                     });
 
                     Attributes(node, constant.AttributeLists, type.TypeParameters);
@@ -1166,7 +1526,8 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// <summary>
         /// A member with parameters and a body - a method, a constructor, a destructor, an operator - named
         /// <paramref name="name"/> and identified by <paramref name="tail"/> after its type's qualified name: a prototype
-        /// where it has no body (abstract, an interface's, extern, the declaring half of a partial method).
+        /// where it has no body (abstract, an interface's, extern, the declaring half of a partial method). One its
+        /// attributes mark a test is that alone, whatever else they or its name say.
         /// </summary>
         private ExtractNode? Callable(BaseMethodDeclarationSyntax member, TypeFrame type, string name, string tail, string subKind, BlockSyntax? body, ArrowExpressionClauseSyntax? arrow, (int? Min, int? Max) arity, IReadOnlySet<string> typeParameters, Func<ExtractNode, ExtractNode>? more = null)
         {
@@ -1176,6 +1537,10 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
             }
 
             var opens = body is not null ? body.OpenBraceToken : arrow is not null ? arrow.ArrowToken : member.SemicolonToken;
+            var test = member is MethodDeclarationSyntax tested ? marks.Listed(tested) : null;
+            var around = test is null && marks.IsAround(member);
+            var project = test is null && marks.IsProject(member.AttributeLists);
+
             var made = new ExtractNode(MemberId(type, tail), CodeNodeKinds.Member, name, ExtractText.Qualify(type.Node.Qualified, name), Line(member.SpanStart), EndLine(member), Header(member, opens))
             {
                 SubKind = subKind,
@@ -1187,10 +1552,20 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 MinArity = arity.Min,
                 MaxArity = arity.Max,
                 Prototype = body is null && arrow is null,
-                Test = IsTest(member.AttributeLists),
+                Test = test is not null,
+                Listed = test,
+                WithHolder = around,
+                WithProject = project,
+                Found = test is null && !around && !project && marks.IsFound(member.AttributeLists),
             };
 
             var node = Add(more is null ? made : more(made));
+
+            if (test is not null)
+            {
+                _types[type.Node.Id].HoldsTest = true;
+                Sources(node, marks.Sources(member.AttributeLists, others: true).Concat(member.ParameterList.Parameters.SelectMany(parameter => marks.Sources(parameter.AttributeLists, others: true))));
+            }
 
             Attributes(node, member.AttributeLists, typeParameters);
             MentionParameters(node, member.ParameterList, typeParameters);
@@ -1231,6 +1606,8 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 Prototype = bodiless && declaredOnly,
                 ValueType = parameters is null ? NodeValueType(member.Type, type.TypeParameters) : null,
                 Extends = type.Receiver is { } receiver && !member.Modifiers.Any(SyntaxKind.StaticKeyword) ? ValueKey(receiver, type.TypeParameters) : null,
+                WithHolder = marks.IsAround(member.AttributeLists) || (member is PropertyDeclarationSyntax { Initializer: not null } && !member.Modifiers.Any(SyntaxKind.StaticKeyword)),
+                Found = marks.IsFound(member.AttributeLists),
             });
 
             Attributes(node, member.AttributeLists, type.TypeParameters);
@@ -1245,6 +1622,9 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         private void Fields(BaseFieldDeclarationSyntax field, TypeFrame type)
         {
             var subKind = field is EventFieldDeclarationSyntax ? "event" : field.Modifiers.Any(SyntaxKind.ConstKeyword) ? "constant" : "field";
+
+            var (around, found) = (marks.IsAround(field.AttributeLists), marks.IsFound(field.AttributeLists));
+            var shared = field.Modifiers.Any(SyntaxKind.StaticKeyword) || field.Modifiers.Any(SyntaxKind.ConstKeyword);
 
             // The declaration's attributes are read once, by its first variable's node.
             IEnumerable<SyntaxNode> attributes = field.AttributeLists;
@@ -1267,6 +1647,8 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                     Modifiers = Modifiers(field.Modifiers),
                     Prototype = subKind == "event" && type.Interface && !field.Modifiers.Any(SyntaxKind.StaticKeyword),
                     ValueType = NodeValueType(field.Declaration.Type, type.TypeParameters),
+                    WithHolder = around || (variable.Initializer is not null && !shared),
+                    Found = found,
                 });
 
                 Attributes(node, field.AttributeLists, type.TypeParameters);
@@ -1278,18 +1660,26 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
         /// <summary>
         /// The statements at a file's top - a program with no <c>Main</c> - as the method the compiler makes of them,
-        /// <c>Program.&lt;Main&gt;$</c>, so what they call is linked from it; its id holds the file's path, since every
-        /// program of a repository has one.
+        /// <c>Program.&lt;Main&gt;$</c>, so what they call is linked from it, marked what its file's top does - and, where the
+        /// file writes no part of it, the type the compiler makes to hold that, by which a test names the program it runs. The
+        /// ids of both hold the file's path, since every program of a repository has one.
         /// </summary>
         private void TopLevel(IReadOnlyList<GlobalStatementSyntax> statements)
         {
             const string Program = "Program";
             const string Main = "<Main>$";
+            var (start, end) = (Line(statements[0].SpanStart), EndLine(statements[^1]));
 
-            var node = Add(new ExtractNode(Id($"{path}:{Program}.{Main}(string[])"), CodeNodeKinds.Member, Main, $"{Program}.{Main}", Line(statements[0].SpanStart), EndLine(statements[^1]), "top-level statements")
+            var type = root.Members.Any(member => member is BaseTypeDeclarationSyntax { Identifier.ValueText: Program })
+                ? null
+                : Add(new ExtractNode(Id($"{path}:{Program}"), CodeNodeKinds.Type, Program, Program, start, end, "class Program") { SubKind = "class" });
+
+            var node = Add(new ExtractNode(Id($"{path}:{Program}.{Main}(string[])"), CodeNodeKinds.Member, Main, $"{Program}.{Main}", start, end, "top-level statements")
             {
                 SubKind = "method",
                 Scope = Program,
+                Parent = type?.Id,
+                Top = true,
             });
 
             Walk(node, type: null, statements, new HashSet<string>(StringComparer.Ordinal));
@@ -1336,6 +1726,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 Parent = type.Node.Id,
                 Summary = Summary(record, parameter: name),
                 ValueType = parameter.Type is { } written ? NodeValueType(written, type.TypeParameters) : null,
+                Found = marks.IsFound(parameter.AttributeLists),
             });
 
             Mention(node, parameter.Type, type.TypeParameters);
@@ -1345,8 +1736,10 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// <summary>
         /// What <paramref name="code"/> calls, makes and names, from <paramref name="from"/>: each invocation with its
         /// receiver's kind, each <c>new</c> - a target-typed one by the type it is given to - and each type a local
-        /// variable, a <c>typeof</c>, a cast, an <c>as</c>, an <c>is</c> or a pattern names. <paramref name="scope"/> are
-        /// parameters the code sees but is not part of: a primary constructor's, to its base's arguments.
+        /// variable, a <c>typeof</c>, a <c>sizeof</c>, a cast, an <c>as</c>, an <c>is</c> or a pattern names, an array or a
+        /// <c>default</c> is of, or a member is given as a type argument; its strings, and the paths it makes, each read
+        /// before the strings that are part of it. <paramref name="scope"/> are parameters the code sees but is not part
+        /// of: a primary constructor's, to its base's arguments.
         /// </summary>
         private void Walk(ExtractNode from, TypeFrame? type, IEnumerable<SyntaxNode> code, IReadOnlySet<string> typeParameters, IEnumerable<ParameterSyntax>? scope = null)
         {
@@ -1356,6 +1749,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
             foreach (var node in nodes)
             {
                 walk.Known.At(node.FullSpan.Start);
+                paths.Read(node, from.Id);
 
                 switch (node)
                 {
@@ -1392,6 +1786,28 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                         Mention(from, typeOf.Type, typeParameters);
                         break;
 
+                    case SizeOfExpressionSyntax sizeOf:
+                        Mention(from, sizeOf.Type, typeParameters);
+                        break;
+
+                    case DefaultExpressionSyntax given:
+                        Mention(from, given.Type, typeParameters);
+                        break;
+
+                    case ArrayCreationExpressionSyntax array:
+                        Mention(from, array.Type, typeParameters);
+                        break;
+
+                    case StackAllocArrayCreationExpressionSyntax array:
+                        Mention(from, array.Type, typeParameters);
+                        break;
+
+                    // What a member, or the type it is a member of, is given - Add<Cart>(), Box<Cart>.Open() - where the
+                    // name is no type's itself, whose type arguments are named with it.
+                    case GenericNameSyntax generic when !SyntaxFacts.IsInNamespaceOrTypeContext(generic):
+                        Arguments(from, generic, typeParameters);
+                        break;
+
                     case CastExpressionSyntax cast:
                         Mention(from, cast.Type, typeParameters);
                         break;
@@ -1425,11 +1841,13 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                     // what its receiver is where the file says. A member of an invoked access is the call's, not a use; one
                     // a property pattern's path names past its first, a member of a value of no type the file says.
                     case MemberAccessExpressionSyntax access when access.IsKind(SyntaxKind.SimpleMemberAccessExpression) && access.Parent is not InvocationExpressionSyntax:
+                        ReflectedRead(access, access.Expression, access.Name, walk);
                         Use(access, walk);
                         break;
 
                     case MemberBindingExpressionSyntax binding when binding.Parent is not InvocationExpressionSyntax
                         && binding.Ancestors().OfType<ConditionalAccessExpressionSyntax>().FirstOrDefault(holder => holder.WhenNotNull.Span.Contains(binding.Span)) is { } conditional:
+                        ReflectedRead(binding, conditional.Expression, binding.Name, walk);
                         Used(from, binding.Name, Receiver(conditional.Expression, walk));
                         break;
 
@@ -1463,21 +1881,23 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// <summary>
         /// The string literal <paramref name="node"/> is, its value decoded as the compiler reads it - a raw one's as written -
         /// or an interpolated string's constant parts, each a literal of its own, its holes code read as code: kept as held by
-        /// the node of <paramref name="holder"/>, none where the file's own holds it.
+        /// the node of <paramref name="holder"/>, and as part of a path where the expression it stands in makes one.
         /// </summary>
-        private void Literal(SyntaxNode node, QualifiedName? holder)
+        private void Literal(SyntaxNode node, QualifiedName holder)
         {
+            var joined = paths.Joins(node);
+
             switch (node)
             {
                 case LiteralExpressionSyntax literal when literal.IsKind(SyntaxKind.StringLiteralExpression) || literal.IsKind(SyntaxKind.Utf8StringLiteralExpression):
                     // A raw string over lines begins its value on the line after its quotes.
-                    _literals.Add(literal.Token.ValueText, Line(literal.SpanStart) + (literal.Token.IsKind(SyntaxKind.MultiLineRawStringLiteralToken) || literal.Token.IsKind(SyntaxKind.Utf8MultiLineRawStringLiteralToken) ? 1 : 0), holder);
+                    _literals.Add(literal.Token.ValueText, Line(literal.SpanStart) + (literal.Token.IsKind(SyntaxKind.MultiLineRawStringLiteralToken) || literal.Token.IsKind(SyntaxKind.Utf8MultiLineRawStringLiteralToken) ? 1 : 0), holder, joined);
                     break;
 
                 case InterpolatedStringExpressionSyntax interpolated:
                     foreach (var part in interpolated.Contents.OfType<InterpolatedStringTextSyntax>())
                     {
-                        _literals.Add(part.TextToken.ValueText, Line(part.SpanStart), holder);
+                        _literals.Add(part.TextToken.ValueText, Line(part.SpanStart), holder, joined);
                     }
 
                     break;
@@ -1526,17 +1946,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
             return walk.Uses[access];
 
             // The member access a chain's receiver is, past its parentheses and its null-forgiving marks.
-            static MemberAccessExpressionSyntax? Inner(MemberAccessExpressionSyntax outer)
-            {
-                var receiver = outer.Expression;
-
-                while (receiver is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression })
-                {
-                    receiver = receiver is ParenthesizedExpressionSyntax parenthesized ? parenthesized.Expression : ((PostfixUnaryExpressionSyntax)receiver).Operand;
-                }
-
-                return receiver as MemberAccessExpressionSyntax;
-            }
+            static MemberAccessExpressionSyntax? Inner(MemberAccessExpressionSyntax outer) => Bare(outer.Expression) as MemberAccessExpressionSyntax;
 
             (int Index, bool Writes)? Made(MemberAccessExpressionSyntax member)
             {
@@ -1728,14 +2138,9 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
             var arity = invocation.ArgumentList.Arguments.Count;
             var line = Line(name.SpanStart);
 
-            if (Reflection.Contains(member) && invocation.ArgumentList.Arguments.FirstOrDefault()?.Expression is { } named && !IsNameOf(named))
+            if (Reflected(invocation, receiver, name, walk) is { } why)
             {
-                Dynamic(name, $"a member named by a string to reflection ({member})");
-            }
-
-            if (member == "CreateInstance" && name is not GenericNameSyntax && Written(receiver) is "Activator" or "System.Activator")
-            {
-                Dynamic(name, "a type made by Activator.CreateInstance");
+                Reflects(name, why);
             }
 
             if (DynamicRoot(receiver, walk) is { } loose)
@@ -1752,6 +2157,151 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
             Call(walk.From, member, arity, line, Receiver(receiver, walk));
         }
+
+        /// <summary>
+        /// What reflection finds or makes by <paramref name="invocation"/>, the call of <paramref name="name"/> on
+        /// <paramref name="receiver"/>, as its mark says it; <see langword="null"/> where the call is none of reflection's. One
+        /// is told by its name alone - whatever it is called on where no other type has one of that name, else but on a value
+        /// the file says is of another type - and one that is given a name <c>nameof</c> gives is linked by it.
+        /// </summary>
+        private static string? Reflected(InvocationExpressionSyntax invocation, ExpressionSyntax? receiver, SimpleNameSyntax name, Walked walk)
+        {
+            var member = name.Identifier.ValueText;
+            var arguments = invocation.ArgumentList.Arguments;
+            receiver = Bare(receiver);
+            var on = LastName(receiver);
+
+            if (Makers.Contains(member) && name is not GenericNameSyntax && (on is "Activator" or "ActivatorUtilities" || IsAssembly(receiver, walk)))
+            {
+                return $"a type made by {on ?? AssemblyType}.{member}";
+            }
+
+            if (on == AssemblyType && Loads.Contains(member))
+            {
+                return $"an assembly loaded ({member})";
+            }
+
+            if (member == "GetType" && arguments.Count > 0 && (on == "Type" || !IsOther(receiver, walk)))
+            {
+                return $"a type named by a string to reflection ({member})";
+            }
+
+            // No type but reflection's, or one built on it - a load context of the code's own - has a member of these names.
+            var alone = member is "MakeGenericType" or "MakeGenericMethod" ? $"a generic made of types ({member})"
+                : member == "GetUninitializedObject" ? $"a type made by {member}"
+                : member is "LoadFromAssemblyPath" or "LoadFromAssemblyName" ? $"an assembly loaded ({member})"
+                : Scans(member) ? $"types taken from an assembly ({member})"
+                : null;
+
+            if (alone is not null || IsOther(receiver, walk))
+            {
+                return alone;
+            }
+
+            return NamedLookups.Contains(member) ? arguments.FirstOrDefault()?.Expression is { } named && !IsNameOf(named) ? $"a member named by a string to reflection ({member})" : null
+                : (MemberListings.Contains(member) && arguments.Count < 2) || member == "GetConstructor" ? $"a type's members ({member})"
+                : TypeListings.Contains(member) && arguments.Count == 0 ? $"an assembly's types ({member})"
+                : (member == "GetAssemblies" || (on == AssemblyType && Assemblies.Contains(member))) && IsHandedOn(invocation) ? $"an assembly handed on ({member})"
+                : null;
+
+            // A call whose name says it takes something from an assembly looks through its types: FromAssemblyOf,
+            // ApplyConfigurationsFromAssembly.
+            static bool Scans(string member) => member.IndexOf("From", StringComparison.Ordinal) is >= 0 and var at && member.IndexOf("Assembl", at, StringComparison.Ordinal) >= 0;
+        }
+
+        /// <summary>
+        /// Marks what reflection gives by the member <paramref name="read"/> reads of <paramref name="receiver"/>, named
+        /// <paramref name="name"/>: an assembly's types, or a type's assembly to hand on.
+        /// </summary>
+        private void ReflectedRead(ExpressionSyntax read, ExpressionSyntax receiver, SimpleNameSyntax name, Walked walk)
+        {
+            var member = name.Identifier.ValueText;
+
+            if (TypeListings.Contains(member) && !IsOther(Bare(receiver), walk))
+            {
+                Reflects(name, $"an assembly's types ({member})");
+            }
+            else if (member == AssemblyType && IsType(Bare(receiver), walk) && IsHandedOn(read))
+            {
+                Reflects(name, $"an assembly handed on ({member})");
+            }
+        }
+
+        /// <summary>
+        /// Whether <paramref name="assembly"/> is given on - to a call, a variable, what calls its member - and no member of
+        /// it is read there, which says what is done with it: what a <c>?.</c> ends with, and what parentheses and a
+        /// null-forgiving mark hold, is given where the whole is.
+        /// </summary>
+        private static bool IsHandedOn(ExpressionSyntax assembly)
+        {
+            for (var at = assembly; ;)
+            {
+                switch (at.Parent)
+                {
+                    case ConditionalAccessExpressionSyntax whole when whole.WhenNotNull == at:
+                        at = whole;
+                        continue;
+
+                    case ParenthesizedExpressionSyntax parenthesized:
+                        at = parenthesized;
+                        continue;
+
+                    case PostfixUnaryExpressionSyntax suppressed when suppressed.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                        at = suppressed;
+                        continue;
+
+                    default:
+                        return at.Parent is not (MemberAccessExpressionSyntax or ConditionalAccessExpressionSyntax);
+                }
+            }
+        }
+
+        /// <summary>Whether <paramref name="receiver"/> is seen to be an assembly: by its name, the type it is declared with, or the call that gives it.</summary>
+        private static bool IsAssembly(ExpressionSyntax? receiver, Walked walk)
+            => LastName(receiver) == AssemblyType
+                || (DeclaredType(receiver, walk) is { } declared && TypeName(declared) == AssemblyType)
+                || (receiver is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: var given } } && (Assemblies.Contains(given) || Loads.Contains(given)));
+
+        /// <summary>Whether <paramref name="receiver"/> is seen to be a type's description: a <c>typeof</c>, what <c>GetType</c> or <c>GetTypeInfo</c> gives, or the type it is declared with.</summary>
+        private static bool IsType(ExpressionSyntax? receiver, Walked walk)
+            => receiver is TypeOfExpressionSyntax
+                || (receiver is InvocationExpressionSyntax { Expression: var called } && LastName(called) is "GetType" or "GetTypeInfo")
+                || (DeclaredType(receiver, walk) is { } declared && TypeName(declared) is "Type" or "TypeInfo");
+
+        /// <summary>Whether <paramref name="receiver"/> is seen to be a value of no type of reflection's: the type itself, or a value declared or made as another.</summary>
+        private static bool IsOther(ExpressionSyntax? receiver, Walked walk)
+            => receiver is ThisExpressionSyntax or BaseExpressionSyntax
+                || (DeclaredType(receiver, walk) is { } declared && !ReflectionTypes.Contains(TypeName(declared)));
+
+        /// <summary>The type <paramref name="receiver"/> is made or cast as, or declared with where it is one value the member reads; <see langword="null"/> where the file does not say.</summary>
+        private static string? DeclaredType(ExpressionSyntax? receiver, Walked walk)
+        {
+            switch (receiver)
+            {
+                case ObjectCreationExpressionSyntax created:
+                    return Key(created.Type);
+
+                case CastExpressionSyntax cast:
+                    return Key(cast.Type);
+            }
+
+            if (ChainOf(receiver, walk) is not { Count: 1 } chain)
+            {
+                return null;
+            }
+
+            string? declared;
+
+            return (chain.ThroughThis ? walk.Known.Fields.TryGetValue(chain.Head, out declared) : walk.Known.TryGet(chain.Head, out declared)) ? declared : null;
+        }
+
+        /// <summary>The last name <paramref name="receiver"/> writes, where it is a name or a member of something; <see langword="null"/> where it is anything else.</summary>
+        private static string? LastName(ExpressionSyntax? receiver) => receiver switch
+        {
+            SimpleNameSyntax name => name.Identifier.ValueText,
+            MemberAccessExpressionSyntax access => access.Name.Identifier.ValueText,
+            _ => null,
+        };
 
         /// <summary>What a call's or a use's <paramref name="receiver"/> is: <see cref="Receiver(ExpressionSyntax?, Walked, out bool)"/>.</summary>
         private ExtractQualifier Receiver(ExpressionSyntax? receiver, Walked walk) => Receiver(receiver, walk, out _);
@@ -2082,9 +2632,12 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// <summary>Whether <paramref name="declared"/> is a delegate type: one of the base library's, or one the file declares.</summary>
         private bool IsDelegate(string declared)
         {
-            var name = Plain(declared[(declared.LastIndexOf('.') + 1)..]);
+            var name = TypeName(declared);
             return Delegates.Contains(name) || _delegates.Contains(name);
         }
+
+        /// <summary>The name of the type a value is declared with as <paramref name="declared"/>, with nothing written before it and no type arguments' count.</summary>
+        private static string TypeName(string declared) => Plain(declared[(declared.LastIndexOf('.') + 1)..]);
 
         /// <summary>The types <paramref name="type"/> names (<see cref="Mention(ExtractNode, IEnumerable{TypeSyntax}, IReadOnlySet{string})"/>); none where it is none.</summary>
         private void Mention(ExtractNode from, TypeSyntax? type, IReadOnlySet<string> typeParameters) => Mention(from, type is null ? [] : [type], typeParameters);
@@ -2221,6 +2774,8 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
             });
 
         private void Dynamic(SyntaxNode at, string why) => _dynamic.Add(new ExtractDynamic(Line(at.SpanStart), why, DynamicCall));
+
+        private void Reflects(SyntaxNode at, string why) => _dynamic.Add(new ExtractDynamic(Line(at.SpanStart), why, Reflection) { Reflects = true });
 
         private void Scope(QualifiedName name, QualifiedName? parent, bool open = true) => _scopes.TryAdd(name, new ExtractScope(name, open) { Parent = parent });
 
@@ -2378,12 +2933,6 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         return prose.ToString();
     }
 
-    /// <summary>Whether a framework's attribute among <paramref name="lists"/> marks the member a test.</summary>
-    private static bool IsTest(SyntaxList<AttributeListSyntax> lists)
-        => lists.SelectMany(list => list.Attributes).Any(attribute => NameOf(attribute.Name) is { } named
-            && Plain(named.Name) is var plain
-            && TestAttributes.Contains(plain.EndsWith("Attribute", StringComparison.Ordinal) ? plain[..^"Attribute".Length] : plain));
-
     private static IReadOnlyList<string> Modifiers(SyntaxTokenList modifiers)
         => [.. modifiers.Select(modifier => modifier.ValueText).Where(text => text.Length > 0)];
 
@@ -2439,7 +2988,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// arguments - and the qualifier written before it; <see langword="null"/> where it names none, or the file is cut
     /// inside it.
     /// </summary>
-    private static (string Name, string? Qualifier)? NameOf(TypeSyntax type)
+    internal static (string Name, string? Qualifier)? NameOf(TypeSyntax type)
     {
         // `A?` and `global::A` name A: unwrapped on a loop, however many the parser nests.
         while (true)
@@ -2543,7 +3092,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// with its count of type arguments, <c>global::</c> left out; <see langword="null"/> where it is anything else. Read
     /// from its end on a loop, so a name of any length is no call deeper.
     /// </summary>
-    private static string? Written(ExpressionSyntax? name)
+    internal static string? Written(ExpressionSyntax? name)
     {
         // Its names, last first.
         var names = new List<string>();
@@ -2591,17 +3140,57 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     private static bool IsNameOf(ExpressionSyntax expression)
         => expression is InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" } };
 
+    /// <summary><paramref name="expression"/> past its parentheses and its null-forgiving marks, on a loop, however many there are.</summary>
+    internal static ExpressionSyntax? Bare(ExpressionSyntax? expression)
+    {
+        while (true)
+        {
+            switch (expression)
+            {
+                case ParenthesizedExpressionSyntax parenthesized:
+                    expression = parenthesized.Expression;
+                    continue;
+
+                case PostfixUnaryExpressionSyntax suppressed when suppressed.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                    expression = suppressed.Operand;
+                    continue;
+
+                default:
+                    return expression;
+            }
+        }
+    }
+
+    /// <summary>The text <paramref name="expression"/> gives where it is <c>nameof(...)</c> - the last name its argument writes; <see langword="null"/> where it is anything else.</summary>
+    internal static string? NamedBy(ExpressionSyntax expression)
+    {
+        if (!IsNameOf(expression) || expression is not InvocationExpressionSyntax { ArgumentList.Arguments: { Count: 1 } arguments })
+        {
+            return null;
+        }
+
+        var given = arguments[0].Expression switch
+        {
+            SimpleNameSyntax name => name.Identifier.ValueText,
+            MemberAccessExpressionSyntax access => access.Name.Identifier.ValueText,
+            AliasQualifiedNameSyntax aliased => aliased.Name.Identifier.ValueText,
+            _ => string.Empty,
+        };
+
+        return given.Length > 0 ? given : null;
+    }
+
     /// <summary>A name with its count of type parameters after a backtick, where it has some.</summary>
     private static string Generic(string name, int count) => count > 0 ? $"{name}`{count.ToString(CultureInfo.InvariantCulture)}" : name;
 
     /// <summary>A name without its count of type parameters.</summary>
-    private static string Plain(string name) => name.IndexOf('`', StringComparison.Ordinal) is var tick and >= 0 ? name[..tick] : name;
+    internal static string Plain(string name) => name.IndexOf('`', StringComparison.Ordinal) is var tick and >= 0 ? name[..tick] : name;
 
     /// <summary>
     /// Whether a base a class names first is named as an interface is in C#: an I, a capital letter and then a small one -
     /// <c>IShape</c>, not <c>IOException</c>.
     /// </summary>
-    private static bool LooksLikeInterface(string name) => name.Length > 2 && name[0] == 'I' && char.IsUpper(name[1]) && char.IsLower(name[2]);
+    internal static bool LooksLikeInterface(string name) => name.Length > 2 && name[0] == 'I' && char.IsUpper(name[1]) && char.IsLower(name[2]);
 
     /// <summary>
     /// How deep a C# text nests as the compiler reads it: a measure taken before the parse, by one pass over its characters

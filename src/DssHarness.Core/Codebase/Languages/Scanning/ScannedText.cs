@@ -67,6 +67,19 @@ internal sealed class ScannedText
         => token.Kind == ScanTokenKind.Text && _literals.TryGetValue(token.Start, out var literal) ? literal.Reads(Source) : [];
 
     /// <summary>
+    /// The constant parts of the string literal <paramref name="token"/> is, each decoded with where it begins in the text,
+    /// so that the code it holds between them is placed among them; <see langword="null"/> of a token that is no string,
+    /// and of markup, which holds strings and is none.
+    /// </summary>
+    public IReadOnlyList<(string Value, long Start)>? StringParts(ScanToken token)
+        => IsString(token) && _literals[token.Start] is var literal
+            ? [.. literal.Parts.Zip(literal.Values(Source), (part, read) => (read.Value, part.Start))]
+            : null;
+
+    /// <summary>Whether <paramref name="token"/> is a string literal, and no markup (<see cref="StringParts"/>).</summary>
+    public bool IsString(ScanToken token) => token.Kind == ScanTokenKind.Text && _literals.TryGetValue(token.Start, out var literal) && !literal.Markup;
+
+    /// <summary>
     /// Each string the markup <paramref name="token"/> holds - a JSX element's attribute values - decoded, with the name of the
     /// attribute it is the value of as its lexer read the tag (<see cref="ScanLiteral.Names"/>, written as the text writes it -
     /// <c>className</c>, <c>data-id</c> - and empty where no name and <c>=</c> stand before it), where the string is written,

@@ -172,6 +172,22 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
         }
         """;
 
+    internal const string Configuration = """
+        Future<void> testExecutable(Future<void> Function() testMain) async {
+          await testMain();
+        }
+        """;
+
+    internal const string Store = """
+        import 'dart:io';
+        import 'package:path/path.dart' as p;
+
+        String load() {
+          for (final part in Directory('lib/src').listSync()) {}
+          return File(p.join('lib', 'model.dart')).readAsStringSync();
+        }
+        """;
+
     private const string Reads = """
         const String greeting = 'hello world';
 
@@ -297,6 +313,23 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
             [
                 new("dart:test/shapes_test.dart.main.'Square'.'has an area'", "dart:lib/shapes.dart.Shape.describe", CodeEdgeKinds.Tests, 9, CodeConfidences.Exact),
                 new("dart:test/shapes_test.dart.main.'circles are exported'", "dart:lib/src/circle.dart.Circle", CodeEdgeKinds.Instantiates, 14, CodeConfidences.Unique),
+
+                // What Flutter runs around each test file below its folder.
+                new("dart:test/shapes_test.dart.main", "dart:test/flutter_test_config.dart.testExecutable", CodeEdgeKinds.References, 4, CodeConfidences.Exact),
+            ],
+        },
+        new("test/flutter_test_config.dart", Configuration)
+        {
+            Nodes = [new("dart:test/flutter_test_config.dart.testExecutable", CodeNodeKinds.Member, (1, 3))],
+        },
+        new("lib/src/store.dart", Store)
+        {
+            Nodes = [new("dart:lib/src/store.dart.load", CodeNodeKinds.Member, (4, 7))],
+            Edges =
+            [
+                // A folder the code lists, and a file whose path it joins.
+                new("dart:lib/src/store.dart.load", "files:lib/src/**", CodeEdgeKinds.Reads, 5, CodeConfidences.Unique),
+                new("dart:lib/src/store.dart.load", "file:lib/model.dart", CodeEdgeKinds.Reads, 6, CodeConfidences.Unique),
             ],
         },
     ];
@@ -622,7 +655,8 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
 
     /// <summary>
     /// In a test file - under test/, or ending _test.dart - each test, testWidgets and group call is a test node named by
-    /// its description, held by what it is written in, what it calls its own; elsewhere such a call is a call.
+    /// its description, held by what it is written in, what it calls its own, and main a test itself; elsewhere such a
+    /// call is a call.
     /// </summary>
     [Fact]
     public void ATestFilesTestCalls_AreTestNodes_AndElsewhereCalls()
@@ -642,11 +676,11 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
         var plain = Read("lib/main.dart", Text);
 
         Assert.Equal(
-            [("main", null, false), ("'a $name'", "testGroup", true), ("'renders'", "test", true), ("\"counts\"", "test", true)],
+            [("main", null, true), ("'a $name'", "testGroup", true), ("'renders'", "test", true), ("\"counts\"", "test", true)],
             tests.Nodes.Select(node => (node.Name, node.SubKind == "function" ? null : node.SubKind, node.Test)));
         Assert.Equal(["render"], Calls(tests, "dart:app/widget_test.dart.main.'a $name'.'renders'"));
         Assert.Equal(["count"], Calls(tests, "dart:app/widget_test.dart.main.\"counts\""));
-        Assert.True(Read("test/helpers.dart", Text).Nodes.Count(node => node.Test) == 3);
+        Assert.Equal(["main", "'a $name'", "'renders'", "\"counts\""], Read("test/helpers.dart", Text).Nodes.Where(node => node.Test).Select(node => node.Name));
         Assert.Equal(["group", "testWidgets", "render", "test", "count"], Calls(plain, "dart:lib/main.dart.main"));
     }
 
@@ -1062,7 +1096,7 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
     /// <summary>
     /// A call's receiver of any number of names is read by them all, and one that begins at a local declared
     /// <c>dynamic</c> is a value of no name, its call marked dynamic, however many names follow it; and an import whose
-    /// string its line leaves open names nothing.
+    /// string its line leaves open names nothing, and is marked dynamic.
     /// </summary>
     [Fact]
     public void AReceiverOfAnyNames_IsReadByThemAll_AndAnImportLeftOpenNamesNothing()
@@ -1081,7 +1115,9 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
         Assert.Equal(
             [(5, "value a.b.c.d.e.f.g.h"), (6, "value a.b.c.d.e.f.g.h.i"), (7, "value")],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls).Select(reference => (reference.Line, $"{reference.Qualifier?.Kind} {extract.Written(reference.Qualifier)}".Trim())));
-        Assert.Equal([(7, "a call on the dynamic value d", DartReading.DynamicValue)], extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why, dynamic.Kind)));
+        Assert.Equal(
+            [(7, "a call on the dynamic value d", DartReading.DynamicValue), (1, "a string that never closes: what follows its quote is read as its text", DartReading.Unclosed)],
+            extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why, dynamic.Kind)));
         CodeGraphContract.Signed(new DartExtractor(), extract, "lib/run.dart");
         Assert.Equal([("closed.dart", 2)], extract.Imports.Select(import => (import.Target, import.Line)));
     }

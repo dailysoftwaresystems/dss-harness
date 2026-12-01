@@ -128,20 +128,25 @@ and tested; embedding another takes one `EmbeddedResource` line in the test proj
 
 1. **One class** in `src/DssHarness.Core/Codebase/Languages/` implementing `ICodeGraphExtractor`, made with no
    argument: its `Language` (lower-case letters and digits), `Version` 1, its `Claims` (exact names, extensions with
-   their dot, a content test on each claim another implementation shares), `Outlines`, `Help` and a pure `Extract`
-   that answers any text, a cut of one included, and never throws. Nothing registers it: the registry's one scan finds
+   their dot, a content test on each claim another implementation shares), `Outlines`, `Help`, `BuiltBy` where it
+   reads code (the implementations whose projects build it) and a pure `Extract` that answers any text, a cut of one
+   included, and never throws. It says the paths its code makes by `PathText` - a scanned language's through
+   `ScanPaths` - what its project files take in by `ProjectFiles`, and of each test what a runner lists it by
+   (`ExtractNode.Listed`); what runs or finds a declaration with no edge it marks (`WithHolder`, `Found`...), and what it
+   does not see is a limit of its `Help`. Nothing registers it: the registry's one scan finds
    it, and nothing outside `Languages/` may name it (`CodeGraphExtractorsTests`). Lines are the core's: one that reads
    a parser's positions turns them into lines by `CodeFileText.LineIndex`; signatures and summaries are cut by
    `ExtractText`, beside the implementations.
 2. **Its tests** — `tests/dss-harness-test/<Name>ExtractorTests.cs` deriving from
    `CodeGraphExtractorContractTests<T>`, with fixtures covering each claim, the nodes each must hold (with lines) and
-   the edges linking them must give. Run them once with `DSSHARNESS_STORE_EXTRACTS=1` to write the stored extracts
+   the edges linking them must give; and an `AffectedFixture` for each way its files lead to a test
+   (`AffectedCodeFixtures`, `AffectedFileFixtures`), without which `CodebaseAffectedFixtureTests` fails. Run them once with `DSSHARNESS_STORE_EXTRACTS=1` to write the stored extracts
    under `tests/dss-harness-test/fixtures/codebase-graph/<language>/v1/`, read them, and commit them.
 3. **A change of what it answers** for any file raises its `Version` and stores the extracts again under the new
    version; the stored ones of the old version stay as they are. A change of what the linker answers raises
    `CodeGraphLinker.Revision` instead.
 4. Help, `codebaseGraph.languages`, V52 and the step read the registry: nothing else changes. Docs: what the
-   language reads and does not see is its `Help`, which `help codebase-graph` prints; `docs/architecture.md` "The
+   language reads and does not see is its `Help`, which `help codebase-graph-languages` prints; `docs/architecture.md` "The
    codebase graph" says how each language's reader works, a paragraph each.
 
 ## 10. A web search source or kind

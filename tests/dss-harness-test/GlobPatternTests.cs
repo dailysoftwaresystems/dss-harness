@@ -517,6 +517,39 @@ public sealed class GlobPatternTests
     private static readonly TreeDirectories LiveTree = TreeDirectories.Of("live", ["src", "src/click"]);
 
     /// <summary>
+    /// A pattern of files' own paths is matched against the whole of a path from where the paths begin, in its own case:
+    /// never by a folder above a file, nor by its name alone, and by everything below a folder only where it says so. One
+    /// no pattern is read from is refused.
+    /// </summary>
+    /// <param name="pattern">The pattern.</param>
+    /// <param name="path">A file's path.</param>
+    /// <param name="matches">Whether it is matched.</param>
+    [Theory]
+    [InlineData("data/*.json", "data/a.json", true)]
+    [InlineData("data/*.json", "data/in/a.json", false)]
+    [InlineData("data/*.json", "data/in.json/a.txt", false)]
+    [InlineData("data/*.json", "Data/a.json", false)]
+    [InlineData(@"data\*.json", "data/a.json", true)]
+    [InlineData("data/?.json", "data/ab.json", false)]
+    [InlineData("*.json", "a.json", true)]
+    [InlineData("*.json", "data/a.json", false)]
+    [InlineData("a.json", "data/a.json", false)]
+    [InlineData("data", "data", true)]
+    [InlineData("data", "data/a.json", false)]
+    [InlineData("data/**", "data/in/a.json", true)]
+    [InlineData("data/**", "data", false)]
+    [InlineData("data/**", "other/data/a.json", false)]
+    [InlineData("data/**/a.json", "data/a.json", true)]
+    [InlineData("data/**/a.json", "data/in/in/a.json", true)]
+    [InlineData("**/a.json", "a.json", true)]
+    [InlineData("**/a.json", "a.json/b", false)]
+    public void APatternOfFiles_MatchesWholePathsAlone(string pattern, string path, bool matches)
+    {
+        Assert.Equal(matches, GlobPattern.OfFiles(pattern).Matches(path));
+        Assert.Equal(HarnessExit.ConfigInvalid, Assert.Throws<HarnessException>(() => GlobPattern.OfFiles($"../{pattern}")).ExitCode);
+    }
+
+    /// <summary>
     /// The one wording of a changed meaning: a path beneath an entry that names a file is told a directory to be made is
     /// written with a trailing separator; one at a depth an entry of one name - a wildcard or a name - no longer reaches is
     /// told '**/' reaches any depth; a path the entry matches, or one it would not have reached before either, is told

@@ -384,7 +384,7 @@ public sealed partial class CodebaseGraphToolTests
     public async Task Sites_EndWithEveryLimitOfEachLanguageRead_TheOnesItsFilesShowMarkedWithHowMany()
     {
         // A file holding a mark of one kind; a file the linker left candidates in and holds no mark.
-        using var marked = await TreeAsync(("shop/total.py", "def total(cart):\n    \"\"\"The cart's total.\"\"\"\n    return sum(getattr(line, \"cents\") for line in cart.lines)\n"));
+        using var marked = await TreeAsync(("shop/total.py", "def total(cart):\n    \"\"\"The cart's total.\"\"\"\n    return sum(getattr(line, name) for line in cart.lines)\n"));
         using var typed = await TreeAsync(("shop/total.py", "class Tea:\n    def cents(self):\n        return 350\n\n\nclass Cake:\n    def cents(self):\n        return 500\n\n\ndef total(cart):\n    return cart.cents()\n"));
 
         var computed = (await AskAsync(Tool(marked, await QueriesAsync(marked)), """{"op":"sites","data":"total"}""")).Text.Split('\n');
@@ -417,10 +417,10 @@ public sealed partial class CodebaseGraphToolTests
             [
                 $"csharp does not see {Says("a var given a call's result", "csharp")} - shown by 1 file(s) read.",
                 $"csharp does not see {Says("a generic extension method", "csharp")} - shown by 1 file(s) read.",
-                "csharp also does not see ('help codebase-graph-languages' says each): preprocessor-branches, local-functions, dynamic-calls, untyped-reads, generated-sources, same-named-types, assembly-attributes, deep-nesting, huge-files.",
-                "markdown also does not see ('help codebase-graph-languages' says each): fenced-headings, html-headings.",
+                "csharp also does not see ('help codebase-graph-languages' says each): preprocessor-branches, local-functions, dynamic-calls, reflection, untyped-reads, generated-sources, same-named-types, computed-paths, other-listings, test-attributes, shared-collections, conventions, deep-nesting, huge-files.",
+                "markdown also does not see ('help codebase-graph-languages' says each): fenced-headings, html-headings, front-matter, generated-links, generated-addresses, table-cells.",
                 $"python does not see {Says("computed attribute access")} - shown by 1 file(s) read.",
-                "python also does not see ('help codebase-graph-languages' says each): dynamic-imports, unseen-roots, ambiguous-imports, monkey-patching, exec-eval, duck-typing, capital-functions, computed-all, unclosed, refused-escapes, unreadable-heads, module-getattr, unbound-names, outside-fixtures, lambdas, test-helpers, lowercase-annotations, outside-attributes, manifests.",
+                "python also does not see ('help codebase-graph-languages' says each): dynamic-imports, found-declarations, named-by-strings, unseen-roots, ambiguous-imports, monkey-patching, plain-decorators, exec-eval, duck-typing, capital-functions, computed-all, unclosed, refused-escapes, unreadable-heads, module-getattr, unbound-names, outside-fixtures, lambdas, test-helpers, test-cases, lowercase-annotations, outside-attributes, computed-paths, other-patterns, package-files, plugin-files, manifests.",
             ],
             Tail(computed));
         Assert.All(
@@ -434,7 +434,7 @@ public sealed partial class CodebaseGraphToolTests
         Assert.Equal([CodeGraphLimit.Candidates, PythonReading.FunctionValue], Assert.Single(limits, limit => limit.Says.StartsWith("a duck-typed receiver", StringComparison.Ordinal)).Signs);
 
         // Every limit whose sign the code can give: the two above, and the others the reader marks or the linker finds.
-        Assert.Equal(12, limits.Count(limit => limit.Signs.Count > 0));
+        Assert.Equal(13, limits.Count(limit => limit.Signs.Count > 0));
 
         // A file whose bracket never closes; one whose call reaches through an import that names no file of the tree; one whose
         // call names what nothing the file says binds; a test given a fixture no conftest.py provides; a script whose bare import
@@ -473,7 +473,7 @@ public sealed partial class CodebaseGraphToolTests
                 $"python does not see {Says("never closes")} - shown by 1 file(s) read.",
                 $"python does not see {Says("neither declares nor imports")} - shown by 1 file(s) read.",
                 $"python does not see {Says("no conftest.py")} - shown by 1 file(s) read.",
-                "python also does not see ('help codebase-graph-languages' says each): computed-attributes, dynamic-imports, monkey-patching, exec-eval, duck-typing, capital-functions, computed-all, refused-escapes, unreadable-heads, module-getattr, lambdas, test-helpers, lowercase-annotations, outside-attributes, manifests.",
+                "python also does not see ('help codebase-graph-languages' says each): computed-attributes, dynamic-imports, found-declarations, named-by-strings, monkey-patching, plain-decorators, exec-eval, duck-typing, capital-functions, computed-all, refused-escapes, unreadable-heads, module-getattr, lambdas, test-helpers, test-cases, lowercase-annotations, outside-attributes, computed-paths, other-patterns, package-files, plugin-files, manifests.",
             ],
             shown);
         Assert.Contains($"html does not see {Assert.Single(CodeGraphExtractors.OfThisBuild.Find("html")!.Help.DoesNotSee, limit => limit.Signs.Contains(HtmlExtractor.OtherEngine)).Says} - shown by 1 file(s) read.", shown);
@@ -709,7 +709,8 @@ public sealed partial class CodebaseGraphToolTests
     /// outermost, the one that makes a reference at the line, else the nearest node they are all declared inside: two fields
     /// on one line, their type. At a line inside a node that began before it, the innermost node that holds it, never one by
     /// the order of their ids: a page's landmark before the body of the same lines, a Vue component that spans its whole file
-    /// before the file's own node, and a Razor page's markup before the class it compiles to.
+    /// before the file's own node. A namespace of just another node's lines is at none of them: a Razor page is its class from
+    /// its first line on, and what a Python file's top does is the node it is, not the module.
     /// </summary>
     [Fact]
     public async Task TheNodeAtALine_IsTheOutermostTheLineBegins_OrTheInnermostThatHoldsIt_NeverOneByTheOrderOfIds()
@@ -720,6 +721,7 @@ public sealed partial class CodebaseGraphToolTests
             ("src/Cart.vue", "<template>\n  <p>{{ total() }}</p>\n</template>\n<script setup>\nfunction total() { return 1; }\n</script>\n"),
             ("src/CartService.cs", "namespace Shop;\n\npublic sealed class CartService\n{\n    public int Total() => 0;\n}\n"),
             ("src/Pages/_Total.cshtml", "@model Shop.CartService\n\n<p>Total: @Model.Total()</p>\n"),
+            ("tools/run.py", "import os\n\ndef go():\n    return 1\n\nprint(go())\n"),
             ("src/Events.cs", "namespace Demo;\n\npublic interface IEvent\n{\n}\n\npublic sealed class Product\n{\n}\n\npublic sealed record OrderPlaced(System.Guid Id, decimal Total) : IEvent;\n\npublic sealed record Line(Product Item, int Count);\n"),
             ("src/Ids.cs", "namespace Demo;\n\npublic interface IId\n{\n}\n\npublic readonly record struct OrderId(System.Guid Value) : IId;\n"),
             ("src/Enums.cs", "namespace Demo;\n\npublic enum Shipping { Standard, Express }\n\npublic enum Color { Red, Green, Blue }\n"),
@@ -733,7 +735,9 @@ public sealed partial class CodebaseGraphToolTests
 
         Assert.Equal("landmark", queries.AtLine("web/page.html", 2)!.SubKind);
         Assert.Equal(("vue:src/Cart.vue", CodeNodeKinds.Type), (queries.AtLine("src/Cart.vue", 2)!.Id, queries.AtLine("src/Cart.vue", 2)!.Kind));
-        Assert.Equal("razor:src/Pages/_Total.cshtml#view", queries.AtLine("src/Pages/_Total.cshtml", 3)!.Id);
+        Assert.Equal(["razor:src.Pages._Total", "razor:src.Pages._Total"], new[] { 1, 2 }.Select(line => queries.AtLine("src/Pages/_Total.cshtml", line)!.Id));
+        Assert.Equal(["python:tools/run.py.(module)", "python:tools.run.go", "python:tools/run.py.(module)"], new[] { 1, 4, 6 }.Select(line => queries.AtLine("tools/run.py", line)!.Id));
+        Assert.Equal("Demo", Qualified("src/One.cs", 1));
 
         // Each line here begins several nodes, the others declared inside one: the type, the record, the enum, the object -
         // of one member as of several.

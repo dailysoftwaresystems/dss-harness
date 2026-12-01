@@ -521,7 +521,7 @@ public sealed partial class CodebaseGraphTool(
             [GraphOp.Related] = $"related - what does one relation reach from it? as many hops as you ask, by distance, {RelatedLines} a page",
             [GraphOp.Outline] = $"outline - what does this directory, file or type hold? a directory's every file, its subdirectories' too, with its language, its lines, whether it is a test and what it tests, and its top declarations; a file's or a type's declarations; with neither, the repository's; {OutlineLines} a page",
             [GraphOp.Around] = $"around - where does this node stand? what it is declared in - file, namespace, type - its siblings, its members, the declarations just before and after it, its callers and callees, {NodeLinesAKind} of each a page",
-            [GraphOp.Impact] = $"impact - what does changing it reach? its callers at every distance, what it overrides and what overrides it, its implementations, dispatchers and derived types, and every test that reaches any of them, each with the path it reaches by, {RelatedLines} of each a page",
+            [GraphOp.Impact] = $"impact - what does changing it reach? its callers at every distance, what it overrides and what overrides it, its implementations, dispatchers and derived types, what reads, imports or takes in a file, and every test that reaches any of them, each with the path it reaches by, {RelatedLines} of each a page",
             [GraphOp.Body] = $"body - what are its lines? the lines of the nodes you name, read fresh and numbered, {BodyLines} lines a page",
             [GraphOp.Sites] = $"sites - what decides this data? every place that decides data you name - a symbol (a handle, an id, a path:line or a name), a key path (dotted - a name holding a dot or a bracket quoted in brackets, A[\"B.C\"] or A['B.C'], or its dots as they are, A.B.C, asking of every key it may mean; or as .NET's configuration writes one: A:B, A__B), a rule's selector, a quoted literal or a diagnostic id: what defines, calls, uses, makes, references, inherits, implements or overrides it, every literal that holds it, every key it names - each place one card saying every way it decides, an edge's other than exact with how sure it is, its lines beneath it on the page it stands on, the cards grouped by file kind and tier, {RelatedLines} places a page; what the graph does not answer of it - files it does not hold, holds unread, no longer holds the extract of or is unsure of, files it outlines, files with a reference of its name it bound to nothing, and for a quoted literal every file - searched by text and said by the coverage lines that end every answer, with every limit of each language whose files it read - one some file shows the sign of in full, with how many show it, every other by its short name on one line a language, 'help {HelpTopics.CodebaseGraphLanguages}' saying each in full",
             [GraphOp.Edit] = "edit - a node's lines replaced where the hash you give is its hash now",
@@ -821,7 +821,7 @@ public sealed partial class CodebaseGraphTool(
         }
 
         IReadOnlyList<GraphSection> sections = [.. files
-            .GroupBy(CodebaseGraphQueries.DirectoryOf, StringComparer.Ordinal)
+            .GroupBy(CodeGraphIds.DirectoryOf, StringComparer.Ordinal)
             .OrderBy(held => held.Key, StringComparer.Ordinal)
             .Select(held => Section($"{DirectoryShown(held.Key)} ({ReportText.Counted(held.Count(), "file")}):", [.. held.SelectMany(file => FileEntries(view, file))], OutlineLines))];
 
@@ -999,12 +999,13 @@ public sealed partial class CodebaseGraphTool(
     /// <c>impact</c>: what a change of a node reaches - the one walk of a change's impact the change-first pack leads with
     /// (<see cref="CodebaseContextPack.Impact"/>), from the node and every other part of its declaration - every other node it
     /// settles under a section of the relation whose edge reached it, the relations of <see cref="GraphRelations.Impact"/> in
-    /// their order and its tests last: its callers at every distance, what it overrides
-    /// and what overrides it, its implementations, the interface members that dispatch to it, its derived types, and every
-    /// test that reaches any of them. Each a node line with how many edges its best path has and that path, each edge of it
-    /// said as the pack says one and its confidence where it is not exact, nearest first and then best first, at
-    /// <see cref="RelatedLines"/> of each a page; a node the step may not read is neither listed nor gone through, only
-    /// counted, and a text search is added where the graph is not sure, as <c>related</c> adds one.
+    /// their order and its tests last: its callers at every distance, what it overrides and what overrides it, its
+    /// implementations, the interface members that dispatch to it, its derived types, what reads the file it is and what
+    /// imports it or takes it in, and every test that reaches any of them. Each a node line with how many edges its best
+    /// path has and that path, each edge of it said as the pack says one and its confidence where it is not exact, nearest
+    /// first and then best first, at <see cref="RelatedLines"/> of each a page; a node the step may not read is neither
+    /// listed nor gone through, only counted, and a text search is added where the graph is not sure, as <c>related</c>
+    /// adds one.
     /// </summary>
     private async Task<GraphToolAnswer> ImpactAsync(JsonObject input, CancellationToken cancellationToken)
     {
@@ -1039,14 +1040,15 @@ public sealed partial class CodebaseGraphTool(
             {
                 settled[one.Id] = one;
 
-                if (one.By is not null)
+                if (one.By is not null && !on.IsSet(one.Id))
                 {
                     reached.Add(one);
                 }
             }
 
             // The path each node's best walk reached it by, from it back to the node asked about - every node on it settled
-            // before it, and named by its handle too, for an override and what it overrides carry one name.
+            // before it, and named by its handle too, for an override and what it overrides carry one name; a set of files
+            // by what it holds, for no answer names one otherwise.
             string PathOf(GraphWalked one)
             {
                 var steps = new List<string>();
@@ -1054,7 +1056,7 @@ public sealed partial class CodebaseGraphTool(
                 for (var at = one; at.By is { } by; at = settled[at.From!])
                 {
                     var from = on.Card(at.From!);
-                    var named = $"{ReportText.Printable(from.Name)} ({from.Handle})";
+                    var named = on.IsSet(from.Id) ? ReportText.Printable(from.Name) : $"{ReportText.Printable(from.Name)} ({from.Handle})";
                     var phrase = steps.Count == 0 ? CodebaseContextPack.Phrase(by, named) : CodebaseContextPack.Which(by, named);
                     steps.Add(string.Equals(by.Confidence, CodeConfidences.Exact, StringComparison.Ordinal) ? phrase : $"{phrase} ({by.Confidence})");
                 }

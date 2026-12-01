@@ -379,11 +379,11 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
 
             foreach (var card in declared)
             {
-                List<(int Start, int End)> inner = [.. declared
+                var own = new CodeOwnLines(declared
                     .Where(other => other.Start >= card.Start && other.End <= card.End && (other.Start, other.End) != (card.Start, card.End))
-                    .Select(other => (other.Start, other.End))];
+                    .Select(other => (other.Start, other.End)));
 
-                if (places.Any(place => CodeOwnLines.Meet(place.First, place.Last, card.Start, card.End, inner)))
+                if (places.Any(place => own.Meet(place.First, place.Last, card.Start, card.End)))
                 {
                     Touched([card.Id], use, path);
                     met.Add(card.Id);

@@ -77,7 +77,6 @@ public sealed class RazorExtractorTests : CodeGraphExtractorContractTests<RazorE
         {
             Nodes =
             [
-                new("razor:Views/Cart.cshtml#view", CodeNodeKinds.Section, (1, 13)),
                 new("razor:Views.Cart", CodeNodeKinds.Type, (1, 13)),
                 new("razor:Views.Cart.Carts", CodeNodeKinds.Member, (4, 4)),
                 new("razor:Views.Cart.Label()", CodeNodeKinds.Member, (9, 12)),
@@ -115,17 +114,19 @@ public sealed class RazorExtractorTests : CodeGraphExtractorContractTests<RazorE
     ];
 
     /// <summary>
-    /// A view is a section over its lines and the class it compiles to is read by the C# reader with the markup blanked:
-    /// its <c>@model</c> the <c>Model</c> property, its <c>@inject</c> a property with the type it is given, its
-    /// <c>@functions</c> code the class's own, each declaration on the line it stands on; a <c>&lt;partial name=</c> and an
-    /// <c>@Html.Partial</c> are instantiates of the views they name.
+    /// A view is the class it compiles to, read by the C# reader with the markup blanked: its <c>@model</c> the
+    /// <c>Model</c> property, its <c>@inject</c> a property with the type it is given, its <c>@functions</c> code the
+    /// class's own, each declaration on the line it stands on; a <c>&lt;partial name=</c> and an <c>@Html.Partial</c> are
+    /// instantiates of the views they name.
     /// </summary>
     [Fact]
     public void AViewsDirectivesAreRead_AndItsFunctionsCodeCarriesItsLines()
     {
         var extract = Read("Views/Cart.cshtml", View);
 
-        Assert.Equal(["view"], extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Section).Select(node => node.SubKind));
+        Assert.Equal(
+            [("razor:Views", CodeNodeKinds.Namespace, (string?)null), ("razor:Views.Cart", CodeNodeKinds.Type, "view")],
+            extract.Nodes.Where(node => node.Kind != CodeNodeKinds.Member).Select(node => (node.Id.Whole(), node.Kind, node.SubKind)));
         Assert.Equal(
             [("razor:Views.Cart.Model", "CartModel", 3), ("razor:Views.Cart.Carts", "CartService", 4)],
             extract.Nodes.Where(node => node.SubKind == "property").Select(node => (node.Id.Whole(), node.ValueType, node.Start)));
@@ -638,8 +639,9 @@ public sealed class RazorExtractorTests : CodeGraphExtractorContractTests<RazorE
 
     /// <summary>
     /// A view's expressions are its code - <c>@Model.Name</c> a use of the model's member, in an element's attribute, an
-    /// <c>@:</c> line and a statement's markup alike - and what is text is none: an address's <c>@</c>, an <c>@@</c>,
-    /// <c>&lt;text&gt;</c>'s words; a string its code writes is a literal of the view's.
+    /// <c>@:</c> line and a statement's markup alike, and a name read by itself one of its own class's - and what is text
+    /// is none: an address's <c>@</c>, an <c>@@</c>, <c>&lt;text&gt;</c>'s words; a string its code writes is a literal of
+    /// the view's.
     /// </summary>
     [Fact]
     public void AViewsExpressions_AreItsCode_AndItsTextIsNone()
@@ -658,19 +660,20 @@ public sealed class RazorExtractorTests : CodeGraphExtractorContractTests<RazorE
             }
             """);
         var model = new ExtractQualifier(CodeQualifierKinds.Type, "ShopModel");
+        var members = new ExtractQualifier(CodeQualifierKinds.This);
 
         Assert.Equal(
             [
-                new ExtractReference("razor:Views/Home/Index.cshtml#view", CodeEdgeKinds.Instantiates, "Widget", 8),
-                new ExtractReference("razor:Views/Home/Index.cshtml#view", CodeEdgeKinds.Uses, "ViewData", 3),
-                new ExtractReference("razor:Views/Home/Index.cshtml#view", CodeEdgeKinds.Uses, "Show", 6) { Qualifier = model },
-                new ExtractReference("razor:Views/Home/Index.cshtml#view", CodeEdgeKinds.Uses, "Model", 6),
-                new ExtractReference("razor:Views/Home/Index.cshtml#view", CodeEdgeKinds.Uses, "Name", 8) { Qualifier = model },
-                new ExtractReference("razor:Views/Home/Index.cshtml#view", CodeEdgeKinds.Uses, "Model", 8),
-                new ExtractReference("razor:Views/Home/Index.cshtml#view", CodeEdgeKinds.Uses, "Total", 9) { Qualifier = model },
-                new ExtractReference("razor:Views/Home/Index.cshtml#view", CodeEdgeKinds.Uses, "Model", 9),
+                new ExtractReference("razor:Views.Home.Index", CodeEdgeKinds.Instantiates, "Widget", 8),
+                new ExtractReference("razor:Views.Home.Index", CodeEdgeKinds.Uses, "ViewData", 3) { Qualifier = members },
+                new ExtractReference("razor:Views.Home.Index", CodeEdgeKinds.Uses, "Show", 6) { Qualifier = model },
+                new ExtractReference("razor:Views.Home.Index", CodeEdgeKinds.Uses, "Model", 6) { Qualifier = members },
+                new ExtractReference("razor:Views.Home.Index", CodeEdgeKinds.Uses, "Name", 8) { Qualifier = model },
+                new ExtractReference("razor:Views.Home.Index", CodeEdgeKinds.Uses, "Model", 8) { Qualifier = members },
+                new ExtractReference("razor:Views.Home.Index", CodeEdgeKinds.Uses, "Total", 9) { Qualifier = model },
+                new ExtractReference("razor:Views.Home.Index", CodeEdgeKinds.Uses, "Model", 9) { Qualifier = members },
             ],
-            extract.References.Where(reference => reference.From == "razor:Views/Home/Index.cshtml#view"));
+            extract.References.Where(reference => reference.From == "razor:Views.Home.Index"));
         Assert.Equal([("Title", 3), ("Home", 3)], LiteralRow.Of(extract).Select(literal => (literal.Value, literal.Line)));
     }
 
@@ -700,6 +703,178 @@ public sealed class RazorExtractorTests : CodeGraphExtractorContractTests<RazorE
             [(CodeEdgeKinds.References, "MainLayout", 2), (CodeEdgeKinds.References, "AuthorizeAttribute", 4), (CodeEdgeKinds.Uses, "Selected", 5)],
             extract.References.Where(reference => reference.From == component.Id).Select(reference => (reference.Kind, reference.Name, reference.Line)));
         Assert.Equal([("/items/{id:int}", 1, component.Id.Whole())], LiteralRow.Of(extract).Select(literal => (literal.Value, literal.Line, literal.Node)));
+    }
+
+    /// <summary>
+    /// A file's type is over every line of it - its markup is its code as much as what its blocks declare - and so is the
+    /// namespace that holds it: a component's and a view's, whether or not it declares a member.
+    /// </summary>
+    [Fact]
+    public void AFilesType_IsOverEveryLineOfIt()
+    {
+        Assert.Equal(
+            [("razor:Shared", 1, 5, null), ("razor:Shared.Go", 1, 5, "component"), ("razor:Shared.Go.Start()", 3, 3, "method")],
+            Nodes("Shared/Go.razor", "<h1>Go</h1>\n@code {\n    void Start() { }\n}\n<p>End</p>\n"));
+        Assert.Equal(
+            [("razor:Views", 1, 5, null), ("razor:Views.Go", 1, 5, "view"), ("razor:Views.Go.Start()", 3, 3, "method")],
+            Nodes("Views/Go.cshtml", "<h1>Go</h1>\n@functions {\n    void Start() { }\n}\n<p>End</p>\n"));
+        Assert.Equal(
+            [("razor:Views", 1, 2, null), ("razor:Views.Plain", 1, 2, "view")],
+            Nodes("Views/Plain.cshtml", "<h1>Plain</h1>\n<p>End</p>\n"));
+        Assert.Equal([("razor:Plain", 1, 1, "view")], Nodes("Plain.cshtml", "<h1>Plain</h1>\n"));
+
+        static IEnumerable<(string, int, int, string?)> Nodes(string path, string text)
+        {
+            var extract = Read(path, text);
+
+            Assert.Null(extract.Problem("razor", CodeFileText.Lines(text).Count));
+            return extract.Nodes.Select(node => (node.Id.Whole(), node.Start, node.End, node.SubKind));
+        }
+    }
+
+    /// <summary>
+    /// A type Razor's framework finds with no name is marked found - a view's, by its path; a page's, by its route; what a
+    /// directory's files all take - and one an <c>@attribute</c> hands on; a component only tags name is not.
+    /// </summary>
+    [Theory]
+    [InlineData("Views/Cart.cshtml", "<h1>Cart</h1>\n", "razor:Views.Cart", true)]
+    [InlineData("Views/Total.cshtml", "@functions { int Total() => 1; }\n", "razor:Views.Total", true)]
+    [InlineData("Index.cshtml", "<h1>Hi</h1>\n", "razor:Index", true)]
+    [InlineData("Views/_ViewImports.cshtml", "@using Shop\n", "razor:Views._ViewImports", true)]
+    [InlineData("Pages/Home.razor", "@page \"/\"\n<h1>Hi</h1>\n", "razor:Pages.Home", true)]
+    [InlineData("Pages/_Imports.razor", "@using Shop\n", "razor:Pages._Imports", true)]
+    [InlineData("Shared/Secret.razor", "@attribute [Authorize]\n<p>Hi</p>\n", "razor:Shared.Secret", true)]
+    [InlineData("Shared/Old.razor", "@attribute [Obsolete]\n<p>Hi</p>\n", "razor:Shared.Old", false)]
+    [InlineData("Shared/Button.razor", "<button>Go</button>\n@code { int count; }\n", "razor:Shared.Button", false)]
+    [InlineData("Button.razor", "<button>Go</button>\n", "razor:Button", false)]
+    public void ATypeRazorFinds_OrAnAttributeHandsOn_IsFound(string path, string text, string id, bool found)
+    {
+        var type = Assert.Single(Read(path, text).Nodes, node => node.Kind == CodeNodeKinds.Type);
+
+        Assert.Equal((id, found, true), (type.Id.Whole(), type.Found, type.Part));
+    }
+
+    /// <summary>The help says what renders a view by a convention, and the addresses it does not read, before all else, and what the C# reader does not see last.</summary>
+    [Fact]
+    public void TheHelp_SaysWhatRendersAViewByAConvention_AndWhatTheCSharpReaderDoesNotSee()
+        => Assert.Equal(
+            ["found-views", "other-addresses", "tag-helpers", "untyped-attributes", "huge-files", .. new CSharpExtractor().Help.DoesNotSee.SkipLast(1).Select(limit => limit.Name)],
+            Extractor.Help.DoesNotSee.Select(limit => limit.Name));
+
+    /// <summary>A view that declares no member is reached by the name a <c>&lt;partial&gt;</c> renders it by, as one that declares some is: by its type.</summary>
+    [Fact]
+    public void APartial_ReachesTheTypeOfAViewThatDeclaresNoMember()
+    {
+        var linked = CodeGraphLinker.Link(
+        [
+            new CodeGraphFile("Views/Cart.cshtml", "razor", Read("Views/Cart.cshtml", "<h1>Cart</h1>\n<partial name=\"_Total\" />\n")),
+            new CodeGraphFile("Views/_Total.cshtml", "razor", Read("Views/_Total.cshtml", "<p>1</p>\n")),
+        ]);
+
+        Assert.Contains(linked.Edges, edge => edge is { From: "razor:Views.Cart", To: "razor:Views._Total", Kind: CodeEdgeKinds.Instantiates, Line: 2 });
+    }
+
+    /// <summary>
+    /// Each file an element's address names is a path looked for anywhere - the <c>~</c> Razor takes off its beginning left
+    /// out - with what its value's code gives not seen, in either quote; an address whose last name has no extension is a
+    /// route and none, but where an element loads or shows what code names, and one of another host is none.
+    /// </summary>
+    [Fact]
+    public void AFileAnAddressNames_IsAPath_WithItsCodeNotSeen()
+    {
+        const string Text = """
+            <link rel="stylesheet" href="~/css/site.css?v=1" />
+            <script src="js/site.js"></script>
+            <img src="@(Root)/img/logo.png" srcset="~/img/a.png 1x, /img/b.png 2x" />
+            <img src="~/img/@name" alt="@name" />
+            <script src="@Model.Script"></script>
+            <a href="~/files/terms.pdf">Terms</a>
+            <a href="/cart/@item">Item</a>
+            <a asp-page="/Index" href="/cart">Cart</a>
+            <a href="https://example.com/a.pdf">Out</a>
+            <a title="@name" href='/@Model.Id/terms.txt'>Quoted</a>
+            <img src=/img/plain.png>
+            <Picture Source="img/picture.png" />
+            """;
+
+        Assert.Equal(Paths("razor:Views.Cart"), Read("Views/Cart.cshtml", Text).Paths);
+        Assert.Equal(Paths("razor:Shared.Cart"), Read("Shared/Cart.razor", Text).Paths);
+
+        static ExtractPath[] Paths(string node) =>
+        [
+            new("css/site.css", 1) { Node = node },
+            new("js/site.js", 2) { Node = node },
+            new("img/logo.png", 3) { Node = node },
+            new("img/a.png", 3) { Node = node },
+            new("img/b.png", 3) { Node = node },
+            new("img", 4) { Node = node, Within = "**" },
+            new("files/terms.pdf", 6) { Node = node },
+            new("terms.txt", 10) { Node = node },
+            new("img/plain.png", 11) { Node = node },
+        ];
+    }
+
+    /// <summary>
+    /// A character the markup writes that is a mark to what reads a path's text is none, whether or not code stands beside
+    /// it: an address that holds one names no file, and begins nowhere of its own.
+    /// </summary>
+    [Fact]
+    public void ACharacterThatIsAPathsMark_IsNoMarkInAnAddress()
+    {
+        var extract = Read("Views/Cart.cshtml", """
+            <img src="#/a.png" />
+            <img src="a/~/a.png" />
+            <img src="@name#/b/b.png" />
+            <img src="@name/b/~b.png" />
+            <img src='/c/~/c.png' alt="@name" />
+            <img src="d/~@name/d.png" />
+            <img src="e/e.png" />
+            """.Replace('#', (char)2).Replace('~', (char)1));
+
+        Assert.Equal([new ExtractPath("e/e.png", 7) { Node = "razor:Views.Cart" }], extract.Paths);
+    }
+
+    /// <summary>A partial of a blank name, which names no view, makes no reference: the rest of the file is read whole.</summary>
+    [Fact]
+    public void APartialOfABlankName_IsNone()
+    {
+        var extract = Read("Views/Cart.cshtml", "@Html.Partial(\" \")\n@Html.Partial(\"_Row\")\n<partial name=\" \" />\n<partial name=\"_Total\" />");
+
+        Assert.Equal(
+            [("_Row", 2), ("_Total", 4)],
+            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Instantiates).Select(reference => (reference.Name, reference.Line)).Order());
+        Assert.Null(extract.Problem("razor", 4));
+    }
+
+    /// <summary>
+    /// The paths a file's code makes are read as the C# reader reads them, on their own lines, after those its markup
+    /// names: a member's its own, those of the code its markup holds the view's, each string part of one.
+    /// </summary>
+    [Fact]
+    public void APathTheCodeMakes_IsHeldByTheNodeItsCodeIsOf()
+    {
+        var extract = Read("Views/Cart.cshtml", """
+            @{
+                var read = Path.Combine("data", "a.json");
+            }
+            <img src="~/img/logo.png" />
+            <p>@File.ReadAllText("notes/" + name)</p>
+            @functions {
+                string Made() => "data/" + "b.json";
+            }
+            """);
+
+        Assert.Equal(
+            [
+                new ExtractPath("img/logo.png", 4) { Node = "razor:Views.Cart" },
+                new ExtractPath("data/a.json", 2) { Node = "razor:Views.Cart" },
+                new ExtractPath("notes", 5) { Node = "razor:Views.Cart", Within = "**" },
+                new ExtractPath("data/b.json", 7) { Node = "razor:Views.Cart.Made()" },
+            ],
+            extract.Paths);
+        Assert.Equal(
+            [("data", true), ("a.json", true), ("notes/", true), ("data/", true), ("b.json", true)],
+            (extract.Literals ?? []).SelectMany(literal => literal.Places.Select(place => (literal.Value, place.Joined))));
     }
 
     /// <summary>

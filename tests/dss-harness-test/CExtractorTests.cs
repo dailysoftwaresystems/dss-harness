@@ -103,7 +103,10 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
         }
         """;
 
-    /// <summary>Comments, string and character literals and a directive's continued lines are never read as code: a body's calls are the calls its code makes, and a macro's text its own.</summary>
+    /// <summary>
+    /// Comments, string and character literals and a directive's continued lines are never read as code: a body's calls are
+    /// the calls its code makes, and a macro's text its own, which alone is text that takes its name's place.
+    /// </summary>
     [Fact]
     public void CommentsLiteralsAndContinuedDirectives_AreNeverReadAsCode()
     {
@@ -124,6 +127,7 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
         Assert.Equal(["later"], Calls(extract, "c:a.c:NOTE"));
         Assert.Equal((1, 2), Lines(extract, "c:a.c:NOTE"));
         Assert.Equal((3, 10), Lines(extract, "c:go"));
+        Assert.Equal(["c:a.c:NOTE"], extract.Nodes.Where(node => node.Textual).Select(node => node.Id.Whole()));
         Assert.DoesNotContain(extract.Nodes, node => node.Name is "first" or "second" or "third" or "later");
     }
 
@@ -283,12 +287,12 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
         ]);
 
         Assert.Equal(["src/a.c", "src/a.h"], linked.Symbols.Single(symbol => symbol.Id == "c:shared").Paths.Order());
-        Assert.Contains(new CodeEdge("c:main", "c:shared", CodeEdgeKinds.Calls, 2, CodeConfidences.Unique), linked.Edges);
-        Assert.Contains(new CodeEdge("c:main", "c:src/b.c:own", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked.Edges);
+        Assert.Contains(new CodeEdge("c:src/b.c:main", "c:shared", CodeEdgeKinds.Calls, 2, CodeConfidences.Unique), linked.Edges);
+        Assert.Contains(new CodeEdge("c:src/b.c:main", "c:src/b.c:own", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked.Edges);
         Assert.Contains(new CodeEdge("c:shared", "c:src/a.c:own", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked.Edges);
         Assert.Contains(new CodeEdge("c:shared", "c:clampi", CodeEdgeKinds.Calls, 4, CodeConfidences.Unique), linked.Edges);
         Assert.Contains(new CodeEdge("c:src/a.c:own~2", "c:src/a.c:own", CodeEdgeKinds.Declares, 2, CodeConfidences.Unique), linked.Edges);
-        Assert.DoesNotContain(linked.Edges, edge => edge.From == "c:main" && edge.To.StartsWith("c:src/a.c:", StringComparison.Ordinal));
+        Assert.DoesNotContain(linked.Edges, edge => edge.From == "c:src/b.c:main" && edge.To.StartsWith("c:src/a.c:", StringComparison.Ordinal));
     }
 
     /// <summary>A declaration's summary is the first sentence of the comments directly above it - a Doxygen brief's, the lines of a run joined - and none past a blank line or from a comment trailing the line above.</summary>
@@ -674,13 +678,13 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
             """);
 
         Assert.Equal(
-            [("c:after", "function"), ("c:deflateInit_", "function"), ("c:main", "function")],
+            [("c:after", "function"), ("c:deflate.c:main", "function"), ("c:deflateInit_", "function")],
             extract.Nodes.OrderBy(node => node.Id.Whole(), StringComparer.Ordinal).Select(node => (node.Id.Whole(), node.SubKind!)));
         Assert.Equal("int ZEXPORT deflateInit_(strm, level) z_streamp strm; int level;", Node(extract, "c:deflateInit_").Signature);
         Assert.Equal(((1, 6), 4), (Lines(extract, "c:deflateInit_"), Node(extract, "c:deflateInit_").BodyStart));
-        Assert.Equal(((2, 2), (2, 2)), (Arity(extract, "c:deflateInit_"), Arity(extract, "c:main")));
+        Assert.Equal(((2, 2), (2, 2)), (Arity(extract, "c:deflateInit_"), Arity(extract, "c:deflate.c:main")));
         Assert.Equal(
-            [("c:deflateInit_", CodeEdgeKinds.References, "z_streamp"), ("c:deflateInit_", CodeEdgeKinds.Calls, "helper"), ("c:main", CodeEdgeKinds.Calls, "run"), ("c:after", CodeEdgeKinds.Calls, "done")],
+            [("c:deflateInit_", CodeEdgeKinds.References, "z_streamp"), ("c:deflateInit_", CodeEdgeKinds.Calls, "helper"), ("c:deflate.c:main", CodeEdgeKinds.Calls, "run"), ("c:after", CodeEdgeKinds.Calls, "done")],
             extract.References.Select(reference => (reference.From.Whole(), reference.Kind, reference.Name)));
         Assert.Empty(extract.Dynamic);
     }
@@ -715,10 +719,10 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
                 new LiteralRow("Main Window", 1, "c:title"),
                 new LiteralRow("abc def", 2, "c:bytes"),
                 new LiteralRow("smile \u263a", 3, "c:smile"),
-                new LiteralRow("could not open %s\n", 7, "c:main"),
-                new LiteralRow("tab\there", 7, "c:main"),
-                new LiteralRow("caf\u00e9 ABC", 8, "c:main"),
-                new LiteralRow("one two", 9, "c:main"),
+                new LiteralRow("could not open %s\n", 7, "c:src/t.c:main"),
+                new LiteralRow("tab\there", 7, "c:src/t.c:main"),
+                new LiteralRow("caf\u00e9 ABC", 8, "c:src/t.c:main"),
+                new LiteralRow("one two", 9, "c:src/t.c:main"),
             ],
             LiteralRow.Of(extract));
     }

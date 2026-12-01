@@ -1,3 +1,5 @@
+using DssHarness.Core.Walks;
+
 namespace DssHarness.Core.Codebase;
 
 /// <summary>
@@ -19,7 +21,8 @@ public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Fil
     /// <summary>
     /// The declarations of one file that differ between <paramref name="before"/> and <paramref name="after"/>, each of
     /// <see cref="CodeNodeKinds.Declarations"/>' kinds: one the base did not declare, added; one whose digest moved and whose
-    /// own lines - its span, less the spans of what is declared inside it - a hunk meets, changed: its new lines among the
+    /// own lines - its span, less the spans of what is declared inside it, which for what stands for the file's top
+    /// (<see cref="ExtractNode.Top"/>) is all that is declared beside it - a hunk meets, changed: its new lines among the
     /// node's own lines now, or the base's lines it took among the node's own lines at the base, so lines taken out at a
     /// node's first or last line are its; one the base declared and the file no longer does, taken out, each with what it
     /// was declared inside, so a reader tells what went with its container. Its lines are where it differs among its own
@@ -40,8 +43,8 @@ public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Fil
         var then = Declared(before);
         var now = Declared(after);
         var was = then.ToLookup(node => node.Id);
-        var innerThen = Inner(then);
-        var innerNow = Inner(now);
+        var ownThen = OwnLines(then);
+        var ownNow = OwnLines(now);
         var nowIds = now.Select(node => node.Id).ToHashSet();
         var changed = new List<CodeChangedNode>();
 
@@ -58,7 +61,7 @@ public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Fil
                 continue;
             }
 
-            var own = Own(node, innerNow[node.Id], old, innerThen[node.Id], hunks);
+            var own = Own(node, ownNow(node), old, ownThen(old), hunks);
 
             if (own.Count > 0)
             {
@@ -74,38 +77,69 @@ public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Fil
     private static List<ExtractNode> Declared(FileExtract? extract)
         => [.. (extract?.Nodes ?? []).Where(node => CodeNodeKinds.Declarations.Contains(node.Kind, StringComparer.Ordinal))];
 
-    /// <summary>What is declared inside each node, by the node's id: built once a file.</summary>
-    private static ILookup<QualifiedName, ExtractNode> Inner(List<ExtractNode> nodes)
-        => nodes.Where(node => node.Parent is not null).ToLookup(node => node.Parent!);
+    /// <summary>
+    /// The own lines of each of <paramref name="nodes"/>. A declaration is inside the one its file nests it in, else the
+    /// type whose scope it is declared in, as what a Vue component's script declares is; a namespace, which is none of
+    /// them, holds none. All that is declared beside what stands for the file's top is inside that.
+    /// </summary>
+    private static Func<ExtractNode, CodeOwnLines> OwnLines(List<ExtractNode> nodes)
+    {
+        var declared = nodes.Select(node => node.Id).ToHashSet();
+        var types = nodes.Where(node => node.Kind == CodeNodeKinds.Type).ToLookup(node => node.Qualified, node => node.Id);
+        var held = nodes.ToLookup(Holder);
+        var made = new Dictionary<(QualifiedName? In, bool Top), CodeOwnLines>();
+
+        return node =>
+        {
+            (QualifiedName? In, bool Top) inside = node.Top ? (Holder(node), true) : (node.Id, false);
+
+            return made.TryGetValue(inside, out var own) ? own
+                : made[inside] = new CodeOwnLines(held[inside.In].Where(one => !(inside.Top && one.Top)).Select(one => (one.Start, one.End)));
+        };
+
+        QualifiedName? Holder(ExtractNode node)
+            => node.Parent is { } parent ? declared.Contains(parent) ? parent : null
+                : node.Scope is { } scope ? types[scope].FirstOrDefault(type => type != node.Id)
+                : null;
+    }
 
     private static CodeChangedNode Changed(string path, ExtractNode node, string change, IReadOnlyList<CodeLineHunk> lines)
         => new(node.Id.Whole(), node.Kind, node.Qualified.Whole(), path, node.Start, node.End, change, lines, node.Parent?.Whole());
 
     /// <summary>
     /// The hunks that meet <paramref name="node"/>'s own lines: each run of its new lines among the node's own lines now,
-    /// and, where none stands there, the place lines were taken out from among the node's own lines at the base.
+    /// and, where none stands there, the place lines were taken out from among the node's own lines at the base. Asked of
+    /// the hunks that meet its span now and of those that meet the one it had, so a node costs those, and not the file's.
     /// </summary>
-    private static List<CodeLineHunk> Own(ExtractNode node, IEnumerable<ExtractNode> inner, ExtractNode old, IEnumerable<ExtractNode> oldInner, IReadOnlyList<CodeLineHunk> hunks)
+    private static List<CodeLineHunk> Own(ExtractNode node, CodeOwnLines lines, ExtractNode old, CodeOwnLines oldLines, IReadOnlyList<CodeLineHunk> hunks)
     {
-        var spans = inner.Select(one => (one.Start, one.End)).ToList();
-        var oldSpans = oldInner.Select(one => (one.Start, one.End)).ToList();
         var own = new List<CodeLineHunk>();
 
-        foreach (var hunk in hunks)
+        // The hunks are in the order of both texts' lines, so each span meets a run of them.
+        var now = Meeting(node, hunk => (hunk.Start, hunk.End));
+        var then = Meeting(old, hunk => (hunk.From, hunk.TakenEnd));
+
+        foreach (var hunk in now.Union(then).Order().Select(at => hunks[at]))
         {
-            var runs = CodeOwnLines.Runs(Math.Max(hunk.Start, node.Start), Math.Min(hunk.End, node.End), spans);
+            var runs = lines.Runs(Math.Max(hunk.Start, node.Start), Math.Min(hunk.End, node.End));
 
             if (runs.Count > 0)
             {
                 own.AddRange(runs.Select((run, at) => new CodeLineHunk(run.Start, run.End - run.Start + 1, at == 0 ? hunk.Taken : 0, hunk.From)));
             }
-            else if (CodeOwnLines.Meet(hunk.From, hunk.TakenEnd, old.Start, old.End, oldSpans))
+            else if (oldLines.Meet(hunk.From, hunk.TakenEnd, old.Start, old.End))
             {
                 own.Add(new CodeLineHunk(hunk.Start, 0, hunk.Taken, hunk.From));
             }
         }
 
         return own;
+
+        IEnumerable<int> Meeting(ExtractNode span, Func<CodeLineHunk, (int Start, int End)> linesOf)
+        {
+            var first = Bisect.First(hunks.Count, at => linesOf(hunks[at]).End >= span.Start);
+            return Enumerable.Range(first, Bisect.First(hunks.Count, at => linesOf(hunks[at]).Start > span.End) - first);
+        }
     }
 }
 

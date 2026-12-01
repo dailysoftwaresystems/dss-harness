@@ -224,8 +224,8 @@ public static partial class CodebaseContextPack
     /// <summary>
     /// The edges a change's impact set is walked over from the declarations it changed - those of
     /// <see cref="GraphRelations.Impact"/>, in its order: their tests, their callers, the members they override and that
-    /// override them, their implementations and what dispatches to them, and their derived types - each from the node
-    /// reached, to the end of the walk.
+    /// override them, their implementations and what dispatches to them, their derived types, and - of a file - what reads
+    /// it and what imports it or takes it in - each from the node reached, to the end of the walk.
     /// </summary>
     public static IReadOnlyList<(GraphSide Side, string Kind)> Impacted { get; } = [.. GraphRelations.Impact.SelectMany(GraphRelations.Edges)];
 
@@ -235,7 +235,8 @@ public static partial class CodebaseContextPack
     /// of them at once, each node settled once at its best score, a change's tests carried whole and every other edge half,
     /// weighed by the edge's confidence and shared among the nodes of that edge's kind the node it was reached from reaches
     /// (<see cref="BestFirst"/>), so a hub is gone through and its many neighbours ranked down, never cut. The sources come
-    /// first, then every node reached, each with the edge and the node its best path reached it by.
+    /// first, then every node reached, each with the edge and the node its best path reached it by - a set of files among
+    /// them (<see cref="CodebaseGraphQueries.IsSet"/>), which a file's readers are reached through and no answer lists.
     /// </summary>
     /// <param name="queries">The view walked.</param>
     /// <param name="changed">The declarations changed, each with its weight and its order.</param>
@@ -250,16 +251,29 @@ public static partial class CodebaseContextPack
     }
 
     /// <summary>
-    /// The walk from <paramref name="sources"/> over <paramref name="edges"/>, best first, as far as it is read: each node
-    /// once, at its best score - its source's weight, at each edge carried on by <see cref="Carried"/>, weighed by the
-    /// edge's confidence and shared among the nodes of that edge's kind the node it was reached from reaches, so a hub's
-    /// many neighbours are ranked down by how many they are and never cut. Ties go to the earlier source, then the fewer
-    /// edges, then the id. A node <paramref name="goesThrough"/> refuses is not gone through at all. It keeps what it has
-    /// reached and never reaches it again: linear in the edges it follows, its cycles among them, with no count of hops.
-    /// Each node it settles names the edge and the node its best path reached it by, settled before it, as its score never
-    /// rises along a path.
+    /// The walk over <paramref name="edges"/> of <paramref name="queries"/>' view (<see cref="Walk"/>):
+    /// a node whose card <paramref name="goesThrough"/> refuses is neither settled nor gone through; a set of files, which
+    /// has nothing to read, is never asked of.
     /// </summary>
     private static IEnumerable<GraphWalked> BestFirst(CodebaseGraphQueries queries, IEnumerable<GraphWalked> sources, IReadOnlyList<(GraphSide Side, string Kind)> edges, bool impact, Func<GraphCard, bool> goesThrough)
+        => Walk(sources, id => queries.StepsBySet(id, edges), impact, id => queries.IsSet(id) || goesThrough(queries.Card(id)));
+
+    /// <summary>
+    /// The one walk: from <paramref name="sources"/> by the <paramref name="steps"/> of each place reached, best first, as
+    /// far as it is read: each place once, at its best score - its source's weight, at each step carried on by
+    /// <see cref="Carried"/>, weighed by the step's confidence and shared among the places the one it was reached from
+    /// reaches by its kind, so a hub's many neighbours are ranked down by how many they are and never cut. Ties go to the
+    /// earlier source, then the fewer steps, then the id. A place <paramref name="goesThrough"/> refuses is not gone
+    /// through at all. It keeps what it has reached and never reaches it again: linear in the steps it follows, its cycles
+    /// among them, with no count of hops. Each place it settles names the step and the place its best path reached it by,
+    /// settled before it, as its score never rises along a path. A place is a node of the graph, or - where what a walk
+    /// goes on by depends on how it came - a node and that (<see cref="CodebaseAffected"/>).
+    /// </summary>
+    /// <param name="sources">Where it begins, each with its weight and its order.</param>
+    /// <param name="steps">The steps of a place, by its id.</param>
+    /// <param name="impact">Whether it walks a change's impact, whose tests lead.</param>
+    /// <param name="goesThrough">Whether a place reached is settled and gone through, by its id.</param>
+    internal static IEnumerable<GraphWalked> Walk(IEnumerable<GraphWalked> sources, Func<string, IReadOnlyList<GraphStep>> steps, bool impact, Func<string, bool> goesThrough)
     {
         var queue = new PriorityQueue<GraphWalked, GraphWalked>(ReachOrder.Instance);
         var best = new Dictionary<string, GraphWalked>(StringComparer.Ordinal);
@@ -291,12 +305,12 @@ public static partial class CodebaseContextPack
 
             yield return reach;
 
-            var steps = queries.Steps(reach.Id, edges);
-            var degrees = steps.GroupBy(step => (step.Side, step.Kind)).ToDictionary(kind => kind.Key, kind => kind.Select(step => step.To).Distinct(StringComparer.Ordinal).Count());
+            var onward = steps(reach.Id);
+            var degrees = onward.GroupBy(step => (step.Side, step.Kind)).ToDictionary(kind => kind.Key, kind => kind.Select(step => step.To).Distinct(StringComparer.Ordinal).Count());
 
-            foreach (var step in steps)
+            foreach (var step in onward)
             {
-                if (settled.Contains(step.To) || !goesThrough(queries.Card(step.To)))
+                if (settled.Contains(step.To) || !goesThrough(step.To))
                 {
                     continue;
                 }
@@ -376,6 +390,10 @@ public static partial class CodebaseContextPack
             (CodeEdgeKinds.Tests, GraphSide.In) => "tests",
             (CodeEdgeKinds.Tests, GraphSide.Out) => "tested by",
             (CodeEdgeKinds.References, GraphSide.Out) => "named by",
+            (CodeEdgeKinds.ProjectReference, GraphSide.In) => "references",
+            (CodeEdgeKinds.ProjectReference, GraphSide.Out) => "referenced by",
+            (CodeEdgeKinds.Contains, GraphSide.In) => "holds",
+            (CodeEdgeKinds.Includes, GraphSide.In) => "takes in",
             (_, GraphSide.Out) => $"{step.Kind} of",
             _ => step.Kind,
         };
@@ -480,7 +498,8 @@ public static partial class CodebaseContextPack
 
         /// <summary>
         /// One section's lines from a walk best first: each node it reaches that no line listed yet, in the order the walk
-        /// reaches it, generated code after every other - held back until the walk has given the rest.
+        /// reaches it, generated code after every other - held back until the walk has given the rest - and never a set of
+        /// files, which names no line to read.
         /// </summary>
         private IEnumerable<GraphTextLine> Section(string? caption, IEnumerable<GraphWalked> walk)
         {
@@ -488,7 +507,7 @@ public static partial class CodebaseContextPack
 
             foreach (var reach in walk)
             {
-                if (!_listed.Add(reach.Id))
+                if (queries.IsSet(reach.Id) || !_listed.Add(reach.Id))
                 {
                     continue;
                 }

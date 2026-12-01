@@ -549,7 +549,7 @@ public sealed class StructuralScannerTests
         Assert.Equal(scan.Count - 2, ScanCalls.TypeArgumentsEnd(scan, 1, CppLike));
     }
 
-    /// <summary>Ids are given once the file is read, declarations with a body first: a prototype before its definition takes the twin's id; parents and references keep their nodes.</summary>
+    /// <summary>Ids are given once the file is read, declarations with a body first: a prototype before its definition takes the twin's id; parents and references keep their nodes. What names nothing is no reference.</summary>
     [Fact]
     public void AnExtractsIds_GoToDeclarationsWithABodyFirst()
     {
@@ -559,14 +559,17 @@ public sealed class StructuralScannerTests
         var body = extract.Add(new ExtractNode("c:T.f()", CodeNodeKinds.Member, "f", "T.f", 3, 5, "void f()") { Parent = type });
         extract.Reference(body, CodeEdgeKinds.Calls, "g", 4, arity: 0);
         extract.Reference(prototype, CodeEdgeKinds.References, "U", 2);
-        extract.Reference(body, CodeEdgeKinds.Calls, string.Empty, 4);
+
+        Assert.Equal(-1, extract.Reference(body, CodeEdgeKinds.Calls, string.Empty, 4));
+        Assert.Equal(-1, extract.Reference(body, CodeEdgeKinds.Calls, " \n", 4));
+        Assert.Equal(2, extract.Reference(body, CodeEdgeKinds.Calls, "h", 4));
 
         var built = extract.Build();
 
         Assert.Equal(
             [("c:T", null), ("c:T.f()~2", "c:T"), ("c:T.f()", "c:T")],
             built.Nodes.Select(node => (node.Id.Whole(), node.Parent?.Whole())));
-        Assert.Equal([("c:T.f()", "g"), ("c:T.f()~2", "U")], built.References.Select(reference => (reference.From.Whole(), reference.Name)));
+        Assert.Equal([("c:T.f()", "g"), ("c:T.f()~2", "U"), ("c:T.f()", "h")], built.References.Select(reference => (reference.From.Whole(), reference.Name)));
     }
 
     /// <summary>A part of a node of the same id, kind and holder is that node, running to the part's last line; another holder's is its own.</summary>

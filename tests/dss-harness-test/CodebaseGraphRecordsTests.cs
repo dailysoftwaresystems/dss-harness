@@ -41,7 +41,9 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal(Declared(typeof(CodeFileStates)), CodeFileStates.All.Order(StringComparer.Ordinal));
         Assert.Equal(Declared(typeof(CodeImportForms)), CodeImportForms.All.Order(StringComparer.Ordinal));
         Assert.Equal(Declared(typeof(CodeQualifierKinds)), CodeQualifierKinds.All.Order(StringComparer.Ordinal));
-        Assert.Equal(Declared(typeof(CodeNodeKinds)).Where(kind => kind != CodeNodeKinds.File), CodeNodeKinds.Extracted.Order(StringComparer.Ordinal));
+        Assert.Equal(Declared(typeof(CodeTestFrameworks)), CodeTestFrameworks.All.Order(StringComparer.Ordinal));
+        Assert.Equal(Declared(typeof(GraphAffectedDoubts)), GraphAffectedDoubts.All.Order(StringComparer.Ordinal));
+        Assert.Equal(Declared(typeof(CodeNodeKinds)).Where(kind => kind is not (CodeNodeKinds.File or CodeNodeKinds.Files)), CodeNodeKinds.Extracted.Order(StringComparer.Ordinal));
     }
 
     /// <summary>A sound extract has no problem; each way an extract can be wrong is refused, saying what is.</summary>
@@ -67,8 +69,82 @@ public sealed class CodebaseGraphRecordsTests
         // A chain of a type is written as links as a chain of a value or of a name is: the type the names its links write.
         Assert.Null((sound with { References = [.. sound.References, new ExtractReference("toy:A", CodeEdgeKinds.Calls, "Run", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Type) { Link = 0 } }] }).Problem("toy", 3));
 
+        // What a runner lists a test by is of a member that is one: marked so, one by its type, or one only a test type runs.
+        var member = sound.Nodes[1];
+        var listed = new ExtractTest([CodeTestFrameworks.NUnit, CodeTestFrameworks.XUnit]) { Groups = ["in", null], Name = "b", Title = "B", Cases = true, Tags = ["slow"] };
+        Assert.Null((sound with { Nodes = [Node, member with { Test = true, Listed = listed }] }).Problem("toy", 3));
+        Assert.Null((sound with { Nodes = [Node, member with { TestByType = true, Listed = new ExtractTest([]) }] }).Problem("toy", 3));
+        Assert.Null((sound with { Nodes = [Node, member with { Listed = listed with { ByType = true } }] }).Problem("toy", 3));
+
+        // Code a file's top runs may be declared in what runs it, as a component runs its own.
+        Assert.Null((sound with { Nodes = [Node with { RunsNone = true, WithProject = true, Found = true }, member with { WithHolder = true, WithProject = true, Found = true, Top = true, Textual = true, Entry = true }] }).Problem("toy", 3));
+        Assert.Null((sound with
+        {
+            Paths = [new ExtractPath("../data", 3) { Node = "toy:A", Beside = true }, new ExtractPath(".", 1) { Within = "**/*.json" }, new ExtractPath("..", 1) { Within = "*" }],
+            Items =
+            [
+                new ExtractItem(["../../shared/**/*.json", "data/a.json", "."], 3) { Except = ["../../shared/old/**"], Seen = "seen/{dir}{name}{ext}", Copies = true, Embedded = "App.{dotted}{name}{ext}" },
+                new ExtractItem(["protos/**/*.proto"], 1) { Builds = true, Embedded = "{path}" },
+            ],
+            Unread = "a shell",
+        }).Problem("toy", 3));
+
+        const string NoListed = "it says what a runner lists it by, and it is no member that is a test, nor one a test type runs";
+        const string NoGiven = "a name it gives each file is empty";
+        const string NoSeen = "where the project sees a file is told from where it sees it";
+
         var wrong = new (FileExtract Extract, string Problem)[]
         {
+            (sound with { Nodes = [Node with { Test = true, Listed = listed }] }, NoListed),
+            (sound with { Nodes = [Node, member with { Listed = listed }] }, NoListed),
+            (sound with { Nodes = [member with { Parent = null, Test = true, Listed = listed with { ByType = true } }] }, NoListed),
+            (sound with { Nodes = [Node with { Kind = CodeNodeKinds.Namespace }, member with { Listed = listed with { ByType = true } }] }, "its node 'toy:A.b' is a test only a test type runs, and 'toy:A', which holds it, is no type"),
+            (sound with { Nodes = [Node, member with { Test = true, Listed = new ExtractTest([CodeTestFrameworks.XUnit, "mine"]) }] }, "the frameworks a runner lists it by are not all ones of xunit, "),
+            (sound with { Nodes = [Node, member with { Test = true, Listed = new ExtractTest(null!) }] }, "the frameworks a runner lists it by are not all ones of xunit, "),
+            (sound with { Nodes = [Node, member with { Test = true, Listed = listed with { Tags = ["", "slow"] } }] }, "a tag a test of it carries is empty"),
+            (sound with { Nodes = [Node, member with { Test = true, Listed = listed with { Name = "" } }] }, "a name a runner lists it by is empty"),
+            (sound with { Nodes = [Node, member with { Test = true, Listed = listed with { Title = "" } }] }, "a name a runner lists it by is empty"),
+            (sound with { Nodes = [Node, member with { Test = true, Listed = listed with { Name = "b\uD83D" } }] }, "a surrogate cut from its pair"),
+            (sound with { Nodes = [Node, member with { Test = true, Listed = listed with { Title = "b\uD83D" } }] }, "a surrogate cut from its pair"),
+            (sound with { Nodes = [Node, member with { Test = true, Listed = listed with { Tags = ["b\uD83D"] } }] }, "a surrogate cut from its pair"),
+            (sound with { Nodes = [Node, member with { Test = true, Listed = listed with { Groups = ["b\uD83D", "in"] } }] }, "a surrogate cut from its pair"),
+            (sound with { Nodes = [Node, member with { RunsNone = true }] }, "a runner runs no test of it but of the types built on it, and a node of kind 'member' is no type"),
+            (sound with { Nodes = [Node with { Kind = CodeNodeKinds.Namespace, WithProject = true }] }, "its project runs it, or code that does not name it may find it, and a node of kind 'namespace' is neither a type nor a member"),
+            (sound with { Nodes = [Node with { Kind = CodeNodeKinds.Namespace, Found = true }] }, "its project runs it, or code that does not name it may find it, and a node of kind 'namespace' is neither a type nor a member"),
+            (sound with { Nodes = [Node with { WithHolder = true }] }, "what makes or runs what it is declared in runs it, and a node of kind 'type' is no member"),
+            (sound with { Nodes = [Node with { Top = true }] }, "it stands for what its file's top does, it is text that takes its name's place, or a program begins at it, and a node of kind 'type' is no member"),
+            (sound with { Nodes = [Node with { Textual = true }] }, "it stands for what its file's top does, it is text that takes its name's place, or a program begins at it, and a node of kind 'type' is no member"),
+            (sound with { Nodes = [Node with { Entry = true }] }, "it stands for what its file's top does, it is text that takes its name's place, or a program begins at it, and a node of kind 'type' is no member"),
+            (sound with { Paths = [] }, "it lists no path its code makes: where there is none, the list is absent"),
+            (sound with { Paths = [null!] }, "it holds a path that is null"),
+            (sound with { Paths = [new ExtractPath("", 1)] }, "the path '' its code makes: it has no names: a path that says none is '.'"),
+            (sound with { Paths = [new ExtractPath("data/./a", 1)] }, "the path 'data/./a' its code makes: its names are not cleaned"),
+            (sound with { Paths = [new ExtractPath(".", 1) { Beside = true }] }, "the path '.' its code makes: it names nothing, and says nothing of what is read where it begins"),
+            (sound with { Paths = [new ExtractPath("../..", 1)] }, "the path '../..' its code makes: it names nothing, and says nothing of what is read where it begins"),
+            (sound with { Paths = [new ExtractPath("data", 1) { Within = "../*" }] }, "the path 'data' its code makes: what is read below it, '../*', holds a '..' segment"),
+            (sound with { Paths = [new ExtractPath("data", 1) { Within = "" }] }, "the path 'data' its code makes: what is read below it, '', is empty"),
+            (sound with { Paths = [new ExtractPath("data", 4)] }, "the path 'data' its code makes: it begins on line 4, outside the file's 3"),
+            (sound with { Paths = [new ExtractPath("data", 1) { Node = "toy:Z" }] }, "the path 'data' its code makes is made by 'toy:Z', which it holds no node of"),
+            (sound with { Paths = [new ExtractPath("data\uD83D", 1)] }, "a surrogate cut from its pair"),
+            (sound with { Paths = [new ExtractPath("data", 1) { Within = "*\uD83D" }] }, "a surrogate cut from its pair"),
+            (sound with { Items = [] }, "it lists nothing its project takes in: where there is nothing, the list is absent"),
+            (sound with { Items = [null!] }, "it holds an item that is null"),
+            (sound with { Items = [new ExtractItem([], 2)] }, "what its project takes in on line 2: it names no file"),
+            (sound with { Items = [new ExtractItem(["data"], 2) { Except = [] }] }, "what its project takes in on line 2: it leaves nothing out, and lists what it does"),
+            (sound with { Items = [new ExtractItem(["data", "./data"], 2)] }, "what its project takes in on line 2: './data' is not cleaned"),
+            (sound with { Items = [new ExtractItem(["data"], 2) { Except = [""] }] }, "what its project takes in on line 2: '' is not cleaned"),
+            (sound with { Items = [new ExtractItem(["../data/a**"], 2)] }, "what its project takes in on line 2: '../data/a**' holds '**' inside a segment"),
+            (sound with { Items = [new ExtractItem(["data"], 2) { Except = ["a**"] }] }, "what its project takes in on line 2: 'a**' holds '**' inside a segment"),
+            (sound with { Items = [new ExtractItem(["data"], 2) { Seen = "" }] }, NoGiven),
+            (sound with { Items = [new ExtractItem(["data"], 2) { Embedded = "" }] }, NoGiven),
+            (sound with { Items = [new ExtractItem(["data"], 2) { Seen = "{path}" }] }, NoSeen),
+            (sound with { Items = [new ExtractItem(["data"], 2) { Seen = "x/{dotted}" }] }, NoSeen),
+            (sound with { Items = [new ExtractItem(["data"], 4)] }, "what its project takes in on line 4: it is on line 4, outside the file's 3"),
+            (sound with { Items = [new ExtractItem(["data"], 1) { Except = ["x\uD83D"] }] }, "a surrogate cut from its pair"),
+            (sound with { Items = [new ExtractItem(["data"], 1) { Seen = "x\uD83D" }] }, "a surrogate cut from its pair"),
+            (sound with { Items = [new ExtractItem(["data"], 1) { Embedded = "x\uD83D" }] }, "a surrogate cut from its pair"),
+            (sound with { Unread = " " }, "it says its code is in a language nothing reads and not which"),
+            (sound with { Unread = "a shell\uD83D" }, "a surrogate cut from its pair"),
             (sound with { Nodes = [Node, Node] }, "two of its nodes are 'toy:A'"),
             (sound with { Nodes = [Node with { Id = "" }] }, "it has no id"),
             (sound with { Nodes = [Node with { Id = "other:A" }] }, "its id does not begin 'toy:'"),
@@ -112,6 +188,10 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { Imports = [new ExtractImport(CodeImportForms.Relative, " ", 1)] }, "it names nothing"),
             (sound with { Imports = [new ExtractImport(CodeImportForms.Scope, "lib", 4)] }, "it is on line 4, outside the file's 3"),
             (sound with { Imports = [new ExtractImport(CodeImportForms.Scope, "lib", 1) { Prefix = "" }] }, "its prefix is empty"),
+            (sound with { Imports = [new ExtractImport(CodeImportForms.Relative, "a.props", 1) { From = " " }] }, "the directory it is looked for from is empty"),
+            (sound with { Imports = [new ExtractImport(CodeImportForms.Relative, "a.props", 1) { From = "..\uD83D" }] }, "a surrogate cut from its pair"),
+            (sound with { Imports = [new ExtractImport(CodeImportForms.Ending, "a.props", 1) { From = ".." }] }, "it is looked for in the directories above one, which only a path relative to the file, and no place of a layout, is"),
+            (sound with { Imports = [new ExtractImport(CodeImportForms.Relative, "a.props", 1) { From = "..", Layout = true }] }, "it is looked for in the directories above one, which only a path relative to the file, and no place of a layout, is"),
             (sound with { Imports = [new ExtractImport(CodeImportForms.Ending, "x.h", 1) { Fallback = true }] }, "its import of 'x.h' stands in for the import before it, and no import of a file is before it"),
             (sound with { Imports = [new ExtractImport(CodeImportForms.Scope, "lib", 1), new ExtractImport(CodeImportForms.Ending, "x.h", 1) { Fallback = true }] }, "no import of a file is before it"),
             (sound with { Imports = [new ExtractImport(CodeImportForms.Relative, "x.h", 1), new ExtractImport(CodeImportForms.Scope, "lib", 1) { Fallback = true }] }, "it is of a scope, and stands in for another import: only an import of a file does"),
@@ -148,6 +228,7 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { Nodes = [Node with { Kind = CodeNodeKinds.Namespace, TestBase = true }] }, "it is a type tests are built on, and a node of kind 'namespace' is no type"),
             (sound with { Nodes = [Node, Node with { Id = "toy:A.b", Kind = CodeNodeKinds.Member, Name = "b", Qualified = "A.b", Start = 2, End = 3, Parent = "toy:A", TestBase = true }] }, "it is a type tests are built on, and a node of kind 'member' is no type"),
             (sound with { Nodes = [Node with { Joined = true }] }, "it is the own member of the type it extends, and it extends none"),
+            (sound with { Nodes = [Node with { Kind = CodeNodeKinds.Namespace, Unmade = true }] }, "no value is made of it itself, and a node of kind 'namespace' is no type"),
             (sound with { Nodes = [Node with { Parametrizes = [] }] }, "a name it parametrizes tests by is empty, or it names none"),
             (sound with { Nodes = [Node with { Parametrizes = ["user", " "] }] }, "a name it parametrizes tests by is empty, or it names none"),
             (sound with { Nodes = [Node with { Kind = CodeNodeKinds.Namespace, Parametrizes = ["user"] }] }, "it parametrizes the tests of the types built on it, and a node of kind 'namespace' is no type"),
@@ -194,8 +275,10 @@ public sealed class CodebaseGraphRecordsTests
     /// names a place of a layout, whether it is one of two places, whether it is under a root of the layout and the qualifier it
     /// serves; a reference that is a probe, and one made around its node; the names a file publishes, whether what its imports take
     /// is among them, whether its names are bound within it, whether it keeps its names' kinds apart, whether it writes its type names whole,
-    /// whether its directory is a unit of its layout and the roots it declares; and a dynamic mark's kind. Written again, the extract read back
-    /// is the very text it was read from.
+    /// whether its directory is a unit of its layout and the roots it declares; a dynamic mark's kind, and whether it finds declarations or is
+    /// code nothing reads; what a runner lists each test by, each group once, however many tests are in it, one code names among them; what
+    /// runs a node besides what names it; whether a literal is part of a path, and the paths its code makes; what its project takes in; and
+    /// that its language is one nothing reads. Written again, the extract read back is the very text it was read from.
     /// </summary>
     [Fact]
     public void EveryFieldOfAnExtract_IsWrittenByTheStore_AndReadBackAsItWas()
@@ -212,6 +295,7 @@ public sealed class CodebaseGraphRecordsTests
                 new ExtractImport(CodeImportForms.Relative, "stars.py", 1) { Published = true, Reexports = true },
                 new ExtractImport(CodeImportForms.Rooted, "pkg/cart.py", 2) { Fallback = true },
                 new ExtractImport(CodeImportForms.Directory, "tests", 1) { Serves = CodeQualifierKinds.Fixture },
+                new ExtractImport(CodeImportForms.Relative, "a.props", 1) { From = ".." },
             ],
             References =
             [
@@ -225,7 +309,24 @@ public sealed class CodebaseGraphRecordsTests
             WrittenWhole = true,
             FolderUnit = true,
             LayoutRoots = ["src", "."],
-            Dynamic = [new ExtractDynamic(3, "a module's __all__ the code computes", "computed-exports")],
+            Dynamic =
+            [
+                new ExtractDynamic(3, "a module's __all__ the code computes", "computed-exports"),
+                new ExtractDynamic(3, "a name looked up", "reflection") { Reflects = true },
+                new ExtractDynamic(3, "a block in another language", "blocks") { Unread = true },
+            ],
+            Literals = [new ExtractLiteral("data", [new ExtractLiteralPlace(2) { Node = "toy:A.b", Joined = true }, new ExtractLiteralPlace(3)])],
+            Paths =
+            [
+                new ExtractPath("../data/a.json", 2) { Node = "toy:A.b", Beside = true },
+                new ExtractPath(".", 3) { Within = "**/*.json" },
+            ],
+            Items =
+            [
+                new ExtractItem(["../shared/**", "data/a.json"], 1) { Except = ["../shared/old/*"], Seen = "{dir}{name}{ext}", Copies = true, Embedded = "App.{dotted}{name}{ext}" },
+                new ExtractItem(["protos/*.proto"], 2) { Builds = true },
+            ],
+            Unread = "a shell",
         };
 
         Assert.Null(extract.Problem("toy", 3));
@@ -246,14 +347,27 @@ public sealed class CodebaseGraphRecordsTests
                 (CodeImportForms.Relative, null, null, false, true, true, false, false, false, null),
                 (CodeImportForms.Rooted, null, null, false, false, false, false, false, true, null),
                 (CodeImportForms.Directory, null, null, false, false, false, false, false, false, CodeQualifierKinds.Fixture),
+                (CodeImportForms.Relative, null, null, false, false, false, false, false, false, null),
             ],
             back.Imports.Select(import => (import.Form, import.Prefix, import.Show is { } show ? string.Join(',', show) : null, import.Binds, import.Reexports, import.Published, import.Layout, import.Either, import.Fallback, import.Serves)));
+        Assert.Equal([null, null, null, null, ".."], back.Imports.Select(import => import.From));
         Assert.Equal([(true, false), (false, true)], back.References.Select(reference => (reference.Probe, reference.Around)));
         Assert.Equal(["A", "b"], back.Published!);
         Assert.Equal((true, true, true), (back.PublishesTaken, back.BoundWithin, back.FolderUnit));
         Assert.Equal((true, true), (back.KindsApart, back.WrittenWhole));
         Assert.Equal(["src", "."], back.LayoutRoots!);
-        Assert.Equal("computed-exports", Assert.Single(back.Dynamic).Kind);
+        Assert.Equal([("computed-exports", false, false), ("reflection", true, false), ("blocks", false, true)], back.Dynamic.Select(dynamic => (dynamic.Kind, dynamic.Reflects, dynamic.Unread)));
+        Assert.Equal([(2, "toy:A.b", true), (3, null, false)], Assert.Single(back.Literals!).Places.Select(place => (place.Line, place.Node?.Whole(), place.Joined)));
+        Assert.Equal(
+            [("../data/a.json", 2, "toy:A.b", true, null), (".", 3, null, false, "**/*.json")],
+            back.Paths!.Select(path => (path.Names, path.Line, path.Node?.Whole(), path.Beside, path.Within)));
+        Assert.Equal(
+            [
+                ("../shared/** data/a.json", 1, "../shared/old/*", "{dir}{name}{ext}", true, "App.{dotted}{name}{ext}", false),
+                ("protos/*.proto", 2, null, null, false, null, true),
+            ],
+            back.Items!.Select(item => (string.Join(' ', item.Files), item.Line, item.Except is { } except ? string.Join(' ', except) : null, item.Seen, item.Copies, item.Embedded, item.Builds)));
+        Assert.Equal("a shell", back.Unread);
 
         // A field left at its default is not written, so an extract that sets none of them is written as it was before they were.
         var plain = Json(new FileExtract([Node]) { References = [new ExtractReference("toy:A", CodeEdgeKinds.Calls, "Go", 2)] });
@@ -268,6 +382,74 @@ public sealed class CodebaseGraphRecordsTests
         Assert.DoesNotContain("boundWithin", plain, StringComparison.Ordinal);
         Assert.DoesNotContain("kindsApart", plain, StringComparison.Ordinal);
         Assert.DoesNotContain("writtenWhole", plain, StringComparison.Ordinal);
+        Assert.Equal("{\"nodes\":[{\"id\":\"toy:A\",\"kind\":\"type\",\"name\":\"A\",\"qualified\":\"A\",\"start\":1,\"end\":3,\"signature\":\"class A\",\"bodyStart\":2,\"summary\":\"An A.\",\"modifiers\":[],\"minArity\":0,\"maxArity\":1}]", plain[..plain.IndexOf(",\"scopes\"", StringComparison.Ordinal)]);
+        Assert.DoesNotContain(new[] { "\"paths\"", "\"items\"", "\"unread\"", "\"groups\"", "\"tags\"", "\"literals\"", "\"unmade\"" }, field => plain.Contains(field, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// What a runner lists each test by, and what runs a node besides what names it, is written by the store and read back
+    /// as it was. Each group is written once, by its own name - none where code makes it - and the place of the one around
+    /// it, and each tag by its name and the place of the one before it, however many tests have it, and those tests hold
+    /// the one read back; a place that is none before its own, and a tag with no name, are refused.
+    /// </summary>
+    [Fact]
+    public void WhatATestIsListedBy_IsWrittenByTheStore_EachNameOnce_AndReadBackAsItWas()
+    {
+        var around = CodeTestNames<string?>.Of(["outer", null])!;
+        var tags = CodeTestNames<string>.Of(["slow", "web"])!;
+        var extract = new FileExtract(
+        [
+            Node with { RunsNone = true, Unmade = true, WithProject = true },
+            Test("b", new ExtractTest([CodeTestFrameworks.Jest, CodeTestFrameworks.Vitest]) { Groups = around, Name = "b", Title = "a B", Cases = true, Tags = tags }),
+            Test("c", new ExtractTest([]) { Groups = CodeTestNames<string?>.After(around, "inner"), ByType = true }) with { WithHolder = true, Entry = true },
+            Test("d", new ExtractTest([CodeTestFrameworks.Jest]) { Name = "d", Tags = tags.Before }) with { Found = true, Top = true, Textual = true },
+        ]);
+
+        Assert.Null(extract.Problem("toy", 3));
+
+        var text = Json(extract);
+        var back = JsonSerializer.Deserialize<FileExtract>(text, JsonStateFile.LineOptions)!;
+
+        Assert.Contains("\"groups\":[{\"name\":\"outer\"},{\"after\":0},{\"name\":\"inner\",\"after\":1}]", text, StringComparison.Ordinal);
+        Assert.Contains("\"tags\":[{\"name\":\"slow\"},{\"name\":\"web\",\"after\":0}]", text, StringComparison.Ordinal);
+        Assert.Contains("\"listed\":{\"frameworks\":[\"jest\",\"vitest\"],\"group\":1,\"name\":\"b\",\"title\":\"a B\",\"cases\":true,\"tag\":1}", text, StringComparison.Ordinal);
+        Assert.Contains("\"listed\":{\"frameworks\":[],\"group\":2,\"byType\":true}", text, StringComparison.Ordinal);
+        Assert.Contains("\"listed\":{\"frameworks\":[\"jest\"],\"name\":\"d\",\"tag\":0}", text, StringComparison.Ordinal);
+        Assert.Equal(text, Json(back));
+
+        Assert.Equal(
+            [
+                (null, null, null, false, false, null),
+                ("jest vitest", "b", "a B", true, false, "slow web"),
+                ("", null, null, false, true, null),
+                ("jest", "d", null, false, false, "slow"),
+            ],
+            back.Nodes.Select(node => node.Listed is { } listed
+                ? (string.Join(' ', listed.Frameworks), listed.Name, listed.Title, listed.Cases, listed.ByType, listed.Tags is { } tags ? string.Join(' ', tags) : null)
+                : ((string?)null, (string?)null, (string?)null, false, false, (string?)null)));
+        Assert.Equal(["outer", null], back.Nodes[1].Listed!.Groups!);
+        Assert.Equal(["outer", null, "inner"], back.Nodes[2].Listed!.Groups!);
+        Assert.Null(back.Nodes[3].Listed!.Groups);
+        Assert.Same(back.Nodes[1].Listed!.Groups, ((CodeTestNames<string?>)back.Nodes[2].Listed!.Groups!).Before);
+        Assert.Same(back.Nodes[3].Listed!.Tags, ((CodeTestNames<string>)back.Nodes[1].Listed!.Tags!).Before);
+        Assert.Equal(
+            [
+                (true, true, true, false, false, false, false, false),
+                (false, false, false, false, false, false, false, false),
+                (false, false, false, true, false, false, false, true),
+                (false, false, false, false, true, true, true, false),
+            ],
+            back.Nodes.Select(node => (node.RunsNone, node.Unmade, node.WithProject, node.WithHolder, node.Found, node.Top, node.Textual, node.Entry)));
+
+        static string Refused(string written) => Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<FileExtract>(written, JsonStateFile.LineOptions)).Message;
+
+        Assert.Contains("a group is named by its place, 1, and is none of the 1 before it", Refused(text.Replace("{\"after\":0}", "{\"after\":1}", StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.Contains("a group is named by its place, 3, and is none of the 3 before it", Refused(text.Replace("\"group\":2", "\"group\":3", StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.Contains("a tag is named by its place, -1, and is none of the 2 before it", Refused(text.Replace("\"tag\":1", "\"tag\":-1", StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.Contains("a tag has no name", Refused(text.Replace("{\"name\":\"slow\"}", "{}", StringComparison.Ordinal)), StringComparison.Ordinal);
+
+        static ExtractNode Test(string name, ExtractTest listed)
+            => new($"toy:A.{name}", CodeNodeKinds.Member, name, $"A.{name}", 2, 3, $"void {name}()") { Parent = "toy:A", Test = !listed.ByType, Listed = listed };
     }
 
     /// <summary>
@@ -405,8 +587,13 @@ public sealed class CodebaseGraphRecordsTests
             CodeGraphManifest.CurrentSchema,
             manifest.Digest,
             CodeGraphLinker.Revision,
-            [new("file:src/a.toy", "abcdef", CodeNodeKinds.File, ["src/a.toy"]), new("toy:A", "123456", CodeNodeKinds.Type, ["src/a.toy"])],
-            [new CodeEdge("file:src/a.toy", "toy:A", CodeEdgeKinds.Contains, 1, CodeConfidences.Exact)],
+            [
+                new("file:src/a.toy", "abcdef", CodeNodeKinds.File, ["src/a.toy"]) { Names = new CodeFileNames(["app/a.toy"], ["App.a.toy", "a"]) },
+                new("toy:A", "123456", CodeNodeKinds.Type, ["src/a.toy"]),
+                new("files:data/**//data/old/*", "fedcba", CodeNodeKinds.Files, []) { Set = new CodeFileSet("data/**") { Except = ["data/old/*"] } },
+                new("files:/App.*", "654321", CodeNodeKinds.Files, []) { Set = new CodeFileSet("App.*") { Embedded = true } },
+            ],
+            [new CodeEdge("file:src/a.toy", "toy:A", CodeEdgeKinds.Contains, 1, CodeConfidences.Exact), new CodeEdge("toy:A", "files:/App.*", CodeEdgeKinds.Reads, 2, CodeConfidences.Candidates)],
             new Dictionary<string, int> { ["toy:A"] = 1 });
 
         store.WriteGraphSymbols(layout, symbols);
@@ -573,8 +760,24 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal("its schema is 3, and this build reads 1", (symbols with { Schema = 3 }).Problem());
         Assert.Equal("it names no manifest", (symbols with { Graph = "" }).Problem());
         Assert.Equal("it names no linker's revision", (symbols with { Linker = 0 }).Problem());
-        Assert.Equal("it holds a node with no id, handle or file", (symbols with { Nodes = [new("toy:A", "", CodeNodeKinds.Type, ["a.toy"])] }).Problem());
-        Assert.Equal("it holds a node with no id, handle or file", (symbols with { Nodes = [new("toy:A", "123456", CodeNodeKinds.Type, [])] }).Problem());
+        const string NoNode = "it holds a node with no id, handle or file, or a set of files that names one";
+        Assert.Equal(NoNode, (symbols with { Nodes = [new("toy:A", "", CodeNodeKinds.Type, ["a.toy"])] }).Problem());
+        Assert.Equal(NoNode, (symbols with { Nodes = [new("toy:A", "123456", CodeNodeKinds.Type, [])] }).Problem());
+
+        // A set of files is the node its own id names, names none of them, and says what it holds; nothing else does.
+        var set = new CodeGraphSymbolEntry("files:data/*", "fedcba", CodeNodeKinds.Files, []) { Set = new CodeFileSet("data/*") };
+        var file = symbols.Nodes[0] with { Names = new CodeFileNames([], ["App.a"]) };
+        const string NoSet = "is a set of files and says none, or says the files of a set or the names of a file and is neither";
+        Assert.Null((symbols with { Nodes = [file, symbols.Nodes[1], set] }).Problem());
+        Assert.Equal(NoNode, (symbols with { Nodes = [.. symbols.Nodes, set with { Paths = ["data/a"] }] }).Problem());
+        Assert.Equal($"its node 'files:data/*' {NoSet}", (symbols with { Nodes = [.. symbols.Nodes, set with { Set = null }] }).Problem());
+        Assert.Equal($"its node 'file:a.toy' {NoSet}", (symbols with { Nodes = [file with { Set = set.Set }, symbols.Nodes[1]] }).Problem());
+        Assert.Equal($"its node 'toy:A' {NoSet}", (symbols with { Nodes = [file, symbols.Nodes[1] with { Names = file.Names }] }).Problem());
+        Assert.Equal("its node 'files:data/*' is the set of files 'files:data/**', and a set's node is named by the set", (symbols with { Nodes = [.. symbols.Nodes, set with { Set = new CodeFileSet("data/**") }] }).Problem());
+        Assert.Equal("its node 'files:data/*': a pattern it leaves out is empty, or it lists none", (symbols with { Nodes = [.. symbols.Nodes, set with { Set = new CodeFileSet("data/*") { Except = [] } }] }).Problem());
+        Assert.All(
+            new CodeFileNames[] { new([], []), new([""], ["App.a"]), new(["a"], [""]), new(null!, ["App.a"]), new(["a"], null!) },
+            names => Assert.Equal("its node 'file:a.toy': a name it is copied to or embedded by is empty, or it has neither", (symbols with { Nodes = [file with { Names = names }, symbols.Nodes[1]] }).Problem()));
         Assert.Equal("it holds the node 'toy:A' twice", (symbols with { Nodes = [.. symbols.Nodes, symbols.Nodes[1]] }).Problem());
         Assert.StartsWith("its edge 'file:a.toy' -> 'toy:Z'", (symbols with { Edges = [new CodeEdge("file:a.toy", "toy:Z", CodeEdgeKinds.Contains, 1, CodeConfidences.Exact)] }).Problem(), StringComparison.Ordinal);
         Assert.NotNull((symbols with { Edges = [new CodeEdge("file:a.toy", "toy:A", "owns", 1, CodeConfidences.Exact)] }).Problem());
