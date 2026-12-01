@@ -617,7 +617,7 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         Assert.Equal("unsigned long long int first", first.Signed.Own);
         Assert.Equal("unsigned long long int", second.Signed!.Head);
         Assert.Same(second.Signed.Head, third.Signed!.Head);
-        Assert.Equal(["second", "third"], [second.Signed.Own, third.Signed!.Own]);
+        Assert.Equal(["second", "third"], new[] { second.Signed.Own, third.Signed!.Own });
         Assert.False(second.Signed.Joined);
 
         // Joined when read, once.
@@ -632,7 +632,7 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         // Each declarator after a body is headed by the type as the declaration writes it before the body.
         Assert.Equal("struct S", s.Signed!.Head);
         Assert.Same(s.Signed.Head, t.Signed!.Head);
-        Assert.Equal(["struct S s", "struct S t"], [s.Signature, t.Signature]);
+        Assert.Equal(["struct S s", "struct S t"], new[] { s.Signature, t.Signature });
 
         // The record: the type once, each part its own; read back, the type is shared again and each header reads as before.
         var text = JsonSerializer.Serialize(extract, JsonStateFile.LineOptions);
@@ -648,7 +648,7 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         Assert.Equal(text, JsonSerializer.Serialize(back, JsonStateFile.LineOptions));
         Assert.Same(Node(back, "cpp:second").Signed!.Head, Node(back, "cpp:third").Signed!.Head);
         Assert.Same(Node(back, "cpp:s").Signed!.Head, Node(back, "cpp:t").Signed!.Head);
-        Assert.Equal(["unsigned long long int second", "struct S t"], [Node(back, "cpp:second").Signature, Node(back, "cpp:t").Signature]);
+        Assert.Equal(["unsigned long long int second", "struct S t"], new[] { Node(back, "cpp:second").Signature, Node(back, "cpp:t").Signature });
     }
 
     /// <summary>What a header's anonymous namespace declares is each includer's: the repository's, as its macros are.</summary>
