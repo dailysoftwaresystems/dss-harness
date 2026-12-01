@@ -33,8 +33,8 @@ public sealed class StructuredOutputTests
     private readonly List<AgentEvent> _events = [];
     private readonly List<string> _sentBack = [];
 
-    /// <summary>The shipped workflow's schemas, each by its file.</summary>
-    public static TheoryData<string> ShippedSchemas() => [.. WorkflowTemplates.Files.Where(file => file.StartsWith("schemas/", StringComparison.Ordinal))];
+    /// <summary>The shipped workflow's schemas, each by its file, those of the workflows it uses among them.</summary>
+    public static TheoryData<string> ShippedSchemas() => [.. WorkflowTemplates.Files.Where(file => file.EndsWith(".schema.json", StringComparison.Ordinal))];
 
     /// <summary>
     /// A shipped schema read whole, as the engine reads one where a step names it: the definitions its references

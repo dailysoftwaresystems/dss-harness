@@ -724,6 +724,162 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// Shards asked to be held to it are followed by the leg's whole command, once each has ended and passed: one process,
+    /// on every core the leg has, its machine asked for it as for a shard, with a log and a results directory of its own.
+    /// Where both reported the same tests the leg passes and its line says so. What the command ran is not counted again,
+    /// and the time it took is the tests' too.
+    /// </summary>
+    [Fact]
+    public async Task ShardsThatRanWhatTheWholeCommandDoes_PassAndSaySo()
+    {
+        using var kit = new Kit(Units(("A", 2), ("B", 1), ("C", 1)));
+
+        kit.Takes = process => TimeSpan.FromSeconds(process == "whole" ? 11 : 4);
+        kit.Admit = (unit, token) =>
+        {
+            if (unit.Unit == "whole")
+            {
+                kit.Clock.Advance(TimeSpan.FromSeconds(30));
+            }
+
+            return kit.Admitted(unit, token);
+        };
+
+        var result = await kit.RunAsync(new ShardSplit(3, null, Proves: true));
+
+        Assert.Equal((LegVerdict.Passed, string.Empty, 4), (result.Entry.Verdict, result.Entry.Detail, result.Entry.TestCount));
+        Assert.Equal(new LegWhole(4, 11, "passed"), result.Entry.Shards!.Whole);
+        Assert.Equal("3 shard(s) of 3 unit(s), shown to run the 4 test(s) the whole command does", result.Entry.Shards.Describe());
+        Assert.Equal(("whole: A.1 A.2 B.1 C.1", 4, 1, 6), (kit.Ran[^1], kit.Ran.Count, kit.Beside[^1], kit.Cores[^1]));
+        Assert.Equal(("whole", DispatchClassName.Process, true), (kit.Asked[^1].Unit, kit.Asked[^1].Class, kit.Asked[^1].Waits));
+        Assert.Equal((1, 0, "the record of its slot"), (kit.SlotsBeside[^1], kit.Slots, kit.Under[^1]));
+        Assert.Equal(TimeSpan.FromSeconds(15), result.Entry.CommandTime);
+        Assert.True(File.Exists(Path.Combine(kit.Records, Leg, "test.whole.log")));
+        Assert.True(File.Exists(Path.Combine(kit.Records, Leg, "results", "test", "whole", "report.xml")));
+    }
+
+    /// <summary>
+    /// The leg is red where its whole command reported a test its shards did not, or not as often, or not as one that ran,
+    /// and where they reported one it did not so, each test named both ways; where what it reported cannot be read; and
+    /// where the command did not pass itself. Its log stands for the leg.
+    /// </summary>
+    [Theory]
+    [InlineData("more", "test.whole ran the leg's whole command and exited 0: the shards did not run 1 test(s) as it did: D.1", "D.1", null)]
+    [InlineData("fewer", "test.whole ran the leg's whole command and exited 0: the shards ran 1 test(s) as it did not: B.1", null, "B.1")]
+    [InlineData("twice", "test.whole ran the leg's whole command and exited 0: the shards did not run 1 test(s) as it did: B.1 (2 times, not 1)", "B.1 (2 times, not 1)", null)]
+    [InlineData(
+        "skipped",
+        "test.whole ran the leg's whole command and exited 0: the shards did not run 1 test(s) as it did: B.1 (reported, not run); the shards ran 1 test(s) as it did not: B.1",
+        "B.1 (reported, not run)",
+        "B.1")]
+    [InlineData(
+        "unreported",
+        "test.whole ran the leg's whole command and exited 0: it wrote no report of the tests it ran; the shards ran 2 test(s) as it did not: A.1, B.1",
+        null,
+        "A.1|B.1")]
+    [InlineData("failed", "test.whole exited 3", null, null)]
+    [InlineData("failed and more", "test.whole exited 3; the shards did not run 1 test(s) as it did: D.1", "D.1", null)]
+    public async Task ShardsThatDidNotRunWhatTheWholeCommandDoes_AreRed_EachTestNamed(string how, string detail, string? missed, string? added)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+        var whole = false;
+
+        kit.During = process => whole = process == "whole";
+        kit.Exits = process => process == "whole" && how.StartsWith("failed", StringComparison.Ordinal) ? 3 : 0;
+        kit.Skips = test => whole && how == "skipped" && test == "B.1";
+        kit.Written = report => whole && how == "unreported" ? null : report;
+        kit.Reports = (process, tests) => (process, how) switch
+        {
+            ("whole", "more" or "failed and more") => [.. tests, "D.1"],
+            ("whole", "fewer") => ["A.1"],
+            ("whole", "twice") => [.. tests, "B.1"],
+            _ => tests,
+        };
+
+        var result = await kit.RunAsync(new ShardSplit(2, null, Proves: true));
+        var fact = result.Entry.Shards!.Whole!;
+
+        Assert.Equal((LegVerdict.Failed, detail, "test.whole"), (result.Entry.Verdict, result.Entry.Detail, result.Entry.TailPhase));
+        Assert.Equal(("failed", detail, "test.whole", false), (fact.Verdict, fact.Detail, fact.Phase, fact.Holds));
+        Assert.Equal(missed?.Split('|'), fact.Missed);
+        Assert.Equal(added?.Split('|'), fact.Added);
+        Assert.Equal(["passed", "passed"], result.Entry.Shards.Ran.Select(shard => shard.Verdict));
+        Assert.Equal("2 shard(s) of 2 unit(s)", result.Entry.Shards.Describe());
+    }
+
+    /// <summary>
+    /// Shards are held to as many as were asked for: a list whose units make fewer, of more tests, is one that names them
+    /// too coarsely. Where there are no more tests than shards, there is nothing to make smaller.
+    /// </summary>
+    [Theory]
+    [InlineData(2, "test.whole ran the leg's whole command and exited 0: its 3 test(s) are in 2 unit(s), which make no more than 2 shard(s) of the 3 asked for, so its list must name smaller units")]
+    [InlineData(1, "")]
+    public async Task ShardsFewerThanWereAskedFor_OfMoreTests_AreRed(int ofA, string detail)
+    {
+        using var kit = new Kit(Units(("A", ofA), ("B", 1)));
+
+        var result = await kit.RunAsync(new ShardSplit(3, null, Proves: true));
+
+        Assert.Equal((detail.Length == 0 ? LegVerdict.Passed : LegVerdict.Failed, detail), (result.Entry.Verdict, result.Entry.Detail));
+    }
+
+    /// <summary>What a red shard ran shows nothing of what they all do: the whole command is not run after one.</summary>
+    [Fact]
+    public async Task AfterARedShard_TheWholeCommandIsNotRun()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Exits = process => process == "s2of2" ? 1 : 0;
+
+        var result = await kit.RunAsync(new ShardSplit(2, null, Proves: true));
+
+        Assert.Equal(["s1of2: A.1", "s2of2: B.1"], kit.Ran.Order(StringComparer.Ordinal));
+        Assert.Equal((LegVerdict.Failed, "test.s2of2 exited 1"), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Null(result.Entry.Shards!.Whole);
+    }
+
+    /// <summary>A whole command its machine did not take shows nothing either, and its leg says so: it never passes for want of it.</summary>
+    [Fact]
+    public async Task AWholeCommandTheMachineDidNotTake_LeavesTheLegNotAdmitted()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Admit = (unit, token) => unit.Unit == "whole" ? Kit.Refused("no slot came free") : kit.Admitted(unit, token);
+
+        var result = await kit.RunAsync(new ShardSplit(2, null, Proves: true));
+
+        Assert.Equal((LegVerdict.NotAdmitted, "whole: no slot came free"), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal(new LegWhole(0, 0, "not-admitted", "whole: no slot came free"), result.Entry.Shards!.Whole);
+        Assert.Equal(2, kit.Ran.Count);
+    }
+
+    /// <summary>What its runner runs of its own accord, once in each process that needs it, is held to nothing: neither its shards nor its whole command were given it.</summary>
+    [Fact]
+    public async Task WhatTheRunnerRunsOfItsOwnAccord_IsHeldToNothing()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Strategy.Needed = new HashSet<string>(["Setup.1"]);
+        kit.Reports = (process, tests) => process == "whole" ? ["Setup.1", .. tests] : process == "s1of2" ? tests : ["Setup.1", "Setup.1", .. tests];
+
+        var result = await kit.RunAsync(new ShardSplit(2, null, Proves: true));
+
+        Assert.Equal((LegVerdict.Passed, new LegWhole(2, 4, "passed")), (result.Entry.Verdict, result.Entry.Shards!.Whole));
+    }
+
+    /// <summary>Shards not asked to be held to anything run nothing more, whatever splits them.</summary>
+    [Fact]
+    public async Task ShardsNotHeldToTheWholeCommand_RunNothingMore()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(2, kit.Ran.Count);
+        Assert.Null(result.Entry.Shards!.Whole);
+    }
+
+    /// <summary>
     /// Each shard asks its machine for a process unit of its own, named for it, before its first process starts, and gives
     /// it back as its last ends - never held over the listing, the reading of what it reported, or another shard.
     /// </summary>
@@ -1135,11 +1291,13 @@ public sealed class ShardedTestsTests
         Assert.Equal(
             (HarnessExit.UsageError,
                 $"Leg '{Leg}' runs its tests with 'pytest', whose tests no shard strategy of this build can split, so nothing was run. "
-                + "Shards are for a runner of the test's own: run its tests without --shards."),
+                + "Shards are for a runner of the test's own. "
+                + "To build a way, declare the workflow 'shard-tests' in config.json's workflows and have 'dssharness init' write its files, unless both are done, "
+                + $"then run 'dssharness run-orchestrator shard-tests --input leg={Leg} --input shards=2'. Or run its tests without --shards."),
             (unserved.ExitCode, unserved.Message));
         Assert.Contains(
             "Shards are for Catch2, GoogleTest, PHPUnit, Playwright, ctest, dart test, dotnet test on Microsoft.Testing.Platform, dotnet test on VSTest, "
-            + "flutter test, jest, vitest, xUnit v3's own executable: ",
+            + "flutter test, jest, the invocation's shard form, vitest, xUnit v3's own executable. To build a way, ",
             shipped.Message,
             StringComparison.Ordinal);
 
@@ -1211,6 +1369,28 @@ public sealed class ShardedTestsTests
         Assert.Equal((HarnessExit.UsageError, refusal), (refused.ExitCode, refused.Message));
     }
 
+    /// <summary>Shards are held to what the whole command runs only where there are some, and every one of them is run here.</summary>
+    [Theory]
+    [InlineData(null, null, "--prove-shards holds a leg's shards to what its whole command runs, so it is given only with --shards, of 2 or more.")]
+    [InlineData(1, null, "--prove-shards holds a leg's shards to what its whole command runs, so it is given only with --shards, of 2 or more.")]
+    [InlineData(1, 1, "--prove-shards holds a leg's shards to what its whole command runs, so it is given only with --shards, of 2 or more.")]
+    [InlineData(4, 2, "--prove-shards needs every shard, so it is not given with --shard, which runs one alone.")]
+    [InlineData(0, null, "--shards must be an integer from 1 to 64, found 0.")]
+    [InlineData(2, null, null)]
+    public void ShardsAreHeldToTheWholeCommand_OnlyWhereEveryOneRuns(int? shards, int? shard, string? refusal)
+    {
+        if (refusal is null)
+        {
+            Assert.Equal(new ShardSplit(2, null, Proves: true), ShardSplit.Of(shards, shard, isolated: false, proves: true));
+
+            return;
+        }
+
+        var refused = Assert.Throws<HarnessException>(() => ShardSplit.Of(shards, shard, isolated: false, proves: true));
+
+        Assert.Equal((HarnessExit.UsageError, refusal), (refused.ExitCode, refused.Message));
+    }
+
     /// <summary>One shard, and none asked for, is no split: the leg's tests run as they do without it.</summary>
     [Fact]
     public void OneShard_IsNoSplit()
@@ -1219,12 +1399,16 @@ public sealed class ShardedTestsTests
         Assert.Equal((new ShardSplit(2), new ShardSplit(64, 64)), (ShardSplit.Of(2, null, false)!, ShardSplit.Of(64, 64, false)!));
     }
 
-    /// <summary>A host that runs the leg is asked for the same split: its count, and the shard alone where one was.</summary>
+    /// <summary>
+    /// A host that runs the leg is asked for the same split: its count, the shard alone where one was, and that they are
+    /// held to the whole command where they are.
+    /// </summary>
     [Fact]
     public void AHost_IsGivenTheSplit()
     {
         Assert.Equal(["--time", "--shards", "8"], TestService.RemoteArguments([], [], [], skipBuild: false, time: true, new ShardSplit(8)));
         Assert.Equal(["--no-build", "--shards", "8", "--shard", "3"], TestService.RemoteArguments([], [], [], skipBuild: true, time: false, new ShardSplit(8, 3)));
+        Assert.Equal(["--shards", "8", "--prove-shards"], TestService.RemoteArguments([], [], [], skipBuild: false, time: false, new ShardSplit(8, null, Proves: true)));
         Assert.Empty(TestService.RemoteArguments([], [], [], skipBuild: false, time: false, split: null));
     }
 
@@ -1401,12 +1585,11 @@ public sealed class ShardedTestsTests
 
             var results = request.Arguments[0];
             var process = Path.GetFileName(results);
-            var given = request.Arguments[^1];
-            IReadOnlyList<string> tests = given.StartsWith("--split=", StringComparison.Ordinal) ? [] : await File.ReadAllLinesAsync(given, cancellationToken);
+            var tests = process == "whole" ? Strategy.Everything : await File.ReadAllLinesAsync(request.Arguments[^1], cancellationToken);
 
             lock (_gate)
             {
-                Ran.Add($"{process}: {(tests.Count == 0 ? given : string.Join(' ', tests))}");
+                Ran.Add($"{process}: {string.Join(' ', tests)}");
                 Cores.Add(int.Parse(request.Environment["CORES"]!, System.Globalization.CultureInfo.InvariantCulture));
                 Under.Add(request.Environment.TryGetValue(LegAdmission.ProcessSlotVariable, out var slot) ? slot : "none");
                 Peak = Math.Max(Peak, ++_running);
@@ -1582,6 +1765,9 @@ public sealed class ShardedTestsTests
         /// <summary>The tests as it was asked to list them.</summary>
         public SplitTests? Asked { get; private set; }
 
+        /// <summary>What its runner runs where it is given no units.</summary>
+        public IReadOnlyList<string> Everything => [.. units.SelectMany(TestsOf)];
+
         public bool Matches(SplitTests tests) => tests.Invocation.Runner is Program or "ctest";
 
         public string? Problem(SplitTests tests) => Cannot;
@@ -1604,13 +1790,17 @@ public sealed class ShardedTestsTests
 
                 var run = next();
 
-                File.WriteAllLines(run.Given, chunk.SelectMany(unit => unit.Tests.Count == 0 ? [unit.Name] : unit.Tests.Select(test => test.Name)));
+                File.WriteAllLines(run.Given, chunk.SelectMany(TestsOf));
 
                 return Made(run.With(run.Given));
             })];
 
+        public ShardRun? Whole(SplitTests tests, ShardRun run) => run;
+
         public IEnumerable<string> ListedAs(ReportedTest test) => [UnitOf(test.Full)];
 
         public string? Otherwise(SplitTests tests, TestListing listing, ShardRun run) => Did(run);
+
+        private static IEnumerable<string> TestsOf(TestUnit unit) => unit.Tests.Count == 0 ? [unit.Name] : unit.Tests.Select(test => test.Name);
     }
 }

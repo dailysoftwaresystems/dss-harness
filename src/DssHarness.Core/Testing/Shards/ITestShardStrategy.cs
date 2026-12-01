@@ -20,7 +20,8 @@ public interface ITestShardStrategy
 
     /// <summary>
     /// Whether it serves <paramref name="tests"/>: told by the runner, what it is given and the tree it starts in, so it
-    /// is known before anything is built. Tests that two strategies would serve are refused.
+    /// is known before anything is built. Tests that two strategies would serve are refused
+    /// (<see cref="TestShardStrategies.Serving"/>).
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     bool Matches(SplitTests tests);
@@ -91,6 +92,15 @@ public interface ITestShardStrategy
     /// <param name="listing">Their listing.</param>
     /// <param name="run">The run, ended.</param>
     string? Otherwise(SplitTests tests, TestListing listing, ShardRun run) => null;
+
+    /// <summary>
+    /// <paramref name="run"/>, the leg's whole command, as it runs every test it chooses and reports each as a shard's
+    /// process does, for its shards to be held to (<see cref="ShardSplit.Proves"/>); <see langword="null"/> where they are
+    /// held to it by no run: what lists them is this build's own, and its tests hold it to what the runner runs.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="run">A run of the whole command, made as any is.</param>
+    ShardRun? Whole(SplitTests tests, ShardRun run) => null;
 }
 
 /// <summary>What a runner listed of a leg's tests.</summary>
@@ -170,6 +180,12 @@ public sealed record ShardRun(TestCommand Command, string Results)
     /// <summary>The file beside its results directory that what it is given is written to, where its runner reads a file.</summary>
     public string Given => Results + ".given";
 
+    /// <summary>Which shard it is of, from one.</summary>
+    public int Shard { get; init; } = 1;
+
+    /// <summary>How many shards the leg's tests are dealt to.</summary>
+    public int Shards { get; init; } = 1;
+
     /// <summary>
     /// The one file of its results directory its report is, whole, so that what else its tests or its command write there -
     /// what they covered, another program's report - is not taken for it; <see langword="null"/> where that is told by
@@ -191,4 +207,19 @@ public static class TestShardStrategies
     /// <summary>Every strategy there is, by its runner's name.</summary>
     public static IReadOnlyList<ITestShardStrategy> All { get; }
         = [.. CoreImplementations<ITestShardStrategy>.OfThisBuild.OrderBy(strategy => strategy.Runner, StringComparer.Ordinal)];
+
+    /// <summary>
+    /// The strategies that would split <paramref name="tests"/>, which can be split only where there is exactly one: where
+    /// their invocation says itself how they are (<see cref="Configuration.TestInvocation.Shard"/>) the one that reads its
+    /// form, whatever its runner may be taken for, and otherwise each of <paramref name="strategies"/> that matches them.
+    /// </summary>
+    /// <param name="strategies">The strategies there are.</param>
+    /// <param name="tests">The leg's tests.</param>
+    public static IReadOnlyList<ITestShardStrategy> Serving(IReadOnlyList<ITestShardStrategy> strategies, SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(strategies);
+        ArgumentNullException.ThrowIfNull(tests);
+
+        return tests.Invocation.Shard is null ? [.. strategies.Where(candidate => candidate.Matches(tests))] : [new ConfiguredShardStrategy()];
+    }
 }

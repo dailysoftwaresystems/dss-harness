@@ -25,6 +25,7 @@ using DssHarness.Core.Secrets;
 using DssHarness.Core.SetUps;
 using DssHarness.Core.Sync;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Tools;
 using DssHarness.Core.Worktrees;
 
@@ -247,7 +248,8 @@ public static partial class HelpTopics
         builder.AppendLine();
         builder.AppendLine("  build    host env, developer environment, then the variant's (toolchain, build");
         builder.AppendLine("           config, sanitizer, project)");
-        builder.AppendLine("  test     host env, developer environment, then the test invocation's env");
+        builder.AppendLine("  test     host env, developer environment, then the test invocation's env, and its");
+        builder.AppendLine("           shard form's where its tests are split by one");
         builder.AppendLine("  run      host env, developer environment, then the runner's values and secrets,");
         builder.AppendLine($"           its env, the action's inputs as INPUT_<NAME> where a {PredefinedActions.ReadInputs}");
         builder.AppendLine("           step read them, the phase's or step's");
@@ -379,7 +381,7 @@ public static partial class HelpTopics
             + "and refused when config.json is read where one names anything else. Each run of the invocation has a results "
             + "directory of its own, in the leg's records of the run (<run>/<leg>/results/<phase>/), made empty before the "
             + $"runner starts; its args point the runner there through {{{LegPathNames.ResultsDirectory}}}, which nothing but a test "
-            + "invocation's args and results may name, so a file read there is that run's and never an earlier run's. Where "
+            + "invocation's args, results and shard form may name, so a file read there is that run's and never an earlier run's. Where "
             + "the tests' failure is the leg's verdict, each file is read where it is - nothing is copied, nothing is read "
             + "through a link, a file is read as a stream however large, a result or a case at a time - and digested with "
             + "every other into the typed diagnostics and test failures the leg's entry carries, so a red result starts from "
@@ -412,6 +414,14 @@ public static partial class HelpTopics
             + "refuses VSTest's --logger before a test runs, dotnet test is seeded --results-directory alone and no file, for "
             + "a report there is each test framework's own option and every test application of the solution is given the "
             + "same arguments - a repository whose test projects share one adds it, with the files it writes.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"A test invocation's {ConfiguredShardStrategy.Key} says how its tests are split into shards, for a runner whose tests "
+            + $"nothing else says how to split: its list, run, env and report, in that runner's own terms ('{ToolPackage.Command} help "
+            + "shards'). Nobody needs to write it. It is the one key of this file that a workflow's run writes, and only once every "
+            + "leg that would use it was shown to run in its shards what its whole command runs. One that could not list its tests, "
+            + "give a shard its own or say where a shard's report goes is refused when config.json is read.");
         builder.AppendLine();
         AppendWrapped(
             builder,

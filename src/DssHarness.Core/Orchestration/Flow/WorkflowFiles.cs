@@ -227,12 +227,15 @@ public static class WorkflowFiles
     /// workflow sits beyond it. A file of a used workflow - its yml, each file a step of it names and each file the use
     /// names in it (<see cref="OfUse"/>) - carries that workflow's own place under this one (<see cref="PlaceOf"/>), so
     /// one flat list names every file of the set the way it sits on the disk; a use of a workflow outside the directory,
-    /// or of a remote one, is said apart with nothing of it in the list, for no file of it is under the directory.
+    /// or of a remote one, is said apart with nothing of it in the list, for no file of it is under the directory. A
+    /// schema is followed by each file beside it whose definitions it takes in, so the set holds every file it is read by.
     /// </summary>
     /// <param name="resolved">The definition as the resolver placed every use in.</param>
-    public static Placed AllUnder(WorkflowDefinition resolved)
+    /// <param name="textOf">Reads a file of the set, named as the list names it; null where there is none to read.</param>
+    public static Placed AllUnder(WorkflowDefinition resolved, Func<string, string?> textOf)
     {
         ArgumentNullException.ThrowIfNull(resolved);
+        ArgumentNullException.ThrowIfNull(textOf);
 
         var files = new List<string>();
         var beyond = new List<Beyond>();
@@ -247,7 +250,8 @@ public static class WorkflowFiles
                 continue;
             }
 
-            files.AddRange(OfStep(step, $"step '{path}'").Select(named => Joined(place, named.File)));
+            files.AddRange(OfStep(step, $"step '{path}'").SelectMany(named =>
+                named.IsSchema ? [Joined(place, named.File), .. TakenIn(Joined(place, named.File), textOf)] : new[] { Joined(place, named.File) }));
 
             // A use left as written - a remote one that a resolution of the repository's own files did not fetch -
             // names no file under the directory.
@@ -273,6 +277,28 @@ public static class WorkflowFiles
         }
 
         return new Placed([.. files.Distinct(StringComparer.Ordinal)], beyond);
+    }
+
+    /// <summary>
+    /// The files beside the schema at <paramref name="schema"/> that it takes definitions in from, and those they take
+    /// theirs in from in turn: each one the one rule of sharing a definition asks for (<see cref="Schemas.JsonSchemaSubset.Shared"/>).
+    /// </summary>
+    private static IReadOnlyList<string> TakenIn(string schema, Func<string, string?> textOf)
+    {
+        var taken = new List<string>();
+
+        if (RootOf(textOf(schema)) is { } root)
+        {
+            _ = Schemas.JsonSchemaSubset.Shared(root, beside =>
+            {
+                var file = Beside(schema, beside);
+
+                taken.Add(file);
+                return RootOf(textOf(file));
+            });
+        }
+
+        return taken;
     }
 
     /// <summary>

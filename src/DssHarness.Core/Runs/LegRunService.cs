@@ -2027,7 +2027,8 @@ public sealed class LegRunService(
     /// <summary>
     /// <paramref name="line"/>, the line of a leg another machine ran, with the log of the phase it did not pass brought
     /// back to this machine (<see cref="LegEntry.LogBroughtBack"/>), and of each shard of its tests that did not pass
-    /// (<see cref="Testing.Shards.LegShard.LogBroughtBack"/>): read through the host's copy of the leg's tree, where
+    /// (<see cref="Testing.Shards.LegShard.LogBroughtBack"/>), and of the whole command they were held to
+    /// (<see cref="Testing.Shards.LegWhole.LogBroughtBack"/>): read through the host's copy of the leg's tree, where
     /// the host's run keeps its records, a piece at a time (<see cref="ISyncService.BringBackAsync"/>), and kept in this
     /// run's records as a local leg keeps its own - so the whole of what that phase printed, which the line's digest and
     /// last lines stand for, is one read away here. The line as it was where it holds no such phase, or its host listed no
@@ -2055,7 +2056,16 @@ public sealed class LegRunService(
             });
         }
 
-        return brought with { Shards = shards with { Ran = ran } };
+        var whole = shards.Whole is { } proof
+            ? proof with
+            {
+                LogBroughtBack = proof.Phase == line.TailPhase
+                    ? brought.LogBroughtBack
+                    : await LogBroughtBackAsync(leg, line, proof.Phase, runDirectory, ledger, cancellationToken).ConfigureAwait(false),
+            }
+            : null;
+
+        return brought with { Shards = shards with { Ran = ran, Whole = whole } };
     }
 
     /// <summary>

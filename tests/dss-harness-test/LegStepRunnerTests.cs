@@ -28,7 +28,7 @@ namespace DssHarness.Tests;
 /// answered alone with the phase that did not pass, a leg run something else ended ending the step with its own code,
 /// and the ledger - with each red leg's failing log, in an agent's worktree - kept in the step's directory.
 /// </summary>
-public sealed class LegStepRunnerTests : IDisposable
+public sealed partial class LegStepRunnerTests : IDisposable
 {
     /// <summary>Every directory a test made, removed once it ends.</summary>
     private readonly List<TempDirectory> _made = [];
@@ -599,6 +599,51 @@ public sealed class LegStepRunnerTests : IDisposable
                 string.Join(',', shard["undealt"]!.AsArray().Select(test => test!.GetValue<string>())),
                 shard["log"]?.GetValue<string>())));
         Assert.False(entries[1]!.AsObject().ContainsKey("shards"));
+        Assert.False(entries[0]!.AsObject().ContainsKey("whole"));
+    }
+
+    /// <summary>
+    /// Of a red leg whose shards each passed and were not shown to run what its whole command does, the entry says so: what
+    /// the command came to, every test either side ran that the other did not, and its log, kept as each red phase's is. One
+    /// whose shards were shown to has nothing of it, whatever else the leg is red for. Both hold to the step's output schema.
+    /// </summary>
+    [Fact]
+    public async Task AWholeCommandItsShardsWereNotShownToRun_IsInTheRedEntry_WithItsLogKept()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var log = new PhaseLogFile("test.whole", temp.WriteFile("run/linux/test.whole.log", "whole said\n"));
+        var held = new LegShards(2, null, 2, [new LegShard(1, 2, 1, 1, 1, "passed"), new LegShard(2, 2, 1, 1, 1, "passed")], "94631fb7167375ad", Whole: new LegWhole(2, 1, "passed"));
+        var red = new LegEntry
+        {
+            Leg = "linux",
+            Verdict = LegVerdict.Failed,
+            Detail = "they differ",
+            TailPhase = "test.whole",
+            LogTail = ["boom"],
+            Logs = [log],
+            Shards = held with { Whole = new LegWhole(3, 1, "failed", "they differ", ["Late"], ["Early", "Other"], "test.whole") },
+        };
+        var legs = new FlowStepLegs(harness.FileSystem, harness.Output, harness.ChildSessions, new TestIsolation());
+        var request = new FlowStepLegsRequest(new HarnessConfig(), temp.Path, temp.Path, temp.Combine("step"), temp.Combine("step"), RedLogs: true, "'checks'", "test");
+
+        var ran = await legs.RunAsync(
+            request,
+            watch: null,
+            (_, _) => Task.FromResult(Result([red, red with { Leg = "held", Shards = held, TailPhase = null }], HarnessExit.CommandFailed, "a leg failed")),
+            Token);
+        var output = LegStepRunner.Output(ran.Result!, arms: false, (line, phase) => legs.LogOf(line, phase, request));
+        var kept = Path.Combine(temp.Combine("step", OrchestratorLayout.StepLogsDirectoryName), "linux.test.whole.log");
+        var whole = output["red"]![0]!["whole"]!;
+
+        Assert.Equal("whole said\n", File.ReadAllText(kept));
+        Assert.Equal(("failed", "they differ", kept), (whole["verdict"]!.GetValue<string>(), whole["detail"]!.GetValue<string>(), whole["log"]!.GetValue<string>()));
+        Assert.Equal(["Late"], whole["missed"]!.AsArray().Select(test => test!.GetValue<string>()));
+        Assert.Equal(["Early", "Other"], whole["added"]!.AsArray().Select(test => test!.GetValue<string>()));
+        Assert.Empty(output["red"]![0]!["shards"]!.AsArray());
+        Assert.False(output["red"]![1]!.AsObject().ContainsKey("whole"));
+
+        Assert.Empty(JsonSchemaSubset.Problems(JsonNode.Parse(WorkflowStepTypes.Find("test")!.Output!)!, output));
     }
 
     /// <summary>

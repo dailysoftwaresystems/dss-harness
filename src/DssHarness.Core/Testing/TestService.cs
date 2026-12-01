@@ -326,6 +326,11 @@ public sealed class TestService(
             {
                 remote.AddRange([ShardSplit.ShardOption, shard.ToString(CultureInfo.InvariantCulture)]);
             }
+
+            if (split.Proves)
+            {
+                remote.Add(ShardSplit.ProveOption);
+            }
         }
 
         return remote;
@@ -415,20 +420,21 @@ public sealed class TestService(
         };
 
         LegShards? split = null;
-        IReadOnlyList<ShardRan> shards = [];
+        IReadOnlyList<TestsRan> parts = [];
         IReadOnlyList<TestProcess> processes;
+        IReadOnlyList<TestProcess> counted;
         TimeSpan took;
 
         if (sharded is { } tests)
         {
-            (split, shards, took) = await new ShardedTests(_phaseRunner, _fileSystem, _time)
+            (split, var shards, var whole, took) = await new ShardedTests(_phaseRunner, _fileSystem, _time)
                 .RunAsync(
                     new ShardedLeg
                     {
                         Leg = request.Leg,
                         Phase = request.PhaseName,
                         Split = request.Split!,
-                        Strategy = ShardedTests.StrategyFor(_strategies, request.Leg, tests),
+                        Strategy = ShardedTests.StrategyFor(_strategies, request.Leg, tests, request.Split!),
                         Tests = tests,
                         Results = paths.ResultsDirectory!,
                         Command = resultsIn,
@@ -444,7 +450,11 @@ public sealed class TestService(
                     },
                     cancellationToken)
                 .ConfigureAwait(false);
-            processes = [.. shards.SelectMany(shard => shard.Processes)];
+            parts = [.. shards, .. whole is null ? Array.Empty<TestsRan>() : [whole]];
+            processes = [.. parts.SelectMany(part => part.Processes)];
+
+            // What the whole command ran, where the shards were held to it, they ran already.
+            counted = [.. shards.SelectMany(shard => shard.Processes)];
         }
         else
         {
@@ -453,6 +463,7 @@ public sealed class TestService(
             TestResults.MakeEmpty(_fileSystem, paths.ResultsDirectory!);
 
             processes = [new TestProcess(await _phaseRunner.RunAsync(Starts(request.PhaseName, command), cancellationToken).ConfigureAwait(false), paths.ResultsDirectory!)];
+            counted = processes;
             took = processes[0].Phase.Duration;
         }
 
@@ -463,14 +474,14 @@ public sealed class TestService(
         ContentionWarnings.Write(_output, CommandName, request.Leg, contention, config.Contention);
 
         // A shard a bound stopped names the leg's verdict ahead of one that merely failed beside it.
-        var stoppedFirst = shards.OrderBy(shard => !shard.Stopped).ToList();
-        var tested = split is null ? Explained(processes[0].Phase, command) : ShardRan.Together([.. stoppedFirst.Select(shard => shard.Reached)]);
+        var stoppedFirst = parts.OrderBy(part => !part.Stopped).ToList();
+        var tested = split is null ? Explained(processes[0].Phase, command) : ShardRan.Together([.. stoppedFirst.Select(part => part.Reached)]);
         var reached = seen.Decide(request.Leg, [tested]);
         var decided = reached.Verdict == tested.Verdict && reached.Detail == tested.Detail && reached.Verdict != LegVerdict.Passed;
 
         // The process that stands for the tests: of the shard that decided the verdict, its own, and else the last that did
         // not pass, as a run of one process is its own where it did not.
-        var failing = (decided ? stoppedFirst.FirstOrDefault(shard => shard.Reached.Verdict == tested.Verdict)?.Standing : null)
+        var failing = (decided ? stoppedFirst.FirstOrDefault(part => part.Reached.Verdict == tested.Verdict)?.Standing : null)
             ?? PhaseResult.LastFailing(processes.Select(process => process.Phase));
 
         // Evidence beside the verdict, never part of it: what the invocation named is copied out of the build
@@ -502,8 +513,8 @@ public sealed class TestService(
             var parsers = PhaseParsers.ForTests(config, command.Program, invocation.Matchers);
 
             // Of tests in shards, each that did not pass - every process of it, whichever of them failed - and the ranges
-            // of the one log that stands for the leg.
-            var red = shards.Where(shard => shard.Reached.Verdict != LegVerdict.Passed).SelectMany(shard => shard.Processes);
+            // of the one log that stands for the leg; and the whole command so, where they were held to it.
+            var red = parts.Where(part => part.Reached.Verdict != LegVerdict.Passed).SelectMany(part => part.Processes);
 
             digest = PhaseDigest.OfAll(
                 (split is null ? processes : red).Select(process => new DigestedProcess(
@@ -533,7 +544,7 @@ public sealed class TestService(
             Duration = elapsed.Elapsed,
             CommandTime = took,
             Emulated = request.Emulated,
-            TestCount = CountOf(counter, processes),
+            TestCount = CountOf(counter, counted),
             Shards = split,
             KeptOnFailure = kept,
             Digest = digest,
@@ -587,7 +598,7 @@ public sealed class TestService(
 
         if (Command(config, request, built: false).Sharded is { } tests)
         {
-            _ = ShardedTests.StrategyFor(_strategies, request.Leg, tests);
+            _ = ShardedTests.StrategyFor(_strategies, request.Leg, tests, request.Split!);
         }
     }
 

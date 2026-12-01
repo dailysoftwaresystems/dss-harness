@@ -219,7 +219,8 @@ public static class WorkflowValidator
         /// <summary>The model each create-agent step makes its agent for, by its path: the first model of the first reason
         /// step that works in it (<c>in</c>), as that step resolves it - its agent definition's tier or model below its
         /// own, where files are given to read them by - or - where no reason step works in it - the first model of the
-        /// configuration's default tier (part 04, "What a create-agent step hands the service"). A step whose model
+        /// configuration's default tier (part 04, "What a create-agent step hands the service"), or, where that gives none,
+        /// of the first reason step of its workflow that names the agent definition it is made with. A step whose model
         /// resolves to none is not among them; the definition's check refuses it.
         /// </summary>
         /// <param name="definition">A workflow's parsed definition.</param>
@@ -702,6 +703,7 @@ public static class WorkflowValidator
                     case "run":
                     case "check-mutations":
                     case "graphify-codebase":
+                    case WorkflowStepTypes.ShardForm:
                         if (entry.Step.In is not null)
                         {
                             WorksIn(entry, entry.Step.In);
@@ -732,6 +734,15 @@ public static class WorkflowValidator
                         if (type.Type == "test")
                         {
                             TestRules(entry, where);
+                        }
+
+                        // Each is read where the step starts, as an expression the engine resolves: the leg and the count
+                        // a form is for, and the form an agent answered.
+                        if (type.Type == WorkflowStepTypes.ShardForm)
+                        {
+                            Expression(entry, entry.Step.Leg ?? string.Empty, ShardFormStepRunner.LegKey);
+                            Expression(entry, entry.Step.ShardsYielded ?? string.Empty, ShardSplit.ShardsKey);
+                            Expression(entry, entry.Step.Form ?? string.Empty, ShardFormStepRunner.FormKey);
                         }
 
                         break;
@@ -3403,12 +3414,12 @@ public static class WorkflowValidator
                     var (root, definition) = WorksAs(entry);
                     AgentRules(providers, root.Tier, root.Model, entry.Step.Effort, entry.Step.EffortByModel, root.Client, definition, runBudget: true, $"workflow '{_definition.Name}' step '{entry.Path}'");
                 }
-                else if (entry.Step.Type == "create-agent" && WorkedInBy(entry) is null && DefaultTierProblem(providers) is { } problem)
+                else if (entry.Step.Type == "create-agent" && MadeFor(entry, providers) is null && DefaultTierProblem(providers) is { } problem)
                 {
-                    // A reason step that works in the agent says its model, and is checked as one; an agent no reason
-                    // step works in is made for the default tier's first model, which must then be there.
+                    // The reason step an agent is made for says its model, and is checked as one; an agent no reason step
+                    // says one for is made for the default tier's first, which must then be there.
                     _problems.Add(
-                        $"workflow '{_definition.Name}' step '{entry.Path}' makes an agent no reason step works in, which is made for the first model of the default tier, and "
+                        $"workflow '{_definition.Name}' step '{entry.Path}' makes an agent no reason step works in, or runs the definition of, which is made for the first model of the default tier, and "
                         + problem + (providers.DefaultTier is null ? "; name the tier there" : string.Empty));
                 }
             }
@@ -3507,7 +3518,7 @@ public static class WorkflowValidator
 
             foreach (var entry in _entries.Where(entry => entry.Step.Type == "create-agent"))
             {
-                (string? Tier, string? Model) picked = WorkedInBy(entry) is { } reasonStep && WorksAs(reasonStep) is var (root, definition)
+                (string? Tier, string? Model) picked = MadeFor(entry, providers) is { } reasonStep && WorksAs(reasonStep) is var (root, definition)
                     ? DssHarness.Core.Agents.AgentResolution.Picked(root.Tier, root.Model, definition)
                     : (null, null);
 
@@ -3534,9 +3545,20 @@ public static class WorkflowValidator
             return models;
         }
 
-        /// <summary>The first reason step, in the order declared, that works in the agent the create-agent step <paramref name="create"/> makes; null where none does.</summary>
-        private Entry? WorkedInBy(Entry create)
-            => _entries.FirstOrDefault(entry => entry.Step.Type == "reason" && entry.Step.In is { } name && ReferenceEquals(Scope(entry, name), create));
+        /// <summary>
+        /// The reason step whose model the agent the create-agent step <paramref name="create"/> makes is made for: the first,
+        /// in the order declared, that works in it; where none does and the default tier gives no model, the first of its
+        /// workflow that names the definition it is made with, so a workflow that names a tier on each of its reason steps
+        /// asks nothing more of a configuration. Null where the default tier's model is the agent's, or none is.
+        /// </summary>
+        private Entry? MadeFor(Entry create, DssHarness.Core.Agents.AgentProviders providers)
+            => _entries.FirstOrDefault(entry => entry.Step.Type == "reason" && entry.Step.In is { } name && ReferenceEquals(Scope(entry, name), create))
+                ?? (DefaultTierProblem(providers) is null
+                    ? null
+                    : _entries.FirstOrDefault(entry => entry.Step.Type == "reason"
+                        && entry.Step.Agent is { } agent
+                        && string.Equals(agent, create.Step.Agent, StringComparison.Ordinal)
+                        && string.Equals(entry.Step.WorkflowOf, create.Step.WorkflowOf, StringComparison.Ordinal)));
 
         /// <summary>
         /// What a reason step works as, as its run resolves it: the step at the root of its chain of resumes

@@ -1132,6 +1132,18 @@ public sealed record WorkflowStep
     /// </summary>
     public bool? IsolatedShards { get; init; } = null;
 
+    /// <summary>An expression yielding the leg whose tests a <c>shard-form</c> step's form splits.</summary>
+    public string? Leg { get; init; } = null;
+
+    /// <summary>
+    /// An expression yielding how many shards a <c>shard-form</c> step runs its legs' tests in: its <c>shards</c> key, which
+    /// a <c>test</c> step gives as a whole number (<see cref="Shards"/>).
+    /// </summary>
+    public string? ShardsYielded { get; init; } = null;
+
+    /// <summary>An expression yielding the form a <c>shard-form</c> step keeps where it is shown to hold - an agent's answer.</summary>
+    public string? Form { get; init; } = null;
+
     /// <summary>
     /// Whether a <c>build</c>, <c>test</c> or <c>run</c> step's builds of its legs go on past the units that fail to build,
     /// as the command's <c>--keep-going</c> has them.

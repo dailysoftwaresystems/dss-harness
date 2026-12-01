@@ -168,7 +168,7 @@ public sealed partial class HelpTests
         var readme = Prose.Document("README.md");
 
         Assert.Contains("| `build [--legs a,b] [--time] [--keep-going]` |", readme, StringComparison.Ordinal);
-        Assert.Contains("| `test [--legs a,b] [--time] [--set-up] [--keep-going] [--shards n [--shard i]]` |", readme, StringComparison.Ordinal);
+        Assert.Contains("| `test [--legs a,b] [--time] [--set-up] [--keep-going] [--shards n [--shard i]] [--prove-shards]` |", readme, StringComparison.Ordinal);
         Assert.Contains("| `run <runner> [--legs a,b] [--time] [--input name=value] [--set-up] [--keep-going]` |", readme, StringComparison.Ordinal);
         Assert.Contains(
             "`--keep-going`, on `build`, `test` and `run` - and `keepGoing` on a workflow's `build`, `test` and `run` steps - has "

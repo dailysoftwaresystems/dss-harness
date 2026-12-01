@@ -336,4 +336,11 @@ public sealed class TestInvocation
     /// the file, it is refused when the file is read; a name <c>results.matchers</c> does not declare is refused too.
     /// </summary>
     public List<string>? Matchers { get; init; }
+
+    /// <summary>
+    /// How this invocation's tests are run in shards, for a runner the harness knows no way to split: the shard builder's
+    /// to find and the engine's to write, never needed by hand. A system's own replaces the shared one whole. One that
+    /// could not list its tests, give a shard its own or say where a shard's report goes is refused when the file is read.
+    /// </summary>
+    public ShardForm? Shard { get; init; }
 }

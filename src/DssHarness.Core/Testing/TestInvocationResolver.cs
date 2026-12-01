@@ -3,6 +3,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Testing;
 
@@ -73,12 +74,13 @@ public static class TestInvocationResolver
     /// <summary>
     /// What is wrong with how <paramref name="invocation"/> passes --filter, --label and --exclude on, where its runner
     /// would read them otherwise - as it reads no value where it is given one (<see cref="OptionValues.Misread"/>) - and with
-    /// how it runs its tests on the leg's build (<see cref="DotnetTest.Misread"/>). Each of ctest's options chooses tests or leaves them out, by name or by label, and one
-    /// declared for another purpose does the opposite of what was asked without a word: an excludeArg of -L runs only
-    /// the tests --exclude names. And ctest reads a joined value as one regular expression, so a join other than '|'
-    /// leaves out nothing, and chooses nothing: measured with ctest 4.3.2, -LE "slow;gpu" ran every test. How several
-    /// filter units reach ctest, dotnet test and dart test - none of which runs the tests any of them names given apart -
-    /// is <see cref="FilterUnits"/>'s to say.
+    /// how it runs its tests on the leg's build (<see cref="DotnetTest.Misread"/>) - and with the form it says its tests are
+    /// split by (<see cref="ConfiguredShardStrategy.Misread"/>). Each of ctest's options chooses tests or leaves them out,
+    /// by name or by label, and one declared for another purpose does the opposite of what was asked without a word: an
+    /// excludeArg of -L runs only the tests --exclude names. And ctest reads a joined value as one regular expression, so a
+    /// join other than '|' leaves out nothing, and chooses nothing: measured with ctest 4.3.2, -LE "slow;gpu" ran every
+    /// test. How several filter units reach ctest, dotnet test and dart test - none of which runs the tests any of them
+    /// names given apart - is <see cref="FilterUnits"/>'s to say.
     /// </summary>
     /// <param name="invocation">The invocation, merged for one operating system.</param>
     public static IEnumerable<string> Misread(ResolvedTestInvocation invocation)
@@ -104,6 +106,11 @@ public static class TestInvocationResolver
         }
 
         foreach (var problem in DotnetTest.Misread(invocation))
+        {
+            yield return problem;
+        }
+
+        foreach (var problem in ConfiguredShardStrategy.Misread(invocation))
         {
             yield return problem;
         }
@@ -771,7 +778,8 @@ public static class TestInvocationResolver
             platform?.KeepOnFailureCapBytes ?? all?.KeepOnFailureCapBytes,
             platform?.Results ?? all?.Results ?? [],
             FilterJoin: platform?.FilterJoin ?? all?.FilterJoin,
-            Matchers: platform?.Matchers ?? all?.Matchers ?? []);
+            Matchers: platform?.Matchers ?? all?.Matchers ?? [],
+            Shard: platform?.Shard ?? all?.Shard);
 }
 
 /// <summary>One test invocation, with every field decided.</summary>
@@ -800,6 +808,7 @@ public static class TestInvocationResolver
 /// (<see cref="FilterUnits.JoinOf"/>), and each its own for any other.
 /// </param>
 /// <param name="Matchers">The problem matchers the invocation names, which read its tests beside those no runner or invocation names.</param>
+/// <param name="Shard">How its tests are run in shards, where it says so itself; null where its runner decides that.</param>
 public sealed record ResolvedTestInvocation(
     string Runner,
     IReadOnlyList<string> Args,
@@ -821,7 +830,8 @@ public sealed record ResolvedTestInvocation(
     long? KeepOnFailureCapBytes = null,
     IReadOnlyList<string>? Results = null,
     string? FilterJoin = null,
-    IReadOnlyList<string>? Matchers = null)
+    IReadOnlyList<string>? Matchers = null,
+    ShardForm? Shard = null)
 {
     /// <summary>The command of each program that runs its tests.</summary>
     private const string TestCommandName = "test";

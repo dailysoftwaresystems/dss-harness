@@ -16,7 +16,7 @@ Implemented today: `init`, `verify-git`, `create-worktree`, `delete-worktree`,
 `list-worktree`, the orchestrator commands (`create-orchestrator`, `delete-orchestrator`,
 `list-orchestrator`, `create-agent`, `seed-agent`, `refresh-agent`, `rebase-agent`,
 `fold-agent`, `delete-agent`), the run commands (`run-orchestrator`, `resume-orchestrator`,
-`answer-orchestrator`, `amend-orchestrator-request`, `pause-orchestrator`, `stop-orchestrator`, `ask-orchestrator-status`, `ask-orchestrator`, `read-orchestrator-report`, `analyze-orchestrator-report`; the steps `FlowStepRunners.Served` lists are served - `orient`, `graphify-codebase`, `validate-plan`, `create-agent`, `reason`, `build`, `test`, `run`, `check-mutations`, `anchor-balance`, `anchor-citations`, `class-closure`, `route-findings`, `ci-read`, `ci-wait`, `fold`, `delete-agent`, `refresh`, `rebase`, `commit`, `push`, `pull-request` - and a step of any other type fails until its runner lands), the side-task commands (`run-side-task`, `list-side-tasks`), `validate-workflow`, `export-workflow`, `list-agent-providers`, `check-root-litter`, the anchor commands (`write-anchor`, `set-anchor`,
+`answer-orchestrator`, `amend-orchestrator-request`, `pause-orchestrator`, `stop-orchestrator`, `ask-orchestrator-status`, `ask-orchestrator`, `read-orchestrator-report`, `analyze-orchestrator-report`; the steps `FlowStepRunners.Served` lists are served - `orient`, `graphify-codebase`, `validate-plan`, `create-agent`, `reason`, `build`, `test`, `run`, `check-mutations`, `shard-form`, `anchor-balance`, `anchor-citations`, `class-closure`, `route-findings`, `ci-read`, `ci-wait`, `fold`, `delete-agent`, `refresh`, `rebase`, `commit`, `push`, `pull-request` - and a step of any other type fails until its runner lands), the side-task commands (`run-side-task`, `list-side-tasks`), `validate-workflow`, `export-workflow`, `list-agent-providers`, `check-root-litter`, the anchor commands (`write-anchor`, `set-anchor`,
 `read-anchor`, `read-anchors`, `check-anchor-balance`, `check-anchor-arms`, `check-anchor-citations`),
 `fix-line-endings`, `check-ci-legs`, `legs`, `host-exec`, `install-missing-tools`,
 `update-tool`, `sync`, `build`, `test`, `run`, `check-mutations`, `stop-run`, `query-codebase-graph`, `clean`, `up`,
@@ -2161,9 +2161,13 @@ and every path the definition names is relative to that directory and stays insi
 action's files are relative to its own directory; two workflows never read each other's files. The
 name is the folder's, the file's and the `name:` key's alike, one word, and a disagreement among the
 three is refused when the file is read, so a copied directory cannot pass as the workflow it was
-copied from. `init` writes one - the implementation workflow, from a request to a pull request whose
-checks are green, with its agent files, prompts and schemas - and declares it in the config it
-creates. Where the configuration declares `implementation`, init writes each of its files that is
+copied from. This tool ships two (`WorkflowTemplates.ShippedWorkflows`), each with its agent files,
+prompts and schemas: the implementation workflow, from a request to a pull request whose checks are
+green, which the config `init` creates declares; and `shard-tests`, which builds a way to run a leg's
+tests in shards and does nothing else (*Tests in shards* below). Of the second only its definition and
+its triage's prompt are its own. Every other file it names is one of the first's, embedded once and
+read for both (`WorkflowTemplates.TextOf`), and written beside each, for no workflow reads another's
+files. Where the configuration declares `implementation`, init writes each of its files that is
 missing - the whole set where the repository has no definition of it yet, and where it has one only
 the shipped files that definition names, so a file taken out with its step stays out - and keeps
 each one that is there, whatever it holds, saying how many it kept: an init that stopped part way is
@@ -2181,7 +2185,8 @@ files an older release shipped beside the definition, read forever and never wri
 brought back, for this build's copy is written for the new layout, and init says so in a note
 naming where it ships it now; and a file of the old layout still there that the definition names no
 more (`ShippedWorkflowFiles.Left`) is read by nothing, so a change a repository made to it reaches no
-step, and init says so in a note naming the file read now. The shipped set is held to every rule a repository's workflow
+step, and init says so in a note naming the file read now. It does the same for `shard-tests`, where the
+configuration declares that. Each shipped set is held to every rule a repository's workflow
 is by this build's own tests, so a build whose own workflow does not hold fails before it ships.
 
 A definition declares `inputs` - the values a run is started with, each with a kind, a default and
@@ -2342,7 +2347,8 @@ engine asks through `GoverningOf` and each runner by the step's declaration path
 `maxReasoningAgents`, `maxParallelProcesses` and `maxOpenAgents` gate its steps as pools of their
 own in the place of the run's, counted across every instance of the use (`CounterFull`, which counts
 a running step by the processes it took, `FlowInstance.Processes`: one, or for a `test` step with
-`shards` as many as it has shards of those its counter has left as it starts, and never none); its
+`shards`, and a `shard-form` step, as many as it has shards of those its counter has left as it
+starts, and never none, `ProcessesAskedBy`); its
 `maxInstances` caps the instances its steps open, across every instance of the use and in the
 place of the run's own cap for them (`InstanceBoundOf`); its `maxRetries` and `backoffSeconds` are
 what its steps fall back to where they say neither (`FlowUse.RetriesOf`, which `RetryCap` and the
@@ -2388,9 +2394,11 @@ a digest the build that began the run made, which no frozen definition holds to 
 remote one's commit is in its name. The shipped implementation workflow uses the
 mechanism for itself: its item pipeline - written once in `item-pipeline/item-pipeline.yml` - is
 used by its rounds (`implementPrompt: prompts/implement.md`, `alternatives: 'true'`,
-`failTo: recover`) and by its recovery (`prompts/remedy.md`, `alternatives: 'false'`,
-`failTo: pause`, for the recovery cannot call itself) alike, and the validator and the tests count
-the resolved tree, every step of every use a step as a group's are.
+`failTo: recover`), by its recovery (`prompts/remedy.md`, `alternatives: 'false'`,
+`failTo: pause`, for the recovery cannot call itself) and by `shard-tests/shard-tests.yml`
+(`prompts/implement.md`, `alternatives: 'false'`, `failTo: recover`), the workflow that builds a way
+to split tests, which a step of its own, `shard-ways`, uses in turn; and the validator and the tests
+count the resolved tree, every step of every use a step as a group's are.
 
 A use may name a workflow beyond the repository: `owner/repo/path/workflow.yml@ref`, as GitHub
 Actions spells `uses` - a repository's name may be dotted, as an organisation's `.github` is - or
@@ -2593,7 +2601,10 @@ the check still refuses them, as a round's are. A later round's items are audite
 for), and the round is judged by the self-audit that read that audit: its until reads the self-audit and the machine's
 checks, never the audit's own go, given before the build that may settle it. The flow builds first - a `build` step,
 which fails red and is taken by the recovery and built again - and makes its codebase graph after that build,
-beside the CI read (`onFailure: continue`, for a run goes on without a map). Its `baseline` waits for the approved plan
+beside the CI read (`onFailure: continue`, for a run goes on without a map). Its `shard-ways` follows the graph, and
+`intake` waits for it: where a `test` step has `shards`, which none does until a repository adds them, each way to split
+tests that this needs and nothing gives is built before anything reads the request, runs a test or plans by the tree it
+changes (*Tests in shards* below). Its `baseline` waits for the approved plan
 and the rounds wait for both - a change made while it runs reopens the planning, which a round that waited for the
 baseline alone would open beside: it runs the tests the plan names that are there already - `planning.check.existingTests`,
 every unit but those an item has still to write (`newTests`, `PlanValidator.ExistingTests`) - on the code as it is. It
@@ -2805,7 +2816,9 @@ an item that needs it waiting under that triage (`Joining.Waits`).
 
 `validate-workflow` says, under the line that says a definition holds, each `test` step that asks for more `shards`
 than the `maxParallelProcesses` it counts against (`FlowUse.ParallelProcessesOf`, the governing use's or the run's):
-that holds, and runs no more than those at once. It
+that holds, and runs no more than those at once. One that runs tests in shards which nothing says how to split, and has
+no `shard-form` step to keep a way, does not hold (`FlowShards.Problems`, read from the configuration and the tree with
+nothing built), and the problem gives the step to add (`FlowShards.WaysStep`), which a test holds to the shipped one. It
 checks a declared workflow, or every one declared: the file's shape, every key
 against the table that owns it (`WorkflowStepTypes`, which the parser reads exactly and `help
 workflows` lists from, so what is listed is what is read), every step, input, param and output an
@@ -3808,7 +3821,8 @@ holds the two to each other); a step of a type none serves yet fails, saying no 
 are machine steps, each a thin adapter over the owner of its rule: `OrientRunner` reads the main checkout by
 `FlowCheckout` - the one probe the run's start reads too, over `IGitClient` and `GitRemotes`, the remote's forge
 among what it reads - and each fact by its owner
-(`LegSelection`, `TestInvocationResolver`, `AnchorCitationService.RootsOf`, `CiSettings.Unset`, `MutationService.Declares`,
+(`LegSelection`, `TestInvocationResolver`, `UnshardedLegs` over what the run's workflow asks for,
+`FlowShards.Asked`, `AnchorCitationService.RootsOf`, `CiSettings.Unset`, `MutationService.Declares`,
 `OrchestrationRules.OpenAgents`, `TreeHolders`); `GraphifyCodebaseRunner` checks the graph's longest path against the
 run's directory and syncs the run's one codebase graph through `ICodebaseGraphService` (`Core.Codebase`, below);
 `PlanCheckRunner` holds the items its `items` yields to `PlanValidator`, whose path budget is
@@ -3846,7 +3860,10 @@ key read as the check's start reads it, `StartReadsOf` and `ReadExpressions`, wi
 the judged one from the answer, `FlowAnswerCheck.ReadOf`), judged by `PlanCheckRunner.AnswerProblemsAsync`, the one
 `Checked` its run makes, so a problem the planner can put right costs no audit and no planning iteration; a check of
 another scope, and one whose other reads or texts cannot be read yet, holds the answer at its own moment alone, and the
-check runs after it as before, the record and the gate. The builder closes
+check runs after it as before, the record and the gate. The form a `shard-form` step keeps is held so too
+(`ShardFormStepRunner.AnswerProblemsAsync`, over the one reading of a form its run makes, and by the main checkout's
+configuration, for the agent that step works in is made after the answer); one that is null says that the agent found no
+way, and has nothing wrong with it. The builder closes
 the class (part 01's B and C): the implementer's definition and the implement and remedy prompts hold the
 class-closure paragraph, every prompt that goes on with an item - mend, rework, reconcile, anchors, unblock, redo and
 undo - reads the item's classes and the record so far (`{input.item.classes}`, `{implement.latest.closure}`) under
@@ -4031,8 +4048,9 @@ many rounds a review sent it back, as the item's newest routing counted its ledg
 routings that ended done, each instance once however often it ran.
 `CreateAgentRunner` makes the agent the coordinator named
 (`OrchestrationRules.NextAgentName` over the run's agent directories, read under the orchestrator's lock by
-`IFlowRecords.NameAgent`, and every name its steps hold) for the model `WorkflowValidator.AgentModels` resolved, both
-written to `step.json` before `IAgentService.CreateAsync` is called; run again it reads the agent first and finishes or
+`IFlowRecords.NameAgent`, and every name its steps hold) for the model `WorkflowValidator.AgentModels` resolved - that of
+the first reason step that works in the agent; else the default tier's; else, where that gives none, that of the first
+reason step of the same workflow that names the agent's definition - both written to `step.json` before `IAgentService.CreateAsync` is called; run again it reads the agent first and finishes or
 drops a making cut part way - one whose hand-over of the main tree's uncommitted state stopped part way
 (`SeedRecord.HandOverStopped`) seeded again with the rest - and finishes the removal of one found closed
 (`FlowStepResult.NameSpent`); a refusal it meets keeps its cause (`FlowStepResult.Failed`), so a main tree another run
@@ -5196,7 +5214,8 @@ steps that fold upstream of it) - and a reason step's `prompt` and `resumePrompt
 pieces (`FlowStepRun.Prompts`) - the agent it works in (`FlowStepRun.WorksIn`)
 or, of `others`, the target whose turn it is (`FlowStepRun.Target`), and its keys' templates filled (`FlowStepTemplates`, the one
 reader of which text each template key holds, the definition's check its other caller). The leg steps - `build`, `test`,
-`run`, `check-mutations` - share `LegStepRunner`: the use case of each command (`IBuildLegs`, `ITestLegs`,
+`run`, `check-mutations` and `shard-form` (`WorkflowStepTypes.LegSteps`, every type that answers what its legs came to) -
+share `LegStepRunner`: the use case of each command (`IBuildLegs`, `ITestLegs`,
 `IRunnerLegs` - a run that writes the tree in place, by `HarnessConfig.WritingRunners`, the answer the step's claim of
 write reads through `ConfiguredRunnerFacts` - and `IMutationLegs`) run in the agent's worktree or the main checkout, its
 legs told to the engine as `LegRunService` says them through the request's `ILegRunWatch` (each leg placed, in a copy or
@@ -5205,10 +5224,12 @@ line is kept), each leg's verdict read on its own and `red` holding the red legs
 (`LegEntry.TailPhase`, beside `LogTail`) and, for `build`, `test` and `run`, the units its build failed as the ledger's
 `--json` says them (`FailedUnits.Document`; `{run.red}` says their line's words, `FlowChecks`), and for a leg whose
 tests ran in shards each shard that did not pass, with what it did not report and what it reported and was not dealt
-(`shards`); the ledger (`LegRunResult.ToDocument`) and, in an agent's
-worktree, each red leg's failing phase logs - its own, then each other red shard's (`LedgerLine.FailingLogs`) - are kept in the step's directory, by the one owner of a step's legs (`FlowStepLegs`), which a
+(`shards`) - or, where each passed and the whole command they were held to ran other tests, that (`whole`); the ledger (`LegRunResult.ToDocument`) and, in an agent's
+worktree, each red leg's failing phase logs - its own, then each other red shard's (`LedgerLine.FailingLogs`), and a red whole command's - are kept in the step's directory, by the one owner of a step's legs (`FlowStepLegs`), which a
 reason step's measure call runs its leg through too. A leg run something other than its legs ended - refused, or
-stopped (`FlowStepLegs.EndedOutsideItsLegs`) - ends the step with its own code. The checks that run no legs answer `FlowStepResult.Red` where they found red,
+stopped (`FlowStepLegs.EndedOutsideItsLegs`) - ends the step with its own code. `ShardFormStepRunner` answers such a
+result itself, refused and with its legs, where none failed and its form was not shown to hold, so that a form never
+passes for one that was (*Tests in shards* below). The checks that run no legs answer `FlowStepResult.Red` where they found red,
 which the coordinator reads by `failOn` as it reads a red leg: `AnchorBalanceStepRunner` and `AnchorCitationsStepRunner`
 over the anchor services, held to a step's rows or paths by `AnchorBalanceReport.HeldTo` (each `AnchorFinding` carries
 the id of its row, none for a registry as a whole) and `AnchorCitationReport.HeldTo`, their findings the lines the
@@ -5341,12 +5362,12 @@ given twice, named for an engine's fact or for a member, `times` or `then` besid
 answer, and a workflow that names no advisor (V43) are each refused.
 
 `export-workflow <workflow> --to <dir>` is a use case of Core (`WorkflowExportService`): it copies
-a workflow - its yml and every file it names, the one list `validate-workflow` and `init` read
-(`WorkflowFiles`), and no other - into `<dir>/<workflow>/`, a folder of its own that must not be
+a workflow - its yml, every file it names and each file its schemas take definitions from, the one list
+`validate-workflow` and `init` read (`WorkflowFiles`), and no other - into `<dir>/<workflow>/`, a folder of its own that must not be
 there (13 where it is). A declared workflow is exported once its check holds (12 where it does
 not), from the definition and the directory that check found, so what is copied is what was
 checked, each file byte for byte and proved where it lands (`VerifiedFileCopy`); with `--shipped`
-it is the implementation workflow as this build ships it, held to `WorkflowValidator`'s rules as for a
+it is the one of the workflows this build ships that is named, as it ships it, held to `WorkflowValidator`'s rules as for a
 configuration with no `commit.template`, written as
 `init` writes it. The yml is written last, and a file that cannot be written takes back what was
 written before it, with every folder the export made, so a folder with part of a workflow in it is never
@@ -10632,14 +10653,17 @@ them in its report. It lists without dealing or running anything (`ListAsync`): 
 its whole command chooses, filters, exclusions and labels included. It turns any choice of what it listed into what the
 runner is given (`Give`), every unit of it however many there are: a file where the runner reads one, else as many runs
 as hold them (`GivenText`), never one unit cut off. A unit is the least that is ever chosen - a test for ctest,
-GoogleTest and Catch2, a class for the .NET runners and PHPUnit, a source file for the others - and says which tests it
+GoogleTest and Catch2, a class for the .NET runners and PHPUnit, what its list says for a form, a source file for the
+others - and says which tests it
 holds, by the name a report gives each, or, where its runner lists files alone, none: such a file is told by each test a
 report says is of it, or by the report's word that it was loaded (`ReportedTest.Loaded`). Where a listing says which
 source file holds a unit, the unit does too (`TestUnit.Source`), by its path from where the tests start, the same on
 every machine (`SourceFiles`). A runner that cannot list its tests cannot be split: its own split would leave nothing to
-hold its shards to. Tests that two strategies would serve are refused, naming both. What each runner was measured to do
+hold its shards to. Tests that two strategies would serve are refused, naming both; an invocation that has a form of its
+own is served by that alone, whatever its runner may be taken for (`TestShardStrategies.Serving`, below). What each
+runner was measured to do
 is said on its strategy, and what it printed is kept in `tests/dss-harness-test/fixtures/shards/<runner>/`. ctest and the
-.NET runners were measured. Every other strategy is written from its runner's documentation and source, and says so: the tests that
+.NET runners were measured. Every other runner's strategy is written from its documentation and source, and says so: the tests that
 read what those runners write are skipped, each saying what it waits for, until it is captured (`ShardCapturesTests`, of
 the projects in `ShardProjects`), for a capture is never made up.
 
@@ -10737,9 +10761,61 @@ An application given none of its tests, or only skipped ones, may exit 8 over it
 codes it passes over, a least count of tests, a filter that goes with none of a shard's, a report's name - is refused,
 and is told of the command's own arguments alone.
 
+**A form of its own** (`ConfiguredShardStrategy`). Where nothing here knows how to split a runner's tests, its invocation
+may say it in that runner's terms (`ShardForm`, its `shard`). `list` follows the whole command, and prints each test it
+chooses on a line, by the name its report gives it, or by its unit, a tab and that name. `run` and `env` give a shard its
+units in a file (`{units}`), which holds any number of them, and say which shard of how many it is. `report` has the
+report written below `{resultsDir}`, every file of which is read. The strategy is told by the form and never by the
+runner, and is the one owner of what a form may say (`Misread`): the configuration's reader asks it, and so does what is
+to write one, of a form that is in no configuration yet. A system's own form takes the place of the shared one whole, for
+the parts of one belong together. A test that is listed in two units is refused: a report says a test's name and not its
+unit's, so a test that ran twice would stand for another that never ran.
+
+**What shows that a form holds.** This build's own tests hold each runner's shards to its whole run. A form they know
+nothing of, and a test its list leaves out is in no shard, while every shard passes. So `--prove-shards`
+(`ShardSplit.Proves`) has the leg's whole command run as well, once every shard passed: one process more of the same
+grant, a process unit as a shard is, on all the leg's cores, with `report` and each variable that does not choose units,
+so that it reports as a shard does (`ITestShardStrategy.Whole`, which only a form answers; a leg of any other strategy is
+refused). What the shards reported between them is held to what it reported (`ShardedTests.WholeAsync`, `LegWhole`): each
+test by its project, its source, its name and whether it ran, and as often. Each the shards missed is named, and each
+they added. Fewer shards than were asked for are red too, unless there are fewer tests than that: units so large would
+let a form that splits nothing pass for one that does. What the whole command came to is a part of the leg's verdict, its
+time and its digest as each shard is (`TestsRan`), and no part of its count.
+
+**How a form comes to be.** `UnshardedLegs` is the one owner of which legs nothing says how to split - those no strategy
+serves, and those more than one may - as far as the configuration and the tree say it, with nothing built; and of how a
+way is built, which a refused run is told (`UnshardedLegs.Way`). Legs that one form would serve are told together: they
+take the same test settings, and run the same program with the same arguments from the same place, by the same form,
+which is compared by what it says. A form is written into those settings, in the section of each system that a leg it
+was asked for is on (`ShardForms.Kept`), and never in the one all systems share: a leg on a system it was not tried on
+would read that. Each other leg that would read it where it is written is tried with it as well, asked for or not, so no
+leg runs by a form it was not shown to hold on, and one that cannot be run keeps it from being kept. It is the one key of
+the configuration a run writes, and only its own text of the file changes (`ConfigText`).
+
+A `shard-form` step writes it (`ShardFormStepRunner`), into the configuration of a worktree that no agent works in, for
+an agent may write nothing that says what runs (`AgentPolicy.WorktreePolicyWrites`). It tests the legs there, held to
+their whole commands, and puts the file back to the byte unless each of their lines says that they were (`LegWhole.Holds`):
+whatever ended the step, a stop among it. A crash leaves the form in that worktree alone, where the step's next attempt
+writes over it. The file that is folded is the one it was tried in: the fold's three questions about the main tree
+(`foldTwoChanges`, `foldConflicts`, `foldOutside`) are answered `fail`, and where the main tree's file has changed, a new
+copy of the tree is made and the form is tried there. It is committed by itself.
+
+`shard-tests/shard-tests.yml` is the work around that step. Its `shard-builder` answers a form and the work items it
+needs, held as they are given to what the plan check and the step would find wrong with them; or a form that is null,
+where it found no safe way, which a person is asked about. The item pipeline builds the items, the CI job as a matrix
+among them, and then the form is tried, for it stands on what they made. Where it was not kept, the agent is told what
+its legs came to and asked again, in three iterations at most, and then a person is. What its `forEach` reads is the
+agent's answer, which the check passed, and never the check's output: a check in a loop whose items are read so opens a
+round of the run (`FlowUpdateGates.RoundOpenedBy`), whose items have to settle the issues owed to the next round. The
+implementation workflow uses it once for each way its run is missing (`orient.unsharded`), before it reads its request
+and after its codebase graph, which the pipeline's steps read. Once a form is kept, no later run's `orient` names it.
+The workflow that only builds one has neither rounds nor a recovery that fixes anything, so it asks a person about each
+failure, and its triage never leaves an issue to a later round.
+
 A runner none serves, and a command that could not be split as it stands - one that builds as it tests, chooses tests
 again in each shard, waits for a person, or has each write its report over the others' - is refused, `10`, before
-anything is built (`TestService.Check`), as it would be of every leg. What is found only once a leg's build can be
+anything is built (`TestService.Check`), as it would be of every leg; where nothing says how the leg's tests are split,
+with how a way is built. What is found only once a leg's build can be
 listed is a fact of that leg's build, tools and host, and fails that leg alone (`CommandFailed`): no other leg's verdict
 is lost to it.
 
@@ -10755,7 +10831,8 @@ units there are is known once the build is there: `--shard` above `--shards` is 
 units do not reach fails its leg before any test runs - as a listing does that says the runner would run none of what
 it names (`ListedTest.Off`): told before anything is dealt, so no job of a matrix passes where the whole run would not.
 
-**One run** (`ShardedTests`). The leg's guards open before the listing and close after the last shard, so one
+**One run** (`ShardedTests`). The leg's guards open before the listing and close after the last shard, or after the
+whole command they are held to, so one
 fingerprint and one contention watch cover them all, and its set-ups come up once. The listing runs as the tests do,
 under the stall bound and inside what isolates them, its two streams kept apart and its output UTF-8, and its log is
 `test.list.log` (and on). Each process has an empty results directory of its own, `results/test/s1of4` (and
@@ -10779,11 +10856,12 @@ but of shards some of which are red and others not admitted, a red one's, whose 
 (`ShardRan.Together`): a refusal says nothing of the code, so it never hides a finding about it, while a guard's
 verdict outranks both. Its count is its shards' together, its phase as long as at least one of their processes ran,
 each moment counted once, and its digest one of every red shard's (`PhaseDigest.OfAll`), each failure naming its shard.
-The ledger's line, `--json` and a step's measure keep each shard (`LegShards`), and every red shard's log comes back
+The ledger's line, `--json` and a step's measure keep each shard (`LegShards`), and the first two the whole command
+they were held to; every red one's log comes back
 from the host that ran its leg (`LedgerLine.FailingLogs`).
 
-**How many run at once.** `shards` bounds one leg. A run bounds its own: a `test` step of a workflow takes its shards'
-worth of `maxParallelProcesses`, and as many turns are all that its legs' shards take (`ShardShares`, `ShardTurns`), so
+**How many run at once.** `shards` bounds one leg. A run bounds its own: a `test` step of a workflow, and a `shard-form`
+step, takes its shards' worth of `maxParallelProcesses`, and as many turns are all that its legs' shards take (`ShardShares`, `ShardTurns`), so
 never more of them run than that, whichever legs and machines they are on. The machine bounds them all: each shard is a
 process unit of its dispatch queue, asked for as its processes are about to start and given back as they end, however
 they do. And where the machine declares admission, its memory holds back each shard that would run beside another of its
@@ -11769,7 +11847,7 @@ run of a test invocation has a results directory of its own, `{resultsDir}`
 (`Testing\TestResults.cs`, `<run>/<leg>/results/<phase>/`), made empty before its runner starts,
 so a results file read there is that run's and never an earlier one's: its args point the runner
 there, `test.results` names paths under it - refused at load where an entry names anything else -
-and nothing but a test invocation's args and results may name it. The files one names are found
+and nothing but a test invocation's args, results and shard form may name it. The files one names are found
 by the one owner of an invocation's declared paths (`Testing\DeclaredFiles.cs`, which the keep
 finds its files by too: patterns over one listing, never through a link), and where the tests'
 failure is the leg's verdict each is read where it is - never copied, as a stream - and digested

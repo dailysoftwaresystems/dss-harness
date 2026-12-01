@@ -63,6 +63,11 @@ internal static class TestCommand
         Description = $"Run only this one of the {ShardSplit.ShardsOption}, from 1, as each job of a CI matrix runs its own: its tests are dealt by counts alone, so every job deals them alike.",
     };
 
+    private static readonly Option<bool> ProveShardsOption = new(ShardSplit.ProveOption)
+    {
+        Description = $"Once every one of the {ShardSplit.ShardsOption} passed, run each leg's whole command as well, and fail the leg unless the shards ran the same tests between them. Only for a leg whose test invocation has a {ConfiguredShardStrategy.Key} form of its own.",
+    };
+
     private static readonly Option<bool> IsolatedShardsOption = new(ShardSplit.IsolatedOption)
     {
         Description = $"Reserved, beside {ShardSplit.ShardsOption} alone, and refused: it {ShardSplit.IsolatedUnsupported}.",
@@ -89,6 +94,7 @@ internal static class TestCommand
         command.Options.Add(SkipBuildOption);
         command.Options.Add(ShardsOption);
         command.Options.Add(ShardOption);
+        command.Options.Add(ProveShardsOption);
         command.Options.Add(IsolatedShardsOption);
         command.Options.Add(LocalCopyOption);
         command.Options.Add(InPlaceOption);
@@ -125,7 +131,11 @@ internal static class TestCommand
                         Excludes = arguments.GetValue(ExcludeOption) ?? [],
                         Labels = arguments.GetValue(LabelOption) ?? [],
                         SkipBuild = arguments.GetValue(SkipBuildOption),
-                        Split = ShardSplit.Of(arguments.GetValue(ShardsOption), arguments.GetValue(ShardOption), arguments.GetValue(IsolatedShardsOption)),
+                        Split = ShardSplit.Of(
+                            arguments.GetValue(ShardsOption),
+                            arguments.GetValue(ShardOption),
+                            arguments.GetValue(IsolatedShardsOption),
+                            arguments.GetValue(ProveShardsOption)),
                     },
                     run!,
                     cancellationToken)

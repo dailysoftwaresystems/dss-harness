@@ -150,7 +150,11 @@ public sealed record LedgerDocumentLeg(
             KeptOutputs = [.. KeptOutputs ?? []],
             KeptOnFailure = KeptOnFailure,
             Shards = Shards is { } shards
-                ? shards with { Ran = [.. (shards.Ran ?? []).Select(shard => shard with { Detail = shard.Detail is { } why ? said(why) : null })] }
+                ? shards with
+                {
+                    Ran = [.. (shards.Ran ?? []).Select(shard => shard with { Detail = shard.Detail is { } why ? said(why) : null })],
+                    Whole = shards.Whole is { } whole ? whole with { Detail = whole.Detail is { } wrong ? said(wrong) : null } : null,
+                }
                 : null,
             FailedUnits = FailedUnits is { } failed
                 ? failed with { Units = [.. failed.Units ?? []], Unread = failed.Unread is { } unread ? said(unread) : null }

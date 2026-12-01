@@ -651,7 +651,7 @@ public sealed class WorkflowFileParserTests
             """);
 
         Assert.Equal(
-            ["line 4, column 11: 'tests' is not a step type. Known: 'orient', 'graphify-codebase', 'reason', 'build', 'test', 'run', 'check-mutations', 'create-agent', 'fold', 'delete-agent', 'refresh', 'rebase', 'validate-plan', 'anchor-balance', 'anchor-citations', 'class-closure', 'route-findings', 'ci-read', 'ci-wait', 'commit', 'push', 'pull-request', 'pause'."],
+            ["line 4, column 11: 'tests' is not a step type. Known: 'orient', 'graphify-codebase', 'reason', 'build', 'test', 'run', 'check-mutations', 'shard-form', 'create-agent', 'fold', 'delete-agent', 'refresh', 'rebase', 'validate-plan', 'anchor-balance', 'anchor-citations', 'class-closure', 'route-findings', 'ci-read', 'ci-wait', 'commit', 'push', 'pull-request', 'pause'."],
             problems);
     }
 
@@ -701,6 +701,44 @@ public sealed class WorkflowFileParserTests
             """);
 
         Assert.Equal(["line 3, column 5: closing names no 'in'; a class-closure step is refused without it."], problems);
+    }
+
+    /// <summary>
+    /// A shard-form step's leg, shards and form are each read as the expression it is - its shards too, which a test step
+    /// gives as a number - and it is refused without any of them, or without the agent whose configuration holds the form.
+    /// </summary>
+    [Fact]
+    public void AShardFormStep_IsReadWithItsExpressions_AndRefusedWithoutOne()
+    {
+        var step = Assert.Single(WorkflowFileParser.Parse(
+            "workflows/default/default.yml",
+            """
+            name: default
+            steps:
+              - name: keep
+                type: shard-form
+                in: made
+                leg: 'input.leg'
+                shards: 'input.shards ?? 4'
+                form: 'find.latest.form'
+                failOn: never
+            """).Steps);
+
+        Assert.Equal(("made", "input.leg", "input.shards ?? 4", "find.latest.form", (int?)null), (step.In, step.Leg, step.ShardsYielded, step.Form, step.Shards));
+        Assert.Equal(
+            [
+                "line 3, column 5: keep names no 'in'; a shard-form step is refused without it.",
+                "line 3, column 5: keep names no 'leg'; a shard-form step is refused without it.",
+                "line 3, column 5: keep names no 'shards'; a shard-form step is refused without it.",
+                "line 3, column 5: keep names no 'form'; a shard-form step is refused without it.",
+            ],
+            Problems(
+                """
+                name: default
+                steps:
+                  - name: keep
+                    type: shard-form
+                """));
     }
 
     /// <summary>

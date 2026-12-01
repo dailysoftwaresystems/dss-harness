@@ -99,7 +99,7 @@ public sealed class WorkflowValidationServiceTests
         var report = await Service(repository).CheckAsync(repository.Path, named: null, cancellationToken);
 
         Assert.True(report.Passed);
-        Assert.Equal($"ok {Shown(Default)} (99 steps, 65 recovering, 61 reasoning)", report.Lines[0]);
+        Assert.Equal($"ok {Shown(Default)} (171 steps, 65 recovering, 86 reasoning)", report.Lines[0]);
         Assert.Contains("step 'planning.plan' (best): claude-fable-5-2 at xhigh, glm-5.4 at xhigh", report.Lines);
         Assert.Contains("step 'intake.triage' (high): claude-opus-5-5 at high, glm-5.4 at high", report.Lines);
 
@@ -359,7 +359,7 @@ public sealed class WorkflowValidationServiceTests
 
         Assert.False(report.Passed);
         Assert.Equal(
-            $"{Shown(Default)} is not there; a workflow is defined by that file, written by 'dssharness init' where it is the implementation one",
+            $"{Shown(Default)} is not there; a workflow is defined by that file, written by 'dssharness init' where it is one this tool ships (implementation or shard-tests)",
             Assert.Single(report.Lines));
 
         var outcome = WorkflowValidationReports.Render(report, json: false);
@@ -427,7 +427,7 @@ public sealed class WorkflowValidationServiceTests
 
         var report = await Service(repository).CheckAsync(repository.Path, named: null, cancellationToken);
 
-        Assert.Equal($"ok {Shown(Default)} (99 steps, 65 recovering, 61 reasoning)", report.Lines[0]);
+        Assert.Equal($"ok {Shown(Default)} (171 steps, 65 recovering, 86 reasoning)", report.Lines[0]);
         Assert.All(
             report.Lines.Skip(1).TakeWhile(line => !line.StartsWith(Shown("small"), StringComparison.Ordinal)),
             line => Assert.True(
@@ -837,7 +837,7 @@ public sealed class WorkflowValidationServiceTests
         var report = await Service(repository, held).CheckAsync(repository.Path, named: null, cancellationToken);
 
         Assert.Equal($"{Shown("small")} could not be read: {Held.Why}", report.Lines[0]);
-        Assert.Equal($"ok {Shown(Default)} (99 steps, 65 recovering, 61 reasoning)", report.Lines[1]);
+        Assert.Equal($"ok {Shown(Default)} (171 steps, 65 recovering, 86 reasoning)", report.Lines[1]);
         Assert.All(
             report.Lines.Skip(2),
             line => Assert.True(
@@ -1379,6 +1379,87 @@ public sealed class WorkflowValidationServiceTests
                     + "Declared: linux, linux-x64.",
             ],
             report.Lines);
+    }
+
+    /// <summary>
+    /// A workflow that runs tests in shards which nothing says how to split is refused before anything runs, naming the
+    /// step to add, where none of its steps would build a way. One with such a step is not.
+    /// </summary>
+    [Fact]
+    public async Task AWorkflowWhoseTestsNothingSaysHowToSplit_IsRefused_WhereNoStepBuildsAWay()
+    {
+        const string Testing = """
+            name: small
+            steps:
+              - name: made
+                type: create-agent
+                agent: worker
+              - name: tests
+                type: test
+                shards: 4
+            """;
+
+        using var repository = await RepositoryAsync(
+            new HarnessConfig
+            {
+                Workflows = ["small"],
+                BuildConfigs = { ["debug"] = new BuildConfiguration() },
+                Legs =
+                {
+                    ["linux-x64"] = new LegConfig
+                    {
+                        Os = "linux",
+                        Processor = "x86_64",
+                        Config = "debug",
+                        Test = new TestConfig { All = new TestInvocation { Runner = "ownrunner", SuccessPattern = "ok" } },
+                    },
+                },
+            });
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        await WriteAsync(repository, "small", Testing, cancellationToken, "agents/worker.md");
+        var without = await Service(repository).CheckAsync(repository.Path, "small", cancellationToken);
+
+        await WriteAsync(
+            repository,
+            "small",
+            $$"""
+            {{Testing}}
+              - name: keep
+                type: shard-form
+                in: made
+                dependsOn: [made]
+                leg: "'linux-x64'"
+                shards: '4'
+                form: 'null'
+            """,
+            cancellationToken,
+            "agents/worker.md");
+        var with = await Service(repository).CheckAsync(repository.Path, "small", cancellationToken);
+
+        Assert.False(without.Passed);
+        Assert.StartsWith(
+            $"{Shown("small")}: it runs the tests of 'linux-x64' in 4 shard(s), nothing says how those of 'ownrunner' are split, and no step of it builds a way: ",
+            Assert.Single(without.Lines),
+            StringComparison.Ordinal);
+        Assert.Equal([$"ok {Shown("small")} (3 steps, 0 reasoning)", .. AdvisorsOwn], with.Lines);
+    }
+
+    /// <summary>
+    /// The workflow this tool ships beside the implementation one, as init writes it where it is declared, passes its check.
+    /// </summary>
+    [Fact]
+    public async Task TheShardTestsWorkflow_InitializedIntoARepository_PassesItsCheck()
+    {
+        var name = WorkflowTemplates.ShippedWorkflows[1];
+
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = [name] });
+        WorkflowTemplates.EnsureShipped(Path.Combine(repository.Path, ".harness-config", "workflows"), repository.Harness.FileSystem, repository.Harness.Platform.PathComparison, name);
+
+        var report = await Service(repository).CheckAsync(repository.Path, named: null, TestContext.Current.CancellationToken);
+
+        Assert.True(report.Passed, string.Join(Environment.NewLine, report.Lines));
+        Assert.Equal($"ok {Shown(name)} (75 steps, 2 recovering, 26 reasoning)", report.Lines[0]);
     }
 
     /// <summary>

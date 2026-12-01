@@ -19,8 +19,8 @@ using DssHarness.Core.Worktrees;
 namespace DssHarness.Core.Orchestration.Flow;
 
 /// <summary>
-/// A step that runs legs - <c>build</c>, <c>test</c>, <c>run</c>, <c>check-mutations</c> - as a thin adapter over the
-/// use case its command runs: the legs run in the tree the step works in (the worktree of the agent its <c>in</c>
+/// A step that runs legs - <c>build</c>, <c>test</c>, <c>run</c>, <c>check-mutations</c>, <c>shard-form</c> - as a thin
+/// adapter over the use case its command runs: the legs run in the tree the step works in (the worktree of the agent its <c>in</c>
 /// names, else the main checkout); where each leg works, each copy made and each leg ended are told to the engine as the
 /// leg service says them, so the step lets its tree go once no leg reads it; each leg's verdict is read on its own, and
 /// <c>red</c> holds the red legs alone. Its legs are run as every step of the engine runs legs (<see cref="FlowStepLegs"/>,
@@ -57,6 +57,9 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
     /// <summary>Reads the run's records - the agent a step works in, and the folds and commits its ledger attributes to an item.</summary>
     protected OrchestrationStore Store => store;
 
+    /// <summary>Reads and writes the files of the tree a step works in.</summary>
+    protected IFileSystem Files => fileSystem;
+
     /// <inheritdoc/>
     public abstract string Type { get; }
 
@@ -65,7 +68,7 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
     {
         ArgumentNullException.ThrowIfNull(run);
 
-        var (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
+        var (place, context) = await PlaceOfAsync(run, cancellationToken).ConfigureAwait(false);
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);
         var tree = place.Repository;
 
@@ -223,7 +226,7 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
     {
         ArgumentNullException.ThrowIfNull(run);
 
-        var (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
+        var (place, context) = await PlaceOfAsync(run, cancellationToken).ConfigureAwait(false);
 
         return CutAccountOf(fileSystem, OrchestratorLayout.Of(context.Layout, place.Run), run);
     }
@@ -332,6 +335,12 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
     /// <param name="legTree">The tree the leg works in.</param>
     protected virtual IReadOnlyList<string> WritesBeside(string legTree) => [];
 
+    /// <summary>The run a step belongs to, and the repository and its configuration, as the main checkout reads them.</summary>
+    /// <param name="run">The step's run.</param>
+    /// <param name="cancellationToken">Stops the reading of the repository.</param>
+    protected Task<(FlowRunPlace Place, HarnessContext Context)> PlaceOfAsync(FlowStepRun run, CancellationToken cancellationToken)
+        => FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken);
+
     /// <summary>The legs a step names, or <see langword="null"/> for every leg its use case runs where it names none.</summary>
     /// <param name="step">The step.</param>
     protected static IReadOnlyList<string>? LegsOf(WorkflowStep step) => step.Legs.Count == 0 ? null : step.Legs;
@@ -395,6 +404,19 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
                             ["log"] = logOf?.Invoke(line, shard.Phase),
                         }),
                     ]);
+
+                    // Shards that each passed, and were not shown to run what their whole command does.
+                    if (shards.Whole is { Holds: false } whole)
+                    {
+                        entry[LegWhole.Name] = new JsonObject
+                        {
+                            ["verdict"] = whole.Verdict,
+                            ["detail"] = whole.Detail,
+                            ["missed"] = new JsonArray([.. (whole.Missed ?? []).Select(test => (JsonNode?)test)]),
+                            ["added"] = new JsonArray([.. (whole.Added ?? []).Select(test => (JsonNode?)test)]),
+                            ["log"] = logOf?.Invoke(line, whole.Phase),
+                        };
+                    }
                 }
 
                 red.Add(entry);

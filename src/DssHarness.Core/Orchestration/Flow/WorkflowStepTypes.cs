@@ -24,6 +24,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// </remarks>
 public static class WorkflowStepTypes
 {
+    /// <summary>The type of the step that keeps a shard form shown to hold (<see cref="ShardFormStepRunner"/>).</summary>
+    public const string ShardForm = "shard-form";
+
     /// <summary>One step type: its own keys, beyond the common ones, and its rules.</summary>
     /// <param name="Type">The type, as a step's <c>type</c> key spells it.</param>
     /// <param name="Keys">
@@ -67,8 +70,8 @@ public static class WorkflowStepTypes
 
         /// <summary>
         /// The key whose expression reads what a step of the type judges, where that is a reason step's answer - a plan
-        /// check's <c>items</c>, a class closure's <c>record</c>: a reason step declared beside such a step, whose answer
-        /// that key reads, is handed the step as its answer's check, so what the step would find is put right in the
+        /// check's <c>items</c>, a class closure's <c>record</c>, a shard form step's <c>form</c>: a reason step declared
+        /// beside such a step, whose answer that key reads, is handed the step as its answer's check, so what the step would find is put right in the
         /// agent's own conversation (<see cref="FlowStepRun.AnswerChecks"/>). Null for a type that judges no answer.
         /// </summary>
         public string? JudgesAnswer { get; init; }
@@ -159,7 +162,7 @@ public static class WorkflowStepTypes
     /// <summary>Every type, in the order <c>help workflows</c> lists them.</summary>
     public static IReadOnlyList<StepType> All { get; } =
     [
-        new("orient", [], [], null, "OrientRunner: FlowCheckout over IGitClient and GitRemotes, LegSelection.Resolve, TestInvocationResolver, AnchorCitationService.RootsOf, CiSettings.Unset, MutationService.Declares, OrchestrationRules.OpenAgents, TreeHolders", ["read main"], null, Output: OrientOutput),
+        new("orient", [], [], null, "OrientRunner: FlowCheckout over IGitClient and GitRemotes, LegSelection.Resolve, TestInvocationResolver, UnshardedLegs, AnchorCitationService.RootsOf, CiSettings.Unset, MutationService.Declares, OrchestrationRules.OpenAgents, TreeHolders", ["read main"], null, Output: OrientOutput),
         new(
             "graphify-codebase",
             [
@@ -229,6 +232,21 @@ public static class WorkflowStepTypes
             ["run(tree) where base names no commit"],
             "maxParallelProcesses",
             LegsOutput(arms: true)),
+        new(
+            ShardForm,
+            [
+                new("in", "the create-agent step whose agent's worktree holds the config.json the form is written into, and its legs run in, which it waits for through dependsOn") { Required = true },
+                new(ShardFormStepRunner.LegKey, "an expression yielding the leg whose tests the form splits; it is written for every leg that would use it, and shown to hold on each") { Required = true },
+                new(ShardSplit.ShardsKey, $"an expression yielding how many shards its legs' tests are run in, {ShardSplit.CountAllowed} and more than {ShardDealer.Fewest}, as a number or a text; where a test step of the workflow asks more of one of them, the most any does. The step takes as many of the run's maxParallelProcesses as it yields, as a test step with {ShardSplit.ShardsKey} does") { Required = true },
+                new(ShardFormStepRunner.FormKey, "an expression yielding the form an agent answered, its env a list of names and values, or null where it found none, which fails the step; a reason step beside this one whose answer it reads is told at that answer what is wrong with its form") { Required = true },
+                new("failOn", "what a red leg does: red (the default) or never; either way the form is kept only where it was shown to hold on every leg it is for"),
+            ],
+            [],
+            "red",
+            "ShardFormStepRunner: ITestLegs over LegRunService, FlowShards, ShardForms, IConfigStore, IAgentIsolation.ForExecutionAsync",
+            ["write the agent's tree"],
+            "maxParallelProcesses",
+            LegsOutput(arms: false)) { JudgesAnswer = ShardFormStepRunner.FormKey },
         new(
             "create-agent",
             [new("agent", "the agent definition, as agents/<name>.md in the workflow's directory") { Required = true }, new("empty", "make the agent with nothing handed to it")],
@@ -413,12 +431,13 @@ public static class WorkflowStepTypes
 
     /// <summary>
     /// The keys of a step whose value is an expression, by their path in the step - a <c>repeat</c>'s and a
-    /// pre-answer's under theirs: read by the grammar, never filled as a template.
+    /// pre-answer's under theirs: read by the grammar, never filled as a template. A test step's <c>shards</c>, a whole
+    /// number, holds no text to fill either.
     /// </summary>
     public static IReadOnlyList<string> ExpressionKeys { get; } =
     [
         "when", "filterWhen", "forEach", "repeat.until", "repeat.blocking", "repeat.leftover", "items", "scope", "questions",
-        "preAnswer.when", "preAnswer.quote.text",
+        "preAnswer.when", "preAnswer.quote.text", ShardFormStepRunner.LegKey, ShardSplit.ShardsKey, ShardFormStepRunner.FormKey,
     ];
 
     /// <summary>
@@ -427,6 +446,12 @@ public static class WorkflowStepTypes
     /// </summary>
     public static IReadOnlyList<string> ListOrExpressionKeys { get; } =
         ["writes", "filter", "within", "paths", "except", "stale", "merge", "rows", "allow.new", "allow.merge"];
+
+    /// <summary>
+    /// The types whose steps run legs (<see cref="StepType.AnswersLegs"/>): those a run's parallel processes are counted of,
+    /// and the path budget of its trees is reckoned from.
+    /// </summary>
+    public static IReadOnlySet<string> LegSteps { get; } = All.Where(type => type.AnswersLegs).Select(type => type.Type).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>The <c>failOn</c> a <c>graphify-codebase</c> step fails under where its graph has files it could not read.</summary>
     public const string GraphIncomplete = "incomplete";
@@ -505,7 +530,10 @@ public static class WorkflowStepTypes
     /// <summary>Every key any step type takes, flattened and each once: the list a step's unknown keys are refused against.</summary>
     public static IReadOnlyList<string> AllKeys { get; } = [.. All.SelectMany(KeysOf).Distinct(StringComparer.Ordinal)];
 
-    /// <summary>The keys every leg step takes, shared by <c>build</c>, <c>test</c>, <c>run</c> and <c>check-mutations</c>.</summary>
+    /// <summary>
+    /// The keys a leg step that chooses its legs takes, shared by <c>build</c>, <c>test</c>, <c>run</c> and
+    /// <c>check-mutations</c>: a <c>shard-form</c> step's are those its form is for.
+    /// </summary>
     private static IReadOnlyList<KeyDescription> LegKeys =>
     [
         new("legs", "the legs or leg sets it runs, by name; absent, every declared leg"),
@@ -589,8 +617,9 @@ public static class WorkflowStepTypes
 
     /// <summary>
     /// What an <c>orient</c> step answers: the run's branch and the one its pull request goes to, the commit it started
-    /// on, and what the repository has - a remote and whether it is on a forge, legs and how each tests, anchors, CI, mutation arms - with what is
-    /// dirty, which agents are open and what is in flight.
+    /// on, and what the repository has - a remote and whether it is on a forge, legs and how each tests, those whose tests
+    /// the workflow runs in shards and nothing says how to split, anchors, CI, mutation arms - with what is dirty, which
+    /// agents are open and what is in flight.
     /// </summary>
     private static string OrientOutput => ObjectOf(
         ("branch", Text),
@@ -604,24 +633,25 @@ public static class WorkflowStepTypes
         ("ciConfigured", Flag),
         ("hasMutations", Flag),
         ("tests", ListOf(ObjectOf(("name", Text), ("program", Text), ("filterArg", TextOrNull), ("exclude", ListOf(Text)), ("remoteExcludes", ListOf(Text))))),
+        ("unsharded", ListOf(ObjectOf(("leg", Text), ("legs", ListOf(Text)), ("program", Text), ("shards", WholeNumber)))),
         ("dirtyPaths", ListOf(Text)),
         ("openAgents", UntypedList),
         ("inFlight", UntypedList));
 
     /// <summary>
-    /// What a step that runs legs answers - <c>build</c>, <c>test</c>, <c>run</c> and, naming each red entry's
-    /// <paramref name="arms"/>, <c>check-mutations</c>: whether it passed, the command's exit code, each leg's verdict,
+    /// What a step that runs legs answers - <c>build</c>, <c>test</c>, <c>run</c>, <c>shard-form</c> and, naming each red
+    /// entry's <paramref name="arms"/>, <c>check-mutations</c>: whether it passed, the command's exit code, each leg's verdict,
     /// the red legs alone with the digest of the phase that did not pass - where one was read - and, where it holds
     /// typed errors, only the lines no parser held as the tail, and the log the phase wrote where this machine holds it,
     /// whose lines the digest's ranges number, and where the run's records are; and, only of a red leg whose tests ran in
-    /// shards, each shard that did not pass.
+    /// shards, each shard that did not pass, and its whole command where they did and were not shown to run what it does.
     /// </summary>
     private static string LegsOutput(bool arms) => ObjectOf(
         [
             ("passed", Flag),
             ("exitCode", WholeNumber),
             ("verdicts", ListOf(ObjectOf(("leg", Text), ("verdict", Text)))),
-            ("red", ListOf(ObjectOf([("leg", Text), ("verdict", Text), ("phase", TextOrNull), ("detail", Text), ("tail", ListOf(Text)), ("digest", DigestOutput), ("log", TextOrNull), .. arms ? new[] { ("arm", TextOrNull) } : [("failedUnits", FailedUnitsOutput), ("shards", ShardsOutput)]]))),
+            ("red", ListOf(ObjectOf([("leg", Text), ("verdict", Text), ("phase", TextOrNull), ("detail", Text), ("tail", ListOf(Text)), ("digest", DigestOutput), ("log", TextOrNull), .. arms ? new[] { ("arm", TextOrNull) } : [("failedUnits", FailedUnitsOutput), ("shards", ShardsOutput), (LegWhole.Name, WholeOutput)]]))),
             ("runDirectory", TextOrNull),
             ("isolation", IsolationOutput),
 
@@ -762,6 +792,14 @@ public static class WorkflowStepTypes
     /// </summary>
     private static string ShardsOutput
         => ListOf(ObjectOf(("shard", Text), ("verdict", Text), ("detail", Text), ("unreported", ListOf(Text)), ("undealt", ListOf(Text)), ("log", TextOrNull)));
+
+    /// <summary>
+    /// What a red leg's entry carries of its whole command where its shards passed and were not shown to run what that
+    /// does: its verdict and why, every test it reported that they did not, every one they reported that it did not, and
+    /// its log where this machine holds it.
+    /// </summary>
+    private static string WholeOutput
+        => ObjectOf(("verdict", Text), ("detail", TextOrNull), ("missed", ListOf(Text)), ("added", ListOf(Text)), ("log", TextOrNull));
 
     /// <summary>
     /// What a red leg's entry carries of the units its build failed (<see cref="Build.FailedUnitsDocument"/>), or null where

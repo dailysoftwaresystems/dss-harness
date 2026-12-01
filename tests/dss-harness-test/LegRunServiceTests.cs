@@ -1652,6 +1652,56 @@ public sealed class LegRunServiceTests
     }
 
     /// <summary>
+    /// The log of the whole command a leg's shards were held to on another host is brought back where it did not pass, and
+    /// named on it, whether it stands for the leg or something else decided the leg.
+    /// </summary>
+    [Theory]
+    [InlineData("failed", "\"tailPhase\": \"test.whole\", ")]
+    [InlineData("inputs-moved", "")]
+    public async Task TheWholeCommandsLog_OfALegAnotherHostRan_IsBroughtBack_AndNamedOnIt(string verdict, string tail)
+    {
+        using var temp = new TempDirectory();
+        using var there = new TempDirectory();
+        var harness = new HarnessFactory();
+        var run = RunId.New();
+        var hostRun = RunId.New();
+        var records = $"{HostTree}/.harness-config/runs/{hostRun.Value}/arm";
+
+        there.WriteFile($".harness-config/runs/{hostRun.Value}/arm/test.whole.log", "the whole command failed\n");
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            hosts: new ScriptedHostCommands((_, command) =>
+            {
+                ScriptedHostCommands.Answer(
+                    command,
+                    $$"""
+                    {"verdict": "failed", "runDirectory": "{{HostTree}}/.harness-config/runs/{{hostRun.Value}}", "runId": "{{hostRun.Value}}", "legs": [{"leg": "arm",
+                    "verdict": "{{verdict}}", "detail": "why", "durationSeconds": 1, "commandSeconds": 1, "records": "{{records}}", {{tail}}"logTail": [],
+                    "logs": [{"phase": "test.whole", "file": "{{records}}/test.whole.log"}],
+                    "shards": {"asked": 2, "units": 2, "ran": [{"index": 1, "count": 2, "units": 1, "seconds": 1, "verdict": "passed"}, {"index": 2, "count": 2, "units": 1, "seconds": 1, "verdict": "passed"}],
+                    "whole": {"tests": 3, "seconds": 1, "verdict": "failed", "detail": "why", "missed": ["Late"], "phase": "test.whole"} } }]}
+                    """.ReplaceLineEndings(" "));
+
+                return HostResults.Finished(command, HarnessExit.CommandFailed);
+            }),
+            sync: BringingBack(harness),
+            transports: HostCopyAt(harness, there.Path, run),
+            runId: run);
+
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+        var arm = document.RootElement.GetProperty("legs").EnumerateArray().Single(leg => leg.GetProperty("leg").GetString() == "arm");
+        var kept = new LegRecords(document.RootElement.GetProperty("runDirectory").GetString()!, "arm").PhaseLog("test.whole");
+
+        Assert.Equal(kept, arm.GetProperty("shards").GetProperty("whole").GetProperty("logBroughtBack").GetString());
+        Assert.Equal("the whole command failed\n", File.ReadAllText(kept));
+    }
+
+    /// <summary>
     /// A host's log that cannot be brought back - not at its path in the host's copy, or the host stopped answering - is
     /// said on the leg's progress, why and from which host, and its line names none: the leg's verdict stands, and its last
     /// lines stay the first thing a reader has.

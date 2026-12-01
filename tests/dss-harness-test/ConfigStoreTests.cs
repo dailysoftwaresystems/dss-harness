@@ -1198,6 +1198,59 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
+    /// A shard form that could not list its tests, give a shard its own or say where a report goes is refused as the file
+    /// is read, and so is a name nothing fills in there, whether another part of the form may hold it or not. One that can
+    /// do each loads, whichever of its parts says where its report goes.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "run": ["{units}"], "report": ["{resultsDir}"] }""", "its shard form has no list, the arguments that have its runner name each test and run none: without them nothing would show that its shards ran every test between them")]
+    [InlineData("""{ "list": [], "run": ["{units}"], "report": ["{resultsDir}"] }""", "its shard form has no list, the arguments that have its runner name each test and run none: without them nothing would show that its shards ran every test between them")]
+    [InlineData("""{ "list": ["--list={units}"], "run": ["{units}"], "report": ["{resultsDir}"] }""", "its shard form's list names '{units}', and nothing is filled in there; a brace it means is written twice")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}", "{resultsDir}"], "report": ["{resultsDir}"] }""", "its shard form's run names '{resultsDir}', and it can hold only {units}, {shard}, {shards}")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}"], "report": ["{resultsDir}/{shard}"] }""", "its shard form's report names '{shard}', and it can hold only {resultsDir}")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}"], "env": { "OUT": "{buildDir}" }, "report": ["{resultsDir}"] }""", "its shard form's env names '{buildDir}', and it can hold only {units}, {shard}, {shards}, {resultsDir}")]
+    [InlineData("""{ "list": ["--list"], "run": ["{shard}/{shards}"], "env": { "ONLY": "{{units}}" }, "report": ["{resultsDir}"] }""", "its shard form never names {units}, the file of the units a shard runs, so each shard would run every test; name it in the form's run or its env")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}"], "env": { "BOTH": "{units} {resultsDir}" } }""", "nothing of it names {resultsDir}, where the report that shows what a process ran must go; name it in args, in its shard form's report, or in a value of the form's env that does not name {units}")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}"], "report": ["--report={resultsDir}"] }""", null)]
+    [InlineData("""{ "list": ["--list"], "env": { "ONLY": "{shard} of {shards}: {units}", "REPORT": "{resultsDir}/r.xml" } }""", null)]
+    public void Load_RejectsAShardFormThatCannotWork(string form, string? problem)
+    {
+        var json = $$"""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": { "runner": "mytool", "successPattern": "ok", "shard": {{form}} } } } ] }""";
+
+        if (problem is null)
+        {
+            Assert.Equal(["--list"], Assert.Single(LoadValid(json).Projects).Test!.All!.Shard!.List);
+
+            return;
+        }
+
+        Assert.Contains($"test on windows, linux, macos: {problem}\n", LoadInvalid(json).Message + "\n", StringComparison.Ordinal);
+    }
+
+    /// <summary>A form is held to the args of each system it is for: where one's name a directory for its report and another's do not, the other is named.</summary>
+    [Fact]
+    public void Load_HoldsAShardFormToTheArgsOfEachSystem()
+    {
+        var exception = LoadInvalid("""
+            {
+              "projects": [
+                {
+                  "name": "main",
+                  "type": "cmake",
+                  "test": {
+                    "all": { "runner": "mytool", "args": ["--report={resultsDir}"], "successPattern": "ok", "shard": { "list": ["--list"], "run": ["{units}"] } },
+                    "macos": { "args": ["--all"] }
+                  }
+                }
+              ]
+            }
+            """);
+
+        Assert.Contains("test on macos: nothing of it names {resultsDir}", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("test on windows", exception.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// How --filter, --label and --exclude reach ctest is judged on each operating system's merged invocation, each
     /// problem said once with the systems it holds for; another runner's options are its own.
     /// </summary>

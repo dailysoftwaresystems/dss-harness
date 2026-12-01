@@ -1,3 +1,4 @@
+using DssHarness.Core.Configuration;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Shards;
 
@@ -49,15 +50,52 @@ public sealed class ShardStrategiesTests : IDisposable
         Assert.Equal(runner is null ? [] : [runner], TestShardStrategies.All.Where(strategy => strategy.Matches(tests)).Select(strategy => strategy.Runner));
     }
 
-    /// <summary>A program given options that each say it is another framework's is refused with both named: nothing says which lists its tests.</summary>
+    /// <summary>
+    /// A program given options that each say it is another framework's is refused with both named, and with how a way to
+    /// split its tests is built: nothing says which lists them.
+    /// </summary>
     [Fact]
     public void Tests_two_strategies_would_serve_are_refused()
     {
-        var refused = Assert.Throws<HarnessException>(() => ShardedTests.StrategyFor(TestShardStrategies.All, "debug", Tests("./unit|--gtest_shuffle|--rng-seed=1", null)));
+        var refused = Assert.Throws<HarnessException>(
+            () => ShardedTests.StrategyFor(TestShardStrategies.All, "debug", Tests("./unit|--gtest_shuffle|--rng-seed=1", null), new ShardSplit(4)));
 
         Assert.Equal(
             (HarnessExit.UsageError,
-                "Leg 'debug' runs its tests with './unit', and what it is given says that it is each of Catch2, GoogleTest, so nothing was run: run its tests without --shards."),
+                "Leg 'debug' runs its tests with './unit', and what it is given says that it is each of Catch2, GoogleTest, so nothing was run. "
+                + "To build a way, declare the workflow 'shard-tests' in config.json's workflows and have 'dssharness init' write its files, unless both are done, "
+                + "then run 'dssharness run-orchestrator shard-tests --input leg=debug --input shards=4'. Or run its tests without --shards."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
+    /// An invocation that says itself how its tests are split is split so, whatever its runner is: one no strategy knows,
+    /// one a strategy would serve, or one that two would.
+    /// </summary>
+    [Theory]
+    [InlineData("pytest")]
+    [InlineData("ctest|--test-dir|build")]
+    [InlineData("./unit|--gtest_shuffle|--rng-seed=1")]
+    public void An_invocations_own_form_is_chosen_before_any_runner(string command)
+    {
+        var tests = Tests(command, null);
+
+        tests = tests with { Invocation = tests.Invocation with { Shard = new ShardForm() } };
+
+        Assert.IsType<ConfiguredShardStrategy>(ShardedTests.StrategyFor(TestShardStrategies.All, "debug", tests, new ShardSplit(4, Proves: true)));
+    }
+
+    /// <summary>Shards this build lists itself are held to no whole command: its own tests hold them to what their runner runs.</summary>
+    [Fact]
+    public void Shards_of_a_runner_the_build_knows_are_held_to_no_whole_command()
+    {
+        var refused = Assert.Throws<HarnessException>(
+            () => ShardedTests.StrategyFor(TestShardStrategies.All, "debug", Tests("ctest", null), new ShardSplit(4, Proves: true)));
+
+        Assert.Equal(
+            (HarnessExit.UsageError,
+                "Leg 'debug' runs its tests with ctest, whose shards this build's own tests hold to what it runs, so nothing was run: "
+                + "--prove-shards is for an invocation that has a shard form of its own."),
             (refused.ExitCode, refused.Message));
     }
 

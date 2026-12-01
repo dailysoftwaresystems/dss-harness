@@ -32,6 +32,15 @@ public sealed class ShardLedgerTests
         ],
         Listing: "94631fb7167375ad");
 
+    private static readonly LegWhole Otherwise = new(
+        Tests: 12,
+        Seconds: 2,
+        "failed",
+        "the shards did not run 1 test(s) as it did: Late",
+        Missed: ["Late"],
+        Added: ["Early", "Other"],
+        Phase: "test.whole");
+
     private static readonly JsonSerializerOptions Plain = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     /// <summary>
@@ -177,6 +186,82 @@ public sealed class ShardLedgerTests
         Assert.Equal(one, LedgerDocument.Read(document)!.Legs!.Single().Entry(text => text).Shards);
         Assert.NotEqual(Split, one);
         Assert.Equal("3 shard(s) of 3 unit(s)", (Split with { Asked = 3 }).Describe());
+    }
+
+    /// <summary>
+    /// Shards held to their whole command have a line of it after theirs, with what it came to, its time, how many tests it
+    /// reported and why it did not pass; and their leg's line says that they ran what it does where that was shown, and
+    /// nothing of it where it was not.
+    /// </summary>
+    [Fact]
+    public void TheWholeCommand_HasItsLineAfterTheShards()
+    {
+        static IEnumerable<string> Rows(LegWhole whole)
+            => Report(Entry() with { Shards = Split with { Whole = whole } }).Render().SkipWhile(row => !row.StartsWith("linux: ", StringComparison.Ordinal)).Where((_, at) => at is 0 or 4);
+
+        Assert.Equal(
+            [
+                "linux: 3 shard(s) of the 4 asked for: its 3 unit(s) can be dealt to no more, shown to run the 12 test(s) the whole command does",
+                "  whole  passed in 1m01s, 12 test(s)",
+            ],
+            Rows(new LegWhole(12, 61.25, "passed")));
+        Assert.Equal(
+            [
+                "linux: 3 shard(s) of the 4 asked for: its 3 unit(s) can be dealt to no more",
+                "  whole  failed in 2s, 12 test(s): the shards did not run 1 test(s) as it did: Late",
+            ],
+            Rows(Otherwise));
+    }
+
+    /// <summary>
+    /// The document holds the whole command under its leg's shards - every test each side ran that the other did not among
+    /// it, and why it did not pass as this machine shows a text - and is read back with it, its reason as any text another
+    /// machine wrote is. Shards held to nothing have no member of it, and are not those that were.
+    /// </summary>
+    [Fact]
+    public void TheDocument_HoldsTheWholeCommand_AndIsReadBackWithIt()
+    {
+        var held = Split with { Whole = Otherwise with { LogBroughtBack = "home/whole" } };
+        var document = Report(Entry() with { Shards = held }).ToJson(
+            cancelled: false,
+            unfinished: [],
+            shown: text => text.Replace("home", "~", StringComparison.Ordinal).Replace("the shards", "they", StringComparison.Ordinal));
+
+        using var json = JsonDocument.Parse(document);
+
+        Assert.Equal(
+            """{"tests":12,"seconds":2,"verdict":"failed","detail":"they did not run 1 test(s) as it did: Late","missed":["Late"],"added":["Early","Other"],"phase":"test.whole","logBroughtBack":"~/whole"}""",
+            JsonSerializer.Serialize(json.RootElement.GetProperty("legs")[0].GetProperty("shards").GetProperty("whole"), Plain));
+
+        var read = LedgerDocument.Read(Report(Entry() with { Shards = held }).ToJson(cancelled: false, unfinished: []))!.Legs!.Single();
+
+        Assert.Equal(held, read.Entry(text => text).Shards);
+        Assert.Equal("SAID", read.Entry(_ => "SAID").Shards!.Whole!.Detail);
+        Assert.NotEqual(Split, held);
+        Assert.NotEqual(Otherwise, Otherwise with { Missed = null });
+        Assert.NotEqual(Otherwise, Otherwise with { Added = ["Early"] });
+    }
+
+    /// <summary>
+    /// The whole command's log is one of its leg's failing logs where it did not pass, after its shards', and is said on
+    /// its line: the leg's own where this machine ran it, and the one brought back where another did.
+    /// </summary>
+    [Fact]
+    public void TheWholeCommandsLog_IsOneOfTheLegsFailingLogs()
+    {
+        var passed = new LegShard(1, 2, 1, 1, 1, "passed");
+        var here = Entry() with
+        {
+            TailPhase = "build",
+            Logs = [new("build", "run/build"), new("test.whole", "run/whole")],
+            Shards = new(2, null, 2, [passed, passed with { Index = 2 }], "94631fb7167375ad", Whole: Otherwise),
+        };
+        var elsewhere = here with { HostRunId = RunId.New(), LogBroughtBack = "home/build", Shards = here.Shards with { Whole = Otherwise with { LogBroughtBack = "home/whole" } } };
+
+        Assert.Equal<PhaseLogFile>([new("build", "run/build"), new("test.whole", "run/whole")], Report(here).Lines.Single().FailingLogs);
+        Assert.Equal<PhaseLogFile>([new("test.whole", "run/whole")], Report(here with { TailPhase = "test.whole" }).Lines.Single().FailingLogs);
+        Assert.Equal<PhaseLogFile>([new("build", "home/build"), new("test.whole", "home/whole")], Report(elsewhere).Lines.Single().FailingLogs);
+        Assert.Contains("  whole  failed in 2s, 12 test(s): the shards did not run 1 test(s) as it did: Late, the whole in 'home/whole'", Report(elsewhere).Render());
     }
 
     /// <summary>

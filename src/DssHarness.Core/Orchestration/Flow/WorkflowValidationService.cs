@@ -22,7 +22,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// schema a step names is one the engine reads, and that
 /// what the definition asks of the configuration holds: the legs and runners it names are
 /// declared, a runner that writes the tree works in an agent's worktree, a commit step fills the
-/// commit template, and the agents a run makes are named within the worktrees' bound.
+/// commit template, the agents a run makes are named within the worktrees' bound, and where it runs
+/// tests in shards that nothing says how to split, a step of it builds a way.
 /// </remarks>
 public interface IWorkflowValidationService : DssHarness.Core.Application.IUseCase
 {
@@ -222,7 +223,7 @@ public sealed class WorkflowValidationService(
         if (!_named.IsFile(file, out var unlooked))
         {
             return new WorkflowCheck(name, [unlooked is null
-                ? $"{Shown(name)} is not there; a workflow is defined by that file, written by 'dssharness init' where it is the implementation one"
+                ? $"{Shown(name)} is not there; a workflow is defined by that file, written by 'dssharness init' where it is one this tool ships ({string.Join(" or ", WorkflowTemplates.ShippedWorkflows)})"
                 : $"{Shown(name)} could not be looked at: {unlooked}"]);
         }
 
@@ -292,6 +293,7 @@ public sealed class WorkflowValidationService(
             Web.Search.WebSearchSources.Of(context.Config, Web.Search.WebSearchKinds.OfThisBuild),
             new AgentSkills(_fileSystem, _platform, context.Layout.RepositoryRoot)));
         problems.AddRange(Files(definition, directory, name, context, context.Config, fetched));
+        problems.AddRange(FlowShards.Problems(definition, context.Config, context.Layout.RepositoryRoot, _fileSystem));
 
         // The key slot's own problems - a name declared twice, a line that defines nothing - are the configuration's,
         // said where the definition is checked; which names it holds is no problem at all, so a machine that only

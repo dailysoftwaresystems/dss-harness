@@ -14,13 +14,20 @@ namespace DssHarness.Core.Testing.Shards;
 /// Which of them alone is run, from one: dealt by counts, which every machine that deals the same tests agrees on.
 /// <see langword="null"/> where every one is.
 /// </param>
-public sealed record ShardSplit(int Shards, int? Shard = null)
+/// <param name="Proves">
+/// Whether the leg's whole command is run once its shards have ended, and they are held to what it ran. Only for a leg
+/// whose invocation says itself how its tests are split (<see cref="Configuration.TestInvocation.Shard"/>).
+/// </param>
+public sealed record ShardSplit(int Shards, int? Shard = null, bool Proves = false)
 {
     /// <summary>The option, and without its dashes the key, that says how many shards a leg's tests run in.</summary>
     public const string ShardsOption = "--shards";
 
     /// <summary>The option that says which shard alone is run.</summary>
     public const string ShardOption = "--shard";
+
+    /// <summary>The option that holds a leg's shards to what its whole command runs.</summary>
+    public const string ProveOption = "--prove-shards";
 
     /// <summary>The option that would give each shard its own instance of its leg's set-ups.</summary>
     public const string IsolatedOption = "--isolated-shards";
@@ -42,16 +49,25 @@ public sealed record ShardSplit(int Shards, int? Shard = null)
     /// <param name="shards">The count given; <see langword="null"/> where none was.</param>
     /// <param name="shard">The one shard given; <see langword="null"/> where none was.</param>
     /// <param name="isolated">Whether each shard's own instances of its leg's set-ups were asked for.</param>
+    /// <param name="proves">Whether the shards are to be held to what the whole command runs.</param>
     /// <exception cref="HarnessException">What was asked is no split, which names what is wrong with it.</exception>
-    public static ShardSplit? Of(int? shards, int? shard, bool isolated)
+    public static ShardSplit? Of(int? shards, int? shard, bool isolated, bool proves = false)
     {
-        if (Problem(shards, shard, isolated) is { } problem)
+        if (Problem(shards, shard, isolated) ?? (proves ? Unprovable(shards, shard) : null) is { } problem)
         {
             throw new HarnessException(HarnessExit.UsageError, problem);
         }
 
-        return shards > ShardDealer.Fewest ? new ShardSplit(shards.Value, shard) : null;
+        return shards > ShardDealer.Fewest ? new ShardSplit(shards.Value, shard, proves) : null;
     }
+
+    /// <summary>Why shards asked for so cannot be held to what the whole command runs: there is one alone, or only one is run here.</summary>
+    private static string? Unprovable(int? shards, int? shard)
+        => shards is null or ShardDealer.Fewest
+            ? $"{ProveOption} holds a leg's shards to what its whole command runs, so it is given only with {ShardsOption}, of 2 or more."
+            : shard is null
+                ? null
+                : $"{ProveOption} needs every shard, so it is not given with {ShardOption}, which runs one alone.";
 
     private static string? Problem(int? shards, int? shard, bool isolated)
     {

@@ -17,12 +17,16 @@ namespace DssHarness.Core.Testing.Shards;
 /// Why they ran one at a time (<see cref="ITestShardStrategy.OneAtATime"/>); <see langword="null"/> where they ran beside
 /// each other, or only one was run here.
 /// </param>
-public sealed record LegShards(int Asked, int? Shard, int Units, IReadOnlyList<LegShard> Ran, string Listing, string? OneAtATime = null)
+/// <param name="Whole">
+/// The leg's whole command, run once they had each passed, for them to be held to what it ran
+/// (<see cref="ShardSplit.Proves"/>); <see langword="null"/> where that was not asked, or one of them did not pass.
+/// </param>
+public sealed record LegShards(int Asked, int? Shard, int Units, IReadOnlyList<LegShard> Ran, string Listing, string? OneAtATime = null, LegWhole? Whole = null)
 {
     /// <summary>
-    /// The split as the leg's line says it: how many shards of how many units, that fewer ran than were asked for, and why
-    /// they ran one at a time where they did; of one shard run alone, what its units were dealt from, which each machine
-    /// that runs another of them says as well.
+    /// The split as the leg's line says it: how many shards of how many units, that fewer ran than were asked for, why
+    /// they ran one at a time where they did, and that they ran what the whole command does where that was shown; of one
+    /// shard run alone, what its units were dealt from, which each machine that runs another of them says as well.
     /// </summary>
     public string Describe()
     {
@@ -36,7 +40,8 @@ public sealed record LegShards(int Asked, int? Shard, int Units, IReadOnlyList<L
         return (Ran.Count < Asked
                 ? $"{ran} of the {Number(Asked)} asked for: its {ReportText.Counted(Units, "unit")} can be dealt to no more"
                 : $"{ran} of {ReportText.Counted(Units, "unit")}")
-            + (OneAtATime is null ? string.Empty : $", one at a time: {OneAtATime}");
+            + (OneAtATime is null ? string.Empty : $", one at a time: {OneAtATime}")
+            + (Whole is { Holds: true } whole ? $", shown to run the {ReportText.Counted(whole.Tests, "test")} the whole command does" : string.Empty);
     }
 
     /// <inheritdoc/>
@@ -47,12 +52,60 @@ public sealed record LegShards(int Asked, int? Shard, int Units, IReadOnlyList<L
             && Units == other.Units
             && string.Equals(Listing, other.Listing, StringComparison.Ordinal)
             && string.Equals(OneAtATime, other.OneAtATime, StringComparison.Ordinal)
+            && Equals(Whole, other.Whole)
             && Ran.SequenceEqual(other.Ran);
 
     /// <inheritdoc/>
     public override int GetHashCode() => HashCode.Combine(Asked, Shard, Units, Ran.Count);
 
     private static string Number(int value) => value.ToString(CultureInfo.InvariantCulture);
+}
+
+/// <summary>A leg's whole command, run once its shards had each passed, for them to be held to what it ran.</summary>
+/// <param name="Tests">How many tests it reported.</param>
+/// <param name="Seconds">How long its runner worked, its wait left out.</param>
+/// <param name="Verdict">What it came to, the shards held to it, as a verdict is shown (<see cref="Verdicts.Display"/>).</param>
+/// <param name="Detail">Why, where they were not shown to run what it does.</param>
+/// <param name="Missed">Every test it reported that the shards did not, not as often, or not as one that ran, by name, in order.</param>
+/// <param name="Added">Every test the shards reported that it did not, so too.</param>
+/// <param name="Phase">Its phase, where it did not pass; <see langword="null"/> where it did, or was not started.</param>
+/// <param name="LogBroughtBack">That phase's log, brought back to this machine from the one that ran the leg, where another did.</param>
+public sealed record LegWhole(
+    int Tests,
+    double Seconds,
+    string Verdict,
+    string? Detail = null,
+    IReadOnlyList<string>? Missed = null,
+    IReadOnlyList<string>? Added = null,
+    string? Phase = null,
+    string? LogBroughtBack = null)
+{
+    /// <summary>What its process's log, after the tests' phase, and its results directory are called.</summary>
+    public const string Name = "whole";
+
+    /// <summary>Whether the shards were shown to run what it does.</summary>
+    public bool Holds => Verdicts.Parse(Verdict) == LegVerdict.Passed;
+
+    /// <summary>It as a line below the ledger's table says it: what it came to and in how long, how many tests it reported, and why it did not pass.</summary>
+    public string Describe()
+        => string.Create(
+            CultureInfo.InvariantCulture,
+            $"{Name}  {Verdict} in {LedgerReport.SaidDuration(TimeSpan.FromSeconds(Seconds))}, {ReportText.Counted(Tests, "test")}{(Detail is null ? string.Empty : $": {Detail}")}");
+
+    /// <inheritdoc/>
+    public bool Equals(LegWhole? other)
+        => other is not null
+            && Tests == other.Tests
+            && Seconds.Equals(other.Seconds)
+            && string.Equals(Verdict, other.Verdict, StringComparison.Ordinal)
+            && string.Equals(Detail, other.Detail, StringComparison.Ordinal)
+            && string.Equals(Phase, other.Phase, StringComparison.Ordinal)
+            && string.Equals(LogBroughtBack, other.LogBroughtBack, StringComparison.Ordinal)
+            && (Missed ?? []).SequenceEqual(other.Missed ?? [], StringComparer.Ordinal)
+            && (Added ?? []).SequenceEqual(other.Added ?? [], StringComparer.Ordinal);
+
+    /// <inheritdoc/>
+    public override int GetHashCode() => HashCode.Combine(Tests, Seconds, Verdict, Detail);
 }
 
 /// <summary>A test a shard reported that it was not dealt.</summary>

@@ -2422,7 +2422,7 @@ public sealed class WorkflowValidatorTests
                 """), TwoModels()!));
 
         Assert.Equal(
-            ["workflow 'flow' step 'idle' makes an agent no reason step works in, which is made for the first model of the default tier, and the configuration names no defaults.agentTier; name the tier there"],
+            ["workflow 'flow' step 'idle' makes an agent no reason step works in, or runs the definition of, which is made for the first model of the default tier, and the configuration names no defaults.agentTier; name the tier there"],
             WorkflowValidator.Validate(Parse("""
                 name: flow
                 advisor:
@@ -2447,7 +2447,7 @@ public sealed class WorkflowValidatorTests
         Assert.Equal(
             [
                 "workflow 'flow' step 'think' names neither a tier nor a model, and defaults.agentTier names 'deep', which tierConfig does not define. Defined: balanced",
-                "workflow 'flow' step 'idle' makes an agent no reason step works in, which is made for the first model of the default tier, and defaults.agentTier names 'deep', which tierConfig does not define. Defined: balanced",
+                "workflow 'flow' step 'idle' makes an agent no reason step works in, or runs the definition of, which is made for the first model of the default tier, and defaults.agentTier names 'deep', which tierConfig does not define. Defined: balanced",
             ],
             WorkflowValidator.Validate(Parse("""
                 name: flow
@@ -2458,13 +2458,49 @@ public sealed class WorkflowValidatorTests
                 steps:
                   - name: think
                     type: reason
-                    agent: agents/worker.md
+                    agent: agents/thinker.md
                     prompt: prompts/think.md
                     outputs: schemas/think.json
                   - name: idle
                     type: create-agent
                     agent: agents/worker.md
                 """), hasCommitTemplate: false, files: null, providers: Providers(agentTier: "deep")));
+    }
+
+    /// <summary>
+    /// An agent no reason step works in is made for the default tier's model, whoever runs its definition. Where that gives
+    /// none, it is made for the model of the first reason step of its own workflow that names the definition, and nothing
+    /// is wrong with the workflow; one that names another, or of another workflow, says none for it.
+    /// </summary>
+    [Fact]
+    public void AnAgentNothingWorksIn_WithNoDefaultTier_IsMadeForTheModelItsDefinitionRunsOn()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: other
+                type: reason
+                agent: agents/other.md
+                tier: balanced
+                prompt: prompts/think.md
+                outputs: schemas/think.json
+              - name: find
+                type: reason
+                agent: agents/worker.md
+                tier: best
+                prompt: prompts/think.md
+                outputs: schemas/think.json
+              - name: idle
+                type: create-agent
+                agent: agents/worker.md
+            """);
+        var called = definition with { Steps = [.. definition.Steps.Select(step => step.Name == "find" ? step with { WorkflowOf = "flow/called" } : step)] };
+
+        string? Of(WorkflowDefinition read, AgentProviders providers) => WorkflowValidator.AgentModels(read, providers).GetValueOrDefault("idle");
+
+        Assert.Equal("glm-5.3", Of(definition, TwoModels()!));
+        Assert.Equal("claude-fable-5-1", Of(definition, TwoModels(agentTier: null)!));
+        Assert.Null(Of(called, TwoModels(agentTier: null)!));
     }
 
     /// <summary>
@@ -2600,11 +2636,11 @@ public sealed class WorkflowValidatorTests
     /// best, GLM's alone on balanced - the configuration's default, so a step that inherits a tier is told from one it
     /// would otherwise run on.
     /// </summary>
-    private static AgentProviders? TwoModels()
+    private static AgentProviders? TwoModels(string? agentTier = "balanced")
     {
         var config = new HarnessConfig
         {
-            Defaults = new HarnessDefaults { AgentTier = "balanced" },
+            Defaults = new HarnessDefaults { AgentTier = agentTier },
             Providers =
             [
                 new()
@@ -3341,6 +3377,46 @@ public sealed class WorkflowValidatorTests
         Assert.Equal(
             [.. expected.Order(StringComparer.Ordinal)],
             [.. problems.Order(StringComparer.Ordinal)]);
+    }
+
+    /// <summary>
+    /// A shard-form step works in an agent it waits for, and takes its leg, its count and its form as expressions: each has
+    /// to read what a step before it, an input or a param gives.
+    /// </summary>
+    [Fact]
+    public void AShardFormStep_WaitsForItsAgent_AndTakesItsKeysAsExpressions()
+    {
+        string[] expected =
+        [
+            "step 'keep' works in the agent 'made' makes, and does not wait for it: name 'made', or a step that depends on it, under dependsOn - a step that works in or on an agent starts once the agent is made",
+            "'keep.leg' reads 'absent.leg', which no step before 'keep', no input and no param provides",
+            "'keep.shards' reads 'absent.shards', which no step before 'keep', no input and no param provides",
+            "'keep.form' reads 'absent.form', which no step before 'keep', no input and no param provides",
+        ];
+
+        Assert.Equal(
+            expected.Order(StringComparer.Ordinal),
+            Problems(
+                """
+                name: default
+                steps:
+                  - name: made
+                    type: create-agent
+                    agent: implementer
+                  - name: keep
+                    type: shard-form
+                    in: made
+                    leg: 'absent.leg'
+                    shards: 'absent.shards'
+                    form: 'absent.form'
+                  - name: known
+                    type: shard-form
+                    in: made
+                    dependsOn: [made]
+                    leg: "'linux'"
+                    shards: '4'
+                    form: 'null'
+                """).Order(StringComparer.Ordinal));
     }
 
     /// <summary>

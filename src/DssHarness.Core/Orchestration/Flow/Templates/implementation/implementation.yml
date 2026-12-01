@@ -21,7 +21,10 @@
 # The item pipeline - an item built in an agent of its own, tested, reviewed, folded and
 # checkpointed - is not written in this file: it is a workflow of its own,
 # item-pipeline/item-pipeline.yml, used by the rounds and by the recovery alike ('use'), each
-# use handing it its prompt, its failure's name and the facts of the run its steps read.
+# use handing it its prompt, its failure's name and the facts of the run its steps read. So is
+# the way a leg's tests are split where nothing says how, shard-tests/shard-tests.yml, which
+# uses the pipeline too: where a test step here is given shards, one is built before any
+# runs, and no later run builds it again.
 name: implementation
 description: From a request to a pull request whose checks are green - triage, a plan that is audited and approved, each work item built in an agent of its own and reviewed, the gate, a self-audit, the handoff, the pull request, and its checks.
 maxReasoningAgents: 4
@@ -131,6 +134,21 @@ steps:
     type: graphify-codebase
     dependsOn: [build]
     onFailure: continue
+  # Each way to split tests that a test step with shards needs and nothing gives: found, built
+  # and shown to hold before any step runs them, one for all the legs that would use it, and
+  # kept in config.json, with the CI job as a matrix, in this run's pull request. None where
+  # no test step says shards, as none here does. Its items are built by the item pipeline,
+  # whose steps go by the graph the codebase step makes.
+  - name: shard-ways
+    dependsOn: [codebase]
+    when: '!empty(orient.unsharded)'
+    forEach: 'orient.unsharded'
+    onFailure: recover
+    use: ./shard-tests/shard-tests.yml
+    with:
+      leg: 'item.leg'
+      shards: 'item.shards'
+      orient: 'orient'
   - name: ci
     type: ci-read
     dependsOn: [orient]
@@ -140,7 +158,7 @@ steps:
     skippable: true
     onFailure: continue
   - name: intake
-    dependsOn: [codebase, ci]
+    dependsOn: [shard-ways, ci]
     gather: [blockers, stops]
     onFailure: recover
     steps:

@@ -24,6 +24,7 @@ using DssHarness.Core.Runs;
 using DssHarness.Core.Secrets;
 using DssHarness.Core.SetUps;
 using DssHarness.Core.Sync;
+using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Tools;
 using DssHarness.Core.Worktrees;
 
@@ -50,11 +51,20 @@ public static partial class HelpTopics
         builder.AppendLine("(texts:, each name a markdown file a prompt reads as {text.<name>}) - and every path");
         builder.AppendLine("the yml names is relative to that directory and stays inside it, as an action's files");
         builder.AppendLine("are relative to its own directory (see 'help runners'). So two workflows never read");
-        builder.AppendLine("each other's files, and a repository can hold as many as it has ways of working. init");
-        builder.AppendLine("writes one - the implementation workflow, from a request to a pull request whose checks are");
-        builder.AppendLine($"green - and declares it in the config it creates. It builds first - a build step, which fails red and");
+        builder.AppendLine("each other's files, and a repository can hold as many as it has ways of working. This tool");
+        builder.AppendLine($"ships two. {UnshardedLegs.Workflow} builds a way to run a leg's tests in shards, where nothing says how");
+        builder.AppendLine("they are split ('help shards'), and does nothing else. The other, which the config init creates");
+        builder.AppendLine("declares, is the implementation workflow, from a request to a pull request whose checks are");
+        builder.AppendLine("green. It builds first - a build step, which fails red and");
         builder.AppendLine("is taken by the recovery and built again - and makes its codebase graph after that build, beside the");
-        builder.AppendLine("CI read, passed over where it cannot be made. Its baseline waits for the approved plan: before any");
+        builder.AppendLine("CI read, passed over where it cannot be made. Where a test step of it has shards - none does until a");
+        builder.AppendLine("repository adds them - and nothing says how to split what it tests (orient.unsharded), it then builds");
+        builder.AppendLine("the way, before it reads its request, by the same steps as the other workflow: an agent finds it, the");
+        builder.AppendLine("item pipeline builds what it needs and makes the CI job of those tests a matrix, and its shard form is");
+        builder.AppendLine("kept, in a commit of its own, only where every leg that would use it was shown to run in its shards");
+        builder.AppendLine("what its whole command runs. Its pull request says so, and no later run builds it again. Where the");
+        builder.AppendLine("agent finds no way, or three of its forms were not shown to hold, a person is asked. Its baseline");
+        builder.AppendLine("waits for the approved plan: before any");
         builder.AppendLine("item is built, it runs the tests the plan names that are there already (planning.check.existingTests)");
         builder.AppendLine("on the code as it is, and is told to each who judges a red test after it - a builder's repair, the");
         builder.AppendLine("recovery's diagnosis and the self-audit - to say where to look: a test red there too has a cause older");
@@ -80,16 +90,18 @@ public static partial class HelpTopics
         builder.AppendLine("file is missing and the definition there does not read, or uses a workflow of the");
         builder.AppendLine("repository's that does not resolve, init refuses (12, naming each problem; 13 where it");
         builder.AppendLine("cannot be read), since which files it names cannot be told; nothing that exists is ever");
-        builder.AppendLine("overwritten, and a config that does not declare it gets none of it. A file such a definition");
+        builder.AppendLine("overwritten, and a config that does not declare it gets none of it; and so it does for");
+        builder.AppendLine($"{UnshardedLegs.Workflow}, where config.json declares that. A file such a definition");
         builder.AppendLine("names that this tool ships elsewhere now - one of the item pipeline's, moved into its own");
         builder.AppendLine("folder - is not brought back, and init says so.");
         builder.AppendLine("The name is the folder's, the file's and the name: key's alike, one word, and a");
         builder.AppendLine("disagreement among the three is refused when the file is read.");
         builder.AppendLine();
-        builder.AppendLine($"'{ToolPackage.Command} {WorkflowExportService.CommandName} <name> --to <dir>' copies a workflow - its yml and every");
-        builder.AppendLine("file it names, and no other - into <dir>/<name>/, a folder of its own that must not be");
+        builder.AppendLine($"'{ToolPackage.Command} {WorkflowExportService.CommandName} <name> --to <dir>' copies a workflow - its yml, every");
+        builder.AppendLine("file it names and each a schema of it takes definitions from, and no other - into");
+        builder.AppendLine("<dir>/<name>/, a folder of its own that must not be");
         builder.AppendLine("there (13 where it is): a declared one once it holds (12 where it does not), byte for");
-        builder.AppendLine($"byte, or, with --shipped, the {WorkflowTemplates.ShippedWorkflowName} workflow as this tool ships it, to make a");
+        builder.AppendLine($"byte, or, with --shipped, one this tool ships ({string.Join(" or ", WorkflowTemplates.ShippedWorkflows)}) as it ships it, to make a");
         builder.AppendLine("version of your own. A file that cannot be written takes back what was written before it, or");
         builder.AppendLine("says why it could not. A used workflow's files go where it sits under the folder, and a");
         builder.AppendLine("workflow that uses one outside its folder, or a remote one, is refused (13), nothing written,");
@@ -189,8 +201,8 @@ public static partial class HelpTopics
         builder.AppendLine("governed by the nearest such use around a step that declares it, in a recovery as anywhere,");
         builder.AppendLine("and a key no such use declares stays the run's, for a use cannot widen a run's limits by");
         builder.AppendLine("declaring nothing. Its maxReasoningAgents, maxParallelProcesses - of which a test step with");
-        builder.AppendLine("shards takes one for each, of those free as it starts and at least one, and any other step");
-        builder.AppendLine("that runs legs one - and maxOpenAgents gate its");
+        builder.AppendLine("shards, as a shard-form step, takes one for each, of those free as it starts and at least");
+        builder.AppendLine("one, and any other step that runs legs one - and maxOpenAgents gate its");
         builder.AppendLine("steps as pools of their own in the place of the run's, counted across every instance of the");
         builder.AppendLine("use; its maxInstances caps the instances its steps open, across every instance of the use");
         builder.AppendLine("and in the place of the run's own cap for them; its maxRetries and backoffSeconds are what");
@@ -355,7 +367,9 @@ public static partial class HelpTopics
             builder,
             "validate-workflow holds a definition to the config.json it is checked under too: a run step whose runner, or a runner "
             + "its run checks name, writes the tree (writesTree) names with in the create-agent step whose worktree it works in, since "
-            + "the run reads its definition in the main tree and folds into it; the agents a run makes, named "
+            + "the run reads its definition in the main tree and folds into it; a workflow with a test step whose shards nothing "
+            + "says how to split ('help shards') has a shard-form step, which keeps a way once it is built - the problem names the "
+            + "legs, and the step to add, as the shipped workflow has it; the agents a run makes, named "
             + $"'{OrchestrationRules.GeneratedAgentPrefix}' and a number that grows to the workflow's maxInstances, fit "
             + "worktrees.maxNameLength; and a commit step gives a value for every variable commit.template requires and none for one "
             + "it does not declare - or, where none is declared, a message and no variables.");
@@ -425,6 +439,9 @@ public static partial class HelpTopics
             + "mutations.registry naming a file in the tree; tests, for each leg that tests, its name, the program, the filter's "
             + "option and the exclusions its test invocation applies on the leg's operating system (exclude, remoteExcludes; where "
             + "ctest is given -LE more than once, a test is left out only where it matches every one); "
+            + "unsharded, each way to split tests ('help shards') that a test step of the run's workflow needs for its shards and "
+            + "nothing gives, as {leg, legs, program, shards}: the first leg asked for that needs it, every leg that would use it, "
+            + "what runs their tests and the most shards any step asks of them; "
             + "dirtyPaths, every path git status names; openAgents, each agent that counts against its run's open-agent limit, of every orchestrator of the "
             + "repository, as {run, agent}; and inFlight, who holds the main tree now, each as a held-now line says it. "
             + "graphify-codebase syncs the run's one codebase graph with the main checkout, reading only what changed, and answers "
@@ -495,7 +512,8 @@ public static partial class HelpTopics
             + "before, records and gates what is still wrong. "
             + "create-agent makes the agent the engine named for it - a<N>, one past the "
             + "highest the run's agent directories and step records hold, never given twice - for the model of the first reason "
-            + "step that works in it, or the default tier's first model where none does, both written to the step's record before "
+            + "step that works in it, or the default tier's first model where none does, or, where there is none, that of the first "
+            + "reason step of its workflow that names the same definition, both written to the step's record before "
             + "the agent is made. Run again, it reads the agent first: none, it is made; whole, it is done; made part way with its "
             + "worktree's commit recorded, its seeding is finished; made part way without it, it is deleted, and closed - its "
             + "removal begun - its removal is finished; that, or deleted, the name is spent and the step fails, its next attempt "
@@ -625,7 +643,19 @@ public static partial class HelpTopics
             + "it sweeps, so other items folding into the main tree never move the bytes under it nor wait for it; an item "
             + "whose ledger holds no commit that was made, and a base that named nothing as the step started, are refused, "
             + "nothing swept; and 'item' is refused where the file is read in a step no forEach holds, a forEach that uses its "
-            + "file among them. Each answers passed, true where every leg passed; "
+            + $"file among them. {WorkflowStepTypes.ShardForm} runs tests as 'test {ShardSplit.ProveOption}' does, to keep a shard form "
+            + "('help shards') that holds. Its leg, its shards and its form are expressions: the leg a way is for, a whole number "
+            + $"from {ShardDealer.Fewest + 1} to {ShardDealer.Most}, and the form, with the keys config.json gives one, but its env as a list of "
+            + "{name, value}. It writes the form, and nothing else, into the config.json of its agent's worktree, for that leg and "
+            + "every other that would use it, builds and tests them all in as many shards as any of them is asked for, and then runs "
+            + "each one's whole command. Where each was shown to run the same tests both ways, the form stays, for a fold to bring; "
+            + "where one was not, or the step ended any other way, the file is put back as it was. What a leg came to decides the "
+            + "step, as of the others. Where each that ran passed and one was not shown to hold, as on a machine whose "
+            + $"{ToolPackage.Command} is an older one, it fails, refused ({HarnessExit.Refused}). So it does where the form is null, or the worktree has no config.json of its own; and where what its keys "
+            + $"yield is no leg that runs tests, no such number, or a form that could not be used, it fails ({HarnessExit.ConfigInvalid}): "
+            + "with nothing written or run. Where its form reads the output of a reason step of its own scope, as a plan check's items "
+            + "may, what it would find wrong with the form goes back to that step's agent, in its own conversation. "
+            + "Each answers passed, true where every leg passed; "
             + "exitCode, the command's; verdicts, each leg's own; red, the red legs alone - a leg that failed, with the phase that "
             + "did not pass, the ledger's line and, in tail, what it printed that its digest does not say, and of a sweep each arm that violated, survived or "
             + "was unattributed, with its arm and its line; runDirectory, null where the run made none; and isolation, what the "
@@ -643,7 +673,9 @@ public static partial class HelpTopics
             + "ended - null only where a host's could not be brought back; the digest of a leg a host ran, made there, travels on "
             + "its line. A red leg whose tests ran in shards ('help shards') also carries, in shards, each of them that did not "
             + "pass: which it is (s2of4), its verdict, why, the units it was dealt and did not report (unreported), the tests "
-            + "it reported and was not dealt (undealt), and its own log. The "
+            + "it reported and was not dealt (undealt), and its own log. Where each of them passed, and the whole command they were "
+            + "held to ran other tests, it carries that instead, in whole: its verdict, why, each test the shards missed (missed) "
+            + "and each they added (added), and its log. The "
             + "ledger's --json keeps the digest typed for a reader "
             + $"that asks, its bounds said - the first {Results.ResultDigest.Bound} diagnostics of each severity, the first "
             + $"{Results.ResultDigest.Bound} failures and the last {Results.ResultDigest.Bound} lines no parser held, the rest "
@@ -937,15 +969,15 @@ public static partial class HelpTopics
             + "config.json that does not hold is refused. A schema may share a definition with the schema files beside it: a "
             + "$ref of the form plan.schema.json#/$defs/workItem names one, and where the schema is read - the check, a run, "
             + "a path typed by it - the definition is taken into the schema's own $defs, so the work-item shape the shipped "
-            + "plan, self-audit and diagnosis schemas hold is one definition among them; a reference nothing beside the schema "
+            + "plan, self-audit, diagnosis and shard builder's schemas hold is one definition among them; a reference nothing beside the schema "
             + "answers is refused where the schema is checked, naming the file. Where config.json declares no workflow there is nothing to check, and it is "
-            + $"refused ({HarnessExit.Refused}), saying that \"workflows\": [\"{WorkflowTemplates.ShippedWorkflowName}\"] declares the one init writes.");
+            + $"refused ({HarnessExit.Refused}), saying that \"workflows\": [\"{WorkflowTemplates.ShippedWorkflowName}\"] declares the implementation workflow, whose files init writes.");
         builder.AppendLine();
         builder.AppendLine("Worked examples, each a whole workflow as a file holds it: the two ways a step is raised");
         builder.AppendLine("by another step's ending - a repair that goes back to what failed, and a check that runs");
         builder.AppendLine("whenever a builder ends - and two loops a repository can build its own work around. Each");
         builder.AppendLine("holds as it is printed, read by the same reader that reads a workflow's own file. Each");
-        builder.AppendLine("names the advisor init writes beside the shipped workflow, as every workflow a run is");
+        builder.AppendLine("names the advisor init writes beside each shipped workflow, as every workflow a run is");
         builder.AppendLine("started of names one: every question its steps raise is recommended before it is asked.");
 
         AppendExample(

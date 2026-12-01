@@ -17,8 +17,9 @@ public sealed record ListedTest(string Name, string Given)
 
 /// <summary>
 /// What a leg's tests are dealt by, and the least of them that is ever chosen: a test for ctest, GoogleTest and Catch2, a
-/// test class for the .NET runners and PHPUnit, a source file for the others. Listed by its runner's strategy
-/// (<see cref="ITestShardStrategy.ListAsync"/>), which alone knows how the runner is given it.
+/// test class for the .NET runners and PHPUnit, whatever its list names one for an invocation that has a form of its own,
+/// a source file for the others. Listed by its runner's strategy (<see cref="ITestShardStrategy.ListAsync"/>), which alone
+/// knows how the runner is given it.
 /// </summary>
 /// <param name="Name">The unit, as a line names it: one of a name in a leg's listing.</param>
 /// <param name="Tests">The tests it holds, each as its runner listed it; none where the runner lists no more than the unit.</param>

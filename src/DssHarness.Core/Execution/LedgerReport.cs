@@ -77,16 +77,18 @@ public sealed record LedgerLine(
 
     /// <summary>
     /// The whole log of each phase the leg did not pass, with that phase, each as it is on this machine: the one that stands
-    /// for the leg first (<see cref="FailingLog"/>), then each other shard's of its tests that did not pass, in order. None
-    /// that is not here.
+    /// for the leg first (<see cref="FailingLog"/>), then each other shard's of its tests that did not pass, in order, and
+    /// their whole command's where they were held to it and it did not pass. None that is not here.
     /// </summary>
     public IReadOnlyList<PhaseLogFile> FailingLogs
         =>
         [
             .. new[] { (Phase: TailPhase, Log: FailingLog) }
                 .Concat((Shards?.Ran ?? [])
-                    .Where(shard => shard.Phase != TailPhase)
-                    .Select(shard => (shard.Phase, Log: HostRunId is not null ? shard.LogBroughtBack : shard.Phase is { } phase ? LogOf(phase) : null)))
+                    .Select(shard => (shard.Phase, shard.LogBroughtBack))
+                    .Append((Shards?.Whole?.Phase, Shards?.Whole?.LogBroughtBack))
+                    .Where(ran => ran.Phase != TailPhase)
+                    .Select(ran => (ran.Phase, Log: HostRunId is not null ? ran.LogBroughtBack : ran.Phase is { } phase ? LogOf(phase) : null)))
                 .Where(failing => failing is { Phase: not null, Log: not null })
                 .Select(failing => new PhaseLogFile(failing.Phase!, failing.Log!)),
         ];
@@ -603,8 +605,8 @@ public sealed class LedgerReport
 
     /// <summary>
     /// Each leg's shards, as a block below the table: how many of how many units under the leg, then each shard with its
-    /// verdict, its time, what it was dealt and why it did not pass, with its whole log where it is on this machine. Its
-    /// leg's own line says what decided the leg.
+    /// verdict, its time, what it was dealt and why it did not pass, with its whole log where it is on this machine, and
+    /// the whole command so where they were held to it. Its leg's own line says what decided the leg.
     /// </summary>
     private IReadOnlyList<string> RenderShards()
     {
@@ -616,13 +618,18 @@ public sealed class LedgerReport
             {
                 rows.Add(string.Empty);
                 rows.Add($"{line.Leg}: {shards.Describe()}");
-                rows.AddRange(shards.Ran.Select(shard => $"  {shard.Describe()}{Whole(line, shard.Phase)}"));
+                rows.AddRange(shards.Ran.Select(shard => $"  {shard.Describe()}{Log(line, shard.Phase)}"));
+
+                if (shards.Whole is { } whole)
+                {
+                    rows.Add($"  {whole.Describe()}{Log(line, whole.Phase)}");
+                }
             }
         }
 
         return rows;
 
-        static string Whole(LedgerLine line, string? phase)
+        static string Log(LedgerLine line, string? phase)
             => line.FailingLogs.FirstOrDefault(log => log.Phase == phase) is { } log ? $", the whole in '{log.File}'" : string.Empty;
     }
 
@@ -1032,7 +1039,8 @@ public sealed class LedgerReport
                 // many units they were dealt and what from, why they ran one at a time where they did, and each that ran -
                 // what it was dealt, its time and verdict, why it did not pass, every unit it did not report whole, every
                 // test it reported and was not dealt, the phase whose log says why, and that log where it was brought back
-                // from the machine that ran the leg.
+                // from the machine that ran the leg. And where they were held to their whole command, what it came to, how
+                // many tests it reported, and each that it or they reported and the other did not.
                 Shards = line.Shards is { } shards
                     ? new
                     {
@@ -1055,6 +1063,19 @@ public sealed class LedgerReport
                             shard.Phase,
                             LogBroughtBack = shard.LogBroughtBack is { } kept ? show(kept) : null,
                         }),
+                        Whole = shards.Whole is { } whole
+                            ? new
+                            {
+                                whole.Tests,
+                                whole.Seconds,
+                                whole.Verdict,
+                                Detail = whole.Detail is null ? null : show(whole.Detail),
+                                whole.Missed,
+                                whole.Added,
+                                whole.Phase,
+                                LogBroughtBack = whole.LogBroughtBack is { } here ? show(here) : null,
+                            }
+                            : null,
                     }
                     : null,
 

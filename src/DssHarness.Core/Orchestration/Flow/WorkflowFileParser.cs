@@ -1412,6 +1412,15 @@ public static class WorkflowFileParser
                 };
                 break;
 
+            case WorkflowStepTypes.ShardForm:
+                step = step with
+                {
+                    Leg = ScalarIn(keys, $"{where}.{ShardFormStepRunner.LegKey}", problems),
+                    ShardsYielded = ScalarIn(keys, $"{where}.{ShardSplit.ShardsKey}", problems),
+                    Form = ScalarIn(keys, $"{where}.{ShardFormStepRunner.FormKey}", problems),
+                };
+                break;
+
             case "create-agent":
                 step = step with
                 {

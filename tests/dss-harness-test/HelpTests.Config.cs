@@ -285,6 +285,8 @@ public sealed partial class HelpTests
             "without its '=' is refused, for given its value apart GoogleTest prints its help, runs",
             "dart test that is declared with a '='.",
             "declares. A workflow's test step gives its filter's units the same way.",
+            "the test invocation's env, and its",
+            "shard form's where its tests are split by one",
             "given - of several filter units, where it is so of every one. With excludeArg '-LE',",
         })
         {
@@ -370,7 +372,7 @@ public sealed partial class HelpTests
             layout.StandardOutput,
             StringComparison.Ordinal);
         Assert.Contains(
-            "each missing file written by init where config.json declares the implementation one",
+            "each missing file of one this tool ships (implementation, shard-tests) written by init where config.json declares it",
             Prose.Words(layout.StandardOutput),
             StringComparison.Ordinal);
 

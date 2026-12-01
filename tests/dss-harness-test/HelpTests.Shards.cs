@@ -1,6 +1,10 @@
+using System.Text.Json;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
@@ -24,14 +28,17 @@ public sealed partial class HelpTests
             "--shards <n>, and shards on a workflow's test step ('help workflows'), split the tests of each leg into n shards, an integer from 1 to 64.",
             "over the leg's one build, its one tree and one instance of each of its set-ups. Absent, or 1, a leg's tests run in one process.",
             "--isolated-shards, and isolatedShards on a step, are reserved beside them alone, and refused: each shard's own set-ups are not supported yet.",
-            "What is dealt is a unit: one test for ctest, GoogleTest and Catch2; one test class for .NET's runners and PHPUnit; and one source file "
-                + "for each of the others, for each project of Playwright's that has it.",
-            "The runners are " + string.Join(' ', TestShardStrategies.All.Select(strategy => strategy.Runner)) + " xUnit v3's own executable is known by",
+            "What is dealt is a unit: one test for ctest, GoogleTest and Catch2; one test class for .NET's runners and PHPUnit; what its list says "
+                + "for a shard form; and one source file for each of the others, for each project of Playwright's that has it.",
+            "What says how they are split is one of " + string.Join(' ', TestShardStrategies.All.Select(strategy => strategy.Runner))
+                + " A shard form is the invocation's own, for any runner, and is asked before every other: see 'A form of its own'. "
+                + "The rest are told by what the invocation runs. xUnit v3's own executable is known by",
             "So are a GoogleTest program, by any option that begins with --gtest_, and a Catch2 one, by a reporter given its own file, as "
                 + "xml::out=r.xml, or by an option such as --rng-seed or --allow-running-no-tests:",
             "dotnet is known by its test command. For the rest, see 'How a runner is started'.",
             "Any other runner is refused, 10, before anything is built. So are one that may be either of two, and a command that could not be split "
                 + "as it stands, naming what to change:",
+            "Where no one of them says how its tests are split, the refusal says how a way is built.",
             "What only a listing of the leg's build can tell fails that leg alone, 20, before any of its tests runs:",
             "So does a listing that says none of the tests it names would run, as ctest says of those that are DISABLED, GoogleTest of those "
                 + "named DISABLED_ where nothing may ask for them, Playwright of those marked to be skipped, and xUnit v3's own runner of those "
@@ -68,6 +75,27 @@ public sealed partial class HelpTests
             "so the shard is red, naming the test it wanted: run those without shards.",
             "What else a command writes, as coverage, each shard writes where its args say.",
             "anywhere else, one shard's takes the place of another's. A least coverage is asked of each shard alone.",
+            "An invocation whose test section has a shard says itself how its tests are split, in its runner's own terms, and is split by that and "
+                + "by nothing else. Nobody needs to write one.",
+            $"and the workflow {UnshardedLegs.Workflow} builds one for a leg, and does nothing else ('help workflows'): dssharness run-orchestrator "
+                + $"{UnshardedLegs.Workflow} --input {UnshardedLegs.LegInput}=<leg> --input {UnshardedLegs.ShardsInput}=<n>",
+            "Each writes it once it was shown to hold, as below, on every leg that would use it: each that takes the same test settings, with the "
+                + "same runner, args and working directory, on a system of one it was built for.",
+            "A line is one test, by the name its report gives it; or its unit's name, a tab and that name. Nothing is filled in here",
+            $"{{{ConfiguredShardStrategy.UnitsName}}} is the path of a file that holds the names of the shard's units, one to a line; "
+                + $"{{{ConfiguredShardStrategy.ShardName}}} is which shard it is, from 1; and {{{ConfiguredShardStrategy.ShardsName}}} how many there are",
+            "list is always given. {units} is in run or in env; and {resultsDir} in args, in report, or in a value of env that does not hold {units}. "
+                + "What names anything else is refused as config.json is read; a brace that is meant is written twice. A system's own form takes the "
+                + "place of the shared one whole.",
+            "A test whose name is in two units fails its leg, for no report would say whose ran.",
+            "Nothing in an ordinary run shows that the list names every test: what it leaves out is run by no shard, and no shard is red for it.",
+            "and --prove-shards holds the shards to the whole command. Use it again whenever the runner, or what lists its tests, changes.",
+            "Once every shard passed, it runs the leg's whole command - with report, and each value of env that does not hold {units} - in one "
+                + "process more, on all of the leg's cores, which takes a process slot as a shard does.",
+            "each they missed is named, and each they added. It is red too where there are fewer units than the shards asked for, and tests enough "
+                + "for them all: its list must name smaller units.",
+            "--prove-shards needs --shards of 2 or more, all of them run here, and a form on each leg: it is refused, 10, with --shard, and for a "
+                + "leg that has none,",
             $"kept for each leg in {TestCosts.FileName} beside the tree's runs; one never timed weighs by how many tests it names, a theory one however many rows it has.",
             "Only Playwright says the tests of a file, so the others' files that were never timed weigh alike.",
             "A leg whose units fill fewer shards than were asked for runs one shard for each, and its line says so.",
@@ -86,9 +114,12 @@ public sealed partial class HelpTests
             "need not match successPattern where another of the leg's does, or where --shard runs one shard alone.",
             "A shard its machine did not take never hides one that is red: the leg is red, and says both.",
             "one phase, as long as at least one of their processes ran; and one digest, each failure in it naming its shard.",
-            "from before the listing until the last shard ends, and its set-ups come up once.",
-            "the units a shard did not report (unreported) and the tests it was not dealt (undealt).",
-            "the log of every red shard is brought back from a host that ran its leg.",
+            "The whole command its shards are held to is in that verdict, that time and that digest, and not in that count,",
+            "from before the listing until the last process has ended, and its set-ups come up once.",
+            $"and so for the whole command its shards were held to, as {LegWhole.Name}, with the number of its tests.",
+            "--json also has every unit a shard did not report (unreported), every test it was not dealt (undealt), and every test whole has that "
+                + "the shards did not run as it did (missed) and the reverse (added).",
+            "the log of every red shard, and of a red whole command, is brought back from a host that ran its leg.",
             "Each shard is a unit of the process class of its machine's dispatch queue ('help admission'), whether or not the machine declares admission:",
             $"There are as many as processes says ({AdmissionSettings.MachinesProcessors} where nothing says).",
             "A shard holds its slot only while its processes work, and gives it back however they end;",
@@ -107,12 +138,13 @@ public sealed partial class HelpTests
                 + "It holds them until the last process of the leg's shards has ended, which it is told.",
             "it holds them until what runs the leg there has ended, and says that it waits for that. An ssh host gives the shards of the legs "
                 + "sent to it its own slots.",
-            "A workflow's test step takes one of its run's maxParallelProcesses for each shard, of those free as it starts, and always at least one. "
+            $"A workflow's test step, as its {WorkflowStepTypes.ShardForm} step, takes one of its run's maxParallelProcesses for each shard, "
+                + "of those free as it starts, and always at least one. "
                 + "Its legs together run no more shards at once than it took, wherever they run: where the run has one, as it has unless it says more, "
                 + "they run one shard at a time between them all.",
             "One in a WSL distribution or on an ssh host asks for its turns together, once its shards are ready, and holds them until the last has "
                 + "ended: one that it waits for, and each other that is free, up to an equal share of them for each of the run's legs.",
-            "validate-workflow names each step that asks for more shards than its maxParallelProcesses.",
+            "validate-workflow names each test step that asks for more shards than its maxParallelProcesses.",
             "The cores a leg's tests are given are divided between the shards that may run at once, and each is given at least one.",
         ])
         {
@@ -121,12 +153,27 @@ public sealed partial class HelpTests
 
         Assert.Contains($"results/test/{LegShard.NameOf(1, 4)}/ its reports", text, StringComparison.Ordinal);
         Assert.Contains($"test.{ShardedTests.Listing}.log the listing;", text, StringComparison.Ordinal);
+        Assert.Contains($"test.{LegWhole.Name}.log the whole command the shards were held to results/test/{LegWhole.Name}/ its reports", text, StringComparison.Ordinal);
+
+        // The form it shows holds, with each key one has.
+        var shown = HelpText.Of(topic).StandardOutput;
+        var form = JsonSerializer.Deserialize<ShardForm>(
+            shown[shown.IndexOf('{', shown.IndexOf("\"shard\": {", StringComparison.Ordinal))..shown.IndexOf("  list    follows", StringComparison.Ordinal)],
+            JsonConfigOptions.Default)!;
+
+        Assert.DoesNotContain(typeof(ShardForm).GetProperties(), key => key.GetValue(form) is null);
+        Assert.Empty(ConfiguredShardStrategy.Misread(
+            TestInvocationResolver.InvocationFor(new TestConfig { All = new TestInvocation { Runner = "ownrunner", SuccessPattern = "ok", Shard = form } }, PlatformNames.Linux)));
+        Assert.All(
+            typeof(ShardForm).GetProperties(),
+            key => Assert.Contains($"\n  {JsonConfigOptions.Default.PropertyNamingPolicy!.ConvertName(key.Name),-8}", shown, StringComparison.Ordinal));
     }
 
     /// <summary>
     /// The README, the architecture document and the workflows topic say what shards do where each speaks of it, as the
     /// code has it: what a workflow's step takes of its run, what a red leg's entry holds, who asks the queue, what each
-    /// runner's tests are listed and given by, and why nothing waits for ever.
+    /// runner's tests are listed and given by, and why nothing waits for ever. So do they, and the config topic, of a form
+    /// of its own: what it says, what shows that it holds, and how it comes to be.
     /// </summary>
     [Fact]
     public void TheReadmeTheArchitectureAndTheWorkflowsTopic_SayWhatShardsDo()
@@ -134,10 +181,45 @@ public sealed partial class HelpTests
         var readme = Prose.Document("README.md");
         var architecture = Prose.Document("docs", "architecture.md");
         var workflows = Prose.Words(HelpText.Of("workflows").StandardOutput);
+        var config = Prose.Words(HelpText.Of("config").StandardOutput);
 
         foreach (var (text, said) in ((string, string)[])
         [
-            (readme, "[--shards n [--shard i]]"),
+            (config, "A test invocation's shard says how its tests are split into shards, for a runner whose tests nothing else says how to split: "
+                + "its list, run, env and report, in that runner's own terms ('dssharness help shards'). Nobody needs to write it."),
+            (config, "It is the one key of this file that a workflow's run writes, and only once every leg that would use it was shown to run in "
+                + "its shards what its whole command runs."),
+            (config, "which nothing but a test invocation's args, results and shard form may name,"),
+            (readme, "A test invocation's `shard` form says how its tests are split, in its runner's own terms:"),
+            (readme, "and the engine writes the form, the one key of `config.json` a run writes."),
+            (readme, $"`dssharness run-orchestrator {UnshardedLegs.Workflow} --input {UnshardedLegs.LegInput}=<leg> --input {UnshardedLegs.ShardsInput}=<n>`."),
+            (readme, "Nothing in an ordinary run shows that a form's list names every test: one it leaves out runs in no shard, and none is red for it."),
+            (readme, "a leg is red where the two did not run the same tests, each as often and each as one that ran or did not, naming each."),
+            (readme, "one whose `shards` nothing says how to split, in a workflow with no `shard-form` step to keep a way, does not hold, and the problem gives the step to add"),
+            (readme, "This tool ships two: the implementation workflow, which the config `init` creates declares, and `shard-tests`,"),
+            (readme, "used by its rounds, by its recovery and by the workflow that builds a way to split tests,"),
+            (readme, "each way to split tests that its workflow's `test` steps need for their `shards` and nothing gives (`unsharded`),"),
+            (readme, "`shard-form`, a leg step too, which writes a shard form, and nothing else, into the `config.json` of the agent's worktree its `in` names,"),
+            (readme, "or, where each of them passed and the whole command they were held to ran other tests, that as `whole`,"),
+            (workflows, "a workflow with a test step whose shards nothing says how to split ('help shards') has a shard-form step, which keeps a way once "
+                + "it is built - the problem names the legs, and the step to add, as the shipped workflow has it;"),
+            (workflows, "unsharded, each way to split tests ('help shards') that a test step of the run's workflow needs for its shards and nothing gives, "
+                + "as {leg, legs, program, shards}: the first leg asked for that needs it, every leg that would use it, what runs their tests and the "
+                + "most shards any step asks of them;"),
+            (architecture, "each test it chooses on a line, by the name its report gives it, or by its unit, a tab and that name."),
+            (architecture, "A form they know nothing of, and a test its list leaves out is in no shard, while every shard passes."),
+            (architecture, "units so large would let a form that splits nothing pass for one that does."),
+            (architecture, "What the whole command came to is a part of the leg's verdict, its time and its digest as each shard is (`TestsRan`), and no part of its count."),
+            (architecture, "and never in the one all systems share: a leg on a system it was not tried on would read that."),
+            (architecture, "so no leg runs by a form it was not shown to hold on, and one that cannot be run keeps it from being kept."),
+            (architecture, "It is the one key of the configuration a run writes, and only its own text of the file changes (`ConfigText`)."),
+            (architecture, "for an agent may write nothing that says what runs (`AgentPolicy.WorktreePolicyWrites`)."),
+            (architecture, "The file that is folded is the one it was tried in:"),
+            (architecture, "a check in a loop whose items are read so opens a round of the run (`FlowUpdateGates.RoundOpenedBy`),"),
+            (architecture, "answers such a result itself, refused and with its legs, where none failed and its form was not shown to hold,"),
+            (architecture, "and the problem gives the step to add (`FlowShards.WaysStep`), which a test holds to the shipped one."),
+            (architecture, "This tool ships two (`WorkflowTemplates.ShippedWorkflows`),"),
+            (readme, "[--shards n [--shard i]] [--prove-shards]"),
             (readme, "`--shards` runs each leg's tests in that many processes at once, 1 to 64, and `--shard` that one of them alone"),
             (readme, "Heavy legs and shards are each granted their class's slots by deficit round-robin over their tenants"),
             (readme, "The agent class is shown with its capacity, and asked by no unit yet."),
@@ -158,10 +240,10 @@ public sealed partial class HelpTests
             (readme, "so those can overlap across shards. Run `dssharness help shards` for the rules."),
             (readme, "one names each `test` step that asks for more `shards` than the `maxParallelProcesses` it counts against"),
             (readme, "what it did not report (`unreported`), what it reported and was not dealt (`undealt`) and its own log"),
-            (readme, "`maxParallelProcesses` - of which a `test` step with `shards` takes one for each, of those free as it starts and at least one"),
+            (readme, "`maxParallelProcesses` - of which a `test` step with `shards`, as a `shard-form` step, takes one for each, of those free as it starts and at least one"),
             (readme, "for a leg whose tests ran in shards each of them that did not pass, as `shards`"),
             (readme, "each red leg's failing log, and each of its red shards', in the step's directory"),
-            (workflows, "maxParallelProcesses - of which a test step with shards takes one for each, of those free as it starts and at least one, and any other step that runs legs one -"),
+            (workflows, "maxParallelProcesses - of which a test step with shards, as a shard-form step, takes one for each, of those free as it starts and at least one, and any other step that runs legs one -"),
             (workflows, "and each test step that asks for more shards than the maxParallelProcesses it counts against."),
             (workflows, "A red leg whose tests ran in shards ('help shards') also carries, in shards, each of them that did not pass: which it is (s2of4), its verdict, why, the units it was dealt and did not report (unreported), the tests it reported and was not dealt (undealt), and its own log."),
             (workflows, "the log of each red leg's phase that did not pass, and of each of its shards that did not, whole"),
@@ -176,8 +258,9 @@ public sealed partial class HelpTests
             (architecture, "is read as names and never counted."),
             (architecture, "An application that lists another number than `dotnet test` shows of it is refused"),
             (architecture, "by class, else by method, where each of them takes that as xUnit v3 does,"),
-            (architecture, "Tests that two strategies would serve are refused, naming both."),
-            (architecture, "ctest and the .NET runners were measured. Every other strategy is written from its runner's documentation and source, and says so:"),
+            (architecture, "Tests that two strategies would serve are refused, naming both; an invocation that has a form of its own is served by that alone, "
+                + "whatever its runner may be taken for (`TestShardStrategies.Serving`, below)."),
+            (architecture, "ctest and the .NET runners were measured. Every other runner's strategy is written from its documentation and source, and says so:"),
             (architecture, "one that lists nothing read it, and is given each shard's names in such a file."),
             (architecture, "so a shard's tests are given in an `--input-file`, any of whose lines chooses,"),
             (architecture, "so the version is asked first, and an older one is refused."),

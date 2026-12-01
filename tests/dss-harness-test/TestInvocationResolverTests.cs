@@ -181,6 +181,26 @@ public sealed class TestInvocationResolverTests
         Assert.Equal(1024, TestInvocationResolver.Resolve(capped, PlatformNames.Linux).KeepOnFailureCapBytes);
     }
 
+    /// <summary>
+    /// A system's own shard form replaces the shared one whole, so that neither is ever half of each; and a system that
+    /// declares none is split by the shared one.
+    /// </summary>
+    [Fact]
+    public void ASystemsOwnShardForm_ReplacesTheSharedOneWhole()
+    {
+        var (shared, own) = (new ShardForm { List = ["--list"], Run = ["{units}"], Report = ["{resultsDir}"] }, new ShardForm { List = ["/list"] });
+        var settings = new TestConfig
+        {
+            All = new TestInvocation { Runner = "mytool", SuccessPattern = "tests passed", Shard = shared },
+            Windows = new TestInvocation { Shard = own },
+            Linux = new TestInvocation { Runner = "./mytool" },
+        };
+
+        Assert.Same(own, TestInvocationResolver.Resolve(settings, PlatformNames.Windows).Shard);
+        Assert.Same(shared, TestInvocationResolver.Resolve(settings, PlatformNames.Linux).Shard);
+        Assert.Same(shared, TestInvocationResolver.Resolve(settings, PlatformNames.MacOs).Shard);
+    }
+
     [Fact]
     public void AProjectsTestSettings_ApplyWhenTheLegDeclaresNone()
     {
