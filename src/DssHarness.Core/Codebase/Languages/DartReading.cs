@@ -2393,13 +2393,14 @@ internal sealed class DartReading
     /// <summary>
     /// Whether the name at <paramref name="at"/> - alone, or the last of a chain of members, a cascade's section's among
     /// them - is written: an assignment or a compound one after it, an increment or a decrement after it or before the
-    /// chain. The chain is read back only from its last name, so each is read once.
+    /// chain. The chain is read back only from its last name, so each is read once. A comparison is no write: the
+    /// operator is read as Dart reads it, the longest one written (<see cref="OperatorAt"/>), so <c>==</c> is not <c>=</c>.
     /// </summary>
     private static bool IsWritten(ScannedText scan, int at)
     {
         var next = scan.Next(at);
 
-        if (next >= 0 && next < scan.Count && Writes.Contains(scan.Text(next)))
+        if (Writes.Contains(OperatorAt(scan, next)))
         {
             return true;
         }
@@ -2416,8 +2417,63 @@ internal sealed class DartReading
             first = name;
         }
 
-        var before = scan.Previous(first);
-        return before >= 0 && (scan.Is(before, "++") || scan.Is(before, "--"));
+        return IsIncrementBefore(scan, scan.Previous(first));
+    }
+
+    /// <summary>
+    /// The operator that begins at the token <paramref name="at"/>, as Dart reads it - the longest one of the punctuation
+    /// written there without a space (<c>+=</c>, <c>==</c>, <c>~/=</c>, <c>&gt;&gt;&gt;=</c>), which the lexer gives a
+    /// character at a time, as a <c>&gt;</c> may close type arguments; empty where no punctuation begins there. At most
+    /// <see cref="LongestOperator"/> characters are read.
+    /// </summary>
+    private static string OperatorAt(ScannedText scan, int at)
+    {
+        if (at < 0 || at >= scan.Count || scan[at].Kind != ScanTokenKind.Punctuation)
+        {
+            return string.Empty;
+        }
+
+        var first = scan.Text(at);
+        var written = first;
+
+        for (var next = scan.Next(at); written.Length < LongestOperator && next < scan.Count && scan[next].Kind == ScanTokenKind.Punctuation
+            && scan[next].Start == scan[scan.Previous(next)].End; next = scan.Next(next))
+        {
+            written += scan.Text(next);
+        }
+
+        for (var length = Math.Min(written.Length, LongestOperator); length > first.Length; length--)
+        {
+            if (Operators.Contains(written[..length]))
+            {
+                return written[..length];
+            }
+        }
+
+        return first;
+    }
+
+    /// <summary>
+    /// Whether the token at <paramref name="before"/> ends an increment or a decrement written before what follows it:
+    /// a <c>+</c> or a <c>-</c> that is the second of a pair, as Dart pairs a run of them written without a space from
+    /// its first (<c>a+++b</c> is <c>a++ + b</c>).
+    /// </summary>
+    private static bool IsIncrementBefore(ScannedText scan, int before)
+    {
+        if (before < 0 || !(scan.Is(before, "+") || scan.Is(before, "-")))
+        {
+            return false;
+        }
+
+        var sign = scan.Text(before);
+        var run = 1;
+
+        for (var index = before; scan.Previous(index) is var previous and >= 0 && scan.Is(previous, sign) && scan[previous].End == scan[index].Start; index = previous)
+        {
+            run++;
+        }
+
+        return run % 2 == 0;
     }
 
     /// <summary>Whether the name at <paramref name="at"/>, a colon after it, is a map's key - <c>{kRed: 1}</c> - an entry's first, of a brace that is a collection's.</summary>
@@ -2516,6 +2572,12 @@ internal sealed class DartReading
 
     /// <summary>The operators that write the name before them, as a setter of it is run: an assignment, a compound one, an increment and a decrement.</summary>
     private static readonly HashSet<string> Writes = new(StringComparer.Ordinal) { "=", "+=", "-=", "*=", "/=", "~/=", "%=", "<<=", ">>=", ">>>=", "&=", "^=", "|=", "??=", "++", "--" };
+
+    /// <summary>Dart's operators of more than one character - the writes and the rest - by which <see cref="OperatorAt"/> reads the longest one written.</summary>
+    private static readonly HashSet<string> Operators = new([.. Writes, "==", "!=", "<=", ">=", "&&", "||", "~/", "<<", ">>", ">>>", "??", "=>", "?.", "..", "?..", "...", "...?"], StringComparer.Ordinal);
+
+    /// <summary>The length of Dart's longest operator, <c>&gt;&gt;&gt;=</c>.</summary>
+    private const int LongestOperator = 4;
 
     /// <summary>
     /// The first <c>..</c> or <c>?..</c> of the cascade the one at <paramref name="cascade"/> is a section of: back over

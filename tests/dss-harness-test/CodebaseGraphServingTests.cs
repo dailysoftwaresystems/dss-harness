@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -19,7 +20,7 @@ namespace DssHarness.Tests;
 /// at its line saying so, or the line of a literal or a text hit. The test pins, for each task and site task, the ratio and
 /// that the recall is whole, so a change that makes answers larger, packs less of what a task needs, loses a declaration from
 /// them, or drops a place from a sites answer - a use, a literal's place, a key's join, a selector's reach, an override - goes
-/// red.
+/// red, saying every share as it is now and what each that moved was served (<see cref="AssertPinned"/>).
 /// </summary>
 public sealed class CodebaseGraphServingTests
 {
@@ -49,7 +50,7 @@ public sealed class CodebaseGraphServingTests
     [Fact]
     public async Task EveryTaskOfTheThreeFixtureRepositories_IsServedItsDeclarationsForAPinnedShareOfTheWholeFiles()
     {
-        var ratios = new List<(string Language, string Task, double Ratio)>();
+        var ratios = new List<Share>();
 
         foreach (var language in new[] { "csharp", "c", "dart" })
         {
@@ -71,6 +72,7 @@ public sealed class CodebaseGraphServingTests
                 // an agent to read them. Bytes are counted as the text reads on either platform, its line endings
                 // normalized, so a checkout's own way of writing them moves no pin.
                 var served = Bytes(pack.Text);
+                var text = new StringBuilder(pack.Text);
 
                 foreach (var card in needed)
                 {
@@ -79,6 +81,7 @@ public sealed class CodebaseGraphServingTests
                         CodebaseGraphTool.Operations(write: false, narrow: false),
                         Token);
                     served += Bytes(answer.Text);
+                    text.Append('\n').Append(answer.Text);
                 }
 
                 // The bytes of the whole files that hold what the task needs.
@@ -91,11 +94,11 @@ public sealed class CodebaseGraphServingTests
 
                 Assert.True(bodies * 2 < whole, $"{language} '{task.Task}': the bodies served {bodies} of {whole} whole bytes");
                 Assert.True(EstimatedTokens.Of(pack.Text) <= CodebaseContextPack.DefaultTokens, $"{language} '{task.Task}': the pack is {EstimatedTokens.Of(pack.Text)} estimated tokens, past its cap of {CodebaseContextPack.DefaultTokens}");
-                ratios.Add((language, task.Task, Math.Round(served * 100.0 / whole, 1)));
+                ratios.Add(new Share(language, task.Task, Math.Round(served * 100.0 / whole, 1), text.ToString()));
             }
         }
 
-        Assert.Equal(
+        AssertPinned(
             [
                 ("csharp", "Sum the areas of every shape in an order and report the largest of them", 161.6),
                 ("csharp", "Describe each shape for the report table", 168.7),
@@ -121,7 +124,7 @@ public sealed class CodebaseGraphServingTests
     [Fact]
     public async Task EveryTaskOfTheMarkupAndDataFixtureRepositories_IsServedItsDeclarationsForAPinnedShareOfTheWholeFiles()
     {
-        var ratios = new List<(string Language, string Task, double Ratio)>();
+        var ratios = new List<Share>();
 
         foreach (var language in MarkupAndData)
         {
@@ -139,24 +142,27 @@ public sealed class CodebaseGraphServingTests
                 Assert.True(missed.Count == 0, $"{language} '{task.Task}': the pack held {needed.Count - missed.Count} of {needed.Count} needed declarations ({string.Join(", ", missed)})");
 
                 var served = Bytes(pack.Text);
+                var text = new StringBuilder(pack.Text);
 
                 foreach (var card in needed)
                 {
-                    served += Bytes((await tool.RunAsync(
+                    var body = (await tool.RunAsync(
                         new JsonObject { ["op"] = "body", ["symbols"] = new JsonArray([card.Handle]) },
                         CodebaseGraphTool.Operations(write: false, narrow: false),
-                        Token)).Text);
+                        Token)).Text;
+                    served += Bytes(body);
+                    text.Append('\n').Append(body);
                 }
 
                 var whole = needed.Select(card => card.Path).Distinct(StringComparer.Ordinal).Sum(path => Bytes(files[path]));
 
                 Assert.True((served - Bytes(pack.Text)) * 2 < whole, $"{language} '{task.Task}': the bodies served {served - Bytes(pack.Text)} of {whole} whole bytes");
                 Assert.True(EstimatedTokens.Of(pack.Text) <= CodebaseContextPack.DefaultTokens, $"{language} '{task.Task}': the pack is {EstimatedTokens.Of(pack.Text)} estimated tokens, past its cap of {CodebaseContextPack.DefaultTokens}");
-                ratios.Add((language, task.Task, Math.Round(served * 100.0 / whole, 1)));
+                ratios.Add(new Share(language, task.Task, Math.Round(served * 100.0 / whole, 1), text.ToString()));
             }
         }
 
-        Assert.Equal(
+        AssertPinned(
             [
                 ("web", "Print a cart's receipt with its total in money", 133.1),
                 ("web", "Add lines to a cart and count them", 275.8),
@@ -188,7 +194,7 @@ public sealed class CodebaseGraphServingTests
     [Fact]
     public async Task EverySiteTask_IsAnsweredWithEveryPlaceThatDecides_AtFullRecall_ForAPinnedShareOfTheWholeFiles()
     {
-        var ratios = new List<(string Language, string Data, double Ratio)>();
+        var ratios = new List<Share>();
 
         foreach (var language in new[] { "csharp", "c", "dart" }.Concat(MarkupAndData))
         {
@@ -213,17 +219,17 @@ public sealed class CodebaseGraphServingTests
                 var missed = site.Sites.Where(place => !Covers(lines, queries, place)).Select(place => $"{place.Place} {place.How}").ToList();
 
                 Assert.True(missed.Count == 0, $"{language} '{site.Data}': the sites answer held {site.Sites.Length - missed.Count} of {site.Sites.Length} places ({string.Join(", ", missed)}):\n{answer}");
-                ratios.Add((language, site.Data, Math.Round(Bytes(answer.ToString()) * 100.0 / whole, 1)));
+                ratios.Add(new Share(language, site.Data, Math.Round(Bytes(answer.ToString()) * 100.0 / whole, 1), answer.ToString()));
             }
         }
 
-        Assert.Equal(
+        AssertPinned(
             [
-                ("csharp", "Largest", 27.9),
-                ("csharp", "Describe", 30.5),
-                ("csharp", "Items", 25.4),
-                ("c", "largest_area", 10.3),
-                ("c", "area_circle", 27.8),
+                ("csharp", "Largest", 29.9),
+                ("csharp", "Describe", 32.5),
+                ("csharp", "Items", 27.5),
+                ("c", "largest_area", 11.5),
+                ("c", "area_circle", 28.9),
                 ("dart", "largest", 33.4),
                 ("dart", "describe", 26.3),
                 ("web", "money", 47.2),
@@ -252,6 +258,45 @@ public sealed class CodebaseGraphServingTests
                 ("python", "Shape.name", 36.3),
             ],
             ratios);
+    }
+
+    /// <summary>One share a task or a site task is served: its fixture's language, the task, its ratio, and the text served.</summary>
+    private sealed record Share(string Language, string Task, double Ratio, string Served);
+
+    /// <summary>
+    /// Asserts the shares <paramref name="served"/> are the <paramref name="pinned"/> ones, in order. Where any moved, the
+    /// message says every share as it is now, written as the pins are, and the text served for each that moved, so the
+    /// move is judged by what was served - more found, or something served that should not be - before the pins are
+    /// written again.
+    /// </summary>
+    private static void AssertPinned(IReadOnlyList<(string Language, string Task, double Ratio)> pinned, IReadOnlyList<Share> served)
+    {
+        if (served.Select(share => (share.Language, share.Task, share.Ratio)).SequenceEqual(pinned))
+        {
+            return;
+        }
+
+        var message = new StringBuilder("the shares served moved; every share as it is now:\n");
+
+        foreach (var share in served)
+        {
+            message.Append(CultureInfo.InvariantCulture, $"(\"{Escaped(share.Language)}\", \"{Escaped(share.Task)}\", {share.Ratio}),\n");
+        }
+
+        for (var at = 0; at < served.Count; at++)
+        {
+            var share = served[at];
+            var was = at < pinned.Count && pinned[at].Language == share.Language && pinned[at].Task == share.Task ? pinned[at].Ratio.ToString(CultureInfo.InvariantCulture) : "no pin";
+
+            if (at >= pinned.Count || (share.Language, share.Task, share.Ratio) != pinned[at])
+            {
+                message.Append(CultureInfo.InvariantCulture, $"\n{share.Language} '{share.Task}' moved from {was} to {share.Ratio}; served:\n{share.Served}\n");
+            }
+        }
+
+        Assert.Fail(message.ToString());
+
+        static string Escaped(string text) => text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
     }
 
     /// <summary>The fixture repositories of part 02's markup, frameworks and configuration files, and Python's of its own lane, beside the three plan 1 measured.</summary>

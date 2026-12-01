@@ -505,7 +505,8 @@ public sealed class DartAffectedTests
     /// A name written - an assignment, a compound one, an increment before it or after it, a cascade's section - is its
     /// setter's use too (<c>count=</c>), of the same receiver, beside the use of its name a getter answers, and so is a
     /// top-level one: what a setter does is reached from the code that writes it. A read, a comparison and a name a chain
-    /// goes on past write nothing.
+    /// goes on past write nothing, and an operator is read as Dart reads it, the longest one written without a space
+    /// (<c>count+++size</c> increments <c>count</c>, not <c>size</c>, and <c>count - -1</c> decrements nothing).
     /// </summary>
     [Fact]
     public void AWrite_IsItsSettersUse()
@@ -521,6 +522,9 @@ public sealed class DartAffectedTests
               print(cart.count);
               if (cart.count == 1) {}
               ++shop.cart.count;
+              print(cart.count+++size);
+              cart.count~/=2;
+              print(cart.count - -1);
             }
             """);
 
@@ -529,6 +533,8 @@ public sealed class DartAffectedTests
                 ("count", 2, "type Cart"), ("count=", 2, "type Cart"), ("count", 3, "type Cart"), ("count=", 3, "type Cart"), ("count", 4, "type Cart"), ("count=", 4, "type Cart"),
                 ("count", 5, "type Cart"), ("count=", 5, "type Cart"), ("count", 6, "type Cart"), ("count=", 6, "type Cart"), ("total", 7, ""), ("total=", 7, ""),
                 ("count", 8, "type Cart"), ("count", 9, "type Cart"), ("shop", 10, ""), ("cart", 10, "value shop"), ("count", 10, "value shop.cart"), ("count=", 10, "value shop.cart"),
+                ("count", 11, "type Cart"), ("count=", 11, "type Cart"), ("size", 11, ""), ("count", 12, "type Cart"), ("count=", 12, "type Cart"),
+                ("count", 13, "type Cart"),
             ],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.Name, reference.Line, $"{reference.Qualifier?.Kind} {extract.Written(reference.Qualifier)}".Trim())));
     }

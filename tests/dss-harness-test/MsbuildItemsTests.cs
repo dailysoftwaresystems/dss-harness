@@ -466,7 +466,8 @@ public sealed class MsbuildItemsTests
 
     /// <summary>
     /// Every type's items are files but a reference's, a package's and the SDK's own that name something else, and a
-    /// directory is none: code below the project is there already, unless it is copied, and what the build makes
+    /// directory is none: code below the project is there already, unless it is copied, one from outside it is seen by
+    /// its name alone in a project that takes in no SDK, as MSBuild places such a file, and what the build makes
     /// something of is also what the project is built with, where it is named by its path - as an assembly is that a
     /// reference takes by its path - but never what it only carries along, or only checks code by.
     /// </summary>
@@ -496,7 +497,7 @@ public sealed class MsbuildItemsTests
             """;
 
         Assert.Equal(
-            ["4: ../Shared/**/*.cs", "5: Copied.cs copied", "6: a.proto", "7: b.txt", "7: c/*.txt built", "8: d.svg", "9: Assets/**", "19: x.editorconfig"],
+            ["4: ../Shared/**/*.cs -> {name}{ext}", "5: Copied.cs copied", "6: a.proto", "7: b.txt", "7: c/*.txt built", "8: d.svg", "9: Assets/**", "19: x.editorconfig"],
             Items(Text));
         Assert.Equal(["14: ../lib/Lib.dll", "15: ../lib/Other.dll", "6: a.proto", "7: b.txt"], Imports(Text));
     }

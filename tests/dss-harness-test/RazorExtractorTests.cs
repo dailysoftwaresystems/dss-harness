@@ -567,7 +567,8 @@ public sealed class RazorExtractorTests : CodeGraphExtractorContractTests<RazorE
     /// A statement's continuations - an <c>else if</c>, a <c>catch</c> - are read with it, written with no <c>@</c> as
     /// Razor writes them, so what their heads declare is theirs: a pattern's variable, a catch's, and a local a body
     /// declares with no <c>@{ }</c> are no members, and what the heads read is read. A region that reads such a variable
-    /// is given it as a parameter of the type it is declared with, so the region names that type too.
+    /// is given it as a parameter of the type it is declared with, so what it reads of it is read on that type - but the
+    /// region names no type: the declaration names it, where it stands, as the one method Razor compiles both into does.
     /// </summary>
     [Fact]
     public void AStatementsContinuations_AndItsBodysLocals_DeclareWhatTheyName()
@@ -580,7 +581,7 @@ public sealed class RazorExtractorTests : CodeGraphExtractorContractTests<RazorE
             }
             @if (Current is Order order)
             {
-                <Cell Value="@order" />
+                <Cell Value="@order.Total" />
             }
             else if (Current is Refund refund)
             {
@@ -611,8 +612,36 @@ public sealed class RazorExtractorTests : CodeGraphExtractorContractTests<RazorE
             [("Items", 1), ("Current", 6), ("Current", 10), ("Items", 16), ("total", 24)],
             extract.References.Where(reference => reference.From == "razor:Shared.Stmt" && reference.Qualifier?.Kind == CodeQualifierKinds.This).Select(reference => (reference.Name, reference.Line)));
         Assert.Equal(
-            [("Order", 6), ("Order", 8), ("Refund", 10), ("Refund", 12), ("Exception", 18), ("Exception", 20)],
+            [("Order", 6), ("Refund", 10), ("Exception", 18)],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.References).Select(reference => (reference.Name, reference.Line)));
+        Assert.Equal(
+            [(CodeQualifierKinds.Type, "Order")],
+            extract.References.Where(reference => reference is { Name: "Total", Line: 8 }).Select(reference => (reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
+    }
+
+    /// <summary>
+    /// The type a local is declared with is named where the declaration writes it, however many lines it takes, and by no
+    /// region that reads the local: the region is given the local typed as it is declared, but names no type of it.
+    /// </summary>
+    [Fact]
+    public void ALocalsTypeOfManyLines_IsNamedWhereItIsDeclared_AndByNoRegionThatReadsIt()
+    {
+        var extract = Read("Shared/Orders.razor", """
+            @{
+                Dictionary<string,
+                    Order> orders = new Dictionary<string,
+                    Order>();
+            }
+            <Cell Value="@orders" />
+            <Cell Value="@orders.Count" />
+            """);
+
+        Assert.Equal(
+            [("Dictionary`2", 2), ("Order", 3), ("Order", 4)],
+            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.References).Select(reference => (reference.Name, reference.Line)));
+        Assert.Equal(
+            [(CodeQualifierKinds.Type, "Dictionary`2")],
+            extract.References.Where(reference => reference is { Name: "Count", Line: 7 }).Select(reference => (reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
     }
 
     /// <summary>
