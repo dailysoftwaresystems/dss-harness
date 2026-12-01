@@ -1500,15 +1500,15 @@ public sealed partial class CodebaseGraphTool(
 
             foreach (var limit in extractor.Help.DoesNotSee)
             {
-                var shown = limit.Signs.Count == 0 ? 0 : signs.Count(file => file.Any(limit.Signs.Contains));
+                var showing = limit.Signs.Count == 0 ? 0 : signs.Count(file => file.Any(limit.Signs.Contains));
 
-                if (shown == 0)
+                if (showing == 0)
                 {
                     named.Add(limit.Name);
                     continue;
                 }
 
-                yield return $"{extractor.Language} does not see {limit.Says} - shown by {ReportText.Counted(shown, "file")} read.";
+                yield return $"{extractor.Language} does not see {limit.Says} - shown by {ReportText.Counted(showing, "file")} read.";
             }
 
             if (named.Count > 0)

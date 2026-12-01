@@ -1537,7 +1537,7 @@ public sealed class CFamilyAffectedTests
         static string Text(int many) => "int f(void) { " + string.Concat(Enumerable.Range(0, many).Select(at => $"else int a{at} = 0, b{at} = 0 ")) + "}\n";
 
         LinearWork.Holds(many => () => Read("src/many.c", Text(many)), 200);
-        Assert.Empty(Read("src/many.c", Text(200)).References.Where(reference => reference.Kind == CodeEdgeKinds.Uses));
+        Assert.DoesNotContain(Read("src/many.c", Text(200)).References, reference => reference.Kind == CodeEdgeKinds.Uses);
     }
 
     /// <summary>A test macro's name called deep in code is read in work linear in how deep: what each call holds is not looked through for the text a test is given.</summary>

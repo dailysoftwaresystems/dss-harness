@@ -1642,7 +1642,7 @@ internal sealed class DartReading
 
             var name = _scan.Text(nameAt);
             var qualified = frame.Qualify(name);
-            var valueType = declaredType is "dynamic" ? null : declaredType ?? (assign < pieceEnd ? Made(_scan, _scan.Next(assign), pieceEnd) : null);
+            var valueType = declaredType is "dynamic" ? null : declaredType ?? (assign < pieceEnd ? InitializerType(_scan, _scan.Next(assign), pieceEnd) : null);
 
             var key = _extract.Add(new ExtractNode(Id(qualified), CodeNodeKinds.Member, name, qualified, _scan[start].Line, _scan[last].EndLine, ExtractText.Signature(ExtractText.Flat($"{_scan.Spelled(head, typeEnd)} {name}")))
             {
@@ -2778,18 +2778,22 @@ internal sealed class DartReading
 
     /// <summary>
     /// The type the initializer from <paramref name="at"/> makes, where it is a constructor's call and nothing more -
-    /// <c>Foo(...)</c>, <c>const Foo.named(...)</c>, a cascade on one, the call followed by a <c>;</c> or the comma
-    /// before the next declarator; <see langword="null"/> otherwise. It reads the call alone, never on to the statement's
-    /// end, so a declaration of many declarators reads each one's value once.
+    /// <c>Foo(...)</c>, <c>const Foo.named(...)</c>, a cascade on one, the call followed by a <c>;</c>, the comma before
+    /// the next declarator, or <paramref name="end"/> where the initializer is known to end there; <see langword="null"/>
+    /// otherwise. It reads the call alone, never on to the statement's end, so a declaration of many declarators reads each
+    /// one's value once.
     /// </summary>
-    private string? InitializerType(ScannedText scan, int at)
+    /// <param name="scan">The text.</param>
+    /// <param name="at">Where the initializer begins.</param>
+    /// <param name="end">Where it ends, where its reader knows: a field's piece; none for a local's.</param>
+    private string? InitializerType(ScannedText scan, int at, int? end = null)
     {
         if (scan.Is(at, "new") || scan.Is(at, "const"))
         {
             at = scan.Next(at);
         }
 
-        var (names, past) = ChainAt(scan, at, scan.Count);
+        var (names, past) = ChainAt(scan, at, end ?? scan.Count);
 
         if (names.Count == 0)
         {
@@ -2814,7 +2818,7 @@ internal sealed class DartReading
 
         var after = scan.Past(past);
 
-        if (!(scan.Is(after, ";") || scan.Is(after, ",") || scan.Is(after, "..") || scan.Is(after, "?..")))
+        if (!((end is { } bound && after >= bound) || scan.Is(after, ";") || scan.Is(after, ",") || scan.Is(after, "..") || scan.Is(after, "?..")))
         {
             return null;
         }

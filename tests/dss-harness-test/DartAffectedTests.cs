@@ -446,7 +446,7 @@ public sealed class DartAffectedTests
         LinearWork.Holds(many => () => Read("lib/one.dart", Statement(many)), 200);
 
         var extract = Read("lib/many.dart", Text(100));
-        Assert.Empty(extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses));
+        Assert.DoesNotContain(extract.References, reference => reference.Kind == CodeEdgeKinds.Uses);
         Assert.Equal(
             [(CodeQualifierKinds.Type, "Model")],
             extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Calls, Name: "run" }).Select(reference => (reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
