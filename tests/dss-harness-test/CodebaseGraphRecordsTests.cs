@@ -192,6 +192,7 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { Imports = [new ExtractImport(CodeImportForms.Relative, "a.props", 1) { From = "..\uD83D" }] }, "a surrogate cut from its pair"),
             (sound with { Imports = [new ExtractImport(CodeImportForms.Ending, "a.props", 1) { From = ".." }] }, "it is looked for in the directories above one, which only a path relative to the file, and no place of a layout, is"),
             (sound with { Imports = [new ExtractImport(CodeImportForms.Relative, "a.props", 1) { From = "..", Layout = true }] }, "it is looked for in the directories above one, which only a path relative to the file, and no place of a layout, is"),
+            (sound with { Imports = [new ExtractImport(CodeImportForms.Relative, "a.props", 1) { EveryLevel = true, Fallback = true }] }, "it is looked for at every level above the file, which only a path relative to the file is, of no nearest one, no place of a layout, and standing in for no other"),
             (sound with { Imports = [new ExtractImport(CodeImportForms.Ending, "x.h", 1) { Fallback = true }] }, "its import of 'x.h' stands in for the import before it, and no import of a file is before it"),
             (sound with { Imports = [new ExtractImport(CodeImportForms.Scope, "lib", 1), new ExtractImport(CodeImportForms.Ending, "x.h", 1) { Fallback = true }] }, "no import of a file is before it"),
             (sound with { Imports = [new ExtractImport(CodeImportForms.Relative, "x.h", 1), new ExtractImport(CodeImportForms.Scope, "lib", 1) { Fallback = true }] }, "it is of a scope, and stands in for another import: only an import of a file does"),
@@ -296,6 +297,7 @@ public sealed class CodebaseGraphRecordsTests
                 new ExtractImport(CodeImportForms.Rooted, "pkg/cart.py", 2) { Fallback = true },
                 new ExtractImport(CodeImportForms.Directory, "tests", 1) { Serves = CodeQualifierKinds.Fixture },
                 new ExtractImport(CodeImportForms.Relative, "a.props", 1) { From = ".." },
+                new ExtractImport(CodeImportForms.Relative, "global.json", 1) { EveryLevel = true },
             ],
             References =
             [

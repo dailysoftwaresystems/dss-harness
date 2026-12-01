@@ -18,8 +18,9 @@ internal static class ProjectExtracts
 
     /// <summary>
     /// Each import of <paramref name="imports"/>, none of which makes a name visible: its line, its form where that is no
-    /// path's, what it names, after <c>from</c> the directory that is looked for in first and then in each above it, and
-    /// after <c>|</c> each that stands in for it.
+    /// path's, what it names, after <c>from</c> the directory that is looked for in first and then in each above it,
+    /// <c>at every level</c> where it is looked for there and in each directory above it, and after <c>|</c> each that
+    /// stands in for it.
     /// </summary>
     public static string[] Imports(IEnumerable<ExtractImport> imports)
     {
@@ -29,7 +30,7 @@ internal static class ProjectExtracts
         {
             Assert.NotNull(import.Show);
             Assert.Empty(import.Show);
-            Assert.Equal(new ExtractImport(import.Form, import.Target, import.Line) { From = import.From, Show = import.Show, Fallback = import.Fallback }, import);
+            Assert.Equal(new ExtractImport(import.Form, import.Target, import.Line) { From = import.From, EveryLevel = import.EveryLevel, Show = import.Show, Fallback = import.Fallback }, import);
 
             if (import.Fallback)
             {
@@ -37,7 +38,7 @@ internal static class ProjectExtracts
             }
             else
             {
-                runs.Add(string.Create(CultureInfo.InvariantCulture, $"{import.Line}: {(import.Form == CodeImportForms.Relative ? "" : $"{import.Form} ")}{import.Target}{(import.From is { } from ? $" from {from}" : "")}"));
+                runs.Add(string.Create(CultureInfo.InvariantCulture, $"{import.Line}: {(import.Form == CodeImportForms.Relative ? "" : $"{import.Form} ")}{import.Target}{(import.From is { } from ? $" from {from}" : "")}{(import.EveryLevel ? " at every level" : "")}"));
             }
         }
 
@@ -63,14 +64,10 @@ internal static class ProjectExtracts
     /// Holds that the file at <paramref name="path"/>, whose <paramref name="text"/> names no file of what its project is
     /// built or tested with, imports what the tools look for, in order and on its first line: each of
     /// <paramref name="beside"/> in its own directory, and then each of <paramref name="above"/> there and in each
-    /// directory above it.
+    /// directory above it, one import of every level, however deep the file stands.
     /// </summary>
     public static void Found(ICodeGraphExtractor extractor, string path, string text, string[] beside, string[] above)
-    {
-        var levels = Enumerable.Range(0, path.Split('/').Length).Select(level => string.Concat(Enumerable.Repeat("../", level)));
-
-        Assert.Equal(
-            beside.Concat(levels.SelectMany(level => above.Select(name => level + name))).Select(name => $"1: {name}"),
+        => Assert.Equal(
+            beside.Select(name => $"1: {name}").Concat(above.Select(name => $"1: {name} at every level")),
             Imports(extractor.Extract(new CodeFileInput(path, text)).Imports));
-    }
 }

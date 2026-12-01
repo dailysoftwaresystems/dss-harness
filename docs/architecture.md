@@ -6473,8 +6473,9 @@ name by path that the build makes something of, and each that an item brings whe
 it - one copied beside the assembly as xUnit's configuration by its own name, or as xUnit's or the testing platform's
 by the assembly's, and a `None` or a `Content` the build takes for `app.config` by its own name, whatever its case and
 wherever it stands, never by its `Link` (one owner of those names, `MsbuildExtractor`); a package's test set-up; a `tsconfig`'s `extends` - and those its tools
-look for by names of their own, beside it and in each directory above it, every level an import of its own, since a tool
-often reads the outer ones too: lock files, runners' configurations, `Directory.Build.props` (`MsbuildItems`,
+look for by names of their own, beside it and in each directory above it - every level's, since a tool often reads the
+outer ones too, each name one import of every level (`ExtractImport.EveryLevel`), which the linker finds by one walk down
+the tree's directories, so what the extract says of it is the name alone however deep the project stands: lock files, runners' configurations, `Directory.Build.props` (`MsbuildItems`,
 `NpmTools`, `PackageTools`, `PyprojectFiles`) - never the project's own code or data, nor what only checks, formats or
 measures its code. The second are its items. MSBuild's are worked out as the build does (`MsbuildItems`), once every
 property is read: `Include`, `Exclude`, `Update` and `Remove` in their order, where each file is copied (`Link`,

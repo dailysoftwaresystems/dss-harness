@@ -65,9 +65,10 @@ internal sealed class ProjectFiles(string path, int lines)
     /// <summary>
     /// Imports what the project's tools look for by names of their own, written nowhere: each of <paramref name="beside"/>
     /// in the file's own directory, and each of <paramref name="above"/> there and in every directory above it, to the
-    /// tree's root. Each level's is an import of its own, never the nearest's alone: some tools read every level's, one
-    /// that takes the nearest looks from where it is run, which no file says, and what it finds often takes in the next
-    /// one above in words of its own.
+    /// tree's root - every level's, never the nearest's alone: some tools read every level's, one that takes the nearest
+    /// looks from where it is run, which no file says, and what it finds often takes in the next one above in words of its
+    /// own. Each of those is one import of every level (<see cref="ExtractImport.EveryLevel"/>), so what the extract says
+    /// of it is its name alone, however deep the file stands.
     /// </summary>
     /// <param name="beside">Paths from the file's own directory.</param>
     /// <param name="above">Paths from its own directory and from each above it.</param>
@@ -78,11 +79,11 @@ internal sealed class ProjectFiles(string path, int lines)
             Import([name], 1);
         }
 
-        for (var level = "."; CodeGraphIds.Beside(path, level) is not null; level = $"{level}/..")
+        foreach (var name in above)
         {
-            foreach (var name in above)
+            if (Place(name)?.Written is { } named)
             {
-                Import([$"{level}/{name}"], 1);
+                _imports.Add(new ExtractImport(CodeImportForms.Relative, named, FileExtract.LineWithin(1, lines)) { Show = [], EveryLevel = true });
             }
         }
     }

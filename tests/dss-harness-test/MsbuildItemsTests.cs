@@ -691,8 +691,8 @@ public sealed class MsbuildItemsTests
     /// <summary>
     /// A project imports what MSBuild, NuGet and the runners look for by names of their own: in its own directory - those
     /// named after it, a space an underscore in NuGet's, and after its assembly among them - and in each directory above
-    /// it; a solution what is looked for above it and beside it. One whose assembly's name is not told imports none named
-    /// after it.
+    /// it, each name one import of every level however deep it stands; a solution what is looked for above it and beside
+    /// it. One whose assembly's name is not told imports none named after it.
     /// </summary>
     [Fact]
     public void WhatTheToolsLookForByNamesOfTheirOwn_IsImported_AtEachLevelWhereTheyLookThere()
@@ -703,6 +703,11 @@ public sealed class MsbuildItemsTests
         string[] aboveProject = ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", .. above];
 
         ProjectExtracts.Found(new MsbuildExtractor(), "a/b/My App.csproj", "<Project />", [.. beside, .. project, "My App.xunit.runner.json", "My App.testconfig.json"], aboveProject);
+
+        // However deep a project stands, each name is one import, its text the name alone.
+        ProjectExtracts.Found(
+            new MsbuildExtractor(), string.Concat(Enumerable.Repeat("n/", 2_000)) + "My App.csproj", "<Project />",
+            [.. beside, .. project, "My App.xunit.runner.json", "My App.testconfig.json"], aboveProject);
         ProjectExtracts.Found(
             new MsbuildExtractor(), "My App.csproj", "<Project><PropertyGroup><AssemblyName>app</AssemblyName></PropertyGroup></Project>",
             [.. beside, .. project, "app.xunit.runner.json", "app.testconfig.json"], aboveProject);

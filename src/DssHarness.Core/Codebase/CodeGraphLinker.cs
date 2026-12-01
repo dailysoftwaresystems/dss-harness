@@ -524,6 +524,46 @@ public static class CodeGraphLinker
     /// <param name="Read">The file as the link reads it: its extract's names of its directory's scope in that one, its ids kept.</param>
     internal sealed record FolderRead(CodeGraphFile Given, string Scope, CodeGraphFile Read);
 
+    /// <summary>A directory of the tree: the directories it holds and its files, each by its name, a file with its path.</summary>
+    private sealed class TreeFolder
+    {
+        public Dictionary<string, TreeFolder> Folders { get; } = new(StringComparer.Ordinal);
+
+        public Dictionary<string, string> Files { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Holds the file at <paramref name="path"/>, from the tree's root, below this, its directories made where they are not yet.</summary>
+        public void Add(string path)
+        {
+            var names = path.Split('/');
+            var folder = this;
+
+            foreach (var name in names.AsSpan(0, names.Length - 1))
+            {
+                folder = folder.Folders.TryGetValue(name, out var next) ? next : folder.Folders[name] = new TreeFolder();
+            }
+
+            folder.Files[names[^1]] = path;
+        }
+
+        /// <summary>The path of the file <paramref name="parts"/> - a path's names, the last a file's - name from this; <see langword="null"/> where it holds none.</summary>
+        public string? Find(string[] parts)
+        {
+            var folder = this;
+
+            foreach (var name in parts.AsSpan(0, parts.Length - 1))
+            {
+                if (!folder.Folders.TryGetValue(name, out var next))
+                {
+                    return null;
+                }
+
+                folder = next;
+            }
+
+            return folder.Files.TryGetValue(parts[^1], out var path) ? path : null;
+        }
+    }
+
     private sealed class Linking
     {
         private readonly IReadOnlyList<CodeGraphFile> _files;
@@ -532,8 +572,8 @@ public static class CodeGraphLinker
         private readonly Dictionary<string, FolderRead> _folders = new(StringComparer.Ordinal);
         private readonly HashSet<string> _paths;
 
-        /// <summary>How long the longest path of a file of the tree is.</summary>
-        private readonly int _longest;
+        /// <summary>The tree's directories from its root, each with those it holds and its files, by their names: where a name looked for in a directory and in those above it is found by one walk down to it.</summary>
+        private readonly TreeFolder _tree = new();
 
         /// <summary>The directories a file of the tree says are a unit of their language's layout (<see cref="FileExtract.FolderUnit"/>): what an import of a layout's place in one is passed over by (<see cref="IsUnit"/>).</summary>
         private readonly HashSet<string> _units = new(StringComparer.Ordinal);
@@ -766,7 +806,6 @@ public static class CodeGraphLinker
             _keys = previous?.Keys ?? new LinkKeys();
             _keyNaming = keyNaming;
             _paths = new HashSet<string>(StringComparer.Ordinal);
-            _longest = _files.Select(file => file.Path.Length).DefaultIfEmpty().Max();
 
             foreach (var file in _files)
             {
@@ -777,6 +816,7 @@ public static class CodeGraphLinker
 
                 _byPath[file.Path] = file;
                 _fileIds[file.Path] = CodeGraphIds.FileId(file.Path);
+                _tree.Add(file.Path);
                 Add(_byFileName, CodeGraphIds.FileName(file.Path), file.Path);
 
                 if (file.Extract is not { } extract)
@@ -3473,6 +3513,9 @@ public static class CodeGraphLinker
                 case CodeImportForms.Relative when import.From is { } from:
                     return Nearest(file.Path, from, import.Target) is { } nearest ? [nearest] : [];
 
+                case CodeImportForms.Relative when import.EveryLevel:
+                    return Levels(CodeGraphIds.DirectoryOf(file.Path), import.Target);
+
                 case CodeImportForms.Relative:
                     // A place of a layout (<see cref="ExtractImport.Layout"/>) in a directory that is a unit of it around the file is
                     // passed over: the name is looked for from the first directory above the units the file is in.
@@ -3525,30 +3568,48 @@ public static class CodeGraphLinker
 
         /// <summary>
         /// The file <paramref name="target"/> names in the nearest directory that holds it, of the one <paramref name="from"/>
-        /// names from that of the file at <paramref name="path"/> and each above it; <see langword="null"/> where none does.
-        /// A file of that name come or gone is what may change it, and a directory with a path longer than every file's
-        /// holds none, so its cost is that of the tree's own paths, however many directories <paramref name="from"/> names.
+        /// names from that of the file at <paramref name="path"/> and each above it; <see langword="null"/> where none does:
+        /// the deepest of its levels (<see cref="Levels"/>).
         /// </summary>
         private string? Nearest(string path, string from, string target)
+            => CodeGraphIds.Beside(path, from) is { } first && Levels(first, target) is [.., var nearest] ? nearest : null;
+
+        /// <summary>
+        /// The files <paramref name="target"/> names in <paramref name="directory"/> and in each directory above it, the tree's
+        /// root first, found by one walk down the tree's directories along the directory's names - never a path made for each
+        /// level - so its cost is the target's beside the names of the directories the tree holds on the way, however deep the
+        /// directory stands: one with no file under it ends the walk. A file of that name come or gone is what may change it.
+        /// </summary>
+        private List<string> Levels(string directory, string target)
         {
-            if (CodeGraphIds.Beside(path, from) is not { } first || CodeGraphIds.Normalize(target) is not { Length: > 0 } named)
+            var found = new List<string>();
+
+            if (CodeGraphIds.Normalize(target) is not { Length: > 0 } named)
             {
-                return null;
+                return found;
             }
 
-            Touch(Read.FileName, CodeGraphIds.FileName(named));
+            var parts = named.Split('/');
+            var folder = _tree;
 
-            for (var directory = first.Length <= _longest ? first : CodeGraphIds.DirectoryOf(first[..(_longest + 1)]); ; directory = CodeGraphIds.DirectoryOf(directory))
+            Touch(Read.FileName, parts[^1]);
+
+            for (var start = 0; ;)
             {
-                if (CodeGraphIds.In(directory, named) is var at && _paths.Contains(at))
+                if (folder.Find(parts) is { } file)
                 {
-                    return at;
+                    found.Add(file);
                 }
 
-                if (directory.Length == 0)
+                var end = start < directory.Length ? directory.IndexOf('/', start) : -1;
+
+                if (start >= directory.Length || !folder.Folders.TryGetValue(directory[start..(end < 0 ? directory.Length : end)], out var next))
                 {
-                    return null;
+                    return found;
                 }
+
+                folder = next;
+                start = end < 0 ? directory.Length : end + 1;
             }
         }
 
@@ -5017,8 +5078,8 @@ public static class CodeGraphLinker
         private const string RankEnd = "\u0003";
 
         /// <summary>
-        /// What an import is, as a finding reads it: its form, its target and the directory that is looked for from, its
-        /// prefix, its filters, whether it stands in for the one before it, whether it is an export, whether it shares the
+        /// What an import is, as a finding reads it: its form, its target and the directory that is looked for from, whether
+        /// it is looked for at every level, its prefix, its filters, whether it stands in for the one before it, whether it is an export, whether it shares the
         /// imports of the file it names, whether its importers reach what it binds, whether it takes the names a file
         /// publishes, whether it is a place of a layout, whether its prefix stands for the name it shows, whether it is one
         /// of two places a name may stand at, and the qualifier whose references alone it serves - never its line, and not
@@ -5031,6 +5092,7 @@ public static class CodeGraphLinker
                 import.Form,
                 import.Target,
                 import.From ?? None,
+                import.EveryLevel ? "every level" : None,
                 import.Prefix ?? None,
                 import.Show is { } show ? string.Join(',', show) : None,
                 import.Hide is { } hide ? string.Join(',', hide) : None,

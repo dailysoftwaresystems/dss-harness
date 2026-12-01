@@ -228,6 +228,40 @@ public sealed class CodeGraphLinkerTests
     }
 
     /// <summary>
+    /// An import of every level is of each file of its name in its file's directory and in each above it, the tree's root
+    /// first - a name of several parts too - and of none where no level holds one: one import, whose text is one name,
+    /// however deep its file stands.
+    /// </summary>
+    [Fact]
+    public void AnImportOfEveryLevel_IsOfEachFileOfItsNameAbove()
+    {
+        static ExtractImport Every(string target, int line) => Import(CodeImportForms.Relative, target) with { EveryLevel = true, Line = line };
+
+        var linked = Link(
+            File("base.t", []),
+            File("a/base.t", []),
+            File("a/b/c/base.t", []),
+            File(".config/x.t", []),
+            File("a/b/.config/x.t", []),
+            File("a/b/use.t", [], imports: [Every("base.t", 1), Every(".config/x.t", 2), Every("none.t", 3)]));
+
+        Assert.Equal(
+            [
+                new CodeEdge("file:a/b/use.t", "file:a/base.t", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact),
+                new CodeEdge("file:a/b/use.t", "file:base.t", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact),
+                new CodeEdge("file:a/b/use.t", "file:.config/x.t", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact),
+                new CodeEdge("file:a/b/use.t", "file:a/b/.config/x.t", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact),
+            ],
+            linked.Edges.Where(edge => edge.From == "file:a/b/use.t").OrderBy(edge => edge.Line).ThenBy(edge => edge.To, StringComparer.Ordinal));
+        Assert.Equal(
+            "it is looked for at every level above the file, which only a path relative to the file is, of no nearest one, no place of a layout, and standing in for no other",
+            (Import(CodeImportForms.Relative, "base.t") with { EveryLevel = true, From = "." }).Problem(1));
+        Assert.Equal(
+            "it is looked for at every level above the file, which only a path relative to the file is, of no nearest one, no place of a layout, and standing in for no other",
+            (Import(CodeImportForms.Ending, "base.t") with { EveryLevel = true }).Problem(1));
+    }
+
+    /// <summary>
     /// A declaration with no body found beside the one with a body it declares - of its language, qualified name and
     /// parameters - is that one: a call is its edge alone, where both were candidates; one of another name is no such pair.
     /// </summary>
@@ -2096,11 +2130,31 @@ public sealed class CodeGraphLinkerTests
             File("a/b/mid.t", [], imports: [Import(CodeImportForms.Relative, "run.t") with { Export = true, From = "." }]),
             File("a/b/mid.t", [], imports: [Import(CodeImportForms.Relative, "run.t") with { Export = true, From = "../.." }]));
 
+        // Whether another file's export is looked for at every level: become so, so the one above is found.
+        Case(
+            "whether an export is looked for at every level",
+            [
+                Within(File("use.t", [go], [Call("Go", "Run", 0)], imports: [Import(CodeImportForms.Relative, "a/b/mid.t")])),
+                File("run.t", [RunAt("t:far.Run")]),
+            ],
+            File("a/b/mid.t", [], imports: [Import(CodeImportForms.Relative, "run.t") with { Export = true }]),
+            File("a/b/mid.t", [], imports: [Import(CodeImportForms.Relative, "run.t") with { Export = true, EveryLevel = true }]));
+
         // The files of an import's name above where it is looked for from: a nearer one come.
         Case(
             "the files above an import",
             [
                 Within(File("a/b/use.t", [go], [Call("Go", "Run", 0, Prefix("x"))], imports: [Import(CodeImportForms.Relative, "run.t") with { Prefix = "x", From = "." }])),
+                File("run.t", [RunAt("t:far.Run")]),
+            ],
+            null,
+            File("a/run.t", [RunAt("t:near.Run")]));
+
+        // The files of an import of every level: one come at a level between.
+        Case(
+            "the files of every level",
+            [
+                Within(File("a/b/use.t", [go], [Call("Go", "Run", 0, Prefix("x"))], imports: [Import(CodeImportForms.Relative, "run.t") with { Prefix = "x", EveryLevel = true }])),
                 File("run.t", [RunAt("t:far.Run")]),
             ],
             null,

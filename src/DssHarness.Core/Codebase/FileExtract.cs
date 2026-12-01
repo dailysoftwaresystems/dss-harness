@@ -973,6 +973,15 @@ public sealed record ExtractImport(string Form, string Target, int Line)
     public string? From { get; init; }
 
     /// <summary>
+    /// Whether <see cref="Target"/> is looked for in the file's own directory and in each above it up to the tree's root,
+    /// and every one that holds it is imported, as tools that read each level's settings find them: one import, whose text
+    /// is one name however deep the file stands. Only an import by a path relative to the file says it, of no nearest one
+    /// (<see cref="From"/>) and no place of a layout.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool EveryLevel { get; init; }
+
+    /// <summary>
     /// The name the import is reached by, where it has one (<c>as p</c>, an alias): its names are then seen only through it,
     /// and an import of a scope by it is that scope wherever its prefix is written as a type's or a scope's name.
     /// </summary>
@@ -1085,6 +1094,7 @@ public sealed record ExtractImport(string Form, string Target, int Line)
             : !FileExtract.Within(Line, lineCount) ? string.Create(CultureInfo.InvariantCulture, $"it is on line {Line}, outside the file's {lineCount}")
             : From is { } from && string.IsNullOrWhiteSpace(from) ? "the directory it is looked for from is empty"
             : From is not null && (Form != CodeImportForms.Relative || Layout) ? "it is looked for in the directories above one, which only a path relative to the file, and no place of a layout, is"
+            : EveryLevel && (Form != CodeImportForms.Relative || Layout || From is not null || Fallback) ? "it is looked for at every level above the file, which only a path relative to the file is, of no nearest one, no place of a layout, and standing in for no other"
             : Prefix is { } prefix && string.IsNullOrWhiteSpace(prefix) ? "its prefix is empty"
             : Fallback && Form is CodeImportForms.Scope or CodeImportForms.Directory ? "it is of a scope, and stands in for another import: only an import of a file does"
             : Export && Form is CodeImportForms.Scope or CodeImportForms.Directory ? "it is of a scope, and is an export: only an import of a file is exported"
