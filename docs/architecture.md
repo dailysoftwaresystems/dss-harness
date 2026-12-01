@@ -7990,7 +7990,11 @@ has stopped. Every request says how often its asker writes one (`HostAgentReques
 since protocol 8; protocol 9 is the copy's history, below); the process runner writes it for as long as the input is held open
 (`ProcessRequest.StandardInputBeat`, set from the request by `HostAgentProtocol.BeatOf` wherever a
 run request is sent: a leg, `host-exec`, each of a sync's operations), and the host takes anything
-read on its input as one. Eight in a row unheard (`BeatsMissed`), two minutes, and the host cancels
+read on its input as one. Answers come the same way (protocol 18, `HostAnswers`): a command a host runs asks the
+machine that asked for it by a note (`HostAsks`, told again every minute until it is answered), and that machine
+answers on the input it holds open, a line at a time between the beats (`ProcessRequest.StandardInputLines`), of the
+form `host-agent: answer <nonce> <question> <base64>` - the request's nonce and the question's own, so no line is taken
+for another's answer. Eight beats in a row unheard (`BeatsMissed`), two minutes, and the host cancels
 what the request started: it looks at that silence four times in the two minutes (`SilenceLooks`),
 so the cancellation comes between two minutes and two and a half after the last beat heard, never
 sooner. It first says why on its error stream - the one sign that can be wrong, so a machine still
@@ -10708,13 +10712,35 @@ The ledger's line, `--json` and a step's measure keep each shard (`LegShards`), 
 from the host that ran its leg (`LedgerLine.FailingLogs`).
 
 **How many run at once.** `shards` bounds one leg. A run bounds its own: a `test` step of a workflow takes its shards'
-worth of `maxParallelProcesses`, and that many are shared out over its legs as they are placed (`ShardShares`) - a fixed
-share for each leg on an ssh host, so none waits here for what waits for another machine, and turns of the rest
-(`ShardTurns`) for the legs on this machine, its WSL distributions' among them, so never more of those run than the
-rest, whichever legs they are of. Each host's leg has at least one, and so have the legs here together. The machine
-bounds them all: each shard is a process unit of its dispatch queue, asked for as its processes are about to start and
-given back as they end, however they do. And where the machine declares admission, its memory holds back each shard
-that would run beside another of its leg's.
+worth of `maxParallelProcesses`, and as many turns are all that its legs' shards take (`ShardShares`, `ShardTurns`), so
+never more of them run than that, whichever legs and machines they are on. The machine bounds them all: each shard is a
+process unit of its dispatch queue, asked for as its processes are about to start and given back as they end, however
+they do. And where the machine declares admission, its memory holds back each shard that would run beside another of its
+leg's.
+
+A leg this process runs takes a turn and a slot for each shard that runs. One another machine's process runs takes its
+turns together, from this one, which alone knows them; and in a WSL distribution its slots too, for it works on this
+machine, whose queue nothing there can ask. Nothing of either is held while it builds and lists its tests. Once every
+shard is ready it asks how many may run at once (`ShardsNote`, sent by `HostAsks`), and starts none before it is
+answered. This process (`DispatchedShards`) waits for one turn and then one slot, takes each other of both that is free
+up to the leg's equal share of the turns (`ShardShares.Each`) - the slots only while the memory is below the limit - and
+answers only once it holds them. The leg runs no more shards at once than that, and says so once the last of their
+processes has ended, whatever ended them (`ShardGrant`). Only then are the turns and slots given back, or once the
+command's completion line has come, which says the same.
+
+Where neither comes - the connection was lost, the run was stopped - this process may not take what it granted for free.
+A distribution is on this machine, so it is asked until it says that the process that served the leg has ended, which
+waits for all that the leg started (`RemoteLegRunner.UntilAgentEndsAsync`, `WslProcess`): whether that process still
+runs is read of the distribution's kernel, by its id and its stamp, as the ask gave them, and not of the tool there,
+which may have been replaced since. One that WSL lists as not running runs nothing, and is never started to be asked. It
+is looked at every second and said every few minutes, no stop ends the wait, and the leg keeps its heavy slot meanwhile.
+An ssh host's slots are its own, so only turns are held for a leg there, and they end with the dispatch: its agent stops
+what it started once it hears nothing more.
+
+An ask has an id of its own, so one told again - its note or its answer was lost on the way - is taken once and answered
+as it was. One that ended, and one that comes once its leg has ended, hold nothing; nor does one that waits here as its
+leg ends, whose wait is stopped. Where what it asks for cannot be held - the machine's settings file stopped reading,
+say - none of its shards may run, and what kept it from being held ends the leg here as it would a leg of this process's.
 
 **Why nothing waits for ever**, even where the machine takes one heavy leg and one process. Everything is asked for in
 one order - a leg's heavy slot, its run's turn, the machine's process slot - and nothing that holds a later one asks for
@@ -10727,11 +10753,11 @@ an earlier one, or for another of its own:
   And of each leg with shards left one is always past that wait - the first to ask, and once each past it has ended, the
   next - so whatever fills the memory, that one waits for a turn and a slot alone, and starts where none of its leg's
   runs. A leg waits for the memory before its work, holding its heavy slot, as it did before it had shards.
-- A leg in a WSL distribution is on this machine, and its process there cannot know the machine's queue: the command that
-  sends it holds its turns and its slots for it, one of each waited for after its heavy slot, and the others only where
-  they are free, never waited for, until it ends, its build among that. Its shards run as many at once as it holds
-  slots, and ask for nothing. An ssh host is a machine of its own, whose agent asks for its shards there
-  (`HostAgentProtocol`, `ShardsAtOnce`).
+- What is held for a leg that another machine's process runs was taken in the same order: one turn and then one slot
+  waited for after the leg's heavy slot, and the others only where they are free, never waited for. Its process asks
+  once it has nothing left to do but run its shards, and in a distribution those wait for nothing else. On an ssh host
+  they may wait for that machine's memory and process slots while turns are held for them, but one of them always waits
+  for a slot alone, and nothing that holds a slot there waits for this run's turns. So what is held is always given back.
 - A `dssharness` command that a test starts could wait for a slot, memory or room whose holder waits for the slot its own
   test is under. So each process of a shard that holds a slot is told the record it is in
   (`LegAdmission.ProcessSlotVariable`), and a command that finds this machine's own there
@@ -11367,7 +11393,8 @@ standard error (`NoteSink`, `HostNotes`), lines of the form `host-agent: note <n
 <more|last> <base64>` carrying the text as base64 pieces sized by `HostAgentProtocol.NoteLineLength`
 (32 KiB), the protocol's own longest line, so no piece is cut in two on the way - which that
 machine reads as they arrive and never relays (`HostAgentLines.Error` hands each whole note to
-`RemoteLegRunner.RunAsync`'s `onNote`, fed from `LegRunRequest.HostNotes`), into the same
+`RemoteLegRunner.RunAsync`'s `onNote`, fed from `LegRunRequest.HostNotes`; a note that asks for something is the
+runner's own to answer), into the same
 record-writing sink a leg swept here feeds. So each arm is recorded on the dispatcher as it ends on
 the host - a sweep stopped part way, or cut off, keeps what it had judged - and the host's final
 answer carries the arms as today and no record material: it travels one way only. A sweep typed by

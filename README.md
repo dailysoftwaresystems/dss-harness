@@ -288,10 +288,10 @@ nothing.
 
 A leg's tests can be split into shards: `test --shards 4`, and `shards` on a workflow's `test` step,
 run them in four processes at once, over the leg's one build, its one tree and one instance of its
-set-ups. The runner lists the tests the leg's command chooses, running none, and each unit it lists -
-a test for ctest; a test class for `dotnet test`, on VSTest or on Microsoft.Testing.Platform, and for
-xUnit v3's own executable - is dealt to one shard, by how long each took when a shard last reported
-it (`test-costs.json`, beside the tree's runs). `--shard 2` runs that one alone, and deals by how many
+set-ups. The runner lists the tests the leg's command chooses, running none, and each unit it lists - a
+test for ctest; a test class for `dotnet test`, on VSTest or on Microsoft.Testing.Platform, and for
+xUnit v3's own executable - is dealt to one shard, by how long each took when a shard last reported it
+(`test-costs.json`, beside the tree's runs). `--shard 2` runs that one alone, and deals by how many
 tests each unit names, so every job of a CI matrix deals the same tests alike; each says a fingerprint
 of what it dealt, and they ran every test between them only where those are the same. Any other runner
 is refused before the build, and what only the listing can tell fails that leg alone. A shard whose
@@ -299,13 +299,15 @@ reports lack a test it was dealt, or hold one it was not, is red, its units and 
 it exited. The leg has one verdict - a red shard's before that of one its machine did not take - one
 count and one digest, and its ledger, `--json` and a step's measure say each shard. Each shard takes
 one of its machine's process slots - `processes` of them, or as many as its logical processors where
-nothing says, whether or not it declares `admission` - in the same fair order, shared by every
-command this user runs there, and only while it works. Where the machine declares `admission`, each
-shard that would run beside another of its leg's also starts only while the memory is below
-`maxMemoryPercent`, which it waits for holding nothing; the leg keeps its one heavy slot throughout.
-No shard that holds a slot waits for another command's, nor does a command its tests start, so one
-slot of each is enough for every command to end. .NET's listings do not say which tests may not run
-beside each other, so those can overlap across shards. Run `dssharness help shards` for the rules.
+nothing says, whether or not it declares `admission` - in the same fair order, shared by every command
+this user runs there, and only while it works; a leg in a WSL distribution takes its shards' together,
+from before the first starts until the last has ended, and none for its build. A run's
+`maxParallelProcesses` holds the shards of all its legs, wherever they run. Where the machine declares
+`admission`, each shard that would run beside another of its leg's also starts only while the memory is
+below `maxMemoryPercent`, which it waits for holding nothing; the leg keeps its one heavy slot
+throughout. No shard that holds a slot waits for another command's, nor does a command its tests start,
+so one slot of each is enough for every command to end. .NET's listings do not say which tests may not
+run beside each other, so those can overlap across shards. Run `dssharness help shards` for the rules.
 
 What a machine can hold is the machine's, while `config.json` is tracked and each worktree holds the
 copy of its last commit: so the machine's own settings file,

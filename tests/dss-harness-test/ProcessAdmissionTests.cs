@@ -846,7 +846,7 @@ public sealed class ProcessAdmissionTests
                 (_, stopped) => Task.Delay(1, stopped),
                 (least, _) => least,
                 name => name == LegAdmission.ProcessSlotVariable ? under : null);
-            var shares = ShardShares.Of(under is null ? turns : 1, here: 2, elsewhere: 0);
+            var shares = ShardShares.Of(under is null ? turns : 1, legs: 2);
             var running = new Count();
 
             Assert.Equal(under is not null, admission.UnderAProcessSlot);
@@ -873,7 +873,7 @@ public sealed class ProcessAdmissionTests
             }));
 
             Assert.Equal(0, running.Now);
-            Assert.InRange(running.Most, 0, shares.Here.Most);
+            Assert.InRange(running.Most, 0, shares.Turns.Most);
             Interlocked.Add(ref _nested, under is null ? 0 : 1);
         }
 
@@ -881,7 +881,7 @@ public sealed class ProcessAdmissionTests
         private Task HereAsync(LegAdmission admission, AdmissionRequest leg, ShardShares shares, Count running, CancellationToken cancellationToken)
         {
             var starts = new ShardStarts(
-                shares.Here,
+                shares.Turns,
                 async (unit, stopped) => admission.UnderAProcessSlot ? null : await admission.AdmitAsync(OfAShard(leg, unit), stopped),
                 admission.MemoryFor(Rule, _ => (_ => { }, null)),
                 _ => { });
@@ -905,41 +905,67 @@ public sealed class ProcessAdmissionTests
             }));
         }
 
-        /// <summary>A leg's shards in a distribution, whose turns and slots this process holds for it until it ends.</summary>
+        /// <summary>
+        /// A leg's shards in a distribution, whose process asks this one how many may run once they are ready to, and says
+        /// once none does.
+        /// </summary>
         private async Task InADistributionAsync(LegAdmission admission, AdmissionRequest leg, ShardShares shares, Count running, CancellationToken cancellationToken)
         {
-            using var held = await shares.Here.TakeAsync(Math.Min(Shards, shares.Each), null, cancellationToken);
+            var answer = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var dispatched = new DispatchedShards((asked, stopped) => HoldAsync(admission, leg, shares, asked, stopped), agentEnded: null, cancellationToken);
+
+            dispatched.Told(new ShardsNote("ask", Shards, new HostProcess(1)).Write(), (_, said) => answer.TrySetResult(said));
+
+            var said = await answer.Task.WaitAsync(cancellationToken);
+
+            dispatched.ThrowIfFailed();
+
+            var shards = ShardsLet.Read(said).Shards!.Value;
+            var slots = admission.UnderAProcessSlot ? 0 : shards;
+
+            running.Add(shards);
+            Processes.Add(slots);
+
+            await Task.Delay(1, cancellationToken);
+
+            Processes.Add(-slots);
+            running.Add(-shards);
+
+            dispatched.Told(new ShardsNote("ask").Write(), (_, _) => { });
+            await dispatched.EndedAsync();
+            dispatched.ThrowIfFailed();
+        }
+
+        /// <summary>The turns and the slots this process holds for a leg's shards in a distribution.</summary>
+        private static async Task<ShardsHeld> HoldAsync(LegAdmission admission, AdmissionRequest leg, ShardShares shares, int asked, CancellationToken cancellationToken)
+        {
+            var most = Math.Min(asked, shares.Each);
             var memory = admission.MemoryFor(Rule, _ => (_ => { }, null));
-            var slots = new List<Admission>();
+            var held = new ShardsHeld(most);
 
             try
             {
-                while (!admission.UnderAProcessSlot && slots.Count < held.Count && (slots.Count == 0 || memory.High() is null))
-                {
-                    var unit = new UnitAdmission($"shards.{slots.Count + 1}") { Class = DispatchClassName.Process, Waits = slots.Count == 0 };
-                    var slot = await admission.AdmitAsync(OfAShard(leg, unit), cancellationToken);
+                held.Turns = await shares.Turns.TakeAsync(most, null, cancellationToken);
 
-                    if (slot.Refusal is not null)
+                for (var shard = 1; shard <= held.Turns.Count && !admission.UnderAProcessSlot && (shard == 1 || memory.High() is null); shard++)
+                {
+                    var unit = new UnitAdmission($"shards.{shard}") { Class = DispatchClassName.Process, Waits = shard == 1 };
+
+                    if (!held.Took(await admission.AdmitAsync(OfAShard(leg, unit), cancellationToken)))
                     {
-                        Assert.NotEmpty(slots);
                         break;
                     }
-
-                    slots.Add(slot);
                 }
 
-                held.KeepOnly(Math.Max(1, slots.Count));
-                running.Add(held.Count);
-                Processes.Add(slots.Count);
+                Assert.Null(held.Refusal);
+                held.GiveBackSpareTurns();
 
-                await Task.Delay(1, cancellationToken);
-
-                Processes.Add(-slots.Count);
-                running.Add(-held.Count);
+                return held;
             }
-            finally
+            catch
             {
-                slots.ForEach(slot => slot.Dispose());
+                held.Dispose();
+                throw;
             }
         }
 

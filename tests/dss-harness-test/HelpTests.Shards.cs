@@ -68,12 +68,17 @@ public sealed partial class HelpTests
             $"is told of the slot its shard holds, in {LegAdmission.ProcessSlotVariable}: its own shards run under that slot, one at a time, and ask for none.",
             "A heavy leg of it waits for its own command's legs to give it a slot, and only while no other command's leg is ahead of it in line; "
                 + "the memory and the room are decided as they are first read. What that does not let start is not-admitted at once.",
-            "holds its turns and its process slots for as long as it is there, its build among that: it waits for one of each, takes as many of the "
-                + "others it has shards for as are free, the slots only while the memory is below the limit, and as many shards run at once as it holds slots.",
+            "A leg in a WSL distribution works on this machine, whose slots nothing there can ask for. It builds and lists its tests holding none. "
+                + "Once its shards are ready it asks the command that sent it there how many may run at once, and starts none before it is told.",
+            "That command waits for one slot, and takes each other that is free, up to one for each shard, while the memory is below the limit. "
+                + "It holds them until the last process of the leg's shards has ended, which it is told.",
+            "it holds them until what runs the leg there has ended, and says that it waits for that. An ssh host gives the shards of the legs "
+                + "sent to it its own slots.",
             "A workflow's test step takes one of its run's maxParallelProcesses for each shard, of those free as it starts, and always at least one. "
-                + "Its legs together run no more shards at once than it took.",
-            "Each leg on an ssh host is given an equal share of them, and the legs on this machine, its WSL distributions' among them, take turns of the rest:",
-            "Each leg on a host has at least one, and so have the legs here together, so only where the run has fewer than that do more run.",
+                + "Its legs together run no more shards at once than it took, wherever they run: where the run has one, as it has unless it says more, "
+                + "they run one shard at a time between them all.",
+            "One in a WSL distribution or on an ssh host asks for its turns together, once its shards are ready, and holds them until the last has "
+                + "ended: one that it waits for, and each other that is free, up to an equal share of them for each of the run's legs.",
             "validate-workflow names each step that asks for more shards than its maxParallelProcesses.",
             "The cores a leg's tests are given are divided between the shards that may run at once, and each is given at least one.",
         ])
@@ -107,6 +112,8 @@ public sealed partial class HelpTests
             (readme, "A shard whose reports lack a test it was dealt, or hold one it was not, is red, its units and tests named, whatever it exited."),
             (readme, "one verdict - a red shard's before that of one its machine did not take -"),
             (readme, "`processes` of them, or as many as its logical processors where nothing says, whether or not it declares `admission`"),
+            (readme, "a leg in a WSL distribution takes its shards' together, from before the first starts until the last has ended, and none for its build."),
+            (readme, "A run's `maxParallelProcesses` holds the shards of all its legs, wherever they run."),
             (readme, "starts only while the memory is below `maxMemoryPercent`, which it waits for holding nothing"),
             (readme, "No shard that holds a slot waits for another command's, nor does a command its tests start, so one slot of each is enough for every command to end."),
             (readme, "so those can overlap across shards. Run `dssharness help shards` for the rules."),
@@ -141,6 +148,13 @@ public sealed partial class HelpTests
             (architecture, "so each ctest is given `--no-tests=ignore` last"),
             (architecture, "and nothing that holds a later one asks for an earlier one, or for another of its own:"),
             (architecture, "runs its shards one at a time, under that slot and asking for none, and its heavy legs wait for one thing:"),
+            (architecture, "as many turns are all that its legs' shards take (`ShardShares`, `ShardTurns`), so never more of them run than that"),
+            (architecture, "Once every shard is ready it asks how many may run at once (`ShardsNote`, sent by `HostAsks`), and starts none before it is answered."),
+            (architecture, "waits for one turn and then one slot, takes each other of both that is free up to the leg's equal share of the turns (`ShardShares.Each`)"),
+            (architecture, "is read of the distribution's kernel, by its id and its stamp, as the ask gave them, and not of the tool there"),
+            (architecture, "An ask has an id of its own, so one told again - its note or its answer was lost on the way - is taken once and answered as it was."),
+            (architecture, "but one of them always waits for a slot alone, and nothing that holds a slot there waits for this run's turns."),
+            (architecture, "form `host-agent: answer <nonce> <question> <base64>` - the request's nonce and the question's own"),
             (architecture, "One process is asked for no match: a shard's whose own reports name its tests and say that none of them ran"),
         ])
         {

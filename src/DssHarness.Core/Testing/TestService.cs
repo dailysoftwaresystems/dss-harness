@@ -144,6 +144,9 @@ public sealed record TestRequest
     /// <summary>The turns the shards of every leg of the run take; <see langword="null"/> where the run lets any number run at once.</summary>
     public ShardTurns? Turns { get; init; }
 
+    /// <summary>Asks the machine that dispatched the leg how many of its shards may run at once (<see cref="LegWork.GrantShards"/>).</summary>
+    public Func<int, CancellationToken, Task<ShardGrant>>? GrantShards { get; init; }
+
     /// <summary>Asks the leg's machine to take each shard (<see cref="LegWork.AdmitUnit"/>).</summary>
     public Func<UnitAdmission, CancellationToken, Task<Admission?>> AdmitUnit { get; init; } = (_, _) => Task.FromResult<Admission?>(null);
 
@@ -433,6 +436,7 @@ public sealed class TestService(
                         Starts = Starts,
                         Verdict = Explained,
                         Turns = request.Turns,
+                        Grant = request.GrantShards,
                         Admit = request.AdmitUnit,
                         Memory = request.Memory,
                         Progress = request.Progress,

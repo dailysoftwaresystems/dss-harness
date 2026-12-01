@@ -180,6 +180,12 @@ public sealed record HostCommand
     /// </summary>
     public InputBeat? StandardInputBeat { get; init; }
 
+    /// <summary>
+    /// Further lines for the program's standard input, written as they come while it is held open; see
+    /// <see cref="ProcessRequest.StandardInputLines"/>.
+    /// </summary>
+    public ChildLines? StandardInputLines { get; init; }
+
     /// <summary>Wall clock budget, or <see langword="null"/> for none.</summary>
     public TimeSpan? Timeout { get; init; }
 
@@ -564,6 +570,7 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
             StandardInput = command.StandardInput,
             HoldStandardInputOpen = command.HoldStandardInputOpen,
             StandardInputBeat = command.StandardInputBeat,
+            StandardInputLines = command.StandardInputLines,
             Timeout = command.Timeout,
             Bound = command.Bound,
             OnOutputLine = command.OnOutputLine,

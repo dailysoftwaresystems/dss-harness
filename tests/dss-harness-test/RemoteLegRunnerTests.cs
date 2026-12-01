@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
@@ -11,6 +12,7 @@ using DssHarness.Core.Results;
 using DssHarness.Core.SetUps;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
@@ -90,6 +92,151 @@ public sealed class RemoteLegRunnerTests
         Assert.Equal(412, entry.TestCount);
         Assert.Equal(TimeSpan.FromSeconds(2.5), entry.Duration);
         Assert.Equal(TimeSpan.FromSeconds(2.1), entry.CommandTime);
+    }
+
+    /// <summary>
+    /// A leg whose process there asks how many of its shards may run is told to, and is answered on the input held open for
+    /// it. What it asks by is no other note's, each of which is told on as ever, and neither is relayed. Once its command
+    /// has finished, what its shards ran by is given back, though it never said that they had ended.
+    /// </summary>
+    [Fact]
+    public async Task ALegsShards_AreLetRunAsItAsks_AndWhatTheyRunByIsGivenBackOnceItsCommandHasFinished()
+    {
+        var harness = new HarnessFactory();
+        var turns = new ShardTurns(2);
+        var noted = new List<(string Kind, string Text)>();
+        (string Ask, ShardsLet Let)? answered = null;
+        HostAgentRequest? sent = null;
+        bool? left = null;
+        var shards = new DispatchedShards(
+            async (asked, stopped) => new ShardsHeld(asked) { Turns = await turns.TakeAsync(asked, null, stopped) },
+            _ => throw new InvalidOperationException("No process was to be waited for."),
+            TestContext.Current.CancellationToken);
+        var hosts = new ScriptedHostCommands((_, command) =>
+        {
+            Answer(command, Ledger("passed", "412 tests", 2.5, 2.1, 412));
+            return HostResults.Finished(command, 0);
+        })
+        {
+            AtWork = async command =>
+            {
+                var host = new AskingHost(command);
+
+                sent = host.Request;
+                command.OnErrorLine!(HostAgentProtocol.NoteLine(host.Request.Nonce!, "another", last: true, Convert.ToBase64String("its text"u8)));
+                host.Ask(2, "first");
+                answered = await host.AnswerAsync(TestContext.Current.CancellationToken);
+                left = ShardTurnsTests.AnyLeft(turns);
+            },
+        };
+
+        var entry = await Runner(hosts, harness).RunAsync(
+            "test",
+            Leg() with { ShardsAtOnce = 2 },
+            [],
+            onNote: (kind, text) => noted.Add((kind, text)),
+            shards: shards,
+            cancellationToken: TestContext.Current.CancellationToken).WaitAsync(ClockDrive.Within, TestContext.Current.CancellationToken);
+
+        await shards.EndedAsync().WaitAsync(ClockDrive.Within, TestContext.Current.CancellationToken);
+
+        Assert.Equal((LegVerdict.Passed, true, (int?)2), (entry.Verdict, sent!.AsksForShards, sent.ShardsAtOnce));
+        Assert.Equal((("first", new ShardsLet(2)), false), (answered!.Value, left!.Value));
+        Assert.Equal([("another", "its text")], noted);
+        Assert.True(ShardTurnsTests.AnyLeft(turns));
+        Assert.DoesNotContain("note", harness.StandardError.ToString(), StringComparison.Ordinal);
+        shards.ThrowIfFailed();
+    }
+
+    /// <summary>
+    /// A leg's command that is started once more, its first start having failed before anything ran there, is answered as it
+    /// asks: the first one's end is not the leg's.
+    /// </summary>
+    [Fact]
+    public async Task ACommandStartedOnceMore_IsStillLetRunItsShards()
+    {
+        var harness = new HarnessFactory();
+        ShardsLet? let = null;
+        var starts = 0;
+        var shards = new DispatchedShards((asked, _) => Task.FromResult(new ShardsHeld(asked)), agentEnded: null, TestContext.Current.CancellationToken);
+        var hosts = new ScriptedHostCommands((_, command) =>
+        {
+            if (starts == 1)
+            {
+                command.OnErrorLine?.Invoke(FailureLine.For("test", CouldNotLoad));
+                return HostResults.Finished(command, HarnessExit.InternalError);
+            }
+
+            Answer(command, Ledger("passed", "412 tests", 2.5, 2.1, 412));
+            return HostResults.Finished(command, 0);
+        })
+        {
+            AtWork = async command =>
+            {
+                if (++starts == 2)
+                {
+                    let = await new AskingHost(command).AskAsync(2, TestContext.Current.CancellationToken);
+                }
+            },
+        };
+
+        var entry = await Runner(hosts, harness).RunAsync("test", Leg(), [], shards: shards, cancellationToken: TestContext.Current.CancellationToken)
+            .WaitAsync(ClockDrive.Within, TestContext.Current.CancellationToken);
+
+        Assert.Equal((LegVerdict.Passed, 2, new ShardsLet(2)), (entry.Verdict, starts, let!));
+    }
+
+    /// <summary>
+    /// What served a leg's command in a distribution is waited for until it is known to have ended, however often it is not
+    /// yet, or cannot be told. Where the first look does not say so, what is waited for is said as the wait begins and every
+    /// five minutes after, with why it cannot be told where it cannot; where it does, nothing is said.
+    /// </summary>
+    [Fact]
+    public async Task WhatServedALegsCommand_IsWaitedForUntilItIsKnownToHaveEnded()
+    {
+        const string Boot = "0f3c5a1e-7d2b-4c6f-9a8e-1b2d3c4e5f60";
+        const string Subject = "what it started in wsl Example-Linux to end, since nothing said that it has";
+        const string Busy = "wsl Example-Linux did not say whether process 4242 runs there (exit 1): it is busy";
+        var agent = new HostProcess(4242, $"{Boot}:17");
+        var gone = HostResults.Ok($"{Boot}\ngone\n");
+        var looks = new Queue<ProcessResult>(
+        [
+            HostResults.Ok($"{Boot}\n4242 (dssharness) S {string.Join(' ', Enumerable.Repeat(1, 18))} 17 0 0\n"),
+            HostResults.Failed(1, "it is busy"),
+            HostResults.Failed(1, "it is busy"),
+            gone,
+        ]);
+        var said = new ConcurrentQueue<string>();
+        var clock = new TimerClock();
+        var hosts = new ScriptedHostCommands((_, _) => looks.Dequeue()) { RunningWslDistributions = () => HostResults.Ok("Example-Linux\n") };
+        var runner = new RemoteLegRunner(hosts, new HarnessFactory().Output, clock: clock);
+        var waiting = runner.UntilAgentEndsAsync(Leg(), agent, said.Enqueue);
+
+        // Both the pause before the next look and the wait's own before it is said again stand, each time, before either passes.
+        async Task LookedAsync(int looked)
+        {
+            await clock.WaitingAsync(2).WaitAsync(ClockDrive.Within, TestContext.Current.CancellationToken);
+            Assert.Equal(looked, hosts.Calls.Count);
+        }
+
+        await LookedAsync(1);
+        Assert.Equal([$"waits for {Subject}"], said);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await LookedAsync(2);
+        Assert.Single(said);
+
+        clock.Advance(TimeSpan.FromMinutes(5));
+        await LookedAsync(3);
+        Assert.Equal([$"waits for {Subject}", $"has waited 5m01s for {Subject}: {Busy}"], said);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await waiting.WaitAsync(ClockDrive.Within, TestContext.Current.CancellationToken);
+        Assert.Equal((4, 2), (hosts.Calls.Count, said.Count));
+
+        looks.Enqueue(gone);
+        await runner.UntilAgentEndsAsync(Leg(), agent, said.Enqueue).WaitAsync(ClockDrive.Within, TestContext.Current.CancellationToken);
+        Assert.Equal((5, 2), (hosts.Calls.Count, said.Count));
     }
 
     /// <summary>

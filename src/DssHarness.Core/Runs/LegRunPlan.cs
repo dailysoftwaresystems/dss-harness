@@ -115,9 +115,9 @@ public sealed record PlacedLeg(
     public AdmissionReading? AdmittedBy { get; init; }
 
     /// <summary>
-    /// How many shards of its tests may run beside each other on the machine it is dispatched to
-    /// (<see cref="Hosts.HostAgentRequest.ShardsAtOnce"/>), decided as it is; <see langword="null"/> until then, and where
-    /// its tests are not split.
+    /// The most shards of its tests that may run beside each other on the machine it is dispatched to
+    /// (<see cref="Hosts.HostAgentRequest.ShardsAtOnce"/>), decided as it is; <see langword="null"/> until then, where the
+    /// run says no count, and where its tests are not split.
     /// </summary>
     public int? ShardsAtOnce { get; init; }
 

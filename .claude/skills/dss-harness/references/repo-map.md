@@ -76,7 +76,7 @@ them.
 | `Secrets` | Host connection data and its permission checks, and the dotenv readers (`HostSecretsStore`, `ItemEnvironment`, `DotEnvFile`, `DotEnvDirectories`) |
 | `Sync` | Syncing a tree to hosts (`SyncService`, `SyncManifest`, `HostCopies`) |
 | `Text` | Every regular expression, linear in its text with no timeout (`LinearRegex`), and the one diff of two sequences (`SequenceDiff`) |
-| `Testing` | `test` and ctest (`TestService`, `TestInvocationResolver`); `Shards` a leg's tests in shards - one `ITestShardStrategy` a runner, found by scan, the deal (`ShardDealer`), the runs (`ShardedTests`), the turns a run's shards take (`ShardTurns`), when each may start (`ShardStarts`, its memory weighed by `Execution/UnitMemory`) and what each unit took (`TestCosts`) |
+| `Testing` | `test` and ctest (`TestService`, `TestInvocationResolver`); `Shards` a leg's tests in shards - one `ITestShardStrategy` a runner, found by scan, the deal (`ShardDealer`), the runs (`ShardedTests`), the turns a run's shards take (`ShardTurns`), when each may start (`ShardStarts`, its memory weighed by `Execution/UnitMemory`; `ShardGrant` where the machine that dispatched the leg says how many may, held there by `Runs/DispatchedShards`) and what each unit took (`TestCosts`) |
 | `Tools` | `install-missing-tools` (`IToolProvisionService`), which judges each tool by the host's own survey (`IHostInspector`) |
 | `Waiting` | A wait for the thing itself, told every five minutes and ended only at the user's bound (`Waits`), and the one retry owner (`Retrying`) |
 | `Walks` | Walks with a visited set on explicit stacks (`Walk`, `Memo`, `Chain`, `Fixpoint`), recursion given the stack its depth needs (`DeepCalls`) |

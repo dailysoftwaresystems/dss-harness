@@ -67,8 +67,8 @@ public sealed record LegRunRequest(
     public int? ShardsAtOnce { get; init; }
 
     /// <summary>
-    /// <see cref="ShardsAtOnce"/> shared out between the legs, decided once they are placed; <see langword="null"/> until
-    /// then, and where the run says no count.
+    /// The turns the legs' shards take of <see cref="ShardsAtOnce"/>, made once the legs are placed;
+    /// <see langword="null"/> until then, and where the run says no count.
     /// </summary>
     internal ShardShares? Shares { get; init; }
 
@@ -244,11 +244,18 @@ public sealed record LegWork(
     public Action<string> Progress { get; init; } = _ => { };
 
     /// <summary>
-    /// The turns the leg's shards take, with those of the run's other legs on this machine (<see cref="ShardShares.Here"/>): or as many
-    /// as the machine that dispatched it said (<see cref="Dispatch.ShardsAtOnce"/>). <see langword="null"/> where any number
-    /// may run at once.
+    /// The turns the leg's shards take, with those of the run's other legs (<see cref="ShardShares.Turns"/>); of a leg
+    /// another machine dispatched here, the most it lets run at once (<see cref="Dispatch.ShardsAtOnce"/>).
+    /// <see langword="null"/> where any number may.
     /// </summary>
     public ShardTurns? Turns { get; init; }
+
+    /// <summary>
+    /// Asks the machine that dispatched the leg here how many of its shards may run at once, of as many as could, once they
+    /// are ready to start: none starts before it answers, and it is told once none runs any more, as the answer is
+    /// disposed. <see langword="null"/> where it is not asked (<see cref="Dispatch.AsksForShards"/>).
+    /// </summary>
+    public Func<int, CancellationToken, Task<ShardGrant>>? GrantShards { get; init; }
 
     /// <summary>
     /// Which developer environment the leg's toolchain names was set up for its work, on the machine running it;
@@ -302,7 +309,8 @@ public sealed class LegRunService(
     MachineSettingsFile machineSettings,
     CommandOrigin? origin = null,
     LegSetUps? setUps = null,
-    HostNotes? notes = null)
+    HostNotes? notes = null,
+    HostAsks? asks = null)
 {
     private readonly IHarnessContextLoader _contextLoader = contextLoader;
     private readonly LegsService _legsService = legsService;
@@ -341,6 +349,9 @@ public sealed class LegRunService(
 
     /// <summary>What tells the machine that dispatched this run to this host how its legs' admission here goes, as notes.</summary>
     private readonly HostNotes? _notes = notes;
+
+    /// <summary>What asks that machine how many of a leg's shards may run at once here, where it says.</summary>
+    private readonly HostAsks? _asks = asks;
 
     /// <summary>The stop another process asks of a run (<c>stop-run</c>), which the run looks for while it owns its directory.</summary>
     private readonly RunStops _stops = stops;
@@ -552,14 +563,12 @@ public sealed class LegRunService(
             // until its copy is made, and one in the tree itself until it ends.
             request.Watch?.Placed([.. placed.Select(leg => new LegPlace(leg.Name, leg.Synced))]);
 
-            // A leg the machine that dispatched it here gave a count takes its turns by that count alone. Under a process
-            // slot, which holds one process at once, its shards run one at a time.
+            // A leg another machine dispatched here is held to the count that machine gave it. Under a process slot, which
+            // holds one process at once, the run's shards run one at a time, wherever they run.
             if (request.Split is not null
                 && (_admission.UnderAProcessSlot ? 1 : request.Here is null ? request.ShardsAtOnce : _origin.Dispatched?.ShardsAtOnce) is { } shardsAtOnce)
             {
-                var elsewhere = request.Here is null ? placed.Count(leg => leg.Named.Kind == HostKind.Ssh) : 0;
-
-                request = request with { Shares = ShardShares.Of(shardsAtOnce, placed.Count - elsewhere, elsewhere) };
+                request = request with { Shares = ShardShares.Of(shardsAtOnce, placed.Count) };
             }
 
             // A stop another process asks of the run (stop-run) is looked for from here, where the run owns its directory, to
@@ -1379,15 +1388,12 @@ public sealed class LegRunService(
             : null;
 
     /// <summary>
-    /// What the shards of <paramref name="leg"/>, dispatched to another machine's process, are let run by here, held until
-    /// it ends. One in a WSL distribution runs on this machine, where its process there asks for nothing
-    /// (<see cref="AsksHere"/>): one turn of the run's and one process slot are waited for, and then as many more are taken
-    /// as its shards may use - each that is free, the slots only while the memory in use is below the machine's limit -
-    /// never waited for, so what holds one waits for none, and its shards run in no more than it holds. One on an ssh host
-    /// has its share of what the run lets run (<see cref="ShardShares.Each"/>), and its own process there asks for each
-    /// shard.
+    /// What answers the process that runs <paramref name="leg"/> on another machine how many of its shards may run at once
+    /// (<see cref="HoldForShardsAsync"/>), as it asks once they are ready to start; <see langword="null"/> where it asks
+    /// nothing: its tests are not split, or they run on an ssh host, whose own process asks for each shard, and the run
+    /// says no count.
     /// </summary>
-    private async Task<ShardsHeld> HoldForShardsAsync(
+    private DispatchedShards? ShardsOf(
         HarnessContext context,
         PlacedLeg leg,
         LegRunRequest request,
@@ -1395,33 +1401,43 @@ public sealed class LegRunService(
         LegLedger ledger,
         CancellationToken cancellationToken)
     {
-        var held = new ShardsHeld();
+        // A distribution runs on this machine, which can ask it whether what it started there has ended.
+        var here = leg.Named.Kind == HostKind.Wsl;
 
-        if (request.Split is not { } split)
-        {
-            return held;
-        }
+        return request.Split is not null && (here || request.Shares is not null)
+            ? new DispatchedShards(
+                (asked, token) => HoldForShardsAsync(context, leg, request, runId, ledger, asked, token),
+                here ? agent => _remoteLegs.UntilAgentEndsAsync(leg, agent, message => ledger.Transition(leg.Name, message)) : null,
+                cancellationToken)
+            : null;
+    }
 
-        if (leg.Named.Kind != HostKind.Wsl)
-        {
-            held.Share = request.Shares?.Each;
-            return held;
-        }
-
-        // One shard alone is one process, however many it is one of.
-        var most = Math.Min(split.Shard is null ? split.Shards : 1, request.Shares?.Each ?? split.Shards);
+    /// <summary>
+    /// Holds what lets <paramref name="asked"/> shards of <paramref name="leg"/>, which another machine's process runs, run
+    /// at once, or as many of them as it can. One turn of the run's is waited for, and then each other that is free is
+    /// taken, up to the most one leg takes together (<see cref="ShardShares.Each"/>). A leg in a WSL distribution runs on
+    /// this machine, where its process there asks for nothing (<see cref="AsksHere"/>): one process slot is waited for then,
+    /// and each other that is free is taken, up to one for each turn, while the memory in use is below the machine's limit.
+    /// So what holds a turn or a slot waits for no other of its kind, nor for a heavy slot, which the leg holds already.
+    /// </summary>
+    private async Task<ShardsHeld> HoldForShardsAsync(
+        HarnessContext context,
+        PlacedLeg leg,
+        LegRunRequest request,
+        RunId runId,
+        LegLedger ledger,
+        int asked,
+        CancellationToken cancellationToken)
+    {
+        var most = Math.Min(asked, request.Shares?.Each ?? asked);
         var memory = MemoryHere(leg, request, ledger);
+        var held = new ShardsHeld(most);
 
         try
         {
-            if (request.Shares is { } shares)
+            if (request.Shares is { Turns: var turns })
             {
-                held.Turns = await shares.Here
-                    .TakeAsync(
-                        most,
-                        () => ledger.Transition(leg.Name, $"waits for its turn: the run's other legs run all {ReportText.Counted(shares.Here.Most, "shard")} it lets run at once here"),
-                        cancellationToken)
-                    .ConfigureAwait(false);
+                held.Turns = await turns.TakeAsync(most, () => ledger.Transition(leg.Name, turns.Waits), cancellationToken).ConfigureAwait(false);
                 most = held.Turns.Count;
             }
 
@@ -1434,9 +1450,9 @@ public sealed class LegRunService(
                 }
 
                 var unit = new UnitAdmission($"shards.{shard}") { Class = DispatchClassName.Process, Waits = shard == 1 };
-                var asked = await AskAsync(context, leg, request, runId, ledger, $"{leg.Name}/{unit.Unit}", unit, leg.AdmittedBy, cancellationToken).ConfigureAwait(false);
+                var slot = await AskAsync(context, leg, request, runId, ledger, $"{leg.Name}/{unit.Unit}", unit, leg.AdmittedBy, cancellationToken).ConfigureAwait(false);
 
-                if (!held.Took(asked))
+                if (!held.Took(slot))
                 {
                     break;
                 }
@@ -1452,58 +1468,20 @@ public sealed class LegRunService(
         }
     }
 
-    /// <summary>What one dispatched leg's shards are let run by here, given back when disposed.</summary>
-    private sealed class ShardsHeld : IDisposable
+    /// <summary>
+    /// What asks the machine that dispatched a leg here how many of its shards may run at once
+    /// (<see cref="LegWork.GrantShards"/>); <see langword="null"/> where it is not asked.
+    /// </summary>
+    private Func<int, CancellationToken, Task<ShardGrant>>? GrantOf(LegRunRequest request)
     {
-        private readonly List<Admission> _slots = [];
-
-        /// <summary>Its share of what the run lets run, where its own machine is asked for each shard.</summary>
-        public int? Share { get; set; }
-
-        /// <summary>The turns it holds, where the run says how many shards may run at once.</summary>
-        public TurnsTaken? Turns { get; set; }
-
-        /// <summary>How many of its shards may run at once; <see langword="null"/> where nothing here says.</summary>
-        public int? Count => _slots.Count > 0 ? _slots.Count : Turns?.Count ?? Share;
-
-        /// <summary>Why not even one process slot was taken; <see langword="null"/> where one was, or none was asked for.</summary>
-        public string? Refusal { get; private set; }
-
-        /// <summary>Keeps <paramref name="asked"/> where it holds a slot; whether another may be asked for.</summary>
-        public bool Took(Admission? asked)
+        if (request.Split is null || _origin.Dispatched is not { AsksForShards: true })
         {
-            if (asked is { Refusal: null })
-            {
-                _slots.Add(asked);
-                return true;
-            }
-
-            Refusal = _slots.Count == 0 ? asked?.Refusal : null;
-            return false;
+            return null;
         }
 
-        /// <summary>
-        /// Gives back each turn no slot is held for. Where no slot was asked for - this process is under one already - its
-        /// turn is what lets a shard run.
-        /// </summary>
-        public void GiveBackSpareTurns()
-        {
-            if (_slots.Count > 0)
-            {
-                Turns?.KeepOnly(_slots.Count);
-            }
-        }
+        var asks = _asks ?? throw new InvalidOperationException("A run whose shards another machine lets run was given nothing to ask it with.");
 
-        public void Dispose()
-        {
-            foreach (var slot in _slots)
-            {
-                slot.Dispose();
-            }
-
-            _slots.Clear();
-            Turns?.Dispose();
-        }
+        return (shards, token) => ShardsNote.AskAsync(asks, shards, token);
     }
 
     /// <summary>
@@ -1859,32 +1837,44 @@ public sealed class LegRunService(
         // harness exists to prevent, wearing a green colour.
         if (leg.Dispatched && request.Here is null)
         {
-            // What its shards are let run by here: for a leg in a WSL distribution, turns and slots nothing there can ask for.
-            using var shards = await HoldForShardsAsync(context, leg, request, runId, ledger, cancellationToken).ConfigureAwait(false);
+            leg = leg with { ShardsAtOnce = request.Shares?.Each };
 
-            if (shards.Refusal is { } refusal)
-            {
-                return Ended(leg, LegVerdict.NotAdmitted, refusal, started);
-            }
-
-            leg = leg with { ShardsAtOnce = shards.Count };
+            // What lets its shards run here is held only while they may: its process there builds the leg and lists its
+            // tests before it asks, and says once the last shard has ended.
+            var shards = ShardsOf(context, leg, request, runId, ledger, cancellationToken);
 
             // What one dispatched leg is given of its own, after the command's own options, and what reads the notes its
             // host writes while it runs: asked of it alone, here, once - no other leg is asked for.
             var own = request.RemoteArgumentsOf?.Invoke(leg) ?? [];
             var onNote = NotesOf(request.HostNotes?.Invoke(leg), request.Watch);
-            var ended = await _remoteLegs
-                .RunAsync(
-                    commandName,
-                    leg,
-                    [.. request.RemoteArguments ?? [], .. SetUpOption(context, leg, request), .. KeepGoingOption(leg, request), .. own],
-                    runId,
-                    request.Priority,
-                    onNote,
-                    facts => ledger.SetUpsEnded(leg.Name, facts),
-                    checkRestarts,
-                    cancellationToken)
-                .ConfigureAwait(false);
+            LegEntry ended;
+
+            try
+            {
+                ended = await _remoteLegs
+                    .RunAsync(
+                        commandName,
+                        leg,
+                        [.. request.RemoteArguments ?? [], .. SetUpOption(context, leg, request), .. KeepGoingOption(leg, request), .. own],
+                        runId,
+                        request.Priority,
+                        onNote,
+                        facts => ledger.SetUpsEnded(leg.Name, facts),
+                        checkRestarts,
+                        shards,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                // However it ended, before the leg gives back its own slot: a shard may still run there.
+                if (shards is not null)
+                {
+                    await shards.EndedAsync().ConfigureAwait(false);
+                }
+            }
+
+            shards?.ThrowIfFailed();
 
             // The log of the phase it did not pass, brought back into this run's records, so the whole of what that phase
             // printed is one read away here as a leg of this machine's is.
@@ -1963,7 +1953,8 @@ public sealed class LegRunService(
                     AdmitUnit = (unit, admitted) => AskAsync(context, runsAs, request, runId, ledger, $"{runsAs.Name}/{unit.Unit}", unit, runsAs.AdmittedBy, admitted),
                     Memory = request.Split is null ? null : MemoryHere(runsAs, request, ledger),
                     Progress = message => ledger.Transition(runsAs.Name, message),
-                    Turns = request.Shares?.Here,
+                    Turns = request.Shares?.Turns,
+                    GrantShards = GrantOf(request),
                     DeveloperEnvironment = setUp?.Fact,
                     KeepGoing = request.KeepGoing,
                 },

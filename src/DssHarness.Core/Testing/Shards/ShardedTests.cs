@@ -45,6 +45,9 @@ internal sealed record ShardedLeg
     /// <summary>The turns the shards of every leg of its run take; <see langword="null"/> where any number may run at once.</summary>
     public ShardTurns? Turns { get; init; }
 
+    /// <summary>Asks the machine that dispatched the leg how many of its shards may run at once (<see cref="LegWork.GrantShards"/>).</summary>
+    public Func<int, CancellationToken, Task<ShardGrant>>? Grant { get; init; }
+
     /// <summary>Asks the leg's machine to take one shard (<see cref="LegWork.AdmitUnit"/>).</summary>
     public required Func<UnitAdmission, CancellationToken, Task<Admission?>> Admit { get; init; }
 
@@ -124,6 +127,10 @@ internal sealed record ShardRan(LegShard Fact, ReachedVerdict Reached, IReadOnly
 /// holds a process slot ever waits for one of those.
 /// </para>
 /// <para>
+/// Where the machine that dispatched the leg says how many may run at once, it is asked once, as they are ready to start,
+/// and told once every one of their processes has ended, however they did (<see cref="ShardGrant"/>).
+/// </para>
+/// <para>
 /// A unit that must run alone (<see cref="TestUnit.Alone"/>) - which its runner keeps within one process, and cannot across
 /// several - runs once every shard's other units have ended: one process at a time, still of the shard it was dealt to.
 /// </para>
@@ -194,7 +201,8 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         var tests = leg.Tests with { Ask = (command, token) => AskAsync(leg, command, ++asked, token) };
         var listing = await leg.Strategy.ListAsync(tests, cancellationToken).ConfigureAwait(false);
         var (shards, dealtTo) = listing is null ? (SplitByTheRunner(leg.Split), []) : Deal(leg, listing);
-        var cores = Math.Max(1, leg.Cores / Math.Min(shards.Count, leg.Turns?.Most ?? shards.Count));
+        var atOnce = Math.Min(shards.Count, leg.Turns?.Most ?? shards.Count);
+        var cores = Math.Max(1, leg.Cores / atOnce);
 
         // Every shard's processes are made ready before any starts, and before any slot is asked for, which is held for
         // what runs and nothing else: a choice the runner cannot be given is refused with no test run.
@@ -220,14 +228,20 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
         leg.Progress($"runs its tests in {Fact(shards.Select(shard => shard.Fact(0, LegVerdict.Passed))).Describe()}");
 
-        var starts = new ShardStarts(leg.Turns, leg.Admit, leg.Memory, leg.Progress);
-
-        await BesideEachOtherAsync(leg, running, starts, cancellationToken).ConfigureAwait(false);
-
-        // What must run alone, once nothing else of the leg's tests does: one process at a time.
-        foreach (var shard in running)
+        using (var granted = await GrantedAsync(leg, atOnce, cancellationToken).ConfigureAwait(false))
         {
-            await ShardAsync(leg, shard, shard.Alone, starts, cancellationToken).ConfigureAwait(false);
+            // None starts where none may: each is what that machine did not take.
+            running.ForEach(shard => shard.Refusal = granted?.Refusal);
+
+            var starts = new ShardStarts(granted is { Refusal: null } ? new ShardTurns(granted.Count) : leg.Turns, leg.Admit, leg.Memory, leg.Progress);
+
+            await BesideEachOtherAsync(leg, running, starts, cancellationToken).ConfigureAwait(false);
+
+            // What must run alone, once nothing else of the leg's tests does: one process at a time.
+            foreach (var shard in running)
+            {
+                await ShardAsync(leg, shard, shard.Alone, starts, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         var seconds = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -240,6 +254,22 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         leg.Costs?.Keep(leg.Leg, seconds);
 
         return (Fact(ran.Select(shard => shard.Fact)), ran, Worked(running.SelectMany(shard => shard.Ran)));
+    }
+
+    /// <summary>
+    /// How many of its shards the machine that dispatched <paramref name="leg"/> lets run at once, of
+    /// <paramref name="atOnce"/> that could; <see langword="null"/> where it is not asked.
+    /// </summary>
+    private static async Task<ShardGrant?> GrantedAsync(ShardedLeg leg, int atOnce, CancellationToken cancellationToken)
+    {
+        if (leg.Grant is not { } grant)
+        {
+            return null;
+        }
+
+        leg.Progress($"asks the machine that dispatched it how many of its shards may run at once, of {atOnce.ToString(CultureInfo.InvariantCulture)} that could");
+
+        return await grant(atOnce, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>How long at least one of <paramref name="processes"/> ran, each time counted once however many did.</summary>

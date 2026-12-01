@@ -154,6 +154,7 @@ public sealed class HostAgentServiceTests
                 RunId = run,
                 Priority = priority,
                 ShardsAtOnce = shards,
+                AsksForShards = true,
                 DiskImageDrive = drive,
             },
             HostAgentProtocol.JsonOptions);
@@ -174,6 +175,7 @@ public sealed class HostAgentServiceTests
             Assert.Equal(HarnessExit.Success, exitCode);
             Assert.NotNull(ranFor);
             Assert.Equal((run, (int?)priority, (int?)shards, drive, Nonce), (ranFor.RunId?.ToString(), ranFor.Priority, ranFor.ShardsAtOnce, ranFor.DiskImageDrive, ranFor.Nonce));
+            Assert.True(ranFor.AsksForShards);
             Assert.Equal(["build", "--json"], ranWith!);
         }
         else
@@ -181,6 +183,74 @@ public sealed class HostAgentServiceTests
             Assert.Equal(HarnessExit.UsageError, exitCode);
             Assert.Null(ranWith);
             Assert.Contains(refusal, error.ToString(), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// An answer written on the input held open reaches the command that asked, however the line comes: behind beats, in
+    /// pieces, longer than one read, and with the next thing written after it. One of another request, one cut short or
+    /// damaged, one to what was never asked, and any after the first is passed over, and the command runs on.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerOnTheInputHeldOpen_ReachesTheCommandThatAsked()
+    {
+        using var copy = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answered = new string('a', 1000);
+        using var input = new BeatingReader(JsonSerializer.Serialize(
+            new HostAgentRequest { Kind = HostAgentRequestKind.Run, Directory = copy.Path, Arguments = ["test"], Nonce = Nonce },
+            HostAgentProtocol.JsonOptions));
+        string[]? read = null;
+
+        var serving = Service().ServeAsync(
+            input,
+            new StringWriter(),
+            new StringWriter(),
+            async (_, _, dispatched, stopped) =>
+            {
+                var (first, second) = (dispatched.Answers.To("first"), dispatched.Answers.To("second"));
+
+                asked.SetResult();
+                read = [await first.WaitAsync(stopped), await second.WaitAsync(stopped)];
+                return 0;
+            },
+            token);
+
+        await asked.Task.WaitAsync(token);
+
+        var line = HostAgentProtocol.AnswerLine(Nonce, "first", answered);
+
+        input.Beat();
+        input.Write(HostAgentProtocol.AnswerLine("another", "first", "another request's") + "\n");
+        input.Write(HostAgentProtocol.AnswerLine(Nonce, "first", "cut short")[..^3] + "\n");
+        input.Write(HostAgentProtocol.AnswerLine(Nonce, "never", "asked by nobody") + "\n" + line[..20]);
+        input.Write(line[20..] + "\r\n" + HostAgentProtocol.AnswerLine(Nonce, "first", "too late") + "\n" + HostAgentProtocol.BeatLine);
+        input.Write("\n" + HostAgentProtocol.AnswerLine(Nonce, "second", string.Empty) + "\n");
+
+        // Its answers are all it waits for, so one that never reached it fails here rather than hang the suite.
+        Assert.Equal(HarnessExit.Success, await serving.WaitAsync(TimeSpan.FromMinutes(1), token));
+        Assert.Equal([answered, string.Empty], read!);
+    }
+
+    /// <summary>An answer's line reads back as it was written, whatever the answer holds, and no other line reads as one.</summary>
+    [Theory]
+    [InlineData("host-agent: answer nonce ask dHdvCmxpbmVz", true, "ask", "two\nlines")]
+    [InlineData("host-agent: answer nonce ask dHdvCmxpbmVz\r", true, "ask", "two\nlines")]
+    [InlineData("host-agent: answer nonce ask ", true, "ask", "")]
+    [InlineData("host-agent: answer other ask dHdvCmxpbmVz", false, "", "")]
+    [InlineData("host-agent: answer nonce ask dHdvCmxpbmV", false, "", "")]
+    [InlineData("host-agent: answer nonce ask", false, "", "")]
+    [InlineData("host-agent: note nonce ask dHdvCmxpbmVz", false, "", "")]
+    [InlineData("beathost-agent: answer nonce ask dHdvCmxpbmVz", false, "", "")]
+    [InlineData("host-agent: beat", false, "", "")]
+    public void AnAnswersLine_IsReadAsItWasWritten_AndNoOtherIs(string line, bool reads, string question, string text)
+    {
+        Assert.Equal((reads, question, text), (HostAgentProtocol.TryReadAnswerLine(line, "nonce", out var asked, out var answer), asked, answer));
+
+        if (reads)
+        {
+            Assert.Equal(line.TrimEnd('\r'), HostAgentProtocol.AnswerLine("nonce", question, text));
         }
     }
 
@@ -1697,7 +1767,7 @@ public sealed class HostAgentServiceTests
         var run = new HostAgentRequest { Kind = HostAgentRequestKind.Run };
         var read = JsonSerializer.Deserialize<HostAgentRequest>(JsonSerializer.Serialize(run, HostAgentProtocol.JsonOptions), HostAgentProtocol.JsonOptions)!;
 
-        Assert.Equal(17, HostAgentProtocol.Version);
+        Assert.Equal(18, HostAgentProtocol.Version);
         Assert.Equal(15, read.BeatSeconds);
         Assert.Equal(new InputBeat(TimeSpan.FromSeconds(15), "host-agent: beat"), HostAgentProtocol.BeatOf(read));
         Assert.Null(HostAgentProtocol.BeatOf(new HostAgentRequest { Kind = HostAgentRequestKind.Run, BeatSeconds = 0 }));

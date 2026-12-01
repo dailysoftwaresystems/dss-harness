@@ -783,28 +783,85 @@ public sealed class ShardedTestsTests
         kit.Meet(peak);
 
         // As the last of them arrives, the others still running: no turn is left for a shard that waits, however slow it was.
-        kit.AsTheyMeet = () => another = kit.Turns is { } turns ? AnyLeft(turns) : null;
+        kit.AsTheyMeet = () => another = kit.Turns is { } turns ? ShardTurnsTests.AnyLeft(turns) : null;
 
         await kit.RunAsync(new ShardSplit(4));
 
         Assert.Equal((peak, allowed is null ? null : false), (kit.Peak, another));
         Assert.Equal([cores], kit.Cores.Distinct());
-        Assert.True(kit.Turns is null || AnyLeft(kit.Turns));
+        Assert.True(kit.Turns is null || ShardTurnsTests.AnyLeft(kit.Turns));
+    }
 
-        static bool AnyLeft(ShardTurns turns)
+    /// <summary>
+    /// Where the machine that dispatched the leg says how many of its shards may run, it is asked once, before any starts,
+    /// for as many as the run would let, which share the leg's cores. No more run beside each other than it lets, and it is
+    /// told that none does any more once the last process has ended, what must run alone among them.
+    /// </summary>
+    [Fact]
+    public async Task WhereWhoDispatchedTheLegLetsItsShardsRun_NoMoreDo_AndItIsToldOnceTheLastHasEnded()
+    {
+        using var kit = new Kit([.. Units(("A", 1), ("B", 1), ("C", 1), ("D", 1), ("E", 1)).Select(unit => unit with { Alone = unit.Name == "E" })]);
+        var asked = new List<(int Shards, int Ran)>();
+        var ended = new List<int>();
+
+        kit.Turns = new ShardTurns(3);
+        kit.Meet(2);
+        kit.Grant = (shards, _) =>
         {
-            using var asking = new CancellationTokenSource();
-            var asked = turns.TakeAsync(1, null, asking.Token);
+            asked.Add((shards, kit.Ran.Count));
+            return Task.FromResult(ShardGrant.Of(2, () => ended.Add(kit.Beside.Count)));
+        };
 
-            if (asked.IsCompletedSuccessfully)
-            {
-                asked.Result.Dispose();
-                return true;
-            }
+        var result = await kit.RunAsync(new ShardSplit(4));
 
-            asking.Cancel();
-            return false;
-        }
+        Assert.Equal((LegVerdict.Passed, 5, 2), (result.Entry.Verdict, kit.Ran.Count, kit.Peak));
+        Assert.Equal([(3, 0)], asked);
+        Assert.Equal([5], ended);
+        Assert.Equal([2], kit.Cores.Distinct());
+    }
+
+    /// <summary>Where that machine lets none of them run, none starts or is asked for a slot, and each says why.</summary>
+    [Fact]
+    public async Task WhereWhoDispatchedTheLegLetsNoShardRun_NoneStarts_AndEachSaysWhy()
+    {
+        using var kit = new Kit([.. Units(("A", 1), ("B", 1)).Select(unit => unit with { Alone = unit.Name == "B" })]);
+
+        kit.Admit = kit.Admitted;
+        kit.Grant = (_, _) => Task.FromResult(ShardGrant.Refused("none of its slots is free"));
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal((LegVerdict.NotAdmitted, 0, 0), (result.Entry.Verdict, kit.Ran.Count, kit.Asked.Count));
+        Assert.Equal(
+            [("not-admitted", "s1of2: none of its slots is free"), ("not-admitted", "s2of2: none of its slots is free")],
+            result.Entry.Shards!.Ran.Select(shard => (shard.Verdict, shard.Detail!)));
+    }
+
+    /// <summary>
+    /// That machine is told that none of them runs any more however they end - one could not start, or the run was stopped -
+    /// and never before the last process has ended.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HoweverTheShardsEnd_WhoDispatchedTheLegIsToldOnceTheyHave(bool stopped)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+        using var stopping = new CancellationTokenSource();
+        var ended = new List<int>();
+
+        kit.Meet(2);
+        kit.Throws = shard => !stopped && shard == "s2of2" ? new ProgramStartException("suite", "it would not start") : null;
+        kit.WaitsForItsEnd = _ => true;
+        kit.Together = stopped ? stopping.Cancel : () => { };
+        kit.Grant = (shards, _) => Task.FromResult(ShardGrant.Of(shards, () => ended.Add(kit.Beside.Count)));
+
+        // They wait for their own end alone, so a stop that never reached them fails here rather than hang the suite.
+        var failed = await Assert.ThrowsAnyAsync<Exception>(
+            () => kit.RunAsync(new ShardSplit(2), stopping.Token).WaitAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken));
+
+        Assert.Equal(stopped, failed is OperationCanceledException);
+        Assert.Equal([2], ended);
     }
 
     /// <summary>
@@ -873,6 +930,7 @@ public sealed class ShardedTestsTests
         using var kit = new Kit([.. Units(("A", 1), ("B", 1), ("C", 1)).Select(unit => unit with { Alone = alone && unit.Name == "C" })]);
 
         kit.Admit = kit.Admitted;
+        kit.Grant = (_, _) => throw new InvalidOperationException("Nothing was to be asked for.");
         kit.Strategy.CannotGive = "C";
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => kit.RunAsync(new ShardSplit(3)));
@@ -1114,6 +1172,9 @@ public sealed class ShardedTestsTests
 
         public Func<UnitAdmission, CancellationToken, Task<Admission?>> Admit { get; set; } = (_, _) => Task.FromResult<Admission?>(null);
 
+        /// <summary>How the machine that dispatched it lets its shards run; it is not asked where none is given.</summary>
+        public Func<int, CancellationToken, Task<ShardGrant>>? Grant { get; set; }
+
         public IReadOnlyList<string> Listed { get; set; } = [];
 
         public IReadOnlyList<string> ListedErrors { get; set; } = [];
@@ -1333,6 +1394,7 @@ public sealed class ShardedTestsTests
             HostEnvironment = new Dictionary<string, string> { ["FROM"] = "from the host", ["OF_THE_HOST"] = "the host" },
             Split = split,
             Turns = Turns,
+            GrantShards = Grant,
             AdmitUnit = Admit,
             Memory = Memory,
         };

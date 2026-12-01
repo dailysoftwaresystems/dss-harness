@@ -1,11 +1,13 @@
+using DssHarness.Core.Output;
+
 namespace DssHarness.Core.Testing.Shards;
 
 /// <summary>
-/// The turns the shards of a run's legs take on one machine: no more of them run at once than it was given. Each is taken
-/// once its leg holds its heavy slot and before its machine is asked for a process slot, and given back with that slot: by
-/// each shard of a leg this process runs (<see cref="ShardStarts"/>), and, for the shards of a leg in a WSL distribution,
-/// as many as may run at once together. Nothing that holds a turn waits for another, nor for a heavy slot, so each one
-/// taken is given back.
+/// The turns the shards of a run's legs take, wherever they run: no more of them run at once than it was given. Each is
+/// taken once its leg holds its heavy slot and before a machine is asked for a process slot, and given back with that slot:
+/// by each shard of a leg this process runs (<see cref="ShardStarts"/>); and for the shards of a leg that another machine's
+/// process runs, together, as that process asks (<see cref="Runs.DispatchedShards"/>). Nothing that holds a turn waits for
+/// another, nor for a heavy slot, so each one taken is given back.
 /// </summary>
 /// <param name="most">How many shards may run at once, at least one.</param>
 public sealed class ShardTurns(int most)
@@ -15,6 +17,9 @@ public sealed class ShardTurns(int most)
 
     /// <summary>How many shards may run at once.</summary>
     public int Most { get; } = most;
+
+    /// <summary>What a leg says as it waits for one that its run's other legs hold.</summary>
+    public string Waits => $"waits for its turn: the run's other legs run all {ReportText.Counted(Most, "shard")} it lets run at once";
 
     /// <summary>
     /// Waits for a turn, then takes each other that is free, up to <paramref name="upTo"/> of them together: held until the
@@ -80,29 +85,22 @@ public sealed class TurnsTaken : IDisposable
 }
 
 /// <summary>
-/// How many shards of its legs a run lets run at once, shared out between them as they are placed: an equal share for each
-/// leg on an ssh host, which it is given whole, and the rest for the legs on this machine - its WSL distributions' among
-/// them - which take turns of it between them. So never more of those run at once than the rest, whatever legs run, and
-/// none waits for a leg on a host, whose own wait for that host could be behind it. Each leg on a host has at least one,
-/// and so have the legs here together, for with none no test would run: only where the run lets fewer run than that do
-/// more.
+/// How many shards of its legs a run lets run at once: the turns that all of them take, and the most of those that one leg
+/// takes together. A leg this process runs takes one for each shard that runs, and gives it back as that shard ends. One
+/// that another machine's process runs holds what it took until the last of its shards has ended, so it takes no more than
+/// an equal share of them.
 /// </summary>
-/// <param name="Each">
-/// How many shards at once each leg on an ssh host is given, and the most turns a leg in a WSL distribution takes.
-/// </param>
-/// <param name="Here">The turns the legs on this machine take.</param>
-public sealed record ShardShares(int Each, ShardTurns Here)
+/// <param name="Each">The most turns a leg that another machine's process runs takes together, at least one.</param>
+/// <param name="Turns">The turns of the run.</param>
+public sealed record ShardShares(int Each, ShardTurns Turns)
 {
-    /// <summary><paramref name="atOnce"/> shared out between <paramref name="here"/> legs on this machine and <paramref name="elsewhere"/> on ssh hosts.</summary>
+    /// <summary><paramref name="atOnce"/> turns for <paramref name="legs"/> legs.</summary>
     /// <param name="atOnce">How many shards the run lets run at once, at least one.</param>
-    /// <param name="here">How many legs are on this machine.</param>
-    /// <param name="elsewhere">How many legs are on ssh hosts.</param>
-    public static ShardShares Of(int atOnce, int here, int elsewhere)
+    /// <param name="legs">How many legs the run has.</param>
+    public static ShardShares Of(int atOnce, int legs)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(atOnce, 1);
 
-        var each = Math.Max(1, atOnce / Math.Max(1, here + elsewhere));
-
-        return new ShardShares(each, new ShardTurns(Math.Max(1, atOnce - (elsewhere * each))));
+        return new ShardShares(Math.Max(1, atOnce / Math.Max(1, legs)), new ShardTurns(atOnce));
     }
 }

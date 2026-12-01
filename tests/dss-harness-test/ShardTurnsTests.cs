@@ -6,25 +6,38 @@ namespace DssHarness.Tests;
 public sealed class ShardTurnsTests
 {
     /// <summary>
-    /// What a run lets run is shared out whole: an equal share to each leg on a host, and the rest to the legs on this
-    /// machine between them, however many those are. Each host's leg has at least one, and so have the legs here together -
-    /// never one each, which would run more at once than the run lets.
+    /// A run has as many turns as it lets shards run, however many legs take them. A leg that takes its turns together takes
+    /// no more than an equal share of them, and always one, which it waits for where the others hold them all.
     /// </summary>
     [Theory]
-    [InlineData(8, 1, 0, 8, 8)]
-    [InlineData(8, 2, 0, 4, 8)]
-    [InlineData(8, 1, 1, 4, 4)]
-    [InlineData(8, 1, 2, 2, 4)]
-    [InlineData(8, 0, 3, 2, 2)]
-    [InlineData(1, 1, 0, 1, 1)]
-    [InlineData(1, 3, 0, 1, 1)]
-    [InlineData(2, 2, 3, 1, 1)]
-    public void WhatARunLetsRun_IsSharedOut_WithAtLeastOneForEachHostsLeg_AndOneHere(int atOnce, int here, int elsewhere, int each, int turns)
+    [InlineData(8, 1, 8)]
+    [InlineData(8, 2, 4)]
+    [InlineData(8, 3, 2)]
+    [InlineData(2, 5, 1)]
+    [InlineData(1, 1, 1)]
+    [InlineData(1, 3, 1)]
+    public void ARunHasAsManyTurnsAsItLetsShardsRun_AndOneLegTakesAnEqualShareTogetherAtMost(int atOnce, int legs, int each)
     {
-        var shares = ShardShares.Of(atOnce, here, elsewhere);
+        var shares = ShardShares.Of(atOnce, legs);
 
-        Assert.Equal((each, turns), (shares.Each, shares.Here.Most));
-        Assert.Throws<ArgumentOutOfRangeException>(() => ShardShares.Of(0, here, elsewhere));
+        Assert.Equal((each, atOnce), (shares.Each, shares.Turns.Most));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ShardShares.Of(0, legs));
+    }
+
+    /// <summary>Whether any of <paramref name="turns"/> is free, which none waits for.</summary>
+    internal static bool AnyLeft(ShardTurns turns)
+    {
+        using var asking = new CancellationTokenSource();
+        var asked = turns.TakeAsync(1, null, asking.Token);
+
+        if (asked.IsCompletedSuccessfully)
+        {
+            asked.Result.Dispose();
+            return true;
+        }
+
+        asking.Cancel();
+        return false;
     }
 
     /// <summary>

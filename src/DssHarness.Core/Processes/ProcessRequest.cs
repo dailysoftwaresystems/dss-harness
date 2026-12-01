@@ -66,6 +66,12 @@ public sealed record ProcessRequest
     public InputBeat? StandardInputBeat { get; init; }
 
     /// <summary>
+    /// Further lines for the child's standard input, written as they come once <see cref="StandardInput"/> is, for as long
+    /// as <see cref="HoldStandardInputOpen"/> holds it open; <see langword="null"/> for none.
+    /// </summary>
+    public ChildLines? StandardInputLines { get; init; }
+
+    /// <summary>
     /// Called once the child is running, before any of its output can arrive. What a caller bounding
     /// a phase by silence needs: the time spent starting a process is this tool's, not the child
     /// being quiet, and counting it as the child's is how a slow launch reads as a hung command.

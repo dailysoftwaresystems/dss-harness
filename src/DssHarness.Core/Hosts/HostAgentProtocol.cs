@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Globalization;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -15,8 +16,9 @@ namespace DssHarness.Core.Hosts;
 /// <summary>
 /// What one DssHarness asks the DssHarness on a host, and what it answers. A request travels as one
 /// line of JSON on the host's standard input, so no argument ever passes through a shell. The machine that
-/// asked then holds that input open until the host has finished: its end means the machine that asked has
-/// gone, and the host cancels whatever the request started.
+/// asked then holds that input open until the host has finished, and answers there what the command asks it
+/// (<see cref="AnswerLine"/>): its end means the machine that asked has gone, and the host cancels whatever the
+/// request started.
 /// </summary>
 public static class HostAgentProtocol
 {
@@ -39,7 +41,7 @@ public static class HostAgentProtocol
     /// and its own version. With the number left as it was, the same host refuses the request over
     /// whichever field it happens not to know, which says nothing about why.
     /// </remarks>
-    public const int Version = 17;
+    public const int Version = 18;
 
     /// <summary>
     /// How often, in seconds, the machine that asked writes <see cref="BeatLine"/> on the input it holds open while a run
@@ -266,6 +268,47 @@ public static class HostAgentProtocol
         base64 = parts[5];
 
         return true;
+    }
+
+    /// <summary>
+    /// The line by which the machine that asked answers, on the input it holds open, a question the command it asked for
+    /// told it in a note: the request's nonce and the question, so it is never taken for another's, and the answer as
+    /// base64, so it is one line whatever it holds. It is a beat as well, as anything read on that input is.
+    /// </summary>
+    /// <param name="nonce">The nonce of the request whose command asked.</param>
+    /// <param name="question">What tells the question from any other, as its note says: one word.</param>
+    /// <param name="text">The answer.</param>
+    public static string AnswerLine(string nonce, string question, string text)
+        => $"{CommandName}: answer {nonce} {question} {Convert.ToBase64String(Encoding.UTF8.GetBytes(text))}";
+
+    /// <summary>Reads <paramref name="line"/> as the answer to a question of the request that carried <paramref name="nonce"/>.</summary>
+    /// <param name="line">A line read on the input the machine that asked holds open.</param>
+    /// <param name="nonce">The request's nonce.</param>
+    /// <param name="question">The question it answers.</param>
+    /// <param name="text">The answer.</param>
+    public static bool TryReadAnswerLine(string line, string nonce, out string question, out string text)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        ArgumentException.ThrowIfNullOrWhiteSpace(nonce);
+
+        (question, text) = (string.Empty, string.Empty);
+
+        if (line.TrimEnd('\r').Split(' ') is not [CommandName + ":", "answer", var to, var asked, var base64] || to != nonce)
+        {
+            return false;
+        }
+
+        try
+        {
+            (question, text) = (asked, Encoding.UTF8.GetString(Convert.FromBase64String(base64)));
+
+            return true;
+        }
+        catch (FormatException)
+        {
+            // Damaged on its way: the question is told again, and answered again.
+            return false;
+        }
     }
 
     /// <summary>
@@ -525,12 +568,19 @@ public sealed class HostAgentRequest
     public int? Priority { get; init; }
 
     /// <summary>
-    /// How many shards of the leg's tests may run beside each other there, at least one: as many as the run lets run at
-    /// once and, for a leg of a WSL distribution, as many as the machine that asked holds process slots for, since nothing
-    /// asks for one there. Run only; <see langword="null"/> where neither says.
+    /// The most shards of the leg's tests that may run beside each other there, at least one: its share of what the run
+    /// lets run at once. Run only; <see langword="null"/> where the run lets any number.
     /// </summary>
     /// <remarks>Carried beside the command, as its run is, for the same reason.</remarks>
     public int? ShardsAtOnce { get; init; }
+
+    /// <summary>
+    /// Whether the leg's shards start there only once the machine that asked says how many of them may run at once, which
+    /// the command asks it for as they are ready to (<see cref="HostAsks"/>): the run lets only so many run wherever
+    /// they do, or the leg is of a WSL distribution, whose shards run under process slots of that machine. Run only.
+    /// </summary>
+    /// <remarks>Carried beside the command, as its run is, for the same reason.</remarks>
+    public bool AsksForShards { get; init; }
 
     /// <summary>
     /// For a leg of a WSL distribution, the drive of the machine that asked where WSL keeps the distribution's disk, as that
@@ -663,14 +713,18 @@ public sealed record Dispatch
         RunId? runId,
         int? priority,
         int? shardsAtOnce,
+        bool asksForShards,
         string? diskImageDrive,
         string? nonce,
+        HostAnswers answers,
         Configuration.AdmissionSettings? machineAdmission,
         IReadOnlyDictionary<string, string> distributions)
     {
         RunId = runId;
         Priority = priority;
         ShardsAtOnce = shardsAtOnce;
+        AsksForShards = asksForShards;
+        Answers = answers;
         DiskImageDrive = diskImageDrive;
         Nonce = nonce;
         MachineAdmission = machineAdmission;
@@ -693,10 +747,16 @@ public sealed record Dispatch
     public int? Priority { get; }
 
     /// <summary>
-    /// How many shards of the leg's tests may run beside each other here - see
+    /// The most shards of the leg's tests that may run beside each other here - see
     /// <see cref="HostAgentRequest.ShardsAtOnce"/>; <see langword="null"/> where nothing was carried.
     /// </summary>
     public int? ShardsAtOnce { get; }
+
+    /// <summary>Whether the leg's shards start here only once that machine says how many may - see <see cref="HostAgentRequest.AsksForShards"/>.</summary>
+    public bool AsksForShards { get; }
+
+    /// <summary>What that machine answers the command as it runs (<see cref="HostAsks"/>).</summary>
+    public HostAnswers Answers { get; }
 
     /// <summary>
     /// For a leg of a WSL distribution, the drive of that machine where WSL keeps the distribution's disk - see
@@ -723,11 +783,12 @@ public sealed record Dispatch
     /// here holds its build to the floor on.
     /// </summary>
     /// <param name="request">A run request.</param>
+    /// <param name="answers">What the machine that asked answers on its input; none, where none is read.</param>
     /// <exception cref="HarnessException">
     /// The request names its run by what is no run id, its run's priority below the least a run has, its shards at once
     /// below one, or a blank drive: refused, and nothing it asks for runs.
     /// </exception>
-    public static Dispatch Of(HostAgentRequest request)
+    public static Dispatch Of(HostAgentRequest request, HostAnswers? answers = null)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -769,8 +830,10 @@ public sealed record Dispatch
             run,
             request.Priority,
             request.ShardsAtOnce,
+            request.AsksForShards,
             request.DiskImageDrive,
             request.Nonce,
+            answers ?? new HostAnswers(),
             request.MachineAdmission,
             new Dictionary<string, string>(request.Distributions, StringComparer.OrdinalIgnoreCase));
     }

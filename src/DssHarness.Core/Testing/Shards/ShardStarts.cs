@@ -1,5 +1,4 @@
 using DssHarness.Core.Execution;
-using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Runs;
 
@@ -24,7 +23,8 @@ namespace DssHarness.Core.Testing.Shards;
 /// </para>
 /// </remarks>
 /// <param name="turns">
-/// The turns the shards of the run's legs on this machine take; <see langword="null"/> where any number may run at once.
+/// The turns the run's shards take, or those the machine that dispatched the leg let run (<see cref="ShardGrant"/>);
+/// <see langword="null"/> where any number may run at once.
 /// </param>
 /// <param name="admit">Asks the machine to take one shard (<see cref="LegWork.AdmitUnit"/>).</param>
 /// <param name="memory">How the machine's memory holds back a shard beside another; <see langword="null"/> where it holds none back.</param>
@@ -111,7 +111,7 @@ internal sealed class ShardStarts(
             }
         }
 
-        _progress($"waits for its turn: the run's other legs run all {ReportText.Counted(_turns!.Most, "shard")} it lets run at once");
+        _progress(_turns!.Waits);
     }
 
     /// <summary>
