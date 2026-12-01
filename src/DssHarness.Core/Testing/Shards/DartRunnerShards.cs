@@ -9,8 +9,10 @@ namespace DssHarness.Core.Testing.Shards;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Read from the source of test_core 0.6.18, which is <c>test</c> 1.31's, and of Flutter 3.47.2; not measured. It lists
-/// nothing. A file it is given is always loaded, but where its own <c>@TestOn</c> names another platform, or its own
+/// Read from the source of test_core 0.6.18, which is <c>test</c> 1.31's, and of Flutter 3.47.2. Measured with <c>test</c>
+/// 1.31.1 on Dart 3.11.1 and with Flutter 3.47.2: the file one asks about, its whole run's report
+/// (<c>fixtures/shards/dart</c> and <c>flutter</c>), two at once (below), and each one's tests run in shards that ran what
+/// its whole run did. Dart's report names its files from where its tests start, Flutter's whole. It lists nothing. A file it is given is always loaded, but where its own <c>@TestOn</c> names another platform, or its own
 /// <c>@Tags</c> are excluded, and then it is passed over without a word: so each file that holds either word is asked about,
 /// by having the runner load it with a name no test can have. Where its configuration names what may choose files, or
 /// pass over one, every file is, and what includes another may name any of it: the one that stands for every project of
@@ -19,7 +21,10 @@ namespace DssHarness.Core.Testing.Shards;
 /// <para>
 /// Every run starts its compiler from one file that every other run of the project may write as it reads it: <c>dart
 /// test</c> copies over it as it ends, and <c>flutter test</c> as it runs, with nothing to keep two apart. So no two of one
-/// leg's shards run at once (<see cref="OneAtATime"/>). What becomes of two that do is still to be measured.
+/// leg's shards run at once (<see cref="OneAtATime"/>). Two that do were measured to fail: of 100 runs of <c>dart test</c>,
+/// four at a time over one project, 6 exited 255 as they ended, the file being there when they copied over it, some with
+/// their report cut short; of 48 of <c>flutter test</c>, one could not load its file for the same reason and never ended,
+/// and the compiler of another exited.
 /// </para>
 /// <para>
 /// Where a name or a tag chooses tests in some files alone, a shard that has none of those ends with 79, as it would where

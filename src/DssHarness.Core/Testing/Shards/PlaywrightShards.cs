@@ -12,7 +12,10 @@ namespace DssHarness.Core.Testing.Shards;
 /// <remarks>
 /// <para>
 /// Read from the source of Playwright 1.65.1 and from its release notes, by which 1.56 is the first that takes
-/// <c>--test-list</c>; not measured. A listing loads every file and runs no test, no global setup and no web server. A
+/// <c>--test-list</c>. Measured with 1.65.1: its listing, a project's file listed with the projects it needs, its report
+/// (<c>fixtures/shards/playwright</c>), and its tests run in shards that ran what its whole run did; 1.56 was not run, nor a
+/// project that tears another down.
+/// A listing loads every file and runs no test, no global setup and no web server. A
 /// line of a test list is a project in brackets and a file, parted by <c>›</c> where the line holds one, each trimmed; a
 /// line and a column at the end of a file's name are taken off it. A file's tests are run where it has a line, and, of
 /// those another file defines for it, where that has one for the same project too. The list narrows what the command's

@@ -260,7 +260,8 @@ public sealed partial class HelpTests
             (architecture, "by class, else by method, where each of them takes that as xUnit v3 does,"),
             (architecture, "Tests that two strategies would serve are refused, naming both; an invocation that has a form of its own is served by that alone, "
                 + "whatever its runner may be taken for (`TestShardStrategies.Serving`, below)."),
-            (architecture, "ctest and the .NET runners were measured. Every other runner's strategy is written from its documentation and source, and says so:"),
+            (architecture, "ctest, the .NET runners, vitest, Playwright, `dart test` and `flutter test` were measured. Every other runner's strategy is "
+                + "written from its documentation and source, and says so:"),
             (architecture, "one that lists nothing read it, and is given each shard's names in such a file."),
             (architecture, "so a shard's tests are given in an `--input-file`, any of whose lines chooses,"),
             (architecture, "so the version is asked first, and an older one is refused."),

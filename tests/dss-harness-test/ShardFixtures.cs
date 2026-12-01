@@ -2,9 +2,10 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// What the runners a leg's tests are sharded over really printed and wrote (<c>fixtures/shards</c>): captured with .NET
-/// SDK 10.0.115 and 11.0.100, xUnit 2.9.3 on VSTest, xUnit v3 3.2.2 and 4.0.2, and ctest 4.3.2, with the machine's paths
-/// and names taken out. Of the other runners none is captured yet, and the tests of what they write wait for it
-/// (<see cref="ShardCapturesTests"/>).
+/// SDK 10.0.115 and 11.0.100, xUnit 2.9.3 on VSTest, xUnit v3 3.2.2 and 4.0.2, ctest 4.3.2, vitest 4.1.12 and Playwright
+/// 1.65.1 on Node.js 22.12.0, Dart's <c>test</c> 1.31.1 on Dart 3.11.1, and Flutter 3.47.2, with the machine's paths and
+/// names taken out. Of GoogleTest, Catch2, jest and PHPUnit none is captured yet, and the tests of what they write wait for
+/// it (<see cref="ShardCapturesTests"/>).
 /// </summary>
 internal static class ShardFixtures
 {

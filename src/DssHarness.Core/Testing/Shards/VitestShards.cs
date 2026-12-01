@@ -14,8 +14,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Read from the source of vitest 4.1.12, and of 3.0.0's command line; not measured. <c>list --filesOnly</c> runs no test
-/// and loads no test's file. A vitest that has no <c>list</c> would read the word as a file to test, and run it, so one is
+/// Read from the source of vitest 4.1.12, and of 3.0.0's command line. Measured with 4.1.12: what it says of its version,
+/// its listing of every file and of those one path chooses, and its report (<c>fixtures/shards/vitest</c>); not its tests
+/// in shards, nor 3.0.0. <c>list --filesOnly</c> runs no test and loads no test's file. A vitest that has no <c>list</c> would read the word as a file to test, and run it, so one is
 /// first asked which it is. 3.0.0 is the first whose use of <c>--filesOnly</c> was read; 2.1.0 declares it.
 /// </para>
 /// <para>

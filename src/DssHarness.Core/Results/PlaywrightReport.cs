@@ -26,7 +26,8 @@ internal sealed record PlaywrightTest(
 /// that form.
 /// </summary>
 /// <remarks>
-/// Read from the source of Playwright 1.65.1's reporter, and not yet from a report it wrote. Its files are named below the
+/// Read from the source of Playwright 1.65.1's reporter, and held to the listings and the report 1.65.1 wrote
+/// (<c>fixtures/shards/playwright</c>). Its files are named below the
 /// root its configuration says, which it writes first; each is an entry of its own, in which every project's tests of it
 /// stand together, nested as their descriptions are.
 /// </remarks>

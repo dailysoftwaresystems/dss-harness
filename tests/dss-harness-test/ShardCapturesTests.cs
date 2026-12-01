@@ -16,8 +16,14 @@ namespace DssHarness.Tests;
 /// </remarks>
 public sealed class ShardCapturesTests : IDisposable
 {
-    /// <summary>Where each capture says its project stood, but for Dart's and Flutter's, which say no more than its files' own paths.</summary>
+    /// <summary>
+    /// Where each capture says its project stood, as its runner spells it: with <c>\</c>, with <c>/</c>, or with <c>\\</c>
+    /// inside JSON.
+    /// </summary>
     private const string Root = @"D:\a\app\app";
+
+    /// <summary>Where Dart's and Flutter's captures say their project stood: their runners spell a whole path with <c>/</c>.</summary>
+    private const string RootWithSlashes = "D:/a/app/app";
 
     private readonly TempDirectory _temp = new();
 
@@ -84,13 +90,16 @@ public sealed class ShardCapturesTests : IDisposable
 
     /// <summary>
     /// A capture's text. Dart's names its files by the paths of the system it was made on, from where its tests start, which
-    /// here is a directory of this one: they are told by a <c>/</c>, which every system reads.
+    /// here is a directory of this one: they are told by a <c>/</c>, which every system reads. Flutter's names them whole,
+    /// below where its project stood: here, for their strategy reads the project's own files, written here.
     /// </summary>
-    private static string Text(string folder, string capture)
+    private string Text(string folder, string capture)
     {
         var text = ShardFixtures.Text(folder, capture);
 
-        return Path.GetExtension(capture) == ".jsonl" ? text.Replace(@"\\", "/", StringComparison.Ordinal) : text;
+        return Path.GetExtension(capture) == ".jsonl"
+            ? text.Replace(@"\\", "/", StringComparison.Ordinal).Replace(RootWithSlashes, _temp.Path.Replace('\\', '/'), StringComparison.Ordinal)
+            : text;
     }
 
     /// <summary>Skips a test of a runner whose output is still to be captured.</summary>
@@ -100,7 +109,7 @@ public sealed class ShardCapturesTests : IDisposable
             $"Waits for real output of {strategy.Runner}: none is captured yet in fixtures/shards/{folder}, and none is ever made up.");
 
     /// <summary>What is captured of a runner, and where its listing is asked to go.</summary>
-    private static Capture Of(string folder)
+    private Capture Of(string folder)
     {
         return folder switch
         {

@@ -10687,8 +10687,9 @@ every machine (`SourceFiles`). A runner that cannot list its tests cannot be spl
 hold its shards to. Tests that two strategies would serve are refused, naming both; an invocation that has a form of its
 own is served by that alone, whatever its runner may be taken for (`TestShardStrategies.Serving`, below). What each
 runner was measured to do
-is said on its strategy, and what it printed is kept in `tests/dss-harness-test/fixtures/shards/<runner>/`. ctest and the
-.NET runners were measured. Every other runner's strategy is written from its documentation and source, and says so: the tests that
+is said on its strategy, and what it printed is kept in `tests/dss-harness-test/fixtures/shards/<runner>/`. ctest, the
+.NET runners, vitest, Playwright, `dart test` and `flutter test` were measured. Every other runner's strategy is written from its
+documentation and source, and says so: the tests that
 read what those runners write are skipped, each saying what it waits for, until it is captured (`ShardCapturesTests`, of
 the projects in `ShardProjects`), for a capture is never made up.
 
@@ -10757,7 +10758,9 @@ the projects in `ShardProjects`), for a capture is never made up.
   them as. A run in which no test was found exits 79, whatever it is given (below). Every run starts its compiler from
   one file of the project's, over which another run copies its own with nothing to keep the two apart, and `flutter
   test` writes its tests' assets so too. So no two of one leg's shards run at once (`OneAtATime`): each runs on all of
-  the leg's cores, the machine that dispatched it is asked to let one run, and its line says why.
+  the leg's cores, the machine that dispatched it is asked to let one run, and its line says why. Four at once were
+  measured to fail: `dart test` runs exited 255 as they ended, unable to copy over that file, and a `flutter test` run
+  could not load its file for the same reason and never ended.
 - **PHPUnit** (`PhpUnitShards`) lists its tests by `--list-tests-xml`, which from 11.5 on is of what its command
   chooses; 10 says what it passes over, and is refused. A shard is given the whole names of its classes in one anchored
   `--filter`, with the command's own held in front of them as it would be read alone. A test that depends on one of

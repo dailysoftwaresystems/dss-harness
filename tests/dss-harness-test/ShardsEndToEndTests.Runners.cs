@@ -7,9 +7,10 @@ namespace DssHarness.Tests;
 /// <summary>
 /// The same over the runners that are started by no .NET: each runs its project (<see cref="ShardProjects"/>) whole and in
 /// shards. Few machines that test this repository hold them, so a test is skipped where its runner, or a package of its
-/// project's, is not on this machine already: nothing is fetched. A machine that says it is meant to hold them all, as one
-/// of the continuous integration runners does, fails the test instead, and there a project's packages are fetched
-/// (<see cref="BuildTools.RunnersVariable"/>).
+/// project's, is not on this machine already: nothing is fetched, and nothing is sent - npm looks for no newer npm, which it
+/// does even offline, and Dart and Flutter send no analytics, which they do where the machine's user lets them. A machine
+/// that says it is meant to hold them all, as one of the continuous integration runners does, fails the test instead, and
+/// there a project's packages are fetched (<see cref="BuildTools.RunnersVariable"/>).
 /// </summary>
 public sealed partial class ShardsEndToEndTests
 {
@@ -78,8 +79,13 @@ public sealed partial class ShardsEndToEndTests
         => AreTheWholeRunAsync(
             ShardProjects.Dart,
             "dart.jsonl",
-            (harness, temp) => RanAsync(harness, temp, Found(harness, "dart"), ["pub", "get", .. Offline]),
-            harness => new TestInvocation { Runner = Found(harness, "dart"), Args = ["test", "--file-reporter=json:{resultsDir}/dart.jsonl"], SuccessPattern = "All tests" });
+            (harness, temp) => RanAsync(harness, temp, Found(harness, "dart"), [Unreported, "pub", "get", .. Offline]),
+            harness => new TestInvocation
+            {
+                Runner = Found(harness, "dart"),
+                Args = [Unreported, "test", "--file-reporter=json:{resultsDir}/dart.jsonl"],
+                SuccessPattern = "All tests",
+            });
 
     /// <summary><c>flutter test</c> does so too, each of its shards' runs over one <c>build</c> directory.</summary>
     [Fact]
@@ -87,11 +93,11 @@ public sealed partial class ShardsEndToEndTests
         => AreTheWholeRunAsync(
             ShardProjects.Flutter,
             "flutter.jsonl",
-            (harness, temp) => RanAsync(harness, temp, Found(harness, "flutter", "flutter.bat"), ["pub", "get", .. Offline]),
+            (harness, temp) => RanAsync(harness, temp, Found(harness, "flutter", "flutter.bat"), [Unreported, "pub", "get", .. Offline]),
             harness => new TestInvocation
             {
                 Runner = Found(harness, "flutter", "flutter.bat"),
-                Args = ["test", "--no-pub", "--file-reporter=json:{resultsDir}/flutter.jsonl"],
+                Args = [Unreported, "test", "--no-pub", "--file-reporter=json:{resultsDir}/flutter.jsonl"],
                 SuccessPattern = "All tests",
             });
 
@@ -160,6 +166,9 @@ public sealed partial class ShardsEndToEndTests
     /// </summary>
     private static IEnumerable<string> Offline => BuildTools.HoldsRunners ? [] : ["--offline"];
 
+    /// <summary>What has <c>dart</c> and <c>flutter</c> send nothing of the run, before the command it is given to: each sends analytics where the machine's user lets it.</summary>
+    private const string Unreported = "--suppress-analytics";
+
     /// <summary>The first of <paramref name="names"/> this machine has, whole; the test ends where it has none (<see cref="BuildTools.LacksRunner(string)"/>).</summary>
     private static string Found(HarnessFactory harness, params string[] names)
     {
@@ -186,7 +195,7 @@ public sealed partial class ShardsEndToEndTests
             harness,
             temp,
             Found(harness, OperatingSystem.IsWindows() ? "npm.cmd" : "npm"),
-            ["install", .. Offline, "--ignore-scripts", "--no-audit", "--no-fund"]);
+            ["install", .. Offline, "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier"]);
 
     /// <summary>
     /// Builds a project of C++ to its leg's build directory, as no leg does: the test ends where its framework or a
