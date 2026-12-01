@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.FileSystem;
@@ -416,9 +417,10 @@ public sealed class CodebaseGraphRecordsTests
 
         Assert.Contains("\"groups\":[{\"name\":\"outer\"},{\"after\":0},{\"name\":\"inner\",\"after\":1}]", text, StringComparison.Ordinal);
         Assert.Contains("\"tags\":[{\"name\":\"slow\"},{\"name\":\"web\",\"after\":0}]", text, StringComparison.Ordinal);
-        Assert.Contains("\"listed\":{\"frameworks\":[\"jest\",\"vitest\"],\"group\":1,\"name\":\"b\",\"title\":\"a B\",\"cases\":true,\"tag\":1}", text, StringComparison.Ordinal);
+        // Each text is written once: the second time a test's name or its framework's is written, it is the place of the first.
+        Assert.Contains("\"listed\":{\"frameworks\":[\"jest\",\"vitest\"],\"group\":1,\"name\":4,\"title\":\"a B\",\"cases\":true,\"tag\":1}", text, StringComparison.Ordinal);
         Assert.Contains("\"listed\":{\"frameworks\":[],\"group\":2,\"byType\":true}", text, StringComparison.Ordinal);
-        Assert.Contains("\"listed\":{\"frameworks\":[\"jest\"],\"name\":\"d\",\"tag\":0}", text, StringComparison.Ordinal);
+        Assert.Contains("\"listed\":{\"frameworks\":[5],\"name\":9,\"tag\":0}", text, StringComparison.Ordinal);
         Assert.Equal(text, Json(back));
 
         Assert.Equal(
@@ -455,6 +457,75 @@ public sealed class CodebaseGraphRecordsTests
         static ExtractNode Test(string name, ExtractTest listed)
             => new($"toy:A.{name}", CodeNodeKinds.Member, name, $"A.{name}", 2, 3, $"void {name}()") { Parent = "toy:A", Test = !listed.ByType, Listed = listed };
     }
+
+    /// <summary>
+    /// Each text of an extract's record is written once: a text met again - the very one, or one spelled the same - is written
+    /// as the first one's place, and read back as that one instance; each list of texts met again by being the very list is
+    /// written as its place and read back as one instance again, while a list equal to it and another instance is an array of
+    /// its texts' places, read back another instance. So a type every reference names, a long address and a list every
+    /// configuration of one import repeats cost their length once. A place nothing stands at, and a text written as anything
+    /// but a string or a place, are refused.
+    /// </summary>
+    [Fact]
+    public void EachTextOfAnExtract_IsWrittenOnce_AndEachListTheVeryOneOnce_AndReadBackAsOneInstance()
+    {
+        const string Type = "System.Collections.Generic.List<Line>";
+        var spelledTheSame = new string(Type.ToCharArray());
+        var shown = new List<string> { "Line", "Cart" };
+        var extract = new FileExtract([Node])
+        {
+            Imports =
+            [
+                new ExtractImport(CodeImportForms.Address, "package:cart/cart.dart", 1) { Show = shown },
+                new ExtractImport(CodeImportForms.Address, "package:cart/cart.dart", 2) { Show = shown },
+                new ExtractImport(CodeImportForms.Address, "package:cart/cart.dart", 3) { Show = [.. shown] },
+            ],
+            References =
+            [
+                new ExtractReference("toy:A", CodeEdgeKinds.Instantiates, Type, 2),
+                new ExtractReference("toy:A", CodeEdgeKinds.Instantiates, spelledTheSame, 2),
+                new ExtractReference("toy:A", CodeEdgeKinds.Calls, "System.Collections.Generic.List<Line>", 3),
+            ],
+        };
+
+        var text = Json(extract);
+
+        // A text is written as a string the first time and as its place each time after, whichever instance spells it.
+        Assert.Equal(1, text.Split(Type).Length - 1);
+        Assert.Matches(
+            """\{"from":0,"kind":"instantiates","name":"System\.Collections\.Generic\.List<Line>","line":2\},\{"from":0,"kind":\d+,"name":\d+,"line":2\},\{"from":0,"kind":"calls","name":\d+,"line":3\}""",
+            text);
+
+        // A list is written as an array the first time and as its place each time the very list is met; one spelled the same
+        // and another instance is an array of its texts' places.
+        Assert.Equal(1, text.Split("[\"Line\",\"Cart\"]").Length - 1);
+        Assert.Matches("""(?:"show":\["Line","Cart"\]).*?(?:"show":\d+\b).*?(?:"show":\[\d+,\d+\])""", text);
+
+        var back = JsonSerializer.Deserialize<FileExtract>(text, JsonStateFile.LineOptions)!;
+
+        Assert.Equal(text, Json(back));
+        Assert.Equal([Type, Type, Type], back.References.Select(reference => reference.Name));
+        Assert.Same(back.References[0].Name, back.References[1].Name);
+        Assert.Same(back.References[0].Name, back.References[2].Name);
+        Assert.Same(back.Imports[0].Show, back.Imports[1].Show);
+        Assert.NotSame(back.Imports[0].Show, back.Imports[2].Show);
+        Assert.Equal(["Line", "Cart"], back.Imports[2].Show!);
+
+        static string Refused(string written) => Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<FileExtract>(written, JsonStateFile.LineOptions)).Message;
+
+        // A place nothing stands at is refused, said by the place; so is a text written as anything but a string or a place.
+        Assert.Contains("a text is written as its place, 99999, and no text is at that place among the", Refused(Regex.Replace(text, """("name":)\d+(,"line":2\})""", "${1}99999$2")), StringComparison.Ordinal);
+        Assert.Contains("a list of texts is written as its place, 99999, and no list is at that place among the", Refused(Regex.Replace(text, """(?:"show":\d+)""", "\"show\":99999")), StringComparison.Ordinal);
+        Assert.Contains("a text of the record is written as True", Refused(Regex.Replace(text, """("kind":)\d+(,"name":\d+,"line":2\})""", "\"kind\":true${2}")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The schema of the graph's records is 2 since each text of an extract's record is written once (<see cref="StoredTexts"/>): a
+    /// build of schema 1 would read a place where it looks for a text, so it refuses the manifest by its schema before any record
+    /// of it is opened, and this build refuses a manifest of schema 1 the same way and builds the graph again.
+    /// </summary>
+    [Fact]
+    public void TheSchemaOfTheRecords_IsRaisedWithTheTextsWrittenOnce() => Assert.Equal(2, CodeGraphManifest.CurrentSchema);
 
     /// <summary>
     /// An extract whose nodes nest a hundred thousand deep is checked in time to its nodes: each node's holders are walked
@@ -675,7 +746,7 @@ public sealed class CodebaseGraphRecordsTests
         var manifest = new CodeGraphManifest(CodeGraphManifest.CurrentSchema, "1.0.0", extractors, "/tree", null, false, DateTimeOffset.UnixEpoch, files, CodeGraphManifest.DigestOf(extractors, files));
 
         Assert.Null(manifest.Problem());
-        Assert.Equal("its schema is 2, and this build reads 1", (manifest with { Schema = 2 }).Problem());
+        Assert.Equal($"its schema is {CodeGraphManifest.CurrentSchema + 1}, and this build reads {CodeGraphManifest.CurrentSchema}", (manifest with { Schema = CodeGraphManifest.CurrentSchema + 1 }).Problem());
         Assert.Equal("it names no tool", (manifest with { Tool = "" }).Problem());
         Assert.Equal("it names no tree", (manifest with { Tree = " " }).Problem());
         Assert.Contains("it names an implementation as 'toy' at version 0", (manifest with { Extractors = [new("toy", 0)] }).Problem(), StringComparison.Ordinal);
@@ -715,7 +786,7 @@ public sealed class CodebaseGraphRecordsTests
         var stored = new CodeGraphStoredExtract(CodeGraphManifest.CurrentSchema, "toy", 1, Blob, "src/a.toy", 3, extract);
 
         Assert.Null(stored.Problem());
-        Assert.Equal("its schema is 0, and this build reads 1", (stored with { Schema = 0 }).Problem());
+        Assert.Equal($"its schema is 0, and this build reads {CodeGraphManifest.CurrentSchema}", (stored with { Schema = 0 }).Problem());
         Assert.Equal("it names no implementation", (stored with { Version = 0 }).Problem());
         Assert.Equal("it names no blob", (stored with { Blob = "x" }).Problem());
         Assert.NotNull((stored with { Path = "/abs" }).Problem());
@@ -761,7 +832,7 @@ public sealed class CodebaseGraphRecordsTests
             new Dictionary<string, int>());
 
         Assert.Null(symbols.Problem());
-        Assert.Equal("its schema is 3, and this build reads 1", (symbols with { Schema = 3 }).Problem());
+        Assert.Equal($"its schema is 3, and this build reads {CodeGraphManifest.CurrentSchema}", (symbols with { Schema = 3 }).Problem());
         Assert.Equal("it names no manifest", (symbols with { Graph = "" }).Problem());
         Assert.Equal("it names no linker's revision", (symbols with { Linker = 0 }).Problem());
         const string NoNode = "it holds a node with no id, handle or file, or a set of files that names one";

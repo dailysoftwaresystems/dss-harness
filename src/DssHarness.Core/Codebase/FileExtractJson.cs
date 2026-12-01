@@ -11,7 +11,9 @@ namespace DssHarness.Core.Codebase;
 /// node it is declared inside by that node's place; each node a reference is made from, a literal is held by, a node of its
 /// own file names (<see cref="CodeQualifierKinds.Own"/>), a path its code makes is made by and a node's names are written
 /// onto, by its place; each group a test is in, and each tag one carries, once, by its own name and the place of the one
-/// before it; and each scope's parent by its place where the extract declares it, its name written against that one's.
+/// before it; and each scope's parent by its place where the extract declares it, its name written against that one's. Each
+/// text and each list of texts is written once, a text or a list met again as its place (<see cref="StoredTexts"/>), so no record
+/// grows with what it repeats either.
 /// Read back, every field that names a node is that node's own id, and a scope that is its parent's qualified name is
 /// that very name, so the extract held is the one written and holds each name once.
 /// </summary>
@@ -22,13 +24,21 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
     /// <inheritdoc/>
     public override FileExtract Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
-        => (JsonSerializer.Deserialize<StoredExtract>(ref reader, options) ?? throw new JsonException("an extract is null")).Extract();
+    {
+        // One table per record, open for the record's reading: each text and each list of texts of it is read through it.
+        using var table = StoredTexts.Open(options);
+
+        return (JsonSerializer.Deserialize<StoredExtract>(ref reader, table.Options) ?? throw new JsonException("an extract is null")).Extract();
+    }
 
     /// <inheritdoc/>
     public override void Write(Utf8JsonWriter writer, FileExtract value, JsonSerializerOptions options)
     {
         ArgumentNullException.ThrowIfNull(value);
-        JsonSerializer.Serialize(writer, StoredExtract.Of(value), options);
+
+        // One table per record, open for the record's writing: each text and each list of texts of it is written through it.
+        using var table = StoredTexts.Open(options);
+        JsonSerializer.Serialize(writer, StoredExtract.Of(value), table.Options);
     }
 
     /// <summary>The name of <paramref name="node"/> the field <paramref name="field"/> holds.</summary>

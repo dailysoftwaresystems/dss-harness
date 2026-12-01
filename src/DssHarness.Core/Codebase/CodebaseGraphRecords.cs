@@ -39,8 +39,12 @@ public sealed record CodeGraphManifest(
     IReadOnlyDictionary<string, CodeGraphFileEntry> Files,
     string Digest)
 {
-    /// <summary>The schema this build reads and writes.</summary>
-    public const int CurrentSchema = 1;
+    /// <summary>
+    /// The schema this build reads and writes. Schema 2 writes each text and each list of texts of an extract's record once,
+    /// a text or a list met again as its place (<see cref="StoredTexts"/>); schema 1 wrote every text whole, and a build that
+    /// reads 1 refuses a record of 2 by this before any record of it is opened, and builds the graph again.
+    /// </summary>
+    public const int CurrentSchema = 2;
 
     /// <summary>
     /// The implementations the workflow's <c>codebaseGraph.languages</c> named when it was synced; <see langword="null"/>

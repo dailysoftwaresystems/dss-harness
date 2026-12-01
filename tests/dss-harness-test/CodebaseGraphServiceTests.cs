@@ -232,7 +232,7 @@ public sealed class CodebaseGraphServiceTests
         graph.Write("src/a.toy", "class A\n");
         await graph.CommitAsync();
         await graph.SyncAsync();
-        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile).Replace("\"schema\": 1", "\"schema\": 99", StringComparison.Ordinal));
+        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile).Replace($"\"schema\": {CodeGraphManifest.CurrentSchema}", "\"schema\": 99", StringComparison.Ordinal));
 
         // What only the manifest that does not read named is named by no record once it is written again - an extract
         // of it, as the stray stands for, goes with the sweep, though this process synced the graph before.
@@ -1906,13 +1906,13 @@ public sealed class CodebaseGraphServiceTests
         graph.Write("a.toy", "class A\n");
         await graph.CommitAsync();
         await graph.SyncAsync();
-        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile).Replace("\"schema\": 1", "\"schema\": 99", StringComparison.Ordinal));
+        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile).Replace($"\"schema\": {CodeGraphManifest.CurrentSchema}", "\"schema\": 99", StringComparison.Ordinal));
         var written = File.ReadAllText(graph.Run.GraphManifestFile);
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => graph.Restarted().SyncPathsAsync("a.toy"));
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
-        Assert.Equal($"'{graph.Run.GraphManifestFile}' is {OrchestrationStore.GraphManifestKind}, and does not read as one: its schema is 99, and this build reads 1. Nothing was changed: a record is never guessed at.", refused.Message);
+        Assert.Equal($"'{graph.Run.GraphManifestFile}' is {OrchestrationStore.GraphManifestKind}, and does not read as one: its schema is 99, and this build reads {CodeGraphManifest.CurrentSchema}. Nothing was changed: a record is never guessed at.", refused.Message);
         Assert.Equal(written, File.ReadAllText(graph.Run.GraphManifestFile));
     }
 
@@ -2755,7 +2755,7 @@ public sealed class CodebaseGraphServiceTests
         Graph.WriteIn(worktree, "b.toy", "class B\n");
         await graph.SyncViewAsync("w", worktree);
         var record = graph.Run.GraphViewFile("w");
-        File.WriteAllText(record, File.ReadAllText(record).Replace("\"schema\":1,", "\"schema\":99,", StringComparison.Ordinal));
+        File.WriteAllText(record, File.ReadAllText(record).Replace($"\"schema\":{CodeGraphManifest.CurrentSchema},", "\"schema\":99,", StringComparison.Ordinal));
         Assert.Contains("\"schema\":99,", File.ReadAllText(record), StringComparison.Ordinal);
         graph.Write("a.toy", "class A\nclass Moved\n");
         await graph.SyncAsync();

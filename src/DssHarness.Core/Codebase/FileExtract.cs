@@ -22,8 +22,9 @@ namespace DssHarness.Core.Codebase;
 /// imports and names are, and never adds a rule to the linker.
 /// <para>
 /// Its record (<see cref="FileExtractJson"/>) writes each node's names against its parent's and every node a field names
-/// by its place, so what is kept of a file nested any depth grows with the file, never with the square of its depth; read
-/// back, it is the extract written, each name held once.
+/// by its place, so what is kept of a file nested any depth grows with the file, never with the square of its depth; and
+/// each text and each list of texts once, a text or a list met again as its place (<see cref="StoredTexts"/>), so what is
+/// kept never grows with what the file repeats either; read back, it is the extract written, each name and each text held once.
 /// </para>
 /// </remarks>
 /// <param name="Nodes">Its declarations; the file's own node is the core's, and is not among them.</param>
