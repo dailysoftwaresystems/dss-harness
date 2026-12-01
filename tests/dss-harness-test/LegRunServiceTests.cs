@@ -2101,7 +2101,8 @@ public sealed class LegRunServiceTests
     /// <summary>
     /// A leg whose toolchain names a developer environment runs in it: every process it starts is
     /// given what Visual Studio set up, over what the host declares - the host's own PATH kept behind
-    /// Visual Studio's tools, its other variables untouched - and its line names the environment.
+    /// Visual Studio's tools, its other variables untouched - its build is told which environment that is, and what of it
+    /// the host declares, and its line names the environment.
     /// </summary>
     [Fact]
     public async Task ALegWhoseToolchainNamesADeveloperEnvironment_RunsInIt_AndNamesIt()
@@ -2110,7 +2111,7 @@ public sealed class LegRunServiceTests
         using var visualStudio = new ScriptedVisualStudio().Carrying("x64", "cl", "cmake");
         var harness = new HarnessFactory();
         IReadOnlyDictionary<string, string>? given = null;
-        IReadOnlyDictionary<string, string>? built = null;
+        BuildRequest? built = null;
         DeveloperEnvironmentFact? handed = null;
 
         var outcome = await OutcomeAsync(
@@ -2122,7 +2123,7 @@ public sealed class LegRunServiceTests
             work: leg =>
             {
                 given = leg.Leg.Environment;
-                built = leg.Leg.BuildRequestFor(leg.Context.Config, leg.RunDirectory).HostEnvironment;
+                built = leg.Leg.BuildRequestFor(leg.Context.Config, leg.RunDirectory);
                 handed = leg.DeveloperEnvironment;
                 return new LegEntry { Leg = leg.Leg.Name, Verdict = LegVerdict.Passed };
             },
@@ -2136,7 +2137,9 @@ public sealed class LegRunServiceTests
         Assert.Equal(visualStudio.BinFor("x64") + Path.PathSeparator + @"D:\tools", given["PATH"]);
         Assert.Equal(visualStudio.Include, given["INCLUDE"]);
         Assert.Equal(@"D:\cache", given["CCACHE_DIR"]);
-        Assert.Equal(given, built);
+        Assert.Equal(given, built!.HostEnvironment);
+        Assert.Equal(handed, built.DeveloperEnvironment);
+        Assert.Equal([("CCACHE_DIR", @"D:\cache"), ("Path", @"D:\tools")], built.HostDeclares.Select(set => (set.Key, set.Value)).Order());
 
         using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
         var environment = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("developerEnvironment");
@@ -5701,12 +5704,13 @@ public sealed class LegRunServiceTests
     /// A leg's line holds what the leg built of each file of its tree its digest names, taken as the line is made and told
     /// with it: a leg in a copy, each file as the run's reading of its tree read it - what the copy holds, whatever was
     /// written into the tree while the leg worked - and a leg in the tree itself, each file as the tree holds it as its work
-    /// ends. A file its tree does not hold is one it holds nothing of.
+    /// ends. A file its tree does not hold is one it holds nothing of, as is one there in a place the isolation hides.
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ALegsLine_HoldsWhatTheLegBuiltOfEachFileItsDigestNames(bool localCopy)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task ALegsLine_HoldsWhatTheLegBuiltOfEachFileItsDigestNames(bool localCopy, bool hidden)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -5725,7 +5729,20 @@ public sealed class LegRunServiceTests
             harness,
             config,
             SshAndLocal(harness),
-            new LegRunRequest(temp.Path, null) { Workload = LegWorkload.BuildOnly, Watch = said },
+            new LegRunRequest(temp.Path, null)
+            {
+                Workload = LegWorkload.BuildOnly,
+                Watch = said,
+                Isolation = hidden
+                    ? new LegIsolationAnswer(new ExecutionIsolation(
+                        IsolatedExecution.Legs,
+                        AgentIsolationMode.Required,
+                        new PassThroughMechanism(),
+                        new IsolationProfile([new IsolatedPath(temp.Combine("src"), Directory: true)], []),
+                        null,
+                        null))
+                    : null,
+            },
             sync: SyncKit.Service(harness, loader: harness.ContextLoader, transports: transports),
             transports: transports,
             loader: harness.ContextLoader,
@@ -5748,7 +5765,9 @@ public sealed class LegRunServiceTests
 
         Assert.Equal(HarnessExit.CommandFailed, outcome.ExitCode);
         Assert.Equal(
-            new Dictionary<string, FileContent> { ["src/a.c"] = FileContent.Of(System.Text.Encoding.UTF8.GetBytes(localCopy ? "int a;\n" : "int b;\n")) },
+            hidden
+                ? []
+                : new Dictionary<string, FileContent> { ["src/a.c"] = FileContent.Of(System.Text.Encoding.UTF8.GetBytes(localCopy ? "int a;\n" : "int b;\n")) },
             Assert.Single(said.Lines).Tree!.Built);
     }
 

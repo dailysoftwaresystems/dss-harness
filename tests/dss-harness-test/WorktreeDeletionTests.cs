@@ -313,6 +313,21 @@ public sealed class WorktreeDeletionTests
 
         Assert.Equal(HarnessExit.Refused, outcome.Outcome.ExitCode);
         Assert.Contains("submodule 'lib/inner' holds 1 commit(s)", outcome.Outcome.Message, StringComparison.Ordinal);
+
+        // What each submodule holds in turn is asked of the worktree's own git, never of the submodule's.
+        var listed = new List<(string Directory, NestedRepository? Nested)>();
+        var inspector = new WorktreeInspector(
+            new InterceptingGitClient(harness.GitClient) { BeforeListIndex = (directory, nested) => listed.Add((directory, nested)) },
+            harness.FileSystem,
+            harness.Platform,
+            harness.Output);
+        var identity = await inspector.IdentifyAsync(temp.Path, WorktreeAddress.Plain("nested"), path, cancellationToken);
+
+        await inspector.FindAsync(temp.Path, path, identity, cancellationToken);
+
+        Assert.All(listed, one => PathAssert.Same(path, one.Directory));
+        Assert.Equal(["lib", "inner"], listed.Select(one => one.Nested).OfType<NestedRepository>().Select(nested => Path.GetFileName(nested.WorkTree)));
+        Assert.All(listed.Select(one => one.Nested).OfType<NestedRepository>(), nested => Assert.True(File.Exists(nested.Index), nested.Index));
     }
 
     [Fact]
@@ -490,6 +505,114 @@ public sealed class WorktreeDeletionTests
             outcome.Outcome.Message,
             StringComparison.Ordinal);
         Assert.True(Directory.Exists(path));
+    }
+
+    /// <summary>
+    /// No more is one planted in such a repository, though that one keeps it among its modules: whatever wrote the first
+    /// wrote those.
+    /// </summary>
+    [Fact]
+    public async Task ARepositoryAmongAPlantedOnesModules_IsNeverLookedIntoEither()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var path = await CreateAsync(harness, temp, "planted");
+        var marker = outside.Combine("ran.txt");
+        var inner = Path.Combine(path, "sub", "inner");
+        var modules = Path.Combine(path, "sub", ".git", "modules");
+
+        await GitClientProtocolTests.PlantFilteredRepositoryAsync(harness, path, "sub", outside.Combine("sub.txt"), cancellationToken);
+        await GitClientProtocolTests.PlantFilteredRepositoryAsync(harness, Path.Combine(path, "sub"), "inner", marker, cancellationToken);
+
+        Directory.CreateDirectory(modules);
+        Directory.Move(Path.Combine(inner, ".git"), Path.Combine(modules, "inner"));
+        await File.WriteAllTextAsync(Path.Combine(inner, ".git"), "gitdir: ../.git/modules/inner\n", cancellationToken);
+        Assert.NotEmpty((await harness.RunGitAsync(inner, ["status", "--porcelain"], cancellationToken)).StandardOutput);
+        Assert.True(File.Exists(marker), "The planted repository's own status ran no filter.");
+        File.Delete(marker);
+
+        var outcome = await harness.WorktreeService.DeleteAsync(temp.Path, "planted", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
+
+        Assert.False(File.Exists(marker), "The clean filter of the one in it ran.");
+        Assert.Equal(HarnessExit.Refused, outcome.Outcome.ExitCode);
+        Assert.Contains(
+            "sub/inner (a submodule whose repository is not among its superproject's modules, so its work tree is never looked into)",
+            outcome.Outcome.Message,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What such a repository holds in turn is never read through a link in its index's place: one that leads to what is no
+    /// index, or to nothing, has the deletion refused for that repository as any other has, and fails nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APlantedRepositorysIndexThatIsALink_IsNotRead(bool leads)
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var path = await CreateAsync(harness, temp, "planted");
+        var index = Path.Combine(path, "sub", ".git", "index");
+        var target = outside.Combine("secret");
+
+        await GitClientProtocolTests.PlantFilteredRepositoryAsync(harness, path, "sub", outside.Combine("ran.txt"), cancellationToken);
+        File.Delete(index);
+
+        if (leads)
+        {
+            File.WriteAllText(target, "no index");
+        }
+
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(index, target));
+
+        var outcome = await harness.WorktreeService.DeleteAsync(temp.Path, "planted", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
+
+        Assert.Equal(HarnessExit.Refused, outcome.Outcome.ExitCode);
+        Assert.Contains(
+            "1 uncommitted change(s) that would be lost: sub (a submodule whose repository is not among its superproject's modules, so its work tree is never looked into)",
+            outcome.Outcome.Message,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A copy of a submodule's directory put in the index as a submodule's entry has that submodule's repository, whose
+    /// status is that of the submodule's own work tree and says nothing of the copy's. It is named as never looked into, so
+    /// what is changed in it alone refuses the deletion, and the submodule itself, unchanged, is no part of why.
+    /// </summary>
+    [Fact]
+    public async Task ACopyOfASubmodulesDirectory_IsNeverLookedInto_AndRefusesTheDeletion()
+    {
+        using var temp = new TempDirectory();
+        using var library = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var (harness, path) = await PrepareWithSubmoduleAsync(temp, library, "copied");
+        var copy = Directory.CreateDirectory(Path.Combine(path, "lib2")).FullName;
+
+        foreach (var name in new[] { ".git", "README.md" })
+        {
+            File.Copy(Path.Combine(path, "lib", name), Path.Combine(copy, name));
+        }
+
+        var commit = (await harness.RunGitAsync(Path.Combine(path, "lib"), ["rev-parse", "HEAD"], cancellationToken)).StandardOutput.Trim();
+
+        await harness.RunGitAsync(path, ["update-index", "--add", "--cacheinfo", $"160000,{commit},lib2"], cancellationToken);
+        await harness.RunGitAsync(path, ["commit", "--quiet", "-m", "copy lib"], cancellationToken);
+        File.WriteAllText(Path.Combine(copy, "README.md"), "changed in the copy alone");
+        Assert.Empty((await harness.RunGitAsync(copy, ["status", "--porcelain"], cancellationToken)).StandardOutput);
+
+        var outcome = await harness.WorktreeService.DeleteAsync(temp.Path, "copied", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
+
+        Assert.Equal(HarnessExit.Refused, outcome.Outcome.ExitCode);
+        Assert.Contains(
+            "1 uncommitted change(s) that would be lost: lib2 (a submodule whose repository is of another work tree, so its work tree is never looked into)",
+            outcome.Outcome.Message,
+            StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(copy, "README.md")));
     }
 
     [Fact]

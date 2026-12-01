@@ -64,19 +64,51 @@ public sealed class InotifyOnLinuxTests
         var factory = new HarnessFactory();
         var before = Instances();
 
-        using var first = new InputWatch(temp.Path, ["a/x.cpp"], StringComparer.Ordinal, WatchKinds.For(factory.Platform, factory.Output));
-        using var second = new InputWatch(temp.Path, ["b/y.cpp"], StringComparer.Ordinal, WatchKinds.For(factory.Platform, factory.Output));
+        using var first = new InputWatch(factory.FileSystem, temp.Path, ["a/x.cpp"], StringComparer.Ordinal, WatchKinds.For(factory.Platform, factory.Output));
+        using var second = new InputWatch(factory.FileSystem, temp.Path, ["b/y.cpp"], StringComparer.Ordinal, WatchKinds.For(factory.Platform, factory.Output));
 
         Assert.True(Instances().Except(before).Count() <= 1, "the watches of one process took more than one instance between them");
         Assert.Empty(factory.StandardError.ToString());
     }
 
     /// <summary>
+    /// No link is followed to a directory that is to be watched, as one the work put there since it was looked at: neither
+    /// at its own name nor earlier on the way, each refused by its name, as is one that is gone. The directory it is reached
+    /// from is taken as it is, a link too, and what happens below that is heard.
+    /// </summary>
+    [Fact]
+    public async Task ALinkBelowTheRoot_IsNeverFollowedToADirectoryToWatch()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "inotify is Linux's.");
+
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(temp.Combine("elsewhere", "deep"));
+        Directory.CreateDirectory(temp.Combine("tree", "src"));
+        Directory.CreateSymbolicLink(temp.Combine("tree", "way"), temp.Combine("elsewhere"));
+        Directory.CreateSymbolicLink(temp.Combine("alias"), temp.Combine("tree"));
+
+        string Refused(params string[] names)
+            => Assert.Throws<InputsUnwatchedException>(() => RealHub().Watch([WatchTarget.Entries(temp.Combine(["tree", .. names]), temp.Combine("tree"))], new RecordingWatchSink())).Why;
+
+        Assert.Equal($"'{temp.Combine("tree", "way")}': {InotifyErrors.Said(InotifyErrors.Links)}", Refused("way"));
+        Assert.Equal($"'{temp.Combine("tree", "way", "deep")}': {InotifyErrors.Said(InotifyErrors.Links)}", Refused("way", "deep"));
+        Assert.Equal($"'{temp.Combine("tree", "gone")}': {InotifyErrors.Said(InotifyErrors.NothingThere)}", Refused("gone"));
+
+        var sink = new RecordingWatchSink();
+        using var span = RealHub().Watch([WatchTarget.Entries(temp.Combine("alias", "src"), temp.Combine("alias"))], sink);
+
+        temp.WriteFile(Path.Combine("tree", "src", "made.txt"), "made");
+        await sink.WaitForAsync(RecordingWatchSink.WasNamed, temp.Combine("alias", "src", "made.txt"), TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>
     /// A file made, written, removed and renamed in a watched directory is each heard, as what it was; a write in an
     /// unwatched directory beside it is not.
     /// </summary>
-    [Fact]
-    public async Task AFileMadeWrittenRemovedAndRenamed_IsEachHeard_AndAWriteBesideTheWatchIsNot()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFileMadeWrittenRemovedAndRenamed_IsEachHeard_AndAWriteBesideTheWatchIsNot(bool fromAbove)
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "inotify is Linux's.");
 
@@ -85,7 +117,7 @@ public sealed class InotifyOnLinuxTests
         var watched = Directory.CreateDirectory(temp.Combine("watched")).FullName;
         var beside = Directory.CreateDirectory(temp.Combine("beside")).FullName;
         var sink = new RecordingWatchSink();
-        using var span = RealHub().Watch([WatchTarget.Entries(watched)], sink);
+        using var span = RealHub().Watch([WatchTarget.Entries(watched, fromAbove ? temp.Path : null)], sink);
         var made = Path.Combine(watched, "made.txt");
         var renamed = Path.Combine(watched, "renamed.txt");
 

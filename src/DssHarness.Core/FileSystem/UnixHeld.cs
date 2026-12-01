@@ -152,7 +152,7 @@ internal sealed class UnixHeld : IHeldNative
         // in a path as short however deep it is. On macOS, whose descriptors have no such link and whose path for one is
         // bounded by MAXPATHLEN, the directory is read by a descriptor of its own, opened from the one held.
         return OperatingSystem.IsLinux()
-            ? HeldDirectory.Listed($"/proc/self/fd/{directory.DangerousGetHandle().ToInt32()}", path)
+            ? HeldDirectory.Listed(OpenedFiles.DescriptorPath(directory), path)
             : MacEntries(directory, path);
     }
 

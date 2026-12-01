@@ -1,6 +1,7 @@
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Build;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
@@ -9,7 +10,9 @@ using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Testing;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 
 namespace DssHarness.Tests;
 
@@ -399,6 +402,97 @@ public sealed class ExecutionIsolationTests
         Assert.Equal((0, 0, 0), (inside.ExitCode, leftRunning.ExitCode, outside.ExitCode));
         Assert.Equal([profile], mechanism.Profiles);
         Assert.Null(PhaseIsolation.Current);
+    }
+
+    /// <summary>
+    /// What is asked about a leg's work - a compiler its version, ctest its tests - runs inside the isolation the work
+    /// holds, as its own files say what runs then, and as it is where none is held. What the tool worked out of those files
+    /// stands until something has run since: a phase, or what is asked about the work, however that ends, and not what
+    /// runs where another isolation is held, or none. What names an isolation of its own runs inside that one.
+    /// </summary>
+    [Fact]
+    public async Task WhatIsAskedAboutALegsWork_RunsInsideTheIsolationItHolds_AndEachThatRanEndsWhatWasWorkedOut()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var isolation = new ProcessIsolation(new PassThroughMechanism(), new IsolationProfile([], []));
+        var other = new ProcessIsolation(new PassThroughMechanism(), new IsolationProfile([], []));
+        var asked = new List<ProcessIsolation?>();
+        var processes = Substitute.For<IProcessRunner>();
+        processes.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            asked.Add(call.Arg<ProcessRequest>().Isolation);
+
+            return Task.FromResult(HostResults.Ok("dssharness_compiler_version 13 13 2 0\n"));
+        });
+
+        Task AskAsync() => new CompilerVersionProbe(processes, harness.FileSystem).AskAsync(
+            new IdentifiedCompiler("C", "GNU", "13.2.0", temp.WriteFile("cc", "a compiler"), [], MsvcOptions: false),
+            temp.Combine("scratch"),
+            new Dictionary<string, string?>(),
+            ProgramDirectories.None,
+            UnreachedSaid.Nowhere,
+            cancellationToken: Token);
+
+        Task ListAsync() => new CtestDescription(processes, harness.FileSystem, new HostPlatform(), harness.Output).AskAsync(
+            CtestDescriptionTests.Question(new TestConfig { All = new TestInvocation { Runner = "ctest" } }),
+            Token);
+
+        var child = TestHost.ChildRequest("echo-args", "a");
+
+        Task PhaseAsync(IProcessRunner runner) => new PhaseRunner(runner, harness.FileSystem, harness.Output).RunAsync(
+            new PhaseRequest
+            {
+                Leg = "native",
+                Phase = "build",
+                FileName = child.FileName,
+                Arguments = child.Arguments,
+                Environment = child.Environment,
+                LogFile = temp.Combine("build.log"),
+            },
+            Token);
+
+        await AskAsync();
+        await ListAsync();
+        Assert.Equal([null, null], asked);
+
+        using var held = PhaseIsolation.Enter(isolation);
+
+        asked.Clear();
+        await AskAsync();
+        await ListAsync();
+        await PhaseIsolation.RunAsync(processes, new ProcessRequest { FileName = "named", Isolation = other }, Token);
+        Assert.Equal([isolation, isolation, other], asked);
+
+        async Task<bool> StandsAfterAsync(Func<Task> runs)
+        {
+            var since = PhaseIsolation.Held!.Since;
+
+            Assert.Same(since, PhaseIsolation.Held!.Since);
+            await runs();
+
+            return ReferenceEquals(since, PhaseIsolation.Held!.Since);
+        }
+
+        Assert.False(await StandsAfterAsync(AskAsync));
+        Assert.False(await StandsAfterAsync(ListAsync));
+        Assert.False(await StandsAfterAsync(() => PhaseAsync(harness.ProcessRunner)));
+        Assert.True(await StandsAfterAsync(async () =>
+        {
+            using (PhaseIsolation.Enter(other))
+            {
+                await AskAsync();
+            }
+
+            using (PhaseIsolation.Leave())
+            {
+                await AskAsync();
+            }
+        }));
+
+        processes.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>()).ThrowsAsync(new OperationCanceledException());
+        Assert.False(await StandsAfterAsync(() => Assert.ThrowsAnyAsync<OperationCanceledException>(AskAsync)));
+        Assert.False(await StandsAfterAsync(() => Assert.ThrowsAnyAsync<OperationCanceledException>(() => PhaseAsync(processes))));
     }
 
     /// <summary>

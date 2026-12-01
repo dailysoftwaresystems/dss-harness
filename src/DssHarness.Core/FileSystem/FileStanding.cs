@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace DssHarness.Core.FileSystem;
 
 /// <summary>
@@ -14,6 +16,9 @@ namespace DssHarness.Core.FileSystem;
 /// </remarks>
 public sealed record FileStanding(long Length, DateTime? Written, DateTime? Created)
 {
+    /// <summary>Whether it is a link, whose <see cref="Length"/> is its own and not that of what it leads to.</summary>
+    public bool Link { get; init; }
+
     /// <summary>
     /// Whether a file standing as <paramref name="now"/> stands as this one did: there, the same length, and written
     /// and created when it was. A standing either of whose times could not be read confirms nothing, and a file not
@@ -25,7 +30,8 @@ public sealed record FileStanding(long Length, DateTime? Written, DateTime? Crea
 
     /// <summary>
     /// How the file at <paramref name="path"/> stands now, read in one look; <see langword="null"/> where no file is
-    /// there - nothing, or a directory.
+    /// there - nothing, or a directory. A link is one, standing as itself, whatever it leads to
+    /// (<see cref="IsLinkToAnything"/>).
     /// </summary>
     /// <param name="path">The file.</param>
     /// <exception cref="IOException">It could not be looked up.</exception>
@@ -44,6 +50,29 @@ public sealed record FileStanding(long Length, DateTime? Written, DateTime? Crea
         // times as the year 1601, which reads as a real time.
         info.Refresh();
 
+        if (info.Exists ? LeadsElsewhere(info) : IsLinkToAnything(info))
+        {
+            // As long as what it says, as the system has it: the runtime gives no length of one that leads to a directory.
+            var length = IsLinkToAnything(info) ? Encoding.UTF8.GetByteCount(info.LinkTarget!) : info.Length;
+
+            return new FileStanding(length, info.LastWriteTimeUtc, info.CreationTimeUtc) { Link = true };
+        }
+
         return info.Exists ? new FileStanding(info.Length, info.LastWriteTimeUtc, info.CreationTimeUtc) : null;
     }
+
+    /// <summary>
+    /// Whether <paramref name="entry"/> is a link that does not itself say whether it leads to a directory, as none does on
+    /// Linux and macOS. The runtime takes one there for a directory where it leads to one, which is no answer of the link,
+    /// and can be one of a place that whoever asks is shown nothing of. On Windows each says it, and is taken at its word.
+    /// </summary>
+    /// <param name="entry">What is at a path.</param>
+    internal static bool IsLinkToAnything(FileSystemInfo entry) => !OperatingSystem.IsWindows() && entry.LinkTarget is not null;
+
+    /// <summary>
+    /// Whether <paramref name="entry"/> is a link or a junction: what leads nowhere and is none has the attribute of one
+    /// too, as a file a cloud or deduplication service keeps does.
+    /// </summary>
+    /// <param name="entry">What is at a path.</param>
+    internal static bool LeadsElsewhere(FileSystemInfo entry) => entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && LinkPaths.IsLinkAt(entry.FullName);
 }

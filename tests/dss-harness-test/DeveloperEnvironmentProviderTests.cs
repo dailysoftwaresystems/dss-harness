@@ -83,20 +83,28 @@ public sealed class DeveloperEnvironmentProviderTests
     /// The batch file is started by a relative path from a directory of its own, under the host's
     /// environment, with vcvarsall.bat and its arguments - the architecture alone, where the survey
     /// found no toolset to ask for - handed over in variables rather than in its text, with no bound of the code's own on
-    /// how long it takes; the directory is gone afterwards.
+    /// how long it takes; the directory is gone afterwards. Visual Studio is told to send nothing of it, as what sends it
+    /// outlives it, unless the host says otherwise.
     /// </summary>
-    [Fact]
-    public async Task TheCapture_RunsUnderTheHostsEnvironment_AndLeavesNothingBehind()
+    [Theory]
+    [InlineData(null, "1")]
+    [InlineData("", "")]
+    public async Task TheCapture_RunsUnderTheHostsEnvironment_AndLeavesNothingBehind(string? says, string sendsNothing)
     {
         using var visualStudio = new ScriptedVisualStudio();
         var host = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["CCACHE_DIR"] = @"D:\cache" };
+
+        if (says is not null)
+        {
+            host["VSCMD_SKIP_SENDTELEMETRY"] = says;
+        }
 
         await visualStudio.Provider().SetUpAsync("vs", visualStudio.Found, "x86_64", host, TestContext.Current.CancellationToken);
 
         var capture = Assert.Single(visualStudio.Captures);
         Assert.Equal(["/d", "/u", "/c", @".\capture.bat"], capture.Arguments);
         Assert.Null(capture.Timeout);
-        Assert.Equal(@"D:\cache", capture.Environment["CCACHE_DIR"]);
+        Assert.Equal((@"D:\cache", sendsNothing), (capture.Environment["CCACHE_DIR"], capture.Environment["VSCMD_SKIP_SENDTELEMETRY"]));
         Assert.Equal(
             Path.Combine(visualStudio.InstallationPath, "VC", "Auxiliary", "Build", "vcvarsall.bat"),
             capture.Environment[DeveloperEnvironmentProvider.ScriptVariable]);

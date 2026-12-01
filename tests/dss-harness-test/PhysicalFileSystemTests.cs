@@ -459,6 +459,8 @@ public sealed class PhysicalFileSystemTests
     [InlineData(@"\\server\share\repo", @"\\?\UNC\server\share\repo")]
     [InlineData(@"\\?\C:\repo", @"\\?\C:\repo")]
     [InlineData(@"\\.\C:\repo", @"\\.\C:\repo")]
+    [InlineData(@"\??\C:\repo", @"\??\C:\repo")]
+    [InlineData(@"\??\UNC\machine.invalid\share", @"\??\UNC\machine.invalid\share")]
     public void Extended_WritesAPathAsWindowsReadsItPastTheShortLimit(string path, string expected)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a path this way.");
@@ -955,20 +957,33 @@ public sealed class PhysicalFileSystemTests
         Assert.True(Directory.Exists(Path.Combine(behind, "deeper", "inner")));
     }
 
-    /// <summary>A volume mounted on a directory has a junction's tag, and is told apart by the volume its target names.</summary>
-    [Theory]
+    /// <summary>
+    /// A volume mounted on a directory has a junction's tag, and is told apart by what it says it leads to: that volume, by
+    /// its number, where a junction says a path, whatever that is called. Each is a link, and a directory is neither.
+    /// </summary>
+    [Fact]
     [SupportedOSPlatform("windows")]
-    [InlineData(@"\\?\Volume{0c1d3a5e-0000-0000-0000-100000000000}\", true)]
-    [InlineData(@"\??\Volume{0c1d3a5e-0000-0000-0000-100000000000}\", true)]
-    [InlineData(@"Volume{0c1d3a5e-0000-0000-0000-100000000000}\", true)]
-    [InlineData(@"C:\Users\someone\Volume{x}", false)]
-    [InlineData(@"C:\target", false)]
-    [InlineData(null, false)]
-    public void NamesAVolume_TellsAMountedVolumeFromAJunction(string? target, bool volume)
+    public void AMountedVolume_IsToldFromAJunction_ByWhatItSays()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows mounts a volume on a directory.");
 
-        Assert.Equal(volume, WindowsJunctions.NamesAVolume(target));
+        using var temp = new TempDirectory();
+
+        Directory.CreateDirectory(temp.Combine("Volume{x}"));
+        TestLinks.Junction(temp.Combine("junction"), temp.Combine("Volume{x}"));
+        TestLinks.Junction(temp.Combine("mounted"), TestLinks.OnItsVolume(temp.Combine("Volume{x}")));
+
+        try
+        {
+            Assert.Equal(
+                [(JunctionKind.Junction, true), (JunctionKind.MountedVolume, true), (JunctionKind.None, false)],
+                new[] { "junction", "mounted", "Volume{x}" }.Select(name => (WindowsJunctions.KindOf(temp.Combine(name)), Create().IsLink(temp.Combine(name)))));
+        }
+        finally
+        {
+            // As what a volume is mounted in, which nothing else removes.
+            Directory.Delete(temp.Combine("mounted"));
+        }
     }
 
     /// <summary>Linux and macOS have no junctions, and nothing is removed there.</summary>
@@ -998,6 +1013,169 @@ public sealed class PhysicalFileSystemTests
         {
             Assert.Empty(Create().FindHeld(temp.Combine("tree"), TestContext.Current.CancellationToken));
         }
+    }
+
+    /// <summary>
+    /// How a link to a file stands says that it is one, and its length is its own, not that of what it leads to: one look
+    /// tells both, as one that leads to nothing. A file is no link, and a directory no file.
+    /// </summary>
+    [Fact]
+    public void StandingOf_SaysWhichFileIsALink()
+    {
+        using var temp = new TempDirectory();
+        var file = temp.WriteFile("file.txt", "twelve bytes");
+
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(temp.Combine("link"), file));
+        File.CreateSymbolicLink(temp.Combine("nowhere"), temp.Combine("absent"));
+        Directory.CreateDirectory(temp.Combine("directory"));
+
+        Assert.Equal((12, false), (Create().StandingOf(file)!.Length, Create().StandingOf(file)!.Link));
+        Assert.True(Create().StandingOf(temp.Combine("link"))!.Link);
+        Assert.NotEqual(12, Create().StandingOf(temp.Combine("link"))!.Length);
+        Assert.True(Create().StandingOf(temp.Combine("nowhere"))!.Link);
+        Assert.Null(Create().StandingOf(temp.Combine("directory")));
+        Assert.Null(Create().StandingOf(temp.Combine("absent")));
+    }
+
+    /// <summary>
+    /// On Linux and macOS a link says nothing of what kind of thing it leads to. One to a directory stands as any other
+    /// does, as long as what it says, and is dated by itself and as no directory is: so nobody learns from one whether what
+    /// it leads to is there, or is a directory. On Windows each is made for one kind, and one made for a directory is no file.
+    /// </summary>
+    [Fact]
+    public void ALink_StandsAndIsDatedTheSame_WhateverItLeadsTo()
+    {
+        using var temp = new TempDirectory();
+        var files = Create();
+        var links = new[] { "to-directory", "to-file", "nowhere" }.Select(name => temp.Combine(name)).ToList();
+        string[] targets = ["directóry", "file.txt", "gone"];
+
+        Directory.CreateDirectory(temp.Combine(targets[0]));
+        temp.WriteFile(targets[1], "file");
+        TestLinks.OrSkip(() =>
+        {
+            Directory.CreateSymbolicLink(links[0], targets[0]);
+            File.CreateSymbolicLink(links[1], targets[1]);
+            File.CreateSymbolicLink(links[2], targets[2]);
+        });
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Null(files.StandingOf(links[0]));
+            Assert.Throws<FileNotFoundException>(() => files.LastWriteTimeUtc(links[0]));
+            return;
+        }
+
+        foreach (var (link, target) in links.Zip(targets))
+        {
+            var standing = files.StandingOf(link)!;
+
+            Assert.Equal((true, Encoding.UTF8.GetByteCount(target)), (standing.Link, standing.Length));
+            Assert.Equal((standing.Written, standing.Created), (files.LastWriteTimeUtc(link), files.CreationTimeUtc(link)));
+            Assert.Equal(new FileInfo(link).LastWriteTimeUtc, standing.Written);
+            Assert.Throws<DirectoryNotFoundException>(() => files.DirectoryLastWriteTimeUtc(link));
+        }
+    }
+
+    /// <summary>
+    /// A directory that cannot be looked up raises what kept it from being, and gives no time: it is never taken for one
+    /// that is gone, nor dated as what is not there reads.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ADirectoryThatCannotBeLookedUp_IsNotDated()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no directory that can be listed and not searched.");
+
+        using var temp = new TempDirectory();
+        var above = temp.Combine("unsearchable");
+        var directory = Directory.CreateDirectory(Path.Combine(above, "in")).FullName;
+
+        File.SetUnixFileMode(above, UnixFileMode.UserRead);
+
+        try
+        {
+            Assert.SkipWhen(Directory.Exists(directory), "This user reads past a directory's permissions.");
+            Assert.Throws<UnauthorizedAccessException>(() => Create().DirectoryLastWriteTimeUtc(directory));
+        }
+        finally
+        {
+            File.SetUnixFileMode(above, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// What is at a path is named as a file opened there is, a directory too, through each link on the way. What is not there
+    /// is raised by the systems that open it to name it, and is where its links lead on Linux, which takes a name as it is.
+    /// </summary>
+    [Fact]
+    public void FinalPathAt_NamesWhatIsThere_AsFinalPathOfDoes()
+    {
+        using var temp = new TempDirectory();
+        var files = Create();
+        var file = temp.WriteFile(Path.Combine("target", "a.txt"), "a");
+
+        TestLinks.DirectoryLink(temp.Combine("way"), temp.Combine("target"));
+
+        using (var opened = files.OpenRead(file))
+        {
+            var named = files.FinalPathOf(opened);
+
+            Assert.Equal(named, files.FinalPathAt(temp.Combine("way", "a.txt")));
+            Assert.Equal(named, files.FinalPathAt(file));
+            Assert.Equal(Path.GetDirectoryName(named), files.FinalPathAt(temp.Combine("way")));
+
+            if (OperatingSystem.IsLinux())
+            {
+                Assert.Equal(Path.Combine(Path.GetDirectoryName(named)!, "none"), files.FinalPathAt(temp.Combine("way", "none")));
+            }
+            else
+            {
+                Assert.ThrowsAny<IOException>(() => files.FinalPathAt(temp.Combine("way", "none")));
+            }
+        }
+    }
+
+    /// <summary>
+    /// macOS takes a name in another letter case, with a character that folds to one of its own, or with an accent written
+    /// apart from its letter. What is there has the name it was made with, whichever of those it is asked by.
+    /// </summary>
+    [Theory]
+    [InlineData("kube", "KUBE")]
+    [InlineData("kube", "\u212Aube")]
+    [InlineData("ssh", "\u017Fsh")]
+    [InlineData("caf\u00E9", "cafe\u0301")]
+    [InlineData("cafe\u0301", "CAF\u00C9")]
+    public void OnMacOs_WhatIsThere_IsNamedAsItWasMade(string made, string asked)
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Only macOS takes a name that is spelt this way for another.");
+
+        using var temp = new TempDirectory();
+
+        temp.WriteFile(Path.Combine(made, "key"), "key");
+        Assert.SkipUnless(File.Exists(temp.Combine(asked, "KEY")), "This volume tells letter cases apart.");
+
+        Assert.Equal(Path.Combine(Create().FinalPathAt(temp.Path), made, "key"), Create().FinalPathAt(temp.Combine(asked, "KEY")));
+        Assert.Equal(Path.Combine(Create().FinalPathAt(temp.Path), made), Create().FinalPathAt(temp.Combine(asked)));
+    }
+
+    /// <summary>macOS is asked what is at a path without waiting on it, as reading a pipe that nothing writes does.</summary>
+    [Fact]
+    public async Task OnMacOs_APipe_IsNamedWithoutWaitingOnIt()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Only macOS is asked by opening what is there where that can be a pipe.");
+
+        using var temp = new TempDirectory();
+
+        using (var made = Process.Start("mkfifo", [temp.Combine("pipe")]))
+        {
+            await made.WaitForExitAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(0, made.ExitCode);
+        }
+
+        var named = Task.Run(() => Create().FinalPathAt(temp.Combine("pipe")), TestContext.Current.CancellationToken);
+
+        Assert.Equal(Path.Combine(Create().FinalPathAt(temp.Path), "pipe"), await named.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
     }
 
     /// <summary>
@@ -1491,7 +1669,8 @@ public sealed class PhysicalFileSystemTests
     /// <summary>
     /// Asked when a path holding no file was last written, it raises rather than answering: the runtime
     /// answers 1601 for nothing there, which reads as a real time, and its own time for a directory, which
-    /// is no file's. A file's is its own.
+    /// is no file's. A file's is its own. A directory's, which is what was last put in it, is asked apart, and raises for
+    /// nothing there and for a file.
     /// </summary>
     [Fact]
     public void LastWriteTimeUtc_RaisesForAPathHoldingNoFile_NothingThereOrADirectory()
@@ -1506,6 +1685,15 @@ public sealed class PhysicalFileSystemTests
         Assert.Equal(written, Create().LastWriteTimeUtc(file));
         Assert.Throws<FileNotFoundException>(() => Create().LastWriteTimeUtc(temp.Combine("absent.txt")));
         Assert.Throws<FileNotFoundException>(() => Create().LastWriteTimeUtc(temp.Combine("folder")));
+
+        Directory.SetLastWriteTimeUtc(temp.Combine("folder"), written);
+
+        Assert.Equal(written, Create().DirectoryLastWriteTimeUtc(temp.Combine("folder")));
+        Assert.Throws<DirectoryNotFoundException>(() => Create().DirectoryLastWriteTimeUtc(temp.Combine("absent")));
+        Assert.Throws<DirectoryNotFoundException>(() => Create().DirectoryLastWriteTimeUtc(file));
+
+        temp.WriteFile(Path.Combine("folder", "new.txt"));
+        Assert.True(Create().DirectoryLastWriteTimeUtc(temp.Combine("folder")) > written);
     }
 
     /// <summary>

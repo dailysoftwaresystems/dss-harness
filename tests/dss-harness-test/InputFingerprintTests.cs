@@ -353,7 +353,7 @@ public sealed class InputFingerprintTests
         Seed(temp);
 
         var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
-        using var watch = Watching(() => new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites, before.Files));
+        using var watch = Watching(() => new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites, before.Files));
 
         // What macOS delivers late: word of the write that made the file, after the first reading held it.
         watch.Record(temp.Combine("config/c.lang.json"));
@@ -377,7 +377,7 @@ public sealed class InputFingerprintTests
         var path = temp.Combine("config/c.lang.json");
 
         var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
-        using var watch = Watching(() => new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
+        using var watch = Watching(() => new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
 
         File.Move(path, path + ".aside");
         await File.WriteAllTextAsync(path, "{\"for this run\": true}", TestContext.Current.CancellationToken);
@@ -412,7 +412,7 @@ public sealed class InputFingerprintTests
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-1));
 
         var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
-        using var watch = Watching(() => new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
+        using var watch = Watching(() => new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
 
         await File.WriteAllTextAsync(path, "{\"rewrite!\": true}", TestContext.Current.CancellationToken);
         Assert.Equal(original.Length, (await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken)).Length);
@@ -442,7 +442,7 @@ public sealed class InputFingerprintTests
         File.Delete(temp.Combine("corpus/sample.txt"));
 
         var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
-        using var watch = Watching(() => new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
+        using var watch = Watching(() => new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
 
         // Word of the file, looked at only once it has gone again: absent then and absent now.
         watch.Record(temp.Combine("corpus/sample.txt"));
@@ -474,7 +474,7 @@ public sealed class InputFingerprintTests
         var written = File.GetLastWriteTimeUtc(path);
 
         var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
-        using var watch = Watching(() => new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
+        using var watch = Watching(() => new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, Runtime, reportsEarlierWrites: true, before.Files));
 
         // Made a while after the original, so a coarse clock that stamps files still tells the two
         // apart; then dated as the original and moved over it.
@@ -541,11 +541,17 @@ public sealed class InputFingerprintTests
         temp.WriteFile("src/b/y.cpp", "y");
         temp.WriteFile("README.md", "readme");
 
-        using var watch = new InputWatch(temp.Path, [".worktrees/.gitkeep", "src/a/x.cpp", "src/b/y.cpp", "README.md"], StringComparer.Ordinal, new ScriptedWatchKind());
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, [".worktrees/.gitkeep", "src/a/x.cpp", "src/b/y.cpp", "README.md"], StringComparer.Ordinal, new ScriptedWatchKind());
 
         Assert.Null(watch.Failure);
         Assert.Equal(
-            [WatchTarget.Entries(temp.Path), WatchTarget.Entries(temp.Combine(".worktrees")), WatchTarget.NamesOnly(temp.Combine("src")), WatchTarget.Entries(temp.Combine("src", "a")), WatchTarget.Entries(temp.Combine("src", "b"))],
+            [
+                WatchTarget.Entries(temp.Path),
+                WatchTarget.Entries(temp.Combine(".worktrees"), temp.Path),
+                WatchTarget.NamesOnly(temp.Combine("src"), temp.Path),
+                WatchTarget.Entries(temp.Combine("src", "a"), temp.Path),
+                WatchTarget.Entries(temp.Combine("src", "b"), temp.Path),
+            ],
             watch.Watched);
     }
 
@@ -568,10 +574,15 @@ public sealed class InputFingerprintTests
         Directory.CreateDirectory(temp.Combine(".m", "357e24cw-1", "build"));
         Directory.CreateDirectory(temp.Combine(".legs", "357e24c", "build"));
 
-        using (var scripted = new InputWatch(temp.Path, inputs, StringComparer.Ordinal, new ScriptedWatchKind()))
+        using (var scripted = new InputWatch(new HarnessFactory().FileSystem, temp.Path, inputs, StringComparer.Ordinal, new ScriptedWatchKind()))
         {
             Assert.Equal(
-                [WatchTarget.NamesOnly(temp.Path), WatchTarget.Entries(temp.Combine(".legs")), WatchTarget.Entries(temp.Combine(".m")), WatchTarget.Entries(temp.Combine("src"))],
+                [
+                    WatchTarget.NamesOnly(temp.Path),
+                    WatchTarget.Entries(temp.Combine(".legs"), temp.Path),
+                    WatchTarget.Entries(temp.Combine(".m"), temp.Path),
+                    WatchTarget.Entries(temp.Combine("src"), temp.Path),
+                ],
                 scripted.Watched);
         }
 
@@ -611,7 +622,7 @@ public sealed class InputFingerprintTests
             temp.WriteFile(input, "f");
         }
 
-        using var watch = new InputWatch(temp.Path, inputs, StringComparer.OrdinalIgnoreCase, new ScriptedWatchKind());
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, inputs, StringComparer.OrdinalIgnoreCase, new ScriptedWatchKind());
 
         Assert.Single(watch.Watched, target => string.Equals(target.Directory, temp.Combine("src"), StringComparison.OrdinalIgnoreCase));
         Assert.Equal(4, watch.Watched.Count);
@@ -629,7 +640,7 @@ public sealed class InputFingerprintTests
         var inputs = Enumerable.Range(0, 40_000).Select(index => $"t{index % 4}/d{index:00000}/f.cpp").ToList();
         var kind = new ScriptedWatchKind(wholeRoot: true);
 
-        using var watch = new InputWatch(temp.Path, inputs, StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, inputs, StringComparer.Ordinal, kind);
 
         Assert.Null(watch.Failure);
         Assert.Equal([WatchTarget.AllTheWayDown(temp.Path)], watch.Watched);
@@ -682,7 +693,7 @@ public sealed class InputFingerprintTests
         using var temp = new TempDirectory();
         var kind = new ScriptedWatchKind(wholeRoot: true);
 
-        using var watch = new InputWatch(temp.Path, ["unread.txt"], StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, ["unread.txt"], StringComparer.Ordinal, kind);
 
         kind.Sink!.Overflowed("Too many changes at once in directory.");
 

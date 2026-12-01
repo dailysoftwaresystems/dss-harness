@@ -301,8 +301,8 @@ internal sealed class WindowsHeld : IHeldNative
             var isDirectory = (attributes & DirectoryAttribute) != 0 && !IsLink(attributes, tag);
 
             // A volume mounted on a directory is the same kind of entry as a junction, and removing it would unmount it:
-            // never done here. Only one who administers the machine mounts a volume, so what it names is read by its path.
-            if (tag == WindowsJunctions.MountPointTag && (attributes & ReparsePointAttribute) != 0 && WindowsJunctions.NamesAVolume(new DirectoryInfo(path).LinkTarget))
+            // never done here, told by the entry that is held.
+            if (tag == WindowsLinks.MountPointTag && (attributes & ReparsePointAttribute) != 0 && WindowsJunctions.IsMountedVolume(handle, path))
             {
                 throw new JunctionRemovalException(path, HeldDirectory.MountedThere, []);
             }

@@ -669,7 +669,7 @@ public sealed class FlowStepRunnerTests : IDisposable
     }
 
     /// <summary>
-    /// The plan check answers ok, the problems and the items, never a failure; given the pieces of an update it checks
+    /// The plan check answers ok, the problems, the items and the tests they name that are there already, never a failure; given the pieces of an update it checks
     /// them with the items, each breach a problem of the plan in the output - and where it opens a round, its output
     /// items is its own and what updates owe it, as one list.
     /// </summary>
@@ -687,6 +687,9 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.False((bool)checkedPlan.Output!["ok"]!);
         Assert.Equal(2, checkedPlan.Output["problems"]!.AsArray().Count);
         Assert.Equal(items.ToNode()!.ToJsonString(), checkedPlan.Output["items"]!.ToJsonString());
+
+        // Beside the items, the test units they name that are there before any is built.
+        Assert.Equal(["OneTests"], checkedPlan.Output["existingTests"]!.AsArray().Select(unit => unit!.GetValue<string>()));
 
         var updated = new JsonArray(Item("one"), Item("two", "src/two/**"));
         var pieces = FlowValue.Of(new JsonArray(Piece("added", Item("two", "src/two/**"))));

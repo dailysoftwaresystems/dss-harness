@@ -225,27 +225,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             CreateNoWindow = true,
         };
 
-        foreach (var (key, value) in request.Environment)
-        {
-            // A name is one variable whatever case the configuration spelled it in, as on Windows,
-            // where that rule comes from. On Linux and macOS the system tells spellings apart, and
-            // programs differ in which they read - curl reads http_proxy, others HTTP_PROXY, all of
-            // them PATH - so the value reaches every spelling this machine has, and the one written;
-            // and a name removed is removed in every spelling. Written under only one, 'Path' set
-            // beside 'PATH' changed nothing, and 'http_proxy' folded into 'HTTP_PROXY' hid the proxy
-            // from curl.
-            foreach (var name in Spellings(startInfo.Environment, key))
-            {
-                if (value is null)
-                {
-                    startInfo.Environment.Remove(name);
-                }
-                else
-                {
-                    startInfo.Environment[name] = value;
-                }
-            }
-        }
+        Give(startInfo.Environment, request.Environment);
 
         if (!request.ProgramDirectories.IsEmpty)
         {
@@ -1215,6 +1195,57 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         => program.Contains('/', StringComparison.Ordinal)
             || program.Contains('\\', StringComparison.Ordinal)
             || PlatformPaths.NamesADrive(program);
+
+    /// <summary>
+    /// The environment a process started with <paramref name="environment"/> over this one's own has, its names found as
+    /// the system finds them, PATH among them as it is before the directories a program is also looked for in join it.
+    /// </summary>
+    /// <param name="environment">What the process is started with; a variable without a value is one it is started without.</param>
+    internal static IDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+
+        var sees = new ProcessStartInfo().Environment;
+
+        Give(sees, environment);
+
+        return sees;
+    }
+
+    /// <summary>
+    /// The one name of <paramref name="variable"/> however it is spelled, as this system tells variables apart. Windows
+    /// tells none apart by case, and spells each as whatever started the process does: PowerShell has
+    /// <c>ProgramFiles</c> where Git Bash has <c>PROGRAMFILES</c>. So a name that is kept, for another process to compare
+    /// with its own, is kept in capitals there.
+    /// </summary>
+    /// <param name="variable">The variable's name, as it is spelled.</param>
+    internal static string NameOf(string variable) => OperatingSystem.IsWindows() ? variable.ToUpperInvariant() : variable;
+
+    /// <summary>Puts <paramref name="environment"/> over <paramref name="inherited"/>, what a process has of this one's own.</summary>
+    /// <remarks>
+    /// A name is one variable whatever case the configuration spelled it in, as on Windows, where that rule comes from. On
+    /// Linux and macOS the system tells spellings apart, and programs differ in which they read - curl reads http_proxy,
+    /// others HTTP_PROXY, all of them PATH - so the value reaches every spelling this machine has, and the one written; and
+    /// a name removed is removed in every spelling. Written under only one, 'Path' set beside 'PATH' changed nothing, and
+    /// 'http_proxy' folded into 'HTTP_PROXY' hid the proxy from curl.
+    /// </remarks>
+    private static void Give(IDictionary<string, string?> inherited, IEnumerable<KeyValuePair<string, string?>> environment)
+    {
+        foreach (var (key, value) in environment)
+        {
+            foreach (var name in Spellings(inherited, key))
+            {
+                if (value is null)
+                {
+                    inherited.Remove(name);
+                }
+                else
+                {
+                    inherited[name] = value;
+                }
+            }
+        }
+    }
 
     /// <summary>
     /// Whether <paramref name="environment"/> sets the PATH a program is looked for on.

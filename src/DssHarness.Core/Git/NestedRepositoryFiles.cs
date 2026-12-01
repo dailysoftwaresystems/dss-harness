@@ -1,0 +1,185 @@
+using DssHarness.Core.Agents.Isolation;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
+
+namespace DssHarness.Core.Git;
+
+/// <summary>
+/// Lists the files of each repository nested in a tree (<see cref="NestedRepository"/>) by its own index and its own ignore
+/// rules. The git of the tree is handed copies of the files of its git directory that say those, which the tool reads as it
+/// reads any file and keeps where nothing isolated writes, so git opens nothing that whoever made the repository named.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Where the tool has no index to hand over, or git cannot read the one it is handed, the files are listed as of no index:
+/// where none is there, or a link or a hidden place is in its place, so nobody learns from what is listed whether that leads
+/// to something; where it names objects otherwise than the tree's, which git would not tell; and where it is damaged, or
+/// split in two, as git is handed no more of it.
+/// </para>
+/// <para>
+/// What is ignored is what git ignores there, in its order: what the <c>.gitignore</c> files of its work tree say, then its
+/// own <c>info/exclude</c>, and then the file that the person names for each repository of theirs. The tree's own
+/// <c>info/exclude</c> is of the tree's paths, and a file that the tree's configuration names is the tree's.
+/// </para>
+/// </remarks>
+/// <param name="gitClient">Git.</param>
+/// <param name="fileSystem">Reads each repository's files, and keeps the copies.</param>
+/// <param name="root">The tree's root.</param>
+/// <param name="warn">Says that the copies could not be removed, and why.</param>
+/// <param name="environment">Reads this process's environment; itself where null.</param>
+internal sealed class NestedRepositoryFiles(
+    IGitClient gitClient,
+    IFileSystem fileSystem,
+    string root,
+    Action<string> warn,
+    Func<string, string?>? environment = null)
+{
+    /// <summary>A name of the tool's own for git to make whole, as it does each path a setting says, from its own home.</summary>
+    private const string DefaultExcludes = "dssharness.excludes";
+
+    /// <summary>The setting that names the person's file, as git says its name.</summary>
+    private const string Excludes = "core.excludesfile";
+
+    private readonly Func<string, string?> _environment = environment ?? Environment.GetEnvironmentVariable;
+    private Task<string?>? _persons;
+    private string? _treeNamesObjectsBy;
+
+    /// <summary>
+    /// The files git tracks in <paramref name="nested"/> and would add there, and those it is told to ignore one by one, as
+    /// <see cref="GitTreeFiles"/> lists a tree's, each by its own root.
+    /// </summary>
+    /// <param name="nested">A repository in the tree.</param>
+    /// <param name="cancellationToken">Cancels the git processes.</param>
+    /// <exception cref="HarnessException">git could not list them.</exception>
+    /// <exception cref="IOException">The tree's own configuration could not be read, or a copy not written.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read the one, or write the other.</exception>
+    public async Task<(IReadOnlyList<GitName> Listed, IReadOnlyList<GitName> Ignored)> ListAsync(NestedRepository nested, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(nested);
+
+        _treeNamesObjectsBy ??= (await NestedRepository.AtAsync(fileSystem, root, cancellationToken).ConfigureAwait(false)).NamesObjectsBy(fileSystem);
+
+        var persons = await (_persons ??= PersonsAsync(cancellationToken)).ConfigureAwait(false);
+        using var scratch = new ScratchDirectory(fileSystem, "nested", warn);
+
+        fileSystem.CreateDirectory(scratch.Path);
+
+        // git asks the last one first.
+        var excludes = new List<string>();
+        await KeepAsync("persons", persons is { Length: > 0 } ? Path.Combine(nested.WorkTree, persons) : null).ConfigureAwait(false);
+        await KeepAsync("own", Path.Combine(NestedRepository.SharedBy(nested.GitDirectory), "info", "exclude")).ConfigureAwait(false);
+
+        var asked = nested with { Index = Path.Combine(scratch.Path, "index"), Excludes = excludes };
+
+        if (await IndexOfAsync(nested, cancellationToken).ConfigureAwait(false) is { } index)
+        {
+            await fileSystem.WriteAllBytesAtomicAsync(asked.Index, index, cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                return await ListedAsync().ConfigureAwait(false);
+            }
+            catch (HarnessException)
+            {
+                // One that git cannot read, so there is none.
+                fileSystem.DeleteFile(asked.Index);
+            }
+        }
+
+        return await ListedAsync().ConfigureAwait(false);
+
+        async Task KeepAsync(string name, string? from)
+        {
+            byte[] content;
+
+            try
+            {
+                if (from is null || !fileSystem.FileExists(from))
+                {
+                    return;
+                }
+
+                content = await fileSystem.ReadAllBytesAsync(from, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Left out as git leaves out one it cannot read: what it would ignore is then listed, and not missed.
+                return;
+            }
+
+            var file = Path.Combine(scratch.Path, name);
+
+            await fileSystem.WriteAllBytesAtomicAsync(file, content, cancellationToken).ConfigureAwait(false);
+            excludes.Add(file);
+        }
+
+        async Task<(IReadOnlyList<GitName> Listed, IReadOnlyList<GitName> Ignored)> ListedAsync()
+            => (await gitClient.ListTreeFilesAsync(root, cancellationToken: cancellationToken, nested: asked).ConfigureAwait(false),
+                await gitClient.ListIgnoredFilesAsync(root, cancellationToken, asked).ConfigureAwait(false));
+    }
+
+    /// <summary>What the index of <paramref name="nested"/> holds, where the tree's git can read it and no link is at its place; <see langword="null"/> where not.</summary>
+    private async Task<byte[]?> IndexOfAsync(NestedRepository nested, CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Where a file names its git directory, that can be anywhere.
+            if (!fileSystem.DirectoryExists(nested.GitDirectory) || nested.NamesObjectsBy(fileSystem) != _treeNamesObjectsBy)
+            {
+                return null;
+            }
+
+            var opened = UnfollowedFiles.OpenRead(fileSystem, nested.GitDirectory, nested.Index);
+
+            await using (opened.ConfigureAwait(false))
+            {
+                // What was opened is what is held to what is hidden, whatever its way led to as it was asked about.
+                if (fileSystem.IsHidden(fileSystem.FinalPathOf(opened)))
+                {
+                    return null;
+                }
+
+                using var content = new MemoryStream();
+
+                await opened.CopyToAsync(content, cancellationToken).ConfigureAwait(false);
+
+                return content.ToArray();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The file that says what the person wants ignored in each repository: the one their own configuration names or the
+    /// machine's, and not the tree's, and otherwise the one git reads where none is named, which need not be there. Empty
+    /// where they name none to be read, and <see langword="null"/> where git cannot say, as where it has no home.
+    /// </summary>
+    private async Task<string?> PersonsAsync(CancellationToken cancellationToken)
+    {
+        var home = _environment(UserCredentials.ConfigHomeVariable) is { Length: > 0 } named ? named : "~/.config";
+        var said = await gitClient
+            .RunAsync(
+                root,
+                ["-c", $"{DefaultExcludes}={home}/git/ignore", "config", "-z", "--show-scope", "--path", "--get-regexp", @"^(core\.excludesfile|dssharness\.excludes)$"],
+                cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!said.Succeeded)
+        {
+            return null;
+        }
+
+        // Each as where it is set, a NUL, its name, a line break, what it says and a NUL, the one that counts last.
+        var parts = said.StandardOutput.Split('\0');
+        var settings = Enumerable.Range(0, parts.Length / 2)
+            .Where(at => parts[2 * at] is not ("local" or "worktree"))
+            .Select(at => parts[(2 * at) + 1].Split('\n', 2))
+            .Where(setting => setting.Length == 2)
+            .ToList();
+
+        return (settings.FindLast(setting => setting[0] == Excludes) ?? settings.Find(setting => setting[0] == DefaultExcludes))?[1];
+    }
+}

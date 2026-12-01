@@ -1065,15 +1065,15 @@ public sealed partial class GitClient(
         IReadOnlyList<string> revisions,
         CancellationToken cancellationToken = default)
     {
-        var result = await RunAsync(
+        var result = await AskRepositoryAsync(
             gitDirectory,
             // The '--' ends the revisions: this command runs in the git directory, whose work tree it
             // also is, where a file named HEAD always sits - and a git that reads a name both ways
             // refuses it rather than guessing (measured on git 2.45.1: "fatal: ambiguous argument
             // 'HEAD': both revision and filename", where later releases take the revision). Every
             // revision is a revision; no path follows.
-            [.. RepositoryOnly(gitDirectory), "rev-list", "--count", .. revisions, "--"],
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            ["rev-list", "--count", .. revisions, "--"],
+            cancellationToken).ConfigureAwait(false);
 
         return ReadCount(result);
     }
@@ -1160,10 +1160,7 @@ public sealed partial class GitClient(
 
     public async Task<bool> HasStashAsync(string gitDirectory, CancellationToken cancellationToken = default)
     {
-        var result = await RunAsync(
-            gitDirectory,
-            [.. RepositoryOnly(gitDirectory), "rev-parse", "--verify", "--quiet", "refs/stash^{commit}"],
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+        var result = await AskRepositoryAsync(gitDirectory, ["rev-parse", "--verify", "--quiet", "refs/stash"], cancellationToken).ConfigureAwait(false);
 
         // With --verify --quiet, git answers "no stash" with exit code 1 and nothing else; any other
         // failure is git being unable to look.
@@ -1753,9 +1750,10 @@ public sealed partial class GitClient(
     public async Task<IReadOnlyList<GitName>> ListNamesAsync(
         string directory,
         IReadOnlyList<string> arguments,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        NestedRepository? nested = null)
     {
-        var result = await RunForBytesAsync(directory, arguments, cancellationToken).ConfigureAwait(false);
+        var result = await RunForBytesAsync(directory, arguments, cancellationToken, nested: nested).ConfigureAwait(false);
 
         Ensure(result, $"run git {string.Join(' ', arguments)}");
 
@@ -1826,7 +1824,8 @@ public sealed partial class GitClient(
         IReadOnlyList<string> arguments,
         CancellationToken cancellationToken,
         ChildInput? standardInput = null,
-        ObjectStore? objects = null)
+        ObjectStore? objects = null,
+        NestedRepository? nested = null)
         => RunCoreAsync(
             directory,
             arguments,
@@ -1835,7 +1834,8 @@ public sealed partial class GitClient(
             standardInput,
             cancellationToken,
             Encoding.Latin1,
-            objects);
+            objects,
+            nested: nested);
 
     /// <summary>
     /// The objects <paramref name="objects"/> names, in order, read by one <c>git cat-file --batch</c>:
@@ -2092,7 +2092,9 @@ public sealed partial class GitClient(
         ObjectStore? objects = null,
         TimeSpan? limit = null,
         HookRun? hooks = null,
-        IReadOnlyDictionary<string, string>? values = null)
+        IReadOnlyDictionary<string, string>? values = null,
+        NestedRepository? nested = null,
+        bool fetches = true)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -2129,6 +2131,19 @@ public sealed partial class GitClient(
         {
             environment["GIT_INDEX_FILE"] = indexFile;
             arguments = ["-c", "core.ignoreStat=false", .. arguments];
+        }
+
+        // The git directory stays the tree's own, as git finds it from there or as it was pinned, and none of the other
+        // repository's configuration is read (NestedRepository).
+        if (nested is not null)
+        {
+            environment["GIT_WORK_TREE"] = nested.WorkTree;
+            environment["GIT_INDEX_FILE"] = nested.Index;
+        }
+
+        if (nested is not null || !fetches)
+        {
+            GitOwnSettings.FetchNothing(environment);
         }
 
         // As the index is: an object directory a caller asks for is set once the inherited one is gone. What git writes
@@ -2289,12 +2304,20 @@ public sealed partial class GitClient(
     }
 
     /// <summary>
-    /// Options that aim git at a git directory alone. The work tree is pointed at the git directory
+    /// Asks git of a git directory alone, which a submodule's is. The work tree is pointed at the git directory
     /// as well, because a submodule's repository names its checkout in core.worktree, and git stops
-    /// when that checkout is gone, even for a question that never reads it.
+    /// when that checkout is gone, even for a question that never reads it. Its configuration can be an
+    /// agent's, so nothing is fetched (<see cref="GitOwnSettings.FetchNothing"/>).
     /// </summary>
-    private static string[] RepositoryOnly(string gitDirectory)
-        => [$"--git-dir={gitDirectory}", $"--work-tree={gitDirectory}"];
+    private Task<GitCommandResult> AskRepositoryAsync(string gitDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+        => RunCoreAsync(
+            gitDirectory,
+            [$"--git-dir={gitDirectory}", $"--work-tree={gitDirectory}", .. arguments],
+            echoOutput: false,
+            indexFile: null,
+            standardInput: null,
+            cancellationToken,
+            fetches: false);
 
     /// <summary>Reads the count <c>git rev-list --count</c> printed, or throws when git failed.</summary>
     private static int ReadCount(GitCommandResult result)

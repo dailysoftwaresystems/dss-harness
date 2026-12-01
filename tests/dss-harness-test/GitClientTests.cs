@@ -3238,6 +3238,46 @@ public sealed class GitClientProtocolTests
             Assert.Single(requests).Arguments);
     }
 
+    /// <summary>
+    /// What is asked of a repository's git directory alone, and what a repository in the tree holds, is asked so that git
+    /// fetches nothing, by any transport that it is given no name of beforehand; the second of the tree's own git, over that repository's work tree and index. Nothing else is.
+    /// </summary>
+    [Fact]
+    public async Task WhatIsAskedOfAnotherRepository_FetchesNothing_AndReadsNoneOfItsConfiguration()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var nested = new NestedRepository("/tree/inner", "/tree/.git/modules/inner");
+        var (git, requests) = Scripted(Exited(0, "3\n"), Exited(0, "a1\n"), Exited(0));
+
+        await git.CountRepositoryCommitsAsync("/repo/.git", ["HEAD"], token);
+        await git.HasStashAsync("/repo/.git", token);
+        Assert.Equal(["--git-dir=/repo/.git", "--work-tree=/repo/.git", "rev-parse", "--verify", "--quiet", "refs/stash"], requests[1].Arguments);
+
+        await git.ListIndexAsync("/tree", token, nested);
+        await git.ListTreeFilesAsync("/tree", cancellationToken: token, nested: nested);
+        await git.ListIgnoredFilesAsync("/tree", token, nested);
+
+        Assert.True(requests.Count >= 5, $"{requests.Count} were asked");
+        Assert.All(requests, request => Assert.Equal("1", request.Environment["GIT_NO_LAZY_FETCH"]));
+        Assert.All(requests, request => Assert.Matches("^[0-9a-f]{32}$", request.Environment["GIT_ALLOW_PROTOCOL"]));
+        Assert.Distinct(requests.Select(request => request.Environment["GIT_ALLOW_PROTOCOL"]));
+        Assert.All(
+            requests.Skip(2),
+            request => Assert.Equal((nested.WorkTree, nested.Index), (request.Environment["GIT_WORK_TREE"], request.Environment["GIT_INDEX_FILE"])));
+
+        requests.Clear();
+        await git.ListIndexAsync("/tree", token);
+        await git.ListTreeFilesAsync("/tree", cancellationToken: token);
+        await git.ListIgnoredFilesAsync("/tree", token);
+
+        Assert.NotEmpty(requests);
+        Assert.All(
+            requests,
+            request => Assert.Equal(
+                (null, null, null, null),
+                (request.Environment.GetValueOrDefault("GIT_ALLOW_PROTOCOL"), request.Environment.GetValueOrDefault("GIT_NO_LAZY_FETCH"), request.Environment.GetValueOrDefault("GIT_WORK_TREE"), request.Environment.GetValueOrDefault("GIT_INDEX_FILE"))));
+    }
+
     /// <summary>Whether a clone is shallow is git's answer, and no answer where git fails or echoes a question it does not know.</summary>
     [Fact]
     public async Task IsShallowAsync_IsGitsAnswer_OrNoneWhereGitGivesNone()

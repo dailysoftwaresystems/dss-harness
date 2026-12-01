@@ -134,6 +134,33 @@ public sealed class NinjaRebuildGraphTests
     }
 
     /// <summary>
+    /// A name that can be no file's, wherever one is named, is none that a change to rebuilds anything, and nothing makes it;
+    /// what is named beside it is as it would be without it.
+    /// </summary>
+    [Fact]
+    public void ANameThatCanBeNoFiles_IsNone()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new PhysicalFileSystem(FilePermissionsFactory.Create());
+        var build = temp.Combine("build");
+
+        temp.WriteFile(Path.Combine("build", NinjaDependencyCheck.ManifestFileName), "rule cc\n  command = cc $in\nbuild a.o: cc no\0ne.c b.c\n");
+
+        var graph = new NinjaRebuildGraph(
+            build,
+            NinjaManifest.Read(fileSystem, build),
+            NinjaRebuildGraph.ReadRecords(["a.o: #deps 2, deps mtime 1 (VALID)", "    no\0ne.h", "    c.h"]),
+            fileSystem,
+            StringComparer.Ordinal);
+        var edge = graph.EdgeFor("a.o")!;
+
+        Assert.Equal([Path.Combine(build, "b.c"), Path.Combine(build, "c.h")], graph.ReadBy(edge).Order(StringComparer.Ordinal));
+        Assert.False(graph.DependsOn(edge, "no\0ne.h"));
+        Assert.Null(graph.Producer("no\0ne.o"));
+        Assert.Same(edge, graph.Producer("a.o"));
+    }
+
+    /// <summary>
     /// A target's closure is every build line building it and what they read, however far back - its phony name, its
     /// link, its objects, each library linked in and that library's own objects - and never a line only ordered before it.
     /// </summary>

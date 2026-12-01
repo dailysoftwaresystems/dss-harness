@@ -1,3 +1,4 @@
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Platform;
@@ -34,6 +35,9 @@ public sealed record BuildDirectoryRecord(
 
     /// <summary>Where FetchContent puts what it fetches, <c>&lt;name&gt;-src</c> for each source, or null where it did not say.</summary>
     public string? FetchContentBaseDirectory { get; init; }
+
+    /// <summary>The cmake that configured it (<c>CMAKE_COMMAND</c>), whole, or null where it did not say.</summary>
+    public string? Command { get; init; }
 }
 
 /// <summary>
@@ -76,6 +80,7 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
         string? cxxArguments = null;
         string? generator = null;
         string? fetchBase = null;
+        string? command = null;
         var fetched = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var line in _fileSystem.ReadAllText(cache).Split('\n'))
@@ -104,12 +109,14 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
             cArguments ??= ValueOf(text, "CMAKE_C_COMPILER_ARG1");
             cxxArguments ??= ValueOf(text, "CMAKE_CXX_COMPILER_ARG1");
             generator ??= ValueOf(text, "CMAKE_GENERATOR");
+            command ??= ValueOf(text, "CMAKE_COMMAND");
         }
 
         return new BuildDirectoryRecord(home, cCompiler, cxxCompiler, buildType, makeProgram, cArguments, cxxArguments, generator)
         {
             FetchContentSources = fetched,
             FetchContentBaseDirectory = fetchBase,
+            Command = command,
         };
     }
 
@@ -206,11 +213,17 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
         }
     }
 
-    private bool SamePath(string left, string right)
-        => string.Equals(
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(left.Replace('/', Path.DirectorySeparatorChar))),
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)),
-            _platform.PathComparison);
+    private bool SamePath(string recorded, string path)
+        => Whole(recorded, path) is { } whole
+            && string.Equals(whole, Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), _platform.PathComparison);
+
+    /// <summary>
+    /// <paramref name="recorded"/>, as a build directory spells it, whole, to compare with <paramref name="path"/>;
+    /// <see langword="null"/> where it names nothing on this machine or on the one that is on, as no path that is not
+    /// whole already does: CMake records each whole.
+    /// </summary>
+    private static string? Whole(string recorded, string path)
+        => Path.IsPathFullyQualified(recorded) ? SpeltPath.Whole(recorded, Path.GetFullPath(path)) : null;
 
     /// <summary>
     /// Whether the tree a build directory recorded is <paramref name="sourceDirectory"/>: the two compared with
@@ -223,13 +236,12 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
     /// spellings of its home as <c>~</c>, then named one path twice in the refusal.
     /// </remarks>
     private bool SameTree(string recorded, string sourceDirectory)
-        => string.Equals(Followed(recorded.Replace('/', Path.DirectorySeparatorChar)), Followed(sourceDirectory), _platform.PathComparison);
+        => Whole(recorded, sourceDirectory) is { } whole
+            && string.Equals(Followed(whole), Followed(Path.GetFullPath(sourceDirectory)), _platform.PathComparison);
 
-    /// <summary><paramref name="path"/> made whole, with every link along it followed where the links can be read.</summary>
-    private string Followed(string path)
+    /// <summary><paramref name="full"/> with every link along it followed where the links can be read.</summary>
+    private string Followed(string full)
     {
-        var full = Path.GetFullPath(path);
-
         try
         {
             full = _fileSystem.ResolveLinks(full);

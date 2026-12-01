@@ -33,6 +33,14 @@ public sealed class PathCaseTests
         Assert.Same(StringComparer.Ordinal, PathCase.In(folding, "/1/2"));
     }
 
+    /// <summary>The start of one path compares with another's as two whole ones do.</summary>
+    [Fact]
+    public void TheStartsOfPathsCompare_AsWholeOnesDo()
+    {
+        Assert.Equal(StringComparison.OrdinalIgnoreCase, PathCase.ComparisonOf(StringComparer.OrdinalIgnoreCase));
+        Assert.Equal(StringComparison.Ordinal, PathCase.ComparisonOf(StringComparer.Ordinal));
+    }
+
     /// <summary>
     /// The directory itself is asked, by a name it holds: one made case-sensitive under folders that are not - found under
     /// its own path in another case, never under a name of its own in another case - compares exactly, as does one that

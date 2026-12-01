@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Core.FileSystem;
@@ -27,6 +28,35 @@ internal static class UnixFiles
 
     /// <summary>O_RDONLY, O_NONBLOCK, O_NOCTTY and O_CLOEXEC, as each system spells them: an open that never waits on a pipe.</summary>
     private static readonly int ReadNotWaiting = OperatingSystem.IsMacOS() ? 0x4 | 0x20000 | 0x1000000 : 0x800 | 0x100 | 0x80000;
+
+    /// <summary>
+    /// O_EVTONLY, O_NONBLOCK and O_CLOEXEC, as macOS spells them: an open that reads nothing, keeps no volume from being
+    /// unmounted, and never waits on a pipe.
+    /// </summary>
+    private const int ForEventsNotWaiting = 0x8000 | 0x4 | 0x1000000;
+
+    /// <summary>PATH_MAX, as each system spells it: the bytes of the longest path a call takes, the one that ends it among them.</summary>
+    internal static readonly int LongestPath = OperatingSystem.IsMacOS() ? 1024 : 4096;
+
+    /// <summary>Whether <paramref name="path"/> is longer than a call takes, so that nothing can be asked of what is at it.</summary>
+    /// <param name="path">A path.</param>
+    public static bool IsTooLong(string path) => Encoding.UTF8.GetByteCount(path) >= LongestPath;
+
+    /// <summary>
+    /// Opens what is at <paramref name="path"/> on macOS, its links followed, for it to be named and nothing of it read:
+    /// a directory, a file or a pipe, on which it never waits.
+    /// </summary>
+    /// <param name="path">A path.</param>
+    /// <exception cref="FileNotFoundException">Nothing is there.</exception>
+    /// <exception cref="DirectoryNotFoundException">A directory on the way is not there.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not open it.</exception>
+    /// <exception cref="IOException">It could not be opened.</exception>
+    public static SafeFileHandle OpenToName(string path)
+    {
+        var descriptor = Open(path, ForEventsNotWaiting);
+
+        return descriptor < 0 ? throw UnixHeld.Failed(Marshal.GetLastPInvokeError(), path) : new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+    }
 
     /// <summary>
     /// Whether <paramref name="number"/> - this system's own error number, as .NET raises it for the <see cref="IOException"/>

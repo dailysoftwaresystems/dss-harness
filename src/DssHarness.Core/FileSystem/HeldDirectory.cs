@@ -509,6 +509,12 @@ public sealed class HeldDirectory : IDisposable
     /// <summary>Where the directory held stands, as the system names it by its handle (<see cref="OpenedFiles"/>).</summary>
     public string FinalPath() => OpenedFiles.FinalPath(_handle);
 
+    /// <summary>
+    /// A link to the directory held, on Linux alone (<see cref="OpenedFiles.DescriptorPath"/>): for what asks the system by
+    /// a path, while it is held.
+    /// </summary>
+    internal string DescriptorPath => OpenedFiles.DescriptorPath(_handle);
+
     /// <inheritdoc/>
     public void Dispose() => _handle.Dispose();
 

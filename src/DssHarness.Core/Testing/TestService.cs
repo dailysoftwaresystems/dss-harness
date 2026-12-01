@@ -39,6 +39,19 @@ public sealed record TestRequest
     /// </summary>
     public required string BuildDirectory { get; init; }
 
+    /// <inheritdoc cref="Execution.LegPaths.Build"/>
+    public Execution.LegBuild? Build { get; init; }
+
+    /// <inheritdoc cref="Execution.LegPaths.BuildProblem"/>
+    public string? BuildProblem { get; init; }
+
+    /// <summary>
+    /// Why a pass of these tests would prove nothing of the leg's tree: they run on what a build before this run left
+    /// (<see cref="IBuildService.UnprovedAsync"/>), or on what a CMake build makes outside its directory
+    /// (<see cref="IBuildService.NotKept"/>); <see langword="null"/> where it would.
+    /// </summary>
+    public string? Unproved { get; init; }
+
     /// <summary>Where this run's logs go, already scoped to the run id.</summary>
     public required string RunDirectory { get; init; }
 
@@ -298,6 +311,11 @@ public sealed class TestService(
 
         var (settings, invocation, cores, command, counter, paths) = Command(config, request, built: true);
 
+        if (request.Build is not null && DotnetTest.IsNotHeld(invocation))
+        {
+            _output.Warn(CommandName, $"{request.Leg}: {DotnetTest.NotHeld}");
+        }
+
         var records = new LegRecords(request.RunDirectory, request.Leg);
         var logFile = records.PhaseLog(request.PhaseName);
         var (inputs, unmeasurable) = await ResolveInputsAsync(settings, request, cancellationToken).ConfigureAwait(false);
@@ -335,6 +353,14 @@ public sealed class TestService(
         // there is gone, so a results file read after it is this run's.
         TestResults.MakeEmpty(_fileSystem, paths.ResultsDirectory!);
 
+        // Where its args name the leg's build, what MSBuild says dotnet test runs is held to what it said the build made.
+        var witness = request.Build is { } build && invocation.Args.Any(LegPathNames.IsBuildArgs)
+            ? new MSBuildWitness(_fileSystem, request.TreeRoot, request.BuildDirectory, build.Project)
+            : null;
+        IReadOnlyDictionary<string, string?> environment = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, command.Environment);
+
+        witness?.BeginTests(request.PhaseName);
+
         var asked = new PhaseRequest
         {
             Leg = request.Leg,
@@ -349,7 +375,7 @@ public sealed class TestService(
             LogFile = logFile,
             ProgramDirectories = request.ProgramDirectories,
             WorkingDirectory = working,
-            Environment = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, command.Environment),
+            Environment = witness?.Saying(environment, []) ?? environment,
             SuccessPattern = invocation.SuccessPattern,
             StallSeconds = config.Defaults.StallSeconds,
             TimingPatterns = TimingPatterns(config, request),
@@ -364,7 +390,9 @@ public sealed class TestService(
 
         ContentionWarnings.Write(_output, CommandName, request.Leg, contention, config.Contention);
 
-        var reached = seen.Decide(request.Leg, [Explained(phase, command)]);
+        var reached = seen.Decide(
+            request.Leg,
+            [Explained(phase, command, [request.Unproved, witness?.Unproved(request.PhaseName, command.Arguments)])]);
 
         // Evidence beside the verdict, never part of it: what the invocation named is copied out of the build
         // directory, which the next run overwrites, into the run's own directory - whatever the leg came to,
@@ -469,6 +497,10 @@ public sealed class TestService(
             Identity = request.Identity,
             Product = request.Product,
             ProductProblem = request.ProductProblem,
+            Build = request.Build is { } build
+                ? build with { Arguments = [.. build.Arguments, MSBuildWitness.TestedArgument(build.Project, request.PhaseName)] }
+                : null,
+            BuildProblem = request.BuildProblem,
             Compilers = built ? request.Compilers : CMakeToolchainReader.BeforeTheBuild(request.Project),
             ResultsDirectory = TestResults.DirectoryFor(request.RunDirectory, request.Leg, request.PhaseName),
         };
@@ -505,22 +537,33 @@ public sealed class TestService(
     }
 
     /// <summary>
-    /// The verdict <paramref name="phase"/> gives its leg, saying so where it did not pass and ctest had no test to run:
+    /// The verdict <paramref name="phase"/> gives its leg. It says so where it did not pass and ctest had no test to run:
     /// ctest exits 8 then under --no-tests=error, and 0 otherwise with the success pattern unmatched, and either alone
     /// reads as a suite that failed, or one that ran nothing for a reason of its own. Under --no-tests=ignore ctest says
-    /// nothing of it, and nothing here can.
+    /// nothing of it, and nothing here can. Where <paramref name="unproved"/> says why the tests prove nothing of what
+    /// the leg's tree builds, a pass of them is unwitnessed, and any other verdict says it beside its own reason - but of
+    /// tests that were stopped, which say nothing of what they had still to run.
     /// </summary>
-    private static ReachedVerdict Explained(PhaseResult phase, TestCommand command)
+    private static ReachedVerdict Explained(PhaseResult phase, TestCommand command, IEnumerable<string?> unproved)
     {
         var verdict = phase.Verdict();
 
-        return !phase.Passed && Ctest.FoundNone(command.Program, phase.Output)
-            ? verdict with
+        if (!phase.Passed && Ctest.FoundNone(command.Program, phase.Output))
+        {
+            verdict = verdict with
             {
                 Detail = $"{verdict.Detail}: ctest found no test to run - what chose its tests chose none, or it looked "
                     + "where there are none",
-            }
-            : verdict;
+            };
+        }
+
+        var why = string.Join("; and ", unproved.OfType<string>());
+
+        return why.Length == 0 || phase.Stopped != PhaseStop.None
+            ? verdict
+            : verdict.Verdict == LegVerdict.Passed
+                ? ReachedVerdict.Of(LegVerdict.Unwitnessed, $"its tests passed, and prove nothing of this leg: {why}")
+                : verdict with { Detail = $"{verdict.Detail}; and {why}" };
     }
 
     /// <summary>Whether <paramref name="command"/> can be made, where the one asked for was refused.</summary>
@@ -565,17 +608,27 @@ public sealed class TestService(
             : throw new HarnessException(HarnessExit.ConfigInvalid, $"'{countPattern}' is not a count pattern: {refusal}");
     }
 
+    /// <summary>The group of a count pattern that captures how many tests ran, from the first line it matches.</summary>
+    internal const string TotalGroup = "total";
+
+    /// <summary>The group of a count pattern that captures how many tests of one part ran, each time it matches.</summary>
+    internal const string PartGroup = "part";
+
     /// <summary>
     /// How many tests <paramref name="output"/> reports, or <see langword="null"/> when nothing said.
     /// </summary>
     /// <remarks>
-    /// The named group <c>total</c> where the pattern declares one, its first capturing group where
-    /// it does not, and the whole match otherwise. Legs of the same project and test set are compared
+    /// The named group <see cref="TotalGroup"/> where the pattern declares one, from the first line it
+    /// matches. Otherwise the named group <see cref="PartGroup"/> where it declares that, added up each
+    /// time it matches: VSTest counts each project's tests apart, in whatever order they end, so any one
+    /// of them is part of the leg's, and two that end at once can have their counts on one line. And
+    /// otherwise its first capturing group, or the whole match where it has none, from the first line it
+    /// matches. Legs of the same project and test set are compared
     /// by this number, and one reporting a different count is marked on its line: a platform that
     /// quietly skips a group of tests passes on less evidence than its siblings and looks exactly as green.
     /// The pattern is matched against each line as the log keeps it, as every pattern read from a
-    /// phase's output is, and the first line it matches says the count: read from the log a line at a
-    /// time, since a suite's output can be larger than any text the harness could hold.
+    /// phase's output is: read from the log a line at a time, since a suite's output can be larger than
+    /// any text the harness could hold.
     /// </remarks>
     /// <param name="countPattern">The compiled pattern, or null when the invocation declares none.</param>
     /// <param name="output">The runner's own output, never anything the harness wrote.</param>
@@ -590,22 +643,32 @@ public sealed class TestService(
 
         try
         {
-            var match = output.Lines().Select(line => countPattern.Match(line)).FirstOrDefault(found => found.Success);
+            var matches = output.Lines().SelectMany(line => countPattern.Matches(line));
 
-            if (match is null)
+            var groups = countPattern.GetGroupNames();
+
+            if (groups.Contains(PartGroup, StringComparer.Ordinal) && !groups.Contains(TotalGroup, StringComparer.Ordinal))
             {
-                return null;
+                int? sum = null;
+
+                foreach (var match in matches)
+                {
+                    // One part that cannot be read leaves what the rest come to no count of the leg's tests.
+                    if (Counted(match.Groups[PartGroup].Value) is not { } part || part > int.MaxValue - (sum ?? 0))
+                    {
+                        return null;
+                    }
+
+                    sum = (sum ?? 0) + part;
+                }
+
+                return sum;
             }
 
-            var captured = match.Groups["total"] is { Success: true } named
-                ? named.Value
-                : match.Groups.Count > 1 && match.Groups[1].Success
-                    ? match.Groups[1].Value
-                    : match.Value;
-
-            return int.TryParse(captured.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var total)
-                ? total
-                : null;
+            return matches.FirstOrDefault() is not { } first ? null
+                : first.Groups[TotalGroup] is { Success: true } named ? Counted(named.Value)
+                : first.Groups.Count > 1 && first.Groups[1].Success ? Counted(first.Groups[1].Value)
+                : Counted(first.Value);
         }
         catch (PhaseOutputUnreadException)
         {
@@ -613,6 +676,9 @@ public sealed class TestService(
             // than failing the leg it was only ever measuring.
             return null;
         }
+
+        static int? Counted(string captured)
+            => int.TryParse(captured.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var count) ? count : null;
     }
 
     /// <summary>

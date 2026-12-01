@@ -33,9 +33,6 @@ internal enum JunctionKind
 [SupportedOSPlatform("windows")]
 internal static class WindowsJunctions
 {
-    /// <summary>IO_REPARSE_TAG_MOUNT_POINT, the tag of a junction and of a volume mounted on a directory.</summary>
-    internal const uint MountPointTag = 0xA0000003;
-
     /// <summary>FILE_READ_ATTRIBUTES, all the access asking for an entry's tag needs.</summary>
     private const uint ReadAttributes = 0x00000080;
 
@@ -47,24 +44,30 @@ internal static class WindowsJunctions
 
     /// <summary>What the entry at <paramref name="path"/> is, asked of the entry itself and never of what it leads to.</summary>
     /// <param name="path">A fully qualified path.</param>
-    /// <exception cref="IOException">The entry could not be opened, or its tag read.</exception>
+    /// <exception cref="IOException">The entry could not be opened, its tag read, or what a junction keeps.</exception>
     public static JunctionKind KindOf(string path)
     {
-        using (var handle = Win32Files.Open(path, ReadAttributes, Win32Files.BackupSemantics))
-        {
-            if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, AttributeTagInformation, out var tag, (uint)Marshal.SizeOf<AttributeTag>()))
-            {
-                throw Refused(path, Marshal.GetLastPInvokeError());
-            }
+        using var handle = Win32Files.Open(path, ReadAttributes, Win32Files.BackupSemantics);
 
-            if ((tag.FileAttributes & ReparsePointAttribute) == 0 || tag.ReparseTag != MountPointTag)
-            {
-                return JunctionKind.None;
-            }
+        if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, AttributeTagInformation, out var tag, (uint)Marshal.SizeOf<AttributeTag>()))
+        {
+            throw Refused(path, Marshal.GetLastPInvokeError());
         }
 
-        return NamesAVolume(new DirectoryInfo(path).LinkTarget) ? JunctionKind.MountedVolume : JunctionKind.Junction;
+        return (tag.FileAttributes & ReparsePointAttribute) == 0 || tag.ReparseTag != WindowsLinks.MountPointTag ? JunctionKind.None
+            : IsMountedVolume(handle, path) ? JunctionKind.MountedVolume
+            : JunctionKind.Junction;
     }
+
+    /// <summary>
+    /// Whether <paramref name="handle"/>, of an entry that has a junction's tag, holds a volume mounted on a directory,
+    /// which removing would unmount: what it says it leads to is that volume, by its number.
+    /// </summary>
+    /// <param name="handle">A handle of the entry itself.</param>
+    /// <param name="path">The entry, as a refusal says it.</param>
+    /// <exception cref="IOException">What it says could not be read.</exception>
+    internal static bool IsMountedVolume(SafeFileHandle handle, string path)
+        => WindowsLinks.TargetOf(handle, path) is { Kind: LinkTargetKind.MountedVolume };
 
     /// <summary>Removes the junction at <paramref name="path"/>: the link, never what it leads to.</summary>
     /// <param name="path">A fully qualified path to a junction.</param>
@@ -76,17 +79,6 @@ internal static class WindowsJunctions
             throw Refused(path, Marshal.GetLastPInvokeError());
         }
     }
-
-    /// <summary>
-    /// Whether a mount point's target names a volume rather than a directory: a volume mounted on a directory, which
-    /// removing would unmount.
-    /// </summary>
-    /// <param name="target">What the mount point leads to, as the runtime reads it.</param>
-    internal static bool NamesAVolume(string? target)
-        => target is not null
-            && (target.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase)
-                || target.StartsWith(@"\??\Volume{", StringComparison.OrdinalIgnoreCase)
-                || target.StartsWith("Volume{", StringComparison.OrdinalIgnoreCase));
 
     private static IOException Refused(string path, int error) => new($"'{path}': {new Win32Exception(error).Message}");
 

@@ -1,0 +1,940 @@
+using System.Text;
+using System.Text.Json;
+using System.Xml;
+using System.Xml.Linq;
+using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
+using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
+
+namespace DssHarness.Core.Build;
+
+/// <summary>
+/// What MSBuild itself says of the tests of one project or solution: which test projects its build made, and which ones
+/// <c>dotnet test</c> ran. Its tests are held to its build by the two, never by what their args look like they do: an
+/// option beside those that choose the build, a variable or a response file only one of them reads, and a project that
+/// reads its place from either, each had <c>dotnet test</c> run what another build had left, or pass a test project over,
+/// and pass.
+/// </summary>
+/// <remarks>
+/// Said by a targets file each project imports after its own <c>Directory.Build.targets</c>, as it is built for a
+/// framework, which the variable <see cref="Imports"/> names; a project of several is built for each, and says nothing of
+/// itself. MSBuild reads the variable since 17.8, the first whose builds take an artifacts path, and a repository that sets
+/// it for itself keeps its own, which is told from a build that says nothing. That file does nothing but where a property
+/// of the command line asks it to: no build that a project or a test starts as a process of its own is given one, as it
+/// would be a variable, and one that a project starts with the <c>MSBuild</c> task is. As the leg is built, it also has
+/// each project compiled again where its list of the other files it is made of changed, wherever they are, as it is
+/// for its list of sources, references and resources: its analyzers and what they read, its rule set, its icon and keys,
+/// the <c>Directory.*</c> files it imports, the resources of each culture, and the template of its runtime's settings,
+/// which are then written again too. Those are each input the SDK's own targets give the compile, the resources and the
+/// settings beside the three lists they keep, and of those MSBuild compares only the times of the ones there are, so what
+/// was made with one that is gone, or without one that came with an old time, would stand. The compiler reads two more,
+/// whose times MSBuild is given: its response files, and the configuration it binds by. While <c>dotnet test</c> runs, it stops
+/// whatever would compile or clean a project the leg's build made, before it does either; one that build did not make is
+/// the tests' own. And each project says which of the properties that can leave some of its tests out do so as
+/// <c>dotnet test</c> is about to run it, and never what one holds, which can be a secret: those it is started with, its
+/// filter on VSTest, and any other arguments or settings that hold one. What the command line gives alone keeps its value
+/// where it is cleared as the project is read, which tells it from one that a project, a file it imports or a variable
+/// sets, and then each is put back. Measured with the .NET SDKs 10.0.115 and 11.0.100, on VSTest and on
+/// Microsoft.Testing.Platform; which properties reach the tests is read from those SDKs' own targets, and from those of
+/// Microsoft.Testing.Platform 1.9.1 and 2.5.1.
+/// </remarks>
+internal sealed class MSBuildWitness
+{
+    /// <summary>The variable, read as the property, that names a file each project imports after its own.</summary>
+    internal const string Imports = "CustomAfterDirectoryBuildTargets";
+
+    /// <summary>The variable that names the file <see cref="Imports"/> named before, which is imported all the same.</summary>
+    private const string ImportsToo = "DssHarnessImports";
+
+    /// <summary>The variable that lists what every leg's build directory holds, for a project at the tree's root to leave out.</summary>
+    private const string LegsBuilds = "DssHarnessLegsBuilds";
+
+    /// <summary>The property that has a build say what it made, and where below <see cref="DirectoryName"/>.</summary>
+    private const string MadeIn = "DssHarnessMade";
+
+    /// <summary>The property that has <c>dotnet test</c> say what it runs, and where below <see cref="DirectoryName"/>.</summary>
+    private const string TestedIn = "DssHarnessTested";
+
+    /// <summary>What a build directory calls the directory MSBuild says it in, which is no part of what a build leaves.</summary>
+    internal const string DirectoryName = ".harness-witness";
+
+    private const string TargetsName = "witness.targets";
+
+    /// <summary>The kinds of project that import <see cref="Imports"/>' file wherever they are built, and so always say so.</summary>
+    private static readonly string[] Heard = [".csproj", ".fsproj", ".vbproj"];
+
+    /// <summary>
+    /// The targets file. Its text is the same for every leg, and is written again only where it is not this: MSBuild takes
+    /// each file a project imports for an input of what it compiles. Each project of a solution has the whole list of its
+    /// projects, so it is written by those that find it not yet said, and no more: a file of its own each, as several can.
+    /// A project is marked made by a directory, which several builds of it can make at once, named by its path in one case:
+    /// where two come to one name, a build by the tests of one the leg's build did not make fails as the other's would.
+    /// </summary>
+    internal const string Targets = """
+        <Project>
+
+          <!--
+            Written by dssharness. By it MSBuild says which test projects a leg's build made, and which ones dotnet test runs,
+            so that the leg's tests are held to its own build. It does nothing in any other build.
+          -->
+
+          <Import Project="$(DssHarnessImports)" Condition="'$(DssHarnessImports)' != ''" />
+
+          <PropertyGroup Condition="'$(DssHarnessMade)' != '' and '$(DssHarnessLegsBuilds)' != ''">
+            <DefaultItemExcludes>$(DefaultItemExcludes);$(DssHarnessLegsBuilds)</DefaultItemExcludes>
+          </PropertyGroup>
+
+          <Target Name="_DssHarnessMade" AfterTargets="Build" DependsOnTargets="_DssHarnessSay"
+                  Condition="'$(DssHarnessMade)' != ''" />
+
+          <Target Name="_DssHarnessTestedByVSTest" BeforeTargets="VSTest;InvokeTestingPlatform" DependsOnTargets="_DssHarnessSay"
+                  Condition="'$(DssHarnessTested)' != '' and ('$(IsTestProject)' == 'true' or ('$(IsTestingPlatformApplication)' == 'true' and '$(TestingPlatformDotnetTestSupport)' == 'true'))" />
+
+          <Target Name="_DssHarnessTestedByTestingPlatform" AfterTargets="ComputeRunArguments" DependsOnTargets="_DssHarnessRuns;_DssHarnessSay"
+                  Condition="'$(DssHarnessTested)' != ''" />
+
+          <PropertyGroup>
+            <_DssHarnessProject>$([MSBuild]::StableStringHash($(MSBuildProjectFullPath.ToUpperInvariant())))</_DssHarnessProject>
+            <_DssHarnessMadeIn Condition="'$(DssHarnessTested)' != ''">$(MSBuildThisFileDirectory)$(DssHarnessTested.Split('/')[0])/made/</_DssHarnessMadeIn>
+          </PropertyGroup>
+
+          <PropertyGroup Condition="'$(DssHarnessTested)' != ''">
+            <_DssHarnessHeld>$(StartArguments)</_DssHarnessHeld>
+            <StartArguments />
+            <_DssHarnessStartArgumentsGiven>$(StartArguments)</_DssHarnessStartArgumentsGiven>
+            <StartArguments>$(_DssHarnessHeld)</StartArguments>
+            <_DssHarnessHeld>$(RunArguments)</_DssHarnessHeld>
+            <RunArguments />
+            <_DssHarnessRunArgumentsGiven>$(RunArguments)</_DssHarnessRunArgumentsGiven>
+            <RunArguments>$(_DssHarnessHeld)</RunArguments>
+            <_DssHarnessHeld>$(TestingPlatformCommandLineArguments)</_DssHarnessHeld>
+            <TestingPlatformCommandLineArguments />
+            <_DssHarnessPlatformArgumentsGiven>$(TestingPlatformCommandLineArguments)</_DssHarnessPlatformArgumentsGiven>
+            <TestingPlatformCommandLineArguments>$(_DssHarnessHeld)</TestingPlatformCommandLineArguments>
+            <_DssHarnessHeld>$(VSTestTestCaseFilter)</_DssHarnessHeld>
+            <VSTestTestCaseFilter />
+            <_DssHarnessFilterGiven>$(VSTestTestCaseFilter)</_DssHarnessFilterGiven>
+            <VSTestTestCaseFilter>$(_DssHarnessHeld)</VSTestTestCaseFilter>
+            <_DssHarnessHeld>$(VSTestCLIRunSettings)</_DssHarnessHeld>
+            <VSTestCLIRunSettings />
+            <_DssHarnessSettingsGiven>$(VSTestCLIRunSettings)</_DssHarnessSettingsGiven>
+            <VSTestCLIRunSettings>$(_DssHarnessHeld)</VSTestCLIRunSettings>
+            <_DssHarnessHeld />
+          </PropertyGroup>
+
+          <Target Name="_DssHarnessBuildsNothing" BeforeTargets="BeforeBuild;CoreCompile;CoreClean"
+                  Condition="'$(DssHarnessTested)' != '' and Exists('$(_DssHarnessMadeIn)$(_DssHarnessProject)')">
+            <Error Text="dssharness: dotnet test would build or clean $(MSBuildProjectName) in its leg's own build, where no record knows of what it makes. Its args say so, a response file that MSBuild reads, or a target that runs with the tests, which the leg's build can run instead." />
+          </Target>
+
+          <Target Name="_DssHarnessInputs" BeforeTargets="CoreCompile" Condition="'$(DssHarnessMade)' != '' and '$(IntermediateOutputPath)' != ''">
+            <PropertyGroup>
+              <_DssHarnessInputsFile>$(IntermediateOutputPath)dssharness.inputs.cache</_DssHarnessInputsFile>
+              <_DssHarnessAppConfig>$(AppConfigForCompiler)</_DssHarnessAppConfig>
+              <_DssHarnessAppConfig Condition="'$(AppConfigForCompiler)' == '' and '$(UseAppConfigForCompiler)' == 'true'">$(AppConfig)</_DssHarnessAppConfig>
+            </PropertyGroup>
+            <ItemGroup>
+              <_DssHarnessInput Include="@(Analyzer);@(AdditionalFiles);@(EditorConfigFiles);$(ResolvedCodeAnalysisRuleSet)" />
+              <_DssHarnessInput Include="@(LinkResource);@(EmbeddedDocumentation);@(EmbeddedFiles);@(CompiledLicenseFile)" />
+              <_DssHarnessInput Include="$(ApplicationIcon);$(Win32Resource);$(Win32Manifest);$(KeyOriginatorFile);$(SourceLink)" />
+              <_DssHarnessInput Include="@(CompileBefore);@(CompileAfter);@(ManifestNonResxWithNoCultureOnDisk)" />
+              <_DssHarnessInput Include="$(AssemblyOriginatorKeyFile);$(VersionFile);$(UseSource);$(LoadSource)" />
+              <_DssHarnessInput Include="$(DirectoryBuildPropsPath);$(DirectoryBuildTargetsPath);$(DirectoryPackagesPropsPath)" />
+              <_DssHarnessInput Include="@(EmbeddedResource)" Condition="'%(EmbeddedResource.WithCulture)' == 'true'" />
+              <_DssHarnessInput Include="$(UserRuntimeConfig)" Condition="Exists('$(UserRuntimeConfig)')" />
+              <_DssHarnessInput Include="$(CompilerResponseFile);$(_DssHarnessAppConfig)" />
+              <CustomAdditionalCompileInputs Include="$(_DssHarnessInputsFile);$(CompilerResponseFile);$(_DssHarnessAppConfig)" />
+              <GenerateRuntimeConfigurationFilesInputs Include="$(_DssHarnessInputsFile)" />
+            </ItemGroup>
+            <WriteLinesToFile File="$(_DssHarnessInputsFile)" Lines="@(_DssHarnessInput->'%(FullPath)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+          </Target>
+
+          <Target Name="_DssHarnessMakes" BeforeTargets="PrepareForBuild" Condition="'$(DssHarnessMade)' != ''">
+            <PropertyGroup>
+              <_DssHarnessMakesIn>$(MSBuildThisFileDirectory)$(DssHarnessMade)/$([System.Guid]::NewGuid())</_DssHarnessMakesIn>
+            </PropertyGroup>
+            <ItemGroup>
+              <_DssHarnessMaking Include="project $([MSBuild]::Escape($(MSBuildProjectFullPath)))" />
+              <_DssHarnessMaking Include="path $([MSBuild]::Escape($(TargetPath)))" />
+              <_DssHarnessMaking Include="objects $([MSBuild]::Escape($(IntermediateOutputPath)))" />
+            </ItemGroup>
+            <WriteLinesToFile File="$(_DssHarnessMakesIn).makes" Lines="@(_DssHarnessMaking)" />
+          </Target>
+
+          <Target Name="_DssHarnessRuns">
+            <PropertyGroup>
+              <_DssHarnessCommand>$(RunCommand)</_DssHarnessCommand>
+              <_DssHarnessNamesIt>$(RunArguments.Contains($(TargetPath)))</_DssHarnessNamesIt>
+              <_DssHarnessArguments>$(RunArguments)</_DssHarnessArguments>
+              <_DssHarnessArguments Condition="'$(TestingPlatformCommandLineArguments)' != ''">$(_DssHarnessArguments.Replace($(TestingPlatformCommandLineArguments), ''))</_DssHarnessArguments>
+              <_DssHarnessArguments Condition="'$(StartArguments)' != ''">$(_DssHarnessArguments.Replace($(StartArguments), ''))</_DssHarnessArguments>
+            </PropertyGroup>
+          </Target>
+
+          <Target Name="_DssHarnessChooses" Condition="'$(DssHarnessTested)' != ''">
+            <PropertyGroup>
+              <_DssHarnessStarted Condition="'$(_DssHarnessCommand)' != ''">true</_DssHarnessStarted>
+              <_DssHarnessOnPlatform>$(_DssHarnessStarted)</_DssHarnessOnPlatform>
+              <_DssHarnessOnPlatform Condition="'$(IsTestingPlatformApplication)' == 'true' and '$(TestingPlatformDotnetTestSupport)' == 'true'">true</_DssHarnessOnPlatform>
+              <_DssHarnessChoice>(?i)(^|[\s&quot;])-[a-z-]*filter|TestCaseFilter|-explicit[\s=:&quot;]+only</_DssHarnessChoice>
+              <_DssHarnessArgumentsChoose>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_DssHarnessArguments)', '$(_DssHarnessChoice)'))</_DssHarnessArgumentsChoose>
+              <_DssHarnessPlatformArgumentsChoose>$([System.Text.RegularExpressions.Regex]::IsMatch('$(TestingPlatformCommandLineArguments)', '$(_DssHarnessChoice)'))</_DssHarnessPlatformArgumentsChoose>
+              <_DssHarnessSettingsChoose>$([System.Text.RegularExpressions.Regex]::IsMatch('$(VSTestCLIRunSettings)', '$(_DssHarnessChoice)'))</_DssHarnessSettingsChoose>
+            </PropertyGroup>
+            <ItemGroup Condition="'$(_DssHarnessStarted)' == 'true'">
+              <_DssHarnessSets Include="StartArguments"
+                               Condition="'$(StartArguments)' != '' and '$(StartArguments)' != '$(_DssHarnessStartArgumentsGiven)' and $(RunArguments.Contains('$(StartArguments)'))" />
+              <_DssHarnessSets Include="RunArguments"
+                               Condition="'$(_DssHarnessArgumentsChoose)' == 'true' and '$(_DssHarnessRunArgumentsGiven)' == ''" />
+            </ItemGroup>
+            <ItemGroup Condition="'$(_DssHarnessOnPlatform)' == 'true' and '$(_DssHarnessPlatformArgumentsChoose)' == 'true'">
+              <_DssHarnessSets Include="TestingPlatformCommandLineArguments" Condition="'$(TestingPlatformCommandLineArguments)' != '$(_DssHarnessPlatformArgumentsGiven)'" />
+              <_DssHarnessGives Include="TestingPlatformCommandLineArguments" Condition="'$(TestingPlatformCommandLineArguments)' == '$(_DssHarnessPlatformArgumentsGiven)'" />
+            </ItemGroup>
+            <ItemGroup Condition="'$(_DssHarnessOnPlatform)' != 'true' and '$(VSTestTestCaseFilter)' != ''">
+              <_DssHarnessSets Include="VSTestTestCaseFilter" Condition="'$(VSTestTestCaseFilter)' != '$(_DssHarnessFilterGiven)'" />
+              <_DssHarnessGives Include="VSTestTestCaseFilter" Condition="'$(VSTestTestCaseFilter)' == '$(_DssHarnessFilterGiven)'" />
+            </ItemGroup>
+            <ItemGroup Condition="'$(_DssHarnessStarted)' != 'true' and '$(_DssHarnessSettingsChoose)' == 'true'">
+              <_DssHarnessSets Include="VSTestCLIRunSettings" Condition="'$(VSTestCLIRunSettings)' != '$(_DssHarnessSettingsGiven)'" />
+              <_DssHarnessGives Include="VSTestCLIRunSettings" Condition="'$(VSTestCLIRunSettings)' == '$(_DssHarnessSettingsGiven)'" />
+            </ItemGroup>
+          </Target>
+
+          <Target Name="_DssHarnessSay" DependsOnTargets="_DssHarnessChooses">
+            <PropertyGroup>
+              <_DssHarnessSetting>@(_DssHarnessSets, ' ')</_DssHarnessSetting>
+              <_DssHarnessGiving>@(_DssHarnessGives, ' ')</_DssHarnessGiving>
+              <_DssHarnessIn>$(MSBuildThisFileDirectory)$(DssHarnessMade)$(DssHarnessTested)/</_DssHarnessIn>
+              <_DssHarnessId>$([System.Guid]::NewGuid())</_DssHarnessId>
+              <_DssHarnessTests>false</_DssHarnessTests>
+              <_DssHarnessTests Condition="'$(IsTestProject)' == 'true' or '$(IsTestingPlatformApplication)' == 'true'">true</_DssHarnessTests>
+              <_DssHarnessLists>false</_DssHarnessLists>
+              <_DssHarnessLists Condition="'$(DssHarnessMade)' != '' and '$(CurrentSolutionConfigurationContents)' != '' and !Exists('$(_DssHarnessIn)listed')">true</_DssHarnessLists>
+            </PropertyGroup>
+            <ItemGroup>
+              <_DssHarnessSaid Include="tests $(_DssHarnessTests)" />
+              <_DssHarnessSaid Include="framework $(TargetFramework)" />
+              <_DssHarnessSaid Include="project $([MSBuild]::Escape($(MSBuildProjectFullPath)))" />
+              <_DssHarnessSaid Include="path $([MSBuild]::Escape($(TargetPath)))" />
+              <_DssHarnessSaid Include="objects $([MSBuild]::Escape($(IntermediateOutputPath)))" />
+              <_DssHarnessSaid Include="command $([MSBuild]::Escape($(_DssHarnessCommand)))" />
+              <_DssHarnessSaid Include="names $(_DssHarnessNamesIt)" />
+              <_DssHarnessSaid Include="designer $([MSBuild]::Escape($(AppDesignerFolder)))" />
+              <_DssHarnessSaid Include="sets $(_DssHarnessSetting)" />
+              <_DssHarnessSaid Include="gives $(_DssHarnessGiving)" />
+            </ItemGroup>
+            <WriteLinesToFile File="$(_DssHarnessIn)$(_DssHarnessId).xml" Lines="$([MSBuild]::Escape($(CurrentSolutionConfigurationContents)))"
+                              Condition="'$(_DssHarnessLists)' == 'true'" />
+            <MakeDir Directories="$(_DssHarnessIn)listed" Condition="'$(_DssHarnessLists)' == 'true'" />
+            <MakeDir Directories="$(_DssHarnessIn)$(_DssHarnessProject)" Condition="'$(DssHarnessMade)' != ''" />
+            <WriteLinesToFile File="$(_DssHarnessIn)$(_DssHarnessId).txt" Lines="@(_DssHarnessSaid)" />
+          </Target>
+
+        </Project>
+
+        """;
+
+    private readonly IFileSystem _fileSystem;
+    private readonly string _treeRoot;
+    private readonly string _project;
+    private readonly string _directory;
+    private readonly string _buildDirectory;
+
+    /// <summary>What MSBuild says of one project or solution built in one build directory.</summary>
+    /// <param name="fileSystem">Holds what it says, never through a link: a leg's isolated work writes there too.</param>
+    /// <param name="treeRoot">The tree the build directory is below.</param>
+    /// <param name="buildDirectory">The build directory.</param>
+    /// <param name="project">The file built, whole.</param>
+    public MSBuildWitness(IFileSystem fileSystem, string treeRoot, string buildDirectory, string project)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(treeRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(project);
+
+        _fileSystem = fileSystem;
+        _treeRoot = treeRoot;
+        _buildDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(buildDirectory));
+        _project = Path.GetFullPath(project);
+        _directory = Path.Combine(buildDirectory, DirectoryName);
+    }
+
+    /// <summary>What the last build of the project that finished here made, which is said only once <see cref="Whole"/> is there.</summary>
+    private string Made => Path.Combine(_directory, MadeBelow(_project));
+
+    /// <summary>The file that says the build of the project whose words are in <see cref="Made"/> finished.</summary>
+    private string Whole => Made + ".whole";
+
+    /// <summary>
+    /// The file that says which project each thing there was made of by every earlier build of one, since the directory was
+    /// started: a line for what was made, and one for its project.
+    /// </summary>
+    private string Makers => Path.Combine(_directory, "makers");
+
+    /// <summary>The argument that has a build of the project say what it made.</summary>
+    public string MadeArgument => $"-p:{MadeIn}={MadeBelow(_project)}";
+
+    /// <summary>The argument that has <c>dotnet test</c> of <paramref name="project"/> say what it runs.</summary>
+    /// <param name="project">The file tested, whole.</param>
+    /// <param name="phase">The test phase, whose words are its own.</param>
+    public static string TestedArgument(string project, string phase) => $"-p:{TestedIn}={TestedBelow(Path.GetFullPath(project), phase)}";
+
+    /// <summary>
+    /// Has nothing in <paramref name="buildDirectory"/> say what a build made there, whichever project it was of: for one
+    /// that starts from clean, of which a removal that is stopped can leave only that.
+    /// </summary>
+    /// <param name="fileSystem">Removes it.</param>
+    /// <param name="treeRoot">The tree the build directory is below.</param>
+    /// <param name="buildDirectory">The build directory.</param>
+    public static void Forget(IFileSystem fileSystem, string treeRoot, string buildDirectory)
+        => UnfollowedFiles.DeleteDirectory(fileSystem, treeRoot, Path.Combine(buildDirectory, DirectoryName));
+
+    /// <summary>
+    /// Readies a build of the project to say what it makes: whatever the build before it said is gone, so one that does not
+    /// finish says nothing, and only which project each thing was made of is kept, as that is still there.
+    /// </summary>
+    public void BeginBuild()
+    {
+        KeepMakers();
+        UnfollowedFiles.Delete(_fileSystem, _treeRoot, Whole);
+        Ready(Made);
+    }
+
+    /// <summary>Says that the build of the project finished, so that what it said is all of what it made.</summary>
+    public void EndBuild() => UnfollowedFiles.Write(_fileSystem, _treeRoot, Whole, _ => { });
+
+    /// <summary>Readies <c>dotnet test</c> of the project to say what it runs: whatever an earlier run of the phase said is gone.</summary>
+    /// <param name="phase">The test phase.</param>
+    public void BeginTests(string phase) => Ready(Path.Combine(_directory, TestedBelow(_project, phase)));
+
+    /// <summary>
+    /// <paramref name="environment"/> with what has MSBuild import the targets file: beside what the variable that names it
+    /// named before, unless that was another leg's file of this one, whose words are none of this build's.
+    /// </summary>
+    /// <param name="environment">The environment a process starts with, over this one's own.</param>
+    /// <param name="legsBuilds">Every directory a leg of the tree is built in, for a build to leave out; none for tests, which compile nothing.</param>
+    public Dictionary<string, string?> Saying(IReadOnlyDictionary<string, string?> environment, IEnumerable<string> legsBuilds)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentNullException.ThrowIfNull(legsBuilds);
+
+        var saying = new Dictionary<string, string?>(environment, StringComparer.OrdinalIgnoreCase);
+
+        // In any case, as MSBuild reads a variable as a property.
+        var named = ProcessRunner.Sees(environment).FirstOrDefault(pair => string.Equals(pair.Key, Imports, StringComparison.OrdinalIgnoreCase)).Value;
+
+        if (named is { Length: > 0 } && !IsTargets(named))
+        {
+            saying[ImportsToo] = named;
+        }
+
+        saying[Imports] = Path.Combine(_directory, TargetsName);
+
+        // Each directory whole, by its full path, as a leg's holds nothing of the repository's own. A path with a wildcard
+        // within it leaves nothing out of what a project takes by itself.
+        if (string.Join(';', legsBuilds.Select(directory => Path.Combine(directory, "**"))) is { Length: > 0 } builds)
+        {
+            saying[LegsBuilds] = builds;
+        }
+
+        return saying;
+    }
+
+    /// <summary>
+    /// Why what the last build of the project made is not its leg's alone, as a sentence that follows another: some of it is
+    /// outside the build directory; two of its projects make one thing, or an earlier build made one of it of another
+    /// project; or that cannot be read. <see langword="null"/> where all of it is the leg's.
+    /// </summary>
+    public string? NotKept() => Why(NotKept);
+
+    /// <summary>
+    /// Why the next build there is to start from clean, whichever project it is of: one of the things the last build of this
+    /// one made was made of another project too, by an earlier build or by one that only began in it; or that cannot be
+    /// read. <see langword="null"/> where none was.
+    /// </summary>
+    public string? MadeOfAnother() => Why(Shared);
+
+    private string? Why(Func<IReadOnlyList<Said>, IReadOnlyList<(string Place, string Project)>, StringComparer, string?> rule)
+    {
+        try
+        {
+            return rule(Read(Made), Makings(), PathCase.In(_fileSystem, _buildDirectory));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Unread(ex);
+        }
+    }
+
+    /// <summary>
+    /// Why what <c>dotnet test</c> ran in <paramref name="phase"/> proves nothing of what the last build of the project made
+    /// - it ran something else, or not all of it, or nothing says either, or what that build made is not the leg's alone -
+    /// as a sentence that follows another; or <see langword="null"/> where it ran every test project that build made and
+    /// nothing else.
+    /// </summary>
+    /// <param name="phase">The test phase.</param>
+    /// <param name="arguments">What <c>dotnet test</c> was started with, whose <c>--framework</c> leaves the rest out.</param>
+    public string? Unproved(string phase, IReadOnlyList<string> arguments)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(phase);
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        IReadOnlyList<Said> made;
+        IReadOnlyList<(string Place, string Project)> makings;
+        IReadOnlyList<Said> tested;
+        Func<string, bool> asked;
+        IReadOnlyList<string> unheard;
+        IReadOnlyList<string> profiles;
+        var paths = PathCase.In(_fileSystem, _buildDirectory);
+
+        try
+        {
+            if (!_fileSystem.FileExists(Whole))
+            {
+                return $"no build of '{_project}' that finished here says what it made, so nothing says what its tests are of; build the leg";
+            }
+
+            made = Read(Made);
+            makings = Makings();
+            tested = Read(Path.Combine(_directory, TestedBelow(_project, phase)));
+            (asked, unheard) = Asked(made, paths);
+            profiles = arguments.TakeWhile(argument => argument != "--").Contains(NoLaunchProfile, StringComparer.Ordinal)
+                ? []
+                : [.. LaunchFilesOf(tested).Distinct(paths).Order(paths)];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        {
+            return Unread(ex);
+        }
+
+        if (unheard.Count > 0)
+        {
+            return $"the build of {Names.All(unheard)} said nothing, so nothing says which tests it made: a project of it sets "
+                + $"{Imports} itself, or its MSBuild is older than 17.8, which reads none";
+        }
+
+        if (NotKept(made, makings, paths) is { } notKept)
+        {
+            return notKept;
+        }
+
+        // One that only builds others, as some project kinds do, makes nothing of its own.
+        var ran = tested.Select(said => said.Path).Where(path => path.Length > 0).ToHashSet(paths);
+        var elsewhere = ran.Except(made.Select(said => said.Path), paths).Order(paths).ToList();
+
+        if (elsewhere.Count > 0)
+        {
+            return $"dotnet test ran {Names.All(elsewhere)}, which the leg's build did not make: one of its options, or a "
+                + "variable or a response file that only one of the two reads, sends it to what another build left";
+        }
+
+        var programs = tested.Where(said => !said.Starts(paths)).Select(said => said.Command).Distinct(paths).Order(paths).ToList();
+
+        if (programs.Count > 0)
+        {
+            return $"dotnet test started {Names.All(programs)}, which is no program of the test project's own that the leg's "
+                + "build made: RunCommand says so, which a project, an option, a variable or a response file set";
+        }
+
+        if (profiles.Count > 0)
+        {
+            return $"dotnet test gives its tests the arguments and variables of the first launch profile in {Names.All(profiles)}, "
+                + $"which can leave tests out: give it {NoLaunchProfile}";
+        }
+
+        var choosing = tested
+            .SelectMany(said => said.Sets.Concat(said.Gives.Where(property => !CanGive(arguments, property))))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
+        if (choosing.Count > 0)
+        {
+            return $"dotnet test gives its tests the value of {Names.All(choosing)}, which can leave tests out, and the leg's "
+                + "args do not say it: a project, a file it imports, a variable or a response file does; remove it there, and "
+                + "give a filter with the leg's args";
+        }
+
+        var framework = FrameworkOf(arguments);
+        var missed = made
+            .Where(said => said.Tests && asked(said.Project))
+            .Where(said => framework is null || string.Equals(said.Framework, framework, StringComparison.OrdinalIgnoreCase))
+            .Select(said => said.Path)
+            .Where(path => path.Length > 0 && !ran.Contains(path))
+            .Distinct(paths)
+            .Order(paths)
+            .ToList();
+
+        return missed.Count > 0
+            ? $"dotnet test ran nothing of {Names.All(missed)}, which the leg's build made as a test project: one of its "
+                + "options, or a variable or a response file that only one of the two reads, leaves it out; to run fewer tests, "
+                + "filter them, name one --framework, or have the leg build a solution filter or a project that holds no others"
+            : ran.Count == 0
+                ? "dotnet test ran no test project, and what the leg builds holds none" + (framework is null ? string.Empty : $" for {framework}")
+                : null;
+    }
+
+    private static string Unread(Exception why) => $"what MSBuild said of its build and its tests could not be read: {why.Message.TrimEnd('.')}";
+
+    /// <summary>
+    /// Why what <paramref name="made"/> says was made is not the leg's alone. What is outside its directory stays where a
+    /// build starts from clean, and is what any leg's build last made; and of two projects, or two frameworks of one, that
+    /// make one thing, the one built last is there for both. A project can be built for one framework more than once.
+    /// </summary>
+    private string? NotKept(IReadOnlyList<Said> made, IReadOnlyList<(string Place, string Project)> makings, StringComparer paths)
+    {
+        var places = Places(made).ToList();
+        var outside = places.Select(one => one.Place)
+            .Where(place => !SpeltPath.Holds(_buildDirectory, place, PathCase.ComparisonOf(paths)))
+            .Distinct(paths)
+            .Order(paths)
+            .ToList();
+
+        if (outside.Count > 0)
+        {
+            return $"its build makes {Names.All(outside)} outside the leg's build directory, where one from clean leaves what "
+                + "it finds, and any other build can make it again: whatever sets OutputPath, BaseOutputPath, OutDir, "
+                + "IntermediateOutputPath or BaseIntermediateOutputPath is to set it only where $(ArtifactsPath) is empty";
+        }
+
+        return places
+            .GroupBy(one => one.Place, one => one.By.Maker, paths)
+            .OrderBy(place => place.Key, paths)
+            .Select(place => (Place: place.Key, Makers: place.Distinct(paths).Order(paths).ToList()))
+            .Where(place => place.Makers.Count > 1)
+            .Select(place => $"its build makes '{place.Place}' more than once, for {Names.All(place.Makers)}, so what is there "
+                + "is whichever was built last: projects whose files have one name are to be renamed, or given an "
+                + "ArtifactsProjectName each, and a path that leaves out the framework is to hold it")
+            .FirstOrDefault()
+            ?? (Shared(made, makings, paths) is { } another
+                ? another + "; the next build starts from clean, and where more than one of them is still built, all but one "
+                    + "are to be renamed, or given an ArtifactsProjectName each"
+                : null);
+    }
+
+    /// <summary>
+    /// Which thing that <paramref name="made"/> says was made <paramref name="makings"/> say was made of another project too,
+    /// the first by name, as a sentence says it; <see langword="null"/> where none was. MSBuild asks of what a project makes
+    /// only whether it is newer than what that is made from, and not which project's it is: of two whose files have one
+    /// name, the second took what the first's resources and sources came to.
+    /// </summary>
+    private static string? Shared(
+        IReadOnlyList<Said> made,
+        IReadOnlyList<(string Place, string Project)> makings,
+        StringComparer paths)
+    {
+        var own = Places(made).ToLookup(one => one.Place, one => one.By.Project, paths);
+        var shared = makings
+            .Where(one => own.Contains(one.Place) && !own[one.Place].Contains(one.Project, paths))
+            .GroupBy(one => one.Place, one => one.Project, paths)
+            .OrderBy(place => place.Key, paths)
+            .FirstOrDefault();
+
+        return shared is null
+            ? null
+            : $"one thing made of more than one project: '{shared.Key}' was made of "
+                + $"{Names.All([.. own[shared.Key].Concat(shared).Distinct(paths).Order(paths)])} since this directory was last "
+                + "started, and MSBuild can take what it made of one for another's";
+    }
+
+    /// <summary>Each thing that <paramref name="said"/> says is made, whole, and what says so: what a build comes to, and its compiler's own files.</summary>
+    private static IEnumerable<(string Place, Said By)> Places(IEnumerable<Said> said)
+        => said.SelectMany(one => one.Made.Select(place => (place, one)));
+
+    /// <summary>
+    /// Which project each thing there was made of: by the last build of this one and of each other, whether it finished or
+    /// not, with the projects that only began in it, and by every build before those.
+    /// </summary>
+    private IReadOnlyList<(string Place, string Project)> Makings()
+        => _fileSystem.DirectoryExists(_directory)
+            ? [.. _fileSystem.EnumerateDirectories(_directory).SelectMany(project => MadersIn(Path.Combine(project, MadeName))), .. Earlier()]
+            : [];
+
+    /// <summary>
+    /// Which project each thing was made of, as what is in <paramref name="directory"/> says: each one as its build ended,
+    /// and as it began, before it made anything, which is all that one that failed or was stopped says. What a build makes
+    /// beside a project, for a step of its own, makes what it does as that project.
+    /// </summary>
+    private IEnumerable<(string Place, string Project)> MadersIn(string directory)
+        => Read(directory)
+            .Concat(FilesIn(directory, ".makes").Select(file => Said.ParseMaking(TextOf(file), _buildDirectory)))
+            .Where(one => !Adapter.MakesWhileItBuilds(one.Project))
+            .SelectMany(one => one.Made.Select(place => (place, one.Project)));
+
+    private static readonly DotnetAdapter Adapter = new();
+
+    /// <summary>What <see cref="Makers"/> holds.</summary>
+    /// <exception cref="IOException">It says that some of it could not be told.</exception>
+    private IReadOnlyList<(string Place, string Project)> Earlier()
+    {
+        if (!_fileSystem.FileExists(Makers))
+        {
+            return [];
+        }
+
+        var lines = TextOf(Makers).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+        return lines is [Untold]
+            ? throw new IOException("a build that was stopped did not say all it made")
+            : [.. lines.Chunk(2).Select(pair => (pair[0], pair[1]))];
+    }
+
+    /// <summary>What <see cref="Makers"/> holds alone where what a build made could not be told, as where one was stopped as it was said.</summary>
+    private const string Untold = "untold";
+
+    /// <summary>Adds to <see cref="Makers"/> what the last build of the project made, whether it finished or not.</summary>
+    private void KeepMakers()
+    {
+        if (!_fileSystem.DirectoryExists(Made))
+        {
+            return;
+        }
+
+        string makers;
+
+        try
+        {
+            makers = string.Concat(Earlier().Concat(MadersIn(Made)).Distinct().Select(one => $"{one.Place}\n{one.Project}\n"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            makers = Untold;
+        }
+
+        UnfollowedFiles.Write(_fileSystem, _treeRoot, Makers, stream => stream.Write(Encoding.UTF8.GetBytes(makers)));
+    }
+
+    /// <summary>
+    /// Which of the projects that were built <c>dotnet test</c> is asked to test, and those of them whose build said
+    /// nothing: what is built itself, where none of it did.
+    /// A solution's are those it builds - as MSBuild lists them, held to the ones a solution filter names - and a project's
+    /// is itself: another one it uses is built with it, and tested by neither. Where what is built is neither, as a file
+    /// that only builds others, each one is.
+    /// </summary>
+    /// <exception cref="XmlException">What MSBuild listed is no list.</exception>
+    private (Func<string, bool> Is, IReadOnlyList<string> Unheard) Asked(IReadOnlyList<Said> made, StringComparer paths)
+    {
+        var heard = made.Select(said => said.Project).ToHashSet(paths);
+        var lists = FilesIn(Made, ".xml");
+        var built = Built();
+
+        if (made.Count == 0)
+        {
+            return (_ => false, [built]);
+        }
+
+        if (lists.Count == 0)
+        {
+            return !IsHeard(built)
+                ? (_ => true, [])
+                : (project => paths.Equals(project, built), heard.Contains(built) ? [] : [built]);
+        }
+
+        var filter = Filter(built, paths);
+        var listed = lists
+            .SelectMany(list => XElement.Parse(TextOf(list)).Elements("ProjectConfiguration"))
+            .Where(project => !string.Equals((string?)project.Attribute("BuildProjectInSolution"), "False", StringComparison.OrdinalIgnoreCase))
+            .Select(project => (string?)project.Attribute("AbsolutePath"))
+            .Where(path => path?.Length > 0)
+            .Select(path => SpeltPath.WholeOrThrow(path, Path.GetDirectoryName(built)!))
+            .Where(path => filter?.Contains(path) != false)
+            .ToHashSet(paths);
+
+        return (listed.Contains, [.. listed.Where(path => IsHeard(path) && !heard.Contains(path)).Order(paths)]);
+    }
+
+    /// <summary>
+    /// What is built: of a directory, the one project or solution in it, as MSBuild builds that; and the directory itself
+    /// where it holds another number of them, of which MSBuild says which it takes.
+    /// </summary>
+    private string Built()
+        => _fileSystem.DirectoryExists(_project)
+            && _fileSystem.EnumerateFiles(_project, recursive: false)
+                .Where(file => Path.GetExtension(file) is var kind
+                    && (kind.EndsWith("proj", StringComparison.OrdinalIgnoreCase) || Solutions.Contains(kind, StringComparer.OrdinalIgnoreCase)))
+                .Take(2)
+                .ToList() is [var only]
+            ? SpeltPath.WholeOrThrow(only, _project)
+            : _project;
+
+    private static readonly string[] Solutions = [".sln", ".slnx", FilterKind];
+
+    /// <summary>What a solution filter's name ends with.</summary>
+    private const string FilterKind = ".slnf";
+
+    /// <summary>
+    /// The projects the solution filter <paramref name="built"/> names, whole, which MSBuild's list of its solution's says
+    /// nothing of; <see langword="null"/> where that is none, or does not say: every project listed is then asked for.
+    /// </summary>
+    private HashSet<string>? Filter(string built, StringComparer paths)
+    {
+        if (!string.Equals(Path.GetExtension(built), FilterKind, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var stream = _fileSystem.OpenRead(built);
+            using var document = JsonDocument.Parse(stream, JsonDepth.Document with { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            var solution = document.RootElement.GetProperty("solution");
+            var directory = Path.GetDirectoryName(Named(solution.GetProperty("path"), Path.GetDirectoryName(built)!))!;
+
+            return solution.GetProperty("projects").EnumerateArray().Select(project => Named(project, directory)).ToHashSet(paths);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            return null;
+        }
+
+        // Written with either separator, whichever system reads it.
+        static string Named(JsonElement path, string directory) => SpeltPath.WholeOrThrow(path.GetString()?.Replace('\\', '/'), directory);
+    }
+
+    /// <summary>The one framework <paramref name="arguments"/> have <c>dotnet test</c> test, or <see langword="null"/> where they name none.</summary>
+    private static string? FrameworkOf(IReadOnlyList<string> arguments)
+    {
+        var own = arguments.TakeWhile(argument => argument != "--").ToList();
+
+        for (var index = own.Count - 1; index >= 0; index--)
+        {
+            foreach (var option in FrameworkOptions)
+            {
+                if (own[index] == option)
+                {
+                    return index + 1 < own.Count ? own[index + 1] : null;
+                }
+
+                if (HoldsValueOf(option, own[index]))
+                {
+                    return own[index][(option.Length + 1)..];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static readonly string[] FrameworkOptions = ["--framework", "-f"];
+
+    /// <summary>Whether <paramref name="argument"/> is <paramref name="option"/> of <c>dotnet test</c> with its value, which can be an argument of its own too.</summary>
+    /// <param name="option">The option.</param>
+    /// <param name="argument">The argument.</param>
+    internal static bool HoldsValueOf(string option, string argument)
+        => argument.Length > option.Length && argument.StartsWith(option, StringComparison.Ordinal) && argument[option.Length] is ':' or '=';
+
+    /// <summary>
+    /// The option that has <c>dotnet test</c>, on Microsoft.Testing.Platform, read no launch profile: it gives a project's
+    /// first one's arguments and variables to its tests, and what is there to debug one test runs that one alone.
+    /// </summary>
+    internal const string NoLaunchProfile = "--no-launch-profile";
+
+    /// <summary>The programs the SDK starts what was built with, where it is no program itself.</summary>
+    private static readonly string[] Hosts = [DotnetAdapter.ProgramName, "mono"];
+
+    /// <summary>The directories, below a project's own, that its launch profiles are in where it names none.</summary>
+    private static readonly string[] Designers = ["Properties", "My Project"];
+
+    /// <summary>
+    /// The files that hold launch profiles of the projects <paramref name="tested"/> says were started, whole: in the
+    /// directory <c>AppDesignerFolder</c> names, and beside the project by its name.
+    /// </summary>
+    /// <exception cref="IOException">That directory names nothing.</exception>
+    private IEnumerable<string> LaunchFilesOf(IReadOnlyList<Said> tested)
+        => tested
+            .Where(said => said.Command.Length > 0)
+            .SelectMany(said => (said.Designer.Length > 0 ? [said.Designer] : Designers)
+                .Select(directory => Path.Combine(directory, "launchSettings.json"))
+                .Append(Path.GetFileNameWithoutExtension(said.Project) + ".run.json")
+                .Select(file => SpeltPath.WholeOrThrow(file, Path.GetDirectoryName(said.Project)!)))
+            .Where(_fileSystem.FileExists);
+
+    /// <summary>
+    /// Whether <paramref name="arguments"/> can be what gives MSBuild <paramref name="property"/> on its command line: by its
+    /// name, by a response file they name, or by what <c>dotnet test</c> gives it as that property - its filter, or what
+    /// stands after <c>--</c>, where nothing else says one. What else is on that command line is what a response file says
+    /// that MSBuild reads by itself, and nothing in the leg's args says that.
+    /// </summary>
+    private static bool CanGive(IReadOnlyList<string> arguments, string property)
+    {
+        var own = arguments.TakeWhile(argument => argument != "--").ToList();
+
+        return (property == "VSTestCLIRunSettings" && own.Count < arguments.Count)
+            || own.Any(argument => argument.StartsWith('@')
+                || argument.Contains(property, StringComparison.OrdinalIgnoreCase)
+                || (property == "VSTestTestCaseFilter" && (argument == FilterOption || HoldsValueOf(FilterOption, argument))));
+    }
+
+    /// <summary>The option of <c>dotnet test</c> that gives its tests a filter, on VSTest.</summary>
+    private const string FilterOption = "--filter";
+
+    private static bool IsHeard(string project) => Heard.Contains(Path.GetExtension(project), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether <paramref name="path"/> is a targets file of this one's, wherever it is.</summary>
+    private static bool IsTargets(string path)
+        => Path.GetFileName(path) == TargetsName && Path.GetFileName(Path.GetDirectoryName(path)) == DirectoryName;
+
+    /// <summary>
+    /// Where a build of <paramref name="project"/> says what it made, below <see cref="DirectoryName"/>: each project's
+    /// builds apart from every other's that share its build directory.
+    /// </summary>
+    private static string MadeBelow(string project) => $"{Key(project)}/{MadeName}";
+
+    private const string MadeName = "made";
+
+    private static string TestedBelow(string project, string phase) => $"{Key(project)}/tested/{PhaseLogs.NameFor(phase)}";
+
+    private static string Key(string project) => FileContentHash.Of(Encoding.UTF8.GetBytes(project))[..16];
+
+    /// <summary>Has <paramref name="directory"/> there and empty, and the targets file beside it as it is now.</summary>
+    private void Ready(string directory)
+    {
+        UnfollowedFiles.DeleteDirectory(_fileSystem, _treeRoot, directory);
+        UnfollowedFiles.CreateDirectory(_fileSystem, _treeRoot, directory);
+
+        var targets = Path.Combine(_directory, TargetsName);
+
+        if (!Holds())
+        {
+            UnfollowedFiles.Write(_fileSystem, _treeRoot, targets, stream => stream.Write(Encoding.UTF8.GetBytes(Targets)));
+        }
+
+        bool Holds()
+        {
+            try
+            {
+                return TextOf(targets) == Targets;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // None is there, or what is there is no file of this one's, such as a link: it is replaced.
+                return false;
+            }
+        }
+    }
+
+    private string TextOf(string file)
+    {
+        using var reader = new StreamReader(UnfollowedFiles.OpenRead(_fileSystem, _treeRoot, file));
+
+        return reader.ReadToEnd();
+    }
+
+    private IReadOnlyList<Said> Read(string directory) => [.. FilesIn(directory, ".txt").Select(file => Said.Parse(TextOf(file), _buildDirectory))];
+
+    private IReadOnlyList<string> FilesIn(string directory, string extension)
+        => _fileSystem.DirectoryExists(directory)
+            ? [.. _fileSystem.EnumerateFiles(directory, recursive: false).Where(file => Path.GetExtension(file) == extension)]
+            : [];
+
+    /// <summary>What one project said as it was built, or as <c>dotnet test</c> was about to run it.</summary>
+    /// <param name="Tests">Whether it is a test project.</param>
+    /// <param name="Framework">The framework it was built for.</param>
+    /// <param name="Project">Its file, whole.</param>
+    /// <param name="Path">What a build of it makes, whole; empty where it makes nothing.</param>
+    /// <param name="Objects">The directory its compiler's own files are in, whole; empty where it has none.</param>
+    /// <param name="Command">
+    /// What <c>dotnet test</c> starts to run it, whole, or a name alone; empty where it loads what was built, as VSTest does.
+    /// </param>
+    /// <param name="Named">Whether the arguments that is started with name <paramref name="Path"/>.</param>
+    /// <param name="Designer">The directory it keeps its settings in, as its project says it; empty where it says none.</param>
+    /// <param name="Sets">The properties that can leave some of its tests out, and that MSBuild's command line does not give.</param>
+    /// <param name="Gives">The properties that can, and that it does.</param>
+    private sealed record Said(
+        bool Tests,
+        string Framework,
+        string Project,
+        string Path,
+        string Objects,
+        string Command,
+        bool Named,
+        string Designer,
+        IReadOnlyList<string> Sets,
+        IReadOnlyList<string> Gives)
+    {
+        /// <summary>What it makes, whole: what its build comes to, and its compiler's own files.</summary>
+        public IEnumerable<string> Made => new[] { Path, Objects }.Where(place => place.Length > 0);
+
+        /// <summary>The project, and the framework it is built for.</summary>
+        public string Maker => Framework.Length > 0 ? $"{Project} ({Framework})" : Project;
+
+        /// <summary>
+        /// Whether what is started runs what was built: a program beside it, as the one a build makes for it is, or
+        /// <c>dotnet</c> given it.
+        /// </summary>
+        /// <param name="paths">How paths compare where it is.</param>
+        public bool Starts(StringComparer paths)
+            => Command.Length == 0
+                || paths.Equals(System.IO.Path.GetDirectoryName(Command), System.IO.Path.GetDirectoryName(Path))
+                || (Named && Hosts.Contains(System.IO.Path.GetFileNameWithoutExtension(Command), StringComparer.OrdinalIgnoreCase));
+
+        /// <summary>What <paramref name="text"/> says, as a project's build ended or as <c>dotnet test</c> was about to run it: a line for each.</summary>
+        /// <param name="text">What it says, which a leg's isolated work can have written.</param>
+        /// <param name="buildDirectory">The leg's build directory, whole.</param>
+        /// <exception cref="IOException">
+        /// It does not say all of it, as one whose writing was cut short does not, or says what names nothing.
+        /// </exception>
+        public static Said Parse(string text, string buildDirectory)
+        {
+            var (said, whole) = Lines(text, buildDirectory, ["tests", "framework", "project", "path", "objects", "command", "names", "designer", "sets", "gives"]);
+
+            return new Said(
+                said["tests"] == "true",
+                said["framework"],
+                whole("project"),
+                whole("path"),
+                whole("objects"),
+
+                // A name alone is looked for on PATH.
+                said["command"] is { Length: > 0 } command && System.IO.Path.GetFileName(command) == command ? command : whole("command"),
+                string.Equals(said["names"], "true", StringComparison.OrdinalIgnoreCase),
+                said["designer"].Replace('\\', '/'),
+                said["sets"].Split(' ', StringSplitOptions.RemoveEmptyEntries),
+                said["gives"].Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        }
+
+        /// <summary>What <paramref name="text"/> says, as a project's build began: which project it is, and what it makes.</summary>
+        /// <param name="text">What it says, which a leg's isolated work can have written.</param>
+        /// <param name="buildDirectory">The leg's build directory, whole.</param>
+        /// <exception cref="IOException">It does not say all of it, or says what names nothing.</exception>
+        public static Said ParseMaking(string text, string buildDirectory)
+        {
+            var (_, whole) = Lines(text, buildDirectory, ["project", "path", "objects"]);
+
+            return new Said(false, string.Empty, whole("project"), whole("path"), whole("objects"), string.Empty, false, string.Empty, [], []);
+        }
+
+        /// <summary>
+        /// What <paramref name="text"/> says of each of <paramref name="names"/>, a line each and in order, as it stands; and
+        /// as a whole path, from where its project is, which is on this machine or on the one <paramref name="buildDirectory"/>
+        /// is on.
+        /// </summary>
+        private static (IReadOnlyDictionary<string, string> Said, Func<string, string> Whole) Lines(string text, string buildDirectory, string[] names)
+        {
+            var lines = text.ReplaceLineEndings("\n").Split('\n');
+
+            if (lines.Length <= names.Length || names.Where((name, index) => !lines[index].StartsWith(name, StringComparison.Ordinal)).Any())
+            {
+                throw new IOException("a project did not say all it is to");
+            }
+
+            var said = names.Zip(lines).ToDictionary(line => line.First, line => line.Second[line.First.Length..].Trim(), StringComparer.Ordinal);
+
+            if (!System.IO.Path.IsPathFullyQualified(said["project"]) || text.Contains('\0', StringComparison.Ordinal))
+            {
+                throw new IOException("a project did not say which it is, or where what it makes is");
+            }
+
+            var directory = System.IO.Path.GetDirectoryName(SpeltPath.WholeOrThrow(said["project"], buildDirectory))!;
+
+            return (
+                said,
+                name => said[name] is { Length: > 0 } path
+                    ? SpeltPath.WholeOrThrow(path, System.IO.Path.IsPathFullyQualified(path) ? buildDirectory : directory)
+                    : string.Empty);
+        }
+    }
+}

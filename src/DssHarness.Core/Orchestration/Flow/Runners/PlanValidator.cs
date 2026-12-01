@@ -24,7 +24,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// item also carries its classes - the decisions it changes, each with its one home, its sites, its searches and its
 /// universe - or says in <c>noClass</c> why it decides nothing, and the classes are held to what the tree and the
 /// item's own paths say of them, and each universe to the two ways an axis is answered and to the cells its axes make (P-C1 to P-C8); and each names the tests its change affects, the units it is tested on
-/// alone, or says in <c>noTests</c> why it affects none (P-C9). The rules that read the main tree as it now is - an
+/// alone, or says in <c>noTests</c> why it affects none, and names in <c>newTests</c> those of them it has still to
+/// write (P-C9). The rules that read the main tree as it now is - an
 /// owned entry naming one of its directories, a path reused or replaced, a class's home and sites being there - hold
 /// every item still to be built: an item an opened round of the run holds that nothing is to build again - no piece of a
 /// plan update places it, and no owed one does it again - was checked when its round opened, against the tree of that
@@ -444,7 +445,43 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
             problems.Add($"{where} names a test unit that is empty, or spaces alone: a runner reads it as no filter at all, or as one that matches every test - name the tests, or take it out");
         }
 
+        // Absent is none: what an item has still to write is among the tests it names, so one named nowhere else is a unit
+        // the item is never tested on.
+        var newTests = Texts(item["newTests"]);
+
+        if (newTests is null && item["newTests"] is not null)
+        {
+            problems.Add($"{where} gives newTests that are not a list of units: each entry is one of its tests no test is there for until the item writes it");
+        }
+
+        foreach (var unit in (newTests ?? []).Where(unit => tests?.Contains(unit, StringComparer.Ordinal) != true).Distinct(StringComparer.Ordinal))
+        {
+            problems.Add($"{where} names '{unit}' in newTests and not in tests: an item is tested on its tests alone, so name it there too, or take it out of newTests");
+        }
+
         return new Item(name, owned, forbidden, writes, kept, item);
+    }
+
+    /// <summary>
+    /// The units <paramref name="items"/>' tests name that are there before any of the items is built, each once, in the
+    /// order first named: every unit but those an item says it has still to write (<c>newTests</c>), which no other item
+    /// can find there either.
+    /// </summary>
+    /// <param name="items">The work items, as the plan gives them.</param>
+    public static IReadOnlyList<string> ExistingTests(IEnumerable<JsonNode?> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+
+        var read = items.OfType<JsonObject>().ToList();
+        var unwritten = read.SelectMany(item => Texts(item["newTests"]) ?? []).ToHashSet(StringComparer.Ordinal);
+
+        return
+        [
+            .. read
+                .SelectMany(item => Texts(item["tests"]) ?? [])
+                .Where(unit => !string.IsNullOrWhiteSpace(unit) && !unwritten.Contains(unit))
+                .Distinct(StringComparer.Ordinal),
+        ];
     }
 
     /// <summary>The entries of <paramref name="member"/>, each read from the repository's root; one that does not read is a problem, and is left out.</summary>

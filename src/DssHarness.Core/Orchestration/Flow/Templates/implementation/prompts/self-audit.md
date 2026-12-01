@@ -62,6 +62,13 @@ The work is in the main tree, committed; `git diff {orient.startCommit} HEAD` sh
 
 {gate.red}
 
+- The baseline: the tests the plan names that were there already, run before any item was built. Passed:
+  {baseline.passed}. Red legs:
+
+{baseline.red}
+
+{text.baseline}
+
 - The mutation sweep, which proves the tests can fail. Passed: {mutations.passed}. Arms that are not as they should be:
 
 {mutations.red}
@@ -90,7 +97,8 @@ The work is in the main tree, committed; `git diff {orient.startCommit} HEAD` sh
 {text.fixes}
 
 Where a line says that a step left no output, that thing was not read or did not run in this run: it is unknown, and never a pass.
-Name it under unverified; it is a finding only where the line says the step failed, not where it was skipped.
+Name it under unverified; it is a finding only where the line says the step failed, not where it was skipped - and
+never of the baseline, whose failing to run is no part of what was asked: it is unverified alone.
 
 ## What to do
 
@@ -102,7 +110,9 @@ Name it under unverified; it is a finding only where the line says the step fail
 3. A red gate, an arm of the sweep that is not as it should be and a finding of the registry's checks are findings,
    and so is each finding of the item audit above that the tree does not settle: a site it found that still decides on
    its own, a cell of the universe still left out. Give every finding a work item that repairs it, unless only a
-   person can: say so in the finding, and give it no item.
+   person can: say so in the finding, and give it no item. A red test of the gate is a finding even where the baseline
+   shows the same failure: say so in the finding and in its item, whose builder then looks for a cause older than
+   the items' work, and do not report it in `preExisting` too.
 4. Read the class records above for a class left open: a diff that touches one site and whose closing names a case -
    one format, one target, one form - instead of a universe; the same theme in earlier commit subjects of the run
    (`git log {orient.startCommit}..HEAD --format=%s` shows them); a path among the hotspots above; a pin that lists

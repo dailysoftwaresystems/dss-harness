@@ -471,7 +471,7 @@ public sealed class TestServiceTests
         var seeded = DefaultConfigFactory.Create([new DetectedProject("cmake", ".", "CMakeLists.txt")], PlatformNames.Windows, PlatformNames.X64).Projects[0].Test!.All!;
 
         // The shape this holds: the console prints a failed test's output, and the file the results name is the JUnit one.
-        Assert.Equal(["--output-on-failure", "--no-tests=error", "--output-junit", "{resultsDir}/junit.xml"], seeded.Args);
+        Assert.Equal(["--test-dir", "{buildDir}", "--output-on-failure", "--no-tests=error", "--output-junit", "{resultsDir}/junit.xml"], seeded.Args);
         Assert.Equal(["{resultsDir}/junit.xml"], seeded.Results);
 
         const string Report = """
@@ -841,15 +841,62 @@ public sealed class TestServiceTests
         Assert.Equal(["a.txt"], Directory.EnumerateFiles(temp.Combine("kept")).Select(Path.GetFileName));
     }
 
-    /// <summary>Keeps what <paramref name="declared"/> names under the temporary directory's <c>build</c>, into its <c>kept</c>.</summary>
-    private static async Task<KeptOnFailure> Keep(IFileSystem fileSystem, TempDirectory temp, List<string> declared, long capBytes, CancellationToken? cancellationToken = null)
+    /// <summary>
+    /// A directory an entry names by a short name is walked by that name, and what is found there is named by it: nothing
+    /// is asked of what the name stands for, as Windows would ask whichever machine a link on the way leads to.
+    /// </summary>
+    [Fact]
+    public async Task ADirectoryAnEntryNamesByAShortName_IsWalkedAndNamedByThatName()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows gives what is there a short name.");
+
+        using var temp = new TempDirectory();
+        temp.WriteFile("build/a long directory name/a.txt", "a");
+        var shortName = Path.GetFileName(TestLinks.ShortOf(temp.Combine("build", "a long directory name")) ?? string.Empty);
+
+        Assert.SkipUnless(shortName.Contains('~', StringComparison.Ordinal), "This volume makes no short names.");
+
+        var kept = await Keep(new HarnessFactory().FileSystem, temp, [shortName], capBytes: 1024);
+
+        Assert.Equal([$"{shortName}/a.txt"], kept.Kept);
+        Assert.Empty(kept.Links);
+        Assert.Empty(kept.Unreadable);
+        Assert.Empty(kept.NamedNothing);
+    }
+
+    /// <summary>
+    /// What an entry names is kept once, under the one name it has from the build directory, however the entry spells it and
+    /// however the build directory is spelt: a name that says the same directory twice is still one directory.
+    /// </summary>
+    [Theory]
+    [InlineData("build")]
+    [InlineData("build/out/..")]
+    public async Task WhatAnEntryNames_IsKeptOnce_HoweverItOrTheBuildDirectoryIsSpelt(string build)
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("build/out/sub/a.txt", "a");
+
+        var kept = await Keep(new HarnessFactory().FileSystem, temp, ["out/./sub", "out/sub"], capBytes: 1024, buildDirectory: temp.Combine(build));
+
+        Assert.Equal(["out/sub/a.txt"], kept.Kept);
+        Assert.Equal(1, kept.Bytes);
+        Assert.Empty(kept.Links);
+        Assert.Empty(kept.Unreadable);
+        Assert.Empty(kept.NamedNothing);
+    }
+
+    /// <summary>
+    /// Keeps what <paramref name="declared"/> names under the temporary directory's <c>build</c>, or under
+    /// <paramref name="buildDirectory"/> where it is given, into its <c>kept</c>.
+    /// </summary>
+    private static async Task<KeptOnFailure> Keep(IFileSystem fileSystem, TempDirectory temp, List<string> declared, long capBytes, CancellationToken? cancellationToken = null, string? buildDirectory = null)
     {
         var kept = await KeptOnFailure.KeepAsync(
             fileSystem,
             declared,
             capBytes,
-            new LegPaths(temp.Path, temp.Combine("build")),
-            temp.Combine("build"),
+            new LegPaths(temp.Path, buildDirectory ?? temp.Combine("build")),
+            buildDirectory ?? temp.Combine("build"),
             temp.Combine("kept"),
             cancellationToken ?? TestContext.Current.CancellationToken);
 
@@ -1348,6 +1395,29 @@ public sealed class TestServiceTests
     }
 
     /// <summary>
+    /// A count pattern that captures a part counts each time it matches, added up, as VSTest counts each project's tests
+    /// apart, and on one line where two end at once, as <c>dotnet test</c> wrote: nothing where it matches nothing, and
+    /// nothing where one of the parts is no count, or they are too many to hold.
+    /// </summary>
+    [Theory]
+    [InlineData("Passed!  - Failed: 0, Total:     2, Duration: 6 msPassed!  - Failed: 0, Total:     1, Duration: 6 ms - T.dll\n - U.dll\n", 3)]
+    [InlineData("Passed! Total:  12\nnoise\r\nFailed! Total:  3\nPassed! Total: 0", 15)]
+    [InlineData("Total: 0", 0)]
+    [InlineData("nothing ran", null)]
+    [InlineData("Total: 12\nTotal: 99999999999", null)]
+    [InlineData("Total: 2147483647\nTotal: 1", null)]
+    [InlineData("Total: 2147483646\nTotal: 1", int.MaxValue)]
+    public void ACountPatternsParts_AreAddedUp(string output, int? count)
+        => Assert.Equal(count, TestService.CountFrom(TestService.CompileCountPattern(@"Total:\s+(?<part>\d+)"), PhaseOutput.Of(output)));
+
+    /// <summary>A count pattern that says which group is the total has that one be it, whatever else it captures under any name.</summary>
+    [Theory]
+    [InlineData("Ran 7 of 12\nRan 4 of 12\n", 12)]
+    [InlineData("nothing ran", null)]
+    public void ACountPatternThatNamesItsTotal_HasItBeTheCount_ThoughItNamesAPartToo(string output, int? count)
+        => Assert.Equal(count, TestService.CountFrom(TestService.CompileCountPattern(@"Ran (?<part>\d+) of (?<total>\d+)"), PhaseOutput.Of(output)));
+
+    /// <summary>
     /// A count never changes a verdict: output that could not be read back leaves the count unknown, and the leg it was
     /// only ever measuring with the verdict it reached.
     /// </summary>
@@ -1471,6 +1541,178 @@ public sealed class TestServiceTests
         Assert.Contains($"working in the build directory of worktree o1/xa's leg '{Leg}'", factory.StandardError.ToString(), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A dotnet test whose args name what its leg's build is given starts with it, in the environment the leg is built in,
+    /// below the invocation's own, and passes where MSBuild says it ran what that build made. One whose args do not is
+    /// given none of it, and runs as it is written - said where its leg has such a build, and not where it has none.
+    /// </summary>
+    [Theory]
+    [InlineData(new[] { "test", "{buildProject}", "--no-build", "{buildArgs}" }, true, new[] { "test", "/tree/App.slnx", "--no-build", "-p:ArtifactsPath=out", "-p:Marked=yes" }, "built", false)]
+    [InlineData(new[] { "test", "{buildProject}" }, true, new[] { "test", "/tree/App.slnx" }, null, true)]
+    [InlineData(new[] { "test" }, false, new[] { "test" }, null, false)]
+    public async Task ADotnetTest_StartsWithWhatItsLegsBuildIsGiven_WhereItsArgsNameIt(string[] args, bool builds, string[] started, string? made, bool warned)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        temp.WriteFile(Fixture, "fixture");
+
+        var tested = Says(temp, factory, made: ["T.dll"]);
+        var runner = new ScriptedRunner(
+            () =>
+            {
+                MSBuildWords.Say(tested, Path.GetFullPath("/tree/App.csproj"), Output(temp, "T.dll"));
+
+                return Task.CompletedTask;
+            },
+            0,
+            "tests passed");
+        var invocation = new TestInvocation
+        {
+            Runner = "dotnet",
+            Args = [.. args],
+            Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Flavor"] = "its own" },
+            SuccessPattern = "tests passed",
+        };
+
+        var result = await Service(factory, runner).RunAsync(
+            Config(),
+            Request(temp, invocation) with { Build = builds ? Built : null },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal((LegVerdict.Passed, string.Empty), (result.Verdict.Verdict, result.Verdict.Detail));
+        Assert.Equal(made is null ? started : [.. started, MSBuildWitness.TestedArgument(Built.Project, "test")], runner.Started!.Arguments);
+        Assert.Equal("its own", Assert.Single(runner.Started.Environment, variable => string.Equals(variable.Key, "Flavor", StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.Equal(made, runner.Started.Environment.GetValueOrDefault("Made"));
+        Assert.Equal(made is null ? null : MSBuildWords.In(temp.Combine("build", "x86_64-msvc-release"), "=witness.targets"), runner.Started.Environment.GetValueOrDefault(MSBuildWitness.Imports));
+        Assert.DoesNotContain("DssHarnessLegsBuilds", runner.Started.Environment.Keys);
+        Assert.Equal(
+            warned,
+            factory.StandardError.ToString().Contains(
+                $"{Leg}: nothing holds its dotnet test to the build this leg made: its args do not name '{{buildArgs}}', so what "
+                + "it tests may be built again, or be what another build left; to test the leg's own build - every test of the "
+                + "file it builds, fewer by a filter - its args after 'test' name '{buildProject}', '--no-build', "
+                + "'{buildArgs}' - on Microsoft.Testing.Platform, '--solution' or '--project' ahead of them and "
+                + "'--no-launch-profile' after ('dssharness help config')",
+                StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Tests that pass and prove nothing of the leg's tree come out unwitnessed, saying each reason there is: what MSBuild
+    /// said they ran is not what it said their build made, and what the build they ran on leaves unproved. Tests that fail
+    /// fail, and say it beside their own reason; those that were stopped say only that. What an earlier run of them was
+    /// said to run is none of this one's, and where the args name no build, nothing MSBuild said is asked.
+    /// </summary>
+    [Theory]
+    [InlineData(true, null, 0, false, LegVerdict.Unwitnessed, "its tests passed, and prove nothing of this leg: dotnet test ran nothing of ")]
+    [InlineData(false, "the build is old", 0, false, LegVerdict.Unwitnessed, "its tests passed, and prove nothing of this leg: the build is old")]
+    [InlineData(true, "the build is old", 0, false, LegVerdict.Unwitnessed, "its tests passed, and prove nothing of this leg: the build is old; and dotnet test ran nothing of ")]
+    [InlineData(true, "the build is old", 3, false, LegVerdict.Failed, "test exited 3; and the build is old; and dotnet test ran nothing of ")]
+    [InlineData(true, "the build is old", 3, true, LegVerdict.Failed, "test hung: no output for 1s")]
+    public async Task TestsThatProveNothingOfTheLegsTree_AreUnwitnessed_SayingWhy(bool named, string? unproved, int exitCode, bool hung, LegVerdict verdict, string detail)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        temp.WriteFile(Fixture, "fixture");
+
+        // Its build made two test projects. An earlier run was said to run both, and this one runs one of them.
+        var tested = Says(temp, factory, made: ["T.dll", "U.dll"]);
+
+        MSBuildWords.Say(tested, Path.GetFullPath("/tree/App.csproj"), Output(temp, "U.dll"));
+
+        var runner = new ScriptedRunner(
+            () =>
+            {
+                MSBuildWords.Say(tested, Path.GetFullPath("/tree/App.csproj"), Output(temp, "T.dll"));
+
+                return Task.CompletedTask;
+            },
+            exitCode,
+            "tests passed")
+        {
+            Stalled = hung,
+        };
+        var invocation = new TestInvocation { Runner = "dotnet", Args = ["test", .. named ? ["{buildProject}", "--no-build", "{buildArgs}"] : Array.Empty<string>()], SuccessPattern = "tests passed" };
+
+        var result = await Service(factory, runner).RunAsync(
+            new HarnessConfig { Defaults = new HarnessDefaults { StallSeconds = 1, ProcessSampleSeconds = 0, TestCores = 6 } },
+            Request(temp, invocation) with { Build = Built, Unproved = unproved },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(verdict, result.Verdict.Verdict);
+        Assert.StartsWith(detail, result.Verdict.Detail, StringComparison.Ordinal);
+        Assert.Equal(named && !hung, result.Verdict.Detail!.Contains($"dotnet test ran nothing of {Output(temp, "U.dll")}, which the leg's build made", StringComparison.Ordinal));
+    }
+
+    /// <summary>What the leg's build is given, where it has one its tests are to run on.</summary>
+    private static Core.Execution.LegBuild Built { get; } = new(
+        "/tree/App.slnx",
+        ["-p:ArtifactsPath=out", "-p:Marked=yes"],
+        new Dictionary<string, string> { ["FLAVOR"] = "built", ["Made"] = "built" });
+
+    /// <summary>
+    /// Has the leg's build say it made each of <paramref name="made"/>, every one a test project's; and where its tests are
+    /// to say what they run.
+    /// </summary>
+    private static string Says(TempDirectory temp, HarnessFactory factory, params string[] made)
+    {
+        var directory = Output(temp);
+        var witness = new MSBuildWitness(factory.FileSystem, temp.Path, directory, Built.Project);
+
+        witness.BeginBuild();
+
+        foreach (var output in made)
+        {
+            MSBuildWords.Say(MSBuildWords.In(directory, witness.MadeArgument), Path.GetFullPath("/tree/App.csproj"), Output(temp, output));
+        }
+
+        witness.EndBuild();
+
+        return MSBuildWords.In(directory, MSBuildWitness.TestedArgument(Built.Project, "test"));
+    }
+
+    /// <summary>A file in the directory the leg is built in, or that directory.</summary>
+    private static string Output(TempDirectory temp, string name = "") => Path.Combine(temp.Combine("build", "x86_64-msvc-release"), name);
+
+    /// <summary>
+    /// Args that name what a leg's build is given, on a leg whose tests are given none, are refused as everything else the
+    /// run could not start with is: before the leg is built.
+    /// </summary>
+    [Fact]
+    public void ArgsThatNameABuildTheLegsTestsAreNotGiven_AreRefusedBeforeTheBuild()
+    {
+        using var temp = new TempDirectory();
+
+        var refused = Assert.Throws<HarnessException>(() => Service(new HarnessFactory()).Check(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "dotnet", Args = ["test", "{buildArgs}"], SuccessPattern = "ok" }) with { BuildProblem = "leg 'a' builds nothing" }));
+
+        Assert.Equal((HarnessExit.ConfigInvalid, "test.args names '{buildArgs}', and leg 'a' builds nothing."), (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
+    /// What a leg's build is given is named by the settings' args alone, which were held to what naming it needs: a filter
+    /// that spells one is refused as any other name nothing fills in is, beside args that name it or not.
+    /// </summary>
+    [Theory]
+    [InlineData("{buildArgs}", "test")]
+    [InlineData("{buildProject}", "test", "{buildProject}", "--no-build", "{buildArgs}")]
+    public void AFilter_NamesNothingALegsBuildIsGiven(string filter, params string[] args)
+    {
+        using var temp = new TempDirectory();
+
+        var refused = Assert.Throws<HarnessException>(() => Service(new HarnessFactory()).Check(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "dotnet", Args = [.. args], SuccessPattern = "ok" }, filterArg: "--filter") with
+            {
+                Build = new Core.Execution.LegBuild("/tree/App.slnx", ["-p:ArtifactsPath=out"], new Dictionary<string, string>()),
+                Filters = [filter],
+            }));
+
+        Assert.StartsWith($"test.args names '{filter}', which nothing", refused.Message, StringComparison.Ordinal);
+    }
+
     private static TestService Service(
         HarnessFactory factory,
         IProcessRunner? phaseRunner = null,
@@ -1581,12 +1823,22 @@ public sealed class TestServiceTests
         /// <summary>What the phase asked to start.</summary>
         public ProcessRequest? Started { get; private set; }
 
+        /// <summary>Whether it says nothing more once it has done what it does, until it is stopped.</summary>
+        public bool Stalled { get; init; }
+
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(request);
 
             Started = request;
             await duringRun().ConfigureAwait(false);
+
+            if (Stalled)
+            {
+                // Told by the silence after its first line.
+                request.OnOutputLine?.Invoke("starting");
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+            }
 
             foreach (var line in lines)
             {

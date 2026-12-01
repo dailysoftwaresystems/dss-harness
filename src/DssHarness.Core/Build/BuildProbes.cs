@@ -1,3 +1,4 @@
+using DssHarness.Core.Execution;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Waiting;
 
@@ -8,7 +9,8 @@ namespace DssHarness.Core.Build;
 /// end, however long that takes, told every <see cref="Waits.SaidEvery"/> while it lasts, and ended only by the caller's
 /// token - the build's own, which its step's bound and a stop cancel. A probe is never given a wall-clock budget of its
 /// own: a compiler on a cold disk, or ninja reading the records of a build of forty thousand objects, is slow, not hung,
-/// and a probe cut off at a number would say nothing true of the build it was to read.
+/// and a probe cut off at a number would say nothing true of the build it was to read. It runs inside the isolation the
+/// build's phases do, as a file in the build directory names its program (<see cref="PhaseIsolation.RunAsync"/>).
 /// </summary>
 internal static class BuildProbes
 {
@@ -44,7 +46,7 @@ internal static class BuildProbes
         ArgumentNullException.ThrowIfNull(clock);
 
         var ended = await Waits.ForAsync(
-                token => runner.RunAsync(request, token).SayingUnreached(what, say),
+                token => PhaseIsolation.RunAsync(runner, request, token).SayingUnreached(what, say),
                 new WaitWatch(subject, told ?? (_ => { }), Bound: null, clock),
                 cancellationToken)
             .ConfigureAwait(false);

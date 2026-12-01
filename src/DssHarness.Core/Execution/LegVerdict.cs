@@ -21,8 +21,11 @@ public enum LegVerdict
     /// <summary>
     /// Exited zero, but its success pattern never matched its own output. Measured three ways: a
     /// suite that printed <c>failed=0</c> while exiting 2, an exit code read after a pipe, and a
-    /// test command that exited zero having run no tests at all. Of a mutation arm: its build, or its
-    /// paired control's, passed with an object that depends on a site not rebuilt.
+    /// test command that exited zero having run no tests at all. Or its tests passed and prove nothing
+    /// of its build: <c>dotnet test</c> ran another, or not all of it, or they ran without building
+    /// and nothing proves that the build there is given as one now would be, and has the same tests.
+    /// Of a mutation arm: its build, or its paired control's, passed with an object that depends on a
+    /// site not rebuilt.
     /// </summary>
     Unwitnessed,
 

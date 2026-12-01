@@ -2897,7 +2897,7 @@ public sealed partial class CliEndToEndTests
     {
         var record = Path.Combine(buildDirectory, ".harness-build");
 
-        File.WriteAllText(record, EarlierRecord.Written(File.ReadAllText(record), unordered: true));
+        File.WriteAllText(record, EarlierRecord.Unordered(File.ReadAllText(record)));
     }
 
     /// <summary>
@@ -3429,6 +3429,33 @@ public sealed partial class CliEndToEndTests
             Assert.Contains(
                 tested.GetProperty("compilers").EnumerateArray(),
                 compiler => compiler.GetProperty("language").GetString() == "C" && compiler.GetProperty("id").GetString() == ids["C"]);
+
+            // A pass proves nothing where a target is built outside the directory, and says so beside whatever else it
+            // proves nothing for.
+            var directory = temp.Combine("build", $"{platform.Processor}-cc-debug");
+            var target = Assert.Single(Directory.GetFiles(Path.Combine(directory, ".cmake", "api", "v1", "reply"), "target-probe-*.json"));
+            var answered = await File.ReadAllTextAsync(target, token);
+            var model = System.Text.Json.Nodes.JsonNode.Parse(answered)!;
+            var outside = temp.Combine("main.cpp").Replace('\\', '/');
+            var record = Path.Combine(directory, ".harness-build");
+
+            model["artifacts"]![0]!["path"] = outside;
+            await File.WriteAllTextAsync(target, model.ToJsonString(), token);
+
+            foreach (var (before, reason) in new[] { (record, "nothing of this leg: "), (record + ".kept", "; build the leg; and ") })
+            {
+                var (notKept, notKeptSaid, _) = await RunAsync("test", "--no-build");
+
+                Assert.True(notKept.GetProperty("verdict").GetString() == "unwitnessed", notKeptSaid);
+                Assert.Contains(
+                    $"{reason}its build makes {outside} outside the leg's build directory",
+                    notKept.GetProperty("detail").GetString(),
+                    StringComparison.Ordinal);
+
+                File.Move(before, before == record ? record + ".kept" : record);
+            }
+
+            await File.WriteAllTextAsync(target, answered, token);
 
             // The same compiler identified again by a configure that failed: from CMake 4 its error index says one
             // failed since the answer, and before it nothing does, so the record is read as it names that compiler.

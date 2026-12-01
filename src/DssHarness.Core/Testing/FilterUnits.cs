@@ -27,14 +27,8 @@ internal static class FilterUnits
     /// </summary>
     public const string Alternatives = "|";
 
-    /// <summary>dotnet's program name.</summary>
-    private const string Dotnet = "dotnet";
-
     /// <summary>dart's program name.</summary>
     private const string Dart = "dart";
-
-    /// <summary>The command of each program that runs its tests.</summary>
-    private const string TestCommand = "test";
 
     /// <summary><c>dotnet test</c>'s filter option.</summary>
     private const string DotnetFilter = "--filter";
@@ -60,17 +54,17 @@ internal static class FilterUnits
             return new Reading("ctest", selection.Spellings, selection.GivenTwice, Ctest.FilterJoin, "one regular expression");
         }
 
-        if (Runs(invocation, Dotnet) && string.Equals(invocation.FilterArg, DotnetFilter, StringComparison.Ordinal))
+        if (invocation.RunsTestsOf(Build.DotnetAdapter.ProgramName) && string.Equals(invocation.FilterArg, DotnetFilter, StringComparison.Ordinal))
         {
             return new Reading("dotnet test", [DotnetFilter], "takes one alone, refusing a command line that gives it twice", Alternatives, "one filter expression");
         }
 
-        if (Runs(invocation, Dart) && DartNames.Contains(invocation.FilterArg, StringComparer.Ordinal))
+        if (invocation.RunsTestsOf(Dart) && DartNames.Contains(invocation.FilterArg, StringComparer.Ordinal))
         {
             return new Reading("dart test", DartNames, "runs only a test whose name matches every one", Alternatives, "one regular expression");
         }
 
-        return Runs(invocation, Dart) && DartPlainNames.Contains(invocation.FilterArg, StringComparer.Ordinal)
+        return invocation.RunsTestsOf(Dart) && DartPlainNames.Contains(invocation.FilterArg, StringComparer.Ordinal)
             ? new Reading("dart test", DartPlainNames, "runs only a test whose name holds every one", Joins: null, "plain text")
             : null;
     }
@@ -182,14 +176,6 @@ internal static class FilterUnits
                 + "theirs out.");
         }
     }
-
-    /// <summary>
-    /// Whether <paramref name="invocation"/> runs <paramref name="program"/>'s tests: its runner is that program by its
-    /// name, however its path is spelled, and the first of its args that is no option is <c>test</c>.
-    /// </summary>
-    private static bool Runs(ResolvedTestInvocation invocation, string program)
-        => string.Equals(Path.GetFileNameWithoutExtension(invocation.Runner), program, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(invocation.Args.FirstOrDefault(argument => !argument.StartsWith('-')), TestCommand, StringComparison.Ordinal);
 
     /// <summary>How a runner this knows reads the filter units given after its filter option.</summary>
     /// <param name="Runner">The runner, as a sentence names it.</param>

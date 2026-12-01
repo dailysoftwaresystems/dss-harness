@@ -271,8 +271,10 @@ public sealed class TestInvocation
     public string? SuccessPattern { get; init; }
 
     /// <summary>
-    /// Pattern whose named group <c>total</c> captures how many tests ran, read from the line of the
-    /// runner's output it matches. Legs running the same
+    /// Pattern that captures how many tests ran, matched against each line of the runner's output: in
+    /// its named group <c>total</c>, from the first line it matches; or in its named group
+    /// <c>part</c>, each time it matches, added up, where the runner counts its tests in parts,
+    /// as <c>dotnet test</c> on VSTest does each project's. Legs running the same
     /// tests - the same project, and the same <see cref="TestSet"/> - are compared, and one that ran
     /// a different number is marked on its line: a platform that quietly skips a group of tests
     /// passes on less evidence than its siblings.

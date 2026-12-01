@@ -40,6 +40,8 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual bool IsLink(string path) => inner.IsLink(path);
 
+    public virtual bool IsHidden(string path) => inner.IsHidden(path);
+
     public virtual long DirectorySize(string path) => inner.DirectorySize(path);
 
     public virtual DiskSpace SpaceAt(string path) => inner.SpaceAt(path);
@@ -63,13 +65,15 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual string FinalPathOf(Stream opened) => inner.FinalPathOf(opened);
 
-    public virtual string FinalPathOfDirectory(string directory) => inner.FinalPathOfDirectory(directory);
+    public virtual string FinalPathAt(string directory) => inner.FinalPathAt(directory);
 
     public virtual HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null) => inner.Hold(anchor, directory, make, asked);
 
     public virtual IAppendFile OpenForAppend(string path) => inner.OpenForAppend(path);
 
     public virtual DateTime LastWriteTimeUtc(string path) => inner.LastWriteTimeUtc(path);
+
+    public virtual DateTime DirectoryLastWriteTimeUtc(string path) => inner.DirectoryLastWriteTimeUtc(path);
 
     public virtual DateTime CreationTimeUtc(string path) => inner.CreationTimeUtc(path);
 

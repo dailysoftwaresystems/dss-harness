@@ -1039,8 +1039,11 @@ public sealed class LegRunService(
                 var entry = await RunTakenLegAsync(context, start, runId, runDirectory, request, work, commandName, ledger, started, check.Restarts, cancellationToken).ConfigureAwait(false);
 
                 // What it built of each file its digest names, taken before its line is kept: as the leg's line is made, it
-                // still holds the tree it worked in.
-                tree = request.Here is null ? await BuiltAsync(tree, entry.Digest, sources, cancellationToken).ConfigureAwait(false) : tree;
+                // still holds the tree it worked in. Read as its work reads it, which can have written what is there.
+                using (Inside(start))
+                {
+                    tree = request.Here is null ? await BuiltAsync(tree, entry.Digest, sources, cancellationToken).ConfigureAwait(false) : tree;
+                }
 
                 return (admitted is null ? entry : entry with { Admission = admitted.Fact }) with { Tree = tree };
             }
@@ -1568,7 +1571,7 @@ public sealed class LegRunService(
                 return new LegStart(leg) { Ended = Ended(leg, missing.Verdict, missing.Reason, started) with { DeveloperEnvironment = setUp.Fact } };
             }
 
-            leg = leg with { DeveloperEnvironment = setUp.Environment };
+            leg = leg with { DeveloperEnvironment = setUp.Environment, DeveloperEnvironmentFact = setUp.Fact };
         }
 
         // The work of a run's machine step's leg builds, tests and runs what its agents wrote: held inside the operating
@@ -1732,14 +1735,13 @@ public sealed class LegRunService(
 
         // The isolation decided as the leg started (StartAsync), given back as the leg ends.
         var held = start.Held;
-        var isolated = held?.ForProcess;
 
         // Every phase the work starts runs inside the leg's isolation, held for the work alone: a set-up's lines, brought
         // up around it, run outside it as the configuration gives them - under required reading nothing the agents wrote
         // (SetUpConfinement).
         async Task<LegEntry> Work(CancellationToken token)
         {
-            using var holding = isolated is null ? null : PhaseIsolation.Enter(isolated);
+            using var holding = Inside(start);
 
             return await work(
                 new LegWork(runsAs, runsIn, runId, runDirectory, request.Time)
@@ -1815,6 +1817,9 @@ public sealed class LegRunService(
 
         return entry;
     }
+
+    /// <summary>Holds the isolation the leg's work runs inside until the answer is disposed; nothing where it has none.</summary>
+    private static IDisposable? Inside(LegStart start) => start.Held?.ForProcess is { } isolation ? PhaseIsolation.Enter(isolation) : null;
 
     /// <summary>
     /// <paramref name="line"/>, the line of a leg another machine ran, with the log of the phase it did not pass brought

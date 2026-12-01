@@ -146,7 +146,9 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     public void ReplaceFile(string source, string destination) => ReplaceWith(source, destination);
 
-    public bool IsLink(string path) => new FileInfo(path).LinkTarget is not null;
+    public bool IsLink(string path) => LinkPaths.IsLinkAt(path);
+
+    public bool IsHidden(string path) => false;
 
     public long DirectorySize(string path)
     {
@@ -486,7 +488,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         // own time, which is no file's. Those two are raised here as not found.
         info.Refresh();
 
-        if (info.Exists)
+        if (info.Exists || FileStanding.IsLinkToAnything(info))
         {
             return info.LastWriteTimeUtc;
         }
@@ -494,6 +496,25 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         _ = info.LastWriteTimeUtc;
 
         throw new FileNotFoundException($"'{path}' is not there to be asked when it was last written.", path);
+    }
+
+    public DateTime DirectoryLastWriteTimeUtc(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        var info = new DirectoryInfo(path);
+
+        // As a file is asked its own.
+        info.Refresh();
+
+        if (info.Exists && !FileStanding.IsLinkToAnything(info))
+        {
+            return info.LastWriteTimeUtc;
+        }
+
+        _ = info.LastWriteTimeUtc;
+
+        throw new DirectoryNotFoundException($"'{path}' is no directory to be asked when it was last written.");
     }
 
     public FileStanding? StandingOf(string path) => FileStanding.Of(path);
@@ -507,7 +528,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         // Asked as LastWriteTimeUtc asks, so it raises what that raises rather than answering 1601.
         info.Refresh();
 
-        if (info.Exists)
+        if (info.Exists || FileStanding.IsLinkToAnything(info))
         {
             return info.CreationTimeUtc;
         }
@@ -540,11 +561,11 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
             : throw new NotSupportedException($"a {opened.GetType().Name} is open on no file this file system opened, so where it stands cannot be named");
     }
 
-    public string FinalPathOfDirectory(string directory)
+    public string FinalPathAt(string path)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        return OperatingSystem.IsWindows() ? OpenedFiles.FinalDirectoryPath(directory) : LinkPaths.Resolve(directory);
+        return OpenedFiles.FinalPathAt(path);
     }
 
     public Stream OpenRead(string path)

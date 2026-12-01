@@ -122,9 +122,12 @@ public static partial class HelpTopics
         builder.AppendLine("everything it found, on one line. A tag made inside a submodule counts as kept,");
         builder.AppendLine("and is lost with the submodule's repository. A checked-out submodule's own");
         builder.AppendLine("changes are asked of it only where its repository is among its superproject's");
-        builder.AppendLine("modules: its own git runs its own configuration, which no other place is kept");
-        builder.AppendLine("from an agent, so one whose repository is anywhere else - a .git of its own in");
-        builder.AppendLine("the work tree - is named a change never looked into.");
+        builder.AppendLine("modules, and so is that of each it is in: its own git runs its own");
+        builder.AppendLine("configuration, which no other place is kept from an agent, so one whose");
+        builder.AppendLine("repository is anywhere else - a .git of its own in the work tree - is named a");
+        builder.AppendLine("change never looked into, and so is each below it. So is one whose repository");
+        builder.AppendLine("is of another work tree, as that of a copy of a submodule's directory is: git");
+        builder.AppendLine("tells the other's changes there, and none of the copy's.");
         builder.AppendLine();
         AppendWrapped(
             builder,

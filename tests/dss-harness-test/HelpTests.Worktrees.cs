@@ -62,6 +62,12 @@ public sealed partial class HelpTests
         {
             Assert.Contains(text, result.StandardOutput, StringComparison.Ordinal);
         }
+
+        Assert.Contains(
+            "is named a change never looked into, and so is each below it. So is one whose repository is of another work tree, as that of a "
+            + "copy of a submodule's directory is: git tells the other's changes there, and none of the copy's.",
+            Prose.Words(result.StandardOutput),
+            StringComparison.Ordinal);
     }
 
     /// <summary>

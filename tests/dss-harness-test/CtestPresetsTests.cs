@@ -70,6 +70,37 @@ public sealed class CtestPresetsTests
         return unread ?? string.Join(",", filters!.Order(StringComparer.Ordinal));
     }
     /// <summary>
+    /// A file that includes what names nothing leaves the presets unread, saying so, and nothing else is opened: what can be
+    /// no path, and, while isolated, what is on another machine, as isolated work can have written it.
+    /// </summary>
+    [Theory]
+    [InlineData("a\\u0000b")]
+    [InlineData("//machine.invalid/share/more.json")]
+    public void AnIncludeThatNamesNothing_LeavesThePresetsUnread(string include)
+    {
+        Assert.SkipUnless(include[0] != '/' || OperatingSystem.IsWindows(), "Only Windows spells another machine in a path.");
+
+        var root = Path.GetFullPath(Path.Combine(TestHost.TemporaryRoot, "presets-" + Guid.NewGuid().ToString("N")));
+        var file = Path.Combine(root, "CMakePresets.json");
+        var opened = new List<string>();
+        var fileSystem = Substitute.For<IFileSystem>();
+
+        fileSystem.FileExists(Arg.Any<string>()).Returns(call => call.Arg<string>() == file);
+        fileSystem.OpenRead(Arg.Any<string>()).Returns(call =>
+        {
+            opened.Add(call.Arg<string>());
+            return new MemoryStream(Encoding.UTF8.GetBytes($$"""{ "version": 6, "include": ["{{include}}"], "testPresets": [] }"""));
+        });
+
+        using var held = TestIsolation.Hiding(Path.Combine(root, "secrets"));
+
+        Assert.Equal(
+            ((IReadOnlySet<string>?)null, $"the preset files in '{root}' could not be read: what is named from '{root}' can be no file"),
+            CtestPresets.FiltersOf(fileSystem, root, "ci"));
+        Assert.Equal([file], opened);
+    }
+
+    /// <summary>
     /// A file two files include is read once, and a file that includes itself, through any chain, is read once and read
     /// no further: the include is ctest's to refuse, and nothing here walks it again.
     /// </summary>

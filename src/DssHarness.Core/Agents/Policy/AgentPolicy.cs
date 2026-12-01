@@ -1566,7 +1566,7 @@ public sealed partial class AgentPolicy
 
             try
             {
-                if (!entered.Add(_fileSystem.FinalPathOfDirectory(directory)))
+                if (!entered.Add(_fileSystem.FinalPathAt(directory)))
                 {
                     continue;
                 }

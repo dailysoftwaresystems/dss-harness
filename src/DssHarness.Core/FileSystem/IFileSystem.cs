@@ -107,6 +107,14 @@ public interface IFileSystem
     bool IsLink(string path);
 
     /// <summary>
+    /// Whether what is at <paramref name="path"/> itself is kept from the work the tool acts for
+    /// (<see cref="Agents.Isolation.IsolatedFiles"/>), so that nothing is there, and nothing that happens to it is a change:
+    /// what nothing else here tells from a path where nothing is. Nothing is, of the machine's own file system.
+    /// </summary>
+    /// <param name="path">The path, whose own name is all that is looked at where it is a link.</param>
+    bool IsHidden(string path);
+
+    /// <summary>
     /// How many bytes the files under <paramref name="path"/> hold: each link counted as itself, and none
     /// walked, and a directory this user cannot read counted as nothing. Zero where it does not exist.
     /// </summary>
@@ -217,14 +225,16 @@ public interface IFileSystem
     string FinalPathOf(Stream opened);
 
     /// <summary>
-    /// Where the directory <paramref name="directory"/> stands, as the system names it opened - the form
-    /// <see cref="FinalPathOf"/> names an open file in: on Windows by its handle, every link, substituted drive and short
-    /// name followed and a mapped drive named by its share; elsewhere every link followed. The one way a place an open file
-    /// is named by is held to a directory spelled otherwise.
+    /// Where the directory or the file at <paramref name="path"/> stands, as the system names it opened, without reading it -
+    /// the form <see cref="FinalPathOf"/> names an open file in: every link followed, on Windows and macOS by what it opens,
+    /// whichever of the spellings the system takes for a name it is asked by - another letter case and, on Windows, a
+    /// short name, a substituted drive, and a mapped one named by its share. Linux takes a name as it is. The one way a
+    /// place an open file is named by is held to one spelled otherwise.
     /// </summary>
-    /// <param name="directory">The directory, absolute.</param>
-    /// <exception cref="IOException">The directory could not be opened, or the system would not name it.</exception>
-    string FinalPathOfDirectory(string directory);
+    /// <param name="path">The directory or the file, absolute.</param>
+    /// <exception cref="IOException">It could not be opened, or the system would not name it.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not open it.</exception>
+    string FinalPathAt(string path);
 
     /// <summary>
     /// Holds <paramref name="directory"/> open by its handle, reached from <paramref name="anchor"/> with no link below it
@@ -270,10 +280,19 @@ public interface IFileSystem
     /// <para>
     /// A link is dated as itself, when it was made, and never as what it points at, on every
     /// platform: a link a build made to a file in the source tree was written when the build made
-    /// it, and the source file's own date is not one the build wrote.
+    /// it, and the source file's own date is not one the build wrote. So it is a file here whatever
+    /// it leads to, or whether that is there; Windows alone has links that are directories.
     /// </para>
     /// </remarks>
     DateTime LastWriteTimeUtc(string path);
+
+    /// <summary>When the directory at <paramref name="path"/> last had something put in it, taken out of it or renamed there, in UTC.</summary>
+    /// <param name="path">The directory.</param>
+    /// <exception cref="DirectoryNotFoundException">Nothing, or a file, is at the path.</exception>
+    /// <exception cref="IOException">The path could not be looked up, whether or not a directory is there.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not look the path up, whether or not a directory is there.</exception>
+    /// <remarks>Raised and dated as <see cref="LastWriteTimeUtc"/> is, and for the same reasons.</remarks>
+    DateTime DirectoryLastWriteTimeUtc(string path);
 
     /// <summary>
     /// How the file at <paramref name="path"/> stands now - its length, and when it was last written and created - read
