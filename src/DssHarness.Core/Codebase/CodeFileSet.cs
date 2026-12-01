@@ -220,7 +220,9 @@ internal sealed class CodeFilesSeen
 
     private static (string Seen, string Path)[] Ordered(IEnumerable<(string Seen, string Path)> seen) => [.. seen.OrderBy(one => one.Seen, StringComparer.Ordinal)];
 
-    private static string Backwards(string text)
+    /// <summary><paramref name="text"/> read backwards.</summary>
+    /// <param name="text">Any text.</param>
+    internal static string Backwards(string text)
         => string.Create(text.Length, text, (backwards, forwards) =>
         {
             forwards.CopyTo(backwards);
@@ -243,8 +245,8 @@ internal sealed class CodeFilesLeft
     /// <summary>Each of them after the directory it begins with and a separator, in that order.</summary>
     private readonly Lazy<(string Within, string Glob)[]> _begun;
 
-    /// <summary>Those that hold a wildcard, by the directory each begins with.</summary>
-    private readonly Lazy<ILookup<string, string>> _wild;
+    /// <summary>Those that hold a wildcard, by the directory each begins with, as a tree of its names.</summary>
+    private readonly Lazy<Folder> _wild;
 
     /// <summary>Those that may leave out a file below each directory asked of, made once for it however many globs begin there.</summary>
     private readonly Dictionary<string, CodeFilesLeft> _below = new(StringComparer.Ordinal);
@@ -263,7 +265,25 @@ internal sealed class CodeFilesLeft
             .. globs.Select(glob => (Within: CodeGraphIds.In(CodeFileSet.Begins(glob), string.Empty), Glob: glob))
                 .OrderBy(one => one.Within, StringComparer.Ordinal),
         ]);
-        _wild = new(() => globs.Where(GlobPattern.IsPattern).ToLookup(CodeFileSet.Begins, StringComparer.Ordinal));
+        _wild = new(() =>
+        {
+            var root = new Folder();
+
+            foreach (var glob in globs.Where(GlobPattern.IsPattern))
+            {
+                var begins = CodeFileSet.Begins(glob);
+                var folder = root;
+
+                foreach (var name in begins.Length == 0 ? [] : begins.Split('/'))
+                {
+                    folder = folder.Names.TryGetValue(name, out var known) ? known : folder.Names[name] = new Folder();
+                }
+
+                folder.Globs.Add(glob);
+            }
+
+            return root;
+        });
     }
 
     /// <summary>The globs, as they were given.</summary>
@@ -278,8 +298,9 @@ internal sealed class CodeFilesLeft
 
     /// <summary>
     /// Those that may leave out a file in <paramref name="directory"/> or below it, in order: each that begins there, and
-    /// each that begins above it with a wildcard, since one that is a path is of its own directory alone. Made once for
-    /// each directory, so the globs of an item that begin in one are told what may leave theirs out at the cost of one.
+    /// each that begins above it with a wildcard, since one that is a path is of its own directory alone - those above
+    /// found by walking the directory's names once from the root. Made once for each directory, so the globs of an item
+    /// that begin in one are told what may leave theirs out at the cost of one.
     /// </summary>
     /// <param name="directory">A directory, from the tree's root with forward separators; empty for the root.</param>
     public CodeFilesLeft Below(string directory)
@@ -295,37 +316,65 @@ internal sealed class CodeFilesLeft
         var (from, to) = CodeFilesSeen.Beginning(begun.Length, at => begun[at].Within, CodeGraphIds.In(directory, string.Empty));
         List<string> below = [.. new ArraySegment<(string Within, string Glob)>(begun, from, to - from).Select(one => one.Glob)];
 
-        for (var above = directory; above.Length > 0;)
+        // Each folder above it, the tree's root first, as far as any glob with a wildcard begins in one.
+        var above = _wild.Value;
+
+        foreach (var name in directory.Length == 0 ? [] : directory.Split('/'))
         {
-            above = CodeGraphIds.DirectoryOf(above);
-            below.AddRange(_wild.Value[above]);
+            below.AddRange(above.Globs);
+
+            if (!above.Names.TryGetValue(name, out var next))
+            {
+                break;
+            }
+
+            above = next;
         }
 
         return _below[directory] = new CodeFilesLeft([.. below.Order(StringComparer.Ordinal)]);
     }
+
+    /// <summary>A folder globs begin with: the folders below it by their names, and the globs with a wildcard that begin in it.</summary>
+    private sealed class Folder
+    {
+        public Dictionary<string, Folder> Names { get; } = new(StringComparer.Ordinal);
+
+        public List<string> Globs { get; } = [];
+    }
 }
 
 /// <summary>
-/// Which sets of files (<see cref="CodeFileSet"/>) hold a file, by its names, over every set of a graph. Each set is found
-/// by where its pattern begins and what it names next, so a file is asked as many lookups as its path has runs of names -
-/// never once a set - and only the globs of a folder it is in that end as its own name does are matched against it.
+/// Which sets of files (<see cref="CodeFileSet"/>) hold a file, by its names, over every set of a graph, in work linear in
+/// the file's name beside the sets it may be in, each of those asked once. A set is found by where its pattern begins - a
+/// tree of folders, walked once along the file's path - and, where its pattern names any number of folders and then a run
+/// of names, by that run, which one automaton over the runs of every set finds wherever the path holds it, in one reading
+/// of its names (Aho-Corasick's); of the globs below a folder so found, only those whose literal end the file's name ends
+/// with - a tree of those ends, read back from its name's last character - may hold it, and each of those is matched
+/// whole against the file's path once, however often the path reaches it. An embedded name is read once forwards and once
+/// backwards over trees of the texts embedded sets begin and end with.
 /// </summary>
 internal sealed class CodeFileSets
 {
-    /// <summary>The sets whose pattern begins with a folder, by that folder.</summary>
-    private readonly Dictionary<string, Below> _at = new(StringComparer.Ordinal);
+    /// <summary>The folders sets begin with, as a tree of their names from the tree's root.</summary>
+    private readonly Folder _root = new(0);
 
-    /// <summary>The sets whose pattern names, at any depth below a folder, the names they go on with - by those names, then by that folder.</summary>
-    private readonly Dictionary<string, Dictionary<string, Ended>> _ending = new(StringComparer.Ordinal);
+    /// <summary>The runs of names sets name at any depth below a folder, as the automaton that finds them (<see cref="Run"/>).</summary>
+    private readonly Run _runs = new(0);
 
     /// <summary>The sets of one embedded name by that name.</summary>
     private readonly Dictionary<string, string> _whole = new(StringComparer.Ordinal);
 
-    /// <summary>The sets of embedded names by the text such a name begins with.</summary>
-    private readonly Dictionary<string, string> _beginning = new(StringComparer.Ordinal);
+    /// <summary>The sets of embedded names by the text such a name begins with, as a tree of its characters.</summary>
+    private readonly Letters _beginning = new();
 
-    /// <summary>The sets of embedded names by the text such a name ends with.</summary>
-    private readonly Dictionary<string, string> _closing = new(StringComparer.Ordinal);
+    /// <summary>The sets of embedded names by the text such a name ends with, as a tree of its characters read backwards.</summary>
+    private readonly Letters _closing = new();
+
+    /// <summary>Whether a set of paths is held.</summary>
+    private readonly bool _paths;
+
+    /// <summary>Whether a set of the names files are embedded by, of the text one begins or ends with, is held.</summary>
+    private readonly bool _parts;
 
     /// <summary>Indexes <paramref name="sets"/>, each by the id of its node.</summary>
     /// <param name="sets">The graph's sets of files.</param>
@@ -337,11 +386,21 @@ internal sealed class CodeFileSets
         {
             if (set.Embedded)
             {
-                var (by, text) = set.Pattern[0] == '*' ? (_closing, set.Pattern[1..])
-                    : set.Pattern[^1] == '*' ? (_beginning, set.Pattern[..^1])
-                    : (_whole, set.Pattern);
+                if (set.Pattern[0] == '*')
+                {
+                    _closing.Add(set.Pattern.AsSpan(1), backwards: true).Id = set.Id;
+                    _parts = true;
+                }
+                else if (set.Pattern[^1] == '*')
+                {
+                    _beginning.Add(set.Pattern.AsSpan(0, set.Pattern.Length - 1), backwards: false).Id = set.Id;
+                    _parts = true;
+                }
+                else
+                {
+                    _whole[set.Pattern] = set.Id;
+                }
 
-                by[text] = set.Id;
                 continue;
             }
 
@@ -350,13 +409,16 @@ internal sealed class CodeFileSets
 
             foreach (var pattern in set.Patterns)
             {
-                Add(new Rule(set.Id, left), pattern);
+                Add(new Rule(set.Id, left, pattern), pattern);
+                _paths = true;
             }
         }
+
+        _runs.Link();
     }
 
     /// <summary>Whether there is no set.</summary>
-    public bool None => _at.Count == 0 && _ending.Count == 0 && _whole.Count == 0 && _beginning.Count == 0 && _closing.Count == 0;
+    public bool None => !_paths && !_parts && _whole.Count == 0;
 
     /// <summary>The id of each set that holds the file at <paramref name="path"/>, by its path or by one of <paramref name="names"/>, each once, in order.</summary>
     /// <param name="path">A file's path, from the tree's root with forward separators: one the tree holds, or held.</param>
@@ -372,101 +434,140 @@ internal sealed class CodeFileSets
             return holding;
         }
 
-        Holding(path, path, holding);
-
-        foreach (var copied in names?.Copied ?? [])
+        if (_paths)
         {
-            Holding(copied, path, holding);
+            Holding(path, path, holding);
+
+            foreach (var copied in names?.Copied ?? [])
+            {
+                Holding(copied, path, holding);
+            }
         }
 
         foreach (var embedded in names?.Embedded ?? [])
         {
-            Take(_whole, embedded, holding);
-
-            for (var at = 1; at < embedded.Length; at++)
+            if (_whole.TryGetValue(embedded, out var whole))
             {
-                if (IsBoundary(embedded[at - 1]))
-                {
-                    Take(_beginning, embedded[..at], holding);
-                    Take(_closing, embedded[at..], holding);
-                }
+                holding.Add(whole);
+            }
+
+            if (_parts)
+            {
+                _beginning.Take(embedded, backwards: false, holding);
+                _closing.Take(embedded, backwards: true, holding);
             }
         }
 
         return holding;
-
-        static void Take(Dictionary<string, string> by, string text, SortedSet<string> into)
-        {
-            if (by.TryGetValue(text, out var id))
-            {
-                into.Add(id);
-            }
-        }
     }
 
     /// <summary>Whether <paramref name="character"/> parts the names of a name a file is embedded by: a dot, as a resource's default name has, or a separator, as one made of a path has.</summary>
     internal static bool IsBoundary(char character) => character is '.' or '/';
 
-    /// <summary>Takes into <paramref name="into"/> each set that holds the file seen at <paramref name="seen"/>, whose own path is <paramref name="path"/> - what a set leaves out is a path.</summary>
+    /// <summary>
+    /// Takes into <paramref name="into"/> each set that holds the file seen at <paramref name="seen"/>, whose own path is
+    /// <paramref name="path"/> - what a set leaves out is a path: its names cut once; the folders sets begin with walked
+    /// once from the root along them; the runs read once by the automaton; of a run found, the sets that begin in a folder
+    /// above it found once, by those folders or by the run's own, whichever are fewer, and each taken the first time an
+    /// occurrence of the run is past its folder.
+    /// </summary>
     private void Holding(string seen, string path, SortedSet<string> into)
     {
-        // Where each name begins, and where the last one ends.
-        List<int> starts = [0];
+        var names = seen.Split('/');
+        var asked = new Asked(seen, names[^1], path, into);
 
-        for (var at = 0; at < seen.Length; at++)
+        // The folders sets begin with that the path goes through, the tree's root first: the folder of its first so many
+        // names, never of its last, which is the file's.
+        var folders = new List<Folder> { _root };
+
+        while (folders.Count < names.Length && folders[^1].Names.TryGetValue(names[folders.Count - 1], out var folder))
         {
-            if (seen[at] == '/')
-            {
-                starts.Add(at + 1);
-            }
+            folders.Add(folder);
         }
 
-        string Folder(int names) => names == 0 ? string.Empty : seen[..(starts[names] - 1)];
-
-        for (var names = 0; names < starts.Count; names++)
+        foreach (var folder in folders)
         {
-            if (_at.TryGetValue(Folder(names), out var below))
-            {
-                below.Take(seen[starts[names]..], path, into);
-            }
+            folder.Below?.Take(asked);
         }
 
-        if (_ending.Count == 0)
+        if (_runs.Next.Count == 0)
         {
             return;
         }
 
-        for (var first = 0; first < starts.Count; first++)
-        {
-            for (var past = first + 1; past <= starts.Count; past++)
-            {
-                var run = past == starts.Count ? seen[starts[first]..] : seen[starts[first]..(starts[past] - 1)];
+        var reached = new Dictionary<Run, Reached>();
+        var state = _runs;
 
-                if (!_ending.TryGetValue(run, out var folders))
+        for (var at = 0; at < names.Length; at++)
+        {
+            while (state != _runs && !state.Next.ContainsKey(names[at]))
+            {
+                state = state.Fail!;
+            }
+
+            state = state.Next.TryGetValue(names[at], out var next) ? next : _runs;
+
+            for (var run = state.Sets is not null ? state : state.Output; run is not null; run = run.Output)
+            {
+                var first = at - run.Length + 1;
+                var sets = reached.TryGetValue(run, out var known) ? known : reached[run] = new Reached(OnPath(run.Sets!));
+
+                if (at + 1 < names.Length)
                 {
+                    // Each set that goes on below a folder so named and begins in a folder above this one, the first time.
+                    for (; sets.Taken < sets.Chain.Count && sets.Chain[sets.Taken].Folder.Depth <= first; sets.Taken++)
+                    {
+                        sets.Chain[sets.Taken].Ended.Below?.Take(asked);
+                    }
+
                     continue;
                 }
 
-                for (var names = 0; names <= first; names++)
+                // A run the path ends with: each set that names a file so and begins in a folder above it.
+                foreach (var (begins, ended) in sets.Chain)
                 {
-                    if (!folders.TryGetValue(Folder(names), out var ended))
+                    if (begins.Depth > first)
                     {
-                        continue;
+                        break;
                     }
 
-                    if (past < starts.Count)
+                    foreach (var rule in ended.Files)
                     {
-                        ended.Below?.Take(seen[starts[past]..], path, into);
-                    }
-                    else
-                    {
-                        foreach (var rule in ended.Files.Where(rule => !into.Contains(rule.Id) && !rule.Left.Holds(path)))
-                        {
-                            into.Add(rule.Id);
-                        }
+                        asked.Take(rule, whole: false);
                     }
                 }
             }
+        }
+
+        // Of the sets of a run, those that begin in a folder the path goes through, the shallowest first: found by those
+        // folders, or by the run's sets, whichever are fewer.
+        List<(Folder Folder, Ended Ended)> OnPath(Dictionary<Folder, Ended> sets)
+        {
+            var chain = new List<(Folder Folder, Ended Ended)>();
+
+            if (sets.Count < folders.Count)
+            {
+                foreach (var (begins, ended) in sets)
+                {
+                    if (begins.Depth < folders.Count && folders[begins.Depth] == begins)
+                    {
+                        chain.Add((begins, ended));
+                    }
+                }
+
+                chain.Sort((one, other) => one.Folder.Depth.CompareTo(other.Folder.Depth));
+                return chain;
+            }
+
+            foreach (var begins in folders)
+            {
+                if (sets.TryGetValue(begins, out var ended))
+                {
+                    chain.Add((begins, ended));
+                }
+            }
+
+            return chain;
         }
     }
 
@@ -475,14 +576,15 @@ internal sealed class CodeFileSets
     {
         var names = pattern.Split('/');
         var first = 0;
+        var folder = _root;
 
         // The last name is never a folder's: a pattern that is one path is that path's folder and its own name.
         while (first < names.Length - 1 && !GlobPattern.IsPattern(names[first]))
         {
+            folder = folder.Of(names[first]);
             first++;
         }
 
-        var folder = string.Join('/', names[..first]);
         var next = first + 1;
 
         while (names[first] == "**" && next < names.Length && !GlobPattern.IsPattern(names[next]))
@@ -492,13 +594,19 @@ internal sealed class CodeFileSets
 
         if (next == first + 1)
         {
-            Below.Of(_at, folder).Add(rule, string.Join('/', names[first..]));
+            (folder.Below ??= new Below()).Add(rule, string.Join('/', names[first..]));
             return;
         }
 
-        var run = string.Join('/', names[(first + 1)..next]);
-        var folders = _ending.TryGetValue(run, out var known) ? known : _ending[run] = new Dictionary<string, Ended>(StringComparer.Ordinal);
-        var ended = folders.TryGetValue(folder, out var had) ? had : folders[folder] = new Ended();
+        var run = _runs;
+
+        foreach (var name in names[(first + 1)..next])
+        {
+            run = run.Of(name);
+        }
+
+        var sets = run.Sets ??= new Dictionary<Folder, Ended>();
+        var ended = sets.TryGetValue(folder, out var had) ? had : sets[folder] = new Ended();
 
         if (next == names.Length)
         {
@@ -510,8 +618,117 @@ internal sealed class CodeFileSets
         }
     }
 
-    /// <summary>One set: the id of its node, and what is left out of it.</summary>
-    private sealed record Rule(string Id, CodeFilesLeft Left);
+    /// <summary>One pattern of a set: the id of the set's node, what is left out of it, and the pattern, matched only where its folders and runs leave it in doubt.</summary>
+    private sealed class Rule(string id, CodeFilesLeft left, string pattern)
+    {
+        private GlobPattern? _glob;
+
+        public string Id { get; } = id;
+
+        public CodeFilesLeft Left { get; } = left;
+
+        public GlobPattern Glob => _glob ??= GlobPattern.OfFiles(pattern);
+    }
+
+    /// <summary>
+    /// One file seen at one path asked of the sets, and the sets taken so far. Each pattern of a set is asked once: each
+    /// stands below one folder, or ends one run below one, and each of those is reached once however often the path
+    /// holds the run (<see cref="Reached"/>).
+    /// </summary>
+    private sealed class Asked(string seen, string last, string path, SortedSet<string> into)
+    {
+        /// <summary>The file's own name, its path's last.</summary>
+        public string Last { get; } = last;
+
+        /// <summary>
+        /// Takes the set of <paramref name="rule"/>, where none of its patterns took it yet: its pattern matched against the
+        /// path seen where its folders and its runs leave it in doubt (<paramref name="whole"/>), and the file left out of
+        /// it by none.
+        /// </summary>
+        public void Take(Rule rule, bool whole)
+        {
+            if (!into.Contains(rule.Id) && (!whole || Matches(rule.Glob, seen)) && !rule.Left.Holds(path))
+            {
+                into.Add(rule.Id);
+            }
+        }
+    }
+
+    /// <summary>A folder sets begin with: how many names it has, the folders below it by their names, and the sets that go on below it with a wildcard.</summary>
+    private sealed class Folder(int depth)
+    {
+        public int Depth { get; } = depth;
+
+        public Dictionary<string, Folder> Names { get; } = new(StringComparer.Ordinal);
+
+        public Below? Below { get; set; }
+
+        /// <summary>The folder below it named <paramref name="name"/>, made where it has none yet.</summary>
+        public Folder Of(string name) => Names.TryGetValue(name, out var folder) ? folder : Names[name] = new Folder(Depth + 1);
+    }
+
+    /// <summary>
+    /// A place in the automaton that finds the runs of names sets name at any depth below a folder: the runs read so far
+    /// that a run begins with, this many names long; where it goes on by each next name; where a reading goes once the next
+    /// name goes on from no run - the longest end of what was read that a run begins with; the nearest such end that is a
+    /// whole run; and, where this is one, the sets of it by the folder each begins in. Built once all are known
+    /// (<see cref="Link"/>), so a path's names are read once, each step back along an end paid for by a step forward.
+    /// </summary>
+    private sealed class Run(int length)
+    {
+        public int Length { get; } = length;
+
+        public Dictionary<string, Run> Next { get; } = new(StringComparer.Ordinal);
+
+        public Run? Fail { get; private set; }
+
+        public Run? Output { get; private set; }
+
+        public Dictionary<Folder, Ended>? Sets { get; set; }
+
+        /// <summary>The run that goes on from it with <paramref name="name"/>, made where it has none yet.</summary>
+        public Run Of(string name) => Next.TryGetValue(name, out var run) ? run : Next[name] = new Run(Length + 1);
+
+        /// <summary>Gives each place below this, the start, where a reading goes from it, nearest the start first.</summary>
+        public void Link()
+        {
+            var queue = new Queue<Run>();
+
+            foreach (var child in Next.Values)
+            {
+                child.Fail = this;
+                queue.Enqueue(child);
+            }
+
+            while (queue.TryDequeue(out var place))
+            {
+                foreach (var (name, child) in place.Next)
+                {
+                    var fail = place.Fail!;
+
+                    while (fail != this && !fail.Next.ContainsKey(name))
+                    {
+                        fail = fail.Fail!;
+                    }
+
+                    child.Fail = fail.Next.TryGetValue(name, out var to) ? to : this;
+                    child.Output = child.Fail.Sets is not null ? child.Fail : child.Fail.Output;
+                    queue.Enqueue(child);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Of a run one path holds, the sets of it that begin in a folder the path goes through, the shallowest first, and how
+    /// many were taken: each the first time an occurrence of the run stands past its folder, and never again.
+    /// </summary>
+    private sealed class Reached(List<(Folder Folder, Ended Ended)> chain)
+    {
+        public List<(Folder Folder, Ended Ended)> Chain { get; } = chain;
+
+        public int Taken { get; set; }
+    }
 
     /// <summary>What follows one run of names at any depth below one folder: the sets that name a file so, and those that go on below a folder so named.</summary>
     private sealed class Ended
@@ -522,18 +739,68 @@ internal sealed class CodeFileSets
     }
 
     /// <summary>
-    /// The sets whose pattern goes on below one folder: those that take everything there, and each other by the text its
-    /// glob ends with, so a file is matched against the globs alone that end as its name does.
+    /// A tree of the texts embedded names begin or end with, by their characters: an embedded name is read along it once,
+    /// and each text it holds there that ends at a boundary of its names is a set's.
+    /// </summary>
+    private sealed class Letters
+    {
+        private Dictionary<char, Letters>? _next;
+
+        /// <summary>The id of the set of the text that ends here; <see langword="null"/> where none does.</summary>
+        public string? Id { get; set; }
+
+        /// <summary>The place <paramref name="text"/> ends at, read forwards or <paramref name="backwards"/>, made where it is not yet.</summary>
+        public Letters Add(ReadOnlySpan<char> text, bool backwards)
+        {
+            var place = this;
+
+            for (var at = 0; at < text.Length; at++)
+            {
+                var character = text[backwards ? text.Length - 1 - at : at];
+                place._next ??= new Dictionary<char, Letters>();
+                place = place._next.TryGetValue(character, out var known) ? known : place._next[character] = new Letters();
+            }
+
+            return place;
+        }
+
+        /// <summary>
+        /// Takes into <paramref name="into"/> the set of each text <paramref name="name"/> begins with - or ends with, read
+        /// <paramref name="backwards"/> - that stops at a boundary of its names (<see cref="IsBoundary"/>): its last character
+        /// one, or the character before it one. Never the whole name, which a set of one embedded name holds.
+        /// </summary>
+        public void Take(string name, bool backwards, SortedSet<string> into)
+        {
+            var place = this;
+
+            for (var read = 1; read < name.Length; read++)
+            {
+                var character = name[backwards ? name.Length - read : read - 1];
+
+                if (place._next is null || !place._next.TryGetValue(character, out var next))
+                {
+                    return;
+                }
+
+                place = next;
+
+                if (place.Id is { } id && IsBoundary(backwards ? name[name.Length - read - 1] : character))
+                {
+                    into.Add(id);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// The sets whose pattern goes on below one folder: those that take everything there, and each other by the literal
+    /// text its glob ends with, kept in a tree of those texts read backwards, so a file's name is read once from its last
+    /// character and only the globs that end as it does are matched.
     /// </summary>
     private sealed class Below
     {
         private readonly List<Rule> _everything = [];
-        private readonly Dictionary<string, List<(Rule Rule, GlobPattern Within)>> _byEnd = new(StringComparer.Ordinal);
-        private readonly SortedSet<int> _ends = [];
-
-        /// <summary>The sets below <paramref name="folder"/> of <paramref name="folders"/>, made where it has none yet.</summary>
-        public static Below Of(Dictionary<string, Below> folders, string folder)
-            => folders.TryGetValue(folder, out var below) ? below : folders[folder] = new Below();
+        private readonly Ending _ends = new();
 
         public void Add(Rule rule, string within)
         {
@@ -544,34 +811,55 @@ internal sealed class CodeFileSets
             }
 
             var end = within[(within.AsSpan().LastIndexOfAny('*', '?', '/') + 1)..];
-            (_byEnd.TryGetValue(end, out var alike) ? alike : _byEnd[end] = []).Add((rule, GlobPattern.OfFiles(within)));
-            _ends.Add(end.Length);
-        }
+            var place = _ends;
 
-        /// <summary>Takes each set that holds the file at <paramref name="rest"/> below the folder, whose whole path is <paramref name="path"/>.</summary>
-        public void Take(string rest, string path, SortedSet<string> into)
-        {
-            foreach (var rule in _everything.Where(rule => !into.Contains(rule.Id) && !rule.Left.Holds(path)))
+            for (var at = end.Length - 1; at >= 0; at--)
             {
-                into.Add(rule.Id);
+                place = place.Of(end[at]);
             }
 
-            var name = rest[(rest.LastIndexOf('/') + 1)..];
+            (place.Rules ??= []).Add(rule);
+        }
 
-            foreach (var length in _ends)
+        /// <summary>Takes each set below the folder that holds the file <paramref name="asked"/> is of.</summary>
+        public void Take(Asked asked)
+        {
+            foreach (var rule in _everything)
             {
-                if (length > name.Length)
+                asked.Take(rule, whole: false);
+            }
+
+            var name = asked.Last;
+            var place = _ends;
+
+            for (var read = 0; ; read++)
+            {
+                foreach (var rule in place.Rules ?? [])
                 {
-                    break;
+                    asked.Take(rule, whole: true);
                 }
 
-                foreach (var (rule, within) in _byEnd.TryGetValue(name[^length..], out var alike) ? alike : [])
+                if (read == name.Length || place.Next is not { } next || !next.TryGetValue(name[name.Length - 1 - read], out var on))
                 {
-                    if (!into.Contains(rule.Id) && Matches(within, rest) && !rule.Left.Holds(path))
-                    {
-                        into.Add(rule.Id);
-                    }
+                    return;
                 }
+
+                place = on;
+            }
+        }
+
+        /// <summary>A place in the tree of the texts the globs end with, read backwards: where each character before goes, and the globs whose text ends here.</summary>
+        private sealed class Ending
+        {
+            public Dictionary<char, Ending>? Next { get; private set; }
+
+            public List<Rule>? Rules { get; set; }
+
+            /// <summary>The place <paramref name="character"/> before this goes to, made where it is not yet.</summary>
+            public Ending Of(char character)
+            {
+                Next ??= new Dictionary<char, Ending>();
+                return Next.TryGetValue(character, out var known) ? known : Next[character] = new Ending();
             }
         }
     }

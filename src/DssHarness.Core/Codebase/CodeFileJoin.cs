@@ -71,11 +71,8 @@ internal sealed class CodeFileJoin
     /// <summary>The files embedded by each name.</summary>
     private readonly Dictionary<string, List<string>> _embedded = new(StringComparer.Ordinal);
 
-    /// <summary>For each ending of two names or more of a name a file is embedded by, the one file so embedded, or null where several are.</summary>
-    private readonly Dictionary<string, string?> _embeddedEndings = new(StringComparer.Ordinal);
-
-    /// <summary>Each beginning, its separator with it, of a name a file is embedded by.</summary>
-    private readonly HashSet<string> _embeddedBeginnings = new(StringComparer.Ordinal);
+    /// <summary>The names files are embedded by, which a string may begin or end at a boundary of their names.</summary>
+    private EmbeddedNames _embeddedNames = new([]);
 
     private readonly Dictionary<string, Reader> _readers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CodeFileSet> _sets = new(StringComparer.Ordinal);
@@ -367,24 +364,10 @@ internal sealed class CodeFileJoin
             foreach (var name in embedded)
             {
                 (_embedded.TryGetValue(name, out var files) ? files : _embedded[name] = []).Add(path);
-
-                for (var at = 1; at < name.Length; at++)
-                {
-                    if (!CodeFileSets.IsBoundary(name[at - 1]))
-                    {
-                        continue;
-                    }
-
-                    _embeddedBeginnings.Add(name[..at]);
-
-                    // One name alone - an extension, a word - ends too many names to be read as the end of one.
-                    if (name.AsSpan(at).ContainsAny('.', '/') && !_embeddedEndings.TryAdd(name[at..], path) && _embeddedEndings[name[at..]] != path)
-                    {
-                        _embeddedEndings[name[at..]] = null;
-                    }
-                }
             }
         }
+
+        _embeddedNames = new EmbeddedNames(_names.SelectMany(file => file.Value.Embedded.Select(name => (name, file.Key))));
     }
 
     /// <summary>What each file's code reads: an edge for each place each string and each path names something the tree holds.</summary>
@@ -581,12 +564,12 @@ internal sealed class CodeFileJoin
         // An ending may be written with the separator it begins after: ".Templates.a.json".
         var ending = value.Length > 1 && CodeFileSets.IsBoundary(value[0]) ? value[1..] : value;
 
-        if (_embeddedEndings.TryGetValue(ending, out var one))
+        if (_embeddedNames.Ends(ending, out var one))
         {
             return one is not null ? new Found([CodeGraphIds.FileId(one)], CodeConfidences.Unique) : Several($"*{ending}", CodeConfidences.Candidates);
         }
 
-        return _embeddedBeginnings.Contains(value) ? Several($"{value}*", CodeConfidences.Unique) : Found.Nothing;
+        return _embeddedNames.Begins(value) ? Several($"{value}*", CodeConfidences.Unique) : Found.Nothing;
 
         Found Several(string pattern, string confidence)
             => Keep(new CodeFileSet(pattern) { Embedded = true }) is { } set ? new Found([set], confidence) : Found.Nothing;
@@ -645,6 +628,89 @@ internal sealed class CodeFileJoin
     /// <param name="Places">That directory, each above it that holds a project, and the tree's root, each once.</param>
     /// <param name="Project">The directory of the nearest project above it, its own among them; empty where none is.</param>
     private sealed record Reader(string Directory, IReadOnlyList<string> Places, string Project);
+
+    /// <summary>
+    /// The names files are embedded by, in order as they are written and as they read backwards, so a string is told as
+    /// the beginning of one, or its ending, at a boundary of its names by searching each order: nothing is kept of a name
+    /// but itself and its reading backwards, however many boundaries it has, and a string is asked in work linear in its
+    /// length beside the search.
+    /// </summary>
+    private sealed class EmbeddedNames
+    {
+        private readonly (string Name, string Path)[] _forwards;
+
+        private readonly (string Name, string Path)[] _backwards;
+
+        /// <summary>For each place of <see cref="_backwards"/>, the first after it of another file's name, so whether a stretch of them is one file's is told at once.</summary>
+        private readonly int[] _otherAfter;
+
+        /// <summary>Orders <paramref name="names"/>, each name a file is embedded by with the file's path.</summary>
+        public EmbeddedNames(IEnumerable<(string Name, string Path)> names)
+        {
+            _forwards = [.. names.OrderBy(one => one.Name, StringComparer.Ordinal)];
+            _backwards = [.. _forwards.Select(one => (CodeFilesSeen.Backwards(one.Name), one.Path)).OrderBy(one => one.Item1, StringComparer.Ordinal)];
+            _otherAfter = new int[_backwards.Length];
+
+            for (var at = _backwards.Length - 1; at >= 0; at--)
+            {
+                _otherAfter[at] = at + 1 == _backwards.Length ? _backwards.Length
+                    : _backwards[at + 1].Path != _backwards[at].Path ? at + 1
+                    : _otherAfter[at + 1];
+            }
+        }
+
+        /// <summary>Whether <paramref name="value"/>, which ends with the separator it goes on after, begins a name: one it is not the whole of, which is looked up first.</summary>
+        public bool Begins(string value)
+        {
+            if (value.Length == 0 || !CodeFileSets.IsBoundary(value[^1]))
+            {
+                return false;
+            }
+
+            var (from, to) = CodeFilesSeen.Beginning(_forwards.Length, at => _forwards[at].Name, value);
+            return from < to;
+        }
+
+        /// <summary>
+        /// Whether <paramref name="ending"/>, of two names or more, ends a name after a boundary of its names: one name alone
+        /// - an extension, a word - ends too many to be read as the end of one. <paramref name="file"/> is the one file of
+        /// all it ends, or <see langword="null"/> where they are several files'.
+        /// </summary>
+        public bool Ends(string ending, out string? file)
+        {
+            file = null;
+
+            if (!ending.AsSpan().ContainsAny('.', '/'))
+            {
+                return false;
+            }
+
+            var backwards = CodeFilesSeen.Backwards(ending);
+            var found = false;
+            var several = false;
+
+            foreach (var boundary in new[] { '.', '/' })
+            {
+                var (from, to) = CodeFilesSeen.Beginning(_backwards.Length, at => _backwards[at].Name, backwards + boundary);
+
+                if (from == to)
+                {
+                    continue;
+                }
+
+                several |= _otherAfter[from] < to || (found && file != _backwards[from].Path);
+                file = _backwards[from].Path;
+                found = true;
+            }
+
+            if (several)
+            {
+                file = null;
+            }
+
+            return found;
+        }
+    }
 
     /// <summary>What a string or a path was found to name: the ids of files and of sets of files, and how sure each is.</summary>
     private sealed record Found(IReadOnlyList<string> Ids, string Confidence)

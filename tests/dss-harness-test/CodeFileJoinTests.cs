@@ -341,6 +341,33 @@ public sealed class CodeFileJoinTests
         Assert.Equal(string.Empty, Told(CodeFileJoin.Of([new CodeGraphFile(Reader, "t", reads), .. held])));
     }
 
+    /// <summary>
+    /// A name a file is embedded by is kept in work linear in its length, however many names it is made of - kept whole
+    /// and read backwards, never each of its beginnings and endings apart, which for a name of five thousand names would
+    /// write a hundred megabytes - and a string is still told as its ending or its beginning at a boundary of its names.
+    /// </summary>
+    [Fact]
+    public void ANameOfThousandsOfNames_IsKept_InWorkLinearInItsLength()
+    {
+        var name = "App." + string.Join('.', Enumerable.Repeat("n", 5_000)) + ".json";
+        var reads = new FileExtract([])
+        {
+            Literals = [new ExtractLiteral("n.n.json", [new ExtractLiteralPlace(1) { Joined = true }]), new ExtractLiteral("App.n.", [new ExtractLiteralPlace(2) { Joined = true }])],
+        };
+        var project = new CodeGraphFile("all.project", "project", new FileExtract([ProjectNode("all.project")]) { Items = [new ExtractItem(["one"], 1) { Embedded = name }] });
+        CodeGraphFile[] files = [new(Reader, "t", reads), project, Held("one")];
+
+        // Once before, so what a first join makes once is not counted.
+        Assert.Equal("unique file:one, unique files:/App.n.*", Told(CodeFileJoin.Of(files)));
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var joined = CodeFileJoin.Of(files);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal("unique file:one, unique files:/App.n.*", Told(joined));
+        Assert.True(allocated < 16 * 1024 * 1024, $"joining a name of 5,002 names allocated {allocated} bytes");
+    }
+
     // ---- A tree that changes ----
 
     /// <summary>

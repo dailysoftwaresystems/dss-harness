@@ -6102,9 +6102,13 @@ directory are one set of several patterns (`CodeFileSet.Also`), whose id writes 
 out below that directory once, and a file is held only against the globs left out that its names may meet, so an item
 costs what it writes. A file is asked which sets hold it, by its path,
 its copies and the names it is embedded by, found by the folder each pattern begins with and the names it goes on with
-(`CodeFileSets`), and a set which files it holds among those its pattern may match, by the last name it says, the folder
-it begins with or the text an embedded name begins or ends with (`CodeFilesSeen`). So a file added to a directory
-something reads, or gone from it, is in what reads it - a removed path is asked as a held one is - and the edges grow
+(`CodeFileSets`) in work linear in its names: the folders patterns begin with walked once along its path, the runs of
+names they go on with at any depth found in one reading of it by one automaton over them all (Aho-Corasick's), each
+pattern a run reaches asked once however often the path holds the run, its last name read once back along the literal
+ends of the globs, an embedded name once each way along the texts sets begin and end with - so a path thousands of
+names deep is asked at the cost of its length. A set says which files it holds among those its pattern may match, by
+the last name it says, the folder it begins with or the text an embedded name begins or ends with (`CodeFilesSeen`).
+So a file added to a directory something reads, or gone from it, is in what reads it - a removed path is asked as a held one is - and the edges grow
 with the code and never with what it reads: a thousand readers of a directory of a thousand files are a thousand edges.
 An answer goes through a set and never names one (`CodebaseGraphQueries.Steps`), and a walk of many nodes takes it as
 one node, an edge to it from each file and one on to each reader, found by their kind (`StepsBySet`). The join is made

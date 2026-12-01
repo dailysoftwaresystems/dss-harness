@@ -110,22 +110,27 @@ public sealed class CodeFileSetTests
 
     /// <summary>
     /// The sets that hold a file are those whose pattern matches its whole path and that leave it out by none, whatever
-    /// shape each is of: found by its folders and its names, they are the ones matching each set alone gives.
+    /// shape each is of: found by its folders and its names - a run of names found inside another the path holds, and one
+    /// at the end of another; of the folders a run is named below, only those the path goes through, the shallowest first,
+    /// whether they are fewer than those or more - they are the ones matching each set alone gives.
     /// </summary>
     [Fact]
     public void TheSetsThatHoldAFile_AreThoseThatMatchIt()
     {
         CodeFileSet[] sets =
         [
-            new("**"), new("*"), new("*.json"), new("data/**"), new("data/*"), new("data/*.json"), new("data/a.json"), new("data/*/a.json"), new("data/?.json"),
+            new("data/in/**/in/k/**"), new("**"), new("*"), new("*.json"), new("data/**"), new("data/*"), new("data/*.json"), new("data/a.json"), new("data/*/a.json"), new("data/?.json"),
             new("**/a.json"), new("**/data/a.json"), new("data/**/a.json"), new("data/in/**/a.json"), new("**/data/**"), new("**/in/*.json"), new("data/**/in/**"),
             new("data/**/*.json"), new("data/**/in/*.j*"), new("**/*"), new("data/**/a*"), new("**/in/**/a.json"), new("data/*/in/a.json"), new("*/in/*"),
             new("data/**") { Except = ["data/a.json"] }, new("**/a.json") { Except = ["**/in/**", "other/*"] }, new("data/*.json") { Except = ["data/*"] },
+            new("**/src/bin/**"), new("**/bin/obj/*.dll"), new("**/a/b/*.x"), new("**/b/*.x"), new("p/**/bin/*.x"), new("q/**/bin/*.x"), new("r/**/bin/*.x"),
+            new("x/**/bin/*.dll"), new("x/**/deep/*.x"), new("x/**/deep/f.x"), new("data/**/in/k/**"), new("**/n/*.x"), new("**/n/**/m/*.x") { Except = ["n/n/n/m/f.x"] },
         ];
         string[] paths =
         [
             "a.json", "b.txt", "data", "data/a.json", "data/b.json", "data/ab.json", "data/in/a.json", "data/in/in/a.json", "data/x/in/a.json", "data/x/in/y/b.json",
             "other/a.json", "other/data/a.json", "other/data/in/a.txt", "in/a.json", "in/x/a.json", "Data/a.json", "data/a.json.txt",
+            "src/bin/obj/f.dll", "src/bin/f.dll", "a/b/f.x", "b/f.x", "p/bin/f.x", "p/q/bin/f.x", "p/a/deep/f.x", "x/a/deep/f.x", "n/n/n/f.x", "n/n/n/m/f.x", "n/m/f.x", "data/in/k/x.y",
         ];
         var index = new CodeFileSets(sets);
 
@@ -140,6 +145,46 @@ public sealed class CodeFileSetTests
         Assert.Empty(new CodeFileSets([]).Holding("a.json", names: null));
         Assert.True(new CodeFileSets([]).None);
         Assert.False(index.None);
+    }
+
+    /// <summary>
+    /// A file is asked of the sets that may hold it in work linear in its names, however deep it stands and however often
+    /// its path holds a run of names sets go on with: its names are read once along the folders sets begin with and once by
+    /// the runs - never each run of its names, of which a path two thousand names deep has two million - each set of a run
+    /// asked the first time the run stands past its folder, its last name read once along what globs end with, and a name
+    /// it is embedded by read once each way. Asking allocates some hundreds of kilobytes, where the work it was wrote
+    /// gigabytes.
+    /// </summary>
+    [Fact]
+    public void AFile_IsAskedInWorkLinearInItsNames_HoweverDeepItStands()
+    {
+        var deep = string.Join('/', Enumerable.Repeat("n", 2_000)) + "/f.x";
+        var embedded = string.Join('.', Enumerable.Repeat("n", 2_000)) + ".x";
+        var index = new CodeFileSets(
+        [
+            new("**/n/*.x"), new("**/n/**/m/*.x"), new("**/n/n/x/*.x"), new("n/n/**/n/*.x"), new("n/**/n/**"),
+            new("App.*") { Embedded = true }, new("*n.x") { Embedded = true },
+        ]);
+
+        // Once before, so what a first ask makes once is not counted.
+        Assert.Equal(["files:**/n/*.x"], index.Holding("n/f.x", names: null));
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var holding = index.Holding(deep, new CodeFileNames([], [embedded]));
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(["files:**/n/*.x", "files:/*n.x", "files:n/**/n/**", "files:n/n/**/n/*.x"], holding);
+        Assert.True(allocated < 4 * 1024 * 1024, $"asking of a file 2,000 names deep allocated {allocated} bytes");
+
+        // What may leave out a file of a directory as deep: the folders above it walked once from the root.
+        var left = new CodeFilesLeft(["**/*.tmp", "n/n/**/x/*", "n/a.txt"]);
+
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var below = left.Below(deep[..deep.LastIndexOf('/')]).Globs;
+        allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(["**/*.tmp", "n/n/**/x/*"], below);
+        Assert.True(allocated < 4 * 1024 * 1024, $"what may leave out a file of a directory 2,000 names deep allocated {allocated} bytes");
     }
 
     /// <summary>
