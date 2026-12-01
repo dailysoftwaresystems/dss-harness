@@ -57,8 +57,9 @@ public sealed record OutputLogsEnd(
 /// <para>
 /// The run's directory is read as the tool reads a place an isolated process writes (<see cref="IFileSystem.Hold"/>): a
 /// link or a junction is never followed, wherever it stands, so nothing outside the run is carried into the zip. Left out,
-/// each named with why: every link, every key store and dotenv file at any depth and the shared copy of one an agent was
-/// handed, the run's temporary directory, the caches of its codebase graph that are made again from the tree, and each
+/// each named with why: every link, every key store and dotenv file at any depth and every copy the run keeps of one by its
+/// digest - one shared with an agent, or a side of what an agent changed - each side of a change that no readable record
+/// names, the run's temporary directory, the caches of its codebase graph that are made again from the tree, and each
 /// agent's worktree, which is outside the run. Nothing is capped, cut or dropped: a file that could not be read whole is
 /// said so.
 /// </para>
@@ -123,11 +124,17 @@ public sealed class FlowOutputLogs(
     /// <summary>Why a key store or a dotenv file is left out.</summary>
     public const string KeyStoreWhy = "a key store or a dotenv file, whose values are secrets";
 
+    /// <summary>Why a side of what an agent changed itself is left out where no record that reads names its file.</summary>
+    public const string UnnamedWhy = "a side of a change whose file no readable record names, which may be a key store or a dotenv file";
+
     /// <summary>Why the run's temporary directory is left out.</summary>
     public const string TempWhy = "the run's temporary directory: what its launches and their children left as temp";
 
     /// <summary>Why a cache of the run's codebase graph is left out.</summary>
     public const string GraphCacheWhy = "a cache of the run's codebase graph, made again from the tree";
+
+    /// <summary>Where the run keeps the contents of what its agents changed themselves, relative to its directory, to be followed by one's name.</summary>
+    private const string ContentsFolder = OrchestratorLayout.OwnChangesDirectoryName + "/" + OrchestratorLayout.OwnContentsDirectoryName + "/";
 
 
     /// <summary>The commands that take <see cref="Option"/>: the three that drive a session of a run.</summary>
@@ -534,7 +541,7 @@ public sealed class FlowOutputLogs(
             }
         }
 
-        var handed = HandedKeyStores(run);
+        var copies = CopiesOf(run);
         HeldDirectory root;
 
         try
@@ -579,7 +586,7 @@ public sealed class FlowOutputLogs(
             var relative = frame.Relative.Length == 0 ? entry.Name : $"{frame.Relative}/{entry.Name}";
             var path = $"{RunFolder}/{relative}";
 
-            if (LeftOutBecause(relative, entry, handed, unmasked) is { } why)
+            if (LeftOutBecause(relative, entry, copies, unmasked) is { } why)
             {
                 leftOut.Add((path, why));
                 continue;
@@ -644,11 +651,12 @@ public sealed class FlowOutputLogs(
     /// <summary>
     /// Why the entry at <paramref name="relative"/>, in the run's directory, is left out; null where it is kept. A place the
     /// run's layout marks as kept as it came (<see cref="OrchestratorLayout.IsKeptAsItCame"/>) is left out whole where
-    /// <paramref name="unmasked"/> says why no mask stands for it.
+    /// <paramref name="unmasked"/> says why no mask stands for it, and a side of what an agent changed itself wherever
+    /// <paramref name="copies"/> does not name it.
     /// </summary>
-    private static string? LeftOutBecause(string relative, HeldName entry, IReadOnlySet<string> handed, string? unmasked)
+    private static string? LeftOutBecause(string relative, HeldName entry, Copies copies, string? unmasked)
     {
-        if (IsKeyStore(entry.Name) || handed.Contains(relative))
+        if (IsKeyStore(entry.Name) || copies.OfKeyStores.Contains(relative))
         {
             return KeyStoreWhy;
         }
@@ -656,6 +664,11 @@ public sealed class FlowOutputLogs(
         if (unmasked is not null && entry.Kind is PathKind.Directory or PathKind.File && OrchestratorLayout.IsKeptAsItCame(relative, entry.Kind == PathKind.Directory))
         {
             return unmasked;
+        }
+
+        if (entry.Kind == PathKind.File && relative.StartsWith(ContentsFolder, StringComparison.Ordinal) && !copies.OfChanges.Contains(relative))
+        {
+            return UnnamedWhy;
         }
 
         if (string.Equals(relative, HarnessLayout.OrchestratorTempDirectoryName, StringComparison.Ordinal))
@@ -672,13 +685,16 @@ public sealed class FlowOutputLogs(
 
 
     /// <summary>
-    /// The shared copy of each file an agent was handed whose path is a key store or a dotenv file, as its seed names it:
-    /// <c>agents/&lt;agent&gt;/shared/&lt;sha256&gt;</c>, relative to the run's directory - a copy is named by its digest
-    /// alone, and only the seed says what it is a copy of.
+    /// What the run keeps a copy of by its digest alone, as its records name it: the shared copy of each file an agent was
+    /// handed, which the agent's seed names, and each content of what an agent changed itself, which the record of an entry
+    /// of the run's ledger of its folds does.
     /// </summary>
-    private HashSet<string> HandedKeyStores(OrchestratorLayout run)
+    private Copies CopiesOf(OrchestratorLayout run)
     {
-        var handed = new HashSet<string>(StringComparer.Ordinal);
+        var keyStores = new HashSet<string>(StringComparer.Ordinal);
+        var changes = new HashSet<string>(StringComparer.Ordinal);
+
+        static bool OfKeyStore(string path) => path.Split('/').Any(IsKeyStore);
 
         foreach (var agent in SafeAgents(run))
         {
@@ -695,15 +711,67 @@ public sealed class FlowOutputLogs(
 
             foreach (var (path, digest) in seed?.Paths ?? [])
             {
-                if (path.Split('/').Any(IsKeyStore))
+                if (OfKeyStore(path))
                 {
-                    handed.Add($"{OrchestratorLayout.AgentsDirectoryName}/{agent.Name}/{OrchestratorLayout.SharedDirectoryName}/{digest}");
+                    keyStores.Add($"{OrchestratorLayout.AgentsDirectoryName}/{agent.Name}/{OrchestratorLayout.SharedDirectoryName}/{digest}");
                 }
             }
         }
 
-        return handed;
+        foreach (var sides in SafeChanges(run).SelectMany(told => told.Sides))
+        {
+            foreach (var content in new[] { sides.Before, sides.After }.OfType<FlowOwnSide>().Select(side => ContentsFolder + side.Digest))
+            {
+                changes.Add(content);
+
+                if (OfKeyStore(sides.Path))
+                {
+                    keyStores.Add(content);
+                }
+            }
+        }
+
+        return new Copies(keyStores, changes);
     }
+
+    /// <summary>What each entry of the run's ledger of its folds recorded its agent changed itself, of each whose record reads; none where the ledger does not.</summary>
+    private List<FlowOwnChanges> SafeChanges(OrchestratorLayout run)
+    {
+        FlowFoldLedgerFile? folds;
+
+        try
+        {
+            folds = store.ReadFolds(run);
+        }
+        catch (HarnessException)
+        {
+            return [];
+        }
+
+        var changes = new List<FlowOwnChanges>();
+
+        foreach (var id in (folds?.Folds ?? []).Where(fold => fold.Told == true).Select(fold => fold.Id).Concat((folds?.Moves ?? []).Where(move => move.Told == true).Select(move => move.Id)))
+        {
+            try
+            {
+                if (store.ReadOwnChanges(run, id) is { } told)
+                {
+                    changes.Add(told);
+                }
+            }
+            catch (HarnessException)
+            {
+                // Nothing says what its contents are, so they are left out, each with why.
+            }
+        }
+
+        return changes;
+    }
+
+    /// <summary>The copies a run keeps by their digests alone, relative to its directory, as its records name them.</summary>
+    /// <param name="OfKeyStores">Each that is of a key store or a dotenv file.</param>
+    /// <param name="OfChanges">Each content of what an agent changed itself that a record names.</param>
+    private sealed record Copies(IReadOnlySet<string> OfKeyStores, IReadOnlySet<string> OfChanges);
 
     /// <summary>The run's agents, each with its record where it reads; none where they cannot be listed.</summary>
     private IReadOnlyList<AgentEntry> SafeAgents(OrchestratorLayout run)

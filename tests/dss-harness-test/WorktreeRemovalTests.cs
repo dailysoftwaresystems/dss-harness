@@ -1400,6 +1400,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     /// <summary>What a read of blobs' bytes answers instead, given the objects asked for and what git read; null keeps git's answer.</summary>
     public Func<IReadOnlyList<string>, IReadOnlyList<byte[]?>, IReadOnlyList<byte[]?>?>? AfterReadBlobs { get; init; }
 
+    /// <summary>Asked before each three-way merge with the path merged: a failure to raise instead, or <see langword="null"/> to merge.</summary>
+    public Func<string, HarnessException?>? MergeFailure { get; init; }
+
     /// <summary>Runs before each arbitrary git command, with its arguments.</summary>
     public Action<IReadOnlyList<string>>? BeforeRun { get; init; }
 
@@ -1592,12 +1595,19 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
             : Call(() => inner.ReadCheckedOutAsync(directory, path, staged, Token(cancellationToken)));
 
     public Task<GitTextMerge> MergeAsync(string directory, string path, IReadOnlyList<GitContent> versions, GitMergeNames names, CancellationToken cancellationToken = default)
-        => Call(() => inner.MergeAsync(directory, path, versions, names, Token(cancellationToken)));
+        => MergeFailure?.Invoke(path) is { } failure
+            ? Task.FromException<GitTextMerge>(failure)
+            : Call(() => inner.MergeAsync(directory, path, versions, names, Token(cancellationToken)));
 
     public Task<T> CheckedOutAsync<T>(string directory, string path, string blob, bool executable, Func<string, Task<T>> use, CancellationToken cancellationToken = default)
         => CheckedOutFailure?.Invoke(path, blob) is { } failure
             ? Task.FromException<T>(failure)
             : Call(() => inner.CheckedOutAsync(directory, path, blob, executable, use, Token(cancellationToken)));
+
+    public Task<T> CheckedOutTogetherAsync<T>(string directory, IReadOnlyList<(string Path, string Blob)> files, Func<string, Task<T>> use, CancellationToken cancellationToken = default)
+        => files.Select(file => CheckedOutFailure?.Invoke(file.Path, file.Blob)).FirstOrDefault(met => met is not null) is { } failure
+            ? Task.FromException<T>(failure)
+            : Call(() => inner.CheckedOutTogetherAsync(directory, files, use, Token(cancellationToken)));
 
     public Task<T> UnpackedAsync<T>(string directory, string blob, Func<string, Task<T>> use, CancellationToken cancellationToken = default)
         => Call(() => inner.UnpackedAsync(directory, blob, use, Token(cancellationToken)));

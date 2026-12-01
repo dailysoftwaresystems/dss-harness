@@ -2207,6 +2207,68 @@ public sealed class FlowPlanToldTests
     }
 
     /// <summary>
+    /// Work owed to a round says whose work item it carries on from the instance it joins it in, as work placed at once
+    /// does: work done again, or taken back, is that of the instance of its name that has ended; work the plan did not have
+    /// is its own though that one is named alike, a later update that changes it before the round opens included - and it
+    /// reads no account of that one. Taken back before it was built, nothing is left of it: what is taken back is the work
+    /// that has ended.
+    /// </summary>
+    /// <param name="first">What the first update does to "one", whose work has ended.</param>
+    /// <param name="second">What an update after it does to "one" before the round opens; null for none.</param>
+    /// <param name="carries">Whose work item the instance that joins the round carries on.</param>
+    [Theory]
+    [InlineData("added", null, "rounds.items+2[0]")]
+    [InlineData("added", "changed", "rounds.items+2[0]")]
+    [InlineData("changed", null, "rounds.items[0]")]
+    [InlineData("changed", "changed", "rounds.items[0]")]
+    [InlineData("added", "removed", "rounds.items[0]")]
+    public async Task WorkOwedToARound_SaysWhoseWorkItemItCarriesOn_AndANameSaysNoneOfIt(string first, string? second, string carries)
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(Ended().Replace("'{piece.kind}|{piece.changed}'", "'{piece.kind}|{piece.before}'", StringComparison.Ordinal));
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var planned = 0;
+        string asked;
+
+        static JsonNode? Doing(string kind)
+        {
+            var one = Item("one");
+            one["title"] = $"The one item, {kind}";
+            var scope = new JsonArray(Piece(kind, one.DeepClone(), $"the one item is {kind}"));
+            return kind == "removed" ? Concluded(scope, Item("two")) : Concluded(scope, one, Item("two"));
+        }
+
+        var runner = AddingThree([]).On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Doing(Interlocked.Increment(ref planned) == 1 ? first : second!)));
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
+
+            // The round runs and ends, and the audit after it asks: each amendment is given there.
+            _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            var audit = await UntilAskedAsync(coordinator, "anything else?");
+
+            foreach (var amended in new[] { first, second }.OfType<string>())
+            {
+                Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver($"the one item is {amended}", "amend-orchestrator-request", out var problem), problem ?? "taken");
+            }
+
+            Assert.True(coordinator.TryAnswer(audit.Id, "go", null, out _));
+            var end = await DriveAsync(coordinator);
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+            asked = coordinator.Questions.Single(question => question.Instance == "rounds.items+2[0].probe").Problem;
+        }
+
+        var joined = StepOf(harness, layout, "rounds.items+2[0]");
+        Assert.Equal((second is null ? "u1" : "u2", carries, null), (joined.PieceOf, joined.CarriesOn, joined.AgainOf));
+        Assert.Equal(carries, FlowItems.Of(harness.OrchestrationStore.ReadFlow(layout)).ItemOf("rounds.items+2[0].build"));
+        Assert.Equal(
+            [second ?? first, carries == joined.Instance ? string.Empty : $"the work item was carried by '{carries}'"],
+            asked.Split(';')[0].Split('|'));
+    }
+
+    /// <summary>
     /// A removed piece whose work item no instance carries withdraws the work an earlier update owes a round under that
     /// name: an update queued behind the one that added a round for "three" takes it back before that round opens, so
     /// no round builds it - never the item the plan took back - and, nothing owed the round any more, the round is taken

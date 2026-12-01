@@ -152,10 +152,69 @@ public sealed class VerifiedFileCopyTests
         Assert.Equal(["source.txt"], Directory.EnumerateFiles(temp.Path).Select(Path.GetFileName));
     }
 
+    /// <summary>
+    /// A file written anew is read a block at a time, never held whole, so its size is no limit; and it is given the bit it
+    /// is asked for before it is put in place.
+    /// </summary>
+    [Fact]
+    public async Task AFileWrittenAnew_IsNeverReadWhole_AndIsGivenItsBitBeforeItIsPutInPlace()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        byte[] contents = [.. Enumerable.Range(0, 300_000).Select(at => (byte)(at % 251))];
+        var source = temp.Combine("source.bin");
+        File.WriteAllBytes(source, contents);
+        var destination = temp.WriteFile("kept.bin", "what was there");
+        var fileSystem = new NothingHeldWhole(harness.FileSystem);
+        var permissions = Substitute.For<IFilePermissions>();
+        var given = new List<(bool Executable, bool InPlace)>();
+
+        permissions
+            .When(asked => asked.SetExecutable(Arg.Any<string>(), Arg.Any<bool>()))
+            .Do(call => given.Add((call.ArgAt<bool>(1), File.ReadAllText(destination) != "what was there")));
+
+        var written = await VerifiedFileCopy.RewriteAsync(fileSystem, permissions, source, destination, FileContentHash.Of(contents), executable: true, TestContext.Current.CancellationToken);
+
+        Assert.Equal(FileContent.Of(contents), written);
+        Assert.Equal(contents, File.ReadAllBytes(destination));
+        Assert.Equal([(true, false)], given);
+    }
+
+    /// <summary>A file written anew that does not read back as it was read is not put in place, and what was written is taken back.</summary>
+    [Fact]
+    public async Task AFileWrittenAnewThatDoesNotReadBackAsRead_IsNotPutInPlace_AndWhatWasWrittenIsTakenBack()
+    {
+        using var temp = new TempDirectory();
+        using var other = new TempDirectory();
+        var harness = new HarnessFactory();
+        var source = other.Combine("source.txt");
+        File.WriteAllBytes(source, Merged);
+        var destination = temp.WriteFile("kept.txt", "what was there");
+
+        var refusal = await Assert.ThrowsAsync<IOException>(() => VerifiedFileCopy.RewriteAsync(
+            new WritingOtherBytes(harness.FileSystem), harness.FilePermissions, source, destination, FileContentHash.Of(Merged), executable: false, TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            $"'{destination}' was written as 5 byte(s) with SHA-256 {FileContentHash.Of("other"u8)}, where it was given "
+            + $"{Merged.Length} with {FileContentHash.Of(Merged)}; what was written was not put in place.",
+            refusal.Message);
+        Assert.Equal("what was there", File.ReadAllText(destination));
+        Assert.Equal(["kept.txt"], Directory.EnumerateFiles(temp.Path).Select(Path.GetFileName));
+    }
+
     /// <summary>A file system that writes other bytes than it is given, as a disk that garbles a write would.</summary>
     private sealed class WritingOtherBytes(IFileSystem inner) : PassThroughFileSystem(inner)
     {
         public override Task WriteAllBytesAtomicAsync(string path, byte[] contents, CancellationToken cancellationToken = default)
             => base.WriteAllBytesAtomicAsync(path, "other"u8.ToArray(), cancellationToken);
+
+        public override void WriteAtomic(string path, Action<Stream> write) => base.WriteAtomic(path, into => into.Write("other"u8));
+    }
+
+    /// <summary>A file system that writes no bytes already in hand: what is written is made as it is written.</summary>
+    private sealed class NothingHeldWhole(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public override Task WriteAllBytesAtomicAsync(string path, byte[] contents, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException($"'{path}' was written from bytes held whole");
     }
 }

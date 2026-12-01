@@ -168,7 +168,8 @@ the command ended and why, the run's state and open questions, the command's own
 what was left out and why. It is rewritten whole at every end - done, failed, paused, stopped, refused before a run was
 reached or after, a failure the command caught - through a file beside it, so a resumed run's zip holds the whole run,
 and it is named in the text (`outputLogs: <file>`) and in `--json` (`records.outputLogs`). Links and junctions, never
-followed, key stores and dotenv files, the run's `temp/`, the codebase graph's caches and each agent's worktree are left
+followed, key stores and dotenv files - each copy of one the run keeps by its digest among them - each side of a change no
+readable record names, the run's `temp/`, the codebase graph's caches and each agent's worktree are left
 out, and every byte is held to the mask this command's own sessions kept the run's records through - the configuration's
 secrets the key slot answers, each web-search key a step was given in every form it is sent in, and each gh login token a
 step came to hold - never built again at the end, each secret masked as itself and as its UTF-8 and UTF-16 bytes. A
@@ -177,9 +178,10 @@ written, but a file it kept as it came - an agent's transcript, say - may hold a
 taken out of the configuration, for nothing derived from a secret is kept from one session to the next. Where no session
 of the command built a mask - an answer handed to an engine running elsewhere, a resume refused - every place the run's
 layout marks as holding files as they came is left out, each named: `logs/*/` (each agent's transcripts), `work/`,
-`plans/`, `inputs/`, `artifacts/`, `remote-workflows/`, each agent's `shared/`, `rows/`, `evidence/` and `sessions/`,
-and in each step's directory, each advice's, ask's and analysis's, the red legs' and CI jobs' `logs/`, a measure call's
-`logs/`, `handed/`, a side agent's `work/` and `sessions/`, and the continuation record in `tool-results/`. A path that
+`plans/`, `inputs/`, `artifacts/`, `remote-workflows/`, the `contents/` of `changes/` (both sides of what agents
+changed), each agent's `shared/`, `rows/`, `evidence/` and `sessions/`, and in each step's directory, each advice's,
+ask's and analysis's, the red legs' and CI jobs' `logs/`, a measure call's `logs/`, `handed/`, a side agent's `work/` and
+`sessions/`, and the continuation record in `tool-results/`. A path that
 is a directory, inside `.orchestrators/`, inside the repository's main checkout or one of its agents'
 trees where that tree does not ignore it - it would be
 handed to the run's agents as uncommitted state - or in a directory that cannot be made is refused (13) before anything
@@ -454,6 +456,8 @@ is enforced by tests that read the built command line itself. The
 .orchestrators/<o>/temp/<launch>/            ignored; every temporary directory a run's launch and its children keep, one directory a launch (its children's and Claude Code's own process's beside it), made with the launch, held for the run's life and never in the user's own places; taken away whole with the run's directory
 .orchestrators/<o>/artifacts/                ignored; the run's artifacts, made with the run and kept for its life: read and copied wherever they are asked for while it runs, and taken away with the run's directory
 .orchestrators/<o>/inputs/<input>/           ignored; the file one of the run's own file inputs named, copied as the run starts and kept for its life: what every step of every session reads for that input, whatever became of the file since, and every agent of the run reads; taken away with the run's directory
+.orchestrators/<o>/changes/<id>.json         ignored; what one fold, refresh or rebase of a run took of its agent's own change - each declaration and file, both sides of each file by their digests, what reached anything it took out, and each doubt - written before the entry of folds.json that names it and kept for the run's life
+.orchestrators/<o>/changes/contents/<sha256> ignored; the bytes of one side of a file an agent of a run changed itself, or of an anchor registry its rows change, each content once: what both trees held or the agent's own, never what a fold merged them to; written before the record that names it and kept for the run's life
 .orchestrators/<o>/.../<instance>/children/<session>.json ignored; in either kind of step, on Linux and macOS: a session a contained child of the step leads while it runs, or the process group a phase of its legs - a set-up's up line apart - its keepAwake command or what carries a leg to a host leads while anything is in it, ended by the next command over the orchestrator - and by stop-orchestrator --now - once its starter has gone, by one that runs outside it
 .orchestrators/<o>/asks/                     ignored; one directory for each call of ask-orchestrator and ask-orchestrator-status: the facts it was given, the files of its reporter's attempt, the conversations its client stores (sessions/) and ask.json; the engine never reads it
 .orchestrators/<o>/analysis/                 ignored; one directory for each call of analyze-orchestrator-report whose analyst ran: the report it read (report.json, the bytes its hash names), the files of its analyst's attempt (its stream), the conversations its client stores (sessions/), analysis.json - the analysis, each impact as the tool wrote it with its template beside it, or why it was refused, with the report's hash and what it cost - and analysis.md where an analysis was given; the engine never reads it
@@ -2704,7 +2708,9 @@ asks where
 none appeared, some are still running, or one ended neither green nor red; and the fold family - `fold`, `delete-agent`,
 `refresh` and `rebase` - which make their verb's dry run first, read what it stood, typed, and ask what it lacks - a
 consent, a path outside a fold's `within`, conflicting merges - with what it is about, a fold and a deletion applying
-only what it named, write each path a fold means to write to the run's ledger of its folds (`folds.json`) before the
+only what it named, keep what the agent changed itself - with both sides of each file, and nothing it was handed - before
+any of the four takes it (`changes/<id>.json`), so what a work item changed is told the same after it, what cannot be told
+a doubt and never nothing, write each path a fold means to write to the run's ledger of its folds (`folds.json`) before the
 verb and, before the fold lets go of the main tree's lock it wrote under, what it left - so a side-task's write made once
 it let go is never taken for the fold's, whatever comes after: the verb's answer, a throw, a crash, a stop. The one limit
 is a fold that dies inside its own hold, part way through its write: the next attempt reads what it left from the tree,

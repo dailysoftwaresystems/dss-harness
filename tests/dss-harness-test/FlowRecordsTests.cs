@@ -547,7 +547,8 @@ public sealed class FlowRecordsTests
     /// <summary>
     /// What a plan update did to an instance is held to its own rules in the instance's record: it was ended for an
     /// update by that update's id, and only an instance of the work-item group carries an update's piece or visits
-    /// another again - for a piece, by that instance's id.
+    /// another again - for a piece, by that instance's id - and says whose work item it carries on: that instance's, where
+    /// it visits one again.
     /// </summary>
     [Fact]
     public void WhatAPlanUpdateDidToAnInstance_IsHeldToItsOwnRules()
@@ -561,7 +562,18 @@ public sealed class FlowRecordsTests
         Assert.Equal("it carries a piece of 'x1', which is not an update's id", (group with { PieceOf = "x1" }).Problem());
         Assert.Equal("it carries a piece of a plan update, and only an instance of the work-item group does", (step with { PieceOf = "u1" }).Problem());
         Assert.Equal("it visits 'nowhere!' again, which is not an instance id", (group with { AgainOf = "nowhere!" }).Problem());
+        Assert.Equal("it visits itself again", (group with { AgainOf = group.Instance }).Problem());
         Assert.Equal("it visits an instance again for no piece of a plan update", (group with { PieceOf = null }).Problem());
+
+        var carries = group with { AgainOf = null, CarriesOn = "rounds.items[1]" };
+
+        Assert.Null(carries.Problem());
+        Assert.Null((carries with { CarriesOn = "rounds.items[0]" }).Problem());
+        Assert.Equal("it carries a piece of a plan update, and only an instance of the work-item group does", (step with { CarriesOn = "rounds.items[0]" }).Problem());
+        Assert.Equal("it carries on the work item of 'nowhere!', which is not an instance id", (carries with { CarriesOn = "nowhere!" }).Problem());
+        Assert.Equal("it says whose work item it carries on for no piece of a plan update", (carries with { PieceOf = null }).Problem());
+        Assert.Null((group with { CarriesOn = "rounds.items[0]" }).Problem());
+        Assert.Equal("it visits 'rounds.items[0]' again, and says it carries on the work item of 'rounds.items[1]'", (group with { CarriesOn = "rounds.items[1]" }).Problem());
     }
 
     /// <summary>

@@ -238,7 +238,7 @@ public sealed class CommitStepTests
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var ledger = Ledger(kit);
-        var id = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Deleted = ["b.txt"] }, Token);
+        var id = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Deleted = ["b.txt"] }, FlowOwnChanges.None, Token);
         File.Delete(Path.Combine(kit.Main, "b.txt"));
         await OrchestrationKit.WrittenAsync(ledger, kit.Layout, kit.Main, id);
         ledger.Settle(kit.Layout, id, HarnessExit.Success);
@@ -260,7 +260,7 @@ public sealed class CommitStepTests
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var ledger = Ledger(kit);
-        var id = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Deleted = ["b.txt"] }, Token);
+        var id = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Deleted = ["b.txt"] }, FlowOwnChanges.None, Token);
         File.Delete(Path.Combine(kit.Main, "b.txt"));
         await OrchestrationKit.WrittenAsync(ledger, kit.Layout, kit.Main, id);
         ledger.Settle(kit.Layout, id, HarnessExit.Success);
@@ -702,7 +702,7 @@ public sealed class CommitStepTests
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        _ = await Ledger(kit).IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, Token);
+        _ = await Ledger(kit).IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, FlowOwnChanges.None, Token);
 
         var refused = await Runner(kit).RunAsync(Run(kit, Step(), "fold"), Token);
 
@@ -1239,7 +1239,7 @@ public sealed class CommitStepTests
     {
         var ledger = Ledger(kit);
         var planned = new AgentPlanned([], [], [], [], null) { Written = [.. writes.Select(write => write.Path)] };
-        var id = await ledger.IntendAsync(kit.Layout, kit.Main, instance, 1, "fold", "a1", planned, Token);
+        var id = await ledger.IntendAsync(kit.Layout, kit.Main, instance, 1, "fold", "a1", planned, FlowOwnChanges.None, Token);
 
         foreach (var (path, text) in writes)
         {

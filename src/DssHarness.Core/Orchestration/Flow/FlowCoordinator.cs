@@ -3832,9 +3832,10 @@ public sealed class FlowCoordinator
 
     /// <summary>
     /// The instance of the work-item group that carries the work item named <paramref name="name"/>: the newest item
-    /// scope of the work-item group, over every round, whose item has that name; null where none does.
+    /// scope of the work-item group, over every round, whose item has that name - never <paramref name="but"/>; null where
+    /// none does.
     /// </summary>
-    private Scope? ItemInstanceNamed(string name)
+    private Scope? ItemInstanceNamed(string name, Scope? but = null)
     {
         if (_definition.Amend is not { } amend)
         {
@@ -3845,7 +3846,7 @@ public sealed class FlowCoordinator
 
         foreach (var round in _created.Where(group => group.Step.IsGroup && group.Path == groupPath).Reverse())
         {
-            if (round.Children.LastOrDefault(item => string.Equals(ItemNameOf(item), name, StringComparison.Ordinal)) is { } found)
+            if (round.Children.LastOrDefault(item => !ReferenceEquals(item, but) && string.Equals(ItemNameOf(item), name, StringComparison.Ordinal)) is { } found)
             {
                 return found;
             }
@@ -3861,6 +3862,15 @@ public sealed class FlowCoordinator
     /// <summary>Whether the instance of the work-item group <paramref name="item"/> is of has ended: its own group instance has.</summary>
     private static bool ItemEnded(Scope item)
         => item.GroupInstance is { State: FlowInstanceState.Done or FlowInstanceState.Failed or FlowInstanceState.Skipped or FlowInstanceState.Stopped };
+
+    /// <summary>
+    /// Whether <paramref name="piece"/> makes one more work item though <paramref name="item"/> carries one of its name:
+    /// where that one has ended, and, for work the plan did not have, where its work is over (<see cref="ScopeEnded"/>) -
+    /// its own group instance ends only with its round, and such work is no more that one's while the round goes on than
+    /// once it has ended.
+    /// </summary>
+    private bool OneMoreItem(Scope item, FlowUpdatePiece piece)
+        => ItemEnded(item) || (piece.Kind == FlowUpdatePieceKinds.Added && ScopeEnded(item));
 
     /// <summary>
     /// The work items <paramref name="round"/>, an instance of the work-item group, holds as the plan now has them: for
@@ -5805,7 +5815,8 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
-    /// Places each piece of an update whose plan stands: <c>added</c> one more work item of the work-item group, and
+    /// Places each piece of an update whose plan stands: <c>added</c> one more work item of the work-item group, though
+    /// one whose work is over is named alike - named as one whose is not, against that one, as a changed one - and
     /// <c>changed</c> and <c>removed</c> against the instance that carries their work item - given the piece's item in
     /// the place of its own where it waits, brought to rest and visited again in its place with its agent where it has
     /// begun, one more work item of the group where it has ended - and nothing where nothing was built: a
@@ -5860,11 +5871,11 @@ public sealed class FlowCoordinator
                 continue;
             }
 
-            if (instance is null || ItemEnded(instance))
+            if (instance is null || OneMoreItem(instance, piece))
             {
                 // Nothing was built, or what was built has ended: the piece makes one more work item of the group, of
                 // its own kind - and where the round has ended, it is owed to the loop's next iteration.
-                placed.Add(NewItemOf(update, piece));
+                placed.Add(NewItemOf(update, piece, instance));
                 continue;
             }
 
@@ -5882,9 +5893,7 @@ public sealed class FlowCoordinator
                 // rest, and never runs it again; and a crash before it leaves the piece unplaced, which that session
                 // places, never a placement half made that nothing reads as begun.
                 instance.EndingFor = (update.Id, piece);
-                instance.WorkItemKind = piece.Kind;
-                instance.Piece = piece;
-                instance.PieceOf = update.Id;
+                Give(instance, update.Id, piece, piece.Kind);
                 instance.GroupInstance!.EndedFor = update.Id;
                 Record(
                     FlowChangeKind.Step,
@@ -5901,9 +5910,7 @@ public sealed class FlowCoordinator
 
                 // The instance's record names the update that withdrew it, before anything of it ends, so a session
                 // that takes the update up again finds it placed.
-                instance.WorkItemKind = piece.Kind;
-                instance.Piece = piece;
-                instance.PieceOf = update.Id;
+                Give(instance, update.Id, piece, piece.Kind);
 
                 foreach (var member in instance.Members.Values.Where(member => member.State is FlowInstanceState.NotStarted or FlowInstanceState.Paused).ToList())
                 {
@@ -5928,9 +5935,7 @@ public sealed class FlowCoordinator
             // It waits: it is given the piece's item in the place of its own, and runs as it would have.
             var was = ItemNameOf(instance);
             instance.Item = FlowValue.Of(piece.Item!.DeepClone());
-            instance.WorkItemKind = FlowUpdatePieceKinds.Changed;
-            instance.Piece = piece;
-            instance.PieceOf = update.Id;
+            Give(instance, update.Id, piece, FlowUpdatePieceKinds.Changed);
 
             foreach (var member in instance.Members.Values.Where(member => member.StartedAt is null))
             {
@@ -6245,13 +6250,48 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
+    /// Gives <paramref name="item"/>, an instance of the work-item group, the piece of a plan update it carries: the one
+    /// owner of what that makes of it. The first it is given settles whose work item it carries on, and no later one changes
+    /// that: that of <paramref name="from"/>, where it was made for the piece to go on from that instance, and its own
+    /// otherwise. A name says none of it: work the plan did not have is another work item, though one whose work is over is
+    /// named alike.
+    /// </summary>
+    /// <param name="item">The item scope.</param>
+    /// <param name="update">The update whose piece it is, by its id.</param>
+    /// <param name="piece">The piece.</param>
+    /// <param name="kind">The kind its work item is of from here on.</param>
+    /// <param name="from">For one made for the piece: the instance it visits again, or whose work it does again or takes back; null for work of its own, and for one that was there.</param>
+    private static void Give(Scope item, string update, FlowUpdatePiece piece, string kind, Scope? from = null)
+    {
+        if (item.PieceOf is null)
+        {
+            item.CarriesOn = from ?? item;
+        }
+
+        item.WorkItemKind = kind;
+        item.Piece = piece;
+        item.PieceOf = update;
+    }
+
+    /// <summary>
+    /// The instance a work item made for pieces of plan updates takes its work from, <paramref name="earlier"/> being the
+    /// newest there is of its name: that one's, where the newest piece takes work back, or every piece does again work the
+    /// plan had; none where one of them is work the plan did not have, which those after it change.
+    /// </summary>
+    /// <param name="pieces">The pieces, in the order of their updates: at least one.</param>
+    /// <param name="earlier">The newest instance of the work item's name there is; null where there is none.</param>
+    private static Scope? WorkTakenFrom(IReadOnlyList<FlowUpdatePiece> pieces, Scope? earlier)
+        => pieces[^1].Kind == FlowUpdatePieceKinds.Removed || pieces.All(piece => piece.Kind != FlowUpdatePieceKinds.Added) ? earlier : null;
+
+    /// <summary>
     /// One more work item of the work-item group, of <paramref name="piece"/>'s kind: made at once in the round in
     /// progress, and owed to the check that opens the round where none has begun - or to the loop's next iteration
     /// where the round has ended, for whatever carries the work there. The piece as it was placed.
     /// </summary>
     /// <param name="update">The update whose plan stands.</param>
     /// <param name="piece">The piece that makes the work item.</param>
-    private FlowUpdatePiece NewItemOf(FlowUpdateEntry update, FlowUpdatePiece piece)
+    /// <param name="earlier">The newest instance of the piece's work item's name there is, whose work is over; null where there is none.</param>
+    private FlowUpdatePiece NewItemOf(FlowUpdateEntry update, FlowUpdatePiece piece, Scope? earlier)
     {
         var round = CurrentRound();
 
@@ -6275,9 +6315,7 @@ public sealed class FlowCoordinator
         }
 
         var item = NewScope($"{round.Id}[{round.Children.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)}]", round.Path, round.DeclaredScope!, round.Step, FlowValue.Of(piece.Item!.DeepClone()), round.Children.Count, null, round);
-        item.WorkItemKind = piece.Kind;
-        item.Piece = piece;
-        item.PieceOf = update.Id;
+        Give(item, update.Id, piece, piece.Kind, WorkTakenFrom([piece], earlier));
         round.Children.Add(item);
         _ = Create(item, round.Step, FlowInstanceState.Running, item.Id);
 
@@ -6594,10 +6632,8 @@ public sealed class FlowCoordinator
             if (again is null)
             {
                 again = NewScope($"{round.Id}[{round.Children.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)}]", round.Path, round.DeclaredScope!, round.Step, FlowValue.Of(piece.Item!.DeepClone()), round.Children.Count, null, round);
-                again.WorkItemKind = piece.Kind;
-                again.Piece = piece;
-                again.PieceOf = update;
                 again.AgainOf = item;
+                Give(again, update, piece, piece.Kind, item);
                 round.Children.Add(again);
                 _ = Create(again, round.Step, FlowInstanceState.Running, again.Id);
 
@@ -7262,9 +7298,7 @@ public sealed class FlowCoordinator
                     // The work item a piece of a plan update was owed has joined the round: the instance is of the
                     // piece's kind from its first record, which names the update, and the entry says where the piece
                     // was placed - it is owed no longer.
-                    item.WorkItemKind = owed.Piece.Kind;
-                    item.Piece = owed.Piece;
-                    item.PieceOf = owed.Id;
+                    Give(item, owed.Id, owed.Piece, owed.Piece.Kind, WorkTakenFrom([.. owing.Select(held => held.Piece)], ItemInstanceNamed(owed.Piece.ItemName()!, item)));
                 }
 
                 _ = Create(item, declaration, FlowInstanceState.Running, item.Id);
@@ -15661,10 +15695,13 @@ public sealed class FlowCoordinator
     /// <param name="scope">The item scope of the work-item group the piece carries out.</param>
     private string BeforeOf(Scope scope)
     {
+        // What it visits again, or what its work was taken from - none where it is its own, whatever is named alike. Only a
+        // record of a release that kept neither leaves it to the name.
         var before = scope.AgainOf
-            ?? _scopes.LastOrDefault(other => !ReferenceEquals(other, scope)
-                && string.Equals(ItemNameOf(other), ItemNameOf(scope), StringComparison.Ordinal)
-                && other.GroupPath == scope.GroupPath);
+            ?? (scope.CarriesOn is { } from ? (ReferenceEquals(from, scope) ? null : from)
+                : FlowWorkItems.KeyOf(scope.GroupPath, ItemNameOf(scope)) is { } item
+                    ? _scopes.LastOrDefault(other => !ReferenceEquals(other, scope) && FlowWorkItems.KeyOf(other.GroupPath, ItemNameOf(other)) == item)
+                    : null);
         var again = scope.AgainOf is not null;
         scope = before ?? scope;
 
@@ -16365,7 +16402,8 @@ public sealed class FlowCoordinator
             // opened; else the round the run reached, where it has one - and the names of the work items the plan had,
             // which a piece that changes or withdraws one names, those of that list among them; the names every instance
             // of the work-item group carries, over every round, which no work item a round builds or an added piece
-            // makes may take, for the run knows a work item by its name alone; the names of the work items an opened round
+            // makes may take, for a piece finds its work item by name and the item's tests are kept under it - its name
+            // never says which item an instance carries (FlowItems); the names of the work items an opened round
             // holds that nothing owed is to build again, which the rules that read the main tree as it now is pass over;
             // and, where this check opens the round, the items updates owe it, which join its own as one list, and whether
             // the round carries them alone.
@@ -17259,7 +17297,8 @@ public sealed class FlowCoordinator
             instance.RecoveryThread,
             instance.RaisedByAttempt == 0 ? null : instance.RaisedByAttempt,
             instance.Reruns is { } reruns ? [.. reruns] : null,
-            instance.Retried ? true : null);
+            instance.Retried ? true : null,
+            instance.ScopeOf?.CarriesOn?.Id);
     }
 
     /// <summary>
@@ -17929,6 +17968,7 @@ public sealed class FlowCoordinator
                 item.Piece = piece;
                 item.WorkItemKind = piece?.Kind ?? FlowUpdatePieceKinds.Added;
                 item.AgainOf = record.AgainOf is { } again ? _instances.GetValueOrDefault(again)?.ScopeOf : null;
+                item.CarriesOn = record.CarriesOn is { } from ? _instances.GetValueOrDefault(from)?.ScopeOf : null;
 
                 if (item.GroupInstance is { EndedFor: { } ending, State: FlowInstanceState.Running or FlowInstanceState.Paused } && piece is not null)
                 {
@@ -18728,6 +18768,13 @@ internal sealed class Scope(
 
     /// <summary>The scope this one visits again, where a piece of a plan update ended it to have its work done again; null otherwise.</summary>
     internal Scope? AgainOf;
+
+    /// <summary>
+    /// Whose work item this scope's is, as the first piece it was given settled it: its own, or that of the scope it visits
+    /// again (<see cref="AgainOf"/>), or a redo or an undo started from. Null where it carries no piece, and where a release
+    /// that kept none of it made its record.
+    /// </summary>
+    internal Scope? CarriesOn;
 
     /// <summary>The instance this scope is: a block's own, or one item's or one iteration's; null at the top and before a loop's scope instance is made.</summary>
     public FlowInstance? GroupInstance { get; set; }

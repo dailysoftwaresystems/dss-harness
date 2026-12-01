@@ -144,9 +144,9 @@ public sealed record FlowEvent(
 /// <param name="EndedByQuestion">The kind of the question whose <c>fail</c> answer ended this step, where one did.</param>
 /// <param name="Agent">The agent the step works in - as its <c>in</c> or <c>of</c> names, made by its create-agent - where it names one.</param>
 /// <param name="Made">
-/// The agent a create-agent step makes: named by the engine and written here, with <paramref name="Model"/>, before
-/// anything makes it, so the step run again asks for the same agent; null for every other step, and for one whose name
-/// is spent.
+/// The agent the step makes - a create-agent step's, or the read-only one of its own a reason step works in: named by the
+/// engine and written here, with <paramref name="Model"/>, before anything makes it, so the step run again asks for the
+/// same agent; null for a step that makes none, and for one whose name is spent.
 /// </param>
 /// <param name="Question">The id of the question the step asks and no answer has come for; null where none is open.</param>
 /// <param name="Handoff">The handoff a stop left, where one was written: who wrote it and why.</param>
@@ -282,6 +282,14 @@ public sealed record FlowEvent(
 /// the visit is still its scope's newest draws its new visit, which the schedule had not drawn yet. Null for every other
 /// record.
 /// </param>
+/// <param name="CarriesOn">
+/// An instance of the work-item group's own record: whose work item it carries on, settled by the first piece of a plan
+/// update it was given - its own, by its own id, where it was there before that piece or was made for work the plan did
+/// not have, whatever else is named so; or, by its id, that of the instance it visits again
+/// (<paramref name="AgainOf"/>), or that a redo or an undo started from. Null where it carries no piece, and in a record
+/// of a release that kept none of it, which visited one again for work the plan did not have too: there, whether the two
+/// are one work item is not known, nor whether two of one name are.
+/// </param>
 public sealed record FlowStepRecord(
     string Instance,
     string Step,
@@ -340,7 +348,8 @@ public sealed record FlowStepRecord(
     FlowRecoveryThread? Thread = null,
     int? RaisedByAttempt = null,
     IReadOnlyList<string>? Reruns = null,
-    bool? Retried = null)
+    bool? Retried = null,
+    string? CarriesOn = null)
 {
     /// <summary>Where a failure can leave the run, as the record names each of <see cref="FlowFailure"/>'s values.</summary>
     public static readonly IReadOnlyList<string> Failures = [.. Enum.GetValues<FlowFailure>().Select(NameOf)];
@@ -386,9 +395,13 @@ public sealed record FlowStepRecord(
             : Told?.Any(told => !FlowUpdateIds.IsId(told.Update) || string.IsNullOrWhiteSpace(told.How)) == true ? "one it was told holds no update or no way it reached it"
             : EndedFor is not null && !FlowUpdateIds.IsId(EndedFor) ? $"it was ended for '{EndedFor}', which is not an update's id"
             : PieceOf is not null && !FlowUpdateIds.IsId(PieceOf) ? $"it carries a piece of '{PieceOf}', which is not an update's id"
-            : (PieceOf is not null || AgainOf is not null) && !Group ? "it carries a piece of a plan update, and only an instance of the work-item group does"
+            : (PieceOf ?? AgainOf ?? CarriesOn) is not null && !Group ? "it carries a piece of a plan update, and only an instance of the work-item group does"
             : AgainOf is not null && !FlowInstanceId.IsWellFormed(AgainOf) ? $"it visits '{AgainOf}' again, which is not an instance id"
+            : AgainOf is not null && AgainOf == Instance ? "it visits itself again"
             : AgainOf is not null && PieceOf is null ? "it visits an instance again for no piece of a plan update"
+            : CarriesOn is not null && !FlowInstanceId.IsWellFormed(CarriesOn) ? $"it carries on the work item of '{CarriesOn}', which is not an instance id"
+            : CarriesOn is not null && PieceOf is null ? "it says whose work item it carries on for no piece of a plan update"
+            : CarriesOn is not null && AgainOf is not null && CarriesOn != AgainOf ? $"it visits '{AgainOf}' again, and says it carries on the work item of '{CarriesOn}'"
             : Handoff?.Problem() is { } handoff ? $"its handoff: {handoff}"
             : Targets?.FirstOrDefault(target => target.Problem() is not null) is { } target ? $"its target '{target.Agent}': {target.Problem()}"
             : Targets?.GroupBy(target => target.Agent, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1) is { } twice ? $"it names target '{twice.Key}' twice"
@@ -1703,7 +1716,7 @@ public sealed record FlowStartsStanding(DateTimeOffset At, FlowPauseRequest? Pau
 /// <param name="Failure">Where this step's failure left the run; null for every other ending.</param>
 /// <param name="EndedByQuestion">The kind of the question whose fail answer ended this step, where one did.</param>
 /// <param name="Agent">The agent the step works in, where it names one with in or of.</param>
-/// <param name="Made">The agent a create-agent step makes, as the engine named it; null for every other step.</param>
+/// <param name="Made">The agent the step makes, as the engine named it (<see cref="FlowStepRecord.Made"/>); null for a step that makes none.</param>
 /// <param name="Question">The id of the question the step asks and no answer has come for; null where none is open.</param>
 /// <param name="Handoff">The handoff a stop left, where one was written: its text, who wrote it and why.</param>
 /// <param name="Output">The step's output; null where it wrote none.</param>
@@ -1745,6 +1758,7 @@ public sealed record FlowStartsStanding(DateTimeOffset At, FlowPauseRequest? Pau
 /// <param name="RaisedByAttempt">A handler's visit: the attempt of its source whose ending raised it (<see cref="FlowStepRecord.RaisedByAttempt"/>); null for every other.</param>
 /// <param name="Reruns">A visit of the recovery that ended done: what it sent the run back to, each decided once (<see cref="FlowStepRecord.Reruns"/>); null for every other.</param>
 /// <param name="Retried">A group's visit that failed: its retry the schedule opens (<see cref="FlowStepRecord.Retried"/>); null for every other.</param>
+/// <param name="CarriesOn">An instance of the work-item group's that carries a piece: the instance whose work item it carries on (<see cref="FlowStepRecord.CarriesOn"/>); null otherwise.</param>
 public sealed record FlowSnapshotStep(
     string Instance,
     string Step,
@@ -1803,4 +1817,5 @@ public sealed record FlowSnapshotStep(
     FlowRecoveryThread? Thread = null,
     int? RaisedByAttempt = null,
     IReadOnlyList<string>? Reruns = null,
-    bool? Retried = null);
+    bool? Retried = null,
+    string? CarriesOn = null);

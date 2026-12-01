@@ -69,6 +69,16 @@ public static class FlowWorkItems
             : null;
 
     /// <summary>
+    /// What a work item is named by: its group, over all of the group's rounds, and its name; null for an item with no
+    /// name. It is no identity, for work a plan update adds may be named as an item that ended was: whose work item an
+    /// instance that carries a piece of an update carries is what its record says (<see cref="FlowStepRecord.CarriesOn"/>).
+    /// Only where an earlier release kept none of that is one named alike all there is to go by.
+    /// </summary>
+    /// <param name="group">The path of the group's declaration.</param>
+    /// <param name="name">The item's name (<see cref="NameOf"/>).</param>
+    public static (string Group, string Name)? KeyOf(string group, string? name) => name is null ? null : (group, name);
+
+    /// <summary>
     /// The ids of the issues whose fix the work item <paramref name="item"/> needs, as its <c>needs</c> names them - each
     /// as <c>{run.preExisting}</c> words an issue, each once, in its order; none where it names none. The one reading of
     /// the member, which the plan's check holds to the issues the recovery takes - being fixed or fixed, or joined to one

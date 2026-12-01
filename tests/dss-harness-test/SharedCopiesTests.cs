@@ -142,12 +142,12 @@ public sealed class SharedCopiesTests
 
         var found = await copies.FindAsync(digest, Token);
 
-        Assert.Equal(new SharedCopy(layout.SharedFile("ag", digest), Holds: true), found);
+        Assert.Equal(new KeptContent(layout.SharedFile("ag", digest), Holds: true), found);
         Assert.Equal("shared\n", File.ReadAllText(found!.File));
 
         File.WriteAllText(found.File, "damaged\n");
 
-        Assert.Equal(new SharedCopy(layout.SharedFile("ag", digest), Holds: false), await copies.FindAsync(digest, Token));
+        Assert.Equal(new KeptContent(layout.SharedFile("ag", digest), Holds: false), await copies.FindAsync(digest, Token));
     }
 
     /// <summary>A copy is never kept that is not the bytes recorded: a file that holds other bytes than the digest names is not kept, and why is said.</summary>
@@ -690,10 +690,10 @@ public sealed class SharedCopiesTests
             base.CopyFile(source, destination, overwrite);
         }
 
-        public override Task WriteAllBytesAtomicAsync(string path, byte[] contents, CancellationToken cancellationToken = default)
+        public override void WriteAtomic(string path, Action<Stream> write)
         {
             Refuse(path);
-            return base.WriteAllBytesAtomicAsync(path, contents, cancellationToken);
+            base.WriteAtomic(path, write);
         }
 
         private void Refuse(string destination)

@@ -77,6 +77,14 @@ public sealed record FoldPlan
     /// </summary>
     public required IReadOnlyDictionary<string, string?> MainContent { get; init; }
 
+    /// <summary>
+    /// The agent's own change of every path: each the fold weighs but what the agent was handed and left as it was,
+    /// whatever the fold does with it - written, removed, merged, already in the main tree, handed back, left out or
+    /// refused - with the sides it is told from. What a work item changed is told by this and by no rule of its own
+    /// (<see cref="Flow.ItemChanges"/>).
+    /// </summary>
+    internal IReadOnlyList<AgentOwnPath> Own { get; init; } = [];
+
     /// <summary>Whether nothing is left to write, merge, delete, hand or refuse: what deleting an agent requires once its fold is in.</summary>
     public bool NothingLeft => Written.Count == 0 && Merged.Count == 0 && Deleted.Count == 0 && Handed.Count == 0 && Refusals.Count == 0;
 }
@@ -484,6 +492,49 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             ? await answers.MovedFromBaseAsync().ConfigureAwait(false)
             : new HashSet<string>(StringComparer.Ordinal);
 
+        // What the agent changed itself, told before anything below decides what becomes of it: a path it conflicts at, one
+        // the main tree holds already and one settled by hand are its change as one the fold writes is.
+        var linked = await OwnLinkedAsync([.. looks.Where(look => look.Link is not null)], roots, baseCommit, spellings, shared, answers, cancellationToken).ConfigureAwait(false);
+
+        AgentOwnPath Own(Look look)
+        {
+            var path = look.Path;
+            var baseline = shared.Of(path);
+            (GitEntry Entry, string Spelling)? based = atBase.TryGetValue(path, out var found) ? found : null;
+
+            if (look.Agent.Kind == Kind.Directory)
+            {
+                return AgentOwnPath.NotRead(path, $"it is {AgentDirectory}");
+            }
+
+            if (spellings.ContainsKey(path))
+            {
+                return AgentOwnPath.NotRead(path, "the agent renamed it in case alone, and its worktree finds it by either name");
+            }
+
+            if (NoSide(based, path, baseCommit) is { } none)
+            {
+                return AgentOwnPath.NotRead(path, none);
+            }
+
+            var before = AncestorOf(baseline, based?.Entry);
+            var moved = baseline is { } kept ? look.Main != kept : Since.Of(baseBlobs[path], HoldsAt(main, look), mainMoved.Contains(path)) is not null;
+
+            return new AgentOwnPath(path, before, look.Agent.File)
+            {
+                MainMoved = moved,
+                Main = moved ? look.Main.File : null,
+                Untold = before is TwoChangeAncestor.Committed { Link: true } ? $"the agent's base {OrchestrationReports.Base(baseCommit)} holds a symbolic link there" : null,
+            };
+        }
+
+        List<AgentOwnPath> own =
+        [
+            .. looks
+                .Select(look => look.Link is not null ? linked.GetValueOrDefault(look.Path) : AsShared(shared.Of(look.Path), look.Agent) ? null : Own(look))
+                .OfType<AgentOwnPath>(),
+        ];
+
         var written = new List<string>();
         var deleted = new List<string>();
         var agentContent = new Dictionary<string, FileIdentity?>(StringComparer.Ordinal);
@@ -540,7 +591,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             // What it shares and still holds as both trees held it is not its work, whatever the main tree did since - but
             // settled by hand, what the main tree did since is the reconciliation, handed below; where the main tree holds it
             // as both did, it is let stand, so the line that ran once runs again.
-            if (baseline is { } kept && look.Agent == kept && (!isSettled || look.Main == kept))
+            if (AsShared(baseline, look.Agent) && (!isSettled || look.Main == baseline))
             {
                 inherited.Add(path);
                 continue;
@@ -846,8 +897,150 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             Seeded = seed.Weighed.ToHashSet(StringComparer.Ordinal),
             AgentContent = agentContent,
             MainContent = mainContent,
+            Own = own,
         };
     }
+
+    /// <summary>
+    /// Whether the agent shares a path, as <paramref name="baseline"/> says, and still holds it as both trees held it: work
+    /// it was handed, or folded, and left as it was - never its own, whatever the main tree did there since. The one rule of
+    /// what is not its work, which a fold leaves out and <see cref="FoldPlan.Own"/> is told without.
+    /// </summary>
+    /// <param name="baseline">What both held when the agent was last handed it or folded; null where it shares nothing there.</param>
+    /// <param name="agent">What its worktree holds there.</param>
+    private static bool AsShared(Side? baseline, Side agent) => baseline is { } kept && agent == kept;
+
+    /// <summary>
+    /// Why what the agent's base holds at a path is no side of a change there, to follow the path: it is a submodule's, or a
+    /// file spelt otherwise. Null where it is one, and where the base holds no file there - a directory, however it is
+    /// spelt, holds none at its own path, each of its files a path of its own.
+    /// </summary>
+    /// <param name="based">The base's entry, with how it is spelt there; null where it holds none.</param>
+    /// <param name="path">The path, as the agent spells it.</param>
+    /// <param name="baseCommit">The base.</param>
+    private static string? NoSide((GitEntry Entry, string Spelling)? based, string path, string baseCommit)
+        => based is not { } held ? null
+            : held.Entry.IsSubmodule ? $"the agent's base {OrchestrationReports.Base(baseCommit)} holds a submodule there"
+            : held.Entry.IsBlob && held.Spelling != path
+                ? $"the agent's base {OrchestrationReports.Base(baseCommit)} holds it as '{held.Spelling}', which the main tree finds by either name"
+            : null;
+
+    /// <summary>
+    /// What the agent changed itself among <paramref name="looks"/> - paths a link is at, or on the way to, in either tree -
+    /// by its path: told from its own worktree, whatever the main tree holds there. A link the agent holds there is its side
+    /// as the link, never what it leads to, and a file there is its side as any is; a path its worktree reaches through a
+    /// link, or that is not read, has none. One it still holds as both trees held it (<see cref="AsShared"/>) is left out.
+    /// </summary>
+    /// <param name="looks">What was found at each path.</param>
+    /// <param name="roots">Both trees' roots.</param>
+    /// <param name="baseCommit">The commit the agent's worktree was made from.</param>
+    /// <param name="spellings">How each tree spells a file the agent renamed in case alone, by its paths.</param>
+    /// <param name="shared">What the agent shares with the main tree.</param>
+    /// <param name="answers">What git answers of the main tree in this measuring.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    private async Task<IReadOnlyDictionary<string, AgentOwnPath>> OwnLinkedAsync(
+        IReadOnlyList<Look> looks,
+        Roots roots,
+        string baseCommit,
+        IReadOnlyDictionary<string, Spellings> spellings,
+        Baselines shared,
+        MainTreeAnswers answers,
+        CancellationToken cancellationToken)
+    {
+        var own = new Dictionary<string, AgentOwnPath>(StringComparer.Ordinal);
+        var read = new List<(Look Look, Alone Agent, string Untold)>();
+
+        foreach (var look in looks)
+        {
+            var untold = $"it is reached through a symbolic link or junction in {look.Link}";
+
+            if (spellings.ContainsKey(look.Path) || await AloneAsync(roots.Agent, look.Path, cancellationToken).ConfigureAwait(false) is not { Side.Kind: not Kind.Directory } agent)
+            {
+                own[look.Path] = AgentOwnPath.NotRead(look.Path, untold);
+            }
+            else if (agent.Link is not null || !AsShared(shared.Of(look.Path), agent.Side))
+            {
+                read.Add((look, agent, untold));
+            }
+        }
+
+        var unshared = read.Select(one => one.Look.Path).Where(path => shared.Of(path) is null).ToList();
+        var atBase = await answers.BaseAsync(unshared).ConfigureAwait(false);
+        IReadOnlySet<string> mainMoved = unshared.Count > 0
+            ? await answers.MovedFromBaseAsync().ConfigureAwait(false)
+            : new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var (look, agent, untold) in read)
+        {
+            var path = look.Path;
+            var baseline = shared.Of(path);
+            (GitEntry Entry, string Spelling)? based = atBase.TryGetValue(path, out var found) ? found : null;
+
+            if (NoSide(based, path, baseCommit) is { } none)
+            {
+                own[path] = AgentOwnPath.NotRead(path, none);
+                continue;
+            }
+
+            // A link in the main tree, and what is not read there, is something it holds that nothing is known to share.
+            var main = await AloneAsync(roots.Main, path, cancellationToken).ConfigureAwait(false);
+            var moved = baseline is { } kept
+                ? main is not { Link: null } || main.Side != kept
+                : Since.Of(
+                    based?.Entry is { IsBlob: true } blob ? blob.ObjectId : null,
+                    main is { Link: null, Side.Kind: not Kind.File } ? Holds.Nothing : Holds.File,
+                    mainMoved.Contains(path)) is not null;
+
+            own[path] = new AgentOwnPath(path, AncestorOf(baseline, based?.Entry), agent.Side.File) { Link = agent.Link, MainMoved = moved, Untold = untold };
+        }
+
+        return own;
+    }
+
+    /// <summary>
+    /// What the tree at <paramref name="root"/> holds at <paramref name="path"/>, whatever the other tree holds there, a link
+    /// as the link and never as what it leads to; null where it is reached through a link above it, or is not read.
+    /// </summary>
+    /// <param name="root">The tree.</param>
+    /// <param name="path">The path, relative to the tree.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    private async Task<Alone?> AloneAsync(string root, string path, CancellationToken cancellationToken)
+    {
+        var place = Path.Combine(root, path);
+
+        try
+        {
+            if (UnfollowedFiles.LinkOnTheWay(_fileSystem, root, place, itself: false) is not null)
+            {
+                return null;
+            }
+
+            if (_fileSystem.SymbolicLinkTarget(place) is not { } target)
+            {
+                return new Alone(await SideAsync(place, cancellationToken).ConfigureAwait(false), null);
+            }
+
+            // git stores a target as the link names it, its separators its own on Windows; one that is no UTF-8 was not read
+            // as it is.
+            return target.Contains('\ufffd', StringComparison.Ordinal) ? null
+                : new Alone(default, _platform.Current == PlatformId.Windows ? target.Replace('\\', '/') : target);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// What both trees held at a path: what <paramref name="baseline"/> says they share there, or where they share nothing
+    /// the file <paramref name="based"/> holds; null where neither held a file.
+    /// </summary>
+    /// <param name="baseline">What both held when the agent was last handed it or folded; null where it shares nothing there.</param>
+    /// <param name="based">The agent's base's entry there; null where it holds none.</param>
+    private TwoChangeAncestor? AncestorOf(Side? baseline, GitEntry? based)
+        => baseline is { } shared ? shared.File is { } held ? new TwoChangeAncestor.Shared(held.Digest, held.Executable) : null
+            : based is { IsBlob: true } entry ? new TwoChangeAncestor.Committed(entry.ObjectId, Bit(entry), entry.IsLink)
+            : null;
 
     /// <summary>
     /// Judges the arm registry merged by arm among <paramref name="weighed"/>, where it is, as a registry of
@@ -1612,9 +1805,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
 
         foreach (var path in both)
         {
-            TwoChangeAncestor? ancestor = shared.Of(path) is { } baseline
-                ? baseline.File is { } held ? new TwoChangeAncestor.Shared(held.Digest, held.Executable) : null
-                : entries.TryGetValue(path, out var based) && based.Entry is { IsBlob: true } entry ? new TwoChangeAncestor.Committed(entry.ObjectId, Bit(entry), entry.IsLink) : null;
+            var ancestor = AncestorOf(shared.Of(path), entries.TryGetValue(path, out var based) ? based.Entry : null);
             var mainFile = Path.Combine(main, path);
             var agentFile = Path.Combine(worktree, path);
             var mainLinked = ThroughLink(main, reachedMain, path);
@@ -3513,6 +3704,11 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
 
     /// <summary>What both trees hold at a path, or the link along it that stops it being read.</summary>
     private sealed record Look(string Path, string? Link, bool Escapes, Side Agent, Side Main);
+
+    /// <summary>What one tree holds at a path reached through no link above it, the other tree not asked.</summary>
+    /// <param name="Side">What it holds there, where it holds no link.</param>
+    /// <param name="Link">What the symbolic link it holds there names, as git stores it; null where it holds none.</param>
+    private sealed record Alone(Side Side, string? Link);
 
     /// <summary>A path of the agent's own in the way of writing <see cref="Written"/>: above it, or <see cref="Below"/> it.</summary>
     private readonly record struct InTheWayOf(string Own, string Written, bool Below);

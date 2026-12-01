@@ -77,6 +77,9 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <summary>What the run's ledger of its folds is, as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string FoldsKind = "the run's ledger of its folds";
 
+    /// <summary>What an agent's own change is, as an entry of that ledger took it and as its refusals and <see cref="RecordWritten"/> name it.</summary>
+    public const string OwnChangesKind = "what an agent changed itself";
+
     /// <summary>What a fold family step's record is, as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string FoldRecordKind = "a fold family step's record";
 
@@ -887,6 +890,34 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             Write(orchestrator.FoldsFile, FoldsKind, changed, changed.Problem());
             return changed;
         });
+    }
+
+    /// <summary>What the entry <paramref name="id"/> of the run's ledger of its folds took of its agent's own change, or null where it keeps none.</summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="id">The entry's id.</param>
+    /// <exception cref="HarnessException">The file cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
+    public Flow.FlowOwnChanges? ReadOwnChanges(OrchestratorLayout orchestrator, string id)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        return Read<Flow.FlowOwnChanges>(orchestrator.OwnChangesFile(id), OwnChangesKind, changes => changes.Problem());
+    }
+
+    /// <summary>
+    /// Keeps <paramref name="changes"/> as what the entry <paramref name="id"/> of the run's ledger of its folds took of its
+    /// agent's own change, written whole. Its caller holds the run's own section and names the entry there after
+    /// (<see cref="UpdateFolds"/>), so one left by a crash between the two is no entry's, and the next entry of that id
+    /// writes its own over it.
+    /// </summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="id">The entry's id.</param>
+    /// <param name="changes">The change, which must read back.</param>
+    public void WriteOwnChanges(OrchestratorLayout orchestrator, string id, Flow.FlowOwnChanges changes)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentNullException.ThrowIfNull(changes);
+        Write(orchestrator.OwnChangesFile(id), OwnChangesKind, changes, changes.Problem());
     }
 
     /// <summary>A fold family step's record, kept in its directory, or null where the directory holds none.</summary>

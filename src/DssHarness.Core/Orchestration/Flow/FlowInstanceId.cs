@@ -229,7 +229,14 @@ public static class FlowInstanceId
     /// ledger attributes to instances of one item are that item's.
     /// </summary>
     /// <param name="id">An instance id, well formed.</param>
-    public static string ItemOf(string id)
+    public static string ItemOf(string id) => ItemOrNone(id) ?? id;
+
+    /// <summary>
+    /// The work item <paramref name="id"/> is a step of, as <see cref="ItemOf"/> reads it - the item itself where
+    /// <paramref name="id"/> is one; null where no item is marked, for a step of no item has no work item's changes.
+    /// </summary>
+    /// <param name="id">An instance id, well formed.</param>
+    public static string? ItemOrNone(string id)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
 
@@ -244,7 +251,7 @@ public static class FlowInstanceId
             }
         }
 
-        return last < 0 ? id : string.Join(".", segments.Take(last + 1));
+        return last < 0 ? null : string.Join(".", segments.Take(last + 1));
     }
 
     /// <summary>

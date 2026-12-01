@@ -1018,6 +1018,43 @@ public sealed class PhysicalFileSystemTests
         Assert.False(Create().IsLink(temp.Combine("absent")));
     }
 
+    /// <summary>
+    /// What a symbolic link names is told as it names it, never followed: a path of its own, one nothing is at, and a
+    /// directory alike. A file, a directory, what is below a link and nothing at all name nothing.
+    /// </summary>
+    [Fact]
+    public void SymbolicLinkTarget_IsWhatTheLinkItselfNames_NeverWhereItLeads()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("target", "file.txt"), "x");
+        var nowhere = Path.Combine("no", "where.txt");
+
+        TestLinks.OrSkip(() =>
+        {
+            File.CreateSymbolicLink(temp.Combine("dangling"), nowhere);
+            Directory.CreateSymbolicLink(temp.Combine("link"), "target");
+        });
+
+        Assert.Equal(
+            [nowhere, "target", null, null, null, null],
+            new[] { "dangling", "link", "target", Path.Combine("target", "file.txt"), Path.Combine("link", "file.txt"), "absent" }
+                .Select(path => Create().SymbolicLinkTarget(temp.Combine(path))));
+    }
+
+    /// <summary>A junction is a link, and no symbolic link, which is the one kind a commit can hold: it names nothing.</summary>
+    [Fact]
+    public void SymbolicLinkTarget_OfAJunction_IsNone()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows has junctions.");
+
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(temp.Combine("target"));
+        TestLinks.Junction(temp.Combine("junction"), temp.Combine("target"));
+
+        Assert.True(Create().IsLink(temp.Combine("junction")));
+        Assert.Null(Create().SymbolicLinkTarget(temp.Combine("junction")));
+    }
+
     [Fact]
     public void WriteAllTextAtomic_WritesUtf8WithoutAByteOrderMark_CreatingParentDirectories()
     {
@@ -1029,6 +1066,9 @@ public sealed class PhysicalFileSystemTests
         Create().WriteAllTextAtomic(path, "ação");
 
         Assert.Equal(Encoding.UTF8.GetBytes("ação"), File.ReadAllBytes(path));
+
+        // What compares what it would write with what a tree holds is told the same bytes, with nothing written.
+        Assert.Equal(File.ReadAllBytes(path), WholeFiles.BytesOf(File.ReadAllText(path)));
     }
 
     [Fact]

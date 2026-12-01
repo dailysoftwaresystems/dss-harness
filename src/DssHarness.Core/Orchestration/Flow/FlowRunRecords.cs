@@ -841,7 +841,8 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             step.Thread,
             step.RaisedByAttempt,
             step.Reruns,
-            step.Retried);
+            step.Retried,
+            step.CarriesOn);
     }
 
     /// <summary>

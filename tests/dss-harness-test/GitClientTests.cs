@@ -2032,6 +2032,102 @@ public sealed class GitClientTests
     }
 
     /// <summary>
+    /// Files checked out together are each as the work tree would hold it - the attributes read for each path, and a name
+    /// git could take for an option or a pattern checked out as any other - in two git processes however many they are,
+    /// with nothing of the repository's written and the directory they were handed over in gone. Where git cannot check one
+    /// of them out, none is handed over, and it is refused.
+    /// </summary>
+    [Fact]
+    public async Task FilesCheckedOutTogether_AreEachAsTheWorkTreeWouldHoldThem_InTwoProcesses_OrNoneIsHandedOver()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        var index = Path.Combine(temp.Path, ".git", "index");
+        var objects = ObjectFiles(temp.Path);
+        var indexed = File.ReadAllBytes(index);
+        var processes = new CountingProcesses(harness.ProcessRunner);
+        var git = new GitClient(processes, harness.Output, localVariables: harness.LocalVariables);
+        string? handed = null;
+        string[] paths = ["-a[1].txt", "a.txt", "deep/as it is.bin", .. Enumerable.Range(0, 50).Select(at => FormattableString.Invariant($"many/{at}.txt"))];
+
+        var read = await git.CheckedOutTogetherAsync(
+            temp.Path,
+            [.. paths.Select(path => (path, blob))],
+            written =>
+            {
+                handed = written;
+                return Task.FromResult(paths.Select(path => Text(File.ReadAllBytes(Path.Combine(written, path)))).ToList());
+            },
+            cancellationToken);
+
+        Assert.Equal(paths.Select(path => path.EndsWith(".bin", StringComparison.Ordinal) ? "one\ntwo\n" : "one\r\ntwo\r\n"), read);
+        Assert.Equal(2, processes.Started.Count);
+        Assert.False(Directory.Exists(handed), "The directory of a question's own was left behind.");
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => git.CheckedOutTogetherAsync<int>(
+            temp.Path,
+            [("a.txt", blob), ("b.txt", new string('1', blob.Length))],
+            _ => throw new InvalidOperationException("what could not be checked out whole was handed over"),
+            cancellationToken));
+
+        Assert.StartsWith("Could not write 2 file(s) as git would check them out: ", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(objects, ObjectFiles(temp.Path));
+        Assert.Equal(indexed, File.ReadAllBytes(index));
+    }
+
+    /// <summary>
+    /// Nothing of the repository's is written where it splits its indexes either, which would keep a shared one of the
+    /// question's own beside its index; and a file git ends well without writing, as an older git does, is refused by name,
+    /// with none handed over.
+    /// </summary>
+    [Fact]
+    public async Task FilesCheckedOutTogether_LeaveNoSharedIndex_AndOneGitDidNotWriteIsRefused()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        (string, string)[] files = [("a.txt", blob), ("deep/b.txt", blob)];
+        _ = await harness.RunGitAsync(temp.Path, ["config", "core.splitIndex", "true"], cancellationToken);
+
+        var written = await harness.GitClient.CheckedOutTogetherAsync(
+            temp.Path,
+            files,
+            directory => Task.FromResult(Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Count()),
+            cancellationToken);
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => new GitClient(new NotWriting(harness.ProcessRunner, "b.txt"), harness.Output, localVariables: harness.LocalVariables)
+            .CheckedOutTogetherAsync<int>(temp.Path, files, _ => throw new InvalidOperationException("what was not checked out whole was handed over"), cancellationToken));
+
+        Assert.Equal(2, written);
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(temp.Path, ".git"), "sharedindex.*"));
+        Assert.Equal("Could not write 2 file(s) as git would check them out: git wrote no 'deep/b.txt'.", refused.Message);
+    }
+
+    /// <summary>Runs every program through <paramref name="inner"/>, and leaves what it wrote of each file named <paramref name="name"/> unwritten.</summary>
+    private sealed class NotWriting(IProcessRunner inner, string name) : IProcessRunner
+    {
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            const string Prefix = "--prefix=";
+            var ended = await inner.RunAsync(request, cancellationToken);
+
+            if (request.Arguments.FirstOrDefault(argument => argument.StartsWith(Prefix, StringComparison.Ordinal)) is { } prefix)
+            {
+                foreach (var file in Directory.EnumerateFiles(prefix[Prefix.Length..], name, SearchOption.AllDirectories).ToList())
+                {
+                    File.Delete(file);
+                }
+            }
+
+            return ended;
+        }
+
+        public string? FindExecutable(string command) => inner.FindExecutable(command);
+    }
+
+    /// <summary>
     /// A linked worktree keeps its objects in the repository it belongs to, not under itself: read from inside one, the
     /// repository's objects are still found beside the directory of the question's own, and still not written.
     /// </summary>

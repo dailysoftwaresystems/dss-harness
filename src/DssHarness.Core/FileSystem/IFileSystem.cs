@@ -107,6 +107,16 @@ public interface IFileSystem
     bool IsLink(string path);
 
     /// <summary>
+    /// Where the symbolic link at <paramref name="path"/> itself leads, as it names it and never followed; null where
+    /// <paramref name="path"/> is no symbolic link - where nothing is there, and where what is there is a file, a directory
+    /// or a junction, which is a link no commit holds.
+    /// </summary>
+    /// <param name="path">The path to look at, fully qualified.</param>
+    /// <exception cref="IOException">What is there could not be asked.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not ask.</exception>
+    string? SymbolicLinkTarget(string path);
+
+    /// <summary>
     /// How many bytes the files under <paramref name="path"/> hold: each link counted as itself, and none
     /// walked, and a directory this user cannot read counted as nothing. Zero where it does not exist.
     /// </summary>

@@ -153,4 +153,14 @@ public sealed class FlowInstanceIdTests
     [InlineData("fix#2.revise.refold+2", "fix#2.revise.refold+2")]
     public void AnIdsItem_IsTheIdThroughItsLastItem_OrTheWholeIdWhereNoneIsMarked(string id, string item)
         => Assert.Equal(item, FlowInstanceId.ItemOf(id));
+
+    /// <summary>A step of no item is of none, where the one above answers its whole id: no step takes itself for a work item.</summary>
+    [Theory]
+    [InlineData("rounds#1.items[0]", "rounds#1.items[0]")]
+    [InlineData("rounds#1.items[0].fix#2.revise.refold+2", "rounds#1.items[0]")]
+    [InlineData("rounds#1.items[0].remedies[1].fold", "rounds#1.items[0].remedies[1]")]
+    [InlineData("rounds#1.audit", null)]
+    [InlineData("notes-fold", null)]
+    public void AnIdWithNoItemMarked_IsOfNoItem(string id, string? item)
+        => Assert.Equal(item, FlowInstanceId.ItemOrNone(id));
 }

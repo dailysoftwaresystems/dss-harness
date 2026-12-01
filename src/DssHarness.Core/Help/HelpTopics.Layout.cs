@@ -108,6 +108,14 @@ public static partial class HelpTopics
             "ignored; the file one of the run's own file inputs named, copied as the run starts and kept for its life: "
             + "what every step of every session reads for that input, whatever became of the file since, and every agent "
             + "of the run reads; taken away with the run's directory"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/<id>.json",
+            "ignored; what one fold, refresh or rebase of a run took of its agent's own change - each declaration and "
+            + "file, both sides of each file by their digests, what reached anything it took out, and each doubt - written "
+            + "before the entry of folds.json that names it and kept for the run's life"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/{OrchestratorLayout.OwnContentsDirectoryName}/<sha256>",
+            "ignored; the bytes of one side of a file an agent of a run changed itself, or of an anchor registry its rows "
+            + "change, each content once: what both trees held or the agent's own, never what a fold merged them to; "
+            + "written before the record that names it and kept for the run's life"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/.../<instance>/{OrchestratorLayout.ChildrenDirectoryName}/<session>{OrchestratorLayout.ChildExtension}",
             "ignored; in either kind of step, on Linux and macOS: a session a contained child of the step leads while it "
             + "runs, or the process group a phase of its legs - a set-up's up line apart - its keepAwake command or what "

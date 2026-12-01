@@ -291,9 +291,16 @@ public sealed class HarnessFactory
     public DssHarness.Core.Codebase.CodebaseGraphService CodebaseGraph
         => _codebaseGraph ??= new(GitClient, FileSystem, OrchestrationStore, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, Platform, RunningTool, Output, TimeProvider.System);
 
+    /// <summary>The run's ledger of its folds, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.FoldLedger FoldLedger => new(OrchestrationStore, FileSystem, TimeProvider.System);
+
+    /// <summary>What a run's work items changed themselves, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.ItemChanges ItemChanges
+        => new(OrchestrationStore, AgentService, CodebaseGraph, GitClient, FileSystem, FilePermissions);
+
     /// <summary>The engine's own syncs of a run's codebase graph, over <see cref="CodebaseGraph"/>.</summary>
     public DssHarness.Core.Orchestration.Flow.FlowGraphSyncs GraphSyncs
-        => _graphSyncs ??= new(CodebaseGraph, OrchestrationStore, new DssHarness.Core.Orchestration.Flow.FoldLedger(OrchestrationStore, FileSystem, TimeProvider.System), ContextLoader, Platform, FileSystem, Output, TimeProvider.System);
+        => _graphSyncs ??= new(CodebaseGraph, OrchestrationStore, FoldLedger, ContextLoader, Platform, FileSystem, Output, TimeProvider.System);
 
     private DssHarness.Core.Codebase.CodebaseGraphService? _codebaseGraph;
     private DssHarness.Core.Orchestration.Flow.FlowGraphSyncs? _graphSyncs;

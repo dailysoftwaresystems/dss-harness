@@ -223,10 +223,12 @@ public static partial class HelpTopics
             + "Page 1's last line says how many nodes and tokens it holds and either that nothing is left out "
             + $"or which page of how many and how to ask for the next - graph's {CodebaseGraphTool.NameOf(GraphOp.Pack)} with page - the pack's pages laid once whole with it, so every page's last line names the total, and the last saying it is; a step whose graph is not tools is told the rest is on pages a step with the tool asks for. "
             + "graphPromptTokens 0 gives a step whose graph is map no pack, and so does a size that cannot hold a page's first and last lines. A step that starts from its changes is packed first from "
-            + "the declarations its tree changed against its base - an agent's where its worktree was made or last moved to, the main checkout's the run's start - each with where its lines differ, "
-            + "one moved between files and one taken out as the base held it, then their impact walked the same way from them - their tests, carried whole, first, then their callers, overrides, implementations and "
-            + $"dispatches, and derived types, as far as it goes - then from the task; where nothing changed, its first line says so and the task's seeds stand in. A file that differs and could not be compared - "
-            + $"generated, or not read, there or at the base - is listed under '{CodebaseContextPack.NotCompared}' with why, and nothing in it is said unchanged.");
+            + "the declarations its work item changed itself, folded or not, and nothing its agent was handed - with where the lines of one its tree alone holds yet differ, and one taken out by its file - or, "
+            + "for a step of no item, from the declarations its tree changed against its base - an agent's where its worktree was made or last moved to, the main checkout's the run's start - each with where its lines differ, "
+            + "and one taken out as the base held it; one moved between files is said moved; then their impact walked the same way from them - their tests, carried whole, first, then their callers, overrides, implementations and "
+            + $"dispatches, and derived types, as far as it goes - then from the task; where nothing changed, its first line says so and the task's seeds stand in. A changed file that could not be compared - "
+            + "generated, or not read, as it was or as it is - and any other doubt of what an item changed, what an earlier release or a command run by hand took among them, "
+            + $"is listed under '{CodebaseContextPack.NotCompared}' with why, and nothing in it is said unchanged.");
         builder.AppendLine();
         AppendWrapped(
             builder,

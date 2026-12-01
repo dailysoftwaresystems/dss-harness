@@ -1692,10 +1692,11 @@ tree's HEAD, seed-agent --empty too. A path named otherwise than in UTF-8, commi
 named as git's quoting writes it: no file opens here by such a name.
 
 Every path recorded as shared - handed, folded, or found already in the main tree - is recorded by one recorder
-(`SharedLedger`), which keeps the bytes it records as well (`SharedCopies`): a plain file under the agent's
-`shared/`, named by the SHA-256 the seed already records for the path, read from the tree's own file, required to
+(`SharedLedger`), which keeps the bytes it records as well (`SharedCopies`, over `KeptContents`, the one owner of bytes kept
+under their own digest, which keeps both sides of an agent's own change too): a plain file under the agent's
+`shared/`, named by the SHA-256 the seed already records for the path, read from the tree's own file a block at a time, required to
 hash to that digest and written anew as a file of the agent's own - never read-only, never one that can be run,
-whatever the file it was read from - and proved (`VerifiedFileCopy.WriteAsync`), so no copy is kept that is not the
+whatever the file it was read from - and proved (`VerifiedFileCopy.RewriteAsync`), so no copy is kept that is not the
 bytes recorded. A digest whose copy still holds its bytes is kept already, and is not written again. They are what
 both trees held at a shared path, kept to merge from. `seed.json` gains no member for them - it names digests, and a digest
 names a file - so a seed written before any copy was kept reads as it did, and has none; a copy is read back by
@@ -1936,7 +1937,8 @@ that hold and before they let it go, that their write begins and then what it le
 `FoldIntent` their request carries (`FoldLedger.Writing`, `FoldLedger.WrittenAsync`), also where the write throws part
 way; a deletion lets the hold go before its transcripts, its evidence and its worktree's removal. So whatever comes after -
 the verb's answer, a throw, a crash, a side-task's write let in once the hold is let go - the ledger settles the fold by
-what it recorded, never by the tree after; from the command line there is no ledger and nothing is recorded. The one
+what it recorded, never by the tree after; a fold run by hand has no entry there, and nothing of its write is recorded -
+of a run's agent, only what its own changes were of (below, `AgentService.TakenByHand`). The one
 limit is a fold that dies inside its own hold, part way through its write: the next attempt reads what it left from the
 tree, under the lock as well, and marks it so, for a side-task's write made between the death and that read cannot be
 told from the fold's. Every intent the ledger writes says that its verb records its write (`FlowFoldEntry.RecordsWrite`);
@@ -5019,7 +5021,10 @@ by `FlowCoordinator.PlaceThePieces` and kept in the update's entry (`FlowUpdateP
 was placed, the visit that carries it). An `added` piece makes one more work item of the work-item group (the `forEach`
 group `amend.whenAddScope` names a step of), at once where the round is in progress and owed to the check that opens the
 round where it has not begun - which checks its own items and the owed ones as one list (`PlanCheckRunner`), its output
-`items` that list, so nothing joins a round unchecked. An update done that changes the work updates owe a round whose
+`items` that list, so nothing joins a round unchecked. One named as an instance of the group whose work is not over - a
+flow need not check its pieces - is placed against it as a `changed` piece is; one named as an instance whose steps have
+all ended is one more item still, while that instance's round goes on as once it has ended
+(`FlowCoordinator.OneMoreItem`): an item's own instance ends only with its round. An update done that changes the work updates owe a round whose
 opening check has already joined it - that check started, and the work-item group it opens not expanded yet, a step
 between them such as a pause over an audit still to end - draws that check again (`FlowCoordinator.CheckAgainWhatWasJoined`,
 the redirect machinery from the update's planning step: every step of the check's scope that depends on it drawn
@@ -5049,8 +5054,9 @@ piece, which reads as before; `IsWithdrawing`), the check that opens the round, 
 handed its name (`withdrawn`) and drops the item from its own, the group's visit never expands it
 (`FlowCoordinator.OpenGroup`, which ends the withdrawal once the round opens without it), and no list an update's pieces
 join holds it (`PlanValidator.CheckPieces`: a removed piece's item joins the round only where an instance carries it). What an update did to an instance is in
-the instance's own records - ended for the update (`FlowStepRecord.EndedFor`), the piece it carries (`PieceOf`) and the
-instance it was visited again in place of (`AgainOf`) - so no session after runs an instance an update ended, a resume
+the instance's own records - ended for the update (`FlowStepRecord.EndedFor`), the piece it carries (`PieceOf`), the
+instance it was visited again in place of (`AgainOf`), and whose work item it carries on (`CarriesOn`) - so no session
+after runs an instance an update ended, a resume
 goes on bringing one to rest, and the pieces are placed once from the update's entry however often a crash makes the
 engine meet its plan standing, an instance an earlier update visited again among them. Placing a piece against an
 instance under way is durable as one step: the placement's first write of it is the instance's own record saying it is
@@ -5083,7 +5089,8 @@ another's work: the newest answer among the step and every visit whose `resume`,
 around it as its conversation is, reaches it, directly or through another step that does - wherever that step is
 declared, so a builder's rework inside a review loop is among the steps that go on with its implement step). The steps of the group read `{piece.kind}`, `{piece.changed}`, `{piece.keep}`, `{piece.undo}`,
 `{piece.instead}` and `{piece.before}` (`FlowCoordinator.PieceValues`, `BeforeOf` - the engine's account, from its own
-records, of the instance that carried the item before); in an instance no update made, the kind is `added` and the texts
+records, of the instance it visits again or takes its work from, as its record says, and never of one that is only named
+alike); in an instance no update made, the kind is `added` and the texts
 are empty. `PlanValidator.CheckPieces` checks the pieces with the items where a `validate-plan` step's `scope` names
 them - each of the four kinds and its texts, an `added` or `changed` item an item of the plan's list by name and member
 for member, no two pieces one work item, a `changed` or `removed` piece naming a work item the plan had, an `added`
@@ -5093,14 +5100,20 @@ instance carries its items - from the second round on a list the self-audit wrot
 the pieces join is the list that check was opening it with, its output's `items` (`FlowCoordinator.OpeningUnderWay`):
 the update's checks are handed it under `round`, a piece may change or withdraw any item of it (`known`), and the
 planner is shown its items among the run's work (`{update.work}`, `FlowCoordinator.WorkOf`), each as not begun. A
-problem two rules find - one pair of items meeting in the plan's list and in that round - is said once. A work item is known by its name across
+problem two rules find - one pair of items meeting in the plan's list and in that round - is said once. A work item is found by its name across
 the run - `ItemInstanceNamed`, its tests' key in `affected-tests.json`, its updates - so the check that opens a round
 is handed the names every instance of the group carries (`carried`, read where it starts) and refuses a round's own
 item under one of them (`PlanValidator.Check`'s `carried`), an owed item excepted: a changed or a removed piece names
 the item it does again or takes back. The rule holds the items the round builds: a round added to a group with no loop
 around it carries the owed work alone (`owedAlone`, read where its check starts), and its own items, which the check
 reads again from the plan, are those the round before built under those very names, so none of them is refused; a
-loop's later round is a visit of its own and builds every item it opens with.
+loop's later round is a visit of its own and builds every item it opens with. What its name never says is which work item
+an instance carries: a flow need not check its pieces, so work a piece adds may be named as an item whose work is over. Its
+record says it (`FlowStepRecord.CarriesOn`), settled by the first piece it is given and changed by none after
+(`FlowCoordinator.Give`, the one owner of what a piece makes of an instance): its own, where it was there before any piece
+or is work the plan did not have - which a later piece may change before it opens or begins - and otherwise that of the
+instance whose work it does again or takes back (`FlowCoordinator.WorkTakenFrom`), the newest of that name, which has
+ended. One an update visits again carries on the instance it visits again (`AgainOf`).
 The pieces are told as they are placed: every `told` piece's message is sent through the attempt's own
 telling (`FlowTelling`, made where a reason attempt starts and handed to the runner - `ReasonStepRunner` wires its
 messages channel and its handoff signal into the agent run) - a reason step in flight that a piece names, by its own
@@ -5192,7 +5205,8 @@ outside a fold's `within`, read from the main tree's root, then each consent it 
 it is about (`FlowDryRun.Of`, over `AgentPlanned`), which the runner keeps in the step's `fold.json` (`FlowFoldRecord`) with where its answer will stand; a
 consent is given by name only where the dry run made again names exactly that, and one that no longer does is never
 passed. A fold's apply, and a deletion's, is held to what its dry run named (`FoldAgentRequest.Expected`,
-`DeleteAgentRequest.Expected`, measured again under its hold and compared by `AgentPlanned.DifferenceFrom`) - a
+`DeleteAgentRequest.Expected`, measured again under its hold and compared by `AgentPlanned.DifferenceFrom`), and to
+what each side holds at each path its agent changed (`AgentPlanned.Own`) - a
 refresh's and a rebase's request carry none - and which steps fold is one rule, `WorkflowStepTypes.Folds`, the
 definition's check and the runner alike. `FoldLedger` writes a fold's intent to `folds.json` before the verb is called
 and, by the verb under its hold of the tree (`FoldIntent`), `writing` as its write begins and `written` with what it
@@ -5261,6 +5275,101 @@ publishing step runs is one of `PublisherCommands.All`, over `IGitClient.RunWith
 and the push over `IGitClient.RunWithHooksAsync`, the repository's hooks run inside the isolation their step asked -
 given the step's `timeoutMinutes` else the command's own limit. The other step runners - the agents, the rest of the steps over the services the tool already has - are
 the next thing the tool grows.
+
+What a work item changed itself is one answer, `ItemChanges.OfAsync`, whatever asks it: what its agents changed and
+folded, as each fold recorded it before it wrote, and what they changed and have not, as a fold of them weighs it now
+(`FlowWeighing`, the dry run a `class-closure` check reads too). Its agents are weighed before the run's ledger is read,
+so a change that leaves one meanwhile is told twice at worst and never left out, and whose an agent's work is is read
+once the agent was weighed. What counts as an agent's own work is the fold's to say
+and no other rule's: `FoldPlan.Own` is every path the fold weighs but one the agent shares and still holds as both
+trees held it (`AgentFold.AsShared`, the one rule of what it was handed and left as it was, which leaves the same path
+out of the fold), whatever the fold does with it - written, merged, already in, settled or refused - each with what
+both held there (`AgentFold.AncestorOf`: what they last shared, else the base's file), what the agent holds and, where
+the main tree moved there, what it holds (`AgentOwnPath`). So a seed, a refresh, a rebase and the main tree's side of
+a merge are on both sides of the comparison and are no change of the agent's, and two items' edits of one file, or of
+one declaration, are told apart by what each changed. The same sides are told before the fold and held at its apply
+(`AgentPlanned.DifferenceFrom`), so what is recorded is what was folded. `ICodebaseGraphService.CompareAsync` tells
+each file's change by its sides, each read as a sync reads a file and proved to be the bytes weighed: its declarations
+as `CodebaseGraphChanges.Compared` tells them, what of the file no declaration holds (`CodeFileChanges`: the file
+whole, lines outside every declaration or in one that only moved - `CodeUntoldLines` -, a file that declares nothing,
+is no text or no graph lists, or its layout alone; `FlowOwnFile` adds whether it can be run and the registry the
+agent's rows change), and which of it the main tree holds alike, which may be either's. What reached anything it took
+out of the agent's tree, and what that reached, is told by linking the agent's view again in memory with the files
+put back as they were (`CodeGraphLinker.Relink`, so its cost is of what the change concerns): every edge that touched
+it - its callers, what it overrode and so what answers in its place. Nothing of that link is written. The agent's view
+is synced for it, and made where the run had made none; a graph never is, and a run without one has a doubt there.
+
+Each fold's changes are told from its dry run, outside the main tree's lock, and kept in `changes/<id>.json`
+(`FlowOwnChanges`, `OrchestratorLayout.OwnChangesFile`) before the entry that names them is written
+(`FlowFoldEntry.Told`, in one section of the run), so no entry names what is not there and `folds.json` stays as small
+as its paths; a fold that writes nothing has an entry too where its agent changed what the main tree holds already,
+for that is shared from then on. They count once the write began (`FlowFoldEntry.Began`, which stands whatever became
+of it): an intent that never began leaves them to what the agent holds, and one cut off part way counts whole and is
+said to be so (`ItemDeclaration.Partly`), what it did not write told again from the agent. A refresh takes in what the
+main tree holds alike and what it merges, and a rebase what its new base holds alike, what it merges and what it keeps
+as settled (`AgentPlanned.TakenIn`): none of it is told from what both held before from then on. So the step tells the
+agent's own change of the paths its dry run takes in, outside the main tree's lock (`ItemChanges.TakingInAsync`,
+`AgentOwnTold`), and the verb's apply, weighed again under its holds, is refused where it takes in other paths, or the
+worktree holds anything else there, so it is told again; else it records what was told right before it writes
+(`AgentService.TakingInAsync`, `FoldLedger.Move`, a `FlowOwnMove` of `folds.json`, which names the newest fold before it,
+so the order of the two never comes from the clock). Nobody is said to have made any of what it records
+(`FlowOwnChanges.MadeByNobodyKnown`): of that change, what is not told after is what the tree it comes from holds alike,
+and the rest is told from the agent still, as its item's own. One that takes in nothing, or is refused, records nothing;
+one whose agent could not be weighed goes on, each path it takes in a doubt. A command run by hand on a run's agent - a
+fold, a deletion, a refresh, a rebase or a seed - tells nothing of what it takes, so it records there, under its holds
+and before it writes, each path whose change it takes in, folds or hands over (`AgentService.TakenByHand`), each a doubt
+too - all a seed hands over where the agent could not be weighed. An agent whose record does not say `changesKept`
+(`AgentRecord.ChangesKept`) is one an earlier release made, which recorded none of that.
+
+With each record, and before it, both sides of every file of its change are kept, for nothing else holds them once the
+fold is made (`OwnContents`, the one place they are kept and found): what both trees held there and what the agent's
+worktree holds, byte for byte. A file of the base is kept as the main checkout would check it out then, by its own
+attributes and never the agent's - all of them asked of git at once (`IGitClient.CheckedOutTogetherAsync`), and each
+alone where that fails, so one git cannot write costs no other its side. Each content is one plain file,
+`changes/contents/<sha256>` (`OrchestratorLayout.OwnContentFile`, through `KeptContents`), written before the record that
+names it and never again while it holds its bytes: a fold's cost is of what it changed, and it opens no record and no
+content but its own. The record says beside each digest whether it is a file that can be run, where the platform keeps
+that, or a symbolic link, whose content is the target it names, and says a side that held nothing is none (`FlowOwnSides`,
+`FlowOwnSide`). Where the fold merges the file, they are what both trees held and the agent's own file, never what the
+merge comes to. Those of an anchor registry the agent's rows change are the main tree's file as the rows were weighed and
+that file as they leave it (`AnchorBatch.Registries`, `AgentOwnRegistry`), and the apply is held to both. A side that
+cannot be kept is a doubt of its file, and the fold goes on. A path has no sides but a doubt that says why
+(`AgentOwnPath.Unread`) where it is reached through a link above it, holds a repository, a submodule or a junction, is
+spelt otherwise in the base, could not be read, or is a link whose target is no UTF-8. Rows that cannot all be weighed
+are a doubt of each registry. Where the copy kept beside the seed of what both trees shared is gone or changed, the
+content the run keeps under the same digest stands in for it, as it does where an earlier fold left it in both.
+
+`ItemChanges.OfAsync` gives the sides with the changes where it is asked for them (`ItemFileSides`): oldest first, those of
+work not folded last and of no fold - kept as they are weighed, the same way and by no record, so they hold still while
+the worktree goes on. Each content it names is read and hashed first, once, so one gone or changed is a doubt of its
+file. They are all that takes an item's own change out of a copy of the main tree, what it folded included, and leaves
+everyone else's: from the newest to the oldest, a file that holds what the change made is put back as it was before it;
+one that already is needs nothing; and one others changed too is merged three ways (`IGitClient.MergeAsync`) from what
+the change made, the copy's file on one side and what was there before the change on the other. Of one change, the files
+it added go before those it took out come back, for one may stand where the other's directory was. A merge that
+conflicts, a link that is neither side, and a file in doubt are a change that cannot be taken out alone. Where whose a
+change is cannot be told, its sides say so as the change does (`ItemFileSides.OwnerKnown`), and it blames nobody. So do
+those of a change the main tree holds some of alike, be it one line of a declaration the agent changed otherwise too,
+for taking that change out would take another's work with it: where the main tree moved there as well, the change is
+taken out of its file as that stood, before any of it was folded there, by the very same merge, and must leave it as it
+is (`OwnContents`). The contents are source, and are read only where the run's records are: `.orchestrators/` is ignored
+by git, carried by no sync, handed, folded, refreshed or rebased with no agent, and listed by no graph
+(`HarnessLayout.NamedRootSlots`), and the output logs hold them to their mask, or leave them out.
+
+An item is the instance that first carried it (`FlowItems`, the one place that decides it). Where a plan update redoes its
+work or takes it back, another instance of the group carries it on - one that visits it again, or a new one once it has
+ended - as that instance's record says (`CarriesOn`) and its name never does, and what it changes adds to the
+same item, what was folded and taken back among it; work an update adds is an item of its own, though one whose work is
+over is named alike. An earlier release recorded none of it, and visited an instance again for work an update added too:
+there, one that carries a piece is read as one item with the one it visits again (`AgainOf`), or with the newest before it
+that is named alike (`FlowWorkItems.KeyOf`), so nothing either changed is missed, and whose its changes are is not known.
+An agent's work is an item's where every step that made it or worked in it is that item's (`FlowItems.OwnerOf`).
+Otherwise, and where the main tree holds a change alike, the change counts for every item it may be of and nobody is
+said to have made it (`ItemDeclaration.OwnerKnown`). What cannot be told is a doubt, of one file or of any, and never
+nothing: a kept copy gone or changed, a side not read, an agent that cannot be weighed, a record that is gone or does
+not read, each path an earlier release's fold changed and whatever else left an agent it made, each path a command
+run by hand took, and each a refresh or a rebase took in of an agent that could not be weighed. A step of no item has no
+changes of its own, and is answered null.
 
 A definition is held to the `config.json` it is checked under as well: a `run` step whose runner -
 or a runner its run checks name - says `writesTree` names with `in` the create-agent step whose
@@ -5960,8 +6069,9 @@ by `CapturedHarnessOutput`, which hands every member to the console and to `Outp
 console's own renderer writing into memory, under one lock: the lines in the order the terminal got
 them, the `--json` document apart. The run's directory is walked from it held (`IFileSystem.Hold`,
 `HeldDirectory`), one directory held for each level, so no link or junction is ever followed; links,
-key stores and dotenv files at any depth (the tool's slots' names, `.env.*` and `*.env`) and the shared
-copy of one a seed names, the run's `temp/`, the graph's caches (`FlowOutputLogs.GraphCaches`) and each
+key stores and dotenv files at any depth (the tool's slots' names, `.env.*` and `*.env`), every copy of one the run
+keeps by its digest alone, as its records name it - a shared copy a seed names, a side of a file an agent changed itself -
+and each side of a change that no readable record names, the run's `temp/`, the graph's caches (`FlowOutputLogs.GraphCaches`) and each
 agent's worktree are left out, each listed in `manifest.json` with why. Every byte is held to the mask
 the command's sessions kept the run's records through, never built again at the end: each session
 begins its masks (`SessionMasks`, an owner of the engine's session) with the secrets its configuration
@@ -5985,7 +6095,8 @@ place the run's layout marks as one whose writer keeps bytes as they came, which
 applied to, is left out whole, each named with why: never an unmasked copy. The layout that spells every
 place is the one owner of the mark (`OrchestratorLayout.IsKeptAsItCame`), read by the zip and by the
 help that lists it: the run's own (`OrchestratorLayout.RunPlacesKeptAsTheyCame` - each agent's
-transcripts under `logs/`, `work/`, `plans/`, `inputs/`, `artifacts/`, `remote-workflows/`, and each
+transcripts under `logs/`, `work/`, `plans/`, `inputs/`, `artifacts/`, `remote-workflows/`,
+`changes/contents/` (both sides of each file an agent changed itself), and each
 agent's `shared/`, `rows/`, `evidence/` (`AgentEvidence`'s copies of its worktree's evidence roots) and
 `sessions/` (the provider's messages as they came)), and in each attempt's directory
 (`OrchestratorLayout.AttemptDirectories`: every step's, each advice's, ask's and analysis's), what
@@ -6936,9 +7047,11 @@ that answer leaves; `fold` and
 (`FoldLedger.Ungraphed`, `FoldLedger.Changed`) - before each attempt does anything and after its apply - and record each
 fold it took (`graphed` in `folds.json`), so a sync that failed, was stopped or was cut off by a crash is owed until one
 goes through - a graph whose manifest does not read takes none of them, which is said with why, and they stay owed until a
-whole sync builds it again; `refresh` and `rebase` sync their target's view where it has one; every one of these first drops the view
-of each agent that is no longer live, `delete-agent`'s own after its deletion among them, so a drop that failed is tried
-again. A sync of these that fails, for any cause but a stop, is said - a line of `sync.jsonl` that says why, where it
+whole sync builds it again; `refresh` and `rebase` sync their target's view where it has one; a fold whose agent took a
+declaration or a file out, and a refresh or a rebase that takes such a change in, syncs that agent's view before it applies,
+making it where there is none, to tell what reached it (`ICodebaseGraphService.CompareAsync`); every one of these syncs but
+that last first drops the view of each agent that is no longer live, `delete-agent`'s own after its deletion among them, so
+a drop that failed is tried again. A sync of these that fails, for any cause but a stop, is said - a line of `sync.jsonl` that says why, where it
 names the view, and a warning that says what takes it up again - and never fails its step - nor does a reason step's repository that does not read where
 the hook looks for it, which its runner finds as it does.
 `delete-orchestrator` removes the graph with its run, outside what `--delete-evidence` guards.
@@ -7208,8 +7321,12 @@ is; a step whose graph is not tools is told, in the same place, that the rest is
 after it, which a step whose graph is tools asks the graph for; a
 size too small for a page's first and last lines gives no pack, every node counted left out; the
 first line names the view, its commit, the files that differ
-from its base and what the pack was seeded from, the last its nodes, its tokens and what was left out.
-Change-first starts from `ICodebaseGraphService.ChangesAsync`: the paths that differ from the base
+from its base - or that its work item changed itself - and what the pack was seeded from, the last its nodes, its tokens and what was left out.
+Change-first starts, for a step of a work item, from what the item changed itself and no commit (`ItemChanges.OfAsync`, told
+in the view the step is served by `FlowStepGraph.ChangedBy`: each declaration once for each file, as that view holds it now,
+its lines only where the view's own worktree alone holds the change; one it no longer holds said taken out, by its file,
+where the item's newest change took it out; each doubt of no one file listed with the files that could not be compared). For
+a step of no item, whose work is every item's, it starts from `ICodebaseGraphService.ChangesAsync`: the paths that differ from the base
 (`ICodebaseGraphService.DifferingAsync`: git's diff against it and the untracked list, kept to what the graph's
 `include` and `exclude` list), each file's blob at the base sized first (`IGitClient.ReadBlobSizesAsync`) and read in
 groups of about `CodebaseGraphService.BaseBlobsTogether`
@@ -7228,9 +7345,10 @@ went with its container said by the container alone - then their impact walked b
 callers as far as they go, overrides both ways, implementations and dispatches, and derived types -
 then the task's seeds;
 its first line counts the lines the changes lead with, and with no base, its changes unread (and why, on one line:
-`TextLines.OneLine`), no change, or no declaration among the files that differ and were compared, says so and the task's seeds stand
-in. `FlowGraphSyncs.ChangesBase` names the base: an agent's recorded `Base`, the run's start commit for the main
-checkout. A pack keeps, beside its text, its seeds (each node once, by its heaviest seed - the one its line says), its
+`TextLines.OneLine`), no change, or no declaration among the files that differ and were compared, says so - never while a
+doubt stands - and the task's seeds stand
+in. `FlowGraphSyncs.ChangesBase` names the base: an agent's recorded `Base`, which a rebase moves and a refresh does not,
+the run's start commit for a reader's tree and the main checkout. A pack keeps, beside its text, its seeds (each node once, by its heaviest seed - the one its line says), its
 nodes and each node line it wrote (`ContextPack.Lines`, what a delta gives of a pack a conversation was not given).
 A reason step that has a graph (`FlowStepGraph`, its `graph` `map` or `tools` with its default resolved - the mode
 the `graph` of the step its chain of work began with says, `ResumeChain.Root`, and for a step that runs wherever the run

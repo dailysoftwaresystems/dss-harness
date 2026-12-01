@@ -40,6 +40,8 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual bool IsLink(string path) => inner.IsLink(path);
 
+    public virtual string? SymbolicLinkTarget(string path) => inner.SymbolicLinkTarget(path);
+
     public virtual long DirectorySize(string path) => inner.DirectorySize(path);
 
     public virtual DiskSpace SpaceAt(string path) => inner.SpaceAt(path);

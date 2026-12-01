@@ -30,5 +30,5 @@ public sealed record GitIndexEntry(char Tag, string Mode, string ObjectId, int S
     public bool IsLink => Mode == GitEntry.LinkMode;
 
     /// <summary>Whether the entry is an ordinary file, executable or not.</summary>
-    public bool IsRegularFile => Mode is "100644" or GitEntry.ExecutableMode;
+    public bool IsRegularFile => Mode is GitEntry.FileMode or GitEntry.ExecutableMode;
 }

@@ -725,6 +725,19 @@ public sealed partial class GitClient
         return HandedAsync(what, scratch => CheckOutIntoAsync(directory, path, blob, executable, scratch, what, cancellationToken), use);
     }
 
+    public Task<T> CheckedOutTogetherAsync<T>(string directory, IReadOnlyList<(string Path, string Blob)> files, Func<string, Task<T>> use, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        ArgumentNullException.ThrowIfNull(use);
+
+        var what = $"write {ReportText.Counted(files.Count, "file")} as git would check them out";
+
+        return HandedAsync(
+            what,
+            scratch => CheckOutIntoAsync(directory, [.. files.Select(file => (GitEntry.FileMode, file.Blob, file.Path))], scratch, what, cancellationToken),
+            use);
+    }
+
     public Task<T> UnpackedAsync<T>(string directory, string blob, Func<string, Task<T>> use, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(blob);
@@ -746,11 +759,20 @@ public sealed partial class GitClient
 
     /// <summary>
     /// Checks <paramref name="blob"/> out at <paramref name="path"/> as the work tree at <paramref name="directory"/> would,
-    /// under a directory of <paramref name="scratch"/>, and names the file written: an index of the question's own holding
-    /// the one entry, so git reads the work tree's attributes and settings for the path as a checkout does, and writes
-    /// nothing of the tree's.
+    /// under a directory of <paramref name="scratch"/>, as it checks out any number of them, and names the file written.
     /// </summary>
     private async Task<string> CheckOutIntoAsync(string directory, string path, string blob, bool executable, string scratch, string what, CancellationToken cancellationToken)
+        => WrittenAt(
+            await CheckOutIntoAsync(directory, [(executable ? GitEntry.ExecutableMode : GitEntry.FileMode, blob, path)], scratch, what, cancellationToken).ConfigureAwait(false),
+            path);
+
+    /// <summary>
+    /// Checks each of <paramref name="files"/> out as the work tree at <paramref name="directory"/> would, at its own path
+    /// under a directory of <paramref name="scratch"/>, and names that directory: an index of the question's own holding
+    /// those entries alone, so git reads the work tree's attributes and settings for each path as a checkout does, and
+    /// writes nothing of the tree's.
+    /// </summary>
+    private async Task<string> CheckOutIntoAsync(string directory, IReadOnlyList<(string Mode, string Blob, string Path)> files, string scratch, string what, CancellationToken cancellationToken)
     {
         var index = Path.Combine(scratch, $"index-{Guid.NewGuid():N}");
         var written = Path.Combine(scratch, $"checked-out-{Guid.NewGuid():N}") + Path.DirectorySeparatorChar;
@@ -759,23 +781,37 @@ public sealed partial class GitClient
         // here before anything is checked out into it.
         Directory.CreateDirectory(written);
 
-        var entry = await RunWithIndexAsync(
+        // The files travel on standard input, NUL-separated, so no list of them outgrows a command line and no name is read
+        // as an option or a pathspec. --no-split-index writes the index whole: a split one would otherwise be written as a
+        // new shared index file in the work tree's git directory.
+        var entries = await RunWithIndexAsync(
                 directory,
                 index,
-                ["--literal-pathspecs", "update-index", "--add", "--cacheinfo", $"{(executable ? "100755" : "100644")},{blob},{path}"],
-                standardInput: null,
+                ["update-index", "--no-split-index", "-z", "--index-info"],
+                string.Concat(files.Select(file => $"{file.Mode} {file.Blob} 0\t{file.Path}\0")),
                 cancellationToken)
             .ConfigureAwait(false);
 
-        Ensure(entry, what);
+        Ensure(entries, what);
 
-        var checkedOut = await RunWithIndexAsync(directory, index, ["--literal-pathspecs", "checkout-index", $"--prefix={written}", "--", path], standardInput: null, cancellationToken)
+        var checkedOut = await RunWithIndexAsync(
+                directory,
+                index,
+                ["checkout-index", $"--prefix={written}", "-z", "--stdin"],
+                string.Concat(files.Select(file => file.Path + '\0')),
+                cancellationToken)
             .ConfigureAwait(false);
 
         Ensure(checkedOut, what);
 
-        return Path.Combine(written, path.Replace('/', Path.DirectorySeparatorChar));
+        // An older git ends well though it could not write a file it was told to.
+        return files.Select(file => file.Path).FirstOrDefault(path => !File.Exists(WrittenAt(written, path))) is { } missing
+            ? throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git wrote no '{missing}'.")
+            : written;
     }
+
+    /// <summary>The file git wrote for <paramref name="path"/> under the directory <paramref name="written"/>.</summary>
+    private static string WrittenAt(string written, string path) => Path.Combine(written, path.Replace('/', Path.DirectorySeparatorChar));
 
     /// <summary>
     /// Hands <paramref name="use"/> the file <paramref name="make"/> writes in a scratch of the question's own, removed once

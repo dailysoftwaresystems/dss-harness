@@ -1088,6 +1088,9 @@ public sealed class ImplementationFlowTests
         public bool IsLink(string path) => inner.IsLink(path);
 
         /// <inheritdoc/>
+        public string? SymbolicLinkTarget(string path) => inner.SymbolicLinkTarget(path);
+
+        /// <inheritdoc/>
         public long DirectorySize(string path) => inner.DirectorySize(path);
 
         /// <inheritdoc/>
@@ -4140,6 +4143,7 @@ public sealed class ImplementationFlowTests
                     "fold",
                     "a1",
                     new AgentPlanned([], [], [], [], null) { Written = ["src/one/one.cs"] },
+                    FlowOwnChanges.None,
                     Token);
                 OrchestrationKit.Write(kit.Tree.Path, Path.Combine("src", "one", "one.cs"), "the item's folded work\n");
                 await OrchestrationKit.WrittenAsync(ledger, kit.RunOf(), kit.Tree.Path, itemEntry);
@@ -4160,6 +4164,7 @@ public sealed class ImplementationFlowTests
                     "fold",
                     "notes",
                     new AgentPlanned([], [], [], [], null) { Written = ["docs/handoff.md"] },
+                    FlowOwnChanges.None,
                     Token);
                 OrchestrationKit.Write(kit.Tree.Path, Path.Combine("docs", "handoff.md"), "# Handoff\n");
                 await OrchestrationKit.WrittenAsync(ledger, kit.RunOf(), kit.Tree.Path, notesEntry);

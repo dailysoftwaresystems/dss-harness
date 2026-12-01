@@ -286,7 +286,7 @@ public sealed class FoldStepTests
         var output = Substitute.For<DssHarness.Core.Output.IHarnessOutput>();
         var failing = new FlowGraphSyncs(graph, store, Ledger(kit), kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.FileSystem, output, TimeProvider.System);
 
-        var folded = await new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, store, kit.Harness.AgentService, Ledger(kit), failing).RunAsync(Run(kit, Fold()), Token);
+        var folded = await new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, store, kit.Harness.AgentService, Ledger(kit), failing, kit.Harness.ItemChanges).RunAsync(Run(kit, Fold()), Token);
 
         var blob = (await kit.Harness.RunGitAsync(kit.Main, ["hash-object", "b.txt"], Token)).StandardOutput.Trim();
         Assert.True(folded.Passed, folded.Error);
@@ -304,7 +304,7 @@ public sealed class FoldStepTests
         OrchestrationKit.Write(worktree, "c.txt", "three\n");
         var lines = File.ReadAllLines(kit.Layout.GraphSyncFile).Length;
 
-        var next = await new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, store, kit.Harness.AgentService, Ledger(kit), taking).RunAsync(Run(kit, Fold(), attempt: 2), Token);
+        var next = await new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, store, kit.Harness.AgentService, Ledger(kit), taking, kit.Harness.ItemChanges).RunAsync(Run(kit, Fold(), attempt: 2), Token);
 
         Assert.True(next.Passed, next.Error);
         Assert.Equal([null, null], store.ReadFolds(kit.Layout)!.Folds.Select(fold => fold.Graphed));
@@ -339,7 +339,7 @@ public sealed class FoldStepTests
         var output = Substitute.For<DssHarness.Core.Output.IHarnessOutput>();
         var failing = new FlowGraphSyncs(graph, store, Ledger(kit), kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.FileSystem, output, TimeProvider.System);
 
-        var deleted = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, store, kit.Harness.AgentService, Ledger(kit), failing).RunAsync(Run(kit, Delete()), Token);
+        var deleted = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, store, kit.Harness.AgentService, Ledger(kit), failing, kit.Harness.ItemChanges).RunAsync(Run(kit, Delete()), Token);
 
         Assert.True(deleted.Passed, deleted.Error);
         Assert.Equal([Agent], store.GraphViews(kit.Layout));
@@ -373,7 +373,7 @@ public sealed class FoldStepTests
         OrchestrationKit.Write(kit.Main, "c.txt", "three\n");
         await kit.Harness.CommitAllAsync(kit.Main, "a file the agent's base lacks", Token);
 
-        var rebased = await new RebaseStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, store, kit.Harness.AgentService, kit.Harness.GraphSyncs)
+        var rebased = await new RebaseStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, store, kit.Harness.AgentService, kit.Harness.GraphSyncs, kit.Harness.ItemChanges)
             .RunAsync(Run(kit, new WorkflowStep { Name = "rebase", Type = "rebase", Of = "made" }), Token);
         var line = JsonNode.Parse(File.ReadLines(kit.Layout.GraphSyncFile).Last())!;
 
@@ -439,7 +439,7 @@ public sealed class FoldStepTests
         await kit.Harness.CommitAllAsync(kit.Main, "between waves", Token);
         var step = new WorkflowStep { Name = "rebase", Type = "rebase", Of = "made" };
 
-        var asked = await new RebaseStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, kit.Harness.GraphSyncs).RunAsync(Run(kit, step), Token);
+        var asked = await new RebaseStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, kit.Harness.GraphSyncs, kit.Harness.ItemChanges).RunAsync(Run(kit, step), Token);
 
         Assert.Equal("foldConflicts", FlowQuestions.FoldQuestionOf(asked.DryRun!)!.Kind);
         Assert.Equal(["b.txt"], asked.DryRun!.Conflicting);
@@ -461,7 +461,7 @@ public sealed class FoldStepTests
 
         var refreshed = await Refreshing(kit).RunAsync(Run(kit, others, worksIn: null, target: Agent), Token);
         var none = Substitute.For<IAgentService>();
-        var nothing = await new RefreshStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, none, kit.Harness.GraphSyncs).RunAsync(
+        var nothing = await new RefreshStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, none, kit.Harness.GraphSyncs, kit.Harness.ItemChanges).RunAsync(
             Run(kit, others with { Paths = new FlowList([], "steps.find.output.paths") }, worksIn: null, target: Agent, read: Names("paths")),
             Token);
 
@@ -504,7 +504,7 @@ public sealed class FoldStepTests
         var dry = Answer(dryCode, "the dry run", standing, needs, refusals, dryCause);
         var agents = Scripted(dry, Answer(HarnessExit.Success, "folded", RequestStanding.Sound, [], []));
 
-        var result = await new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs).RunAsync(Run(kit, Fold()), Token);
+        var result = await new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges).RunAsync(Run(kit, Fold()), Token);
 
         switch (does)
         {
@@ -612,7 +612,7 @@ public sealed class FoldStepTests
 
     /// <summary>The fold step over <paramref name="agents"/> and the run's ledger of its folds.</summary>
     private static FoldStepRunner Folding(OrchestrationKit kit, IAgentService agents)
-        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs);
+        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
 
     /// <summary>
     /// The ledger settles each fold as it ended: an apply that stopped (21) stopped, with what it recorded it left - each
@@ -630,7 +630,7 @@ public sealed class FoldStepTests
         var throwing = Substitute.For<IAgentService>();
         throwing.FoldAsync(Arg.Any<FoldAgentRequest>(), Arg.Any<CancellationToken>())
             .Returns(call => call.Arg<FoldAgentRequest>().Apply ? Task.FromException<UseCaseResult<AgentVerbFacts>>(new IOException("the disk went away")) : Task.FromResult(sound));
-        FoldStepRunner Folding(IAgentService agents) => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs);
+        FoldStepRunner Folding(IAgentService agents) => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
 
         var stopped = await Folding(Scripted(sound, Answer(HarnessExit.Incomplete, "stopped part way", null, [], []))).RunAsync(Run(kit, Fold()), Token);
         var thrown = await Assert.ThrowsAsync<IOException>(() => Folding(throwing).RunAsync(Run(kit, Fold(), attempt: 2), Token));
@@ -638,7 +638,7 @@ public sealed class FoldStepTests
         // Settled before the exception went on, not left for the next attempt.
         Assert.Equal(FlowFoldEntry.Interrupted, kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Of("f2")!.State);
 
-        var crashed = await Ledger(kit).IntendAsync(kit.Layout, kit.Main, "fold", 3, "fold", Agent, named, Token);
+        var crashed = await Ledger(kit).IntendAsync(kit.Layout, kit.Main, "fold", 3, "fold", Agent, named, FlowOwnChanges.None, Token);
         var after = await Folding(Scripted(sound, Answer(HarnessExit.Success, "folded", RequestStanding.Sound, [], []))).RunAsync(Run(kit, Fold(), attempt: 4), Token);
         var folds = kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Folds;
 
@@ -669,7 +669,7 @@ public sealed class FoldStepTests
         agents.FoldAsync(Arg.Any<FoldAgentRequest>(), Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(call.Arg<FoldAgentRequest>().Apply ? Answer(HarnessExit.Success, "folded", RequestStanding.Sound, [], [])
                 : call.Arg<FoldAgentRequest>().Allowances.New.Count > 0 ? Answer(HarnessExit.Success, "would fold", RequestStanding.Sound, [], []) : drys.Dequeue()));
-        var runner = new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs);
+        var runner = new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
         var answered = new[] { new FlowAnswerGiven("q1", "allow") };
 
         var asked = await runner.RunAsync(Run(kit, Fold()), Token);
@@ -706,14 +706,14 @@ public sealed class FoldStepTests
         var agents = Substitute.For<IAgentService>();
         agents.DeleteAsync(Arg.Any<DeleteAgentRequest>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(sound));
         var step = Delete() with { Within = new FlowList(["b.txt"], null), Allow = new FlowAllow([], new FlowList(["not an id"], null), [], null, []) };
-        var crashed = await Ledger(kit).IntendAsync(kit.Layout, kit.Main, "delete", 1, "delete-agent", Agent, new AgentPlanned([], [], [], [], null) { Written = ["b.txt"] }, Token);
+        var crashed = await Ledger(kit).IntendAsync(kit.Layout, kit.Main, "delete", 1, "delete-agent", Agent, new AgentPlanned([], [], [], [], null) { Written = ["b.txt"] }, FlowOwnChanges.None, Token);
 
         // The run has a graph, and what the crashed fold wrote reaches its base where the ledger settles it.
         await kit.Harness.CodebaseGraph.SyncAsync(new DssHarness.Core.Codebase.CodebaseGraphSync(new HarnessLayout(kit.Main, kit.Main), kit.Layout, DssHarness.Core.Codebase.CodebaseGraphShape.Default, OrchestrationKit.Settings.Root, Rebuild: false, "test"), Token);
         OrchestrationKit.Write(kit.Main, "b.txt", "two\nwritten by the fold that crashed\n");
         await OrchestrationKit.WrittenAsync(Ledger(kit), kit.Layout, kit.Main, crashed);
 
-        var deleted = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs).RunAsync(Run(kit, step, attempt: 2), Token);
+        var deleted = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges).RunAsync(Run(kit, step, attempt: 2), Token);
 
         Assert.True(deleted.Passed, deleted.Error);
         Assert.Equal(
@@ -793,7 +793,7 @@ public sealed class FoldStepTests
                 await OrchestrationKit.WritingAsync(request.Intent!.Ledger, request.Intent.Layout, request.StartDirectory, request.Intent.Id);
                 throw new IOException("the disk went away");
             });
-        FoldStepRunner Folding() => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, ledger, kit.Harness.GraphSyncs);
+        FoldStepRunner Folding() => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, ledger, kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
 
         var thrown = await Assert.ThrowsAsync<IOException>(() => Folding().RunAsync(Run(kit, Fold()), Token));
 
@@ -826,7 +826,7 @@ public sealed class FoldStepTests
 
         var deleted = await Deleting(kit).RunAsync(Run(kit, Delete()), Token);
         var agents = Substitute.For<IAgentService>();
-        var again = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs)
+        var again = await new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges)
             .RunAsync(Run(kit, Delete(), attempt: 2), Token);
 
         Assert.True(deleted.Passed, deleted.Error);
@@ -1212,8 +1212,8 @@ public sealed class FoldStepTests
         var sideTask = new SideTaskWrite(kit.Main, "b.txt", "two\na side-task's edit\n");
         var ledger = new FoldLedger(kit.Harness.OrchestrationStore, new SideTaskFirst(kit.Harness.FileSystem, Path.Combine(kit.Main, "b.txt"), "two\nagent edit\n", sideTask), TimeProvider.System);
         var (runner, step) = type == "fold"
-            ? ((IFlowStepTypeRunner)new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, ledger, kit.Harness.GraphSyncs), Fold())
-            : (new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, ledger, kit.Harness.GraphSyncs), Delete());
+            ? ((IFlowStepTypeRunner)new FoldStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, ledger, kit.Harness.GraphSyncs, kit.Harness.ItemChanges), Fold())
+            : (new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, ledger, kit.Harness.GraphSyncs, kit.Harness.ItemChanges), Delete());
         var head = await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token);
 
         var ended = await runner.RunAsync(Run(kit, step), Token);
@@ -1256,7 +1256,7 @@ public sealed class FoldStepTests
         var ledger = Ledger(kit);
         var planned = new AgentPlanned([], [], [], [], null) { Written = ["b.txt"] };
         var (runner, step) = type == "fold" ? ((IFlowStepTypeRunner)Runner(kit), Fold()) : (Deleting(kit), Delete());
-        var id = await ledger.IntendAsync(kit.Layout, kit.Main, step.Name, 1, type, Agent, planned, Token);
+        var id = await ledger.IntendAsync(kit.Layout, kit.Main, step.Name, 1, type, Agent, planned, FlowOwnChanges.None, Token);
         var intent = new FoldIntent(ledger, kit.Layout, id);
         var head = await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token);
 
@@ -1315,7 +1315,7 @@ public sealed class FoldStepTests
             },
         };
         var agents = kit.Harness.Agents(kit.Harness.FileSystem, kit.Harness.AnchorRegistryService, git);
-        var runner = new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs);
+        var runner = new DeleteAgentStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
         var head = await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token);
 
         var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(Run(kit, Delete()), Token));
@@ -1343,7 +1343,7 @@ public sealed class FoldStepTests
     private static WorkflowStep Rebase() => new() { Name = "rebase", Type = "rebase", Of = "made" };
 
     private static RebaseStepRunner Rebasing(OrchestrationKit kit)
-        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, kit.Harness.GraphSyncs);
+        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
 
     private static WorkflowStep Fold() => new() { Name = "fold", Type = "fold", Of = "made" };
 
@@ -1366,13 +1366,13 @@ public sealed class FoldStepTests
             new TestIsolation());
 
     private static FoldStepRunner Runner(OrchestrationKit kit)
-        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, Ledger(kit), kit.Harness.GraphSyncs);
+        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
 
     private static DeleteAgentStepRunner Deleting(OrchestrationKit kit)
-        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, Ledger(kit), kit.Harness.GraphSyncs);
+        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
 
     private static RefreshStepRunner Refreshing(OrchestrationKit kit)
-        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, kit.Harness.GraphSyncs);
+        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
 
     /// <summary>One run of <paramref name="step"/> on <paramref name="kit"/>'s orchestrator, working in <paramref name="worksIn"/> - or on <paramref name="target"/>.</summary>
     private static FlowStepRun Run(

@@ -1,14 +1,28 @@
 namespace DssHarness.Core.Codebase;
 
 /// <summary>
-/// What a tree holds otherwise than its base commit: every path that differs, each declaration added, changed or taken
-/// out, and each differing file whose declarations could not be told - what change-first packs a step from (value 371).
+/// What a change is: every path it changed, each declaration added, changed or taken out, and each file whose
+/// declarations could not be told - what change-first packs a step from (value 371). The change is a tree's against its
+/// base commit, or - of a step of a work item - what that item itself changed, against no one commit
+/// (<see cref="Orchestration.Flow.ItemChanges"/>).
 /// </summary>
-/// <param name="Base">The commit the tree was compared with.</param>
-/// <param name="Files">Every path the tree holds otherwise than the base - changed, added, taken out, or untracked - that a graph may list, by path.</param>
-/// <param name="Nodes">Each declaration changed, by path and line: added or changed as the tree holds it now, taken out as the base held it.</param>
-public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Files, IReadOnlyList<CodeChangedNode> Nodes)
+/// <param name="Base">The commit the tree was compared with; null for a work item's own changes, which are told from no one commit.</param>
+/// <param name="Files">
+/// Every path the tree holds otherwise than the base - changed, added, taken out, or untracked - that a graph may list,
+/// by path; or every path the item changed.
+/// </param>
+/// <param name="Nodes">
+/// Each declaration changed, by path and line: added or changed as the tree holds it now, taken out as the base held it.
+/// A work item's holds no line but where the step works in the worktree that holds the change unfolded.
+/// </param>
+public sealed record CodebaseGraphChanges(string? Base, IReadOnlyList<string> Files, IReadOnlyList<CodeChangedNode> Nodes)
 {
+    /// <summary>
+    /// What could not be told of no one file, each with why: any file may have changed, so no line says nothing did while
+    /// one is here. None against a base commit, which tells every file.
+    /// </summary>
+    public IReadOnlyList<string> Doubts { get; init; } = [];
+
     /// <summary>
     /// Each file of <see cref="Files"/> that could not be compared, by path, with why: kept out as generated code, or not
     /// read on a side - too large, not text, claimed by no one implementation, gone or locked now. What it changed is not
@@ -36,7 +50,16 @@ public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Fil
         ArgumentNullException.ThrowIfNull(beforeLines);
         ArgumentNullException.ThrowIfNull(afterLines);
 
-        var hunks = CodeLineDiff.Hunks(beforeLines, afterLines);
+        return ComparedIn(path, before, after, CodeLineDiff.Hunks(beforeLines, afterLines));
+    }
+
+    /// <summary>The same of a file whose lines differ as <paramref name="hunks"/> says, for a caller that found them already.</summary>
+    /// <param name="path">The file's path, relative to the tree with forward separators.</param>
+    /// <param name="before">The file's extract at the base; null where the base held no file there.</param>
+    /// <param name="after">Its extract now; null where the tree holds no file there.</param>
+    /// <param name="hunks">Where its lines differ (<see cref="CodeLineDiff.Hunks"/>).</param>
+    internal static IReadOnlyList<CodeChangedNode> ComparedIn(string path, FileExtract? before, FileExtract? after, IReadOnlyList<CodeLineHunk> hunks)
+    {
         var then = Declared(before);
         var now = Declared(after);
         var was = then.ToLookup(node => node.Id);
@@ -71,7 +94,8 @@ public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Fil
         return [.. changed.OrderBy(node => node.Start).ThenBy(node => node.Id, StringComparer.Ordinal)];
     }
 
-    private static List<ExtractNode> Declared(FileExtract? extract)
+    /// <summary>The declarations of <paramref name="extract"/> a change is told by; none where there is none.</summary>
+    internal static List<ExtractNode> Declared(FileExtract? extract)
         => [.. (extract?.Nodes ?? []).Where(node => CodeNodeKinds.Declarations.Contains(node.Kind, StringComparer.Ordinal))];
 
     /// <summary>What is declared inside each node, by the node's id: built once a file.</summary>
@@ -137,4 +161,7 @@ public static class CodeChanges
 
     /// <summary>The base declared it, and the tree no longer does.</summary>
     public const string Removed = "removed";
+
+    /// <summary>Every change.</summary>
+    public static IReadOnlyList<string> All { get; } = [Added, Changed, Removed];
 }

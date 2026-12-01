@@ -61,8 +61,8 @@ public static class VerifiedFileCopy
 
     /// <summary>
     /// Writes the bytes <paramref name="source"/> holds to <paramref name="destination"/> anew, making its directory, as a
-    /// file that can be run or one that cannot, and returns what it holds: read whole, required to be what was measured,
-    /// and written as bytes in hand are (<see cref="WriteAsync"/>). Never copied, so the file written carries none of the
+    /// file that can be run or one that cannot, and returns what it holds: read a block at a time whatever its size, required
+    /// to be what was measured, and proved as every file here is. Never copied, so the file written carries none of the
     /// source's attributes: one made from a read-only file can be replaced, and taken back where it failed.
     /// </summary>
     /// <param name="fileSystem">Reads and writes the files.</param>
@@ -85,14 +85,32 @@ public static class VerifiedFileCopy
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentNullException.ThrowIfNull(permissions);
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
         ArgumentException.ThrowIfNullOrWhiteSpace(expected);
 
-        var contents = await fileSystem.ReadAllBytesAsync(source, cancellationToken).ConfigureAwait(false);
+        var read = await FileContentHash.OfAsync(fileSystem, source, cancellationToken).ConfigureAwait(false);
 
-        RequireMeasured(source, FileContent.Of(contents), expected);
+        RequireMeasured(source, read, expected);
 
-        return await WriteAsync(fileSystem, permissions, contents, destination, executable, cancellationToken).ConfigureAwait(false);
+        return await PlaceAsync(
+                fileSystem,
+                destination,
+                read,
+                temporary =>
+                {
+                    fileSystem.WriteAtomic(temporary, into =>
+                    {
+                        using var from = fileSystem.OpenRead(source);
+                        _ = Hashed(from, into, cancellationToken);
+                    });
+                    permissions.SetExecutable(temporary, executable);
+                    return Task.CompletedTask;
+                },
+                written => Miswritten(destination, written, read),
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -133,8 +151,7 @@ public static class VerifiedFileCopy
                     // runnable, or no longer so, by the change that made its bytes.
                     permissions.SetExecutable(temporary, executable);
                 },
-                written => $"'{destination}' was written as {ReportText.Counted(written.Length, "byte")} with SHA-256 {written.Content}, where it was given "
-                    + $"{given.Length} with {given.Content}; what was written was not put in place.",
+                written => Miswritten(destination, written, given),
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -242,8 +259,7 @@ public static class VerifiedFileCopy
 
                 if (written != given)
                 {
-                    throw new IOException($"'{destination}' was written as {ReportText.Counted(written.Length, "byte")} with SHA-256 {written.Content}, where it was given "
-                        + $"{given.Length} with {given.Content}; what was written was not put in place.");
+                    throw new IOException(Miswritten(destination, written, given));
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -274,6 +290,11 @@ public static class VerifiedFileCopy
 
         return new FileContent(length, Convert.ToHexStringLower(hash.GetHashAndReset()));
     }
+
+    /// <summary>What is said of a file written at <paramref name="destination"/> that reads back as other bytes than it was given.</summary>
+    private static string Miswritten(string destination, FileContent written, FileContent given)
+        => $"'{destination}' was written as {ReportText.Counted(written.Length, "byte")} with SHA-256 {written.Content}, where it was given "
+            + $"{given.Length} with {given.Content}; what was written was not put in place.";
 
     /// <summary>
     /// Stops a copy of <paramref name="source"/> where what was read of it is not what was measured, named by

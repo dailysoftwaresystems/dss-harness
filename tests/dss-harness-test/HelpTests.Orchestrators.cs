@@ -113,6 +113,12 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains("The zip holds run/ - the run's whole directory, its folders kept - config.json, the configuration the run was read with, and manifest.json,", prose, StringComparison.Ordinal);
         Assert.Contains(
+            "Left out, each named: every link and junction, never followed, for one could lead outside the run; every key store and dotenv file at any depth, "
+                + "each copy the run keeps of one by its digest alone - one an agent was handed, or a side of one an agent changed itself - and each "
+                + "side of a change that no readable record names; the run's temp/;",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "the run's temp/; the caches of its codebase graph made again from the tree (graph/graph.json, graph/symbols.jsonl, graph/extracts, "
                 + "graph/views); and each agent's worktree, which is outside the run.",
             prose,
@@ -128,7 +134,8 @@ public sealed partial class HelpTests
                 + "every place the run's layout marks as holding files as they came, which no record's mask was applied to, is left out whole, each named "
                 + "with why: logs/*/ (each agent's Claude transcripts, copied as they are), work/ (each agent's scratch and task files), plans/ (the plans, "
                 + "the orchestrator's and each agent's), inputs/ (the files the run's file inputs were given, copied), artifacts/ (the run's artifacts), "
-                + "remote-workflows/ (the remote workflows' files, as they were fetched), agents/*/shared/ (the bytes of each file an agent was handed from "
+                + "remote-workflows/ (the remote workflows' files, as they were fetched), changes/contents/ (both sides of each file an agent changed "
+                + "itself, as its trees held them), agents/*/shared/ (the bytes of each file an agent was handed from "
                 + "the main tree), agents/*/rows/ (the anchor rows an agent files), agents/*/evidence/ (what an agent's worktree's evidence roots held, "
                 + "copied), agents/*/sessions/ (an agent's conversations with an API client, the provider's messages as they came); and in each attempt's "
                 + "directory (steps/*/, agents/*/steps/*/, steps/*/advice/*/, agents/*/steps/*/advice/*/, asks/*/, analysis/*/): logs/ (each red leg's "

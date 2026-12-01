@@ -234,6 +234,23 @@ public interface IGitClient
     Task<T> CheckedOutAsync<T>(string directory, string path, string blob, bool executable, Func<string, Task<T>> use, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Hands <paramref name="use"/> the directory under which git wrote each of <paramref name="files"/>, at its own path,
+    /// as it would write it into the work tree at <paramref name="directory"/> - as <see cref="CheckedOutAsync"/> writes
+    /// one, none of them made one that can be run - in a directory of the question's own, removed once
+    /// <paramref name="use"/> has answered: two git processes, however many the files.
+    /// </summary>
+    /// <typeparam name="T">What <paramref name="use"/> answers.</typeparam>
+    /// <param name="directory">The work tree's root, whose attributes and configuration say how each path is checked out.</param>
+    /// <param name="files">Each path, relative to the root with forward separators and once, with the blob checked out there.</param>
+    /// <param name="use">Reads the files, given the directory they are under; they are gone once it answers.</param>
+    /// <param name="cancellationToken">Cancels the git processes.</param>
+    /// <exception cref="HarnessException">
+    /// git could not check them all out: a filter that failed on one, or a blob it does not hold - which of them, and why,
+    /// each says asked alone.
+    /// </exception>
+    Task<T> CheckedOutTogetherAsync<T>(string directory, IReadOnlyList<(string Path, string Blob)> files, Func<string, Task<T>> use, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Hands <paramref name="use"/> a file holding the bytes of <paramref name="blob"/> as git stores them, unpacked by git
     /// itself, which converts nothing, in a directory of the question's own removed once <paramref name="use"/> has
     /// answered: a blob of any size is read from a file on disk, never through this process's memory.

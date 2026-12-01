@@ -698,6 +698,69 @@ public sealed class CodebaseContextPackTests
     }
 
     /// <summary>
+    /// Under change-first from what a step's work item changed itself, which is told from no one commit: the first line
+    /// says so and names no commit, a declaration with no lines told is only said changed, one added where the item took
+    /// it out of another file is said moved from that file, and one taken out is said to have been in its own, none with
+    /// lines; and an item that changed nothing says so.
+    /// </summary>
+    [Fact]
+    public async Task UnderChangeFirst_OfAWorkItemsOwnChanges_NoLineNamesACommit_OrLinesNothingTold()
+    {
+        const string Order = "src/Orders/Order.cs";
+        using var tree = await ShopAsync();
+        var queries = await QueriesAsync(tree);
+        var (total, order) = (queries.Card(Id(queries, "Shop.Orders.Order.Total")), queries.Card(Id(queries, "Shop.Orders.Order")));
+        var task = new ContextPackRequest("Review it.", All) { From = ContextPackFrom.Changes };
+        var changes = new CodebaseGraphChanges(Base: null, ["src/Gone.cs", order.Path], [
+            new CodeChangedNode(total.Id, total.Kind, total.Qualified, total.Path, total.Start, total.End, CodeChanges.Changed, [], order.Id),
+            new CodeChangedNode(order.Id, order.Kind, order.Qualified, order.Path, order.Start, order.End, CodeChanges.Added, [], null),
+            new CodeChangedNode(order.Id, order.Kind, order.Qualified, "src/Was.cs", 0, 0, CodeChanges.Removed, [], null),
+            new CodeChangedNode("csharp:Gone", CodeNodeKinds.Type, "Gone", "src/Gone.cs", 0, 0, CodeChanges.Removed, [], null),
+        ]);
+
+        var pack = CodebaseContextPack.Make(queries, task with { Changes = changes });
+        var none = CodebaseContextPack.Make(queries, task with { Changes = new CodebaseGraphChanges(Base: null, [], []) });
+        var elsewhere = CodebaseContextPack.Make(queries, task with { Changes = changes with { Files = ["src/Other.cs"], Nodes = [] } });
+
+        var lines = pack.Text.Split('\n');
+        Assert.Equal(Order, order.Path);
+        Assert.Contains(", 2 file(s) its work item changed itself; packed from those changes first - 3 declaration(s) added, changed or taken out, their tests, then their impact - then from the task: ", lines[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("its base", lines[0], StringComparison.Ordinal);
+        Assert.Equal("changed:", lines[1]);
+        Assert.EndsWith(" | moved from src/Was.cs", lines[2], StringComparison.Ordinal);
+        Assert.EndsWith(" | changed", lines[3], StringComparison.Ordinal);
+        Assert.Equal("removed type Gone | was in src/Gone.cs", lines[4]);
+        Assert.Contains(", 0 file(s) its work item changed itself; it changed nothing, so packed from the task: ", none.Text.Split('\n')[0], StringComparison.Ordinal);
+        Assert.Contains(", 1 file(s) its work item changed itself; this view holds no declaration it changed in them, so packed from the task: ", elsewhere.Text.Split('\n')[0], StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Under change-first from a work item's own changes, a doubt of no one file is listed with the files that could not
+    /// be compared, and while one stands no line says the item changed nothing, or no declaration of it.
+    /// </summary>
+    [Fact]
+    public async Task UnderChangeFirst_ADoubtOfNoOneFile_IsListed_AndNothingIsSaidUnchanged()
+    {
+        using var tree = await ShopAsync();
+        var queries = await QueriesAsync(tree);
+        var total = queries.Card(Id(queries, "Shop.Orders.Order.Total"));
+        var task = new ContextPackRequest("Review it.", All) { From = ContextPackFrom.Changes };
+        var doubted = new CodebaseGraphChanges(Base: null, [], []) { Doubts = ["what 'f1' took of agent 'a1' is not known:\r\n its record is gone"] };
+        var both = doubted with { Files = ["src/Other.cs", total.Path], Uncompared = [new CodeUncomparedFile("src/Other.cs", "its blob could not be read")] };
+        var led = both with { Nodes = [new CodeChangedNode(total.Id, total.Kind, total.Qualified, total.Path, total.Start, total.End, CodeChanges.Changed, [], null)] };
+
+        var alone = CodebaseContextPack.Make(queries, task with { Changes = doubted }).Text.Split('\n');
+        var beside = CodebaseContextPack.Make(queries, task with { Changes = both }).Text.Split('\n');
+        var leads = CodebaseContextPack.Make(queries, task with { Changes = led }).Text.Split('\n');
+
+        Assert.Contains($", 0 file(s) its work item changed itself; 1 doubt(s) of what it changed, each listed under '{CodebaseContextPack.NotCompared}', so packed from the task: ", alone[0], StringComparison.Ordinal);
+        Assert.Equal([CodebaseContextPack.NotCompared, "any file (what 'f1' took of agent 'a1' is not known: its record is gone)"], alone[1..3]);
+        Assert.Contains($", 2 file(s) its work item changed itself; 1 changed file(s) could not be compared and 1 doubt(s) of what it changed, each listed under '{CodebaseContextPack.NotCompared}', so packed from the task: ", beside[0], StringComparison.Ordinal);
+        Assert.Equal(["src/Other.cs (its blob could not be read)", "any file (what 'f1' took of agent 'a1' is not known: its record is gone)"], beside[2..4]);
+        Assert.Contains($"each listed under '{CodebaseContextPack.NotCompared}'; packed from those changes first - 1 declaration(s) added, changed or taken out, ", leads[0], StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Under change-first, the impact of what changed is walked best first from it: their tests - carried whole, so a
     /// test of a direct caller among them - under a section of their own, then every other node the walk reaches, by its
     /// score: what overrides a changed member, what answers one through dispatch and what derives from a changed type,
