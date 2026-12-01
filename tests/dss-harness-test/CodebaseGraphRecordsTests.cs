@@ -417,9 +417,11 @@ public sealed class CodebaseGraphRecordsTests
 
         Assert.Contains("\"groups\":[{\"name\":\"outer\"},{\"after\":0},{\"name\":\"inner\",\"after\":1}]", text, StringComparison.Ordinal);
         Assert.Contains("\"tags\":[{\"name\":\"slow\"},{\"name\":\"web\",\"after\":0}]", text, StringComparison.Ordinal);
-        // Each text is written once: the second time a test's name or its framework's is written, it is the place of the first.
+        // Each text is written once: the second time a test's name or its framework's is written, it is the place of the first. So is
+        // each list the very one: the empty list the second test's frameworks are is the one every `[]` of its type is, written
+        // first as the first node's modifiers.
         Assert.Contains("\"listed\":{\"frameworks\":[\"jest\",\"vitest\"],\"group\":1,\"name\":4,\"title\":\"a B\",\"cases\":true,\"tag\":1}", text, StringComparison.Ordinal);
-        Assert.Contains("\"listed\":{\"frameworks\":[],\"group\":2,\"byType\":true}", text, StringComparison.Ordinal);
+        Assert.Contains("\"listed\":{\"frameworks\":0,\"group\":2,\"byType\":true}", text, StringComparison.Ordinal);
         Assert.Contains("\"listed\":{\"frameworks\":[5],\"name\":9,\"tag\":0}", text, StringComparison.Ordinal);
         Assert.Equal(text, Json(back));
 

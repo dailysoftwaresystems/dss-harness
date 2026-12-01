@@ -74,7 +74,9 @@ public sealed class CodeFileSetTests
 
         var seen = new CodeFilesSeen([("data/a.json", null), ("data/b.txt", null), ("data/c.txt", null), ("other/a.json", null)]);
 
-        Assert.Equal(["data/a.json", "data/b.txt"], seen.MayBeIn(new CodeFileSet("data/a.json") { Also = ["data/b.txt"] }).Order(StringComparer.Ordinal));
+        // By the last names of its patterns, wherever a file so named stands - the directory is not asked until a file is held
+        // or not (above); by the directory once where a last name is a glob.
+        Assert.Equal(["data/a.json", "data/b.txt", "other/a.json"], seen.MayBeIn(new CodeFileSet("data/a.json") { Also = ["data/b.txt"] }).Order(StringComparer.Ordinal));
         Assert.Equal(["data/a.json", "data/b.txt", "data/c.txt"], seen.MayBeIn(new CodeFileSet("data/a.json") { Also = ["data/*.txt"] }).Order(StringComparer.Ordinal));
         Assert.Equal((true, false), (new CodeFilesLeft(["data/*.tmp", "data/x.txt"]).Holds("data/a.tmp"), new CodeFilesLeft(["data/*.tmp", "data/x.txt"]).Holds("data/a.txt")));
 

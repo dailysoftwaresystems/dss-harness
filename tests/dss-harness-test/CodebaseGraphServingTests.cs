@@ -229,7 +229,7 @@ public sealed partial class CodebaseGraphServingTests
 
                 // The limits the answer ends with are the languages its places stand in, each once in order, and no other's.
                 var shown = lines.Where(line => SectionOf().Match(line) is { Success: true }).Select(line => SectionOf().Match(line).Groups["kind"].Value);
-                var said = lines.Where(line => line.Contains(" does not see ", StringComparison.Ordinal)).Select(line => line[..line.IndexOf(" does not see ", StringComparison.Ordinal)]);
+                var said = lines.Select(line => LimitsOf().Match(line)).Where(match => match.Success).Select(match => match.Groups["language"].Value);
 
                 Assert.Equal(shown.Where(kind => CodeGraphExtractors.OfThisBuild.Find(kind) is not null).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), said.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
                 ratios.Add(new Share(language, site.Data, Math.Round(Bytes(answer.ToString()) * 100.0 / whole, 1), answer.ToString()));
@@ -281,6 +281,10 @@ public sealed partial class CodebaseGraphServingTests
     /// <summary>A sites answer's section header: the kind of file its places stand in, and the directory, the count of places in brackets.</summary>
     [GeneratedRegex(@"^(?<kind>\S+) in .+ \(\d+\):$")]
     private static partial Regex SectionOf();
+
+    /// <summary>A sites answer's line of limits: the language it is said of, in full or by its names (<see cref="CodebaseGraphTool.OtherLimits"/>).</summary>
+    [GeneratedRegex(@"^(?<language>\S+) (?:also )?does not see ")]
+    private static partial Regex LimitsOf();
 
     /// <summary>One share a task or a site task is served: its fixture's language, the task, its ratio, and the text served.</summary>
     private sealed record Share(string Language, string Task, double Ratio, string Served);
