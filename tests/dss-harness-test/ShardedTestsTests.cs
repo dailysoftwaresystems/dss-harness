@@ -234,6 +234,115 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A process whose runner ends with the code it has for no test found passes, where its whole report names what it was
+    /// dealt and none that ran, and another process of the run here did find some: the leg's whole run ends as one that
+    /// passed. Any other code is what it is, and so is that one where a test of it ran, where no other process here found
+    /// any, where one shard is run alone, whose others show nothing here, and for a runner that has no such code.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "s1of2", "B.1", 79, 79, LegVerdict.Passed, "")]
+    [InlineData(null, "s1of2", "B.1", 79, 80, LegVerdict.Failed, "test.s2of2 exited 80")]
+    [InlineData(null, "s1of2", "", 79, 79, LegVerdict.Failed, "test.s2of2 exited 79")]
+    [InlineData(null, "", "B.1", 79, 79, LegVerdict.Failed, "test.s2of2 exited 79")]
+    [InlineData(2, "", "B.1", 79, 79, LegVerdict.Failed, "test.s2of2 exited 79")]
+    [InlineData(null, "s1of2", "B.1", null, 79, LegVerdict.Failed, "test.s2of2 exited 79")]
+    public async Task AProcessThatFoundNoTest_PassesWhereAnotherHereFoundSome(
+        int? only,
+        string says,
+        string skipped,
+        int? noTests,
+        int exit,
+        LegVerdict verdict,
+        string detail)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Strategy.NoTests = noTests;
+        kit.Says = process => says.Split(' ').Contains(process);
+        kit.Skips = test => skipped.Split(' ').Contains(test);
+        kit.Exits = process => process == "s2of2" ? exit : 0;
+
+        var result = await kit.RunAsync(new ShardSplit(2, only));
+        var shard = result.Entry.Shards!.Ran[^1];
+
+        Assert.Equal((verdict, detail), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal((2, Verdicts.Display(verdict)), (shard.Index, shard.Verdict));
+    }
+
+    /// <summary>
+    /// What a runner runs of its own accord in each run that needs it is neither a test a shard was dealt nor one it was
+    /// not, whichever of them reports it: it makes none red, and shows nothing of what one was dealt.
+    /// </summary>
+    [Theory]
+    [InlineData(true, LegVerdict.Passed, "")]
+    [InlineData(false, LegVerdict.Failed, "test.s2of2 exited 0: it did not report 1 of the 1 unit(s) it was dealt whole: B")]
+    public async Task WhatTheRunnerRunsOfItsOwnAccord_IsNoTestAShardWasDealt_NorOneItWasNot(bool itsOwn, LegVerdict verdict, string detail)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Strategy.Needed = new HashSet<string> { "SetUp.1" };
+        kit.Reports = (process, tests) => itsOwn || process == "s1of2" ? ["SetUp.1", .. tests] : ["SetUp.1"];
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal((verdict, detail), (result.Entry.Verdict, result.Entry.Detail));
+    }
+
+    /// <summary>
+    /// A process that its strategy says did otherwise than the leg's whole run would is red, though it exited 0 and its
+    /// report holds all it was dealt; where the report itself cannot be read, that is what is said.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "test.s2of2 exited 0: of test.s2of2, it skipped what another shard's tests let run")]
+    [InlineData(false, "test.s2of2 exited 0: of test.s2of2, it wrote no report of the tests it ran; it did not report 1 of the 1 unit(s) it was dealt whole: B")]
+    public async Task AProcessThatDidOtherwiseThanTheWholeRun_IsRed(bool reported, string detail)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Strategy.Did = run => Path.GetFileName(run.Results) == "s2of2" ? "it skipped what another shard's tests let run" : null;
+        kit.Written = report => reported || !report.Contains("B.1", StringComparison.Ordinal) ? report : null;
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal((LegVerdict.Failed, detail), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal(["passed", "failed"], result.Entry.Shards!.Ran.Select(shard => shard.Verdict));
+    }
+
+    /// <summary>
+    /// What cmd.exe would read again as its own of a batch file's arguments is refused before any shard starts or asks for
+    /// its slot, whichever shard it is of; what it reads as it is runs.
+    /// </summary>
+    [Theory]
+    [InlineData("plain", false)]
+    [InlineData("a&b", true)]
+    [InlineData("^a$", true)]
+    public async Task ABatchFilesArguments_ThatCmdReadsAsItsOwn_AreRefusedBeforeAnyShard(string argument, bool refused)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Admit = kit.Admitted;
+        kit.Strategy.Made = run => Path.GetFileName(run.Results) == "s2of2"
+            ? run with { Command = run.Command with { Program = "run.cmd", Arguments = [run.Command.Arguments[0], argument, .. run.Command.Arguments.Skip(1)] } }
+            : run;
+
+        if (!refused)
+        {
+            Assert.Equal(LegVerdict.Passed, (await kit.RunAsync(new ShardSplit(2))).Entry.Verdict);
+            return;
+        }
+
+        var thrown = await Assert.ThrowsAsync<HarnessException>(() => kit.RunAsync(new ShardSplit(2)));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                $"'run.cmd' is a batch file, whose arguments cmd.exe reads again, and what a shard would be given - '{argument}' - holds "
+                + $"what cmd reads as its own: one of {BatchFiles.Said}. No test was run. Start the program the batch file starts instead."),
+            (thrown.ExitCode, thrown.Message));
+        Assert.Empty(kit.Ran);
+        Assert.Empty(kit.Asked);
+    }
+
+    /// <summary>
     /// One of a shard's processes none of whose tests ran passes beside another of it that did print what the success
     /// pattern matches, and one whose report cannot be read whole says nothing of what ran.
     /// </summary>
@@ -1005,7 +1114,8 @@ public sealed class ShardedTestsTests
                 + "Shards are for a runner of the test's own: run its tests without --shards."),
             (unserved.ExitCode, unserved.Message));
         Assert.Contains(
-            "Shards are for ctest, dotnet test on Microsoft.Testing.Platform, dotnet test on VSTest, xUnit v3's own executable: ",
+            "Shards are for Catch2, GoogleTest, PHPUnit, Playwright, ctest, dart test, dotnet test on Microsoft.Testing.Platform, dotnet test on VSTest, "
+            + "flutter test, jest, vitest, xUnit v3's own executable: ",
             shipped.Message,
             StringComparison.Ordinal);
 
@@ -1426,6 +1536,17 @@ public sealed class ShardedTestsTests
         /// <summary>What its listing says may have kept a test from its shard's report.</summary>
         public string? MayBeGone { get; set; }
 
+        /// <summary>What its runner runs of its own accord.</summary>
+        public IReadOnlySet<string> Needed { get; set; } = new HashSet<string>();
+
+        /// <summary>What a process that ended did otherwise than the whole run.</summary>
+        public Func<ShardRun, string?> Did { get; set; } = _ => null;
+
+        /// <summary>What becomes of each run it makes.</summary>
+        public Func<ShardRun, ShardRun> Made { get; set; } = run => run;
+
+        public int? NoTests { get; set; }
+
         public Func<string, string> UnitOf { get; set; } = test => test;
 
         public ShardAnswer? Answer { get; private set; }
@@ -1442,7 +1563,9 @@ public sealed class ShardedTestsTests
             Asked = tests;
             Answer = await tests.Ask(tests.Command with { Arguments = [.. tests.Command.Arguments, ListOption] }, cancellationToken);
 
-            return Lists ? new TestListing([.. units.Select(unit => Together is null ? unit : unit with { Together = Together })]) { MayBeGone = MayBeGone } : null;
+            return Lists
+                ? new TestListing([.. units.Select(unit => Together is null ? unit : unit with { Together = Together })]) { MayBeGone = MayBeGone, Needed = Needed }
+                : null;
         }
 
         public IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> chosen, Func<ShardRun> next)
@@ -1457,11 +1580,13 @@ public sealed class ShardedTestsTests
 
                 File.WriteAllLines(run.Given, chunk.SelectMany(unit => unit.Tests.Count == 0 ? [unit.Name] : unit.Tests.Select(test => test.Name)));
 
-                return run.With(run.Given);
+                return Made(run.With(run.Given));
             })];
 
         public ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run) => run.With($"--split={shard}/{shards}");
 
         public IEnumerable<string> ListedAs(ReportedTest test) => [UnitOf(test.Full)];
+
+        public string? Otherwise(SplitTests tests, TestListing listing, ShardRun run) => Did(run);
     }
 }

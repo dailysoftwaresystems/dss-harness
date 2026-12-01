@@ -13,7 +13,7 @@ namespace DssHarness.Tests;
 /// The built CLI's <c>test --shards</c> over real runners, end to end: each shard a process of the runner, admitted by this
 /// test run's own dispatch queue, whose reports together are the run that was not split.
 /// </summary>
-public sealed class ShardsEndToEndTests
+public sealed partial class ShardsEndToEndTests
 {
     /// <summary>The solution of the two .NET test projects (<see cref="DotnetRepositoryAsync"/>).</summary>
     private const string Solution = "Tests.slnx";
@@ -462,14 +462,25 @@ public sealed class ShardsEndToEndTests
         using var document = JsonDocument.Parse(tested.StandardOutput);
         var leg = document.RootElement.GetProperty("legs")[0].Clone();
         var results = Path.Combine(document.RootElement.GetProperty("runDirectory").GetString()!, "debug", "results", "test");
-        var reported = new List<string>();
 
-        foreach (var report in Directory.EnumerateFiles(results, reports, SearchOption.AllDirectories))
+        return (
+            leg,
+            ReportedIn(Directory.EnumerateFiles(results, reports, SearchOption.AllDirectories)),
+            leg.TryGetProperty("testCount", out var count) ? count.GetInt32() : null,
+            tested.StandardError);
+    }
+
+    /// <summary>Every test <paramref name="reports"/> hold, each as often as they do, in order; that a file was loaded is none.</summary>
+    private static IReadOnlyList<string> ReportedIn(IEnumerable<string> reports)
+    {
+        var reported = new List<ReportedTest>();
+
+        foreach (var report in reports)
         {
-            Assert.Null(ResultFiles.ReadTests(() => File.OpenRead(report), test => reported.Add(test.Full)));
+            Assert.Null(ResultFiles.ReadTests(() => File.OpenRead(report), reported.Add));
         }
 
-        return (leg, [.. reported.Order(StringComparer.Ordinal)], leg.TryGetProperty("testCount", out var count) ? count.GetInt32() : null, tested.StandardError);
+        return [.. reported.Where(test => !test.Loaded).Select(test => test.Full).Order(StringComparer.Ordinal)];
     }
 
     /// <summary>Builds the repository's leg, as the harness does.</summary>

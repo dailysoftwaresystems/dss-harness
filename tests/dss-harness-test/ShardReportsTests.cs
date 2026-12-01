@@ -40,6 +40,60 @@ public sealed class ShardReportsTests : IDisposable
         Assert.StartsWith("its report 'b.xml' could not be read: ", problem, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Of a run that says which file its report is, that one is read and no other, though another is there that would be
+    /// read as one; where it is not there, the run wrote none.
+    /// </summary>
+    [Fact]
+    public void TheOneFileARunsReportIs_IsReadAlone()
+    {
+        Write("results/coverage.xml", "covered");
+
+        Assert.Equal("it wrote no report of the tests it ran", Read(_harness.FileSystem, _temp.Combine("results", "below", "its.xml")).Problem);
+
+        Write("results/below/its.xml", "its own");
+
+        var (tests, problem) = Read(_harness.FileSystem, _temp.Combine("results", "below", "its.xml"));
+
+        Assert.Null(problem);
+        Assert.Equal(["its own"], tests);
+    }
+
+    /// <summary>Each test's source file is named as the leg's are, from where its tests start, however the report names it.</summary>
+    [Fact]
+    public void EachTestsSourceFile_IsNamedAsTheLegsAre()
+    {
+        var named = new List<string?>();
+
+        _temp.WriteFile(
+            "results/jest.json",
+            $$"""
+            {"testResults":[{"name":{{System.Text.Json.JsonSerializer.Serialize(_temp.Combine("src", "a.test.js"))}},"assertionResults":[{"fullName":"adds","status":"passed"}]}]}
+            """);
+
+        Assert.Null(ShardReports.Read(_harness.FileSystem, Run(), "*.json", new SourceFiles(_harness.FileSystem, _temp.Path), test => named.Add(test.Source)));
+        Assert.Equal(["src/a.test.js", "src/a.test.js"], named);
+    }
+
+    /// <summary>
+    /// A report is each shard's own only under the results directory, from where the tests start or where its runner reads
+    /// a relative path; where it is, is said whole.
+    /// </summary>
+    [Fact]
+    public void AReportIsEachShardsOwn_OnlyUnderTheResultsDirectory()
+    {
+        var tests = Shards.Tests(_temp.Path, "suite", _ => [], new Answers((_, _) => new ShardAnswer(0, string.Empty, string.Empty)));
+        var below = Path.GetRelativePath(_temp.Combine("web"), Path.Combine(tests.Results, "r.xml"));
+
+        Assert.Null(ShardReports.Apart(tests, Path.Combine(tests.Results, "r.xml")));
+        Assert.Null(ShardReports.Apart(tests, below, "web"));
+        Assert.Equal(
+            "its args write a report to 'r.xml', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own",
+            ShardReports.Apart(tests, "r.xml"));
+        Assert.Equal(_temp.Combine("r.xml"), ShardReports.At(tests, "r.xml"));
+        Assert.Equal(Path.Combine(tests.Results, "r.xml"), ShardReports.At(tests, below, "web"));
+    }
+
     /// <summary>One report that cannot be opened is said, once, and every other is read all the same.</summary>
     [Fact]
     public void AReportThatCannotBeOpened_IsSaid_AndTheOthersAreRead()
@@ -71,13 +125,16 @@ public sealed class ShardReportsTests : IDisposable
     private string Write(string path, string test)
         => _temp.WriteFile(path, $"<testsuite><testcase name=\"{test}\"/></testsuite>");
 
-    private (IReadOnlyList<string> Tests, string? Problem) Read(IFileSystem files)
+    private ShardRun Run() => new(new TestCommand("suite", [], new Dictionary<string, string>()), _temp.Combine("results"));
+
+    private (IReadOnlyList<string> Tests, string? Problem) Read(IFileSystem files, string? report = null)
     {
         var tests = new List<string>();
         var problem = ShardReports.Read(
             files,
-            new ShardRun(new TestCommand("suite", [], new Dictionary<string, string>()), _temp.Combine("results")),
+            Run() with { Report = report },
             "*.xml",
+            new SourceFiles(files, _temp.Path),
             test => tests.Add(test.Name));
 
         return (tests, problem);

@@ -16,9 +16,9 @@ public sealed record ListedTest(string Name, string Given)
 }
 
 /// <summary>
-/// What a leg's tests are dealt by, and the least of them that is ever chosen: a test class for the .NET runners, a test
-/// for ctest. Listed by its runner's strategy (<see cref="ITestShardStrategy.ListAsync"/>), which alone knows how the
-/// runner is given it.
+/// What a leg's tests are dealt by, and the least of them that is ever chosen: a test for ctest, GoogleTest and Catch2, a
+/// test class for the .NET runners and PHPUnit, a source file for the others. Listed by its runner's strategy
+/// (<see cref="ITestShardStrategy.ListAsync"/>), which alone knows how the runner is given it.
 /// </summary>
 /// <param name="Name">The unit, as a line names it: one of a name in a leg's listing.</param>
 /// <param name="Tests">The tests it holds, each as its runner listed it; none where the runner lists no more than the unit.</param>
@@ -29,6 +29,18 @@ public sealed record TestUnit(string Name, IReadOnlyList<ListedTest> Tests)
     /// which are dealt as one; <see langword="null"/> where it may run apart from every other.
     /// </summary>
     public string? Together { get; init; }
+
+    /// <summary>
+    /// The source file that holds its tests, by its path from where the leg's tests start, with <c>/</c> between;
+    /// <see langword="null"/> where its runner's listing says none, or a test rather than a file is what it names. Several
+    /// units may be of one file.
+    /// </summary>
+    public string? Source { get; init; }
+
+    /// <summary>
+    /// What the runner is given to run it, where its tests are not listed: what only the strategy that listed it reads.
+    /// </summary>
+    public string? Given { get; init; }
 
     /// <summary>Whether nothing else of its leg's tests may run while it does, another shard's among them.</summary>
     public bool Alone { get; init; }

@@ -98,11 +98,166 @@ public sealed class ReportedTestsTests
         Assert.StartsWith("it is no XML: ", problem, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A stream of Dart's, captured from test 1.31.1, names each test once with its source file as Dart wrote it and the
+    /// time between its start and its end; the hidden test that is a file's loading is told as that, and is no test that ran.
+    /// </summary>
+    [Fact]
+    public void A_dart_stream_names_each_test_and_each_file_it_loaded()
+    {
+        const string source = "test\\store_test.dart";
+
+        var tests = Read(File.ReadAllText(Path.Combine(Prose.RepositoryRoot(), "tests", "dss-harness-test", "fixtures", "results", "dart-json", "output.jsonl")));
+
+        Assert.Equal(
+            [
+                new ReportedTest(source, null, 0.248, Ran: false) { Source = source, Loaded = true },
+                new ReportedTest("charge adds one", null, 0.012) { Source = source },
+                new ReportedTest("load finds its record", null, 0.001) { Source = source },
+                new ReportedTest("keeps its records", null, 0) { Source = source },
+            ],
+            tests);
+    }
+
+    /// <summary>
+    /// A stream of Dart's is whole only where its last event says how the run ended: without it, or where the runner was
+    /// closed first, what stands before is told, and that the rest is missing. A line that is no event is said, and a test
+    /// that was skipped did not run. What each event holds is as Dart documents its reporter.
+    /// </summary>
+    [Theory]
+    [InlineData("", "it ends before its run did")]
+    [InlineData("""{"success":null,"type":"done","time":9}""", "it ends before its run did")]
+    [InlineData("""{"success":true,"type":"done","time":9}""", null)]
+    [InlineData("""{"success":false,"type":"done","time":9}""", null)]
+    [InlineData("""{"testID":7,"result":"success","type":"testDone","time":9}""", "1 of its lines is no event of the stream, the first line 5")]
+    [InlineData("{\"succ", "1 of its lines is no event of the stream, the first line 5")]
+    public void A_dart_stream_is_whole_where_it_says_how_its_run_ended(string last, string? problem)
+    {
+        var tests = new List<ReportedTest>();
+        var stream = string.Join(
+            '\n',
+            """{"protocolVersion":"0.1.1","type":"start","time":0}""",
+            """{"suite":{"id":0,"platform":"vm","path":"test/a_test.dart"},"type":"suite","time":0}""",
+            """{"test":{"id":3,"name":"adds","suiteID":0},"type":"testStart","time":1}""",
+            """{"testID":3,"result":"success","skipped":true,"hidden":false,"type":"testDone","time":2}""",
+            last);
+
+        Assert.Equal(problem, ResultFiles.ReadTests(() => new MemoryStream(Encoding.UTF8.GetBytes(stream)), tests.Add));
+        Assert.Equal([new ReportedTest("adds", null, 0.001, Ran: false) { Source = "test/a_test.dart" }], tests);
+    }
+
+    /// <summary>
+    /// jest's report, which vitest writes too, names each test of each file by its whole name, with the file; one that did
+    /// not run - left out by a name, or still to be written - took no time, and one that ran and says none is not timed.
+    /// Each file is told too, with what it took beside its tests, which may be nothing, and so is one whose tests are none:
+    /// it could not be loaded. The form is the one jest 30.5.2's source and vitest 4.1.12's write; no capture is here yet.
+    /// </summary>
+    [Fact]
+    public void A_jest_report_names_each_test_and_each_file()
+        => Assert.Equal(
+            [
+                new ReportedTest("store keeps", null, 0.25) { Source = "/app/a.test.js" },
+                new ReportedTest("store loses", null, null) { Source = "/app/a.test.js" },
+                new ReportedTest("store waits", null, 0, Ran: false) { Source = "/app/a.test.js" },
+                new ReportedTest("untold", null, 0, Ran: false) { Source = "/app/a.test.js" },
+                new ReportedTest("/app/a.test.js", null, 0.75, Ran: false) { Source = "/app/a.test.js", Loaded = true },
+                new ReportedTest("/app/b.test.js", null, 0, Ran: false) { Source = "/app/b.test.js", Loaded = true },
+            ],
+            Read("""
+                {"numTotalTests":4,"coverageMap":{"testResults":[1]},"success":false,"testResults":[
+                {"name":"/app/a.test.js","startTime":1000,"endTime":2000,"assertionResults":[
+                {"fullName":"store keeps","title":"keeps","status":"passed","duration":250},
+                {"fullName":"store loses","title":"loses","status":"failed"},
+                {"fullName":"store waits","title":"waits","status":"pending","duration":null},
+                {"title":"untold","status":"todo"}]},
+                {"name":"/app/b.test.js","status":"failed","assertionResults":[],"message":"it could not be loaded"}],"openHandles":[]}
+                """));
+
+    /// <summary>
+    /// Playwright's report names each test of each of its projects, by its titles, with its project and its file below
+    /// where the report says its files are; each try adds to its time, and one that was never started - with no try, as in a
+    /// listing - is not reported. The form is the one Playwright 1.65.1's source writes; no capture is here yet.
+    /// </summary>
+    [Fact]
+    public void A_playwright_report_names_each_test_of_each_project_that_started()
+        => Assert.Equal(
+            [
+                new ReportedTest("opens", null, 0.5) { Source = "/app/e2e/a.spec.ts", Project = "chromium" },
+                new ReportedTest("opens", null, 0, Ran: false) { Source = "/app/e2e/a.spec.ts", Project = "" },
+                new ReportedTest("menu > closed > opens", null, 0.75) { Source = "/app/e2e/a.spec.ts", Project = "chromium" },
+                new ReportedTest("signs in", null, 0) { Source = "/app/e2e/sub/b.spec.ts", Project = "chromium" },
+            ],
+            Read("""
+                {"config":{"rootDir":"/app/e2e","version":"1.65.1","projects":[]},"suites":[
+                {"title":"a.spec.ts","file":"a.spec.ts","specs":[
+                {"title":"opens","tests":[
+                {"projectName":"chromium","results":[{"status":"passed","duration":500}]},
+                {"projectName":"","results":[{"status":"skipped","duration":0}]},
+                {"projectName":"webkit","results":[]}]}],
+                "suites":[{"title":"menu","specs":[],"suites":[{"title":"closed","specs":[{"title":"opens","tests":[
+                {"projectName":"chromium","results":[{"status":"failed","duration":250},{"status":"passed","duration":500}]}]}]}]}]},
+                {"title":"sub/b.spec.ts","file":"sub/b.spec.ts","specs":[{"title":"signs in","tests":[{"projectName":"chromium","results":[{"status":"interrupted"}]}]}]}],
+                "errors":[],"stats":{}}
+                """));
+
+    /// <summary>
+    /// Catch2's own report names each test case once, whatever it holds, with how long it took where it says so; one that
+    /// skipped is told from one that ran. One a crash cut short gives every test case before it. The form is the one
+    /// Catch2 3.16.1's source writes; no capture is here yet.
+    /// </summary>
+    [Fact]
+    public void A_catch2_report_names_each_test_case_once()
+    {
+        const string report = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <Catch2TestRun name="tests" rng-seed="1" xml-format-version="3" catch2-version="3.16.1">
+              <TestCase name="adds, &quot;twice&quot;" tags="[math]" filename="a.cpp" line="3">
+                <Section name="once" filename="a.cpp" line="5"><OverallResults successes="1" failures="0" expectedFailures="0" skipped="false"/></Section>
+                <OverallResult success="true" skips="0" durationInSeconds="0.25"/>
+              </TestCase>
+              <TestCase name="waits" filename="a.cpp" line="9"><Skip filename="a.cpp" line="10">not today</Skip><OverallResult success="true" skips="1"/></TestCase>
+              <TestCase name="crashes" filename="a.cpp" line="12"><FatalErrorCondition filename="a.cpp" line="13">SIGSEGV</FatalErrorCondition>
+            """;
+        IReadOnlyList<ReportedTest> before = [new("adds, \"twice\"", null, 0.25), new("waits", null, null, Ran: false)];
+        var cut = new List<ReportedTest>();
+        var problem = ResultFiles.ReadTests(() => new MemoryStream(Encoding.UTF8.GetBytes(report)), cut.Add);
+
+        Assert.StartsWith("it is no XML: ", problem, StringComparison.Ordinal);
+        Assert.Equal(before, cut);
+        Assert.Equal([.. before, new ReportedTest("crashes", null, null)], Read(report + "</TestCase></Catch2TestRun>"));
+    }
+
+    /// <summary>A report in JSON that breaks off gives every file before the break, and the break is said.</summary>
+    [Theory]
+    [InlineData("""{"testResults":[{"name":"a","assertionResults":[]},{"name":"b","asser""", "a")]
+    [InlineData("""{"config":{"rootDir":"/r"},"suites":[{"file":"a","specs":[{"title":"t","tests":[{"results":[{}]}]}]},{"file":"b""", "/r/a")]
+    public void A_json_report_cut_short_gives_what_it_held_and_says_the_break(string cut, string source)
+    {
+        var tests = new List<ReportedTest>();
+        var problem = ResultFiles.ReadTests(() => new MemoryStream(Encoding.UTF8.GetBytes(cut)), tests.Add);
+
+        Assert.Equal([source], tests.Select(test => test.Source));
+        Assert.StartsWith("it is no whole JSON document: ", problem, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What a runner may have listed a test by is its class and its name, and its name twice where the report names no
+    /// class, as a JUnit report of a test named as its class is read.
+    /// </summary>
+    [Fact]
+    public void A_test_named_as_its_class_may_be_listed_by_its_name_twice()
+    {
+        Assert.Equal(["A.b"], new ReportedTest("b", "A", null).Fulls);
+        Assert.Equal(["A", "A.A"], Assert.Single(Read("""<testsuite><testcase name="A" classname="A"/></testsuite>""")).Fulls);
+    }
+
     /// <summary>A file of none of the forms that name every test is said to be, and names none.</summary>
     [Theory]
     [InlineData("<html/>", "its root is 'html', which names no test results")]
-    [InlineData("{}", "it is no XML, which every report of each test is")]
-    [InlineData("", "it is no XML, which every report of each test is")]
+    [InlineData("{}", "it is JSON, and names no test results")]
+    [InlineData("[]", "it is no XML and no JSON, one of which every report of each test is")]
+    [InlineData("""{"config":{}}""", "it is no report of Playwright's")]
+    [InlineData("", "it is no XML and no JSON, one of which every report of each test is")]
     public void A_file_that_names_no_tests_is_said_to_be(string text, string problem)
         => Assert.Equal(problem, ResultFiles.ReadTests(() => new MemoryStream(Encoding.UTF8.GetBytes(text)), _ => Assert.Fail("It names no test.")));
 

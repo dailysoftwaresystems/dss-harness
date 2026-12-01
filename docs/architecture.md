@@ -10626,10 +10626,17 @@ by scan, `TestShardStrategies`) is the only owner of how its runner lists its te
 them in its report. It lists without dealing or running anything (`ListAsync`): the units of the leg's own build that
 its whole command chooses, filters, exclusions and labels included. It turns any choice of what it listed into what the
 runner is given (`Give`), every unit of it however many there are: a file where the runner reads one, else as many runs
-as hold them (`GivenText`), never one unit cut off. A unit is the least that is ever chosen - a test for ctest, a class
-for the .NET runners - and says which tests it holds, by the name a report gives each. A runner that cannot list its
-tests answers none, and is given its own split (`Split`). What each runner was measured to do is said on its strategy,
-and what it printed is kept in `tests/dss-harness-test/fixtures/shards/<runner>/`:
+as hold them (`GivenText`), never one unit cut off. A unit is the least that is ever chosen - a test for ctest,
+GoogleTest and Catch2, a class for the .NET runners and PHPUnit, a source file for the others - and says which tests it
+holds, by the name a report gives each, or, where its runner lists files alone, none: such a file is told by each test a
+report says is of it, or by the report's word that it was loaded (`ReportedTest.Loaded`). Where a listing says which
+source file holds a unit, the unit does too (`TestUnit.Source`), by its path from where the tests start, the same on
+every machine (`SourceFiles`). A runner that cannot list its tests answers none, and is given its own split (`Split`).
+Tests that two strategies would serve are refused, naming both. What each runner was measured to do is said on its
+strategy, and what it printed is kept in `tests/dss-harness-test/fixtures/shards/<runner>/`. ctest and the .NET runners
+were measured. Every other strategy is written from its runner's documentation and source, and says so: the tests that
+read what those runners write are skipped, each saying what it waits for, until it is captured (`ShardCapturesTests`, of
+the projects in `ShardProjects`), for a capture is never made up.
 
 - **ctest** (`CtestShards`) lists by `--show-only=json-v1`. From 3.29 it is given `--tests-from-file`, and an older one,
   which would pass over the option and run every test in every shard, an escaped `-R`, after its version is asked -
@@ -10662,6 +10669,57 @@ and what it printed is kept in `tests/dss-harness-test/fixtures/shards/<runner>/
 - **xUnit v3's own executable** (`XunitShards`) is known by the options only it takes, and is listed and given its tests
   on whichever of its two command lines those options are of. Its own runner's listing says which tests its code skips
   and which are explicit.
+- **GoogleTest** (`GoogleTestShards`) is a program known by any option that begins with `--gtest_`. It writes its list
+  as XML where it is asked for a report as it lists, which is read in place of what it prints, where the program's own
+  lines may stand too; from one that writes none, the printed list is read, and any line past its first suite that is
+  not of it is refused. A test is given by its whole name in `--gtest_filter`. Nothing there escapes `:`, `*`, `?` or
+  `-`, so a name that holds one is refused. Where one command line may not hold every name, the program is asked to list
+  by a `--gtest_flagfile` that chooses none: one that lists nothing read it, and is given each shard's names in such a
+  file. One that did not - built with Abseil's flags - is given them in several runs. The options go after the last of
+  its own, so each takes the place of the command's and reaches the program rather than what starts it.
+- **Catch2** 3 (`Catch2Shards`) is known by a reporter given its own file or by an option only it takes, and lists its
+  tests by its XML reporter, as its specs choose them. It requires a test to match every spec given apart, so a shard's
+  tests are given in an `--input-file`, any of whose lines chooses, each name quoted and escaped, in place of the
+  command's specs. Names that differ in their case alone choose each other and are kept in one shard, and one that no
+  quoted name can be is refused. Its JUnit report holds no test that asserts nothing, so a shard is read by an XML
+  report added beside every reporter of the command's.
+- **jest** (`JestShards`) lists files by `--listTests --json`, and is given them by `--runTestsByPath`, which takes each
+  as a path and never as an expression. **vitest** (`VitestShards`) lists them by `list --filesOnly --json` from 3.0,
+  where its version says it has that: one that did not would read `list` as a file and run it, so the version is asked
+  first, and an older one is given its own split. It takes no path as itself alone, so files that one path may choose
+  are found at once, whatever directory each project is read below (`PartsOfPaths`), and are kept in one shard (`Ties`,
+  which ctest's are kept by too) where a listing given that path has them.
+- **Playwright** (`PlaywrightShards`) lists each test as JSON by `--list`, and from 1.56 is given its files in a
+  `--test-list`, a line for each project and file. A line chooses by the file that defines a test, so a unit also has a
+  line for each other file that defines a test of its file. Where there are several projects, each is listed again by
+  one of its files: every other project in that listing is one it needs, which runs whole wherever it is needed. Those
+  are dealt to no shard, and a shard that reports them reports nothing it was not dealt (`TestListing.Needed`). Each run
+  empties its output directory as it starts, so each shard is given its own.
+- **`dart test`** (`DartShards`) and **`flutter test`** (`FlutterShards`) list nothing, and share one strategy
+  (`DartRunnerShards`). Their files are found as the runner finds them, by their names. A file its own `@TestOn` or
+  `@Tags` may have passed over without a word is asked about, by having the runner load it with a name no test can have;
+  where a configuration it may read could choose among files, all are, and where only the runner can tell what its
+  command names, it is asked about that. Each is given its files by their paths, escaped for Dart's as the URIs it reads
+  them as. A run in which no test was found exits 79, whatever it is given (below).
+- **PHPUnit** (`PhpUnitShards`) lists its tests by `--list-tests-xml`, which from 11.5 on is of what its command
+  chooses; 10 says what it passes over, and is refused. A shard is given the whole names of its classes in one anchored
+  `--filter`, with the command's own held in front of them as it would be read alone. A test that depends on one of
+  another class is skipped, and its run passes, where another shard runs that one. No listing says what depends on what
+  and no report says why a test was skipped, so each run also keeps PHPUnit's own log, and is red where that says it
+  skipped a test for want of one it was not given (`Otherwise`).
+
+A GoogleTest or Catch2 program is told as xUnit v3's own executable is, by one rule (`OwnProgram`). What starts jest,
+vitest, Playwright or PHPUnit is read by another (`RunnerStart`): its own program, `node` or `php` and its file, `npx`,
+`npm`, `pnpm`, `yarn` or Composer, or a project's script that is one command of plain words - each only where every
+argument added is sure to reach the runner, for one that did not would have each shard run everything. A command is read
+by the options its runner takes (`RunnerOptions`), so that what is left is what it is told to test. An option no one
+knows, followed by what may be its value, is refused rather than guessed, and so is `true` or `false` after one that
+takes none, which jest's and vitest's parsers may read as its value. A command that cmd.exe would read again as its own
+is never started.
+
+A run whose strategy knows its report by name says so (`ShardRun.Report`), and only that file is read: coverage, or
+another program's report, may stand beside it. A report the command writes has to be below `{resultsDir}`, each shard's
+own, and the strategy adds one where the command writes none it can read.
 
 An application given none of its tests, or only skipped ones, may exit 8 over it. Both strategies have it passed over in
 `TESTINGPLATFORM_EXITCODE_IGNORE`, beside the codes the leg's run ignores. An application's configuration file
@@ -10669,10 +10727,11 @@ An application given none of its tests, or only skipped ones, may exit 8 over it
 codes it passes over, a least count of tests, a filter that goes with none of a shard's, a report's name - is refused,
 and is told of the command's own arguments alone.
 
-A runner none serves, and a command that could not be split as it stands - one that builds as it tests, or chooses tests
-again in each shard, or has each write its report over the others' - is refused, `10`, before anything is built
-(`TestService.Check`), as it would be of every leg. What is found only once a leg's build can be listed is a fact of
-that leg's build, tools and host, and fails that leg alone (`CommandFailed`): no other leg's verdict is lost to it.
+A runner none serves, and a command that could not be split as it stands - one that builds as it tests, chooses tests
+again in each shard, waits for a person, or has each write its report over the others' - is refused, `10`, before
+anything is built (`TestService.Check`), as it would be of every leg. What is found only once a leg's build can be
+listed is a fact of that leg's build, tools and host, and fails that leg alone (`CommandFailed`): no other leg's verdict
+is lost to it.
 
 **The deal** (`ShardDealer`). Heaviest first, each unit to the shard lightest so far, ties broken the same way on every
 machine, so each is in exactly one shard and none is empty; fewer units than shards make one shard each, which the
@@ -10702,8 +10761,10 @@ not report whole named, and so is one that reports a test another shard was deal
 One whose reports say none of its tests ran (`ReportedTest.Ran`) is asked for no match of the success pattern, where
 another process of the leg matched it or `--shard` runs it alone: VSTest prints no `Passed!` over a class whose tests
 are all skipped, and ctest counts a disabled test as none - so each ctest is given `--no-tests=ignore` last, and a test
-it was given and did not report is red all the same - where the leg's whole run passes over both. Such a process adds
-nothing to the count where it says none. The leg's verdict is its worst shard's, of those one a bound stopped first -
+it was given and did not report is red all the same - where the leg's whole run passes over both. One that ended as its
+runner ends where it finds no test (`ITestShardStrategy.NoTests`, Dart's 79) passes too, where another process here
+showed that the leg's tests run: never under `--shard`, whose others run elsewhere. Such a process adds nothing to the
+count where it says none. The leg's verdict is its worst shard's, of those one a bound stopped first -
 but of shards some of which are red and others not admitted, a red one's, whose line says the others' too
 (`ShardRan.Together`): a refusal says nothing of the code, so it never hides a finding about it, while a guard's
 verdict outranks both. Its count is its shards' together, its phase as long as at least one of their processes ran,

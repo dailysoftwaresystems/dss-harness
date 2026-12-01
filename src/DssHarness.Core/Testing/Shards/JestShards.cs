@@ -1,0 +1,176 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
+using DssHarness.Core.Results;
+
+namespace DssHarness.Core.Testing.Shards;
+
+/// <summary>
+/// jest's tests in shards, each source file a unit: listed by its <c>--listTests</c>, given by their paths under
+/// <c>--runTestsByPath</c>, and read back from its JSON report.
+/// </summary>
+/// <remarks>
+/// Read from the documentation and the source of jest 30.5.2, and the documentation of 29.7; not measured. A path given to
+/// jest is a regular expression whose case is ignored, found anywhere in a file's path, and one that is no expression has
+/// it run every test; <c>--runTestsByPath</c> takes each as the path it is, of the files its configuration holds, and
+/// passes over any other without a word, which is caught by what it reports. It reads no file of them. What chooses tests
+/// by what changed, or by what they import, is asked before the paths and has them passed over. A listing keeps what the
+/// command's own paths, its filter module and its projects choose, and jest 30 writes one to <c>--outputFile</c>. A file
+/// that two projects hold is listed once, and reported by each.
+/// </remarks>
+public sealed class JestShards : ITestShardStrategy
+{
+    /// <summary>What a run's report is called where the leg's command names none of its own.</summary>
+    public const string ReportName = "jest.json";
+
+    private const string List = "--listTests";
+    private const string Json = "--json";
+    private const string ByPath = "--runTestsByPath";
+    private const string Report = "--outputFile";
+
+    private static readonly string[] Modules = ["node_modules/jest/bin/jest.js", "node_modules/jest-cli/bin/jest.js", "node_modules/.bin/jest"];
+
+    private static readonly RunnerOptions Options = new()
+    {
+        Valued = RunnerOptions.Set(
+            "--cacheDirectory --changedSince --collectCoverageFrom --config -c --coverageDirectory --coverageProvider --coverageThreshold --env "
+            + "--filter --globals --globalSetup --globalTeardown --haste --maxConcurrency --maxWorkers -w --moduleNameMapper --notifyMode "
+            + "--openHandlesTimeout --outputFile --preset --prettierPath --resolver --rootDir --runner --seed --shard --testEnvironment "
+            + "--testEnvironmentOptions --testFailureExitCode --testNamePattern -t --testPathPattern --testResultsProcessor --testRunner "
+            + "--testSequencer --testTimeout --transform --workerGracefulExitTimeout --workerIdleMemoryLimit"),
+        Flags = RunnerOptions.Set(
+            "--all --automock --bail -b --cache --changedFilesWithAncestor --ci --clearCache --clearMocks --collectCoverage --collectTests "
+            + "--color --colors --coverage --debug --detectLeaks --detectOpenHandles --errorOnDeprecated --expand -e --findRelatedTests "
+            + "--forceExit --injectGlobals --json --lastCommit --listTests --logHeapUsage --noStackTrace --notify --onlyChanged -o "
+            + "--onlyFailures -f --passWithNoTests --randomize --resetMocks --resetModules --restoreMocks --runInBand -i --runTestsByPath "
+            + "--showConfig --showSeed --silent --skipFilter --testLocationInResults --updateSnapshot -u --useStderr --verbose "
+            + "--waitForUnhandledRejections --watch --watchAll --watchman --workerThreads"),
+        Lists = RunnerOptions.Set(
+            "--coveragePathIgnorePatterns --coverageReporters --ignoreProjects --moduleDirectories --moduleFileExtensions "
+            + "--modulePathIgnorePatterns --modulePaths --projects --reporters --roots --selectProjects --setupFiles --setupFilesAfterEnv "
+            + "--snapshotSerializers --testMatch --testPathIgnorePatterns --testPathPatterns --testRegex --transformIgnorePatterns "
+            + "--unmockedModulePathPatterns --watchPathIgnorePatterns"),
+        Named = RunnerOptions.Camel,
+    };
+
+    private static readonly Dictionary<string, string> Refused = new(StringComparer.Ordinal)
+    {
+        ["--shard"] = "which splits its tests again in each shard",
+        ["--onlyFailures"] = FailedLast,
+        ["-f"] = FailedLast,
+        ["--onlyChanged"] = Passed,
+        ["-o"] = Passed,
+        ["--changedSince"] = Passed,
+        ["--changedFilesWithAncestor"] = Passed,
+        ["--lastCommit"] = Passed,
+        ["--findRelatedTests"] = Passed,
+        ["--watch"] = Waits,
+        ["--watchAll"] = Waits,
+    };
+
+    private const string FailedLast = "with which it runs the tests that failed last, as the shards beside it write them";
+    private const string Passed = "with which jest passes over the files each shard is given";
+    private const string Waits = "with which it does not end";
+
+    /// <inheritdoc/>
+    public string Runner => "jest";
+
+    /// <inheritdoc/>
+    public bool Matches(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        return StartOf(tests, tests.Command) is not null;
+    }
+
+    /// <inheritdoc/>
+    public string? Problem(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var start = StartOf(tests, tests.Command)!;
+        var words = Options.Read(start.Own);
+
+        return start.Problem
+            ?? words.UnclearProblem
+            ?? words.Refused(Refused)
+            ?? words.Values(Report).Select(report => ShardReports.Apart(tests, report)).FirstOrDefault(problem => problem is not null);
+    }
+
+    /// <inheritdoc/>
+    public async Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var start = StartOf(tests, tests.Command)!;
+        var asked = Options.Read(start.Own).With([List, Json], null, List, Json, Report);
+        var answer = await tests.Ask(start.Giving(tests.Command, asked), cancellationToken).ConfigureAwait(false);
+
+        // What a configuration prints, or a package manager, is beside the one line jest writes its list on.
+        var lists = answer.Output.Split('\n').Select(PathsOf).OfType<IReadOnlyList<string>>().ToList();
+
+        return answer.ExitCode == 0 && lists is [var paths]
+            ? new TestListing(new SourceFiles(tests.Files, tests.Start).Units(paths))
+            : throw new HarnessException(
+                HarnessExit.CommandFailed,
+                "jest did not list the files it would test as one line of JSON"
+                + $"{(answer.ExitCode == 0 ? $", but {lists.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)}" : string.Empty)}: {answer.Said}. No test was run.");
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> units, Func<ShardRun> next)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(units);
+        ArgumentNullException.ThrowIfNull(next);
+        ArgumentOutOfRangeException.ThrowIfZero(units.Count);
+
+        return GivenText.Runs(
+            Runner,
+            units,
+            unit => unit.Given!,
+            GivenText.RoomOf(tests.Command, StartOf(tests, tests.Command)!.ByShell),
+            paths =>
+            {
+                var run = next();
+                var start = StartOf(tests, run.Command)!;
+                var words = Options.Read(start.Own);
+                var report = words.Values(Report).LastOrDefault() ?? Path.Combine(run.Results, ReportName);
+
+                return run with
+                {
+                    Command = start.Giving(run.Command, words.With([$"{Report}={report}", Json, ByPath], paths, Report, Json, ByPath)),
+                    Report = ShardReports.At(tests, report),
+                };
+            });
+    }
+
+    /// <inheritdoc/>
+    public ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run)
+        => throw new NotSupportedException("jest lists its tests, and is given the files each shard was dealt.");
+
+    /// <inheritdoc/>
+    public IEnumerable<string> ListedAs(ReportedTest test) => SourceFiles.ListedAs(test);
+
+    private static RunnerStart? StartOf(SplitTests tests, TestCommand command) => RunnerStart.OfNode(tests, command, "jest", Modules);
+
+    /// <summary>The paths <paramref name="line"/> lists; null where it is no list of them.</summary>
+    private static IReadOnlyList<string>? PathsOf(string line)
+    {
+        if (!line.StartsWith('['))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonDepth.ParseNode(line) is JsonArray listed && listed.Select(ResultFiles.TextOf).ToList() is var paths && paths.TrueForAll(path => path is not null)
+                ? [.. paths.OfType<string>()]
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+}

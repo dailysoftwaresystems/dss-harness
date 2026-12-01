@@ -368,10 +368,10 @@ public sealed class DotnetShardsTests : IDisposable
     /// <summary>What would have shards build, or write over each other's results, is refused by name before anything is built.</summary>
     [Theory]
     [InlineData("x.sln", "its dotnet test builds before it tests, and each shard would build beside the others: give it --no-build, as every invocation that tests the leg's build is")]
-    [InlineData("--no-build|--results-directory|/elsewhere", "its args write the report every shard is read by to '/elsewhere', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
-    [InlineData("--no-build|-l:trx|--results-directory=/elsewhere", "its args write the report every shard is read by to '/elsewhere', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
-    [InlineData("--no-build|--logger|trx;LogFileName=/elsewhere/r.trx", "its args write the report every shard is read by to '/elsewhere/r.trx', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
-    [InlineData("--no-build|-l:trx;LogFilePrefix=../p", "its args write the report every shard is read by to '../p', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|--results-directory|/elsewhere", "its args write a report to '/elsewhere', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|-l:trx|--results-directory=/elsewhere", "its args write a report to '/elsewhere', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|--logger|trx;LogFileName=/elsewhere/r.trx", "its args write a report to '/elsewhere/r.trx', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|-l:trx;LogFilePrefix=../p", "its args write a report to '../p', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     [InlineData("--no-build|bin/T.dll", "its dotnet test is given the assembly 'bin/T.dll', whose tests the harness knows no way to split: give it the project the leg builds")]
     public void What_would_break_vstests_shards_is_refused(string args, string problem)
         => Assert.Equal(problem, new VstestShards().Problem(Shards.Tests(_temp.Path, "dotnet", _ => ["test", .. args.Split('|')], Unasked)));
@@ -897,9 +897,9 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("--no-build|--|--filter-uid|1", "its args give '--filter-uid', which is how each shard is given its tests")]
     [InlineData("--no-build|--treenode-filter=/*", "its args give '--treenode-filter', beside which the platform takes no test by its id, as a shard may be given its tests")]
     [InlineData("--no-build|--minimum-expected-tests=5", "its args give '--minimum-expected-tests', a count of all the tests, of which each shard runs some")]
-    [InlineData("--no-build|--report-xunit-trx-filename|/elsewhere/r.trx", "its args write the report every shard is read by to '/elsewhere/r.trx', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
-    [InlineData("--no-build|--results-directory|RESULTS|--|--report-trx-filename=../r.trx", "its args write the report every shard is read by to '../r.trx', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
-    [InlineData("--no-build|--|--results-directory|/elsewhere", "its args write the report every shard is read by to '/elsewhere', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|--report-xunit-trx-filename|/elsewhere/r.trx", "its args write a report to '/elsewhere/r.trx', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|--results-directory|RESULTS|--|--report-trx-filename=../r.trx", "its args write a report to '../r.trx', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|--|--results-directory|/elsewhere", "its args write a report to '/elsewhere', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     public void What_would_break_the_platforms_shards_is_refused(string args, string problem)
         => Assert.Equal(problem, new TestingPlatformShards().Problem(PlatformTests(Unasked, args.Split('|'))));
 
@@ -1017,7 +1017,7 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("-class", "-run|x", "its args give '-run', which is how each shard is given its tests")]
     [InlineData("-class", "@@|a.txt", "its args give '@@', which xUnit's runner takes alone, as each shard is given its tests")]
     [InlineData("-class", "-trait|", "its args give an empty argument, or one of several lines, which the file each shard is given cannot hold")]
-    [InlineData("-class", "-trx|/elsewhere/r.trx", "its args write the report every shard is read by to '/elsewhere/r.trx', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("-class", "-trx|/elsewhere/r.trx", "its args write a report to '/elsewhere/r.trx', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     [InlineData("--filter-class", "--filter-uid|1", "its args give '--filter-uid', which is how each shard is given its tests")]
     [InlineData("--filter-class", "--minimum-expected-tests|5", "its args give '--minimum-expected-tests', a count of all the tests, of which each shard runs some")]
     public void What_would_break_xunits_shards_is_refused(string filterArg, string args, string problem)

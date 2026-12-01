@@ -62,9 +62,7 @@ public sealed class XunitShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        return !Ctest.Is(tests.Invocation.Runner)
-            && !tests.Invocation.RunsTestsOf(DotnetAdapter.ProgramName)
-            && Says(tests, [.. OwnOptions, .. PlatformOptions]);
+        return Says(tests, [.. OwnOptions, .. PlatformOptions]);
     }
 
     /// <inheritdoc/>
@@ -171,10 +169,7 @@ public sealed class XunitShards : ITestShardStrategy
     /// <summary>Whether it reads the platform's command line, as an option only it adds there says.</summary>
     private static bool OnPlatform(SplitTests tests) => Says(tests, PlatformOptions);
 
-    /// <summary>Whether the invocation's filterArg, or one of its args, is one of <paramref name="options"/>.</summary>
-    private static bool Says(SplitTests tests, IReadOnlyList<string> options)
-        => options.Contains(tests.Invocation.FilterArg, StringComparer.Ordinal)
-            || tests.Command.Arguments.Any(argument => DotnetOptions.Is(argument, options));
+    private static bool Says(SplitTests tests, IReadOnlyList<string> options) => OwnProgram.Takes(tests, argument => DotnetOptions.Is(argument, options));
 
     /// <summary>What starts the executable before its own arguments - the assembly, where it is started through <c>dotnet</c> - and those.</summary>
     private static (IReadOnlyList<string> Before, IReadOnlyList<string> Own) Parts(TestCommand command)

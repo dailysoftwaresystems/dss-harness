@@ -4,6 +4,7 @@ using System.Text;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 
@@ -154,25 +155,33 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     private readonly TimeProvider _time = time;
     private readonly long _made = time.GetTimestamp();
 
-    /// <summary>The strategy that serves <paramref name="tests"/>, refused where none does, or where they cannot be split as their command runs them.</summary>
+    /// <summary>The strategy that serves <paramref name="tests"/>, refused where none does or more than one might, or where they cannot be split as their command runs them.</summary>
     /// <param name="strategies">The strategies there are.</param>
     /// <param name="leg">The leg.</param>
     /// <param name="tests">Its tests.</param>
-    /// <exception cref="HarnessException">No strategy serves them, or they cannot be split.</exception>
+    /// <exception cref="HarnessException">No one strategy serves them, or they cannot be split.</exception>
     public static ITestShardStrategy StrategyFor(IReadOnlyList<ITestShardStrategy> strategies, string leg, SplitTests tests)
     {
-        var strategy = strategies.SingleOrDefault(candidate => candidate.Matches(tests))
-            ?? throw new HarnessException(
+        IReadOnlyList<ITestShardStrategy> serving = [.. strategies.Where(candidate => candidate.Matches(tests))];
+
+        if (serving is not [var strategy])
+        {
+            throw new HarnessException(
                 HarnessExit.UsageError,
-                $"Leg '{leg}' runs its tests with '{tests.Invocation.Runner}', whose tests no shard strategy of this build can split, so nothing was run. "
-                + $"Shards are for {string.Join(", ", strategies.Select(served => served.Runner).Order(StringComparer.Ordinal))}: "
-                + $"run its tests without {ShardSplit.ShardsOption}.");
+                serving.Count == 0
+                    ? $"Leg '{leg}' runs its tests with '{tests.Invocation.Runner}', whose tests no shard strategy of this build can split, so nothing was run. "
+                        + $"Shards are for {Named(strategies)}: run its tests without {ShardSplit.ShardsOption}."
+                    : $"Leg '{leg}' runs its tests with '{tests.Invocation.Runner}', and what it is given says that it is each of {Named(serving)}, so nothing was run: "
+                        + $"run its tests without {ShardSplit.ShardsOption}.");
+        }
 
         return strategy.Problem(tests) is { } problem
             ? throw new HarnessException(
                 HarnessExit.UsageError,
                 $"Leg '{leg}' cannot run its tests in shards, so nothing was run: {problem}. Change its test settings, or run its tests without {ShardSplit.ShardsOption}.")
             : strategy;
+
+        static string Named(IReadOnlyList<ITestShardStrategy> named) => string.Join(", ", named.Select(served => served.Runner).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -217,6 +226,11 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 : new Running(shard, new Part([], [leg.Strategy.Split(tests, shard.Index, shard.Count, next())]), new Part([], [])));
         }
 
+        foreach (var run in running.SelectMany(shard => shard.Parts).SelectMany(part => part.Runs))
+        {
+            RefuseReread(run.Command);
+        }
+
         // The only shard run here has no other to wait for, and its runner keeps its own units apart.
         bool Alone(TestUnit unit) => unit.Alone && shards.Count > 1;
 
@@ -248,12 +262,24 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
         // Where every shard runs, one of their processes must show that a test ran, as the leg's whole run must. The other
         // shards of one run alone run elsewhere; what a listing says would run none of its tests was refused already.
-        var shown = leg.Split.Shard is not null || running.Any(shard => shard.Ran.Any(process => process.Phase.Witnessed == true));
-        var ran = running.Select(shard => Ended(leg, shard, listing, dealtTo, shown, seconds)).ToList();
+        var shownHere = running.Any(shard => shard.Ran.Any(process => process.Phase.Witnessed == true));
+        var ran = running.Select(shard => Ended(leg, shard, listing, dealtTo, shownHere, seconds)).ToList();
 
         leg.Costs?.Keep(leg.Leg, seconds);
 
         return (Fact(ran.Select(shard => shard.Fact)), ran, Worked(running.SelectMany(shard => shard.Ran)));
+    }
+
+    /// <summary>Refuses what cmd.exe would read again as its own, and so run or change, of a batch file's arguments: no process is ever started with it.</summary>
+    private static void RefuseReread(TestCommand command)
+    {
+        if (BatchFiles.Is(command.Program) && BatchFiles.Reread(command.Arguments) is { } reread)
+        {
+            throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"'{command.Program}' is a batch file, whose arguments cmd.exe reads again, and what a shard would be given - '{reread}' - holds "
+                + $"what cmd reads as its own: one of {BatchFiles.Said}. No test was run. Start the program the batch file starts instead.");
+        }
     }
 
     /// <summary>
@@ -433,19 +459,19 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// <summary>
     /// What a shard came to: its processes' verdicts, what it reported held to what it was dealt, and what of it its
     /// machine did not take (<see cref="ShardRan.Together"/>). A process whose reports say none of its tests ran is asked
-    /// for no match of the success pattern, which only tests that ran need print, where <paramref name="shown"/> says the
-    /// leg's tests are known to run without it.
+    /// for no match of the success pattern, which only tests that ran need print, where the leg's tests are known to run
+    /// without it: where <paramref name="shownHere"/> says another process here ran some, or where one shard is run alone.
     /// </summary>
     private ShardRan Ended(
         ShardedLeg leg,
         Running shard,
         TestListing? listing,
         Dictionary<string, string> dealtTo,
-        bool shown,
+        bool shownHere,
         Dictionary<string, double> seconds)
     {
         var dealt = shard.Dealt;
-        var (unreported, undealt, unread) = Read(leg, shard, dealtTo, shown, seconds);
+        var (unreported, undealt, unread) = Read(leg, shard, listing, dealtTo, shownHere, seconds);
         var took = shard.Ran.Aggregate(TimeSpan.Zero, (sum, ran) => sum + ran.Phase.Duration);
         var came = new List<ReachedVerdict>();
 
@@ -518,17 +544,22 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// that it was not dealt, by name; and why a report could not be read whole. What each unit they do hold took is added
     /// to <paramref name="seconds"/>, where they say it of all its tests. A test is held as often as it was listed - each of
     /// a theory's rows its runner listed under one name - or more often: how many a theory has when it runs is its own. Where
-    /// <paramref name="shown"/> says the leg's tests are known to run, a process whose whole report names tests and says
-    /// none ran is asked for no match of the success pattern. Of a shard its runner split itself nothing is known to hold
-    /// its reports to.
+    /// the leg's tests are known to run, a process whose whole report names tests and says none ran is asked for no match of
+    /// the success pattern; and where <paramref name="shownHere"/> says another process here ran some, it may end as its
+    /// runner ends where it finds no test (<see cref="ITestShardStrategy.NoTests"/>). One shard run alone may not: the
+    /// others' processes run elsewhere, and nothing here shows that any found one. Of a shard its runner split itself
+    /// nothing is known to hold its reports to.
     /// </summary>
     private (IReadOnlyList<string> Unreported, IReadOnlyList<UndealtTest> Undealt, string? Unread) Read(
         ShardedLeg leg,
         Running shard,
+        TestListing? listing,
         Dictionary<string, string> dealtTo,
-        bool shown,
+        bool shownHere,
         Dictionary<string, double> seconds)
     {
+        var shown = shownHere || leg.Split.Shard is not null;
+        var sources = new SourceFiles(_fileSystem, leg.Tests.Start);
         var units = shard.Dealt.Units ?? [];
         var undealt = new SortedDictionary<string, string?>(StringComparer.Ordinal);
         var listed = units
@@ -542,9 +573,14 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             var process = shard.Ran[at];
             var (run, phase) = (process.Run, process.Phase);
             var (named, ran) = (false, false);
-            var problem = ShardReports.Read(_fileSystem, run, leg.Strategy.Reports, test =>
+            var problem = ShardReports.Read(_fileSystem, run, leg.Strategy.Reports, sources, test =>
             {
                 (named, ran) = (true, ran || test.Ran);
+
+                if (listing is not null && leg.Strategy.ListedAs(test).Any(listing.Needed.Contains))
+                {
+                    return;
+                }
 
                 if (leg.Strategy.ListedAs(test).FirstOrDefault(listed.ContainsKey) is { } name)
                 {
@@ -558,12 +594,23 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 }
             });
 
-            unread ??= problem is null ? null : $"of {leg.Phase}.{Path.GetFileName(run.Results)}, {problem}";
-
             if (problem is null && named && !ran)
             {
-                shard.Ran[at] = process with { Phase = shown && phase.Witnessed == false ? phase with { Witnessed = null } : phase, NoneRan = true };
+                if (shown && phase.Witnessed == false)
+                {
+                    phase = phase with { Witnessed = null };
+                }
+
+                if (shownHere && phase.ProgramExit is { } ended && ended == leg.Strategy.NoTests && listing is not null)
+                {
+                    phase = phase with { ExitCode = 0 };
+                }
+
+                shard.Ran[at] = process with { Phase = phase, NoneRan = true };
             }
+
+            problem ??= listing is null ? null : leg.Strategy.Otherwise(leg.Tests, listing, run);
+            unread ??= problem is null ? null : $"of {leg.Phase}.{Path.GetFileName(run.Results)}, {problem}";
         }
 
         var unreported = new List<string>();

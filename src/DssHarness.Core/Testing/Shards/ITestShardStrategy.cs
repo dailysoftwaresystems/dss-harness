@@ -20,7 +20,7 @@ public interface ITestShardStrategy
 
     /// <summary>
     /// Whether it serves <paramref name="tests"/>: told by the runner, what it is given and the tree it starts in, so it
-    /// is known before anything is built. No two strategies serve one leg's tests.
+    /// is known before anything is built. Tests that two strategies would serve are refused.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     bool Matches(SplitTests tests);
@@ -69,8 +69,29 @@ public interface ITestShardStrategy
     /// <param name="test">A test a run's report names.</param>
     IEnumerable<string> ListedAs(ReportedTest test);
 
-    /// <summary>The files of a run's results directory its report is in, by pattern: every one holds tests it reported.</summary>
-    string Reports { get; }
+    /// <summary>
+    /// The files of a run's results directory its report is in, by pattern - every one of them, where it says none: each
+    /// holds tests it reported. Not asked of a run that says which one file its report is (<see cref="ShardRun.Report"/>).
+    /// </summary>
+    string Reports => "*";
+
+    /// <summary>
+    /// The code its runner ends with where it found no test to run and nothing else went wrong, whatever it is given;
+    /// <see langword="null"/> where it can be asked to end as one that passed, or does. A shard's process that ends so is
+    /// taken for one that passed where its whole report names what it was dealt and no test that ran, and another of the
+    /// leg's processes is shown to have run some: the leg's whole run, of which these are parts, ends as one that passed.
+    /// </summary>
+    int? NoTests => null;
+
+    /// <summary>
+    /// What a run that has ended did otherwise than the leg's whole run would, because another shard runs what one of its
+    /// tests needs, and which its reports do not tell from what the whole run does: to follow what the shard came to.
+    /// <see langword="null"/> where nothing says so.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="listing">Their listing.</param>
+    /// <param name="run">The run, ended.</param>
+    string? Otherwise(SplitTests tests, TestListing listing, ShardRun run) => null;
 }
 
 /// <summary>What a runner listed of a leg's tests.</summary>
@@ -86,6 +107,12 @@ public sealed record TestListing(IReadOnlyList<TestUnit> Units, params IReadOnly
     /// did not; <see langword="null"/> where nothing is known of it.
     /// </summary>
     public string? MayBeGone { get; init; }
+
+    /// <summary>
+    /// The names of what the runner runs of its own accord in every run whose units need it, dealt to none: the tests of
+    /// the projects Playwright's others depend on. One a shard reports is neither a test it was dealt nor one it was not.
+    /// </summary>
+    public IReadOnlySet<string> Needed { get; init; } = new HashSet<string>(StringComparer.Ordinal);
 }
 
 /// <summary>A leg's tests, as its whole command would run them in one process: what a strategy splits.</summary>
@@ -140,6 +167,16 @@ public sealed record ShardRun(TestCommand Command, string Results)
 {
     /// <summary>The file beside its results directory that what it is given is written to, where its runner reads a file.</summary>
     public string Given => Results + ".given";
+
+    /// <summary>
+    /// The one file of its results directory its report is, whole, so that what else its tests or its command write there -
+    /// what they covered, another program's report - is not taken for it; <see langword="null"/> where that is told by
+    /// <see cref="ITestShardStrategy.Reports"/>.
+    /// </summary>
+    public string? Report { get; init; }
+
+    /// <summary>What the strategy that made it reads of it once it has ended, and nothing else does.</summary>
+    public IReadOnlyList<string> About { get; init; } = [];
 
     /// <summary>The run with <paramref name="arguments"/> after its command's own.</summary>
     /// <param name="arguments">What is added.</param>

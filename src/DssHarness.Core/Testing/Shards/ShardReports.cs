@@ -17,10 +17,21 @@ internal static class ShardReports
     /// <param name="path">What its command names.</param>
     /// <param name="from">What a relative one is read against; where the tests start, where left out.</param>
     public static string? Apart(SplitTests tests, string path, string? from = null)
-        => PathContainment.IsInsideOrSame(tests.Results, Path.GetFullPath(path, Path.GetFullPath(from ?? tests.Start, tests.Start)), StringComparison.Ordinal)
+        => PathContainment.IsInsideOrSame(tests.Results, At(tests, path, from), StringComparison.Ordinal)
             ? null
-            : $"its args write the report every shard is read by to '{path}', where each would write over the others': name it "
+            : $"its args write a report to '{path}', where each shard would write over the others': name it "
                 + "under '{resultsDir}', which is each shard's own";
+
+    /// <summary>Where the report a command writes to <paramref name="path"/> is, whole.</summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="path">What the command names.</param>
+    /// <param name="from">What a relative one is read against; where the tests start, where left out.</param>
+    public static string At(SplitTests tests, string path, string? from = null)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        return Path.GetFullPath(path, Path.GetFullPath(from ?? tests.Start, tests.Start));
+    }
 
     /// <summary>
     /// Tells <paramref name="each"/> every test the reports of <paramref name="run"/> name, in the order of their paths, and
@@ -28,22 +39,30 @@ internal static class ShardReports
     /// </summary>
     /// <param name="files">The file system they are on.</param>
     /// <param name="run">The run, ended.</param>
-    /// <param name="pattern">Which files of its results directory are reports: <c>*</c> and an extension.</param>
+    /// <param name="pattern">
+    /// Which files of its results directory are reports, where the run says no one file: <c>*</c>, with an extension or none.
+    /// </param>
+    /// <param name="sources">Names the source file of each test.</param>
     /// <param name="each">Told each test.</param>
-    public static string? Read(IFileSystem files, ShardRun run, string pattern, Action<ReportedTest> each)
+    public static string? Read(IFileSystem files, ShardRun run, string pattern, SourceFiles sources, Action<ReportedTest> each)
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(sources);
         ArgumentNullException.ThrowIfNull(each);
 
         string? unread = null;
         var read = 0;
 
+        void Named(ReportedTest test) => each(test.Source is { } source ? test with { Source = sources.Name(source) } : test);
+
         try
         {
-            var reports = files.EnumerateFiles(run.Results, recursive: true)
-                .Where(file => System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern, Path.GetFileName(file)))
-                .Order(StringComparer.Ordinal);
+            var reports = run.Report is { } only
+                ? new[] { only }.Where(files.FileExists)
+                : files.EnumerateFiles(run.Results, recursive: true)
+                    .Where(file => System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern, Path.GetFileName(file)))
+                    .Order(StringComparer.Ordinal);
 
             foreach (var report in reports)
             {
@@ -52,7 +71,7 @@ internal static class ShardReports
                 try
                 {
                     // Never through a link: what is read is what the run wrote in its own directory.
-                    if (ResultFiles.ReadTests(() => UnfollowedFiles.OpenRead(files, run.Results, report), each) is { } problem)
+                    if (ResultFiles.ReadTests(() => UnfollowedFiles.OpenRead(files, run.Results, report), Named) is { } problem)
                     {
                         unread ??= $"its report '{Path.GetRelativePath(run.Results, report).Replace('\\', '/')}' could not be read whole: {problem}";
                     }

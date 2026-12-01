@@ -1,0 +1,347 @@
+using System.Text.Json;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
+using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// How the tests of <c>dart test</c> and <c>flutter test</c> are found, given and reported, as the source of test_core
+/// 0.6.18 and of Flutter 3.47.2 says; what their captures hold is in <see cref="ShardCapturesTests"/>.
+/// </summary>
+public sealed class DartShardsTests : IDisposable
+{
+    private const string Asking = @"--name=\b\B --file-reporter=json:{list}";
+
+    private readonly TempDirectory _temp = new();
+    private readonly HarnessFactory _harness = new();
+
+    /// <inheritdoc/>
+    public void Dispose() => _temp.Dispose();
+
+    /// <summary>
+    /// Each file that holds tests by its name is a unit, below what the command is told to test or below <c>test</c>, and a
+    /// file it names is one by any name. Where nothing may have one passed over, nothing is asked.
+    /// </summary>
+    [Theory]
+    [InlineData("dart|test", "test/a_test.dart|test/sub/b_test.dart")]
+    [InlineData("dart|--enable-asserts|test|-n|adds|test/sub|tool/check.dart", "test/sub/b_test.dart|tool/check.dart")]
+    [InlineData("dart|test|-x|slow|test/sub|./test/sub/b_test.dart", "test/sub/b_test.dart")]
+    [InlineData("dart|test|tool", "")]
+    public async Task Each_test_file_is_a_unit(string command, string units)
+    {
+        Write("test/sub/b_test.dart", "test/a_test.dart", "test/helper.dart", "test/a_test.dart.bak", "tool/check.dart", "lib/c_test.dart");
+
+        var listing = await new DartShards().ListAsync(Tests(command), TestContext.Current.CancellationToken);
+
+        Assert.Equal(units.Split('|', StringSplitOptions.RemoveEmptyEntries), listing!.Units.Select(unit => unit.Name));
+        Assert.All(listing.Units, unit => Assert.Equal(unit.Name, unit.Source));
+        Assert.All(listing.Units, unit => Assert.Empty(unit.Tests));
+    }
+
+    /// <summary>
+    /// A file that says what may have it passed over is asked about, by having the runner load it with a name no test has,
+    /// and is a unit only where it was loaded; every other is one unasked. What else the command chooses is asked with it.
+    /// </summary>
+    [Fact]
+    public async Task A_file_that_may_be_passed_over_is_asked_about()
+    {
+        Write("test/a_test.dart");
+        _temp.WriteFile("test/chrome_test.dart", "@TestOn('chrome')\nlibrary;\n");
+        _temp.WriteFile("test/slow_test.dart", "@Tags(['slow'])\nlibrary;\n");
+
+        var asked = new List<string>();
+        var listing = await new DartShards().ListAsync(
+            Tests("dart|test|-x|never|--file-reporter|json:{results}/own.jsonl", Loading(asked, "test/slow_test.dart")),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["test/a_test.dart", "test/slow_test.dart"], listing!.Units.Select(unit => unit.Name));
+        Assert.Equal([$"dart test -x never {Asking} test/chrome_test.dart test/slow_test.dart"], asked);
+    }
+
+    /// <summary>
+    /// Where a configuration the runner may read names what chooses files, or may spell it, every file is asked about: the
+    /// project's, the one the command names, the one a variable does, and the user's own, which may include another. A
+    /// variable that names one stands in place of the user's.
+    /// </summary>
+    [Theory]
+    [InlineData("dart|test", "dart_test.yaml", "paths: [other]", "", true)]
+    [InlineData("dart|test", "dart_test.yaml", "filename: '*.dart'", "", true)]
+    [InlineData("dart|test", "dart_test.yaml", "on_os: {windows: {test_on: '!windows'}}", "", true)]
+    [InlineData("dart|test", "dart_test.yaml", "\"\\x70aths\": [other]", "", true)]
+    [InlineData("dart|test", "dart_test.yaml", "timeout: 2x", "", false)]
+    [InlineData("dart|test", "other.yaml", "paths: [other]", "", false)]
+    [InlineData("dart|test|--configuration|other.yaml", "other.yaml", "paths: [other]", "", true)]
+    [InlineData("dart|test|--configuration|other.yaml", "dart_test.yaml", "paths: [other]", "", false)]
+    [InlineData("dart|test", "other.yaml", "include: more.yaml", "DART_TEST_CONFIG=other.yaml", true)]
+    [InlineData("dart|test", "home/.dart_test.yaml", "include: more.yaml", "HOME=home", true)]
+    [InlineData("dart|test", "local/DartTest.yaml", "include: more.yaml", "LOCALAPPDATA=local", true)]
+    [InlineData("dart|test", "home/.dart_test.yaml", "include: more.yaml", "HOME=home DART_TEST_CONFIG=other.yaml", false)]
+    [InlineData("flutter|test", "dart_test.yaml", "filename: '*.dart'", "", false)]
+    [InlineData("flutter|test", "dart_test.yaml", "add_tags: [slow]", "", true)]
+    public async Task A_configuration_that_may_choose_files_has_the_runner_asked(string command, string file, string text, string variables, bool every)
+    {
+        Write("test/a_test.dart", "test/b_test.dart");
+        _temp.WriteFile(file, text);
+
+        var set = variables.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(variable => variable.Split('=')).ToDictionary(pair => pair[0], pair => _temp.Combine(pair[1]));
+        var asked = new List<string>();
+        DartRunnerShards strategy = command.StartsWith("dart", StringComparison.Ordinal) ? new DartShards() : new FlutterShards();
+        var listing = await strategy.ListAsync(
+            Tests(command, Loading(asked, "test/a_test.dart", "other/c_test.dart")) with { Variable = name => set.GetValueOrDefault(name) },
+            TestContext.Current.CancellationToken);
+
+        string[] units = every ? ["test/a_test.dart", "other/c_test.dart"] : ["test/a_test.dart", "test/b_test.dart"];
+        string[] lines = (every, strategy) switch
+        {
+            (true, _) => [$"{command.Replace('|', ' ')} {Asking}"],
+            (false, DartShards) => [],
+            _ => [$"flutter test {Asking} test/a_test.dart"],
+        };
+
+        Assert.Equal(units, listing!.Units.Select(unit => unit.Name));
+        Assert.Equal(lines, asked);
+    }
+
+    /// <summary>
+    /// Where only Dart's runner can tell which files it loads, it is asked about everything the command is told to test: a
+    /// target it reads as a URI, or that is not there.
+    /// </summary>
+    [Theory]
+    [InlineData("test/a%5Ftest.dart")]
+    [InlineData("te#st")]
+    [InlineData("gone")]
+    public async Task A_target_only_the_runner_reads_is_asked_about(string target)
+    {
+        Write("test/a_test.dart", "test/a%5Ftest.dart", "te#st/b_test.dart");
+
+        var asked = new List<string>();
+        var listing = await new DartShards().ListAsync(Tests($"dart|test|test|{target}", Loading(asked, "test/a_test.dart")), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["test/a_test.dart"], listing!.Units.Select(unit => unit.Name));
+        Assert.Equal([$"dart test {Asking} test {target}"], asked);
+    }
+
+    /// <summary>
+    /// Dart's runner follows a link to a directory, and on Windows takes a file whatever the case of its name, so it is
+    /// asked where there is either; Flutter's does neither, and is asked about its first file alone.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task A_link_or_a_name_in_another_case_has_Darts_asked(bool linked, bool cased)
+    {
+        Write("test/a_test.dart", "test/b_test.dart");
+
+        if (cased)
+        {
+            Write("test/c_Test.dart");
+        }
+
+        var files = new Linking(_harness.FileSystem, linked ? [_temp.Combine("test", "shared")] : []);
+        var asked = new List<string>();
+
+        foreach (DartRunnerShards strategy in (DartRunnerShards[])[new DartShards(), new FlutterShards()])
+        {
+            var tests = Tests(strategy.Runner.Replace(' ', '|'), Loading(asked, "test/a_test.dart")) with { Files = files };
+
+            string[] units = strategy is DartShards ? ["test/a_test.dart"] : ["test/a_test.dart", "test/b_test.dart"];
+
+            Assert.Equal(units, (await strategy.ListAsync(tests, TestContext.Current.CancellationToken))!.Units.Select(unit => unit.Name));
+        }
+
+        Assert.Equal([$"dart test {Asking}", $"flutter test {Asking} test/a_test.dart"], asked);
+    }
+
+    /// <summary>What the runner did not say, or did not say whole, is refused, and so is a directory that could not be read: neither is ever read as no files.</summary>
+    [Theory]
+    [InlineData(null, "dart test did not say which files it would test: it exited 1: Could not find package test.")]
+    [InlineData("", "dart test did not say which files it would test: it is no XML and no JSON, one of which every report of each test is.")]
+    [InlineData("{\"protocolVersion\":\"0.1.1\",\"type\":\"start\",\"time\":0}\n", "dart test did not say which files it would test: it ends before its run did.")]
+    public async Task A_listing_that_is_not_whole_is_refused(string? written, string message)
+    {
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => new DartShards().ListAsync(
+            Tests("dart|test", new Answers((command, _) =>
+            {
+                if (written is not null)
+                {
+                    File.WriteAllText(ListOf(command), written);
+                }
+
+                return new ShardAnswer(1, string.Empty, "Could not find package test");
+            })),
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal((HarnessExit.CommandFailed, $"{message} No test was run."), (refused.ExitCode, refused.Message));
+
+        Directory.CreateDirectory(_temp.Combine("test"));
+        refused = await Assert.ThrowsAsync<HarnessException>(() => new DartShards().ListAsync(
+            Tests("dart|test") with { Files = new Linking(_harness.FileSystem, null) },
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed, "Which files dart test would test could not be told: The directory is held. No test was run."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>Files one line does not hold are asked about, and given, in as many as it takes, each once; every run has a report of its own.</summary>
+    [Fact]
+    public async Task Files_one_line_does_not_hold_are_asked_about_and_given_in_several()
+    {
+        IReadOnlyList<string> names = [.. Enumerable.Range(0, 400).Select(at => $"test/{at:D4}{new string('x', 90)}_test.dart")];
+
+        foreach (var name in names)
+        {
+            _temp.WriteFile(name, "@Tags(['slow'])");
+        }
+
+        var strategy = new DartShards();
+        var asked = new List<string>();
+        var tests = Tests("dart|test|-x|never", Loading(asked, [.. names]));
+        var listing = await strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal(names, listing!.Units.Select(unit => unit.Name));
+        Assert.InRange(asked.Count, 2, 4);
+        Assert.All(asked, line => Assert.InRange(line.Length, 1, GivenText.Longest + 500));
+
+        var runs = strategy.Give(tests, listing, listing.Units, Shards.Next(tests));
+
+        Assert.Equal(names, runs.SelectMany(run => run.Command.Arguments.Where(argument => argument.EndsWith("_test.dart", StringComparison.Ordinal))));
+        Assert.Equal(asked.Count, runs.Count);
+        Assert.Equal(runs.Select(run => Path.Combine(run.Results, "dart-shard.jsonl")), runs.Select(run => run.Report));
+        Assert.Equal(runs.Count, runs.Select(run => run.Report).Distinct().Count());
+    }
+
+    /// <summary>
+    /// A shard's files stand in place of what the command is told to test, and its JSON stream is the run's own: where the
+    /// command writes one, or among its results. What Dart's reads as a URI's own is escaped, and no file is given as an
+    /// option or a scheme.
+    /// </summary>
+    [Theory]
+    [InlineData("dart|test|-n|adds|test/sub|--file-reporter=json:{results}/own.jsonl", "dart test -n adds --file-reporter=json:{results}/own.jsonl a_test.dart ./-b_test.dart c%2520%23%3F%5C_test.dart ./ab:c/d_test.dart", "own.jsonl")]
+    [InlineData("dart|test|--|test/sub", "dart test --file-reporter=json:{report} a_test.dart ./-b_test.dart c%2520%23%3F%5C_test.dart ./ab:c/d_test.dart", "dart-shard.jsonl")]
+    public void A_shards_files_stand_in_place_of_the_commands(string command, string given, string report)
+    {
+        var tests = Tests(command);
+        var run = Assert.Single(new DartShards().Give(
+            tests,
+            new TestListing([]),
+            [Unit("a_test.dart"), Unit("-b_test.dart"), Unit(@"c%20#?\_test.dart"), Unit("ab:c/d_test.dart")],
+            Shards.Next(tests)));
+
+        Assert.Equal(Path.Combine(run.Results, report), run.Report);
+        Assert.Equal(
+            given.Replace("{report}", run.Report, StringComparison.Ordinal).Replace("{results}", run.Results, StringComparison.Ordinal),
+            Line(run.Command));
+    }
+
+    /// <summary>Flutter's takes a path as it is, and one with a <c>?</c> never: what follows it would choose among the file's tests.</summary>
+    [Fact]
+    public void Flutters_files_are_given_as_they_are()
+    {
+        var tests = Tests("flutter|test|--coverage|test/sub");
+        var run = Assert.Single(new FlutterShards().Give(tests, new TestListing([]), [Unit("test/a%20#b_test.dart"), Unit("-c_test.dart")], Shards.Next(tests)));
+
+        Assert.Equal($"flutter test --coverage --file-reporter=json:{run.Report} test/a%20#b_test.dart ./-c_test.dart", Line(run.Command));
+
+        var refused = Assert.Throws<HarnessException>(() => new FlutterShards().Give(tests, new TestListing([]), [Unit("a?_test.dart")], Shards.Next(tests)));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed, "flutter test cannot be given 'a?_test.dart', for it reads what follows a '?' as which of a file's tests to run. No test was run. Give the file another name."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>What splits the tests again, chooses some of a file's, waits for a person or writes another report is refused before anything is built.</summary>
+    [Theory]
+    [InlineData("dart|test|--total-shards=2|--shard-index=0", "its args give '--total-shards', which splits its tests again in each shard")]
+    [InlineData("dart|test|--shard-index|0", "its args give '--shard-index', which splits its tests again in each shard")]
+    [InlineData("dart|test|--pause-after-load", "its args give '--pause-after-load', with which it waits for a person")]
+    [InlineData("flutter|test|--start-paused", "its args give '--start-paused', with which it waits for a person")]
+    [InlineData("dart|test|test/a_test.dart?line=3", "its args choose some of a file's tests, by 'test/a_test.dart?line=3', and a shard is given whole files")]
+    [InlineData("dart|test|--file-reporter|json:r.jsonl", "its args write a report to 'r.jsonl', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("dart|test|--file-reporter|compact:{results}/r.txt", "its args give '--file-reporter' as 'compact:{results}/r.txt', and it takes one, which is how each shard's report is written: give it as 'json:' and a path")]
+    [InlineData("dart|test|--unheard-of|x", "its args give '--unheard-of x', and nothing says whether that is an option and its value or a test beside it: join the two with '=', or give the test first")]
+    [InlineData("flutter|test|integration_test/app_test.dart", "its args have it run the integration tests in 'integration_test/app_test.dart', which need a device that one run has at a time")]
+    [InlineData("flutter|test|./Integration_Test", "its args have it run the integration tests in './Integration_Test', which need a device that one run has at a time")]
+    [InlineData("dart|test|integration_test", null)]
+    [InlineData("dart|test|-n|-x|--reporter=expanded|-j4|--no-color|--file-reporter|json:{results}/r.jsonl|test", null)]
+    [InlineData("flutter|test|--no-pub|--dart-define=A=b|-d|windows|test/integration_test", null)]
+    public void What_would_not_be_the_shards_own_is_refused(string command, string? problem)
+    {
+        DartRunnerShards strategy = command.StartsWith("dart", StringComparison.Ordinal) ? new DartShards() : new FlutterShards();
+        var tests = Tests(command);
+
+        Assert.Equal(problem?.Replace("{results}/", $"{tests.Results}/", StringComparison.Ordinal), strategy.Problem(tests));
+    }
+
+    /// <summary>Each is told by its program and its <c>test</c> command, and a test was listed as the file that holds it.</summary>
+    [Fact]
+    public void Each_is_told_by_its_program_and_its_command()
+    {
+        Assert.True(new DartShards().Matches(Tests("dart|--enable-asserts|test")));
+        Assert.False(new DartShards().Matches(Tests("dart|run|test")));
+        Assert.False(new DartShards().Matches(Tests("flutter|test")));
+        Assert.True(new FlutterShards().Matches(Tests("flutter|test")));
+        Assert.False(new FlutterShards().Matches(Tests("fvm|flutter|test")));
+        Assert.Equal(["test/a_test.dart"], new DartShards().ListedAs(new ReportedTest("adds", null, 1) { Source = "test/a_test.dart" }));
+        Assert.Equal((79, 79), (new DartShards().NoTests, new FlutterShards().NoTests));
+    }
+
+    private static TestUnit Unit(string name) => new(name, []) { Source = name, Given = name };
+
+    private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
+
+    /// <summary>Where the runner is asked to write what it loaded.</summary>
+    private static string ListOf(TestCommand command)
+        => command.Arguments.Single(argument => argument.StartsWith("--file-reporter=json:", StringComparison.Ordinal))["--file-reporter=json:".Length..];
+
+    private void Write(params string[] files)
+    {
+        foreach (var file in files)
+        {
+            _temp.WriteFile(file);
+        }
+    }
+
+    /// <summary>
+    /// Loads <paramref name="files"/>, those of them it is given where it is given any file that ends as one, and says so as
+    /// a real stream of <c>test</c> 1.31.1 does, by this system's paths; every command is kept, with where that goes taken out.
+    /// </summary>
+    private Answers Loading(List<string> asked, params string[] files)
+        => new((command, _) =>
+        {
+            var list = ListOf(command);
+            var given = command.Arguments.Where(argument => argument.EndsWith("_test.dart", StringComparison.Ordinal)).ToList();
+
+            asked.Add(Line(command).Replace(list, "{list}", StringComparison.Ordinal));
+            File.WriteAllText(list, string.Concat((string[])
+            [
+                "{\"protocolVersion\":\"0.1.1\",\"runnerVersion\":\"1.31.1\",\"pid\":1,\"type\":\"start\",\"time\":0}\n",
+                .. files.Where(file => given.Count == 0 || given.Contains(file)).Select((file, at) =>
+                    $"{{\"suite\":{{\"id\":{at * 2},\"platform\":\"vm\",\"path\":{JsonSerializer.Serialize(file.Replace('/', Path.DirectorySeparatorChar))}}},\"type\":\"suite\",\"time\":0}}\n"
+                    + $"{{\"test\":{{\"id\":{(at * 2) + 1},\"name\":\"loading {file}\",\"suiteID\":{at * 2},\"groupIDs\":[]}},\"type\":\"testStart\",\"time\":1}}\n"
+                    + $"{{\"testID\":{(at * 2) + 1},\"result\":\"success\",\"skipped\":false,\"hidden\":true,\"type\":\"testDone\",\"time\":9}}\n"),
+                "{\"success\":true,\"type\":\"done\",\"time\":10}\n",
+            ]));
+
+            return new ShardAnswer(79, string.Empty, "No tests ran.");
+        });
+
+    private SplitTests Tests(string command, Answers? answers = null)
+    {
+        var words = command.Split('|');
+
+        return Shards.Tests(
+            _temp.Path,
+            words[0],
+            results => [.. words[1..].Select(word => word.Replace("{results}", results, StringComparison.Ordinal))],
+            answers ?? new Answers((_, _) => throw new InvalidOperationException("Nothing is asked.")));
+    }
+
+    /// <summary>Says which links to directories there are, or that they could not be read where that is null.</summary>
+    private sealed class Linking(IFileSystem inner, IReadOnlyList<string>? links) : PassThroughFileSystem(inner)
+    {
+        public override IEnumerable<string> EnumerateDirectoryLinks(string path) => links ?? throw new IOException("The directory is held.");
+    }
+}

@@ -1,0 +1,417 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
+using DssHarness.Core.Results;
+using DssHarness.Core.Text;
+
+namespace DssHarness.Core.Testing.Shards;
+
+/// <summary>
+/// How a command starts a runner of JavaScript's or PHP's: by its own program, by the language's, or by a package manager
+/// or a script of the project's, only where every argument added after its own is known to reach it. The one owner of
+/// that rule: any other command starts no runner it knows, and its tests are not split.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Read from the documentation of npm, pnpm, yarn and Composer, and from npm 10.9.0's own code; measured of none. npm puts
+/// what it is given after <c>--</c> at the end of a script's text, and what is before it may be its own; npx and
+/// <c>pnpm exec</c> give a program everything after its name; yarn gives a script's last command what follows its name.
+/// What pnpm and yarn do with a <c>--</c> of their own differs from one version to another, so a command that gives them
+/// one is not read. Each runs a project's script where its <c>package.json</c> is, so it is read beside where the tests
+/// start and nowhere above it. What <c>npm exec</c> is told to run where it is not installed is never installed.
+/// </para>
+/// <para>
+/// A script is known only where its text is one command of plain words: what a shell reads otherwise - an operator, a
+/// quote, a variable, a pattern - may change what reaches the runner. One of JavaScript's is started by what its package
+/// manager starts that command by, so what it gives its runner can be read and changed as a command's own arguments are.
+/// Composer's is started as it is, for it may start PHP itself, and what it gives comes before everything else
+/// (<see cref="Scripted"/>).
+/// </para>
+/// </remarks>
+internal sealed record RunnerStart
+{
+    /// <summary>A word of a script that every shell reads as it is written.</summary>
+    private static readonly Regex PlainWord = LinearRegex.Compile(@"^[A-Za-z0-9_@+=:,./-]+\z");
+
+    /// <summary>The PHPUnit of a project, or one whole in a file of its own, its version in its name or not.</summary>
+    private static readonly Regex PhpUnitProgram = LinearRegex.Compile(@"^phpunit(-[0-9.]+)?(\.phar|\.bat)?\z");
+
+    /// <summary>What npx and <c>npm exec</c> take before the program, which takes no value.</summary>
+    private static readonly IReadOnlySet<string> ExecFlags = RunnerOptions.Set("-y --yes --no --no-install -q --quiet -s --silent --offline --prefer-offline");
+
+    /// <summary>What Node.js takes before its script, with a value of its own after it.</summary>
+    private static readonly IReadOnlySet<string> NodeValued = RunnerOptions.Set(
+        "-r --require --import --loader --experimental-loader -C --conditions --env-file --env-file-if-exists --title --icu-data-dir");
+
+    /// <summary>What Node.js takes before its script that has it run something else.</summary>
+    private static readonly IReadOnlySet<string> NodeOther = RunnerOptions.Set("-e --eval -p --print -pe -c --check -i --interactive -v --version -h --help --test --watch --run -");
+
+    /// <summary>The program that is started.</summary>
+    public required string Program { get; init; }
+
+    /// <summary>Its arguments before the runner's.</summary>
+    public required IReadOnlyList<string> Before { get; init; }
+
+    /// <summary>The runner's arguments, which can be read and changed.</summary>
+    public required IReadOnlyList<string> Own { get; init; }
+
+    /// <summary>What a script gives the runner before those, which cannot be changed.</summary>
+    public IReadOnlyList<string> Scripted { get; init; } = [];
+
+    /// <summary>Whether the runner may be started through a shell.</summary>
+    public bool ByShell { get; init; }
+
+    /// <summary>Why the leg's tests cannot be split as it starts them, to end a sentence that names them; null where they can.</summary>
+    public string? Problem { get; init; }
+
+    /// <summary><paramref name="command"/> starting the runner with the arguments given, in place of its own.</summary>
+    /// <param name="command">The command this was read of.</param>
+    /// <param name="own">The runner's arguments.</param>
+    public TestCommand Giving(TestCommand command, IReadOnlyList<string> own)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        return command with { Program = Program, Arguments = [.. Before, .. own] };
+    }
+
+    /// <summary>How <paramref name="command"/> starts a runner of JavaScript's; null where it does not, or not so that it is known.</summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="command">The command: theirs, or a shard's.</param>
+    /// <param name="name">The runner's program, as a project's dependency installs it.</param>
+    /// <param name="modules">The ends of the paths of the files Node.js starts it by, with <c>/</c> between.</param>
+    public static RunnerStart? OfNode(SplitTests tests, TestCommand command, string name, params IReadOnlyList<string> modules)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(command);
+
+        var arguments = command.Arguments;
+
+        return NameOf(command.Program) switch
+        {
+            "npx" => Executed(0),
+            "npm" => Npm(),
+            "pnpm" => Managed("pnpm"),
+            "yarn" => Managed("yarn"),
+            _ => Started(command.Program, arguments, name, modules),
+        };
+
+        RunnerStart? Npm()
+        {
+            var at = Quiet(arguments);
+
+            if (at >= arguments.Count)
+            {
+                return null;
+            }
+
+            switch (arguments[at])
+            {
+                case "exec" or "x":
+                    return Executed(at + 1, mustEnd: true);
+
+                case "run" or "run-script":
+                    at++;
+                    break;
+
+                case "test" or "t":
+                    return Script("test", at + 1);
+
+                default:
+                    return null;
+            }
+
+            return at < arguments.Count ? Script(arguments[at], at + 1) : null;
+
+            // Everything npm is to hand on follows a '--': what stands before one may be read as its own.
+            RunnerStart? Script(string script, int after)
+                => after < arguments.Count && arguments[after] != RunnerOptions.Ends
+                    ? null
+                    : OfScript(script, [.. arguments.Skip(after + 1)], ["exec", "--no", RunnerOptions.Ends, name]);
+        }
+
+        // npx's command line, or npm exec's after its name, where the arguments of the program follow a '--'.
+        RunnerStart? Executed(int from, bool mustEnd = false)
+        {
+            var at = from;
+
+            while (at < arguments.Count && ExecFlags.Contains(arguments[at]))
+            {
+                at++;
+            }
+
+            var ended = at < arguments.Count && arguments[at] == RunnerOptions.Ends;
+
+            at += ended ? 1 : 0;
+
+            if (at >= arguments.Count || !IsOf(arguments[at], name))
+            {
+                return null;
+            }
+
+            at++;
+
+            if (mustEnd && !ended)
+            {
+                if (at < arguments.Count && arguments[at] != RunnerOptions.Ends)
+                {
+                    return null;
+                }
+
+                return new RunnerStart { Program = command.Program, Before = [.. arguments.Take(at), RunnerOptions.Ends], Own = [.. arguments.Skip(at + 1)], ByShell = true };
+            }
+
+            return new RunnerStart { Program = command.Program, Before = [.. arguments.Take(at)], Own = [.. arguments.Skip(at)], ByShell = true };
+        }
+
+        RunnerStart? Managed(string manager)
+        {
+            var at = Quiet(arguments);
+            var run = at < arguments.Count && arguments[at] == "run";
+
+            if (manager == "pnpm" && at < arguments.Count && arguments[at] == "exec")
+            {
+                return Binary(at + 1);
+            }
+
+            at += run ? 1 : 0;
+
+            if (at >= arguments.Count)
+            {
+                return null;
+            }
+
+            // A script goes before a program of its name.
+            return OfScript(
+                    !run && manager == "pnpm" && arguments[at] == "t" ? "test" : arguments[at],
+                    [.. arguments.Skip(at + 1)],
+                    manager == "pnpm" ? ["exec", name] : ["run", name])
+                ?? (manager == "yarn" || !run ? Binary(at) : null);
+
+            RunnerStart? Binary(int named)
+                => named < arguments.Count && IsOf(arguments[named], name) && !Scripts(tests).ContainsKey(name) && !Ends(named + 1)
+                    ? new RunnerStart { Program = command.Program, Before = [.. arguments.Take(named + 1)], Own = [.. arguments.Skip(named + 1)], ByShell = true }
+                    : null;
+        }
+
+        // A '--' a manager may take away or hand on, as its version does.
+        bool Ends(int from) => from < arguments.Count && arguments[from] == RunnerOptions.Ends;
+
+        // The runner started as 'before' starts it, with what the script gives it ahead of what the command does.
+        RunnerStart? OfScript(string script, IReadOnlyList<string> own, IReadOnlyList<string> before)
+        {
+            var scripts = Scripts(tests);
+
+            // A script of the runner's own name would be what starts it in place of the runner.
+            if (scripts.ContainsKey(name) || own.FirstOrDefault() == RunnerOptions.Ends || WordsOf(scripts.GetValueOrDefault(script)) is not (var program, var words))
+            {
+                return null;
+            }
+
+            var started = program == "npx" ? Plain(words) : Started(program, words, name, modules);
+
+            if (started is null)
+            {
+                return null;
+            }
+
+            var around = new[] { $"pre{script}", $"post{script}" }.FirstOrDefault(scripts.ContainsKey);
+
+            return started with
+            {
+                Program = NameOf(program) == "node" ? program : command.Program,
+                Before = NameOf(program) == "node" ? started.Before : before,
+                Own = [.. started.Own, .. own],
+                ByShell = true,
+                Problem = around is null
+                    ? null
+                    : $"its package.json script '{script}' may run '{around}' too, which each shard would run beside the others: start {name} itself",
+            };
+        }
+
+        // What npx is told to run in a script, with nothing before its name that a package manager would not know.
+        RunnerStart? Plain(IReadOnlyList<string> words)
+            => words.Count > 0 && words[0] == name ? new RunnerStart { Program = name, Before = [], Own = [.. words.Skip(1)] } : null;
+    }
+
+    /// <summary>How <paramref name="command"/> starts PHPUnit; null where it does not, or not so that it is known.</summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="command">The command: theirs, or a shard's.</param>
+    public static RunnerStart? OfPhpUnit(SplitTests tests, TestCommand command)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(command);
+
+        var arguments = command.Arguments;
+
+        if (Path.GetFileName(command.Program.Replace('\\', '/')) is not ("composer" or "composer.phar" or "composer.bat"))
+        {
+            return Php(command.Program, arguments);
+        }
+
+        var at = 0;
+
+        while (at < arguments.Count && arguments[at] is "-n" or "--no-interaction" or "-q" or "--quiet" or "--no-ansi")
+        {
+            at++;
+        }
+
+        if (at >= arguments.Count)
+        {
+            return null;
+        }
+
+        if (arguments[at] == "exec")
+        {
+            // The program's arguments follow a '--', before its name or after it.
+            return arguments.Skip(at + 1).ToList() switch
+            {
+                [RunnerOptions.Ends, "phpunit", ..] => Composed(at + 3),
+                ["phpunit", RunnerOptions.Ends, ..] => Composed(at + 3),
+                ["phpunit"] => Composed(at + 2, ends: true),
+                _ => null,
+            };
+        }
+
+        if (arguments[at] is "run" or "run-script")
+        {
+            at++;
+
+            if (at < arguments.Count && arguments[at].StartsWith("--timeout=", StringComparison.Ordinal))
+            {
+                at++;
+            }
+        }
+
+        if (at >= arguments.Count
+            || (at + 1 < arguments.Count && arguments[at + 1] != RunnerOptions.Ends)
+            || WordsOf(Scripts(tests, "composer.json").GetValueOrDefault(arguments[at])) is not (var program, var words)
+            || words.Any(word => word.StartsWith('@'))
+            || Php(program == "@php" ? "php" : program, words) is not { } started)
+        {
+            return null;
+        }
+
+        return Composed(Math.Min(at + 2, arguments.Count), ends: at + 1 == arguments.Count) with { Scripted = started.Own };
+
+        RunnerStart Composed(int from, bool ends = false)
+            => new()
+            {
+                Program = command.Program,
+                Before = [.. arguments.Take(from), .. ends ? [RunnerOptions.Ends] : Array.Empty<string>()],
+                Own = [.. arguments.Skip(from)],
+                ByShell = true,
+            };
+
+        static RunnerStart? Php(string program, IReadOnlyList<string> arguments)
+        {
+            if (IsPhpUnit(program))
+            {
+                return new RunnerStart { Program = program, Before = [], Own = arguments };
+            }
+
+            if (NameOf(program) is not { } php || !php.StartsWith("php", StringComparison.Ordinal) || php.AsSpan(3).ContainsAnyExcept("0123456789."))
+            {
+                return null;
+            }
+
+            var at = 0;
+
+            while (at < arguments.Count && arguments[at].StartsWith('-'))
+            {
+                if (arguments[at] is "-d" or "-c")
+                {
+                    at++;
+                }
+                else if (arguments[at] != "-n" && !arguments[at].StartsWith("-d", StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                at++;
+            }
+
+            return at < arguments.Count && IsPhpUnit(arguments[at])
+                ? new RunnerStart { Program = program, Before = [.. arguments.Take(at + 1)], Own = [.. arguments.Skip(at + 1)] }
+                : null;
+        }
+
+        static bool IsPhpUnit(string path) => PhpUnitProgram.IsMatch(Path.GetFileName(path.Replace('\\', '/')));
+    }
+
+    /// <summary>A command that starts a runner by its own program, or by Node.js: its own arguments and what comes before them.</summary>
+    private static RunnerStart? Started(string program, IReadOnlyList<string> arguments, string name, IReadOnlyList<string> modules)
+    {
+        if (NameOf(program) == name)
+        {
+            return new RunnerStart { Program = program, Before = [], Own = arguments };
+        }
+
+        if (NameOf(program) != "node")
+        {
+            return null;
+        }
+
+        var at = 0;
+
+        while (at < arguments.Count && arguments[at].StartsWith('-'))
+        {
+            if (NodeOther.Contains(arguments[at]))
+            {
+                return null;
+            }
+
+            at += NodeValued.Contains(arguments[at]) ? 2 : 1;
+        }
+
+        return at < arguments.Count && $"/{arguments[at].Replace('\\', '/')}" is var path && modules.Any(module => path.EndsWith($"/{module}", StringComparison.Ordinal))
+            ? new RunnerStart { Program = program, Before = [.. arguments.Take(at + 1)], Own = [.. arguments.Skip(at + 1)] }
+            : null;
+    }
+
+    /// <summary>The first of a package manager's arguments that is not an option that only keeps it quiet.</summary>
+    private static int Quiet(IReadOnlyList<string> arguments) => arguments.TakeWhile(argument => argument is "-s" or "--silent").Count();
+
+    /// <summary>Whether <paramref name="named"/> is what npx is told to run for <paramref name="name"/>: it, or it at a version.</summary>
+    private static bool IsOf(string named, string name) => named == name || named.StartsWith($"{name}@", StringComparison.Ordinal);
+
+    /// <summary>A program's name, without its directory, or the ending Windows starts one by.</summary>
+    private static string NameOf(string program)
+    {
+        var file = Path.GetFileName(program.Replace('\\', '/'));
+
+        return file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) ? file[..^4] : file;
+    }
+
+    /// <summary>The program <paramref name="script"/> starts and its other words, where every one is plain; null where one is not, or there is none.</summary>
+    private static (string Program, IReadOnlyList<string> Words)? WordsOf(string? script)
+        => script?.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 0 } words && words.All(word => PlainWord.IsMatch(word)) ? (words[0], words[1..]) : null;
+
+    /// <summary>The scripts of the project whose file is beside where the tests start, by name, each its text; a list of one is that one, and any other is none.</summary>
+    private static IReadOnlyDictionary<string, string> Scripts(SplitTests tests, string file = "package.json")
+    {
+        var path = Path.Combine(tests.Start, file);
+        var scripts = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        try
+        {
+            if (tests.Files.FileExists(path)
+                && JsonDepth.ParseNode(tests.Files.ReadAllText(path)) is JsonObject project
+                && project.TryGetPropertyValue("scripts", out var held)
+                && held is JsonObject named)
+            {
+                foreach (var (name, script) in named)
+                {
+                    scripts[name] = ResultFiles.TextOf(script is JsonArray { Count: 1 } one ? one[0] : script) ?? string.Empty;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            // What cannot be read starts nothing known, and the command is refused as any other such.
+        }
+
+        return scripts;
+    }
+}

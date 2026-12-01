@@ -157,6 +157,7 @@ public sealed class CtestShardsTests : IDisposable
                 "--no-tests=ignore",
             ],
             run.Command.Arguments);
+        Assert.Equal(run.Command.Arguments[7], run.Report);
         Assert.True(Path.IsPathFullyQualified(run.Given));
         Assert.Equal("#hash\n  led\nné 你好\n", File.ReadAllText(run.Given));
         Assert.Equal((byte)'#', File.ReadAllBytes(run.Given)[0]);
@@ -297,6 +298,7 @@ public sealed class CtestShardsTests : IDisposable
 
         Assert.Null(_strategy.Problem(tests));
         Assert.Single(run.Command.Arguments, argument => argument.StartsWith("--output-junit", StringComparison.Ordinal));
+        Assert.Equal(Path.Combine(run.Results, "junit.xml"), run.Report);
         Assert.Equal("--no-tests=ignore", run.Command.Arguments[^1]);
     }
 
@@ -307,7 +309,7 @@ public sealed class CtestShardsTests : IDisposable
     [Theory]
     [InlineData("--rerun-failed", "its args give '--rerun-failed', with which ctest passes over the tests it is given and runs those that failed last")]
     [InlineData("--tests-from-file=mine.txt", "its args give '--tests-from-file', which is how each shard is given its tests, and ctest takes it once")]
-    [InlineData("--output-junit=/elsewhere/r.xml", "its args write the report every shard is read by to '/elsewhere/r.xml', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--output-junit=/elsewhere/r.xml", "its args write a report to '/elsewhere/r.xml', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     public void What_would_break_the_shards_is_refused(string argument, string problem)
         => Assert.Equal(problem, _strategy.Problem(Tests(Unasked, _ => [argument])));
 

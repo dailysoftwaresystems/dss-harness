@@ -26,7 +26,7 @@ namespace DssHarness.Core.Results;
 /// read against the tree in one place (<see cref="ResultDigest.WithInTree(Func{string, string?}, Func{string, string, string?})"/>); its texts are
 /// masked as they are gathered (<see cref="ResultDigest.Gathering.Through"/>).
 /// </summary>
-public static class ResultFiles
+public static partial class ResultFiles
 {
 
     /// <summary>
@@ -60,10 +60,11 @@ public static class ResultFiles
 
     /// <summary>
     /// Reads every test the report <paramref name="open"/> opens names - passed, red, skipped or disabled alike - by the
-    /// report's own shape: a TRX, whose definitions say the class and the method each of its results is of, or a JUnit
-    /// report. Each is told as it is read, so a file a crash cut short gives what stands before the break.
+    /// report's own shape: a TRX, whose definitions say the class and the method each of its results is of; a JUnit
+    /// report; Catch2's own XML; or JSON, jest's and vitest's, Playwright's, or Dart's stream. Each is told as it is read, so
+    /// a file a crash cut short gives what stands before the break.
     /// </summary>
-    /// <param name="open">Opens the file; opened again where it is no XML that reads.</param>
+    /// <param name="open">Opens the file; opened again where it is JSON, or is no XML that reads.</param>
     /// <param name="each">Told each test, once for each result it has.</param>
     /// <returns>Why it names no tests, or where it broke off; <see langword="null"/> where it was read whole.</returns>
     /// <exception cref="IOException">The file could not be read.</exception>
@@ -74,11 +75,17 @@ public static class ResultFiles
 
         using var text = Opened(open);
 
-        if (text.Peek() != '<')
+        return text.Peek() switch
         {
-            return "it is no XML, which every report of each test is";
-        }
+            '<' => XmlTests(text, () => TextOf(open), each),
+            '{' => JsonTests(text, open, each),
+            _ => "it is no XML and no JSON, one of which every report of each test is",
+        };
+    }
 
+    /// <summary>The XML reports of each test, by their roots (<see cref="ReadTests"/>).</summary>
+    private static string? XmlTests(TextReader text, Func<TextReader> open, Action<ReportedTest> each)
+    {
         try
         {
             using var reader = JUnitReport.ReaderOf(text);
@@ -99,13 +106,17 @@ public static class ResultFiles
 
                     return null;
 
+                case "Catch2TestRun":
+                    Catch2Tests(reader, each);
+                    return null;
+
                 case var root:
                     return $"its root is '{root}', which names no test results";
             }
         }
         catch (XmlException ex)
         {
-            return JUnitReport.Unread(ex, () => TextOf(open));
+            return JUnitReport.Unread(ex, open);
         }
     }
 
@@ -608,7 +619,7 @@ public static class ResultFiles
     /// says failed - and every line that is no event said by count and the first of them, never thrown over: a stream a stop
     /// cut short gives every failure before its torn line.
     /// </summary>
-    private static class DartStream
+    private static partial class DartStream
     {
         /// <summary>
         /// Reads the stream from its <paramref name="first"/> event on through <paramref name="text"/>: every test that did
@@ -622,40 +633,14 @@ public static class ResultFiles
             var errors = new Dictionary<int, (string Error, string? Stack, bool Failure)>();
             var ended = new Dictionary<int, string>();
             var failed = new List<int>();
-            var unread = 0;
-            var number = 1;
-            int? firstUnread = null;
-
-            Read(first, 1);
-
-            while (text.ReadLine() is { } line)
-            {
-                number++;
-
-                if (line.Trim().Length > 0)
-                {
-                    Read(Line(line) as JsonObject, number);
-                }
-            }
+            var unread = EventsOf(first, text, Event);
 
             foreach (var id in failed)
             {
                 into.Add(Failure(tests[id], ended[id], errors.GetValueOrDefault(id)));
             }
 
-            return unread == 0
-                ? null
-                : $"{unread.ToString(CultureInfo.InvariantCulture)} of its lines {(unread == 1 ? "is" : "are")} no event of the stream, the first line {firstUnread!.Value.ToString(CultureInfo.InvariantCulture)}";
-
-            // A line that is no event, or an event whose test it cannot name, is counted and the first said.
-            void Read(JsonObject? held, int at)
-            {
-                if (held is null || !Event(held))
-                {
-                    unread++;
-                    firstUnread ??= at;
-                }
-            }
+            return unread;
 
             bool Event(JsonObject held)
             {
@@ -711,6 +696,43 @@ public static class ResultFiles
 
                     default:
                         return true;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Gives <paramref name="take"/> each event of the stream, from its <paramref name="first"/> on through
+        /// <paramref name="text"/>, and answers what could not be read of it: a line that is no event, or an event it does
+        /// not take, is counted and the first said.
+        /// </summary>
+        private static string? EventsOf(JsonObject first, TextReader text, Func<JsonObject, bool> take)
+        {
+            var unread = 0;
+            var number = 1;
+            int? firstUnread = null;
+
+            Take(first);
+
+            while (text.ReadLine() is { } line)
+            {
+                number++;
+
+                if (line.Trim().Length > 0)
+                {
+                    Take(Line(line) as JsonObject);
+                }
+            }
+
+            return unread == 0
+                ? null
+                : $"{unread.ToString(CultureInfo.InvariantCulture)} of its lines {(unread == 1 ? "is" : "are")} no event of the stream, the first line {firstUnread!.Value.ToString(CultureInfo.InvariantCulture)}";
+
+            void Take(JsonObject? held)
+            {
+                if (held is null || !take(held))
+                {
+                    unread++;
+                    firstUnread ??= number;
                 }
             }
         }

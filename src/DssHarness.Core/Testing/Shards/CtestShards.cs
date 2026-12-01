@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
@@ -52,9 +51,6 @@ public sealed class CtestShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => Ctest.Program;
-
-    /// <inheritdoc/>
-    public string Reports => "*.xml";
 
     /// <inheritdoc/>
     public bool Matches(SplitTests tests)
@@ -123,7 +119,7 @@ public sealed class CtestShards : ITestShardStrategy
 
             tests.Files.WriteAllTextAtomic(run.Given, string.Concat(units.Select(unit => unit.Name + "\n")));
 
-            return [Reported(run.With(FileOption, run.Given))];
+            return [Reported(tests, run.With(FileOption, run.Given))];
         }
 
         // Why they are given by a pattern, and what would have them given in a file.
@@ -141,7 +137,7 @@ public sealed class CtestShards : ITestShardStrategy
         const string begins = "^(", ends = ")$";
 
         var runs = GivenText.Divide(
-            units.GroupBy(unit => (Together: unit.Together is not null, Name: unit.Together ?? unit.Name)).Select(group => group.Select(unit => Escaped(unit.Name)).ToList()),
+            GivenText.Whole(units).Select(part => part.Select(unit => Escaped(unit.Name)).ToList()),
             group => group.Sum(name => name.Length + 1),
             begins.Length + ends.Length,
             out var tooLong);
@@ -155,7 +151,7 @@ public sealed class CtestShards : ITestShardStrategy
                 + $" longer than one command line holds. Nothing of them was run. {instead}");
         }
 
-        return [.. runs.Select(run => Reported(next().With(Ctest.FilterArg, begins + string.Join('|', run.SelectMany(group => group)) + ends)))];
+        return [.. runs.Select(run => Reported(tests, next().With(Ctest.FilterArg, begins + string.Join('|', run.SelectMany(group => group)) + ends)))];
     }
 
     /// <inheritdoc/>
@@ -175,9 +171,13 @@ public sealed class CtestShards : ITestShardStrategy
     /// failing over no tests never: ctest counts a disabled one as none, so a shard that holds nothing else would fail
     /// where the whole run passes. Its report still names each, and what it was given and did not report is red.
     /// </summary>
-    private static ShardRun Reported(ShardRun run)
-        => (Ctest.Values(run.Command.Arguments, [ReportOption]).Values.Count > 0 ? run : run.With(ReportOption, Path.Combine(run.Results, ReportName)))
-            .With(OfNoTests);
+    private static ShardRun Reported(SplitTests tests, ShardRun run)
+    {
+        var named = Ctest.Values(run.Command.Arguments, [ReportOption]).Values.LastOrDefault();
+        var report = named ?? Path.Combine(run.Results, ReportName);
+
+        return (named is null ? run.With(ReportOption, report) : run).With(OfNoTests) with { Report = ShardReports.At(tests, report) };
+    }
 
     /// <summary>
     /// What in the leg's command may have ctest choose other tests than a pattern after it does, as no file does; null
@@ -309,42 +309,5 @@ public sealed class CtestShards : ITestShardStrategy
         ];
 
         static IReadOnlyList<string> Shown(CtestTest test, string property) => test.Property(property)?.Value.Shown ?? [];
-    }
-
-    /// <summary>Which tests are tied to one another, however many stand between two of them.</summary>
-    private sealed class Ties
-    {
-        private readonly Dictionary<string, string> _above = new(StringComparer.Ordinal);
-
-        /// <summary>What every test tied to <paramref name="name"/> is said by, and none other.</summary>
-        public string Of(string name)
-        {
-            var top = name;
-
-            while (_above.TryGetValue(top, out var above))
-            {
-                top = above;
-            }
-
-            // Each on the way is held straight under it, so asking again is one step, however long the ties ran.
-            while (_above.TryGetValue(name, out var above) && above != top)
-            {
-                _above[name] = top;
-                name = above;
-            }
-
-            return top;
-        }
-
-        /// <summary>Ties <paramref name="one"/> and everything tied to it to <paramref name="other"/>.</summary>
-        public void Tie(string one, string other)
-        {
-            var (first, second) = (Of(one), Of(other));
-
-            if (!string.Equals(first, second, StringComparison.Ordinal))
-            {
-                _above[first] = second;
-            }
-        }
     }
 }
