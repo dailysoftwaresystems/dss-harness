@@ -113,9 +113,18 @@ internal readonly record struct StoredName(string Rest, int Kept = 0, string? Fi
         return other.Length < name.Length || (other.Length == name.Length && under < at);
     }
 
-    /// <summary>How many first characters <paramref name="name"/> shares with <paramref name="other"/>, never parting a surrogate pair.</summary>
+    /// <summary>
+    /// How many first characters <paramref name="name"/> shares with <paramref name="other"/>, never parting a surrogate pair.
+    /// The very text shares all of itself, known with no look at its characters: a name the record holds as another's - a
+    /// namespace's header, which each namespace it names holds - is asked of it once however long and however many hold it.
+    /// </summary>
     private static int SharedLength(string name, string other)
     {
+        if (ReferenceEquals(name, other))
+        {
+            return name.Length;
+        }
+
         var kept = name.AsSpan().CommonPrefixLength(other);
         return kept > 0 && char.IsHighSurrogate(name[kept - 1]) ? kept - 1 : kept;
     }

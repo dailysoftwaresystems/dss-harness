@@ -577,6 +577,25 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         Assert.Equal((1, 2), (Node(extract, "cpp:a").Start, Node(extract, "cpp:a").End));
     }
 
+    /// <summary>
+    /// Each namespace <c>namespace a::b::c</c> writes is headed by the declaration as written, and the header is made once: every
+    /// part holds the very text, so a namespace written at any depth costs what each part adds to it, here and in the record,
+    /// where a part's header is written against its holder's very text (<see cref="StoredName"/>).
+    /// </summary>
+    [Fact]
+    public void ThePartsOfANestedNamespaceWrittenAtOnce_HoldOneHeaderText()
+    {
+        var extract = Read("n.cc", "namespace app::lib::detail { void f(); }\n");
+        var parts = new[] { "cpp:app", "cpp:app.lib", "cpp:app.lib.detail" }.Select(id => Node(extract, id)).ToList();
+
+        Assert.Equal(["namespace app::lib::detail", "namespace app::lib::detail", "namespace app::lib::detail"], parts.Select(part => part.Signature));
+        Assert.Same(parts[0].Signature, parts[1].Signature);
+        Assert.Same(parts[0].Signature, parts[2].Signature);
+
+        // In the record the holder's header is the base of each part's, kept whole.
+        Assert.Equal(new StoredName(string.Empty, "namespace app::lib::detail".Length), StoredName.Against(parts[1].Signature, [("signature", parts[0].Signature)]));
+    }
+
     /// <summary>What a header's anonymous namespace declares is each includer's: the repository's, as its macros are.</summary>
     [Fact]
     public void AHeadersAnonymousNamespace_IsTheRepositorys()

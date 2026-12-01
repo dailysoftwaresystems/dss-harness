@@ -816,16 +816,20 @@ internal sealed class CFamilyReading
             return close;
         }
 
-        // Each name it writes a namespace of its own, held by the one before: namespace a::b is a part of a holding b.
+        // Each name it writes a namespace of its own, held by the one before: namespace a::b is a part of a holding b. The
+        // header is the declaration as written, made once: every part holds the same text, so a namespace written at any
+        // depth costs what each part adds to it - here, and in the record, where a part's header is written against its
+        // holder's very text (<see cref="StoredName"/>).
         var scope = frame.Prefix;
         var parent = frame.Parent;
+        var header = _scan.Signature(start, name);
 
         foreach (var part in written)
         {
             var qualified = ExtractText.Qualify(scope, part);
             _paths.Namespace(part, target: null);
             _extract.Scope(qualified, open: true, scope);
-            parent = _extract.Part(new ExtractNode(Id(qualified, local: false), CodeNodeKinds.Namespace, part, qualified, _scan[start].Line, LastLine(close), _scan.Signature(start, name))
+            parent = _extract.Part(new ExtractNode(Id(qualified, local: false), CodeNodeKinds.Namespace, part, qualified, _scan[start].Line, LastLine(close), header)
             {
                 Scope = scope,
                 Parent = parent,
