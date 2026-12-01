@@ -14,7 +14,10 @@ public sealed class CtestShardsTests : IDisposable
     /// <inheritdoc/>
     public void Dispose() => _temp.Dispose();
 
-    /// <summary>Each test is a unit named as ctest names it, whatever its name holds, and the listing runs none.</summary>
+    /// <summary>
+    /// Each test is a unit named as ctest names it, whatever its name holds, and the listing runs none. Of one that is
+    /// disabled it says that ctest would not run it.
+    /// </summary>
     [Fact]
     public async Task Each_test_is_a_unit()
     {
@@ -27,7 +30,7 @@ public sealed class CtestShardsTests : IDisposable
                 "db.up", "db.down", "db.one", "db.two", "first", "second", "locked.one", "locked.two", "alone", "fails",
             ],
             units.Select(unit => unit.Name));
-        Assert.All(units, unit => Assert.Equal([new ListedTest(unit.Name, unit.Name)], unit.Tests));
+        Assert.All(units, unit => Assert.Equal([new ListedTest(unit.Name, unit.Name) { Off = unit.Name == "off" }], unit.Tests));
         Assert.Equal([["--version"], ["--test-dir", "b", "-L", "net", CtestEntries.ShowOnly]], asked.Select(command => command.Arguments));
     }
 
@@ -130,7 +133,7 @@ public sealed class CtestShardsTests : IDisposable
             Tests(new Answers((_, at) => new ShardAnswer(0, at == 0 ? said : """{"kind":"ctestInfo","tests":[]}""", string.Empty))),
             TestContext.Current.CancellationToken);
 
-        Assert.Equal(version, listing!.About);
+        Assert.Equal([version], listing!.About);
         Assert.Empty(listing.Units);
     }
 
@@ -202,7 +205,7 @@ public sealed class CtestShardsTests : IDisposable
         List<TestUnit> units = [.. Enumerable.Range(0, 900).Select(at => Unit($"test{at:000}.{new string('x', 60)}") with { Together = "db" })];
         var refused = Assert.Throws<HarnessException>(() => Give("3.28.3", [.. units]));
 
-        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal(
             "ctest 3.28.3 reads no file of the tests it is given, and the names of 900 of them, which must run in one ctest, are longer "
             + "than one command line holds. Nothing of them was run. Use ctest 3.29 or later, which does.",
@@ -215,12 +218,16 @@ public sealed class CtestShardsTests : IDisposable
 
     /// <summary>
     /// A file narrows what the leg's command chooses however it chooses it, and a pattern does not: beside a union of its
-    /// filters ctest runs more, and a preset that chooses by name is not overruled by it. So a ctest that reads a file is
-    /// given one there too, and one that does not is refused, as is a name no file holds.
+    /// filters ctest runs more, a preset that chooses by name is not overruled by it, and what is chosen by its number is
+    /// chosen of the tests the pattern leaves, and so is another. So a ctest that reads a file is given one there too, and
+    /// one that does not is refused, as is a name no file holds.
     /// </summary>
     [Theory]
     [InlineData("--union|1", "its args give '--union'")]
     [InlineData("-U|1", "its args give '-U'")]
+    [InlineData("-I|2,2", "its args give '-I'")]
+    [InlineData("--tests-information=2,2", "its args give '--tests-information=2,2'")]
+    [InlineData("--preset|numbered", "its test preset 'numbered' chooses tests by their numbers")]
     [InlineData("--preset|union", "its test preset 'union' takes the union of what its filters choose")]
     [InlineData("--preset=named", "its test preset 'named' chooses tests by name itself")]
     [InlineData("--preset|none", "its test preset 'none' cannot be read to say what it chooses, for no test preset 'none' is in the preset files in '{0}'")]
@@ -230,6 +237,7 @@ public sealed class CtestShardsTests : IDisposable
             "CMakePresets.json",
             """
             {"version": 6, "testPresets": [
+              {"name": "numbered", "filter": {"include": {"index": {"start": 2, "end": 2}}}},
               {"name": "union", "filter": {"include": {"useUnion": true, "label": "net"}}},
               {"name": "named", "filter": {"include": {"name": "a"}}}
             ]}
@@ -243,7 +251,7 @@ public sealed class CtestShardsTests : IDisposable
         var old = Assert.Throws<HarnessException>(() => Given("3.28.3", "a"));
         var lines = Assert.Throws<HarnessException>(() => Given("4.3.2", "two\nlines"));
 
-        Assert.Equal((HarnessExit.Refused, HarnessExit.Refused), (old.ExitCode, lines.ExitCode));
+        Assert.Equal((HarnessExit.CommandFailed, HarnessExit.CommandFailed), (old.ExitCode, lines.ExitCode));
         Assert.Equal(
             $"ctest 3.28.3 reads no file of the tests it is given, and {Why()}, beside which a pattern of them may choose others. "
             + "Nothing of them was run. Use ctest 3.29 or later, which does.",

@@ -74,9 +74,20 @@ public sealed class ReportedTestsTests
         Assert.Equal([new ReportedTest("A.B.C", null, 1.5)], tests);
     }
 
-    /// <summary>What a file a crash cut short named before its break is read, and the break is said: a JUnit report's, and a TRX's.</summary>
+    /// <summary>
+    /// What a file a crash cut short named before its break is read, and the break is said: a JUnit report's, and a TRX's.
+    /// A whole element with nothing between it and the break is read too, however it ends, and one the break is in is not.
+    /// </summary>
     [Theory]
+    [InlineData("<testsuite><testcase name=\"a\" classname=\"a\"/><testcase na")]
+    [InlineData("<testsuite><testcase name=\"a\" classname=\"a\"><system-out>a</system-out></testcase><testcase na")]
+    [InlineData("<testsuite><testcase name=\"a\" classname=\"a\"></testcase><testcase name=\"b\"><system-out>b")]
+    [InlineData("<testsuite><testcase name=\"a\" classname=\"a\"/>")]
     [InlineData("<testsuite><testcase name=\"a\" classname=\"a\"/>\n<testcase na")]
+    [InlineData("<TestRun><Results><UnitTestResult testId=\"1\" testName=\"a\"/><UnitTestRes")]
+    [InlineData("<TestRun><Results><UnitTestResult testId=\"1\" testName=\"a\"><Output/></UnitTestResult><UnitTestRes")]
+    [InlineData("<TestRun><Results><UnitTestResult testId=\"1\" testName=\"a\"/><UnitTestResult testId=\"2\" testName=\"b\"><Output>")]
+    [InlineData("<TestRun><Results><UnitTestResult testId=\"1\" testName=\"a\"/>")]
     [InlineData("<TestRun><Results><UnitTestResult testId=\"1\" testName=\"a\"/>\n<UnitTestRes")]
     public void A_file_cut_short_gives_what_it_held_and_says_the_break(string cut)
     {

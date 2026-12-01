@@ -105,7 +105,12 @@ public sealed partial class HelpTests
                 + ".process.durations, which a build from before shards asked for slots never reads",
             "one class of a machine's dispatch queue: heavy legs, the shards of legs' tests ('help shards') and reasoning agents, each with its own capacity. "
                 + "Heavy legs and shards ask it, by the one rule below; the agent class is shown with its capacity.",
-            "A shard asks for its slot alone, and reads no memory and claims no room: its leg, which holds its own slot all the while, did both.",
+            "Every shard takes a slot of its class, whether or not the machine declares admission - where it does not, by the built-in values - "
+                + "while only a declared one has heavy legs wait and reads the memory and the room.",
+            "A shard asks for its slot alone: its leg, which holds its own slot all the while, claimed the room, and the memory is read for a "
+                + "shard that would run beside another of its leg's, before it asks for anything.",
+            $"a machine where none declares one takes every leg at once, though no more shards than {AdmissionSettings.MachinesProcessors}.",
+            "the memory in use a leg holding a slot starts below, and each shard of its tests that would run beside another of them, above 0",
             $"command on it, at least 1 ({AdmissionSettings.MachinesProcessors})",
             $"once, at least 1 ({AdmissionSettings.DefaultAgents}); shown by queue, asked by no agent yet",
         })
@@ -200,8 +205,9 @@ public sealed partial class HelpTests
             "process, run, and since when it asked, never the machine's name, which only the record keeps",
             "A wait with only legs of its own run ahead of it - holding slots, or in line first: a command's WSL leg behind its Windows legs, "
                 + "asked for at once - is certain to end and does not count: its line says they are its own, and a refusal after it says how much "
-                + "of the wait did not count. Another command's leg in line ahead makes it count, whoever holds the slots. On an ssh host, the "
-                + "legs one command sends there ask under that command's run, and at its run's priority.",
+                + "of the wait did not count. Another command's leg in line ahead makes it count, whoever holds the slots. A command that a "
+                + "shard of a test started waits for that wait alone ('help shards'). On an ssh host, the legs one command sends there ask "
+                + "under that command's run, and at its run's priority.",
         })
         {
             Assert.Contains(expected, said, StringComparison.Ordinal);

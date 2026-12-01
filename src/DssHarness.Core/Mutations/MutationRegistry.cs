@@ -107,7 +107,7 @@ public sealed record MutationArm
     /// <summary>The cases its C rows say must fail, as <c>classname.name</c>, in the order they are declared.</summary>
     public IReadOnlyList<string> Reds { get; init; } = [];
 
-    /// <summary>The neighbours its G rows say must run and stay green.</summary>
+    /// <summary>The neighbours its G rows say must run, not be skipped, and stay green.</summary>
     public IReadOnlyList<string> Greens { get; init; } = [];
 
     /// <summary>Its B row, which a BUILD-RED arm has exactly one of.</summary>

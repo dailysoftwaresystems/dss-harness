@@ -9,23 +9,22 @@ namespace DssHarness.Core.Testing.Shards;
 
 /// <summary>
 /// The tests of <c>dotnet test</c> on Microsoft.Testing.Platform in shards, each class a unit: listed by each test
-/// application itself, given by their ids in a file, and read back from a TRX of each application.
+/// application itself, given in a file, and read back from a TRX of each application.
 /// </summary>
 /// <remarks>
 /// Measured with the .NET SDKs 10.0.115 and 11.0.100. <c>dotnet test --list-tests</c> says which applications it would run
-/// and shows their tests by name alone, so each application is asked itself (<see cref="TestApplications"/>). The option
-/// stands last of <c>dotnet test</c>'s own arguments: SDK 11 takes a value after it. SDK 10 exits 8 over an application that
-/// is given none of its tests, in a listing and in a run, and SDK 11 does not; the codes it is told to pass over are read
-/// from <c>TESTINGPLATFORM_EXITCODE_IGNORE</c>, unless that is empty, in place of the option, not beside it. A shard that ran nothing then passes,
-/// and is caught by what it reported. <c>dotnet test</c> writes what a file holds on each application's command line, which
-/// Windows refuses past 32,767 characters, but hands on as it is a file named after <c>--</c>.
+/// and shows their tests by name alone, so each application is asked itself (<see cref="TestApplications"/>), and must list
+/// as many as <c>dotnet test</c> shows of it: that also gives it what its project says to, where nothing else reads it. The
+/// option stands last of <c>dotnet test</c>'s own arguments: SDK 11 takes a value after it. SDK 10 exits 8 over an application
+/// that is given none of its tests, in a listing and in a run, and SDK 11 does not; the codes it is told to pass over are read
+/// from <c>TESTINGPLATFORM_EXITCODE_IGNORE</c>, unless that is empty, in place of the option, not beside it. A shard that ran
+/// nothing then passes, and is caught by what it reported. <c>dotnet test</c> writes what a file holds on each application's
+/// command line, which Windows refuses past 32,767 characters, but hands on as it is a file named after <c>--</c>.
 /// </remarks>
 public sealed class TestingPlatformShards : ITestShardStrategy
 {
-    private const string Ignored = "TESTINGPLATFORM_EXITCODE_IGNORE";
-
     /// <summary>The line <c>dotnet test</c> says an application and how many tests it listed on.</summary>
-    private static readonly Regex ApplicationLine = LinearRegex.Compile(@"^Discovered \d+ tests? in assembly - (?<application>.+) \([^()|]*\|[^()|]*\)$");
+    private static readonly Regex ApplicationLine = LinearRegex.Compile(@"^Discovered (?<count>\d+) tests? in assembly - (?<application>.+) \([^()|]*\|[^()|]*\)$");
 
     /// <summary>
     /// What <c>dotnet test</c> keeps for itself of its command line and takes a value after, in the SDKs measured: every
@@ -75,14 +74,17 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var answer = await tests
-            .Ask(DotnetOptions.InEnglish(tests.Command with { Arguments = DotnetOptions.Added(tests.Command.Arguments, "--list-tests") }), cancellationToken)
-            .ConfigureAwait(false);
+        var listing = DotnetOptions.Added(TestApplications.Listing(tests.Command.Arguments), "--list-tests");
+        var answer = await tests.Ask(DotnetOptions.InEnglish(tests.Command with { Arguments = listing }), cancellationToken).ConfigureAwait(false);
         var applications = LineEnds.Lines(answer.Output)
             .Select(line => ApplicationLine.Match(line))
             .Where(line => line.Success)
-            .Select(line => line.Groups["application"].Value)
-            .Distinct(StringComparer.Ordinal)
+            .Select(line => new TestApplication(
+                line.Groups["application"].Value,
+                Starting(tests.Command, line.Groups["application"].Value),
+                int.Parse(line.Groups["count"].ValueSpan, CultureInfo.InvariantCulture)))
+            .DistinctBy(application => application.Path, StringComparer.Ordinal)
+            .OrderBy(application => application.Path, StringComparer.Ordinal)
             .ToList();
 
         if (answer.ExitCode is not (0 or TestApplications.NoTests))
@@ -95,25 +97,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
             throw Unlisted("dotnet test --list-tests named no test application, so nothing says the leg's build is there");
         }
 
-        DotnetOptions.RefuseOneReportOf(TestApplications.ReportName(tests.Command.Arguments), applications.Count);
-
-        var given = Applications(tests.Command.Arguments);
-        var listed = new List<ApplicationTest>();
-        var said = new List<string>();
-
-        foreach (var path in applications)
-        {
-            var application = Starting(tests.Command, path);
-
-            listed.AddRange(await TestApplications.ListAsync(tests, application, path, given, cancellationToken).ConfigureAwait(false));
-
-            if (!TestApplications.Reporting(tests.Command.Arguments))
-            {
-                said.Add((await tests.Ask(application with { Arguments = [.. application.Arguments, "--help"] }, cancellationToken).ConfigureAwait(false)).Output);
-            }
-        }
-
-        return new TestListing(TestApplications.UnitsOf(listed), TestApplications.ReportOf(tests.Command.Arguments, said));
+        return await TestApplications.ListAsync(tests, applications, Applications(tests.Command.Arguments), cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -134,19 +118,8 @@ public sealed class TestingPlatformShards : ITestShardStrategy
         }
 
         IReadOnlyList<string> ends = arguments.Contains(DotnetOptions.Ends, StringComparer.Ordinal) ? [] : [DotnetOptions.Ends];
-        IReadOnlyList<string> report = listing.About is { } about ? [about] : [];
 
-        return
-        [
-            run with
-            {
-                Command = run.Command with
-                {
-                    Arguments = [.. arguments, .. ends, TestApplications.Given(tests.Files, run, units), .. report],
-                    Environment = new Dictionary<string, string>(run.Command.Environment) { [Ignored] = Ignoring(tests) },
-                },
-            },
-        ];
+        return [TestApplications.Given(tests, listing, units, run, [.. arguments, .. ends])];
     }
 
     /// <inheritdoc/>
@@ -158,25 +131,9 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
     /// <summary>How an application is started by itself: an assembly by the program that runs <c>dotnet test</c>, anything else as it is.</summary>
     private static TestCommand Starting(TestCommand command, string application)
-        => DotnetOptions.InEnglish(application.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+        => application.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
             ? command with { Arguments = [application] }
-            : command with { Program = application, Arguments = [] });
-
-    /// <summary>
-    /// The codes the applications pass over: those of the variable where it is set and not empty, else of the command's
-    /// options, and the one an application given none of its tests exits with.
-    /// </summary>
-    private static string Ignoring(SplitTests tests)
-    {
-        IEnumerable<string> given = tests.Variable(Ignored) is { Length: > 0 } variable ? [variable] : DotnetOptions.Values(tests.Command.Arguments, "--ignore-exit-code");
-
-        return string.Join(
-            ';',
-            given
-                .SelectMany(codes => codes.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                .Append(TestApplications.NoTests.ToString(CultureInfo.InvariantCulture))
-                .Distinct(StringComparer.Ordinal));
-    }
+            : command with { Program = application, Arguments = [] };
 
     /// <summary>
     /// What of <c>dotnet test</c>'s arguments the applications are given: everything after <c>--</c>, and before it each

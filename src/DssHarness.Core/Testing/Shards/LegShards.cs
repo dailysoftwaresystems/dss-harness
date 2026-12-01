@@ -12,16 +12,24 @@ namespace DssHarness.Core.Testing.Shards;
 /// and listed none.
 /// </param>
 /// <param name="Ran">Each shard that was run here, in order: no more than were asked for, and fewer where the units fill no more.</param>
-public sealed record LegShards(int Asked, int? Shard, int? Units, IReadOnlyList<LegShard> Ran)
+/// <param name="Listing">
+/// What its units were dealt from (<see cref="ShardDealer.FingerprintOf"/>): machines that each ran one of its shards ran
+/// them all between them only where each says the same. <see langword="null"/> where the runner listed none.
+/// </param>
+public sealed record LegShards(int Asked, int? Shard, int? Units, IReadOnlyList<LegShard> Ran, string? Listing = null)
 {
-    /// <summary>The split as the leg's line says it: how many shards of how many units, and that fewer ran than were asked for.</summary>
+    /// <summary>
+    /// The split as the leg's line says it: how many shards of how many units, and that fewer ran than were asked for; of
+    /// one shard run alone, what its units were dealt from, which each machine that runs another of them says as well.
+    /// </summary>
     public string Describe()
     {
         if (Shard is { } only)
         {
             return Units is null
                 ? $"shard {Number(only)} of {Number(Asked)}, as its runner splits its tests"
-                : $"shard {Number(only)} of {Number(Asked)}, {ReportText.Counted(Ran.Sum(shard => shard.Units ?? 0), "unit")} of its {Number(Units.Value)}";
+                : $"shard {Number(only)} of {Number(Asked)}, {ReportText.Counted(Ran.Sum(shard => shard.Units ?? 0), "unit")} of its {Number(Units.Value)}"
+                    + (Listing is null ? string.Empty : $" (listing {Listing})");
         }
 
         var ran = ReportText.Counted(Ran.Count, "shard");
@@ -31,17 +39,28 @@ public sealed record LegShards(int Asked, int? Shard, int? Units, IReadOnlyList<
             : $"{ran} of {ReportText.Counted(units, "unit")}";
     }
 
-    /// <summary>The slowest shard's time, in seconds: how long the leg's tests took, with every shard beside the others.</summary>
-    public double SlowestSeconds => Ran.Count == 0 ? 0 : Ran.Max(shard => shard.Seconds);
-
     /// <inheritdoc/>
     public bool Equals(LegShards? other)
-        => other is not null && Asked == other.Asked && Shard == other.Shard && Units == other.Units && Ran.SequenceEqual(other.Ran);
+        => other is not null
+            && Asked == other.Asked
+            && Shard == other.Shard
+            && Units == other.Units
+            && string.Equals(Listing, other.Listing, StringComparison.Ordinal)
+            && Ran.SequenceEqual(other.Ran);
 
     /// <inheritdoc/>
     public override int GetHashCode() => HashCode.Combine(Asked, Shard, Units, Ran.Count);
 
     private static string Number(int value) => value.ToString(CultureInfo.InvariantCulture);
+}
+
+/// <summary>A test a shard reported that it was not dealt.</summary>
+/// <param name="Name">The test, as its report or, where it was listed, its listing names it.</param>
+/// <param name="Shard">The shard it was dealt to; <see langword="null"/> where it was never listed.</param>
+public sealed record UndealtTest(string Name, string? Shard = null)
+{
+    /// <summary>The test as a sentence names it, with the shard it was dealt to.</summary>
+    public string Describe() => $"{Name} ({(Shard is null ? "never listed" : $"dealt to {Shard}")})";
 }
 
 /// <summary>One shard of a leg's tests, as it ran.</summary>
@@ -58,6 +77,7 @@ public sealed record LegShards(int Asked, int? Shard, int? Units, IReadOnlyList<
 /// <see langword="null"/> where it passed, or no process of it started.
 /// </param>
 /// <param name="LogBroughtBack">That phase's log, brought back to this machine from the one that ran the leg, where another did.</param>
+/// <param name="Undealt">Every test it reported and was not dealt, by name, in order: it ran more than it was given.</param>
 public sealed record LegShard(
     int Index,
     int Count,
@@ -68,7 +88,8 @@ public sealed record LegShard(
     string? Detail = null,
     IReadOnlyList<string>? Unreported = null,
     string? Phase = null,
-    string? LogBroughtBack = null)
+    string? LogBroughtBack = null,
+    IReadOnlyList<UndealtTest>? Undealt = null)
 {
     /// <summary>The shard as its records are named for it: <c>s2of4</c>.</summary>
     /// <param name="index">Which it is, from one.</param>
@@ -100,7 +121,8 @@ public sealed record LegShard(
             && string.Equals(Detail, other.Detail, StringComparison.Ordinal)
             && string.Equals(Phase, other.Phase, StringComparison.Ordinal)
             && string.Equals(LogBroughtBack, other.LogBroughtBack, StringComparison.Ordinal)
-            && (Unreported ?? []).SequenceEqual(other.Unreported ?? [], StringComparer.Ordinal);
+            && (Unreported ?? []).SequenceEqual(other.Unreported ?? [], StringComparer.Ordinal)
+            && (Undealt ?? []).SequenceEqual(other.Undealt ?? []);
 
     /// <inheritdoc/>
     public override int GetHashCode() => HashCode.Combine(Index, Count, Units, Tests, Seconds, Verdict, Detail);

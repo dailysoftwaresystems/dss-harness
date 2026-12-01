@@ -1,7 +1,11 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Runs;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
@@ -12,6 +16,10 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class ProcessAdmissionTests
 {
+    /// <summary>How every refusal under a process slot ends: why the leg did not wait on, where another would.</summary>
+    private const string ForItsSlot = "; a shard of a test started this command, and what holds it back could be waiting for that shard's "
+        + "process slot, so it waits for its own command's legs alone";
+
     /// <summary>
     /// A shard's unit is kept in the process class's own record, never among the heavy legs, where a build from before the
     /// class would count it as one of them: a machine of one heavy leg and one process unit holds one of each at once, and
@@ -266,7 +274,7 @@ public sealed class ProcessAdmissionTests
         if (under)
         {
             Assert.StartsWith("not admitted without a wait for one of this machine's 1 heavy-leg slot(s), held by ", refused.Refusal, StringComparison.Ordinal);
-            Assert.EndsWith("; this command was started by a shard of a test, whose process slot they could be waiting for, so it waits for none of them", refused.Refusal, StringComparison.Ordinal);
+            Assert.EndsWith(ForItsSlot, refused.Refusal, StringComparison.Ordinal);
         }
         else
         {
@@ -277,17 +285,21 @@ public sealed class ProcessAdmissionTests
     }
 
     /// <summary>
-    /// Under a process slot a leg still waits behind its own command's legs, which ask for no process slot and so end -
-    /// until another command's is ahead of it, when it is not admitted.
+    /// Under a process slot a leg still waits for its own command's legs, which ask for no process slot and so end, though
+    /// the leg whose shard started the command holds a heavy slot all the while - and only until another command's takes
+    /// the slot they give back, or is ahead of it in line for one: then it is not admitted.
     /// </summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task UnderAProcessSlot_ALegWaitsBehindItsOwnCommandsLegsAlone(bool another)
+    [InlineData(Another.None)]
+    [InlineData(Another.TakesTheSlot)]
+    [InlineData(Another.IsAhead)]
+    public async Task UnderAProcessSlot_ALegWaitsForItsOwnCommandsLegsAlone(Another another)
     {
-        using var machine = new Machine(heavy: 1, processes: 1);
+        using var machine = new Machine(heavy: 2, processes: 1);
+        var outer = machine.Ask("outer", DispatchClassName.Heavy, repository: "/src/outer", run: "run-outer");
         var held = machine.Ask("first", DispatchClassName.Heavy, run: "run-mine");
         SlotPlace? theirs = null;
+        var said = new List<string>();
         var waits = 0;
         var admission = AdmissionKit.Admission(
             machine.Queue,
@@ -296,21 +308,200 @@ public sealed class ProcessAdmissionTests
             under: MachineDispatchQueue.ProcessPathFor(machine.Record),
             onWait: () =>
             {
-                // Seen waiting twice: another command's leg then takes the slot, or it is free.
+                // Seen waiting twice: its own command's slot is then free, another command's leg takes it, or one is served
+                // first for it though it is not free yet.
                 if (++waits == 2)
                 {
-                    theirs = another ? machine.Ask("theirs", DispatchClassName.Heavy, repository: "/src/theirs", run: "run-theirs") : null;
-                    held.Dispose();
-                    _ = theirs is null || machine.Queue.Look(theirs).Holding;
+                    theirs = another == Another.None ? null : machine.Ask("theirs", DispatchClassName.Heavy, repository: "/src/theirs", run: "run-theirs");
+
+                    if (another != Another.IsAhead)
+                    {
+                        held.Dispose();
+                    }
+
+                    Assert.Equal(another == Another.TakesTheSlot, theirs is not null && machine.Queue.Look(theirs).Holding);
                 }
             });
 
+        Assert.True(machine.Queue.Look(outer).Holding);
         Assert.True(machine.Queue.Look(held).Holding);
 
-        using var second = await admission.AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(), []) with { Leg = "second" }, TestContext.Current.CancellationToken);
+        using var second = await admission.AdmitAsync(
+            AdmissionKit.Request(AdmissionKit.Rule(pollSeconds: 30, maxWaitMinutes: 90), said) with { Leg = "second" },
+            TestContext.Current.CancellationToken);
 
-        Assert.Equal((!another, 2), (second.Fact.Admitted, waits));
-        theirs?.Dispose();
+        Assert.Equal((another == Another.None, 2, TimeSpan.FromMinutes(1)), (second.Fact.Admitted, waits, machine.Clock.Moved));
+        Assert.StartsWith(
+            "waits for one of this machine's 2 heavy-leg slot(s) as tenant 'local/src/mine', 2 leg(s) ahead, and it waits for its own command's alone, "
+                + "which does not count against the 1h30m it may wait; held by ",
+            said[0],
+            StringComparison.Ordinal);
+
+        if (another != Another.None)
+        {
+            Assert.StartsWith(
+                "not admitted after 1m00s (1m00s of it behind its own command's legs, which does not count) waiting for one of this machine's 2 heavy-leg slot(s), held by ",
+                second.Refusal,
+                StringComparison.Ordinal);
+            Assert.EndsWith(ForItsSlot, second.Refusal, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>What another command's leg does as a leg under a process slot waits for its own command's.</summary>
+    public enum Another
+    {
+        /// <summary>There is none.</summary>
+        None,
+
+        /// <summary>It takes the slot they give back.</summary>
+        TakesTheSlot,
+
+        /// <summary>It is served before the one that waits, once one is given back.</summary>
+        IsAhead,
+    }
+
+    /// <summary>
+    /// Under a process slot the memory is decided as it is first read: what fills it could be waiting for that slot. High, it
+    /// refuses the leg at once, with nothing dropped for it and its heavy slot given back; low, the leg starts on that one
+    /// reading, though another holds a slot, for a settle is a wait too.
+    /// </summary>
+    [Theory]
+    [InlineData(99, false)]
+    [InlineData(10, true)]
+    public async Task UnderAProcessSlot_TheMemoryIsDecidedAsItIsFirstRead(double percent, bool admitted)
+    {
+        using var machine = new Machine(heavy: 2, processes: 1);
+        var outer = machine.Ask("outer", DispatchClassName.Heavy, repository: "/src/outer", run: "run-outer");
+        var gauge = new ScriptedGauge(percent);
+        var drops = 0;
+
+        Assert.True(machine.Queue.Look(outer).Holding);
+
+        using var asked = await AdmissionKit.Admission(machine.Queue, gauge, machine.Clock, under: MachineDispatchQueue.ProcessPathFor(machine.Record))
+            .AdmitAsync(
+                AdmissionKit.Request(AdmissionKit.Rule(maxMemoryPercent: 76), []) with
+                {
+                    DropPageCache = _ =>
+                    {
+                        drops++;
+                        return Task.FromResult<PageCacheDrop?>(null);
+                    },
+                },
+                TestContext.Current.CancellationToken);
+
+        Assert.Equal((admitted, 1, 0, TimeSpan.Zero), (asked.Fact.Admitted, gauge.Reads, drops, machine.Clock.Moved));
+        Assert.Equal(
+            admitted ? null : $"not admitted without a wait: it held a heavy-leg slot, and the memory 99.0% in use (99 of 100 by the test) was not below 76%{ForItsSlot}",
+            asked.Refusal);
+
+        string[] holding = admitted ? ["outer", "mine"] : ["outer"];
+
+        Assert.Equal(holding, AdmissionKit.Read(machine.Record).Select(entry => entry.Leg));
+    }
+
+    /// <summary>
+    /// Under a process slot the room is decided as it is first read, once room was made where the machine says so: short for
+    /// what another leg claims, short of the disk while another leg makes room, and read short and made, then not read again,
+    /// it refuses the leg at once, saying which, with no room claimed and its heavy slot given back.
+    /// </summary>
+    [Theory]
+    [InlineData(Short.OfWhatAnotherClaims)]
+    [InlineData(Short.WhileAnotherMakesRoom)]
+    [InlineData(Short.ThenNotReadAgain)]
+    public async Task UnderAProcessSlot_TheRoomIsDecidedAsItIsFirstRead(Short shortOf)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = temp.Combine("admission.json");
+        var clock = new ManualClock();
+        var other = AdmissionKit.Holder(harness, "first");
+        var claimed = shortOf == Short.OfWhatAnotherClaims;
+        var room = new ScriptedRoom(harness.FileSystem, (claimed ? 40 : 4) * AdmissionKit.Gibibyte)
+        {
+            Unreadable = shortOf == Short.ThenNotReadAgain ? "the volume went away" : null,
+            ReadsBeforeUnreadable = 1,
+        };
+        var making = 0;
+
+        if (claimed)
+        {
+            AdmissionKit.WriteClaims(record, new RoomClaim(other, 35 * AdmissionKit.Gibibyte, "/data"));
+        }
+
+        using var asked = await AdmissionKit.Admission(harness, record, new ScriptedGauge(30), clock, fileSystem: room, under: MachineDispatchQueue.ProcessPathFor(record))
+            .AdmitAsync(
+                AdmissionKit.Request(AdmissionKit.Rule(), [], room: AdmissionKit.Room(10)) with
+                {
+                    MakeRoom = (_, _, _) =>
+                    {
+                        making++;
+                        return Task.FromResult<MadeRoom?>(
+                            shortOf == Short.WhileAnotherMakesRoom
+                                ? new MadeRoom(0, "another leg makes room there") { Behind = true }
+                                : new MadeRoom(6 * AdmissionKit.Gibibyte, "removed ~6 GiB"));
+                    },
+                },
+                TestContext.Current.CancellationToken);
+
+        const string Needs = "this leg needs ~10 GiB, as the test says; ";
+        var where = MachineDispatchQueue.RoomPathFor(record);
+        var why = shortOf switch
+        {
+            Short.OfWhatAnotherClaims => $"its build would not fit: {Needs}40 GiB free on '/data', beside ~35 GiB claimed by {other.Describe()}; the room each heavy leg claims is recorded in '{where}'",
+            Short.WhileAnotherMakesRoom => $"its build would not fit: {Needs}4 GiB free on '/data'; the room each heavy leg claims is recorded in '{where}'",
+            _ => $"the room could not be read again: the volume went away; it last read: {Needs}4 GiB free on '/data'",
+        };
+
+        Assert.Equal($"not admitted without a wait: it held a heavy-leg slot, and {why}{ForItsSlot}", asked.Refusal);
+        Assert.Equal((claimed ? 0 : 1, TimeSpan.Zero), (making, clock.Moved));
+
+        string[] claims = claimed ? ["first"] : [];
+
+        Assert.Equal(claims, AdmissionKit.ReadClaims(record).Select(claim => claim.Holder.Leg));
+        Assert.Empty(AdmissionKit.Read(record));
+    }
+
+    /// <summary>How the room of a leg under a process slot is short.</summary>
+    public enum Short
+    {
+        /// <summary>The disk has it, and another leg claims it.</summary>
+        OfWhatAnotherClaims,
+
+        /// <summary>The disk lacks it, and another leg is making room there.</summary>
+        WhileAnotherMakesRoom,
+
+        /// <summary>The disk lacked it, room was made, and it could not be read after that.</summary>
+        ThenNotReadAgain,
+    }
+
+    /// <summary>
+    /// A shard let in and then held back by the memory never worked under its slot, so what it gives back says nothing of
+    /// how long the next one will hold its own: its cost stays that of one never timed, and its caller is told it ended.
+    /// </summary>
+    [Fact]
+    public async Task ASlotGivenBackUnused_LeavesNoTimeBehind()
+    {
+        using var machine = new Machine(heavy: 1, processes: 1);
+        var told = new List<AdmissionTold>();
+        var admission = AdmissionKit.Admission(machine.Queue, new ScriptedGauge(10), machine.Clock);
+        var request = AdmissionKit.Request(AdmissionKit.Rule(), []) with { Command = "test", Leg = "unit", Class = DispatchClassName.Process, Told = told.Add };
+
+        using (var unused = await admission.AdmitAsync(request, TestContext.Current.CancellationToken))
+        {
+            machine.Clock.Advance(TimeSpan.FromMinutes(40));
+            unused.GiveBackUnused();
+
+            Assert.Empty(AdmissionKit.Read(MachineDispatchQueue.ProcessPathFor(machine.Record)));
+        }
+
+        Assert.Equal([new AdmissionTold(AdmissionStage.Taken), new AdmissionTold(AdmissionStage.Ended)], told);
+
+        using (await admission.AdmitAsync(request, TestContext.Current.CancellationToken))
+        {
+            machine.Clock.Advance(TimeSpan.FromMinutes(7));
+        }
+
+        Assert.Equal(7, machine.Ask("unit", DispatchClassName.Process).Unit.Cost);
     }
 
     /// <summary>
@@ -350,17 +541,19 @@ public sealed class ProcessAdmissionTests
     /// <summary>
     /// The queue shows the process class as it shows the heavy one: its own capacity - the machine's count, else the fewest
     /// a holder or the next unit allows, else the rule's, and its logical processors where the rule declares none - with who
-    /// holds and who waits; and no capacity where no section declares admission.
+    /// holds and who waits. Its shards take slots where no section declares admission too, so its capacity stands there,
+    /// and the heavy class's does not.
     /// </summary>
     [Fact]
     public void TheQueue_ShowsTheProcessClass_WithItsOwnCapacityHoldersAndWaitingUnits()
     {
         using var declared = new Machine(heavy: 1, processes: 1);
-        using var undeclared = new Machine(heavy: 1, processes: null);
+        using var undeclared = new Machine(heavy: null, processes: null);
 
         Assert.Equal(
-            new int?[] { 12, Environment.ProcessorCount, null },
+            new int?[] { 12, Environment.ProcessorCount, Environment.ProcessorCount },
             new[] { AdmissionKit.Rule() with { Processes = 12 }, AdmissionKit.Rule(), null }.Select(rule => undeclared.Queue.Queue(rule)[1].Capacity));
+        Assert.Null(undeclared.Queue.Queue(null)[0].Capacity);
 
         Assert.True(undeclared.Queue.Look(undeclared.Ask("wide", DispatchClassName.Process, slots: 5)).Holding);
         undeclared.Ask("narrow", DispatchClassName.Process, slots: 3, repository: "/src/narrow");
@@ -426,6 +619,48 @@ public sealed class ProcessAdmissionTests
 
             Assert.Equal(3 * 3 * 4, commands.Where(command => !ended.Contains(command.Process)).SelectMany(command => command.Legs).Sum(leg => leg.Ran));
         }
+    }
+
+    /// <summary>
+    /// Nothing waits for ever on a machine whose legs and shards fill its memory and claim its room, whoever asks first:
+    /// each command has a leg here, whose shards start as a run's do, and one in a WSL distribution, whose turns and slots
+    /// are held for it; and the first shard here starts a command of its own, with two legs, under its process slot. Each
+    /// command asks at once for all its legs, and each leg for all its shards. Every leg of the commands that are under no
+    /// slot is taken, one under a slot is taken or refused, and all end: with never more heavy legs or process slots held
+    /// than the machine has, nor more shards of one run at once than it lets run, and nothing left held or claimed. The
+    /// first two have one or few slots of each class; in the third the memory of two legs is past the limit, and in the last
+    /// the room takes two, while a heavy slot stays free for the command under a slot, whose legs would else wait for what
+    /// the other legs hold as their shards wait for that slot. The time limit is what a deadlock is found by alone.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 1, 1, 3, 5, 1)]
+    [InlineData(2, 3, 2, 3, 30, 1)]
+    [InlineData(5, 1, 2, 2, 40, 1)]
+    [InlineData(5, 1, 2, 2, 5, 6)]
+    public async Task CommandsThatAskAtOnce_AllEnd_WhateverFillsTheMachine(int heavy, int processes, int turns, int commands, int percentALeg, int gibibytesALeg)
+    {
+        using var machine = new Machine(heavy, processes, freeGibibytes: 14);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var busy = new Busy(machine, turns, percentALeg, gibibytesALeg);
+        var all = Task.WhenAll(Enumerable.Range(0, commands).Select(_ => busy.CommandAsync(under: null, stop.Token)));
+
+        try
+        {
+            await all.WaitAsync(TimeSpan.FromMinutes(2), stop.Token);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Task.WhenAny(all);
+        }
+
+        Assert.Equal((2 * commands, commands), (busy.Taken, busy.Nested));
+        Assert.InRange(busy.Heavy.Most, 1, heavy);
+        Assert.InRange(busy.Processes.Most, 1, processes);
+        Assert.Equal((0, 0), (busy.Heavy.Now, busy.Processes.Now));
+        Assert.Empty(AdmissionKit.Read(machine.Record));
+        Assert.Empty(AdmissionKit.Read(MachineDispatchQueue.ProcessPathFor(machine.Record)));
+        Assert.Empty(AdmissionKit.ReadClaims(machine.Record));
     }
 
     /// <summary>
@@ -552,16 +787,181 @@ public sealed class ProcessAdmissionTests
             => queue.Ask(run, "test", leg, "local", repository, null, 9, null, repository, @class: @class);
     }
 
-    /// <summary>A machine of a test's own, with its own counts of each class where it declares them, and a clock the test moves.</summary>
+    /// <summary>How many of something are held now, and the most that ever were at once.</summary>
+    private sealed class Count
+    {
+        private readonly Lock _counting = new();
+
+        public int Now { get; private set; }
+
+        public int Most { get; private set; }
+
+        public void Add(int more)
+        {
+            lock (_counting)
+            {
+                Now += more;
+                Most = Math.Max(Most, Now);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Commands at work on <paramref name="machine"/>, each a process of its own that asks for what its legs and their
+    /// shards hold as a run of legs does, by the same owners of each. Its memory is what they fill: so much for each heavy
+    /// leg at work, and a little for each process slot held.
+    /// </summary>
+    private sealed class Busy(Machine machine, int turns, int percentALeg, int gibibytesALeg) : IMemoryGauge
+    {
+        private const int Shards = 3;
+
+        private static readonly AdmissionRule Rule = AdmissionKit.Rule(maxMemoryPercent: 76, settleLeast: 0, settleMost: 0);
+
+        private int _commands;
+        private int _taken;
+        private int _nested;
+
+        public Count Heavy { get; } = new();
+
+        public Count Processes { get; } = new();
+
+        /// <summary>How many legs of commands under no slot were taken, and ended.</summary>
+        public int Taken => _taken;
+
+        /// <summary>How many commands under a slot ended.</summary>
+        public int Nested => _nested;
+
+        public (MemoryReading? Reading, string? Unmeasured) Read()
+            => (new MemoryReading(Math.Min(100, (Heavy.Now * percentALeg) + (Processes.Now * 5)), "by the test"), null);
+
+        /// <summary>One command, with a leg here and one in a distribution: under the process slot kept in <paramref name="under"/>, or under none.</summary>
+        public async Task CommandAsync(string? under, CancellationToken cancellationToken)
+        {
+            var number = Interlocked.Increment(ref _commands);
+            var queue = machine.As(new OneOfProcesses(machine.Harness.Identity, 80_000 + number, []));
+            var admission = new LegAdmission(
+                queue,
+                this,
+                machine.Clock,
+                (_, stopped) => Task.Delay(1, stopped),
+                (least, _) => least,
+                name => name == LegAdmission.ProcessSlotVariable ? under : null);
+            var shares = ShardShares.Of(under is null ? turns : 1, here: 2, elsewhere: 0);
+            var running = new Count();
+
+            Assert.Equal(under is not null, admission.UnderAProcessSlot);
+
+            await Task.WhenAll(new[] { false, true }.Select(async wsl =>
+            {
+                var request = AdmissionKit.Request(Rule, [], $"{number}-{wsl}", AdmissionKit.Room(gibibytesALeg), $"/src/{number % 3}")
+                    with { RunId = $"run-{number}", Progress = _ => { } };
+
+                await Task.Yield();
+
+                using var leg = await admission.AdmitAsync(request, cancellationToken);
+
+                if (leg.Refusal is not null)
+                {
+                    Assert.True(admission.UnderAProcessSlot, leg.Refusal);
+                    return;
+                }
+
+                Heavy.Add(1);
+                await (wsl ? InADistributionAsync(admission, request, shares, running, cancellationToken) : HereAsync(admission, request, shares, running, cancellationToken));
+                Heavy.Add(-1);
+                Interlocked.Add(ref _taken, under is null ? 1 : 0);
+            }));
+
+            Assert.Equal(0, running.Now);
+            Assert.InRange(running.Most, 0, shares.Here.Most);
+            Interlocked.Add(ref _nested, under is null ? 0 : 1);
+        }
+
+        /// <summary>A leg's shards as this process runs them, the first of which starts a command of its own where it holds a slot.</summary>
+        private Task HereAsync(LegAdmission admission, AdmissionRequest leg, ShardShares shares, Count running, CancellationToken cancellationToken)
+        {
+            var starts = new ShardStarts(
+                shares.Here,
+                async (unit, stopped) => admission.UnderAProcessSlot ? null : await admission.AdmitAsync(OfAShard(leg, unit), stopped),
+                admission.MemoryFor(Rule, _ => (_ => { }, null)),
+                _ => { });
+
+            return Task.WhenAll(Enumerable.Range(1, Shards).Select(async shard =>
+            {
+                await Task.Yield();
+
+                using var start = await starts.StartAsync($"s{shard}of{Shards}", cancellationToken);
+
+                Assert.Null(start.Refusal);
+                Assert.Equal(admission.UnderAProcessSlot, start.Record is null);
+
+                running.Add(1);
+                Processes.Add(start.Record is null ? 0 : 1);
+
+                await (shard == 1 && start.Record is { } record ? CommandAsync(record, cancellationToken) : Task.Delay(1, cancellationToken));
+
+                Processes.Add(start.Record is null ? 0 : -1);
+                running.Add(-1);
+            }));
+        }
+
+        /// <summary>A leg's shards in a distribution, whose turns and slots this process holds for it until it ends.</summary>
+        private async Task InADistributionAsync(LegAdmission admission, AdmissionRequest leg, ShardShares shares, Count running, CancellationToken cancellationToken)
+        {
+            using var held = await shares.Here.TakeAsync(Math.Min(Shards, shares.Each), null, cancellationToken);
+            var memory = admission.MemoryFor(Rule, _ => (_ => { }, null));
+            var slots = new List<Admission>();
+
+            try
+            {
+                while (!admission.UnderAProcessSlot && slots.Count < held.Count && (slots.Count == 0 || memory.High() is null))
+                {
+                    var unit = new UnitAdmission($"shards.{slots.Count + 1}") { Class = DispatchClassName.Process, Waits = slots.Count == 0 };
+                    var slot = await admission.AdmitAsync(OfAShard(leg, unit), cancellationToken);
+
+                    if (slot.Refusal is not null)
+                    {
+                        Assert.NotEmpty(slots);
+                        break;
+                    }
+
+                    slots.Add(slot);
+                }
+
+                held.KeepOnly(Math.Max(1, slots.Count));
+                running.Add(held.Count);
+                Processes.Add(slots.Count);
+
+                await Task.Delay(1, cancellationToken);
+
+                Processes.Add(-slots.Count);
+                running.Add(-held.Count);
+            }
+            finally
+            {
+                slots.ForEach(slot => slot.Dispose());
+            }
+        }
+
+        private static AdmissionRequest OfAShard(AdmissionRequest leg, UnitAdmission unit)
+            => leg with { Leg = $"{leg.Leg}/{unit.Unit}", Room = null, Class = unit.Class, Waits = unit.Waits };
+    }
+
+    /// <summary>
+    /// A machine of a test's own, with its own counts of each class where it declares them, a clock the test moves, and -
+    /// where it says - so much room free on its one filesystem.
+    /// </summary>
     private sealed class Machine : IDisposable
     {
         private readonly TempDirectory _temp = new();
         private readonly Func<IProcessIdentity, MachineDispatchQueue> _queue;
 
-        public Machine(int? heavy, int? processes)
+        public Machine(int? heavy, int? processes, long? freeGibibytes = null)
         {
+            IFileSystem fileSystem = freeGibibytes is { } free ? new ScriptedRoom(Harness.FileSystem, free * AdmissionKit.Gibibyte) : Harness.FileSystem;
+
             Record = _temp.Combine("admission.json");
-            _queue = identity => new MachineDispatchQueue(Harness.FileSystem, Harness.Output, identity, Record, () => heavy, clock: Clock, machineProcesses: () => processes);
+            _queue = identity => new MachineDispatchQueue(fileSystem, Harness.Output, identity, Record, () => heavy, clock: Clock, machineProcesses: () => processes);
             Queue = As(Harness.Identity);
         }
 

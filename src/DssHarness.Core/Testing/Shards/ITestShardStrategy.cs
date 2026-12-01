@@ -39,7 +39,7 @@ public interface ITestShardStrategy
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="cancellationToken">Stops the listing.</param>
-    /// <exception cref="HarnessException">They could not be listed, or not by what each runs as.</exception>
+    /// <exception cref="HarnessException">They could not be listed, or not by what each runs as, which fails their leg alone.</exception>
     Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken);
 
     /// <summary>
@@ -51,7 +51,7 @@ public interface ITestShardStrategy
     /// <param name="listing">The listing they are of.</param>
     /// <param name="units">Any of its units, at least one.</param>
     /// <param name="next">Makes the next run, whole: the leg's command, with a directory of its own for its results.</param>
-    /// <exception cref="HarnessException">The runner cannot be given them.</exception>
+    /// <exception cref="HarnessException">The runner cannot be given them, which fails its leg alone.</exception>
     IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> units, Func<ShardRun> next);
 
     /// <summary>The run of one shard of the runner's own split, for a runner that cannot list its tests.</summary>
@@ -76,10 +76,17 @@ public interface ITestShardStrategy
 /// <summary>What a runner listed of a leg's tests.</summary>
 /// <param name="Units">Every unit its command chooses, each once.</param>
 /// <param name="About">
-/// What the runner was found to be as it listed them, that decides how it is given any of them - the version it is, the
-/// report it can write: what only the strategy that listed them reads.
+/// What the runner was found to be as it listed them, that decides how it is given any of them - the version it is, how it
+/// is told which to run, the report it can write: what only the strategy that listed them reads.
 /// </param>
-public sealed record TestListing(IReadOnlyList<TestUnit> Units, string? About = null);
+public sealed record TestListing(IReadOnlyList<TestUnit> Units, params IReadOnlyList<string> About)
+{
+    /// <summary>
+    /// What else than its runner may have had a shard not report a test listed here, as a sentence that follows the ones it
+    /// did not; <see langword="null"/> where nothing is known of it.
+    /// </summary>
+    public string? MayBeGone { get; init; }
+}
 
 /// <summary>A leg's tests, as its whole command would run them in one process: what a strategy splits.</summary>
 public sealed record SplitTests

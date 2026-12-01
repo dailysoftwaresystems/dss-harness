@@ -1609,19 +1609,68 @@ internal static class Containment
             status.Placed();
             status.Dispose();
 
-            // The step stands in for the program and ends when it does: an interruption sent to its
-            // console reaches the program by the program's own group, where it reaches it at all.
-            Windows.IgnoreInterruptions();
+            return CodeOf(started, program, error);
+        }
+    }
 
-            try
-            {
-                return Wait(started);
-            }
-            catch (Win32Exception ex)
-            {
-                error.WriteLine($"contain-exec could not learn how '{program}', which it started, ended: {ex.Message}");
-                return ContainExec.Failed;
-            }
+    /// <summary>
+    /// Makes this process's console UTF-8, on Windows, then starts <paramref name="program"/> in it, with this process's own
+    /// streams, and waits for it: the step inside what isolates the program, which places nothing.
+    /// </summary>
+    /// <param name="program">The program, by its whole path.</param>
+    /// <param name="arguments">Its arguments.</param>
+    /// <param name="error">Where a failure of the step's own is said.</param>
+    /// <returns>The program's own exit code, or <see cref="ContainExec.Failed"/> where the step failed.</returns>
+    public static int InUtf8Console(string program, IReadOnlyList<string> arguments, TextWriter error)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            error.WriteLine("contain-exec was asked for a UTF-8 console alone, which only Windows' programs need.");
+            return ContainExec.Failed;
+        }
+
+        if (!Windows.SetConsoleOutputCP(Windows.Utf8CodePage))
+        {
+            var why = new Win32Exception(Marshal.GetLastPInvokeError()).Message;
+
+            error.WriteLine($"contain-exec could not {ContainExec.Doing(ContainExec.Stage.Console)}, so it did not start '{program}': {why}");
+            return ContainExec.Failed;
+        }
+
+        SafeWaitHandle started;
+
+        try
+        {
+            started = StartInOwnGroup(program, arguments);
+        }
+        catch (Win32Exception ex)
+        {
+            error.WriteLine($"contain-exec could not start '{program}': {ex.Message}");
+            return ContainExec.Failed;
+        }
+
+        using (started)
+        {
+            return CodeOf(started, program, error);
+        }
+    }
+
+    /// <summary>
+    /// Waits for <paramref name="started"/>, the program the step stands in for, and answers its exit code: an interruption
+    /// sent to the step's console reaches the program by the program's own group, where it reaches it at all.
+    /// </summary>
+    private static int CodeOf(SafeWaitHandle started, string program, TextWriter error)
+    {
+        Windows.IgnoreInterruptions();
+
+        try
+        {
+            return Wait(started);
+        }
+        catch (Win32Exception ex)
+        {
+            error.WriteLine($"contain-exec could not learn how '{program}', which it started, ended: {ex.Message}");
+            return ContainExec.Failed;
         }
     }
 

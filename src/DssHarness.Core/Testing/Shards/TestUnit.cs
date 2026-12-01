@@ -3,10 +3,17 @@ namespace DssHarness.Core.Testing.Shards;
 /// <summary>One test of a <see cref="TestUnit"/>, as its runner listed it.</summary>
 /// <param name="Name">
 /// The test as its runner's results name it. Several listed tests may share one - a theory's rows, where the runner lists
-/// each - and its results then say it as often.
+/// each, or one test two assemblies hold - and its results then say it as often.
 /// </param>
 /// <param name="Given">What the runner is given to run it: what only the strategy that listed it reads.</param>
-public sealed record ListedTest(string Name, string Given);
+public sealed record ListedTest(string Name, string Given)
+{
+    /// <summary>
+    /// Whether the listing says that the runner, given it, runs nothing of it: it is disabled or skipped, or is run only
+    /// where that is asked for and the command does not. Never where the listing cannot say.
+    /// </summary>
+    public bool Off { get; init; }
+}
 
 /// <summary>
 /// What a leg's tests are dealt by, and the least of them that is ever chosen: a test class for the .NET runners, a test
@@ -25,4 +32,7 @@ public sealed record TestUnit(string Name, IReadOnlyList<ListedTest> Tests)
 
     /// <summary>Whether nothing else of its leg's tests may run while it does, another shard's among them.</summary>
     public bool Alone { get; init; }
+
+    /// <summary>The names its tests are reported by, each once; its own where the runner lists none of them.</summary>
+    public IEnumerable<string> Names => Tests.Count == 0 ? [Name] : Tests.Select(test => test.Name).Distinct(StringComparer.Ordinal);
 }

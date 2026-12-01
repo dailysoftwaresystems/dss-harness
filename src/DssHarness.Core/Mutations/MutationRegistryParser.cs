@@ -14,7 +14,7 @@ namespace DssHarness.Core.Mutations;
 /// <list type="bullet">
 /// <item><c>A | arm | site | before | after | red kind | target | runner | cases | diag | why</c> - an arm;</item>
 /// <item><c>C | arm | case | why</c> - a case its mutation must redden;</item>
-/// <item><c>G | arm | case | why</c> - a neighbour that must run and stay green;</item>
+/// <item><c>G | arm | case | why</c> - a neighbour that must run, not be skipped, and stay green;</item>
 /// <item><c>B | arm | control before | control after | why</c> - a BUILD-RED arm's paired positive control;</item>
 /// <item><c>M | arm | site | before | after | why</c> - another site, mutated together with the arm's own: another file,
 /// or a further text of a file the arm already mutates;</item>

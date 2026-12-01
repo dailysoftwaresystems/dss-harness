@@ -17,9 +17,20 @@ public sealed class ShardLedgerTests
         Units: 3,
         [
             new LegShard(1, 3, Units: 1, Tests: 5, Seconds: 61.25, "passed"),
-            new LegShard(2, 3, Units: 1, Tests: 2, Seconds: 3, "failed", "test exited 1; 1 unit(s) were not reported whole: 'Parsing'", ["Parsing"], "test.s2of3"),
+            new LegShard(
+                2,
+                3,
+                Units: 1,
+                Tests: 2,
+                Seconds: 3,
+                "failed",
+                "test exited 1; 1 unit(s) were not reported whole: 'Parsing'",
+                ["Parsing"],
+                "test.s2of3",
+                Undealt: [new UndealtTest("Numbers.Round", "s1of3"), new UndealtTest("Numbers.Late")]),
             new LegShard(3, 3, Units: 1, Tests: null, Seconds: 0, "not-admitted", "no process slot within 1h"),
-        ]);
+        ],
+        Listing: "94631fb7167375ad");
 
     private static readonly JsonSerializerOptions Plain = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -58,8 +69,10 @@ public sealed class ShardLedgerTests
     }
 
     /// <summary>
-    /// The document holds the split whole under the leg: the shards asked for, the units they were dealt, and each shard
-    /// with its time, its verdict, why it did not pass as this machine shows a text, and every unit it did not report.
+    /// The document holds the split whole under the leg: the shards asked for, the units they were dealt and what those
+    /// were dealt from, and each shard with its time, its verdict, why it did not pass as this machine shows a text, every
+    /// unit it did not report, and every test it reported and was not dealt, with the shard it was dealt to where there
+    /// is one.
     /// </summary>
     [Fact]
     public void TheDocument_HoldsEachShardWhole()
@@ -69,7 +82,7 @@ public sealed class ShardLedgerTests
         using var json = JsonDocument.Parse(document);
 
         Assert.Equal(
-            """{"asked":4,"units":3,"ran":[{"index":1,"count":3,"units":1,"tests":5,"seconds":61.25,"verdict":"passed"},{"index":2,"count":3,"units":1,"tests":2,"seconds":3,"verdict":"failed","detail":"it exited 1; 1 unit(s) were not reported whole: 'Parsing'","unreported":["Parsing"],"phase":"test.s2of3"},{"index":3,"count":3,"units":1,"seconds":0,"verdict":"not-admitted","detail":"no process slot within 1h"}]}""",
+            """{"asked":4,"units":3,"listing":"94631fb7167375ad","ran":[{"index":1,"count":3,"units":1,"tests":5,"seconds":61.25,"verdict":"passed"},{"index":2,"count":3,"units":1,"tests":2,"seconds":3,"verdict":"failed","detail":"it exited 1; 1 unit(s) were not reported whole: 'Parsing'","unreported":["Parsing"],"undealt":[{"name":"Numbers.Round","shard":"s1of3"},{"name":"Numbers.Late"}],"phase":"test.s2of3"},{"index":3,"count":3,"units":1,"seconds":0,"verdict":"not-admitted","detail":"no process slot within 1h"}]}""",
             JsonSerializer.Serialize(json.RootElement.GetProperty("legs")[0].GetProperty("shards"), Plain));
     }
 
@@ -125,18 +138,26 @@ public sealed class ShardLedgerTests
         Assert.Equal("~/s1", json.RootElement.GetProperty("legs")[0].GetProperty("shards").GetProperty("ran")[0].GetProperty("logBroughtBack").GetString());
     }
 
-    /// <summary>One shard run alone is in the document as the one it was, of those asked for.</summary>
+    /// <summary>
+    /// One shard run alone is in the document as the one it was, of those asked for; and its leg's line says what its units
+    /// were dealt from, which the line of each other one says too wherever they were dealt alike.
+    /// </summary>
     [Fact]
-    public void AShardRunAlone_IsInTheDocumentAsTheOneItWas()
+    public void AShardRunAlone_IsSaidAsTheOneItWas_WithWhatItsUnitsWereDealtFrom()
     {
-        var alone = new LegShards(4, 2, 9, [new LegShard(2, 4, 3, 12, 1, "passed")]);
-        var document = Report(Entry() with { Shards = alone }).ToJson(cancelled: false, unfinished: []);
+        var alone = new LegShards(4, 2, 9, [new LegShard(2, 4, 3, 12, 1, "passed")], "94631fb7167375ad");
+        var report = Report(Entry() with { Shards = alone });
+        var document = report.ToJson(cancelled: false, unfinished: []);
 
         using var json = JsonDocument.Parse(document);
         var shards = json.RootElement.GetProperty("legs")[0].GetProperty("shards");
 
         Assert.Equal((4, 2, 9), (shards.GetProperty("asked").GetInt32(), shards.GetProperty("shard").GetInt32(), shards.GetProperty("units").GetInt32()));
+        Assert.Equal("94631fb7167375ad", shards.GetProperty("listing").GetString());
+        Assert.Contains(report.Render(), row => row.EndsWith("test exited 1; shard 2 of 4, 3 unit(s) of its 9 (listing 94631fb7167375ad)", StringComparison.Ordinal));
         Assert.Equal(alone, LedgerDocument.Read(document)!.Legs!.Single().Entry(text => text).Shards);
+        Assert.NotEqual(alone, alone with { Listing = "a77a30f87849f711" });
+        Assert.NotEqual(Split.Ran[1], Split.Ran[1] with { Undealt = null });
     }
 
     /// <summary>

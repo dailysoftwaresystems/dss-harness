@@ -84,8 +84,9 @@ public static partial class HelpTopics
         builder.AppendLine("  \"hosts\": { \"local\": { \"admission\": { \"heavyLegs\": 1 } } }");
         builder.AppendLine();
         builder.AppendLine($"  heavyLegs         heavy legs the machine runs at once, at least 1 ({AdmissionSettings.DefaultHeavyLegs})");
-        builder.AppendLine("  maxMemoryPercent  the memory in use a leg holding a slot starts below, above 0");
-        builder.AppendLine($"                    and at most 100 ({AdmissionSettings.DefaultMaxMemoryPercent})");
+        builder.AppendLine("  maxMemoryPercent  the memory in use a leg holding a slot starts below, and each");
+        builder.AppendLine("                    shard of its tests that would run beside another of them, above");
+        builder.AppendLine($"                    0 and at most 100 ({AdmissionSettings.DefaultMaxMemoryPercent})");
         builder.AppendLine("  settleSeconds     [least, most]: where another leg holds a slot, a reading below");
         builder.AppendLine("                    the limit is read again after a time picked between them, and");
         builder.AppendLine("                    the leg starts only if it still is, so two legs taking their");
@@ -114,9 +115,13 @@ public static partial class HelpTopics
         builder.AppendLine("The dispatch queue. The slots this topic has described are one class of a machine's");
         builder.AppendLine("dispatch queue: heavy legs, the shards of legs' tests ('help shards') and reasoning");
         builder.AppendLine("agents, each with its own capacity. Heavy legs and shards ask it, by the one rule");
-        builder.AppendLine("below; the agent class is shown with its capacity. A shard asks for its slot alone,");
-        builder.AppendLine("and reads no memory and claims no room: its leg, which holds its own slot all the");
-        builder.AppendLine("while, did both. A unit holds a slot once the queue grants it one - written in the same");
+        builder.AppendLine("below; the agent class is shown with its capacity. Every shard takes a slot of its");
+        builder.AppendLine("class, whether or not the machine declares admission - where it does not, by the");
+        builder.AppendLine("built-in values - while only a declared one has heavy legs wait and reads the memory");
+        builder.AppendLine("and the room. A shard asks for its slot alone: its leg, which holds its own slot all");
+        builder.AppendLine("the while, claimed the room, and the memory is read for a shard that would run beside");
+        builder.AppendLine("another of its leg's, before it asks for anything. A unit holds a slot once the queue");
+        builder.AppendLine("grants it one - written in the same");
         builder.AppendLine("change of the record that grants it - and holds it to its end: nothing is pre-empted.");
         builder.AppendLine("The units waiting are granted the slots left by deficit round-robin over their");
         builder.AppendLine("tenants, a tenant being a local command's repository - its main checkout, whichever");
@@ -151,7 +156,8 @@ public static partial class HelpTopics
         builder.AppendLine("Declared in the machine's own settings file, under defaults, or under hosts.local or");
         builder.AppendLine("an ssh host: each field from the first of them that declares it - the settings file,");
         builder.AppendLine("then the machine's section, then the defaults - and the built-in value where none");
-        builder.AppendLine("does; a machine where none declares one takes every leg at once. The settings file is");
+        builder.AppendLine("does; a machine where none declares one takes every leg at once, though no more");
+        builder.AppendLine($"shards than {AdmissionSettings.MachinesProcessors}. The settings file is");
         builder.AppendLine($"<user data>/dssharness/{MachineSettingsFile.FilePrefix}-<machine id>.json, the user data as below, beside the");
         builder.AppendLine("slots' record, holding { \"admission\": { ... } } in the keys above, read as strictly");
         builder.AppendLine("as config.json: a key it does not know, a key written twice or a value out of its");
@@ -168,7 +174,7 @@ public static partial class HelpTopics
         builder.AppendLine("of a leg whose work has begun, an arm of a sweep, is weighed by the count the file");
         builder.AppendLine("declared as that work began, its refusal said once. Where it declares none, what a");
         builder.AppendLine("command's own configuration declares is what its legs are admitted by: a repository");
-        builder.AppendLine("that declares none never joins the line, and where repositories that declare");
+        builder.AppendLine("that declares none never joins the heavy legs' line, and where repositories that declare");
         builder.AppendLine("different counts share a machine, a unit is granted a slot only while fewer hold one");
         builder.AppendLine($"than its own count and every holder's allow. '{ToolPackage.Command} legs' says, for each host it");
         builder.AppendLine("reaches, the rule in force and where each field came from, or why the settings file");
@@ -248,7 +254,8 @@ public static partial class HelpTopics
         builder.AppendLine("line first: a command's WSL leg behind its Windows legs, asked for at once - is");
         builder.AppendLine("certain to end and does not count: its line says they are its own, and a refusal");
         builder.AppendLine("after it says how much of the wait did not count. Another command's leg in line");
-        builder.AppendLine("ahead makes it count, whoever holds the slots. On an ssh host, the legs one command");
+        builder.AppendLine("ahead makes it count, whoever holds the slots. A command that a shard of a test");
+        builder.AppendLine("started waits for that wait alone ('help shards'). On an ssh host, the legs one command");
         builder.AppendLine("sends there ask under that command's run, and at its run's priority.");
         builder.AppendLine();
         builder.AppendLine("The slots are kept in <user data>/dssharness/admission-<machine id>.json; beside them,");

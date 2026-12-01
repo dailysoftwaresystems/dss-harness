@@ -60,7 +60,10 @@ public sealed record WorkflowRunRecord(WorkflowDefinition Definition, WorkflowCa
 
 /// <summary>What checking one declared workflow found.</summary>
 /// <param name="Name">The workflow, as <c>workflows</c> declares it.</param>
-/// <param name="Lines">One line saying what it is, where it holds, and one line for each of its agents' models and levels; one line for each problem, where it does not.</param>
+/// <param name="Lines">
+/// One line saying what it is, where it holds, and under it one for each workflow it uses, each test step asking for more
+/// shards than may run at once, and each of its agents' models and levels; one line for each problem, where it does not.
+/// </param>
 public sealed record WorkflowCheck(string Name, IReadOnlyList<string> Lines)
 {
     /// <summary>Whether it holds: its first line says so, whatever its agents' models and levels add under it.</summary>
@@ -303,7 +306,8 @@ public sealed class WorkflowValidationService(
         }
 
         // The recovery is counted apart: its steps run only where something failed. Under the one line that says the
-        // definition holds, each agent's models and the level each runs at, resolved the same check resolved them - a
+        // definition holds, what each use resolved to, each step whose shards its processes hold back, and each agent's
+        // models and the level each runs at, resolved the same check resolved them - a
         // step's keys over its agent definition's - the prices of the models a step may run on, and the keys a step's
         // model would read that no file of the slot declares, with the steps that would read them.
         var steps = Count(definition.Steps);
@@ -322,6 +326,7 @@ public sealed class WorkflowValidationService(
             [
                 $"ok {Shown(name)} ({steps} step{(steps == 1 ? string.Empty : "s")}{recovery}, {reasons} reasoning)",
                 .. ResolutionsOf(definition, remoteResolutions),
+                .. ShardsHeldBack(definition),
                 .. agents,
             ])
         {
@@ -400,6 +405,18 @@ public sealed class WorkflowValidationService(
 
         return lines;
     }
+
+    /// <summary>
+    /// One line for each test step of <paramref name="definition"/> that asks for more shards than the parallel processes
+    /// it counts against (<see cref="FlowUse.ParallelProcessesOf"/>): so many run beside each other and no more, which
+    /// holds and is easily not what was meant.
+    /// </summary>
+    private static IEnumerable<string> ShardsHeldBack(WorkflowDefinition definition)
+        => FlowScope.Declared(definition)
+            .Where(declared => declared.Step is { Type: "test", Shards: not null })
+            .Select(declared => (declared.Path, Shards: declared.Step.Shards!.Value, Processes: FlowUse.ParallelProcessesOf(definition, declared.Path)))
+            .Where(step => step.Shards > step.Processes)
+            .Select(step => $"'{step.Path}' asks for {step.Shards} shards, and maxParallelProcesses lets it run no more than {step.Processes} of them at once");
 
     /// <summary>
     /// One line for each provider whose models a step of the definition may run on: whether each of those models has a

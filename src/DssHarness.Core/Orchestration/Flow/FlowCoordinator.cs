@@ -16894,7 +16894,7 @@ public sealed class FlowCoordinator
     private (int MaxReasoningAgents, int MaxParallelProcesses, int MaxOpenAgents, int MaxInstances) Limit()
         => (
             _definition.MaxReasoningAgents ?? 2,
-            _definition.MaxParallelProcesses ?? 1,
+            _definition.MaxParallelProcesses ?? WorkflowDefinition.DefaultParallelProcesses,
             _definition.MaxOpenAgents ?? _definition.MaxReasoningAgents ?? 2,
             _definition.MaxInstances ?? WorkflowDefinition.DefaultMaxInstances);
 

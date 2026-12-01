@@ -79,7 +79,7 @@ internal static class DotnetOptions
         if (name is not null && assemblies > 1)
         {
             throw new HarnessException(
-                HarnessExit.ConfigInvalid,
+                HarnessExit.CommandFailed,
                 $"The leg's tests are in {assemblies} assemblies, and its args have each write its TRX to '{name}', over the one before it, "
                 + "so nothing would say which tests a shard ran. No test was run. Leave the file's name out, and each writes one of its own.");
         }

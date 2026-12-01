@@ -87,7 +87,8 @@ public sealed record ProcessRequest
     /// be. On Linux and macOS it is. On Windows a program - every .NET one that does not choose its own - writes in the code
     /// page of the console it is started in, and what that page has no character for as a question mark, which no reader can
     /// put back: asked for, the child's own console, which no other program writes to, is made UTF-8 before it starts, by way
-    /// of the <c>contain-exec</c> step this tool starts for it.
+    /// of the <c>contain-exec</c> step this tool starts for it - inside what isolates the child, where anything does, for
+    /// that may give it another.
     /// </summary>
     public bool Utf8Console { get; init; }
 

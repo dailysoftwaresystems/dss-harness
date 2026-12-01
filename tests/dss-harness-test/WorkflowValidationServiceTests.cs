@@ -1621,6 +1621,44 @@ public sealed class WorkflowValidationServiceTests
     }
 
     /// <summary>
+    /// A test step that asks for more shards than the parallel processes it counts against is said under the line that says
+    /// its workflow holds: one, where nothing says how many; the run's own; and for a step in a use that governs itself,
+    /// that use's. A step that asks for no more than those, or for none, is not said.
+    /// </summary>
+    [Fact]
+    public async Task ATestStepThatAsksForMoreShardsThanItsProcesses_IsSaid_AndItsWorkflowHolds()
+    {
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["alone", "flow"] });
+        var workflows = Path.Combine(repository.Path, ".harness-config", "workflows");
+        var pipeline = Path.Combine(workflows, "flow", "pipeline");
+
+        TestAdvice.WriteWorkflowFile(
+            Path.Combine(workflows, "alone", "alone.yml"),
+            "name: alone\nsteps:\n  - name: split\n    type: test\n    shards: 2\n  - name: whole\n    type: test\n  - name: one\n    type: test\n    shards: 1\n");
+        TestAdvice.WriteWorkflowFile(
+            Path.Combine(workflows, "flow", "flow.yml"),
+            "name: flow\nmaxParallelProcesses: 4\nsteps:\n  - name: many\n    type: test\n    shards: 5\n  - name: fits\n    type: test\n    shards: 4\n"
+                + "  - name: items\n    use: ./pipeline/pipeline.yml\n    useParentLimits: false\n");
+        Directory.CreateDirectory(pipeline);
+        File.WriteAllText(
+            Path.Combine(pipeline, "pipeline.yml"),
+            "name: pipeline\nmaxParallelProcesses: 2\nsteps:\n  - name: inside\n    type: test\n    shards: 3\n");
+
+        var report = await Service(repository).CheckAsync(repository.Path, named: null, TestContext.Current.CancellationToken);
+
+        Assert.True(report.Passed);
+        Assert.Equal(
+            [
+                ["'split' asks for 2 shards, and maxParallelProcesses lets it run no more than 1 of them at once"],
+                [
+                    "'many' asks for 5 shards, and maxParallelProcesses lets it run no more than 4 of them at once",
+                    "'items.inside' asks for 3 shards, and maxParallelProcesses lets it run no more than 2 of them at once",
+                ],
+            ],
+            report.Workflows.Select(workflow => workflow.Lines.Where(line => line.Contains(" shards, and ", StringComparison.Ordinal))));
+    }
+
+    /// <summary>
     /// Every file a use names in the workflow it uses is checked there, as a step of it names one: each text the used
     /// workflow declares, the file a file-kind input is filled with by its default as much as by the use's with, and
     /// the advisor's and reporter's files of a use that governs itself - each said under the used workflow's own name.

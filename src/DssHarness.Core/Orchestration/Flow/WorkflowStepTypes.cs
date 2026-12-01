@@ -757,9 +757,11 @@ public static class WorkflowStepTypes
 
     /// <summary>
     /// What a red leg's entry carries of each shard of its tests that did not pass: which it is, its verdict and why, every
-    /// unit it was dealt and did not report whole, and its log where this machine holds it.
+    /// unit it was dealt and did not report whole, every test it reported and was not dealt, with the shard that was, and
+    /// its log where this machine holds it.
     /// </summary>
-    private static string ShardsOutput => ListOf(ObjectOf(("shard", Text), ("verdict", Text), ("detail", Text), ("unreported", ListOf(Text)), ("log", TextOrNull)));
+    private static string ShardsOutput
+        => ListOf(ObjectOf(("shard", Text), ("verdict", Text), ("detail", Text), ("unreported", ListOf(Text)), ("undealt", ListOf(Text)), ("log", TextOrNull)));
 
     /// <summary>
     /// What a red leg's entry carries of the units its build failed (<see cref="Build.FailedUnitsDocument"/>), or null where

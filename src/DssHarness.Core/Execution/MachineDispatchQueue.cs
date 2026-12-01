@@ -217,8 +217,8 @@ public enum DispatchClassName
 /// <summary>One class of unit the dispatch queue serves, with its capacity, its holders and its waiting units.</summary>
 /// <param name="Class">The class.</param>
 /// <param name="Capacity">
-/// How many units of it the machine takes at once; <see langword="null"/> where no section declares admission, and the
-/// machine takes every unit at once.
+/// How many units of it the machine takes at once; <see langword="null"/> where no section declares admission, and nothing
+/// limits the class - which the process class always is, by the machine's logical processors then.
 /// </param>
 /// <param name="Holders">The units holding, in the order they asked.</param>
 /// <param name="Waiting">The units waiting, in the order the queue serves them.</param>
@@ -281,9 +281,11 @@ public sealed record DispatchUnit(SlotEntry Entry, QueuedUnit? Queued, TimeSpan?
 /// <para>
 /// Each entry carries the count its own command's rule allows, since commands of repositories that declare different
 /// counts share one record: no unit is granted a slot beside more holders than the fewest any holder or it allows, so
-/// no leg ever runs beside more legs than its own configuration allows. A command whose rule declares no admission never
-/// joins the line. Where the machine's settings file declares its own count (<see cref="Configuration.MachineSettings"/>),
-/// that count is every leg's, read again at each look: what a machine can hold is the machine's, and a worktree whose
+/// no leg ever runs beside more legs than its own configuration allows. A command where no section declares admission
+/// never joins the heavy legs' line; its shards join the process class's, by the built-in rule
+/// (<see cref="Configuration.AdmissionSettings.BuiltInRule"/>). Where the machine's settings file declares its own count
+/// (<see cref="Configuration.MachineSettings"/>), that count is every leg's, read again at each look: what a machine can
+/// hold is the machine's, and a worktree whose
 /// config.json was committed before the machine's count was raised would else hold every leg behind it to the old one.
 /// A file that cannot be read at a look refuses a leg's own admission, before its work; a unit of a leg whose work has
 /// begun - an arm of a sweep - is weighed instead by the count the file declared as that work began, which its place
@@ -856,8 +858,9 @@ public sealed class MachineDispatchQueue(
     /// The queue as it stands, changing nothing: each class's capacity, its holders and its waiting units, by tenant, the
     /// waiting ones in the order the queue serves them, each with what the fair order weighs it by. The capacity of a class
     /// units ask is the machine's own count where its settings file declares one, else the fewest any holder or the next
-    /// unit served allows, and with no unit in line the count <paramref name="inForce"/> declares; the agent class is
-    /// <paramref name="inForce"/>'s, shown, and asked by nothing yet.
+    /// unit served allows, and with no unit in line the count <paramref name="inForce"/> declares - of the process class,
+    /// the built-in rule's where there is none; the agent class is <paramref name="inForce"/>'s, shown, and asked by nothing
+    /// yet.
     /// </summary>
     /// <param name="inForce">
     /// The rule the units of the tree the command was typed in would be admitted by, read through
@@ -869,7 +872,7 @@ public sealed class MachineDispatchQueue(
         return
         [
             Standing(_heavy, inForce?.HeavyLegs),
-            Standing(Process, inForce?.ProcessesAtOnce),
+            Standing(Process, (inForce ?? AdmissionSettings.BuiltInRule).ProcessesAtOnce),
             new DispatchClass(DispatchClassName.Agent, inForce?.Agents, [], [], Asked: false),
         ];
 

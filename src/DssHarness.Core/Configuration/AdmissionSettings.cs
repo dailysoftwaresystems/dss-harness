@@ -9,7 +9,8 @@ namespace DssHarness.Core.Configuration;
 /// <see cref="MaxMemoryPercent"/> and, where its build's need is known, only where that need fits beside the room the
 /// other admitted legs claim. Declared in the machine's own settings file (<see cref="MachineSettingsFile"/>), under
 /// <c>defaults</c>, or under a host that is a machine of its own - this one, or an ssh host - each field taken from the
-/// first of them that declares it (<see cref="InForce"/>). A machine where none declares one admits every leg at once.
+/// first of them that declares it (<see cref="InForce"/>). A machine where none declares one admits every leg at once -
+/// and each shard of a leg's tests by its built-in rule all the same (<see cref="BuiltInRule"/>).
 /// </summary>
 /// <remarks>
 /// For a machine that several separate commands build on at once - worktrees each running a gate of their own -
@@ -88,9 +89,9 @@ public sealed class AdmissionSettings
     public int? HeavyLegs { get; init; }
 
     /// <summary>
-    /// The memory in use, in percent of what the machine can give, a leg holding a slot starts below - above 0, and at
-    /// most 100: on Windows its commit charge against its commit limit, on Linux what the kernel counts as not
-    /// available, and on macOS what it counts as not free.
+    /// The memory in use, in percent of what the machine can give, a leg holding a slot starts below, and each shard of a
+    /// leg's tests that would run beside another of them - above 0, and at most 100: on Windows its commit charge against
+    /// its commit limit, on Linux what the kernel counts as not available, and on macOS what it counts as not free.
     /// </summary>
     public double? MaxMemoryPercent { get; init; }
 
@@ -129,9 +130,9 @@ public sealed class AdmissionSettings
 
     /// <summary>
     /// Units of the dispatch queue's process class the machine runs at once, of every command on it, at least one; when no
-    /// section says, the machine's logical processors. Its units are the shards of a leg's tests
-    /// (<see cref="Execution.DispatchClassName.Process"/>). Each run's own <c>maxParallelProcesses</c> keeps capping its counted types
-    /// within it.
+    /// section says, or none declares admission at all, the machine's logical processors. Its units are the shards of a
+    /// leg's tests (<see cref="Execution.DispatchClassName.Process"/>). Each run's own <c>maxParallelProcesses</c> keeps
+    /// capping its counted types within it.
     /// </summary>
     public int? Processes { get; init; }
 
@@ -260,6 +261,12 @@ public sealed class AdmissionSettings
             },
             fields);
     }
+
+    /// <summary>
+    /// The rule whose every field is built in: what a machine where no section declares admission takes the units by that
+    /// it admits all the same - each shard of a leg's tests (<see cref="Execution.DispatchClassName.Process"/>).
+    /// </summary>
+    public static AdmissionRule BuiltInRule => RuleFor(new AdmissionSettings(), defaults: null)!;
 
     /// <summary>Where a field no section declares comes from, as a line says it.</summary>
     public const string BuiltIn = "built in";

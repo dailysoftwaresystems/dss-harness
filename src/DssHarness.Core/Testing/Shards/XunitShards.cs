@@ -9,10 +9,10 @@ using DssHarness.Core.Text;
 namespace DssHarness.Core.Testing.Shards;
 
 /// <summary>
-/// The tests of xUnit v3's own executable in shards, each class a unit: listed and given by their ids, and read back from
+/// The tests of xUnit v3's own executable in shards, each class a unit: listed by it, given in a file, and read back from
 /// its TRX. It is known by the options only it takes - as its invocation's filterArg, or among its args - and reads one of
 /// two command lines, which those options say: Microsoft.Testing.Platform's, where its project asks for that
-/// (<see cref="TestApplications"/>), or its own runner's.
+/// (<see cref="TestApplications"/>), or its own runner's, which is given its tests by their ids.
 /// </summary>
 /// <remarks>
 /// Measured of its own runner with xUnit v3 4.0.2 and 3.2.2. <c>-list full/json</c> lists what its arguments choose and
@@ -105,20 +105,17 @@ public sealed class XunitShards : ITestShardStrategy
 
         if (OnPlatform(tests))
         {
-            var listed = await TestApplications.ListAsync(tests, application, named, own, cancellationToken).ConfigureAwait(false);
-            IReadOnlyList<string> said = TestApplications.Reporting(own) ? [] : [(await AskAsync("--help").ConfigureAwait(false)).Output];
-
-            return new TestListing(TestApplications.UnitsOf(listed), TestApplications.ReportOf(own, said));
+            return await TestApplications.ListAsync(tests, [new TestApplication(named, application)], own, cancellationToken).ConfigureAwait(false);
         }
 
         var answer = await AskAsync([.. own, "-list", "full/json"]).ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || TestApplications.ReadXunit(answer.Output, named) is not { } found)
+        if (answer.ExitCode != 0 || TestApplications.ReadXunit(answer.Output, named, DotnetOptions.Values(own, "-explicit").LastOrDefault()) is not { } found)
         {
             throw Unlisted($"'{named}' could not list its tests as JSON: {answer.Said}");
         }
 
-        var units = TestApplications.UnitsOf(found);
+        var units = TestApplications.UnitsOf(found, ById);
 
         if (DotnetOptions.Values(own, OwnReports).Count > 0)
         {
@@ -152,13 +149,12 @@ public sealed class XunitShards : ITestShardStrategy
         if (OnPlatform(tests))
         {
             IReadOnlyList<string> results = DotnetOptions.Values(own, DotnetOptions.ResultsDirectory).Count == 0 ? [DotnetOptions.ResultsDirectory, run.Results] : [];
-            IReadOnlyList<string> platformReport = listing.About is { } asked ? [asked] : [];
 
-            return [run.With([.. results, TestApplications.Given(tests.Files, run, units), .. platformReport])];
+            return [TestApplications.Given(tests, listing, units, run, [.. run.Command.Arguments, .. results])];
         }
 
         IEnumerable<string> ids = units.SelectMany(unit => unit.Tests).Select(test => test.Given).Distinct(StringComparer.Ordinal).SelectMany(id => new[] { ById, id });
-        IReadOnlyList<string> report = listing.About is { } option ? [option, Path.Combine(run.Results, ReportName)] : [];
+        IReadOnlyList<string> report = listing.About is [var option] ? [option, Path.Combine(run.Results, ReportName)] : [];
 
         tests.Files.WriteAllTextAtomic(run.Given, string.Concat(own.Concat(ids).Concat(report).Select(line => line + "\n")));
 

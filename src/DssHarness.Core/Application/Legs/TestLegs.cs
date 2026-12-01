@@ -155,6 +155,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
             Split = asked.Split,
             Turns = work.Turns,
             AdmitUnit = work.AdmitUnit,
+            Memory = work.Memory,
             Progress = work.Progress,
         };
 

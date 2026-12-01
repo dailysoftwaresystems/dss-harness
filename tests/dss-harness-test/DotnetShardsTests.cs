@@ -69,15 +69,25 @@ public sealed class DotnetShardsTests : IDisposable
     // ---- VSTest.
 
     /// <summary>
-    /// VSTest's tests are listed by their fully qualified names, from the assemblies <c>dotnet test</c> says it would run:
-    /// its own listing shows a test by a name that may not say its class. A unit is a class, over every assembly it is in.
+    /// VSTest's tests are listed by their fully qualified names, from each assembly <c>dotnet test</c> says it would run: its
+    /// own listing shows a test by a name that may not say its class. Each is asked by itself, with what its project gives
+    /// VSTest - its framework, platform, settings and adapters, whole against the project's directory, and the filter as
+    /// MSBuild reads it - and what stands after the command's <c>--</c>. A unit is a class, over every assembly it is in.
     /// </summary>
     [Theory]
     [InlineData("10")]
     [InlineData("11")]
     public async Task Vstests_classes_are_listed_by_the_assemblies_dotnet_test_runs(string sdk)
     {
-        var answers = Vstest(ShardFixtures.Text("vstest", $"list-tests-sdk-{sdk}.txt"), ShardFixtures.Text("vstest", "names.txt"));
+        // The last two are of the second project.
+        var names = ShardFixtures.Text("vstest", "names.txt").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var more = _temp.Combine("more");
+        var answers = Vstest(
+            ShardFixtures.Text("vstest", $"list-tests-sdk-{sdk}.txt"),
+            assembly => string.Join('\n', assembly.EndsWith("T.dll", StringComparison.Ordinal) ? names[..15] : names[15..]),
+            says: assembly => assembly.EndsWith("T.dll", StringComparison.Ordinal)
+                ? $"platform=x64\nsettings=my.runsettings\nadapters=adapters; {more};\nfilter=Category!=slow;net\nfrom={_temp.Combine("T")}\n"
+                : "platform=AnyCPU\nsettings=\nadapters=\nfilter=Category!=slow;net\nfrom=\n");
         var tests = Tests(answers, ["--filter", "Category!=slow%3Bnet", "--logger", "trx", "--settings", "my.runsettings", "--", "xUnit.MaxParallelThreads=2"]);
         var listing = (await new VstestShards().ListAsync(tests, TestContext.Current.CancellationToken))!;
 
@@ -96,38 +106,85 @@ public sealed class DotnetShardsTests : IDisposable
             ["test", "S2.slnx", "--no-build", "--filter", "Category!=slow%3Bnet", "--logger", "trx", "--settings", "my.runsettings", "--list-tests", "--", "xUnit.MaxParallelThreads=2"],
             answers.Asked[0].Arguments);
         Assert.Equal("en", answers.Asked[0].Environment["DOTNET_CLI_UI_LANGUAGE"]);
+        Assert.Equal(Path.Combine(tests.Results, "assemblies", "asked.targets"), answers.Asked[0].Environment[VstestAssembly.Variable]);
 
-        // Asked of every assembly with what chooses its tests: the filter as MSBuild reads it, the settings, and what is after --.
         Assert.Equal(
             [
-                "vstest", $@"{Work}\T\release\T.dll", $@"{Work}\U\release\U.dll", "--ListFullyQualifiedTests",
-                $"--ListTestsTargetPath:{Path.Combine(tests.Results, "names-1.txt")}",
-                "--TestCaseFilter:Category!=slow;net", "--Settings:my.runsettings", "--", "xUnit.MaxParallelThreads=2",
+                [
+                    "vstest", $@"{Work}\T\release\T.dll", "--framework:.NETCoreApp,Version=v10.0", "--platform:x64",
+                    $"--Settings:{Path.Combine(_temp.Path, "T", "my.runsettings")}", $"--TestAdapterPath:{Path.Combine(_temp.Path, "T", "adapters")}",
+                    $"--TestAdapterPath:{more}", "--TestCaseFilter:Category!=slow;net", "--ListFullyQualifiedTests",
+                    $"--ListTestsTargetPath:{Path.Combine(tests.Results, "assemblies", "names-1.txt")}", "--", "xUnit.MaxParallelThreads=2",
+                ],
+                [
+                    "vstest", $@"{Work}\U\release\U.dll", "--framework:.NETCoreApp,Version=v10.0", "--TestCaseFilter:Category!=slow;net",
+                    "--ListFullyQualifiedTests", $"--ListTestsTargetPath:{Path.Combine(tests.Results, "assemblies", "names-2.txt")}", "--",
+                    "xUnit.MaxParallelThreads=2",
+                ],
             ],
-            answers.Asked[1].Arguments);
-        Assert.Equal(2, answers.Asked.Count);
+            answers.Asked.Skip(1).Select(command => command.Arguments));
+
+        // Each project's answer is asked for of the listing alone, so nothing of how the tests run changes.
+        Assert.All(answers.Asked.Skip(1), command => Assert.False(command.Environment.ContainsKey(VstestAssembly.Variable)));
+    }
+
+    /// <summary>
+    /// What is read after the SDK's targets says what each test project gives VSTest, before its target runs, and reads the
+    /// file the environment named there already, where that is there, as the tests' own run does: named in a variable of
+    /// its own, so nothing its path holds is read as MSBuild's.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("their's & own.targets")]
+    public void Each_project_is_asked_by_a_file_msbuild_reads_after_the_sdks_targets(string? before)
+    {
+        var tests = Tests(Unasked) with { Variable = name => name == VstestAssembly.Variable ? before : null };
+        var asking = VstestAssembly.Asking(tests, tests.Command);
+        var asked = System.Xml.Linq.XDocument.Load(asking.Environment["CustomAfterMicrosoftCommonTargets"]).Root!;
+
+        Assert.Equal(tests.Command.Arguments, asking.Arguments);
+        Assert.Equal(before, asking.Environment.GetValueOrDefault("DssHarnessCustomAfterMicrosoftCommonTargets"));
+        Assert.Equal(
+            [
+                (
+                    "$(DssHarnessCustomAfterMicrosoftCommonTargets)",
+                    "'$(DssHarnessCustomAfterMicrosoftCommonTargets)' != '' and Exists('$(DssHarnessCustomAfterMicrosoftCommonTargets)')"),
+            ],
+            asked.Elements("Import").Select(import => ((string)import.Attribute("Project")!, (string)import.Attribute("Condition")!)));
+        Assert.Equal(
+            ("VSTest", "'$(IsTestProject)' == 'true'"),
+            ((string)asked.Element("Target")!.Attribute("BeforeTargets")!, (string)asked.Element("Target")!.Attribute("Condition")!));
     }
 
     /// <summary>
     /// A listing that names no assembly says nothing of the leg's tests - <c>dotnet test</c> exits 0 over a directory
-    /// nothing was built in - and is refused, never read as no tests. So are a failed listing, one that named none of the
-    /// tests it showed, and one that names more tests than would run.
+    /// nothing was built in - and is refused, never read as no tests. So are a failed listing, one that names none of an
+    /// assembly's tests where it shows some of them or cannot show that there are none, though it names another's, and
+    /// one that names more tests than would run.
     /// </summary>
     [Theory]
-    [InlineData(0, "", "", 0, "dotnet test --list-tests named no test assembly, so nothing says the leg's build is there")]
-    [InlineData(1, "boom", "", 0, "dotnet test --list-tests failed: it exited 1: boom")]
-    [InlineData(0, "Test run for a.dll (x)\n    A.B.C\n", "", 1, "dotnet vstest could not name the tests of a.dll: it exited 1: no such file")]
-    [InlineData(0, "Test run for a.dll (x)\n    A.B.C\n", "", 0, "dotnet vstest named none of the 1 test(s) dotnet test lists")]
+    [InlineData(0, "", "", 0, "", "dotnet test --list-tests named no test assembly, so nothing says the leg's build is there")]
+    [InlineData(1, "boom", "", 0, "", "dotnet test --list-tests failed: it exited 1: boom")]
+    [InlineData(0, "Test run for a.dll (x)\n    A.B.C\n", "", 1, "", "dotnet vstest could not name the tests of 'a.dll': it exited 1: no such file")]
+    [InlineData(0, "Test run for a.dll (x)\nTest run for b.dll (x)\n    1\n    2\n", "a.dll", 0, "Shown:\n    A.B.D\n", "dotnet vstest named no test of 'b.dll', and shows 1 test(s) of it")]
+    [InlineData(0, "Test run for a.dll (x)\n    1\n", "", 0, null, "dotnet vstest named no test of 'a.dll', and could not show that it has none: it exited 1: no such framework")]
     [InlineData(
         0,
         "Test run for a.dll (x)\n    A.B.C\n",
-        "A.B.C\nA.B.D\n",
+        "a.dll a.dll",
         0,
-        "dotnet test would run 1 test(s), and dotnet vstest named 2: a project sets what chooses its tests - a RunSettingsFilePath, say - "
-            + "where the listing does not read it. Give it in the invocation, as a filter or with --settings")]
-    public async Task A_vstest_listing_that_says_nothing_certain_is_refused(int exit, string listed, string names, int named, string why)
+        "",
+        "dotnet test would run 1 test(s), and dotnet vstest named 2: what chooses a project's tests reaches one of them alone. Give it in "
+            + "the invocation, as a filter or with --settings")]
+    public async Task A_vstest_listing_that_says_nothing_certain_is_refused(int exit, string listed, string namesOf, int named, string? shown, string why)
     {
-        var tests = Tests(Vstest(listed, names, exit, named));
+        // A name of each assembly for each time it is said here.
+        var tests = Tests(Vstest(
+            listed,
+            assembly => string.Concat(namesOf.Split(' ').Where(one => one == assembly).Select((one, at) => $"{one}.Test{at}\n")),
+            exit,
+            named,
+            shown: shown));
         var refused = await Assert.ThrowsAsync<HarnessException>(() => new VstestShards().ListAsync(tests, TestContext.Current.CancellationToken));
 
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
@@ -135,28 +192,89 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
-    /// VSTest runs the assemblies of one framework at a time and passes over those of another, so it is asked for the names
-    /// of each framework's apart, and every one is listed.
+    /// Each assembly is asked for its names by itself, for its own framework, so every one is listed, and one of whose tests
+    /// none is named is known.
     /// </summary>
     [Fact]
-    public async Task Each_frameworks_assemblies_are_asked_apart()
+    public async Task Each_assembly_is_asked_by_itself_for_its_own_framework()
     {
         var answers = Vstest(
             "Test run for new/a.dll (.NETCoreApp,Version=v10.0)\n    1\nTest run for old/a.dll (.NETCoreApp,Version=v8.0)\n    2\n"
             + "Test run for new/b.dll (.NETCoreApp,Version=v10.0)\n    3\n",
-            command => command.Arguments[1] == "new/a.dll" ? "New.One\nNew.Two\n" : "Old.One\n");
+            assembly => assembly switch { "new/a.dll" => "New.One\n", "new/b.dll" => "New.Two\n", _ => "Old.One\n" });
         var listing = (await new VstestShards().ListAsync(Tests(answers), TestContext.Current.CancellationToken))!;
 
         Assert.Equal(
-            [["new/a.dll", "new/b.dll"], ["old/a.dll"]],
-            answers.Asked.Skip(1).Select(command => command.Arguments.Skip(1).TakeWhile(argument => argument.EndsWith(".dll", StringComparison.Ordinal))));
+            [
+                ["new/a.dll", "--framework:.NETCoreApp,Version=v10.0"],
+                ["new/b.dll", "--framework:.NETCoreApp,Version=v10.0"],
+                ["old/a.dll", "--framework:.NETCoreApp,Version=v8.0"],
+            ],
+            answers.Asked.Skip(1).Select(command => command.Arguments.Skip(1).Take(2)));
         Assert.Equal(["New.One", "New.Two", "Old.One"], listing.Units.SelectMany(unit => unit.Tests).Select(test => test.Name));
+    }
+
+    /// <summary>
+    /// VSTest writes a theory's name again for each batch that holds a row of it, so one assembly's names are each one test,
+    /// however often it wrote them. Two assemblies that name one test each run it, and so list it twice.
+    /// </summary>
+    [Fact]
+    public async Task A_name_is_one_test_of_each_assembly_however_often_vstest_writes_it()
+    {
+        var listing = await new VstestShards().ListAsync(
+            Tests(Vstest(
+                "Test run for a.dll (x)\n    1\n    2\n    3\nTest run for b.dll (x)\n    1\n",
+                assembly => assembly == "a.dll" ? "A.B.Theory\nA.B.Fact\nA.B.Theory\n" : "A.B.Fact\n")),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["A.B.Theory", "A.B.Fact", "A.B.Fact"], Assert.Single(listing!.Units).Tests.Select(test => test.Name));
+    }
+
+    /// <summary>
+    /// What <c>dotnet test</c> says it runs and what the projects say they give VSTest are held to each other: an assembly
+    /// only one of them names is refused, for what is listed of it would be a guess.
+    /// </summary>
+    [Theory]
+    [InlineData(
+        false,
+        "dotnet test --list-tests says it runs 'b.dll' (x), and its project did not say what it gives VSTest, so its tests could not be "
+            + "listed as they would run: the listing asks it by CustomAfterMicrosoftCommonTargets, which something sets instead. Have what "
+            + "sets it import the file it named before")]
+    [InlineData(true, "dotnet test --list-tests did not say it runs 'c.dll' (x), which its project gives VSTest")]
+    public async Task What_dotnet_test_runs_and_what_its_projects_say_are_the_same_assemblies(bool another, string why)
+    {
+        var listed = "Test run for a.dll (x)\nTest run for b.dll (x)\n    1\n";
+        var answers = another
+            ? Vstest(listed, _ => "A.B.C\n", also: "c.dll")
+            : Vstest(listed, _ => "A.B.C\n", says: assembly => assembly == "b.dll" ? null : "filter=\n");
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => new VstestShards().ListAsync(Tests(answers), TestContext.Current.CancellationToken));
+
+        Assert.Equal((HarnessExit.CommandFailed, $"{why}. No test was run."), (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
+    /// A project that chooses its tests by a filter of its own is refused where the command gives none: each shard's filter
+    /// would take its place, and the shards between them run tests the whole run does not. The command's takes its place in
+    /// the whole run too, and is then listed by.
+    /// </summary>
+    [Fact]
+    public async Task A_projects_own_filter_is_refused_where_the_command_gives_none()
+    {
+        var answers = Vstest("Test run for a.dll (x)\n    1\n", _ => "A.B.C\n", says: _ => "filter=Category=fast\n");
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => new VstestShards().ListAsync(Tests(answers), TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                "the project of 'a.dll' chooses its tests by a VSTestTestCaseFilter of its own, 'Category=fast', whose place the filter each "
+                + "shard is given takes. Give it in the invocation instead, as a filter. No test was run."),
+            (refused.ExitCode, refused.Message));
+        Assert.Single((await new VstestShards().ListAsync(Tests(answers, ["--filter", "Category=fast"]), TestContext.Current.CancellationToken))!.Units);
     }
 
     /// <summary>A selection that chooses nothing of an assembly that is there is a listing of no units, not a refusal.</summary>
     [Fact]
     public async Task A_vstest_selection_of_nothing_lists_nothing()
-        => Assert.Empty((await new VstestShards().ListAsync(Tests(Vstest("Test run for a.dll (x)\nNo test matches\n", "")), TestContext.Current.CancellationToken))!.Units);
+        => Assert.Empty((await new VstestShards().ListAsync(Tests(Vstest("Test run for a.dll (x)\nNo test matches\n", _ => "")), TestContext.Current.CancellationToken))!.Units);
 
     /// <summary>
     /// VSTest is given each test by its whole name, in one filter beside the one the leg's command gives, every character
@@ -208,6 +326,20 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(runs.Count, runs.Select(run => run.Results).Distinct().Count());
     }
 
+    /// <summary>A name no command line holds beside the command's own filter fails its leg, and is named: left out, its test would not run.</summary>
+    [Fact]
+    public void A_name_no_command_line_holds_is_refused()
+    {
+        var name = "A.B." + new string('c', GivenText.Longest);
+        var refused = Assert.Throws<HarnessException>(() => Give(new VstestShards(), Tests(Unasked, ["--filter", "Category=x"]), Unit("A.B", "A.B.C", name)));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                $"A command line does not hold 'FullyQualifiedName={name}' beside the filter the leg's tests are chosen by, so dotnet test cannot "
+                + "be given it. No test was run. Choose them by a shorter filter."),
+            (refused.ExitCode, refused.Message));
+    }
+
     /// <summary>
     /// VSTest reads a name whatever its case, so classes that differ by case alone are dealt together, and each name is
     /// given once: in two shards, or twice in one, each test would run twice.
@@ -215,7 +347,7 @@ public sealed class DotnetShardsTests : IDisposable
     [Fact]
     public async Task Vstest_names_that_differ_by_case_alone_run_together_and_once()
     {
-        var tests = Tests(Vstest("Test run for a.dll (x)\n    1\n    2\n    3\n", "A.Case.One\nA.case.one\nA.Other.One\n"));
+        var tests = Tests(Vstest("Test run for a.dll (x)\n    1\n    2\n    3\n", _ => "A.Case.One\nA.case.one\nA.Other.One\n"));
         var listing = (await new VstestShards().ListAsync(tests, TestContext.Current.CancellationToken))!;
 
         Assert.Equal(["A.Case", "A.case"], listing.Units.Where(unit => unit.Together is not null).Select(unit => unit.Name));
@@ -238,6 +370,8 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("x.sln", "its dotnet test builds before it tests, and each shard would build beside the others: give it --no-build, as every invocation that tests the leg's build is")]
     [InlineData("--no-build|--results-directory|/elsewhere", "its args write the report every shard is read by to '/elsewhere', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
     [InlineData("--no-build|-l:trx|--results-directory=/elsewhere", "its args write the report every shard is read by to '/elsewhere', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|--logger|trx;LogFileName=/elsewhere/r.trx", "its args write the report every shard is read by to '/elsewhere/r.trx', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|-l:trx;LogFilePrefix=../p", "its args write the report every shard is read by to '../p', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
     [InlineData("--no-build|bin/T.dll", "its dotnet test is given the assembly 'bin/T.dll', whose tests the harness knows no way to split: give it the project the leg builds")]
     public void What_would_break_vstests_shards_is_refused(string args, string problem)
         => Assert.Equal(problem, new VstestShards().Problem(Shards.Tests(_temp.Path, "dotnet", _ => ["test", .. args.Split('|')], Unasked)));
@@ -269,11 +403,11 @@ public sealed class DotnetShardsTests : IDisposable
     public async Task A_trx_of_one_name_is_refused_over_several_assemblies()
     {
         string[] args = ["--logger", "trx;LogFileName=r.trx"];
-        var two = Tests(Vstest("Test run for a.dll (x)\nTest run for b.dll (x)\n    1\n", "A.B.C\n"), args);
-        var one = Tests(Vstest("Test run for a.dll (x)\n    1\n", "A.B.C\n"), args);
+        var two = Tests(Vstest("Test run for a.dll (x)\nTest run for b.dll (x)\n    1\n", _ => "A.B.C\n"), args);
+        var one = Tests(Vstest("Test run for a.dll (x)\n    1\n", _ => "A.B.C\n"), args);
         var refused = await Assert.ThrowsAsync<HarnessException>(() => new VstestShards().ListAsync(two, TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.ConfigInvalid, refused.ExitCode);
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal(
             "The leg's tests are in 2 assemblies, and its args have each write its TRX to 'r.trx', over the one before it, so nothing "
             + "would say which tests a shard ran. No test was run. Leave the file's name out, and each writes one of its own.",
@@ -308,15 +442,216 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(
             ["Alpha.Plain.Four", "Alpha.Plain.One", "Alpha.Plain.Two"],
             listing.Units.Single(unit => unit.Name == "Alpha.Plain").Tests.Select(test => test.Name).Order(StringComparer.Ordinal));
-        Assert.Equal("--report-xunit-trx", listing.About);
+        Assert.Equal(["--filter-uid", "--report-xunit-trx"], listing.About);
         Assert.Equal(["--config-file=my.json", "--max-parallel-test-modules", "2", "--list-tests", "--", "--filter-not-class", "X"], answers.Asked[0].Arguments.TakeLast(7));
 
         string[] given = ["--filter-trait", "a=b", "c=d", "--config-file=my.json", "--filter-not-class", "X"];
 
+        // Given by its ids, each is listed again: an id that is another each time is given to no process that has it.
         Assert.Equal(
-            [[.. given, "--list-tests", "json"], ["--help"], [.. given, "--list-tests", "json"], ["--help"]],
+            [
+                [.. given, "--list-tests", "json"], ["--help"], [.. given, "--list-tests", "json"], ["--help"],
+                [.. given, "--list-tests", "json"], [.. given, "--list-tests", "json"],
+            ],
             answers.Asked.Skip(1).Select(command => command.Arguments.Skip(1)));
         Assert.All(answers.Asked.Skip(1), command => Assert.Equal("dotnet", command.Program));
+    }
+
+    /// <summary>
+    /// No listing is given the options that have a run write its report, whose extension refuses to be asked beside one, nor
+    /// the values of those: on <c>dotnet test</c>'s side of its <c>--</c>, and on the applications'. The shards are.
+    /// </summary>
+    [Fact]
+    public async Task A_listing_asks_for_no_report()
+    {
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
+        var tests = PlatformTests(
+            answers,
+            ["--no-build", "--report-xunit-trx", "--report-xunit-trx-filename", "r.trx", "--filter-trait", "a=b", "--", "--report-junit", "--filter-not-class", "X"]);
+        var listing = (await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken))!;
+        var run = Assert.Single(new TestingPlatformShards().Give(tests, listing, [listing.Units[0]], Shards.Next(tests)));
+
+        Assert.Equal(["test", "--no-build", "--filter-trait", "a=b", "--list-tests", "--", "--filter-not-class", "X"], answers.Asked[0].Arguments);
+        Assert.Equal(["--filter-trait", "a=b", "--filter-not-class", "X", "--list-tests", "json"], answers.Asked[1].Arguments.Skip(1));
+        Assert.Equal(["--filter-uid"], listing.About);
+        Assert.Equal(
+            ["--report-xunit-trx", "--report-xunit-trx-filename", "r.trx", "--report-junit"],
+            run.Command.Arguments.Where(argument => argument.StartsWith("--report", StringComparison.Ordinal) || argument == "r.trx"));
+    }
+
+    /// <summary>
+    /// The applications are given their tests by class, else by method, where each of them takes that, and else by id: never
+    /// by an option the command gives, beside which it would have them run more, nor beside a filter that goes with neither.
+    /// By a name, nothing depends on a theory's data, so nothing is listed again.
+    /// </summary>
+    [Theory]
+    [InlineData("--filter-class --filter-method", "--filter-not-class X", "--filter-class", "Alpha.Rows")]
+    [InlineData("--filter-class --filter-method", "--filter-class Alpha.*", "--filter-method", "Alpha.Rows.Each")]
+    [InlineData("--filter-class --filter-method", "--filter-class=A --filter-method B", "--filter-uid", null)]
+    [InlineData("--filter-class --filter-method", "--filter-query /*", "--filter-uid", null)]
+    [InlineData("--filter-class --filter-method", "--filter Category=x", "--filter-uid", null)]
+    [InlineData("--filter-method", "", "--filter-method", "Alpha.Rows.Each")]
+    [InlineData("", "", "--filter-uid", null)]
+    public async Task Applications_are_given_classes_or_methods_where_they_take_them(string offered, string args, string by, string? given)
+    {
+        var help = string.Concat(offered.Split(' ').Append("--report-xunit-trx").Select(option => $"    {option}\n        what it does\n"));
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), help: help);
+        var listing = (await new TestingPlatformShards().ListAsync(
+            PlatformTests(answers, ["--no-build", .. args.Split(' ', StringSplitOptions.RemoveEmptyEntries)]),
+            TestContext.Current.CancellationToken))!;
+        var rows = listing.Units.Single(unit => unit.Name == "Alpha.Rows").Tests;
+
+        Assert.Equal([by, "--report-xunit-trx"], listing.About);
+        Assert.Equal(given is null ? 4 : 1, rows.Select(test => test.Given).Distinct().Count());
+        Assert.Contains(given ?? rows[0].Given, rows.Select(test => test.Given));
+        Assert.Equal(given is null ? 4 : 2, answers.Asked.Count(command => command.Arguments.Contains("json")));
+        Assert.Equal(
+            "a theory whose data is made anew each time - of a new GUID, the time, a random value - may have had other rows when it ran",
+            listing.MayBeGone);
+    }
+
+    /// <summary>An option only one application takes, and a name that another would read as more than itself, is given to none.</summary>
+    [Fact]
+    public async Task Applications_are_given_ids_where_a_name_would_not_do_for_each()
+    {
+        const string Takes = "    --filter-class\n    --filter-method\n    --report-xunit-trx\n";
+        var one = await new TestingPlatformShards().ListAsync(
+            PlatformTests(
+                Platform(
+                    ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"),
+                    command => command.Arguments[0].EndsWith("T.dll", StringComparison.Ordinal) ? Takes : "    --report-xunit-trx\n"),
+                ["--no-build"]),
+            TestContext.Current.CancellationToken);
+        var odd = await new TestingPlatformShards().ListAsync(
+            PlatformTests(Platform(Discovered(1), json: $$"""{"tests":[{{Test("1", "A*", "M")}}]}""", help: Takes), ["--no-build"]),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(("--filter-uid", "--filter-uid"), (one!.About[0], odd!.About[0]));
+    }
+
+    /// <summary>
+    /// A theory whose data is made anew in each process has other ids in each, which no shard would run: given by id, it is
+    /// refused by its class and method. Given by name, it is listed, and so is each test whose id stays the same.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_test_whose_id_changes_is_refused_where_ids_are_given(bool byClass)
+    {
+        var listings = 0;
+        var answers = new Answers((command, _) => new ShardAnswer(
+            0,
+            command.Arguments[0] == "test" ? Discovered(2)
+                : command.Arguments.Contains("--help") ? (byClass ? "    --filter-class\n" : "") + "    --report-xunit-trx\n"
+                : $$"""{"tests":[{{Test("same", "A", "Same")}},{{Test($"{++listings}", "A", "Random")}}]}""",
+            string.Empty));
+        var listing = () => new TestingPlatformShards().ListAsync(PlatformTests(answers, ["--no-build"]), TestContext.Current.CancellationToken);
+
+        if (byClass)
+        {
+            Assert.Equal(["N.A.Same", "N.A.Random"], Assert.Single((await listing())!.Units).Tests.Select(test => test.Name));
+            Assert.Equal(1, listings);
+            return;
+        }
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(listing);
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                $"'{Work}\\T\\release\\T.dll' takes its tests by their ids, and gives some of them others each time it is started, so a shard "
+                + "would run none of them: N.A.Random. Their data is made anew each time - of a new GUID, the time, a random value: give them "
+                + "data that stays the same. No test was run."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
+    /// An application that lists another number than <c>dotnet test</c> shows of it is refused: its project has it run with
+    /// something the listing does not know, so its shards could run other tests than the whole run.
+    /// </summary>
+    [Fact]
+    public async Task An_application_that_lists_another_number_than_dotnet_test_shows_is_refused()
+    {
+        var answers = Platform(Discovered(3), json: $$"""{"tests":[{{Test("1", "A", "M")}},{{Test("2", "A", "N")}}]}""");
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => new TestingPlatformShards().ListAsync(PlatformTests(answers, ["--no-build"]), TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                $"dotnet test lists 3 test(s) of '{Work}\\T\\release\\T.dll', which by itself lists 2: its project gives it arguments or an "
+                + "environment of its own, or its tests are others each time they are listed. Give what chooses its tests in the invocation. "
+                + "No test was run."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
+    /// An application whose configuration file gives it an option that decides how a shard is run is refused, whatever the
+    /// case of its name: it is told of the command's arguments alone. One that gives none of those is not, nor is one the
+    /// command gives too, or the variable where it stands for it, which is then read in its place; nor what stands in a
+    /// section that gives an application nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "commandLineOptions": { "ignore-exit-code": "2" } }""", "", "", "--ignore-exit-code")]
+    [InlineData("""{ "CommandLineOptions": { "timeout": "1m", "Ignore-Exit-Code": ["2"] }, /* why */ }""", "", "", "--ignore-exit-code")]
+    [InlineData("""{ "commandLineOptions": { "minimum-expected-tests": "5" } }""", "", "3", "--minimum-expected-tests")]
+    [InlineData("""{ "commandLineOptions": { "treenode-filter": "/*" } }""", "", "", "--treenode-filter")]
+    [InlineData("""{ "commandLineOptions": { "filter-query": "/*" } }""", "", "", "--filter-query")]
+    [InlineData("""{ "commandLineOptions": { "filter": "Category=x" } }""", "", "", "--filter")]
+    [InlineData("""{ "commandLineOptions": { "report-xunit-trx-filename": "r.trx" } }""", "", "", "--report-xunit-trx-filename")]
+    [InlineData("""{ "commandLineOptions": { "ignore-exit-code": "2" } }""", "--ignore-exit-code=3", "", null)]
+    [InlineData("""{ "commandLineOptions": { "ignore-exit-code": "2" } }""", "", "3", null)]
+    [InlineData("""{ "commandLineOptions": { "timeout": "1m", "filter-trait": "a=b" }, "platformOptions": {} }""", "", "", null)]
+    [InlineData("""{ "commandLineOptionDefaults": { "ignore-exit-code": "2" } }""", "", "", null)]
+    [InlineData("""{ "environmentVariables": { "TESTINGPLATFORM_EXITCODE_IGNORE": "2" } }""", "", "", null)]
+    public async Task What_decides_how_a_shard_runs_is_refused_in_an_applications_configuration(string config, string option, string variable, string? refuses)
+    {
+        var file = _temp.WriteFile("my.json", config);
+        var tests = PlatformTests(Platform(Discovered(1), json: $$"""{"tests":[{{Test("1", "A", "M")}}]}"""), ["--no-build", "--config-file", "my.json", .. option.Split(' ', StringSplitOptions.RemoveEmptyEntries)])
+            with { Variable = name => name == "TESTINGPLATFORM_EXITCODE_IGNORE" ? variable : null };
+
+        if (refuses is null)
+        {
+            Assert.Single((await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken))!.Units);
+            return;
+        }
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                $"'{Path.GetFullPath(file)}' gives '{Work}\\T\\release\\T.dll' its {refuses}, which decides how its tests can run in shards and is read "
+                + "of the leg's command alone. Give it in the invocation instead. No test was run."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>Where nothing names an application's configuration file, it is the one beside it that is named for it.</summary>
+    [Theory]
+    [InlineData("T.dll", "T.testconfig.json")]
+    [InlineData("Suite.Tests.exe", "Suite.Tests.testconfig.json")]
+    [InlineData("Suite.Tests", "Suite.Tests.testconfig.json")]
+    public async Task An_applications_configuration_file_is_the_one_named_for_it(string application, string config)
+    {
+        var file = _temp.WriteFile(config, "{");
+        var listed = $"Discovered 1 tests in assembly - {Path.Combine(_temp.Path, application)} (net10.0|x64)\n";
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => new TestingPlatformShards().ListAsync(PlatformTests(Platform(listed), ["--no-build"]), TestContext.Current.CancellationToken));
+
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.StartsWith(
+            $"'{Path.GetFullPath(file)}', the configuration of '{Path.Combine(_temp.Path, application)}', could not be read: ",
+            refused.Message,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Classes whose names differ by case alone are dealt as one, whichever runner lists them: VSTest reads no difference in
+    /// what it is given, so each of two shards would run the tests of both.
+    /// </summary>
+    [Fact]
+    public void Classes_that_differ_by_case_alone_are_dealt_as_one()
+    {
+        var units = DotnetClasses.Of([("N.A", new("N.A.M", "1")), ("N.a", new("N.a.M", "2")), ("N.B", new("N.B.M", "3")), ("N.A", new("N.A.O", "4"))]);
+
+        Assert.Equal([("N.A", 2, "N.A"), ("N.a", 1, "N.A"), ("N.B", 1, null)], units.Select(unit => (unit.Name, unit.Tests.Count, unit.Together)));
     }
 
     /// <summary>
@@ -341,7 +676,7 @@ public sealed class DotnetShardsTests : IDisposable
     [Fact]
     public async Task An_application_given_none_of_its_tests_lists_none()
     {
-        var all = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"));
+        var all = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt").Replace("Discovered 18 tests", "Discovered 0 tests", StringComparison.Ordinal));
         var answers = new Answers((command, at) =>
             at > 0 && command.Arguments[0].EndsWith("T.dll", StringComparison.Ordinal) && command.Arguments.Contains("json")
                 ? new ShardAnswer(8, """{"schemaVersion":1,"tests":[]}""", string.Empty)
@@ -416,7 +751,7 @@ public sealed class DotnetShardsTests : IDisposable
         var tests = PlatformTests(Older(listed, own), ["--no-build"]);
         var refused = await Assert.ThrowsAsync<HarnessException>(() => new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal(
             $"The tests of '{Work}\\T\\release\\T.dll' could not be told apart by what each runs as: {why}. No test was run. "
             + "Microsoft.Testing.Platform 2.5.1 lists them as JSON, which says it.",
@@ -430,7 +765,7 @@ public sealed class DotnetShardsTests : IDisposable
         var neither = PlatformTests(Older("", "not json"), ["--no-build"]);
         var refused = await Assert.ThrowsAsync<HarnessException>(() => new TestingPlatformShards().ListAsync(neither, TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal(
             $"'{Work}\\T\\release\\T.dll' cannot list its tests as JSON, which says the class each is of: it exited 5: Option '--list-tests' from "
             + "provider 'Platform command line provider' (UID: PlatformCommandLineProvider) expects no arguments. No test was run. "
@@ -442,7 +777,7 @@ public sealed class DotnetShardsTests : IDisposable
             ["--no-build"]);
         refused = await Assert.ThrowsAsync<HarnessException>(() => new TestingPlatformShards().ListAsync(classless, TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal(
             $"'{Work}\\T\\release\\T.dll' does not say the class its test 'shown' is of, which its tests are split by. No test was run.",
             refused.Message);
@@ -450,7 +785,7 @@ public sealed class DotnetShardsTests : IDisposable
 
     /// <summary>
     /// Applications that can write no report every one of them writes alike are refused, saying what would; one a command
-    /// already asks for is the report, and no application is asked what it can write.
+    /// already asks for is the report, whatever else they could write.
     /// </summary>
     [Fact]
     public async Task Applications_need_a_report_they_all_write()
@@ -459,7 +794,7 @@ public sealed class DotnetShardsTests : IDisposable
         var none = PlatformTests(Platform(listed, help: "    --filter-uid\n"), ["--no-build"]);
         var refused = await Assert.ThrowsAsync<HarnessException>(() => new TestingPlatformShards().ListAsync(none, TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal(
             "The leg's test applications write no report of each test that every one of them writes alike - --report-xunit-trx, which "
             + "xUnit v3 writes, or --report-trx - so nothing would say which tests a shard ran. No test was run. Add the "
@@ -469,8 +804,7 @@ public sealed class DotnetShardsTests : IDisposable
         var extension = await new TestingPlatformShards().ListAsync(
             PlatformTests(Platform(listed, help: "    --report-trx\n    --report-trx-filename\n"), ["--no-build"]),
             TestContext.Current.CancellationToken);
-        var asked = Platform(listed);
-        var own = await new TestingPlatformShards().ListAsync(PlatformTests(asked, ["--no-build", "--", "--report-trx"]), TestContext.Current.CancellationToken);
+        var own = await new TestingPlatformShards().ListAsync(PlatformTests(Platform(listed), ["--no-build", "--", "--report-trx"]), TestContext.Current.CancellationToken);
 
         var mixed = await new TestingPlatformShards().ListAsync(
             PlatformTests(
@@ -478,15 +812,13 @@ public sealed class DotnetShardsTests : IDisposable
                 ["--no-build"]),
             TestContext.Current.CancellationToken);
 
-        Assert.Equal(("--report-trx", "--report-trx"), (extension!.About, mixed!.About));
-        Assert.Null(own!.About);
-        Assert.DoesNotContain(asked.Asked, command => command.Arguments.Contains("--help"));
+        Assert.Equal([["--filter-uid", "--report-trx"], ["--filter-uid", "--report-trx"], ["--filter-uid"]], new[] { extension!.About, mixed!.About, own!.About });
     }
 
     /// <summary>
-    /// The platform is given its tests by their ids, in a file after <c>--</c>, where <c>dotnet test</c> hands it on as it
-    /// is - before it, it writes the file's lines on each application's command line - so one run holds them all, beside
-    /// whatever else chooses tests. A project given none of them ends 8, which is no failure of the shard's.
+    /// The platform is given its tests in a file after <c>--</c>, where <c>dotnet test</c> hands it on as it is - before it,
+    /// it writes the file's lines on each application's command line - so one run holds them all, beside whatever else
+    /// chooses tests: here by their ids. A project given none of them ends 8, which is no failure of the shard's.
     /// </summary>
     [Theory]
     [InlineData("", new[] { "--", "--filter-not-class", "X" })]
@@ -501,7 +833,7 @@ public sealed class DotnetShardsTests : IDisposable
         string[] ids = [.. Enumerable.Range(0, 5000).Select(at => $"{at:x64}")];
         var run = Assert.Single(new TestingPlatformShards().Give(
             tests,
-            new TestListing([], "--report-xunit-trx"),
+            new TestListing([], "--filter-uid", "--report-xunit-trx"),
             [new TestUnit("A", [.. ids.Select(id => new ListedTest("A.B", id))])],
             Shards.Next(tests)));
         var after = run.Command.Arguments.SkipWhile(argument => argument != "--").ToList();
@@ -511,7 +843,23 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(["--filter-uid", .. ids], File.ReadAllLines(run.Given));
 
         // The variable is read in place of the option, never beside it, so it carries every code either would have.
-        Assert.Equal(environment.Length == 0 ? "8" : "2;9;8", run.Command.Environment["TESTINGPLATFORM_EXITCODE_IGNORE"]);
+        Assert.Equal(environment.Length == 0 ? "8" : "2;9;8", run.Command.Environment.GetValueOrDefault("TESTINGPLATFORM_EXITCODE_IGNORE"));
+    }
+
+    /// <summary>A class, or a method, is given once, however many tests it holds: the file says what its tests were listed to be given by.</summary>
+    [Theory]
+    [InlineData("--filter-class", "N.A", "N.B")]
+    [InlineData("--filter-method", "N.A.M", "N.B.M")]
+    public void The_platform_is_given_each_name_once(string by, string first, string second)
+    {
+        var tests = PlatformTests(Unasked, ["--no-build"]);
+        var run = Assert.Single(new TestingPlatformShards().Give(
+            tests,
+            new TestListing([], by),
+            [new TestUnit("N.A", [new("N.A.M", first), new("N.A.M", first)]), new TestUnit("N.B", [new("N.B.M", second)])],
+            Shards.Next(tests)));
+
+        Assert.Equal([by, first, second], File.ReadAllLines(run.Given));
     }
 
     /// <summary>A command with no <c>--</c> is given one before the file, which <c>dotnet test</c> hands on as it is only there.</summary>
@@ -547,7 +895,10 @@ public sealed class DotnetShardsTests : IDisposable
     [Theory]
     [InlineData("--solution|x.slnx", "its dotnet test builds before it tests, and each shard would build beside the others: give it --no-build, as every invocation that tests the leg's build is")]
     [InlineData("--no-build|--|--filter-uid|1", "its args give '--filter-uid', which is how each shard is given its tests")]
+    [InlineData("--no-build|--treenode-filter=/*", "its args give '--treenode-filter', beside which the platform takes no test by its id, as a shard may be given its tests")]
     [InlineData("--no-build|--minimum-expected-tests=5", "its args give '--minimum-expected-tests', a count of all the tests, of which each shard runs some")]
+    [InlineData("--no-build|--report-xunit-trx-filename|/elsewhere/r.trx", "its args write the report every shard is read by to '/elsewhere/r.trx', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|--results-directory|RESULTS|--|--report-trx-filename=../r.trx", "its args write the report every shard is read by to '../r.trx', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
     [InlineData("--no-build|--|--results-directory|/elsewhere", "its args write the report every shard is read by to '/elsewhere', where each would write over the others': name it under '{resultsDir}', which is each shard's own")]
     public void What_would_break_the_platforms_shards_is_refused(string args, string problem)
         => Assert.Equal(problem, new TestingPlatformShards().Problem(PlatformTests(Unasked, args.Split('|'))));
@@ -561,13 +912,16 @@ public sealed class DotnetShardsTests : IDisposable
             ["--no-build", "--report-xunit-trx", "--report-xunit-trx-filename", "r.trx"]);
         var refused = await Assert.ThrowsAsync<HarnessException>(() => new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.ConfigInvalid, refused.ExitCode);
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.StartsWith("The leg's tests are in 2 assemblies, and its args have each write its TRX to 'r.trx', ", refused.Message, StringComparison.Ordinal);
     }
 
     // ---- xUnit v3's own executable.
 
-    /// <summary>xUnit's own runner lists as JSON what its arguments choose, in every version of it measured.</summary>
+    /// <summary>
+    /// xUnit's own runner lists as JSON what its arguments choose, in every version of it measured, and says which of them
+    /// their code skips.
+    /// </summary>
     [Theory]
     [InlineData("3.2.2")]
     [InlineData("4.0.2")]
@@ -581,8 +935,35 @@ public sealed class DotnetShardsTests : IDisposable
             TestContext.Current.CancellationToken))!;
 
         Assert.Equal(DeclaredInT, listing.Units.SelectMany(unit => unit.Tests).Select(test => test.Name).Order(StringComparer.Ordinal));
-        Assert.Equal(version[0] == '3' ? "-trx" : "-result-trx", listing.About);
+        Assert.Equal(["Alpha.Named.Skipped"], listing.Units.SelectMany(unit => unit.Tests).Where(test => test.Off).Select(test => test.Name));
+        Assert.Equal([version[0] == '3' ? "-trx" : "-result-trx"], listing.About);
         Assert.Equal([["-class-", "X", "-list", "full/json"], ["-assemblyInfo"]], answers.Asked.Select(command => command.Arguments));
+    }
+
+    /// <summary>
+    /// An explicit test, which its listing says from 4.0, would run only where the command asks for those, and where it asks
+    /// for those only, no other would. Nothing is said of one whose listing does not say it.
+    /// </summary>
+    [Theory]
+    [InlineData("", "N.A.Explicit")]
+    [InlineData("-explicit off", "N.A.Explicit")]
+    [InlineData("-explicit on", "")]
+    [InlineData("-explicit ONLY", "N.A.Plain")]
+    public async Task Xunits_own_runner_says_which_explicit_tests_it_would_not_run(string args, string off)
+    {
+        const string Listed = """
+            [{"ID":"1","Class":"N.A","Method":"Explicit","Explicit":true},{"ID":"2","Class":"N.A","Method":"Plain","Explicit":false},
+            {"ID":"3","Class":"N.A","Method":"Unsaid"}]
+            """;
+        var tests = Shards.Tests(
+            _temp.Path,
+            "./suite",
+            _ => ["-trx", "{resultsDir}/r.trx", .. args.Split(' ', StringSplitOptions.RemoveEmptyEntries)],
+            new Answers((_, _) => new ShardAnswer(0, Listed, string.Empty)),
+            "-class");
+        var listing = (await new XunitShards().ListAsync(tests, TestContext.Current.CancellationToken))!;
+
+        Assert.Equal(off, string.Join(' ', Assert.Single(listing.Units).Tests.Where(test => test.Off).Select(test => test.Name)));
     }
 
     /// <summary>
@@ -608,7 +989,10 @@ public sealed class DotnetShardsTests : IDisposable
             File.ReadAllLines(run.Given));
     }
 
-    /// <summary>On the platform's command line it lists and is given its tests as any of the platform's applications is, and needs no exit code ignored.</summary>
+    /// <summary>
+    /// On the platform's command line it lists and is given its tests as any of the platform's applications is, and passes
+    /// over the code one exits with whose tests are all skipped, which earlier platforms do.
+    /// </summary>
     [Fact]
     public async Task Xunits_executable_on_the_platform_is_given_ids()
     {
@@ -624,7 +1008,7 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(["--filter-not-class", "X", "--results-directory", tests.Results, "--list-tests", "json"], answers.Asked[0].Arguments);
         Assert.Equal(["--filter-not-class", "X", "--results-directory", run.Results, "@" + run.Given, "--report-xunit-trx"], run.Command.Arguments);
         Assert.Equal(["--filter-uid", .. listing.Units[0].Tests.Select(test => test.Given)], File.ReadAllLines(run.Given));
-        Assert.Empty(run.Command.Environment);
+        Assert.Equal(new Dictionary<string, string> { ["TESTINGPLATFORM_EXITCODE_IGNORE"] = "8" }, run.Command.Environment);
     }
 
     /// <summary>What would break its shards is refused by name before anything is built, on either of its command lines.</summary>
@@ -663,15 +1047,46 @@ public sealed class DotnetShardsTests : IDisposable
             results => ["test", .. more.Select(argument => argument == "RESULTS" ? results : argument)],
             answers);
 
-    /// <summary>VSTest's two answers: what it would run, and the names it writes to the file it is given.</summary>
-    private static Answers Vstest(string listed, string names, int exit = 0, int named = 0) => Vstest(listed, _ => names, exit, named);
-
-    /// <summary>The same, the names those of the assemblies it is asked about.</summary>
-    private static Answers Vstest(string listed, Func<TestCommand, string> names, int exit = 0, int named = 0)
+    /// <summary>
+    /// VSTest's answers: what it would run - with, beside the file the listing names, what each project says of its
+    /// assembly, as the target in that file writes it - and the names it writes of the assembly it is asked about.
+    /// </summary>
+    /// <param name="listed">What <c>dotnet test</c> lists.</param>
+    /// <param name="names">The names it writes of an assembly.</param>
+    /// <param name="exit">What <c>dotnet test</c> exits with.</param>
+    /// <param name="named">What it exits with where it is asked for names, writing none, where that is not 0.</param>
+    /// <param name="says">What an assembly's project says of it but its path and its framework; null where it says nothing.</param>
+    /// <param name="also">An assembly a project says that <paramref name="listed"/> does not name.</param>
+    /// <param name="shown">What it shows of an assembly it named no test of; null where it fails to.</param>
+    private static Answers Vstest(
+        string listed,
+        Func<string, string> names,
+        int exit = 0,
+        int named = 0,
+        Func<string, string?>? says = null,
+        string? also = null,
+        string? shown = "")
         => new((command, _) =>
         {
+            const string Run = "Test run for ";
+            const string Target = "--ListTestsTargetPath:";
+
             if (command.Arguments[0] == "test")
             {
+                var beside = Path.GetDirectoryName(command.Environment[VstestAssembly.Variable])!;
+                var run = listed.Split('\n').Where(line => line.StartsWith(Run, StringComparison.Ordinal)).Concat(also is null ? [] : [$"{Run}{also} (x)"]);
+
+                foreach (var (at, line) in run.Index())
+                {
+                    var framework = line.LastIndexOf(" (", StringComparison.Ordinal);
+                    var assembly = line[Run.Length..framework];
+
+                    if ((says is null ? "filter=\n" : says(assembly)) is { } said)
+                    {
+                        File.WriteAllText(Path.Combine(beside, $"{at}.assembly"), $"path={assembly}\nframework={line[(framework + 2)..^1]}\n{said}");
+                    }
+                }
+
                 return new ShardAnswer(exit, listed, string.Empty);
             }
 
@@ -680,9 +1095,22 @@ public sealed class DotnetShardsTests : IDisposable
                 return new ShardAnswer(named, string.Empty, "no such file");
             }
 
-            File.WriteAllText(command.Arguments.Single(argument => argument.StartsWith("--ListTestsTargetPath:", StringComparison.Ordinal))["--ListTestsTargetPath:".Length..], names(command));
-            return new ShardAnswer(0, string.Empty, string.Empty);
+            if (command.Arguments.SingleOrDefault(argument => argument.StartsWith(Target, StringComparison.Ordinal)) is { } target)
+            {
+                File.WriteAllText(target[Target.Length..], names(command.Arguments[1]));
+                return new ShardAnswer(0, string.Empty, string.Empty);
+            }
+
+            Assert.Contains("--ListTests", command.Arguments);
+            return shown is null ? new ShardAnswer(1, string.Empty, "no such framework") : new ShardAnswer(0, shown, string.Empty);
         });
+
+    /// <summary>The line <c>dotnet test</c> says the first application, and how many tests of it, on.</summary>
+    private static string Discovered(int tests) => $"Discovered {tests} tests in assembly - {Work}\\T\\release\\T.dll (net10.0|x64)\n";
+
+    /// <summary>A test as the platform lists it, of a class in namespace <c>N</c>.</summary>
+    private static string Test(string id, string type, string method)
+        => $$$"""{"uid":"{{{id}}}","displayName":"shown","type":{"namespace":"N","typeName":"{{{type}}}","methodName":"{{{method}}}"}}""";
 
     /// <summary>The platform's answers: the applications it would run, and what each says of itself.</summary>
     private static Answers Platform(string listed, string? only = null, string? json = null, string help = "    --report-xunit-trx\n    --report-xunit-trx-filename\n")
@@ -703,7 +1131,7 @@ public sealed class DotnetShardsTests : IDisposable
     /// <summary>An application whose platform cannot list as JSON: what it refuses it with, its own listing, and its runner's.</summary>
     private static Answers Older(string listed, string own)
         => new((command, _) => command.Arguments[0] == "test"
-            ? new ShardAnswer(0, $"Discovered 1 tests in assembly - {Work}\\T\\release\\T.dll (net10.0|x64)\n", string.Empty)
+            ? new ShardAnswer(0, Discovered(listed.Split("found ") is [_, var found, ..] ? int.Parse(found.Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture) : 0), string.Empty)
             : command.Arguments.Contains("json") ? new ShardAnswer(5, ShardFixtures.Text("testing-platform", "version-1-refuses-json.txt"), string.Empty)
             : command.Arguments.Contains("-automated") ? new ShardAnswer(0, own, string.Empty)
             : command.Arguments.Contains("--help") ? new ShardAnswer(0, "    --report-xunit-trx\n", string.Empty)
@@ -715,7 +1143,7 @@ public sealed class DotnetShardsTests : IDisposable
             TestContext.Current.CancellationToken);
 
     private static IReadOnlyList<ShardRun> Give(ITestShardStrategy strategy, SplitTests tests, params TestUnit[] units)
-        => strategy.Give(tests, new TestListing(units), units, Shards.Next(tests));
+        => strategy.Give(tests, new TestListing(units, "--filter-uid"), units, Shards.Next(tests));
 
     private static TestUnit Unit(string name, params string[] tests) => new(name, [.. tests.Select(test => new ListedTest(test, test))]);
 

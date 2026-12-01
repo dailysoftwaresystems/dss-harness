@@ -10,7 +10,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="Name">The workflow's name, as <c>workflows</c> in <c>config.json</c> declares it.</param>
 /// <param name="Description">What the workflow is for, in the definition's own words.</param>
 /// <param name="MaxReasoningAgents">Reasoning agents the run may have at once, where the file says.</param>
-/// <param name="MaxParallelProcesses">Steps that run legs the run may have at once, where the file says.</param>
+/// <param name="MaxParallelProcesses">
+/// Processes the steps of the run that run legs may have at once (<see cref="FlowStepRun.Processes"/>), where the file says.
+/// </param>
 /// <param name="MaxOpenAgents">Agents with a worktree the run may have open at once, where the file says.</param>
 /// <param name="MaxRetries">
 /// Retries an incomplete step is given, and a reasoning step whose agent failed, on each model it may use, where the file
@@ -63,6 +65,9 @@ public sealed record WorkflowDefinition(
     FlowAmend? Amend = null,
     IReadOnlyDictionary<string, string>? Texts = null)
 {
+    /// <summary>The processes the steps of a run that run legs may have at once where the file says nothing (<c>maxParallelProcesses</c>).</summary>
+    public const int DefaultParallelProcesses = 1;
+
     /// <summary>The most step instances a run may have where the file says nothing (<c>maxInstances</c>).</summary>
     public const int DefaultMaxInstances = 5_000;
 
@@ -415,7 +420,9 @@ public sealed record WorkflowOutput(
 /// </summary>
 /// <param name="Budget">What the used workflow's own budget says - carried, never applied: the run's budget counts its steps' spend.</param>
 /// <param name="MaxReasoningAgents">Reasoning agents its steps may have at once, where the file says.</param>
-/// <param name="MaxParallelProcesses">Steps running legs its steps may have at once, where the file says.</param>
+/// <param name="MaxParallelProcesses">
+/// Processes those of its steps that run legs may have at once (<see cref="FlowStepRun.Processes"/>), where the file says.
+/// </param>
 /// <param name="MaxOpenAgents">Agents with a worktree its steps may have open at once, where the file says.</param>
 /// <param name="MaxRetries">Retries its steps fall back to where they say none.</param>
 /// <param name="BackoffSeconds">The seconds its steps wait before another try, doubling.</param>
@@ -657,6 +664,22 @@ public sealed record FlowUse(
     }
 
     /// <summary>
+    /// The parallel processes the step at <paramref name="path"/> counts against: the <c>maxParallelProcesses</c> of the
+    /// use that governs it where one declares it (<see cref="Governing"/>), else the run's own, and
+    /// <see cref="WorkflowDefinition.DefaultParallelProcesses"/> where neither says.
+    /// </summary>
+    /// <param name="definition">The resolved definition the run holds.</param>
+    /// <param name="path">The step's declaration path.</param>
+    public static int ParallelProcessesOf(WorkflowDefinition definition, string path)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+
+        return Governing(definition, path, FlowUseKey.MaxParallelProcesses)?.Own.MaxParallelProcesses
+            ?? definition.MaxParallelProcesses
+            ?? WorkflowDefinition.DefaultParallelProcesses;
+    }
+
+    /// <summary>
     /// The priority the legs of the step at <paramref name="path"/> ask the machine's dispatch queue at: the
     /// <c>priority</c> of the use that governs it where one declares it (<see cref="Governing"/>), else the run's own, and
     /// the least a run has where neither says - the one rule every leg step's request reads.
@@ -695,7 +718,7 @@ public enum FlowUseKey
     /// <summary><c>maxReasoningAgents</c>: the reasoning agents its steps may have at once.</summary>
     MaxReasoningAgents,
 
-    /// <summary><c>maxParallelProcesses</c>: the steps running legs its steps may have at once.</summary>
+    /// <summary><c>maxParallelProcesses</c>: the processes those of its steps that run legs may have at once.</summary>
     MaxParallelProcesses,
 
     /// <summary><c>maxOpenAgents</c>: the agents with a worktree its steps may have open at once.</summary>

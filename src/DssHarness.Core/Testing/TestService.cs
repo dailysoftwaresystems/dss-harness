@@ -147,6 +147,9 @@ public sealed record TestRequest
     /// <summary>Asks the leg's machine to take each shard (<see cref="LegWork.AdmitUnit"/>).</summary>
     public Func<UnitAdmission, CancellationToken, Task<Admission?>> AdmitUnit { get; init; } = (_, _) => Task.FromResult<Admission?>(null);
 
+    /// <summary>How its machine's memory holds back a shard beside another (<see cref="LegWork.Memory"/>).</summary>
+    public UnitMemory? Memory { get; init; }
+
     /// <summary>Says what the leg is doing now.</summary>
     public Action<string> Progress { get; init; } = _ => { };
 
@@ -228,7 +231,8 @@ public interface ITestService
 /// code with no witness, a tree edited underneath the run, and another process in the same build
 /// directory. None of them is an escape hatch, and the most fundamental of them decides. Tests in shards
 /// (<see cref="ShardedTests"/>) are one run like any other: one tree held still and one directory watched from before they
-/// are listed until the last shard ends, and one verdict, the worst any shard reached.
+/// are listed until the last shard ends, and one verdict, what their shards come to together
+/// (<see cref="ShardRan.Together"/>).
 /// </remarks>
 /// <param name="phaseRunner">Runs the tests.</param>
 /// <param name="inputFingerprint">Watches the files they read.</param>
@@ -237,6 +241,7 @@ public interface ITestService
 /// <param name="gitClient">Names the files git tracks.</param>
 /// <param name="output">Says what a reader of the verdict must know beside it.</param>
 /// <param name="strategies">How each runner's tests are split; every one of this build where left out.</param>
+/// <param name="time">Says when each shard's processes start; the system's where left out.</param>
 public sealed class TestService(
     PhaseRunner phaseRunner,
     InputFingerprint inputFingerprint,
@@ -244,7 +249,8 @@ public sealed class TestService(
     IFileSystem fileSystem,
     IGitClient gitClient,
     IHarnessOutput output,
-    IReadOnlyList<ITestShardStrategy>? strategies = null) : ITestService
+    IReadOnlyList<ITestShardStrategy>? strategies = null,
+    TimeProvider? time = null) : ITestService
 {
     /// <summary>The command this service reports under.</summary>
     public const string CommandName = "test";
@@ -332,6 +338,7 @@ public sealed class TestService(
     private readonly IGitClient _gitClient = gitClient;
     private readonly IHarnessOutput _output = output;
     private readonly IReadOnlyList<ITestShardStrategy> _strategies = strategies ?? TestShardStrategies.All;
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
 
     /// <inheritdoc/>
     public async Task<TestLegResult> RunAsync(
@@ -407,10 +414,11 @@ public sealed class TestService(
         LegShards? split = null;
         IReadOnlyList<ShardRan> shards = [];
         IReadOnlyList<TestProcess> processes;
+        TimeSpan took;
 
         if (sharded is { } tests)
         {
-            (split, shards) = await new ShardedTests(_phaseRunner, _fileSystem)
+            (split, shards, took) = await new ShardedTests(_phaseRunner, _fileSystem, _time)
                 .RunAsync(
                     new ShardedLeg
                     {
@@ -426,6 +434,7 @@ public sealed class TestService(
                         Verdict = Explained,
                         Turns = request.Turns,
                         Admit = request.AdmitUnit,
+                        Memory = request.Memory,
                         Progress = request.Progress,
                         Costs = new TestCosts(_fileSystem, _output, TestCosts.PathFor(request.RunDirectory)),
                     },
@@ -440,6 +449,7 @@ public sealed class TestService(
             TestResults.MakeEmpty(_fileSystem, paths.ResultsDirectory!);
 
             processes = [new TestProcess(await _phaseRunner.RunAsync(Starts(request.PhaseName, command), cancellationToken).ConfigureAwait(false), paths.ResultsDirectory!)];
+            took = processes[0].Phase.Duration;
         }
 
         var seen = await guards.CloseAsync(cancellationToken).ConfigureAwait(false);
@@ -449,13 +459,14 @@ public sealed class TestService(
         ContentionWarnings.Write(_output, CommandName, request.Leg, contention, config.Contention);
 
         // A shard a bound stopped names the leg's verdict ahead of one that merely failed beside it.
-        var reached = seen.Decide(
-            request.Leg,
-            split is null ? [Explained(processes[0].Phase, command)] : [.. shards.OrderBy(shard => !shard.Stopped).Select(shard => shard.Reached)]);
+        var stoppedFirst = shards.OrderBy(shard => !shard.Stopped).ToList();
+        var tested = split is null ? Explained(processes[0].Phase, command) : ShardRan.Together([.. stoppedFirst.Select(shard => shard.Reached)]);
+        var reached = seen.Decide(request.Leg, [tested]);
+        var decided = reached.Verdict == tested.Verdict && reached.Detail == tested.Detail && reached.Verdict != LegVerdict.Passed;
 
-        // The process that stands for the tests: of a shard that decided the verdict, its own, and else the last that did
+        // The process that stands for the tests: of the shard that decided the verdict, its own, and else the last that did
         // not pass, as a run of one process is its own where it did not.
-        var failing = shards.FirstOrDefault(shard => shard.Reached.Verdict != LegVerdict.Passed && shard.Reached.Verdict == reached.Verdict && shard.Reached.Detail == reached.Detail)?.Standing
+        var failing = (decided ? stoppedFirst.FirstOrDefault(shard => shard.Reached.Verdict == tested.Verdict)?.Standing : null)
             ?? PhaseResult.LastFailing(processes.Select(process => process.Phase));
 
         // Evidence beside the verdict, never part of it: what the invocation named is copied out of the build
@@ -508,9 +519,6 @@ public sealed class TestService(
                 parsers,
                 new DigestTree(request.TreeRoot, working, _fileSystem, config.Worktrees.Root));
         }
-
-        // Every shard beside the others, so the tests took as long as the slowest.
-        var took = split is null ? processes[0].Phase.Duration : TimeSpan.FromSeconds(split.SlowestSeconds);
 
         var entry = new LegEntry
         {

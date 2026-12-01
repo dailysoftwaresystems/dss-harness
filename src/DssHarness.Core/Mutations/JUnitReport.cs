@@ -9,7 +9,9 @@ namespace DssHarness.Core.Mutations;
 
 /// <summary>One case a test binary's report names.</summary>
 /// <param name="Id">Its name as an arm declares it: <c>classname.name</c>, or the name alone where it has no class.</param>
-/// <param name="Ran">Whether it ran: anything but a case the report says was not run, a skipped one included.</param>
+/// <param name="Ran">
+/// Whether it ran: anything but a case whose status is <c>notrun</c> or <c>disabled</c>, a skipped one included.
+/// </param>
 /// <param name="Red">Whether it failed: it holds a failure or an error.</param>
 /// <param name="Time">How long it took, in seconds as the report writes it; null where the report says nothing.</param>
 /// <param name="Message">
@@ -33,8 +35,8 @@ namespace DssHarness.Core.Mutations;
 /// console says the end in (<c>Failed</c>, <c>Timeout</c>, <c>SEGFAULT</c>), which <paramref name="Outcome"/> holds.
 /// </param>
 /// <param name="Skipped">
-/// Whether nothing of its test ran, though <paramref name="Ran"/> may count it: it did not fail, and it holds a
-/// <c>skipped</c>, or its status is <c>notrun</c> or <c>disabled</c>, which is how CTest reports a disabled test.
+/// Whether nothing of its test ran, though <paramref name="Ran"/> counts one that was skipped: it did not fail, and it
+/// did not run or it holds a <c>skipped</c>.
 /// </param>
 public sealed record JUnitCase(
     string Id,
@@ -62,7 +64,8 @@ public sealed record JUnitCase(
 /// <para>
 /// A case is named <c>classname.name</c>, which for GoogleTest is <c>Suite.Case</c>, and <c>Prefix/Suite.Case/0</c> for a
 /// parameterized one; a case with no class is named by its name. It ran unless its <c>status</c> is <c>notrun</c>, which
-/// is how GoogleTest reports a disabled case: a skipped case ran, and was skipped, which a count of cases run includes.
+/// is how GoogleTest reports a disabled case, or <c>disabled</c>, which is how CTest reports a disabled test: a skipped case
+/// ran, and was skipped, which a count of cases run includes, and passed no more than one that did not run.
 /// It is red when it holds a <c>failure</c> or an <c>error</c>. CTest marks a case it ran that failed <c>status="fail"</c>
 /// and says in its failure's <c>message</c> how the test ended, in the words its console says it in - <c>Failed</c>,
 /// <c>Timeout</c>, <c>SEGFAULT</c> and the other ends of a process - so that case's outcome is read from those words
@@ -95,8 +98,9 @@ public sealed class JUnitReport
     /// <summary>How many cases ran, skipped ones included.</summary>
     public int Ran => Cases.Count(@case => @case.Ran);
 
-    /// <summary>The cases that ran, by name.</summary>
-    public IReadOnlySet<string> RanCases => Cases.Where(@case => @case.Ran).Select(@case => @case.Id).ToHashSet(StringComparer.Ordinal);
+    /// <summary>The cases that passed, by name: each ran, and neither failed nor was skipped.</summary>
+    public IReadOnlySet<string> PassedCases
+        => Cases.Where(@case => @case is { Ran: true, Red: false, Skipped: false }).Select(@case => @case.Id).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>The cases that failed, by name, each once, in the order the report names them.</summary>
     public IReadOnlyList<string> Reds => [.. Cases.Where(@case => @case.Red).Select(@case => @case.Id).Distinct(StringComparer.Ordinal)];
@@ -190,20 +194,44 @@ public sealed class JUnitReport
     /// <exception cref="XmlException">The report breaks off, or is no XML from some point on.</exception>
     internal static void CasesOf(XmlReader reader, Action<JUnitCase> each)
     {
-        ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(each);
 
-        while (!reader.EOF)
+        ElementsOf(reader, () => reader.LocalName == "testcase" && reader.NamespaceURI.Length == 0, @case => each(Read(@case)));
+    }
+
+    /// <summary>
+    /// The one reading of a report's elements one at a time: each that <paramref name="wanted"/> takes, from where
+    /// <paramref name="reader"/> stands on, given whole to <paramref name="each"/> as its end is reached, and what it holds
+    /// asked for no more. Nothing past its end is read before, so a report that breaks off right behind an element has
+    /// given it: to read an element in place reads what follows it too, and the break there would lose it.
+    /// </summary>
+    /// <param name="reader">The reader, on the report's root.</param>
+    /// <param name="wanted">Whether the element the reader stands on is one to give.</param>
+    /// <param name="each">Takes each.</param>
+    /// <exception cref="XmlException">The report breaks off, or is no XML from some point on.</exception>
+    internal static void ElementsOf(XmlReader reader, Func<bool> wanted, Action<XElement> each)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        ArgumentNullException.ThrowIfNull(wanted);
+        ArgumentNullException.ThrowIfNull(each);
+
+        do
         {
-            if (reader.NodeType == XmlNodeType.Element && reader.LocalName == "testcase" && reader.NamespaceURI.Length == 0)
+            if (reader.NodeType == XmlNodeType.Element && wanted())
             {
-                each(Read((XElement)XNode.ReadFrom(reader)));
-            }
-            else
-            {
-                reader.Read();
+                XElement element;
+
+                // Closed, it leaves the reader at the element's end.
+                using (var whole = reader.ReadSubtree())
+                {
+                    whole.Read();
+                    element = (XElement)XNode.ReadFrom(whole);
+                }
+
+                each(element);
             }
         }
+        while (reader.Read());
     }
 
     /// <summary>
@@ -229,15 +257,16 @@ public sealed class JUnitReport
     private static JUnitCase Read(XElement @case)
     {
         var failed = @case.Elements().FirstOrDefault(child => child.Name.LocalName is "failure" or "error");
+        var ran = (string?)@case.Attribute("status") is not ("notrun" or "disabled");
 
         if (failed is null)
         {
             return new(
                 Id(@case),
-                !string.Equals((string?)@case.Attribute("status"), "notrun", StringComparison.Ordinal),
+                ran,
                 Red: false,
                 Time: SecondsIn(@case),
-                Skipped: (string?)@case.Attribute("status") is "notrun" or "disabled" || @case.Elements().Any(child => child.Name.LocalName == "skipped"));
+                Skipped: !ran || @case.Elements().Any(child => child.Name.LocalName == "skipped"));
         }
 
         // What the failure said: the runner's own summary of it where it gave one, else the first line of the detail
@@ -262,7 +291,7 @@ public sealed class JUnitReport
 
         return new(
             Id(@case),
-            !string.Equals((string?)@case.Attribute("status"), "notrun", StringComparison.Ordinal),
+            ran,
             Red: true,
             Time: SecondsIn(@case),
             Message: said,

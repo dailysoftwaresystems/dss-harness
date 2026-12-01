@@ -17,11 +17,17 @@ namespace DssHarness.Core.Testing.Shards;
 /// <remarks>
 /// <para>
 /// Measured with the .NET SDKs 10.0.115 and 11.0.100. <c>dotnet test --list-tests</c> shows a test by the name it is shown
-/// by, which may say neither its class nor its method, but says which assemblies it would run; asked of those,
-/// <c>dotnet vstest</c> writes their fully qualified names, a theory's once, and runs none. A directory nothing was built
-/// in makes <c>dotnet test</c> list nothing and exit 0, so a listing that names no assembly is never one of no tests. What
-/// a project sets of its own - a <c>RunSettingsFilePath</c> - reaches the first and not the second, so a second that names
-/// more tests than the first shows is refused.
+/// by, which may say neither its class nor its method, but says which assemblies it would run; asked of one,
+/// <c>dotnet vstest</c> writes its tests' fully qualified names and runs none. A directory nothing was built in makes
+/// <c>dotnet test</c> list nothing and exit 0, so a listing that names no assembly is never one of no tests. Each assembly
+/// is asked by itself, so one of whose tests none is named is known, and with what its own project gives VSTest
+/// (<see cref="VstestAssembly"/>): the filter of a project's settings file and that of the command choose together, in a
+/// listing and in a run.
+/// </para>
+/// <para>
+/// A theory's name is written once for all its rows only where VSTest finds them together: it looks for a name it wrote
+/// already among those of one batch, which ends by how many tests it found and by how long that took. So what it writes of
+/// an assembly is read as a set of names, never counted. Two assemblies that hold a test of one name each run it.
 /// </para>
 /// <para>
 /// <c>FullyQualifiedName=</c> matches a whole name, its nesting, its arguments and letters of any script among it, and
@@ -39,13 +45,12 @@ public sealed class VstestShards : ITestShardStrategy
     private const string Named = "FullyQualifiedName=";
 
     private static readonly string[] Loggers = ["--logger", "-l"];
-    private static readonly string[] Settings = ["--settings", "-s"];
+
+    /// <summary>What a TRX logger is given that says where its report goes: under the results directory, unless it says otherwise.</summary>
+    private static readonly string[] ReportNames = ["LogFileName", "LogFilePrefix"];
 
     /// <summary>The line VSTest says an assembly on, in English as the listing asks for it.</summary>
     private static readonly Regex AssemblyLine = LinearRegex.Compile(@"^Test run for (?<assembly>.+) \((?<framework>[^()]*)\)$");
-
-    /// <summary>A character written as MSBuild carries any: a percent sign and its two hexadecimal digits.</summary>
-    private static readonly Regex Written = LinearRegex.Compile("%[0-9A-Fa-f]{2}");
 
     /// <inheritdoc/>
     public string Runner => "dotnet test on VSTest";
@@ -74,9 +79,16 @@ public sealed class VstestShards : ITestShardStrategy
                 + "project the leg builds";
         }
 
+        var directories = DotnetOptions.Values(own, DotnetOptions.ResultsDirectory);
+
         return !own.Contains(DotnetTest.NoBuild, StringComparer.Ordinal)
             ? DotnetOptions.Builds
-            : DotnetOptions.Values(own, DotnetOptions.ResultsDirectory).Select(results => ShardReports.Apart(tests, results)).FirstOrDefault(problem => problem is not null);
+            : directories.Select(directory => ShardReports.Apart(tests, directory))
+                .Concat(ReportNames
+                    .Select(name => ReportNamed(own, name))
+                    .OfType<string>()
+                    .Select(name => ShardReports.Apart(tests, name, directories.LastOrDefault() ?? tests.Results)))
+                .FirstOrDefault(problem => problem is not null);
     }
 
     /// <inheritdoc/>
@@ -85,66 +97,32 @@ public sealed class VstestShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(tests);
 
         var (own, after) = DotnetOptions.Parts(tests.Command.Arguments);
+        var (assemblies, shown) = await AssembliesAsync(tests, cancellationToken).ConfigureAwait(false);
 
-        var answer = await tests
-            .Ask(DotnetOptions.InEnglish(tests.Command with { Arguments = DotnetOptions.Added(tests.Command.Arguments, List) }), cancellationToken)
-            .ConfigureAwait(false);
+        DotnetOptions.RefuseOneReportOf(ReportNamed(own, ReportNames[0]), assemblies.Count);
 
-        if (answer.ExitCode != 0)
-        {
-            throw Unlisted($"dotnet test {List} failed: {answer.Said}");
-        }
-
-        var lines = LineEnds.Lines(answer.Output);
-        var assemblies = lines
-            .Select(line => AssemblyLine.Match(line))
-            .Where(line => line.Success)
-            .Select(line => (Path: line.Groups["assembly"].Value, Framework: line.Groups["framework"].Value))
-            .Distinct()
-            .ToList();
-        var shown = lines.Count(line => line.StartsWith("    ", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(line));
-
-        if (assemblies.Count == 0)
-        {
-            throw Unlisted($"dotnet test {List} named no test assembly, so nothing says the leg's build is there");
-        }
-
-        DotnetOptions.RefuseOneReportOf(
-            DotnetOptions.Values(own, Loggers).LastOrDefault(IsTrx)?.Split(';')
-                .Select(part => part.Split('=', 2))
-                .FirstOrDefault(part => part is [var key, _] && string.Equals(key.Trim(), "LogFileName", StringComparison.OrdinalIgnoreCase))?[1],
-            assemblies.Count);
-
-        var names = new List<string>();
-        var asked = 0;
-
-        // Each framework's apart: VSTest runs one at a time, and passes over an assembly of another. As many of its
-        // assemblies at once as one command line holds.
-        foreach (var framework in assemblies.GroupBy(assembly => assembly.Framework, assembly => assembly.Path))
-        {
-            var divided = GivenText.Divide(framework, path => path.Length + 3, 0, out var tooLong)
-                ?? throw Unlisted($"the path of '{tooLong}' is longer than a command line holds");
-
-            foreach (var run in divided)
-            {
-                names.AddRange(await NamesAsync(tests, run, own, after, $"names-{++asked}.txt", cancellationToken).ConfigureAwait(false));
-            }
-        }
-
-        if (names.Count == 0 && shown > 0)
-        {
-            throw Unlisted($"dotnet vstest named none of the {ReportText.Counted(shown, "test")} dotnet test lists");
-        }
-
-        if (names.Count > shown)
+        if (DotnetOptions.Values(own, Filter).Count == 0 && assemblies.FirstOrDefault(assembly => assembly.Filter is not null) is { } filtered)
         {
             throw Unlisted(
-                $"dotnet test would run {ReportText.Counted(shown, "test")}, and dotnet vstest named {names.Count.ToString(CultureInfo.InvariantCulture)}: "
-                + "a project sets what chooses its tests - a RunSettingsFilePath, say - where the listing does not read it. Give it in the "
-                + "invocation, as a filter or with --settings");
+                $"the project of '{filtered.File}' chooses its tests by a VSTestTestCaseFilter of its own, '{filtered.Filter}', whose place "
+                + "the filter each shard is given takes. Give it in the invocation instead, as a filter");
         }
 
-        return new TestListing(UnitsOf(names));
+        var listed = new List<(string Class, ListedTest Test)>();
+
+        foreach (var (at, assembly) in assemblies.Index())
+        {
+            var names = await NamesAsync(tests, assembly, after, Path.Combine(VstestAssembly.DirectoryOf(tests), $"names-{at + 1}.txt"), cancellationToken).ConfigureAwait(false);
+
+            listed.AddRange(names.Select(name => (ClassOf(name), new ListedTest(name, name))));
+        }
+
+        // Each name it wrote is a row or more of what dotnet test shows.
+        return listed.Count <= shown
+            ? new TestListing(DotnetClasses.Of(listed))
+            : throw Unlisted(
+                $"dotnet test would run {ReportText.Counted(shown, "test")}, and dotnet vstest named {listed.Count.ToString(CultureInfo.InvariantCulture)}: "
+                + "what chooses a project's tests reaches one of them alone. Give it in the invocation, as a filter or with --settings");
     }
 
     /// <inheritdoc/>
@@ -166,9 +144,9 @@ public sealed class VstestShards : ITestShardStrategy
 
         var runs = GivenText.Divide(names, name => name.Length + 1, begins.Length + ends.Length, out var tooLong)
             ?? throw new HarnessException(
-                HarnessExit.Refused,
+                HarnessExit.CommandFailed,
                 $"A command line does not hold '{tooLong}' beside the filter the leg's tests are chosen by, so dotnet test cannot be given "
-                + "it. Nothing of its tests was run. Choose them by a shorter filter.");
+                + "it. No test was run. Choose them by a shorter filter.");
 
         return [.. runs.Select(run => Reported(next(), begins + string.Join('|', run) + ends))];
     }
@@ -218,58 +196,100 @@ public sealed class VstestShards : ITestShardStrategy
         return last > 0 ? name[..last] : name;
     }
 
-    /// <summary>The fully qualified names of what the command chooses of <paramref name="assemblies"/>.</summary>
+    /// <summary>
+    /// The assemblies <c>dotnet test</c> would run, each with what its project gives VSTest, and how many tests it shows of
+    /// them all: refused where what it says it runs and what the projects say are not the same assemblies.
+    /// </summary>
+    private static async Task<(IReadOnlyList<VstestAssembly> Assemblies, int Shown)> AssembliesAsync(SplitTests tests, CancellationToken cancellationToken)
+    {
+        var listing = DotnetOptions.InEnglish(tests.Command with { Arguments = DotnetOptions.Added(tests.Command.Arguments, List) });
+        var answer = await tests.Ask(VstestAssembly.Asking(tests, listing), cancellationToken).ConfigureAwait(false);
+
+        if (answer.ExitCode != 0)
+        {
+            throw Unlisted($"dotnet test {List} failed: {answer.Said}");
+        }
+
+        var lines = LineEnds.Lines(answer.Output);
+        var run = lines
+            .Select(line => AssemblyLine.Match(line))
+            .Where(line => line.Success)
+            .Select(line => (File: line.Groups["assembly"].Value, Framework: line.Groups["framework"].Value))
+            .ToHashSet();
+
+        if (run.Count == 0)
+        {
+            throw Unlisted($"dotnet test {List} named no test assembly, so nothing says the leg's build is there");
+        }
+
+        var assemblies = VstestAssembly.Said(tests);
+
+        if (assemblies.FirstOrDefault(assembly => !run.Contains((assembly.File, assembly.Framework))) is { } unrun)
+        {
+            throw Unlisted($"dotnet test {List} did not say it runs '{unrun.File}' ({unrun.Framework}), which its project gives VSTest");
+        }
+
+        run.ExceptWith(assemblies.Select(assembly => (assembly.File, assembly.Framework)));
+
+        if (run.Count > 0)
+        {
+            var (file, framework) = run.MinBy(assembly => assembly.File, StringComparer.Ordinal);
+
+            throw Unlisted(
+                $"dotnet test {List} says it runs '{file}' ({framework}), and its project did not say what it gives VSTest, so its tests "
+                + $"could not be listed as they would run: the listing asks it by {VstestAssembly.Variable}, which something sets "
+                + "instead. Have what sets it import the file it named before");
+        }
+
+        return (assemblies, lines.Count(IsTest));
+    }
+
+    /// <summary>
+    /// The fully qualified names of what is chosen of <paramref name="assembly"/>, each once, by what VSTest writes to
+    /// <paramref name="written"/>. It writes none only where it shows none as well.
+    /// </summary>
     private static async Task<IReadOnlyList<string>> NamesAsync(
         SplitTests tests,
-        IReadOnlyList<string> assemblies,
-        IReadOnlyList<string> own,
+        VstestAssembly assembly,
         IReadOnlyList<string> after,
-        string file,
+        string written,
         CancellationToken cancellationToken)
     {
-        var written = Path.Combine(tests.Results, file);
-
-        // What chooses them, as this asks for it: the filter as MSBuild would have handed it on.
-        IReadOnlyList<string> arguments =
-        [
-            "vstest",
-            .. assemblies,
-            "--ListFullyQualifiedTests",
-            $"--ListTestsTargetPath:{written}",
-            .. DotnetOptions.Values(own, Filter).TakeLast(1).Select(filter => $"--TestCaseFilter:{Read(filter)}"),
-            .. DotnetOptions.Values(own, Settings).TakeLast(1).Select(settings => $"--Settings:{settings}"),
-            .. DotnetOptions.Values(own, "--test-adapter-path").Select(adapters => $"--TestAdapterPath:{adapters}"),
-            .. after.Count > 0 ? [DotnetOptions.Ends, .. after] : Array.Empty<string>(),
-        ];
-        var answer = await tests.Ask(tests.Command with { Arguments = arguments }, cancellationToken).ConfigureAwait(false);
+        var answer = await AskAsync("--ListFullyQualifiedTests", $"--ListTestsTargetPath:{written}").ConfigureAwait(false);
 
         if (answer.ExitCode != 0 || !tests.Files.FileExists(written))
         {
-            throw Unlisted($"dotnet vstest could not name the tests of {string.Join(", ", assemblies)}: {answer.Said}");
+            throw Unlisted($"dotnet vstest could not name the tests of '{assembly.File}': {answer.Said}");
         }
 
-        return [.. LineEnds.Lines(tests.Files.ReadAllText(written)).Where(line => line.Length > 0)];
+        IReadOnlyList<string> names = [.. LineEnds.Lines(tests.Files.ReadAllText(written)).Where(line => line.Length > 0).Distinct(StringComparer.Ordinal)];
+
+        if (names.Count > 0)
+        {
+            return names;
+        }
+
+        var shown = await AskAsync("--ListTests").ConfigureAwait(false);
+        var count = LineEnds.Lines(shown.Output).Count(IsTest);
+
+        return (shown.ExitCode, count) == (0, 0)
+            ? names
+            : throw Unlisted(
+                $"dotnet vstest named no test of '{assembly.File}', and "
+                + (count > 0 ? $"shows {ReportText.Counted(count, "test")} of it" : $"could not show that it has none: {shown.Said}"));
+
+        Task<ShardAnswer> AskAsync(params IReadOnlyList<string> asked)
+        {
+            IReadOnlyList<string> settings = after.Count > 0 ? [DotnetOptions.Ends, .. after] : [];
+
+            return tests.Ask(DotnetOptions.InEnglish(tests.Command with { Arguments = ["vstest", .. assembly.Given(), .. asked, .. settings] }), cancellationToken);
+        }
     }
+
+    /// <summary>Whether <paramref name="line"/> of a listing is a test, as VSTest shows one.</summary>
+    private static bool IsTest(string line) => line.StartsWith("    ", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(line);
 
     private static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"{why}. No test was run.");
-
-    /// <summary>A unit for each class, over every assembly it is in; those that differ by case alone are dealt as one.</summary>
-    private static IReadOnlyList<TestUnit> UnitsOf(IReadOnlyList<string> names)
-    {
-        var classes = names.GroupBy(ClassOf, StringComparer.Ordinal).ToList();
-        var alike = classes
-            .GroupBy(named => named.Key, StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.Skip(1).Any())
-            .ToDictionary(group => group.Key, group => group.First().Key, StringComparer.OrdinalIgnoreCase);
-
-        return
-        [
-            .. classes.Select(named => new TestUnit(named.Key, [.. named.Select(name => new ListedTest(name, name))])
-            {
-                Together = alike.GetValueOrDefault(named.Key),
-            }),
-        ];
-    }
 
     /// <summary><paramref name="run"/> with its filter, reporting each test into its own results directory.</summary>
     private static ShardRun Reported(ShardRun run, string filter)
@@ -294,6 +314,12 @@ public sealed class VstestShards : ITestShardStrategy
 
     /// <summary>Whether a logger is the one that writes a TRX.</summary>
     private static bool IsTrx(string logger) => string.Equals(logger.Split(';')[0].Trim(), Trx, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>What the TRX logger that writes - the last, where there are several - is given as <paramref name="name"/>, where it is.</summary>
+    private static string? ReportNamed(IReadOnlyList<string> own, string name)
+        => DotnetOptions.Values(own, Loggers).LastOrDefault(IsTrx)?.Split(';')
+            .Select(part => part.Split('=', 2))
+            .FirstOrDefault(part => part is [var key, _] && string.Equals(key.Trim(), name, StringComparison.OrdinalIgnoreCase))?[1];
 
     /// <summary>
     /// <paramref name="name"/> as a filter's value that is read as itself: what VSTest reads specially after a <c>\</c>, and
@@ -321,8 +347,4 @@ public sealed class VstestShards : ITestShardStrategy
 
         return escaped.ToString();
     }
-
-    /// <summary><paramref name="filter"/> as MSBuild reads it.</summary>
-    private static string Read(string filter)
-        => Written.Replace(filter, written => ((char)int.Parse(written.ValueSpan[1..], NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToString());
 }

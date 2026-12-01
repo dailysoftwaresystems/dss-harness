@@ -2634,6 +2634,68 @@ public sealed class ContainExecTests
     }
 
     /// <summary>
+    /// What isolates a child may give it a console of its own, so one asked to write in UTF-8 has its console made so
+    /// inside: on Windows the step that does it is what the mechanism starts, and starts the program in its turn, whose
+    /// words, output and exit code are its own. Elsewhere, and where it is not asked for, the mechanism starts the program.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnIsolatedChildAskedForIt_HasItsConsoleMadeUtf8Inside(bool asked)
+    {
+        var mechanism = new PassThroughMechanism();
+        var child = ByItsPath("print-code-page");
+        var result = await ContainingRunner()
+            .RunAsync(
+                child with { Contained = true, Utf8Console = asked, Isolation = new ProcessIsolation(mechanism, IsolationProfile.Nothing) },
+                TestContext.Current.CancellationToken)
+            .WaitAsync(LongBound, TestContext.Current.CancellationToken);
+        var started = Assert.Single(mechanism.Commands);
+
+        string[] step = asked && OperatingSystem.IsWindows() ? [CliRunner.CliProgram, ContainExec.CommandName, ContainExec.Utf8Option, ContainExec.Separator] : [];
+
+        Assert.Equal([.. step, child.FileName, .. child.Arguments], started);
+        Assert.Equal(0, result.ExitCode);
+
+        if (asked)
+        {
+            Assert.Equal("65001\n", result.StandardOutput);
+        }
+    }
+
+    /// <summary>
+    /// The step asked for a UTF-8 console alone has no channel: it ends with the program's own code, and what it refuses,
+    /// or cannot do, it says whole on its error stream, with its own.
+    /// </summary>
+    [Fact]
+    public async Task TheStepForTheConsoleAlone_EndsAsTheProgram_OrSaysWhyItDidNotStartIt()
+    {
+        string[] step = [ContainExec.CommandName, ContainExec.Utf8Option, ContainExec.Separator];
+        var named = await CliRunner.RunAsync([.. step, "dotnet", "--version"], TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (ContainExec.Failed, $"contain-exec was given 'dotnet', which is no whole path; the process runner names every program by its whole path.{Environment.NewLine}"),
+            (named.ExitCode, named.StandardError));
+
+        using var temp = new TempDirectory();
+        var missing = temp.Combine("missing.exe");
+        var unstarted = await CliRunner.RunAsync([.. step, missing], TestContext.Current.CancellationToken);
+
+        Assert.Equal(ContainExec.Failed, unstarted.ExitCode);
+        Assert.StartsWith(
+            OperatingSystem.IsWindows() ? $"contain-exec could not start '{missing}': " : "contain-exec was asked for a UTF-8 console alone, which only Windows' programs need.",
+            unstarted.StandardError,
+            StringComparison.Ordinal);
+
+        if (OperatingSystem.IsWindows())
+        {
+            var ran = await CliRunner.RunAsync([.. step, Environment.GetEnvironmentVariable("ComSpec")!, "/d", "/c", "exit 7"], TestContext.Current.CancellationToken);
+
+            Assert.Equal((7, string.Empty), (ran.ExitCode, ran.StandardError));
+        }
+    }
+
+    /// <summary>
     /// The step itself refuses a command line it cannot run, each refusal said whole on its error
     /// stream: no program after '--' is a usage error, and both levels at once, a job with no name,
     /// no channel to say the start on or no starter that listens on it end with the step's own code. The root help does not list

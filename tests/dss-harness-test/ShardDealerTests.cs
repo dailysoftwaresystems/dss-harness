@@ -28,6 +28,45 @@ public sealed class ShardDealerTests
         Assert.Equal("unit03", ShardDealer.Deal(units, shards: 5)[0][0].Name);
     }
 
+    /// <summary>
+    /// A name listed more than once counts once, so a theory one listing has more rows of than another - VSTest writes its
+    /// name again for each batch it finds, and a batch ends by time - changes no shard. Counted by its rows, 't' would be
+    /// dealt first, and 'a' to the second shard: run by one machine, the first of the shards dealt so and, by another, the
+    /// second of those dealt here would leave 'a' in neither, and both would pass.
+    /// </summary>
+    [Fact]
+    public void A_name_listed_more_than_once_changes_no_shard()
+    {
+        Assert.Equal([["a", "t"], ["b"]], Names(ShardDealer.Deal(Listed(1), shards: 2)));
+        Assert.Equal([["a", "t"], ["b"]], Names(ShardDealer.Deal(Listed(5), shards: 2)));
+        Assert.Equal(ShardDealer.FingerprintOf(Listed(1)), ShardDealer.FingerprintOf(Listed(5)));
+
+        static IReadOnlyList<TestUnit> Listed(int rows)
+            => [new TestUnit("t", [.. Enumerable.Range(0, rows).Select(row => new ListedTest("t.theory", $"{row}"))]), Unit("a", 2), Unit("b", 2)];
+    }
+
+    /// <summary>
+    /// What units are dealt from is said alike by every machine that listed the same ones, in whatever order: 16
+    /// characters, which any other unit, name, or choice of what is dealt as one changes.
+    /// </summary>
+    [Fact]
+    public void What_units_are_dealt_from_is_said_alike_wherever_they_are_the_same()
+    {
+        List<TestUnit> units = [Unit("a", 2), Unit("b", 1)];
+
+        Assert.Equal("a77a30f87849f711", ShardDealer.FingerprintOf(units));
+        Assert.Equal("a77a30f87849f711", ShardDealer.FingerprintOf([Unit("b", 1), new TestUnit("a", [.. units[0].Tests.Reverse()])]));
+        Assert.Equal(
+            4,
+            new IReadOnlyList<TestUnit>[]
+            {
+                units,
+                [Unit("a", 2), Unit("b", 2)],
+                [Unit("a", 2), Unit("b", 1), Unit("c", 0)],
+                [Unit("a", 2) with { Together = "db" }, Unit("b", 1) with { Together = "db" }],
+            }.Select(ShardDealer.FingerprintOf).Distinct().Count());
+    }
+
     /// <summary>A unit the leg timed weighs what it took, however few tests it holds.</summary>
     [Fact]
     public void A_measured_unit_weighs_what_it_took()
@@ -39,7 +78,7 @@ public sealed class ShardDealerTests
     }
 
     /// <summary>
-    /// A unit never timed weighs its tests and one more at the seconds the timed ones took for each of theirs, so a new
+    /// A unit never timed weighs its tests' names and one more at the seconds the timed ones took for each of theirs, so a new
     /// unit is neither the heaviest nor the lightest by the scale it is counted on.
     /// </summary>
     [Fact]

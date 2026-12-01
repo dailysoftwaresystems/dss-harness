@@ -680,8 +680,8 @@ public sealed record FlowStepPart(
 /// digest.
 /// </param>
 /// <param name="Shards">
-/// Each shard its tests ran in, in order, with its time: its test phase took as long as the slowest of them. Null where
-/// they were not split.
+/// Each shard its tests ran in, in order, with its time: its test phase took as long as at least one of them ran. Null
+/// where they were not split.
 /// </param>
 public sealed record FlowStepLeg(
     string Leg,

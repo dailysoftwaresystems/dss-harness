@@ -78,6 +78,9 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
     /// </summary>
     public bool LoginShellLeavesALineOpen { get; set; }
 
+    /// <summary>What a command waits for before it answers, as one still at work on its host does; by default, nothing.</summary>
+    public Func<HostCommand, Task> AtWork { get; init; } = _ => Task.CompletedTask;
+
     /// <summary>What the ssh shell probe answers; by default a shell that is not cmd.</summary>
     public ProcessResult ShellProbe { get; set; } = HostResults.Ok("%COMSPEC% %COMSPEC%\n");
 
@@ -138,7 +141,7 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
     public HostCommand Single(params string[] leadingArguments)
         => Assert.Single(Calls, call => call.Command.Arguments.Take(leadingArguments.Length).SequenceEqual(leadingArguments)).Command;
 
-    public Task<ProcessResult> RunAsync(HostConnection connection, HostCommand command, CancellationToken cancellationToken = default)
+    public async Task<ProcessResult> RunAsync(HostConnection connection, HostCommand command, CancellationToken cancellationToken = default)
     {
         lock (_calls)
         {
@@ -171,7 +174,9 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
             Mark(command, glued);
         }
 
-        return Task.FromResult(respond(connection, command));
+        await AtWork(command);
+
+        return respond(connection, command);
     }
 
     /// <summary>Writes the agent's start marker on both streams, where the command carries a request with a nonce.</summary>

@@ -283,6 +283,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         var bound = request.Bound && !request.Contained && windows;
         var utf8 = request.Utf8Console && windows;
         var throughStep = request.Contained || (apart && !windows) || bound || utf8 || request.Isolation is not null;
+        var self = throughStep ? Self() : default;
 
         // A child that leads a group of the step's making, on Linux and macOS: stopped by its group as well as its tree,
         // and its record kept while anything is left in the group.
@@ -296,11 +297,17 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             throw StartFailure(request.FileName, resolved, new Win32Exception(ErrorFileNotFound), request.WorkingDirectory);
         }
 
+        // What isolates a child may give it a console of its own, which nothing outside can change: the step that makes it
+        // UTF-8 stands inside, and starts the program there.
+        (string Program, IReadOnlyList<string> Arguments) inside = utf8 && request.Isolation is not null
+            ? (self.Program, [.. self.Leading, ContainExec.CommandName, ContainExec.Utf8Option, ContainExec.Separator, resolved, .. request.Arguments])
+            : (resolved, request.Arguments);
+
         // An isolated child is started by the mechanism the step becomes in its place, the program and its arguments handed
         // to it whole: the step's own placing stands as for any child it starts, and the program starts inside.
         var (startedProgram, startedArguments) = request.Isolation is { } isolation
-            ? isolation.Mechanism.Command(isolation.Profile, resolved, request.Arguments)
-            : (resolved, request.Arguments);
+            ? isolation.Mechanism.Command(isolation.Profile, inside.Program, inside.Arguments)
+            : inside;
 
         // The job a contained run on Windows is held in, kept for as long as the run: terminated as
         // the child ends, it ends whatever the child left behind, and closed by this process's own
@@ -331,10 +338,9 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             // Placed before it runs a line of its own, through this tool's own step: the container
             // is joined and the program started from inside it, so no child is ever outside for an
             // instant, which a child put in after its start would be.
-            var (self, leading) = Self();
-            startInfo.FileName = self;
+            startInfo.FileName = self.Program;
 
-            foreach (var argument in leading)
+            foreach (var argument in self.Leading)
             {
                 startInfo.ArgumentList.Add(argument);
             }
@@ -358,7 +364,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
                 startInfo.ArgumentList.Add(ContainExec.ScopeOption);
             }
 
-            if (utf8)
+            if (utf8 && request.Isolation is null)
             {
                 startInfo.ArgumentList.Add(ContainExec.Utf8Option);
             }

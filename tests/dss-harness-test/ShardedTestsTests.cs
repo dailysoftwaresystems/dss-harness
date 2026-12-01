@@ -22,8 +22,8 @@ public sealed class ShardedTestsTests
 
     /// <summary>
     /// Every unit runs in exactly one shard, each shard a process of its own with its own results directory and log, and
-    /// the leg passes with the tests of all of them counted together. Its line keeps the split and what each shard was
-    /// dealt, and its one test phase took as long as the slowest shard.
+    /// the leg passes with the tests of all of them counted together. Its line keeps the split, what its units were dealt
+    /// from and what each shard was dealt, and its one test phase took as long as its shards, beside each other, did.
     /// </summary>
     [Fact]
     public async Task EachUnitRunsInOneShard_AndTheLegIsOneRunOfThemAll()
@@ -40,7 +40,7 @@ public sealed class ShardedTestsTests
             ["s1of3: A.1 A.2 A.3", "s2of3: B.1 B.2 D.1", "s3of3: C.1 C.2"],
             kit.Ran.Order(StringComparer.Ordinal));
         Assert.Equal(
-            new LegShards(3, null, 4, [new(1, 3, 1, 3, 4, "passed"), new(2, 3, 2, 3, 9, "passed"), new(3, 3, 1, 2, 4, "passed")]),
+            new LegShards(3, null, 4, [new(1, 3, 1, 3, 4, "passed"), new(2, 3, 2, 3, 9, "passed"), new(3, 3, 1, 2, 4, "passed")], "94631fb7167375ad"),
             result.Entry.Shards);
         Assert.Equal([new PhaseRecord("test", TimeSpan.FromSeconds(9), false)], result.Entry.Phases);
         Assert.Equal(TimeSpan.FromSeconds(9), result.Entry.CommandTime);
@@ -51,6 +51,51 @@ public sealed class ShardedTestsTests
             ["list", "s1of3", "s2of3", "s3of3"],
             Directory.GetDirectories(Path.Combine(kit.Records, Leg, "results", "test")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Null(result.Entry.TailPhase);
+    }
+
+    /// <summary>
+    /// The leg's test phase took as long as at least one of its shards ran: neither the slowest's time alone, where another
+    /// ran on after it, nor the time of all of them added up, nor any of the time when none ran. Here one runs for ten
+    /// seconds, another from the sixth - past the first's end, or within it - and a unit that must run alone for five from
+    /// the thirtieth.
+    /// </summary>
+    [Theory]
+    [InlineData(10, 21)]
+    [InlineData(2, 15)]
+    public async Task TheLegsPhase_TookAsLongAsAtLeastOneOfItsShardsRan(int second, int phase)
+    {
+        TestUnit serial = new("Serial", [new("Serial.1", "1")]) { Alone = true };
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var kit = new Kit([.. Units(("A", 1), ("B", 1)), serial]);
+
+        kit.During = process =>
+        {
+            if (process == "s1of2")
+            {
+                started.TrySetResult();
+            }
+        };
+        kit.Takes = process => TimeSpan.FromSeconds(process switch { "s1of2.2" => 5, "s2of2" => second, _ => 10 });
+        kit.Admit = async (unit, token) =>
+        {
+            if (unit.Unit == "s2of2")
+            {
+                await started.Task.WaitAsync(token);
+                kit.Clock.Advance(TimeSpan.FromSeconds(6));
+            }
+            else if (kit.Beside.Count == 2)
+            {
+                kit.Clock.Advance(TimeSpan.FromSeconds(24));
+            }
+
+            return await kit.Admitted(unit, token);
+        };
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal([15d, second], result.Entry.Shards!.Ran.Select(shard => shard.Seconds));
+        Assert.Equal([new PhaseRecord("test", TimeSpan.FromSeconds(phase), false)], result.Entry.Phases);
+        Assert.Equal(TimeSpan.FromSeconds(phase), result.Entry.CommandTime);
     }
 
     /// <summary>
@@ -84,14 +129,74 @@ public sealed class ShardedTestsTests
         var shard = Assert.Single(result.Entry.Shards!.Ran, shard => shard.Verdict == "failed" && shard.Index == 2);
 
         Assert.Equal(
-            (LegVerdict.Failed, "test.s1of2 exited 0: it did not report 1 of the 1 unit(s) it was dealt whole: T"),
+            (LegVerdict.Failed, "test.s1of2 exited 0: it did not report 1 of the 2 unit(s) it was dealt whole: T"),
             (result.Entry.Verdict, result.Entry.Detail));
         Assert.Equal(["T"], result.Entry.Named);
-        Assert.Equal("test.s2of2 exited 0: it did not report 1 of the 2 unit(s) it was dealt whole: B", shard.Detail);
+        Assert.Equal("test.s2of2 exited 0: it did not report 1 of the 1 unit(s) it was dealt whole: B", shard.Detail);
         Assert.Equal(["B"], shard.Unreported);
         Assert.Equal("test.s1of2", result.Entry.TailPhase);
         Assert.Equal(["test.s1of2", "test.s2of2"], result.Entry.Shards!.Ran.Select(ran => ran.Phase));
         Assert.NotEmpty(result.Entry.LogTail);
+    }
+
+    /// <summary>
+    /// What its strategy knows may have kept a listed test from its shard's report follows the units it did not report.
+    /// </summary>
+    [Fact]
+    public async Task WhatMayHaveKeptATestFromTheReport_IsSaidOfTheUnitsNotReported()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Strategy.MayBeGone = "its data may have changed";
+        kit.Reports = (_, tests) => tests.Except(["B.1"]);
+
+        Assert.Equal(
+            "test.s2of2 exited 0: it did not report 1 of the 1 unit(s) it was dealt whole: B (its data may have changed)",
+            (await kit.RunAsync(new ShardSplit(2))).Entry.Detail);
+    }
+
+    /// <summary>
+    /// A shard whose reports hold a test another was dealt, or that was never listed, is red though its runner exited 0 and
+    /// it reported all it was dealt: it ran more than it was given. Each is named with the shard it was dealt to, whole in
+    /// the line's list and the shard's own - of one shard run alone, whose others run elsewhere, as of all of them.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    public async Task AShardThatReportedATestItWasNotDealt_IsRed_EachNamedWithTheShardItWasDealtTo(int? only)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Reports = (process, tests) => process == "s1of2" ? [.. tests, "B.1", "Z.1", "B.1"] : tests;
+
+        var result = await kit.RunAsync(new ShardSplit(2, only));
+        var shard = result.Entry.Shards!.Ran[0];
+
+        Assert.Equal(
+            (LegVerdict.Failed, "test.s1of2 exited 0: it reported 2 test(s) it was not dealt: B.1 (dealt to s2of2), Z.1 (never listed)"),
+            (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal(["B.1 (dealt to s2of2)", "Z.1 (never listed)"], result.Entry.Named);
+        Assert.Equal([new UndealtTest("B.1", "s2of2"), new UndealtTest("Z.1")], shard.Undealt!);
+        Assert.Null(shard.Unreported);
+        Assert.Equal("test.s1of2", result.Entry.TailPhase);
+        Assert.All(result.Entry.Shards.Ran.Skip(1), other => Assert.Equal("passed", other.Verdict));
+    }
+
+    /// <summary>
+    /// A name listed more than once - each row of a theory, or a batch that held one - may be reported more often than it
+    /// was listed: how many rows it has when it runs is its own, and none of them is a test the shard was not dealt.
+    /// </summary>
+    [Fact]
+    public async Task ANameReportedMoreOftenThanItWasListed_IsWhole()
+    {
+        TestUnit theory = new("T", [new("T.rows", "1"), new("T.rows", "2")]);
+        using var kit = new Kit([.. Units(("A", 1)), theory]);
+
+        kit.Reports = (_, tests) => tests.Contains("T.rows") ? [.. tests, "T.rows"] : tests;
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal((LegVerdict.Passed, string.Empty), (result.Entry.Verdict, result.Entry.Detail));
     }
 
     /// <summary>
@@ -256,16 +361,56 @@ public sealed class ShardedTestsTests
         kit.Times = _ => null;
 
         var alone = await kit.RunAsync(new ShardSplit(2, 2));
+        var listing = ShardDealer.FingerprintOf(Units(("A", 3), ("B", 2), ("C", 1)));
 
         Assert.Equal(["s2of2: B.1 B.2 C.1"], kit.Ran);
-        Assert.Equal(new LegShards(2, 2, 3, [new(2, 2, 2, 3, 4, "passed")]), alone.Entry.Shards);
-        Assert.Equal("shard 2 of 2, 2 unit(s) of its 3", alone.Entry.Shards!.Describe());
+        Assert.Equal(new LegShards(2, 2, 3, [new(2, 2, 2, 3, 4, "passed")], listing), alone.Entry.Shards);
+
+        // What the other machines' lines must say too, for the jobs to have run every test between them.
+        Assert.Equal($"shard 2 of 2, 2 unit(s) of its 3 (listing {listing})", alone.Entry.Shards!.Describe());
 
         kit.Ran.Clear();
 
-        await kit.RunAsync(new ShardSplit(2));
+        var every = await kit.RunAsync(new ShardSplit(2));
 
         Assert.Equal(["s1of2: C.1", "s2of2: A.1 A.2 A.3 B.1 B.2"], kit.Ran.Order(StringComparer.Ordinal));
+        Assert.Equal(("2 shard(s) of 3 unit(s)", listing), (every.Entry.Shards!.Describe(), every.Entry.Shards.Listing));
+    }
+
+    /// <summary>
+    /// Tests whose listing says that none of them would run - each disabled, or skipped - fail the leg before any is dealt,
+    /// as the whole run would: no job of a matrix passes over them, each thinking that another's ran. One that may run is
+    /// enough for each job to run its own, which then passes though its tests were all skipped.
+    /// </summary>
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(null, true)]
+    [InlineData(2, true)]
+    public async Task TestsNoneOfWhichWouldRun_FailTheLeg_HoweverTheyAreSplit(int? only, bool oneMay)
+    {
+        using var kit = new Kit([.. Units(("A", 1), ("B", 2)).Select(unit => unit with { Tests = [.. unit.Tests.Select(test => test with { Off = !oneMay || test.Name != "B.2" })] })]);
+
+        kit.Admit = kit.Admitted;
+        kit.Skips = test => test != "B.2";
+        kit.Says = process => process == "s1of2";
+
+        if (oneMay)
+        {
+            Assert.Equal(LegVerdict.Passed, (await kit.RunAsync(new ShardSplit(2, only))).Entry.Verdict);
+            return;
+        }
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => kit.RunAsync(new ShardSplit(2, only)));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                "a runner of the test's own lists 3 test(s) of the leg's build that its command chooses, and says it would run none of them: "
+                + "each is skipped or disabled, or runs only where that is asked for. No test was run."),
+            (refused.ExitCode, refused.Message));
+        Assert.Empty(kit.Ran);
+        Assert.Empty(kit.Asked);
     }
 
     /// <summary>
@@ -388,7 +533,9 @@ public sealed class ShardedTestsTests
 
         var result = await kit.RunAsync(new ShardSplit(2));
 
-        Assert.Equal("test.s2of2 exited 0: it did not report 1 of the 1 unit(s) it was dealt whole: b.spec", result.Entry.Detail);
+        Assert.Equal(
+            "test.s2of2 exited 0: it did not report 1 of the 1 unit(s) it was dealt whole: b.spec; it reported 1 test(s) it was not dealt: elsewhere>other (never listed)",
+            result.Entry.Detail);
         Assert.Equal(new LegShard(1, 2, 1, null, 4, "passed"), result.Entry.Shards!.Ran[0]);
     }
 
@@ -514,6 +661,112 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A red shard is never hidden by others the machine did not take, which say nothing of the code: the leg is red, with
+    /// that shard's digest and its log, and its line says the others too. What its guards saw still comes before both.
+    /// </summary>
+    [Theory]
+    [InlineData(false, LegVerdict.Failed)]
+    [InlineData(true, LegVerdict.InputsMoved)]
+    public async Task ARedShard_IsNeverHiddenByOneTheMachineDidNotTake(bool moved, LegVerdict verdict)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)));
+
+        kit.Program = "ctest";
+        kit.Exits = _ => 1;
+        kit.Lines = shard => [$"1/1 Test #7: in_{shard} ...***Failed  0.03 sec"];
+        kit.Admit = (unit, token) => unit.Unit == "s1of3" ? kit.Admitted(unit, token) : Kit.Refused("no slot came free");
+        kit.During = process =>
+        {
+            if (moved && process == "s1of3")
+            {
+                File.WriteAllText(Path.Combine(kit.Tree, Fixture), "changed as it ran");
+            }
+        };
+
+        var result = await kit.RunAsync(new ShardSplit(3));
+
+        Assert.Equal(verdict, result.Entry.Verdict);
+        Assert.Equal(["failed", "not-admitted", "not-admitted"], result.Entry.Shards!.Ran.Select(shard => shard.Verdict));
+
+        if (!moved)
+        {
+            Assert.Equal("test.s1of3 exited 1; s2of3: no slot came free - and 1 shard(s) more not admitted", result.Entry.Detail);
+            Assert.Equal(["in_s1of3"], result.Entry.Digest!.Failures.Select(failure => failure.Id));
+            Assert.Equal("test.s1of3", result.Entry.TailPhase);
+        }
+    }
+
+    /// <summary>
+    /// A shard some of whose tests ran, and whose machine then did not take it for those that must run alone, is
+    /// not-admitted, naming them, where what ran passed, and red, saying both, where it did not.
+    /// </summary>
+    [Theory]
+    [InlineData(0, LegVerdict.NotAdmitted, "s1of2: no slot came free")]
+    [InlineData(1, LegVerdict.Failed, "test.s1of2 exited 1; s1of2: no slot came free")]
+    public async Task AShardTakenForPartOfItsTestsAlone_IsWhatThatPartCameTo_AndNotAdmitted(int exit, LegVerdict verdict, string detail)
+    {
+        TestUnit serial = new("Serial", [new("Serial.1", "1")]) { Alone = true };
+        using var kit = new Kit([.. Units(("A", 1), ("B", 1)), serial]);
+
+        kit.Exits = process => process == "s1of2" ? exit : 0;
+        kit.Admit = (unit, token) => kit.Beside.Count == 2 ? Kit.Refused("no slot came free") : kit.Admitted(unit, token);
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal((verdict, detail), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal([Verdicts.Display(verdict), "passed"], result.Entry.Shards!.Ran.Select(shard => shard.Verdict));
+        Assert.Equal(["Serial"], result.Entry.Shards.Ran[0].Unreported!);
+    }
+
+    /// <summary>
+    /// While its machine's memory is high, a leg's shards run one at a time, each holding the one process slot the leg
+    /// holds: none waits for the memory holding one, and the leg gets on all the same.
+    /// </summary>
+    [Fact]
+    public async Task WhileTheMemoryIsHigh_NoShardRunsBesideAnother()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)));
+        var said = new List<string>();
+        var bothWait = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        kit.Admit = async (unit, token) =>
+        {
+            // Past the memory, and not yet let start, until the others wait for it: so neither is ever the leg's first.
+            if (unit.Unit == "s1of3")
+            {
+                await bothWait.Task.WaitAsync(token);
+            }
+
+            return await kit.Admitted(unit, token);
+        };
+        kit.Memory = new UnitMemory(
+            new ScriptedGauge(99),
+            kit.Clock,
+            (_, stopped) => Task.Delay(Timeout.Infinite, stopped),
+            AdmissionKit.Rule(maxMemoryPercent: 76),
+            unit => (line => Says(unit, line), null));
+
+        void Says(string unit, string line)
+        {
+            said.Add($"{unit}: {line}");
+
+            if (said.Count == 2)
+            {
+                bothWait.TrySetResult();
+            }
+        }
+
+        // The waits end as the shard that runs does alone, so one that never did fails here rather than hang the suite.
+        var result = await kit.RunAsync(new ShardSplit(3)).WaitAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
+
+        Assert.Equal((LegVerdict.Passed, 3, 1), (result.Entry.Verdict, kit.Ran.Count, kit.Peak));
+        Assert.Equal([1, 1, 1], kit.SlotsBeside);
+        Assert.Equal(
+            ["s2of3", "s3of3"],
+            said.Select(line => line.Split(": waits for the memory 99.0% in use (99 of 100 by the test) to fall below 76%")[0]));
+    }
+
+    /// <summary>
     /// No more shards run beside each other than the run allows, whatever the machine would take, and the leg's cores are
     /// shared out between those that may: four processes each on every core would be four times what the leg was given.
     /// </summary>
@@ -541,7 +794,7 @@ public sealed class ShardedTestsTests
         static bool AnyLeft(ShardTurns turns)
         {
             using var asking = new CancellationTokenSource();
-            var asked = turns.TakeAsync(asking.Token);
+            var asked = turns.TakeAsync(1, null, asking.Token);
 
             if (asked.IsCompletedSuccessfully)
             {
@@ -624,7 +877,7 @@ public sealed class ShardedTestsTests
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => kit.RunAsync(new ShardSplit(3)));
 
-        Assert.Equal((HarnessExit.Refused, "C cannot be given"), (refused.ExitCode, refused.Message));
+        Assert.Equal((HarnessExit.CommandFailed, "C cannot be given"), (refused.ExitCode, refused.Message));
         Assert.Empty(kit.Ran);
         Assert.Empty(kit.Asked);
     }
@@ -816,6 +1069,12 @@ public sealed class ShardedTestsTests
 
         /// <summary>The turns its shards take; none where any number may run at once.</summary>
         public ShardTurns? Turns { get; set; }
+
+        /// <summary>How its machine's memory holds back a shard beside another; it holds none back where none is given.</summary>
+        public UnitMemory? Memory { get; set; }
+
+        /// <summary>What says when each process starts: it moves only as the test moves it.</summary>
+        public ManualClock Clock { get; } = new();
 
         public Func<string, int> Exits { get; set; } = _ => 0;
 
@@ -1042,7 +1301,8 @@ public sealed class ShardedTestsTests
                 Harness.FileSystem,
                 Harness.GitClient,
                 Harness.Output,
-                strategies);
+                strategies,
+                Clock);
 
         private TestRequest Request(ShardSplit? split) => new()
         {
@@ -1074,6 +1334,7 @@ public sealed class ShardedTestsTests
             Split = split,
             Turns = Turns,
             AdmitUnit = Admit,
+            Memory = Memory,
         };
     }
 
@@ -1100,6 +1361,9 @@ public sealed class ShardedTestsTests
         /// <summary>What every unit must run together by, where the test says.</summary>
         public string? Together { get; set; }
 
+        /// <summary>What its listing says may have kept a test from its shard's report.</summary>
+        public string? MayBeGone { get; set; }
+
         public Func<string, string> UnitOf { get; set; } = test => test;
 
         public ShardAnswer? Answer { get; private set; }
@@ -1116,7 +1380,7 @@ public sealed class ShardedTestsTests
             Asked = tests;
             Answer = await tests.Ask(tests.Command with { Arguments = [.. tests.Command.Arguments, ListOption] }, cancellationToken);
 
-            return Lists ? new TestListing([.. units.Select(unit => Together is null ? unit : unit with { Together = Together })]) : null;
+            return Lists ? new TestListing([.. units.Select(unit => Together is null ? unit : unit with { Together = Together })]) { MayBeGone = MayBeGone } : null;
         }
 
         public IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> chosen, Func<ShardRun> next)
@@ -1124,7 +1388,7 @@ public sealed class ShardedTestsTests
             {
                 if (chunk.Any(unit => unit.Name == CannotGive))
                 {
-                    throw new HarnessException(HarnessExit.Refused, $"{CannotGive} cannot be given");
+                    throw new HarnessException(HarnessExit.CommandFailed, $"{CannotGive} cannot be given");
                 }
 
                 var run = next();

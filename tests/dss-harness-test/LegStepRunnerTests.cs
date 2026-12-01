@@ -524,7 +524,8 @@ public sealed class LegStepRunnerTests : IDisposable
     /// <summary>
     /// Of a red leg whose tests ran in shards, a step keeps the log of each that did not pass - one process of a shard's -
     /// and the entry names each such shard beside the leg's own phase, tail and log, with its verdict, why, every unit it
-    /// did not report and its own log. A shard whose process never started has none; no other leg's entry has the key.
+    /// did not report, every test it reported and was not dealt, and its own log. A shard whose process never started has
+    /// none; no other leg's entry has the key.
     /// </summary>
     [Fact]
     public async Task EachShardThatDidNotPass_IsInTheRedEntry_WithItsOwnLogKept()
@@ -539,7 +540,17 @@ public sealed class LegStepRunnerTests : IDisposable
             [
                 new LegShard(1, 4, 2, 2, 1, "passed"),
                 new LegShard(2, 4, 2, 2, 1, "failed", "test.s2of4.2 exited 1", Phase: "test.s2of4.2"),
-                new LegShard(3, 4, 2, 2, 1, "failed", "test.s3of4 exited 139; it did not report 1", ["Parsing"], "test.s3of4"),
+                new LegShard(
+                    3,
+                    4,
+                    2,
+                    2,
+                    1,
+                    "failed",
+                    "test.s3of4 exited 139; it did not report 1",
+                    ["Parsing"],
+                    "test.s3of4",
+                    Undealt: [new UndealtTest("Numbers.Late"), new UndealtTest("Numbers.Round", "s1of4")]),
                 new LegShard(4, 4, 2, 2, 0, "not-admitted", "no slot"),
             ]);
         var red = new LegEntry
@@ -569,15 +580,22 @@ public sealed class LegStepRunnerTests : IDisposable
         Assert.Equal(Path.Combine(kept, "linux.test.s2of4.2.log"), entries[0]!["log"]!.GetValue<string>());
         Assert.Equal(
             [
-                ("s2of4", "failed", "test.s2of4.2 exited 1", "", Path.Combine(kept, "linux.test.s2of4.2.log")),
-                ("s3of4", "failed", "test.s3of4 exited 139; it did not report 1", "Parsing", Path.Combine(kept, "linux.test.s3of4.log")),
-                ("s4of4", "not-admitted", "no slot", "", null),
+                ("s2of4", "failed", "test.s2of4.2 exited 1", "", "", Path.Combine(kept, "linux.test.s2of4.2.log")),
+                (
+                    "s3of4",
+                    "failed",
+                    "test.s3of4 exited 139; it did not report 1",
+                    "Parsing",
+                    "Numbers.Late (never listed),Numbers.Round (dealt to s1of4)",
+                    Path.Combine(kept, "linux.test.s3of4.log")),
+                ("s4of4", "not-admitted", "no slot", "", "", null),
             ],
             entries[0]!["shards"]!.AsArray().Select(shard => (
                 shard!["shard"]!.GetValue<string>(),
                 shard["verdict"]!.GetValue<string>(),
                 shard["detail"]!.GetValue<string>(),
                 string.Join(',', shard["unreported"]!.AsArray().Select(unit => unit!.GetValue<string>())),
+                string.Join(',', shard["undealt"]!.AsArray().Select(test => test!.GetValue<string>())),
                 shard["log"]?.GetValue<string>())));
         Assert.False(entries[1]!.AsObject().ContainsKey("shards"));
     }

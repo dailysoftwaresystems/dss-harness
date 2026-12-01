@@ -268,22 +268,13 @@ public static class ResultFiles
     /// run - <c>NotExecuted</c>, a skip - is no failure.
     /// </summary>
     private static void Trx(XmlReader reader, ResultDigest.Gathering into)
-    {
-        while (!reader.EOF)
+        => JUnitReport.ElementsOf(reader, () => reader.LocalName == "UnitTestResult", result =>
         {
-            if (reader.NodeType == XmlNodeType.Element && reader.LocalName == "UnitTestResult")
+            foreach (var failure in TrxFailures(result))
             {
-                foreach (var failure in TrxFailures((XElement)XNode.ReadFrom(reader)))
-                {
-                    into.Add(failure);
-                }
+                into.Add(failure);
             }
-            else
-            {
-                reader.Read();
-            }
-        }
-    }
+        });
 
     /// <summary>
     /// Every result of a TRX, named by the class and the method its test's definition says. The definitions stand after the
@@ -298,16 +289,8 @@ public static class ResultFiles
 
         try
         {
-            while (!reader.EOF)
+            JUnitReport.ElementsOf(reader, () => reader.LocalName is "UnitTestResult" or "UnitTest", element =>
             {
-                if (reader.NodeType != XmlNodeType.Element || reader.LocalName is not ("UnitTestResult" or "UnitTest"))
-                {
-                    reader.Read();
-                    continue;
-                }
-
-                var element = (XElement)XNode.ReadFrom(reader);
-
                 if (element.Name.LocalName == "UnitTestResult")
                 {
                     var id = (string?)element.Attribute("testId") ?? string.Empty;
@@ -332,7 +315,7 @@ public static class ResultFiles
                         each(result with { Name = name, Class = (string?)method.Attribute("className") });
                     }
                 }
-            }
+            });
         }
         finally
         {

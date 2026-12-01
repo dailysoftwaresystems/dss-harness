@@ -41,6 +41,12 @@ namespace DssHarness.Core.Processes;
 /// program is become, the connection being one no program inherits - so a channel that said the
 /// program was placed and closed with nothing more is a program that runs.
 /// </para>
+/// <para>
+/// Asked for a UTF-8 console alone (<see cref="Utf8Option"/>, and no other of its options), on Windows, it stands inside
+/// what isolates the program, which was placed already and may have a console of its own there, that nothing outside can
+/// change: measured, MXC's container gives it one, in the system's own code page. Nothing listens there, so what fails is
+/// said on the error stream.
+/// </para>
 /// </remarks>
 public static class ContainExec
 {
@@ -158,6 +164,12 @@ public static class ContainExec
             return Failed;
         }
 
+        // The console alone: there is no channel inside what isolates the program, and nothing to place.
+        if (utf8 && !group && !scope && (job, status, starter) is (null, null, null))
+        {
+            return IsWhole(program, error) ? Containment.InUtf8Console(program, arguments, error) : Failed;
+        }
+
         if (string.IsNullOrEmpty(status))
         {
             error.WriteLine($"contain-exec was given no '{StatusOption}'; it takes the channel the process runner reads the start from.");
@@ -170,11 +182,8 @@ public static class ContainExec
             return Failed;
         }
 
-        if (!Path.IsPathFullyQualified(program))
+        if (!IsWhole(program, error))
         {
-            // Nothing is looked up here: a name would be found on a PATH the process runner never
-            // chose, and started by rules no other start follows.
-            error.WriteLine($"contain-exec was given '{program}', which is no whole path; the process runner names every program by its whole path.");
             return Failed;
         }
 
@@ -206,6 +215,22 @@ public static class ContainExec
         {
             return Containment.Place(job, group, scope, utf8, program, arguments, channel, error);
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="program"/> is a whole path, said on <paramref name="error"/> where it is not. Nothing is
+    /// looked up here: a name would be found on a PATH the process runner never chose, and started by rules no other start
+    /// follows.
+    /// </summary>
+    private static bool IsWhole(string program, TextWriter error)
+    {
+        if (Path.IsPathFullyQualified(program))
+        {
+            return true;
+        }
+
+        error.WriteLine($"contain-exec was given '{program}', which is no whole path; the process runner names every program by its whole path.");
+        return false;
     }
 
     /// <summary>What the step says where its starter ended before the step reached the channel it listened on.</summary>

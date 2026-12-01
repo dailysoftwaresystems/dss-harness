@@ -391,6 +391,7 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
                             ["verdict"] = shard.Verdict,
                             ["detail"] = shard.Detail,
                             ["unreported"] = new JsonArray([.. (shard.Unreported ?? []).Select(unit => (JsonNode?)unit)]),
+                            ["undealt"] = new JsonArray([.. (shard.Undealt ?? []).Select(test => (JsonNode?)test.Describe())]),
                             ["log"] = logOf?.Invoke(line, shard.Phase),
                         }),
                     ]);

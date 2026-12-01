@@ -15,8 +15,9 @@ internal static class ShardReports
     /// </summary>
     /// <param name="tests">The leg's tests, whose command names the path.</param>
     /// <param name="path">What its command names.</param>
-    public static string? Apart(SplitTests tests, string path)
-        => PathContainment.IsInsideOrSame(tests.Results, Path.GetFullPath(path, tests.Start), StringComparison.Ordinal)
+    /// <param name="from">What a relative one is read against; where the tests start, where left out.</param>
+    public static string? Apart(SplitTests tests, string path, string? from = null)
+        => PathContainment.IsInsideOrSame(tests.Results, Path.GetFullPath(path, Path.GetFullPath(from ?? tests.Start, tests.Start)), StringComparison.Ordinal)
             ? null
             : $"its args write the report every shard is read by to '{path}', where each would write over the others': name it "
                 + "under '{resultsDir}', which is each shard's own";

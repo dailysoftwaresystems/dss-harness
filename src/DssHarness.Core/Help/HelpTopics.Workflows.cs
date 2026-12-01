@@ -190,7 +190,7 @@ public static partial class HelpTopics
         builder.AppendLine("and a key no such use declares stays the run's, for a use cannot widen a run's limits by");
         builder.AppendLine("declaring nothing. Its maxReasoningAgents, maxParallelProcesses - of which a test step with");
         builder.AppendLine("shards takes one for each, of those free as it starts and at least one, and any other step");
-        builder.AppendLine("of them one - and maxOpenAgents gate its");
+        builder.AppendLine("that runs legs one - and maxOpenAgents gate its");
         builder.AppendLine("steps as pools of their own in the place of the run's, counted across every instance of the");
         builder.AppendLine("use; its maxInstances caps the instances its steps open, across every instance of the use");
         builder.AppendLine("and in the place of the run's own cap for them; its maxRetries and backoffSeconds are what");
@@ -338,7 +338,8 @@ public static partial class HelpTopics
         builder.AppendLine("step can run one model at xhigh and another at max, where that is the highest it takes. Each");
         builder.AppendLine("model's level is checked against what that model takes when the definition is checked");
         builder.AppendLine("against the configuration's providers ('help agent-clients'), and validate-workflow says");
-        builder.AppendLine("every step's models and levels under the line that says it holds. A test step's filter names");
+        builder.AppendLine("every step's models and levels under the line that says it holds, and each test step that");
+        builder.AppendLine("asks for more shards than the maxParallelProcesses it counts against. A test step's filter names");
         builder.AppendLine("the tests it runs as units - a list, or an expression read where it starts - each given after");
         builder.AppendLine("the invocation's filterArg, all joined into one value by its filterJoin - by '|' for ctest,");
         builder.AppendLine("dotnet test and dart test where it declares none; a filter that reads no unit runs no test,");
@@ -641,7 +642,8 @@ public static partial class HelpTopics
             + "step's directory in an agent's worktree, else the run's own, a leg's a host ran brought back by its run as the leg "
             + "ended - null only where a host's could not be brought back; the digest of a leg a host ran, made there, travels on "
             + "its line. A red leg whose tests ran in shards ('help shards') also carries, in shards, each of them that did not "
-            + "pass: which it is (s2of4), its verdict, why, the units it was dealt and did not report, and its own log. The "
+            + "pass: which it is (s2of4), its verdict, why, the units it was dealt and did not report (unreported), the tests "
+            + "it reported and was not dealt (undealt), and its own log. The "
             + "ledger's --json keeps the digest typed for a reader "
             + $"that asks, its bounds said - the first {Results.ResultDigest.Bound} diagnostics of each severity, the first "
             + $"{Results.ResultDigest.Bound} failures and the last {Results.ResultDigest.Bound} lines no parser held, the rest "

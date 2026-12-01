@@ -51,6 +51,9 @@ internal static class Ctest
     /// <summary>The spellings of the option that takes the union of the tests -I and -R choose.</summary>
     private static readonly string[] UnionArgs = ["-U", "--union"];
 
+    /// <summary>The spellings of the option that chooses tests by their numbers.</summary>
+    private static readonly string[] IndexArgs = ["-I", "--tests-information"];
+
     /// <summary>The line ctest ends a run that ran tests with, which it never prints where it ran none.</summary>
     private static readonly Regex Summary = LinearRegex.Compile(@"^\d+% tests passed, \d+ tests failed out of \d+$");
 
@@ -94,8 +97,11 @@ internal static class Ctest
     /// <summary>The filter a test preset chooses tests by name with, beside which --union reads no -E.</summary>
     public static string ByNamePresetFilter => ByName.PresetFilter;
 
+    /// <summary>The filter a test preset chooses tests by their numbers with, as -I does.</summary>
+    public const string ByIndexPresetFilter = "include.index";
+
     /// <summary>The filters a test preset sets the options that choose tests with: <c>include.name</c> and the like.</summary>
-    public static IEnumerable<string> PresetFilters => Selections.Select(selection => selection.PresetFilter);
+    public static IEnumerable<string> PresetFilters => Selections.Select(selection => selection.PresetFilter).Append(ByIndexPresetFilter);
 
     /// <summary>
     /// The option <paramref name="argument"/> is to ctest, where <paramref name="runner"/> is ctest and
@@ -236,6 +242,16 @@ internal static class Ctest
     public static bool Unites(string runner, IReadOnlyList<string> args)
         => Is(runner)
             && (Values(args, UnionArgs).Values.Count > 0 || args.Any(argument => UnionArgs.Contains(argument, StringComparer.Ordinal)));
+
+    /// <summary>
+    /// Whether <paramref name="runner"/> is ctest and <paramref name="args"/> give it -I, in either spelling and any form:
+    /// ctest numbers the tests its other options but --tests-from-file leave, so -I beside another choice of them by name
+    /// chooses others.
+    /// </summary>
+    /// <param name="runner">The test runner an invocation starts, by name or path.</param>
+    /// <param name="args">The invocation's own arguments.</param>
+    public static bool ChoosesByIndex(string runner, IReadOnlyList<string> args)
+        => Is(runner) && Values(args, IndexArgs).Values.Count > 0;
 
     /// <summary>
     /// The values <paramref name="args"/> give an option spelled any of <paramref name="spellings"/> - after it,

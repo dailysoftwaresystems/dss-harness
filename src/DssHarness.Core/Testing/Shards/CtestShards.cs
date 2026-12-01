@@ -18,8 +18,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// <c>-I</c> choose too, in its arguments and in a preset, the union of them where it asks for that, and passes over a name
 /// it does not know. A file it cannot read it exits 8 over, and a relative one it reads against its build directory.
 /// CMake's manual says 3.29 is the first that takes it, and 3.29.2 passes over an option it does not know, so a ctest is
-/// asked which it is before it is given a file. One older is given <c>-R</c> with every name escaped,
-/// after any other <c>-R</c>: of several, ctest keeps the last, and what is given was chosen by the one before it.
+/// asked which it is before it is given a file. One older, and a name no line of a file holds, is given by <c>-R</c> with
+/// every name escaped, after any other <c>-R</c>: of several, ctest keeps the last, and what is given was chosen by the one
+/// before it. <c>-I</c> is read after it, of the tests it leaves, and so is refused beside it.
 /// <c>--rerun-failed</c> passes over the file altogether. Of several <c>--no-tests</c> it keeps the last too; where that
 /// is <c>ignore</c> and every test it is given is disabled, it exits 0, says nothing of them, and reports each.
 /// </para>
@@ -113,7 +114,7 @@ public sealed class CtestShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(next);
         ArgumentOutOfRangeException.ThrowIfZero(units.Count);
 
-        var version = Version.Parse(listing.About!);
+        var version = Version.Parse(listing.About[0]);
 
         // A line holds no end of a line: a name with one is given as every name is to a ctest that reads no file.
         if (version >= ReadsAFile && !units.Any(unit => unit.Name.AsSpan().IndexOfAny('\r', '\n') >= 0))
@@ -133,7 +134,7 @@ public sealed class CtestShards : ITestShardStrategy
         if (Widens(tests) is { } widens)
         {
             throw new HarnessException(
-                HarnessExit.Refused,
+                HarnessExit.CommandFailed,
                 $"{why}, and {widens}, beside which a pattern of them may choose others. Nothing of them was run. {instead}");
         }
 
@@ -148,7 +149,7 @@ public sealed class CtestShards : ITestShardStrategy
         if (runs is null)
         {
             throw new HarnessException(
-                HarnessExit.Refused,
+                HarnessExit.CommandFailed,
                 $"{why}, and "
                 + (tooLong!.Count == 1 ? "the name of one of them is" : $"the names of {tooLong.Count} of them, which must run in one ctest, are")
                 + $" longer than one command line holds. Nothing of them was run. {instead}");
@@ -191,6 +192,11 @@ public sealed class CtestShards : ITestShardStrategy
             return $"its args give '{args.First(argument => Ctest.Unites(program, [argument]))}'";
         }
 
+        if (Ctest.ChoosesByIndex(program, args))
+        {
+            return $"its args give '{args.First(argument => Ctest.ChoosesByIndex(program, [argument, string.Empty]))}'";
+        }
+
         if (Ctest.PresetIn(program, args) is not { } preset)
         {
             return null;
@@ -201,6 +207,7 @@ public sealed class CtestShards : ITestShardStrategy
             (_, { } unread) => $"its test preset '{preset}' cannot be read to say what it chooses, for {unread}",
             ({ } filters, _) when filters.Contains(CtestPresets.Union) => $"its test preset '{preset}' takes the union of what its filters choose",
             ({ } filters, _) when filters.Contains(Ctest.ByNamePresetFilter) => $"its test preset '{preset}' chooses tests by name itself",
+            ({ } filters, _) when filters.Contains(Ctest.ByIndexPresetFilter) => $"its test preset '{preset}' chooses tests by their numbers",
             _ => null,
         };
     }
@@ -294,7 +301,7 @@ public sealed class CtestShards : ITestShardStrategy
 
         return
         [
-            .. names.Select(name => new TestUnit(name, [.. named[name].Select(test => new ListedTest(test.Name, test.Name))])
+            .. names.Select(name => new TestUnit(name, [.. named[name].Select(test => new ListedTest(test.Name, test.Name) { Off = Shown(test, "DISABLED") is ["true"] })])
             {
                 Together = groups[ties.Of(name)] is { Count: > 1 } group ? group[0] : null,
                 Alone = alone.Contains(ties.Of(name)),

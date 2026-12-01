@@ -79,7 +79,7 @@ internal sealed class TestIsolation(
     public IReadOnlyList<IsolatedPath> Hidden(HarnessConfig config, string mainCheckout) => HiddenPlaces;
 }
 
-/// <summary>A mechanism of a test's: it hands the program its own command line unchanged, recording each it was asked for.</summary>
+/// <summary>A mechanism of a test's: it hands the program its own command line unchanged, recording each, and its profile.</summary>
 /// <param name="name">Its name.</param>
 /// <param name="version">Its version.</param>
 /// <param name="holdsEveryCase">Whether its rules hold a place under every spelling a file system that ignores case reaches it by.</param>
@@ -87,6 +87,9 @@ internal sealed class PassThroughMechanism(string name = "test", string version 
 {
     /// <summary>Every profile it was asked to start a program in, in order.</summary>
     public List<IsolationProfile> Profiles { get; } = [];
+
+    /// <summary>What it was asked to start, its program first, in order.</summary>
+    public List<IReadOnlyList<string>> Commands { get; } = [];
 
     /// <inheritdoc/>
     public string Name => name;
@@ -124,6 +127,7 @@ internal sealed class PassThroughMechanism(string name = "test", string version 
         lock (Profiles)
         {
             Profiles.Add(profile);
+            Commands.Add([program, .. arguments]);
         }
 
         return (program, arguments);
