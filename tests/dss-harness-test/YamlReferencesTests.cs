@@ -331,18 +331,21 @@ public sealed class YamlReferencesTests
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), $"took {clock.Elapsed}");
     }
 
-    /// <summary>A service's Dockerfile is named by its context and its own text together: two services that share one of them, and differ in the other, are built by two files, and two that share both by one.</summary>
+    /// <summary>A service's Dockerfile is named by its context and its own text together: two services that share one of them, and differ in the other, are built by two files, and two that share both by one. A context anchored where a service first writes it is written in the block style, where the reader reads an anchored scalar (<see cref="YamlExtractorTests.AnAnchoredScalarAsAValueOfAFlowMapping_BeforeAnotherEntry_StopsTheReading"/>).</summary>
     [Fact]
     public void ADockerfile_IsReadOnceForEachContextAndNameOfIt()
         => Assert.Equal(
-            [("web/one", 2, false), ("api/one", 2, false), ("web/two", 7, false), ("api/Dockerfile", 6, false)],
+            [("web/one", 2, false), ("api/one", 2, false), ("web/two", 10, false), ("api/Dockerfile", 8, false)],
             Files(Read("compose.yaml", """
                 web: &web web
                 one: &one one
                 services:
                   a: { build: { context: *web, dockerfile: *one } }
                   b: { build: { context: *web, dockerfile: *one } }
-                  c: { build: { context: &api api, dockerfile: *one } }
+                  c:
+                    build:
+                      context: &api api
+                      dockerfile: *one
                   d: { build: { context: *web, dockerfile: two } }
                   e: { build: *api }
                 """)));

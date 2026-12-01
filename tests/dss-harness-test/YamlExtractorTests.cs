@@ -1,5 +1,6 @@
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.Yaml;
 
 namespace DssHarness.Tests;
 
@@ -606,6 +607,27 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
         nodes.Stopped(1, $"it holds '{(char)0xD800}'");
 
         Assert.Equal($"it holds '{(char)0xFFFD}'", Assert.Single(nodes.Dynamic).Why);
+    }
+
+    /// <summary>
+    /// The YAML reader (YamlDotNet 18.1) stops reading at an anchored scalar written as the value of a flow mapping's entry
+    /// before another entry - <c>{ x: &amp;x w, y: z }</c>, whatever the scalar's form or the blanks after the anchor - and reads
+    /// one in the block style, one in a flow sequence, one on a key and an anchored collection in a flow mapping: what stood
+    /// before is kept, and the rest is said unread. Named where it is seen, so the limit is gone when the reader no longer has it.
+    /// </summary>
+    [Fact]
+    public void AnAnchoredScalarAsAValueOfAFlowMapping_BeforeAnotherEntry_StopsTheReading()
+    {
+        const string Why = "the file stops reading as YAML here (While parsing a flow mapping, did not find expected ',' or '}'), and nothing after it is read";
+
+        Assert.Equal([Why], YamlReading.Written(new StringReader("m: { x: &x w, y: z }\n")).Stops.Select(stop => stop.Why));
+        Assert.Equal([Why], YamlReading.Written(new StringReader("m: { x: &x 'w', y: z }\n")).Stops.Select(stop => stop.Why));
+        Assert.Equal([Why], YamlReading.Written(new StringReader("m: { x: &x !!str w, y: z }\n")).Stops.Select(stop => stop.Why));
+
+        foreach (var read in new[] { "m: { x: &x w }\n", "m: [&x w, z]\n", "m: { &x w: z, y: z }\n", "m: { x: &x [w], y: z }\n", "m: { x: &x { a: w }, y: z }\n", "m:\n  x: &x w\n  y: z\n" })
+        {
+            Assert.Empty(YamlReading.Written(new StringReader(read)).Stops);
+        }
     }
 
     private static FileExtract Read(string path, string text) => new YamlExtractor().Extract(new CodeFileInput(path, text));

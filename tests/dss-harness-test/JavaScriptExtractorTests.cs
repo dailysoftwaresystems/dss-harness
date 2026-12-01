@@ -1866,7 +1866,8 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
     /// <summary>
     /// AMD's own dependencies - <c>require</c>, <c>exports</c> and <c>module</c> - are the loader's objects, no module: given by
     /// the factory's dependencies or by its parameters' names alone, none is an import, and the body's <c>require('./x')</c> is
-    /// an import as CommonJS's is.
+    /// an import as CommonJS's is; what the body takes of it there (<c>require('./tax').rate</c>) is used through a second import
+    /// of it, by its specifier quoted - the one name no code writes.
     /// </summary>
     [Fact]
     public void AnAmdFactorysOwnDependencies_AreNoImports_AndItsRequireImports()
@@ -1878,7 +1879,7 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
             """);
 
         Assert.Equal(
-            [("./cart", (string?)"cart"), ("./tax", null)],
+            [("./cart", (string?)"cart"), ("./tax", null), ("./tax", "'./tax'")],
             extract.Imports.Where(import => import.Target is "require" or "exports" or "module" or "./cart" or "./tax").Select(import => (import.Target, import.Prefix)));
     }
 
