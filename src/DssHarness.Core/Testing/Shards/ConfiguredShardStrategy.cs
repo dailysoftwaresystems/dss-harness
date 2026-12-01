@@ -1,6 +1,7 @@
 using System.Globalization;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Testing.Shards;

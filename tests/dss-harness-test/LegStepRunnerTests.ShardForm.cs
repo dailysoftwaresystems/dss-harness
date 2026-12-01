@@ -104,8 +104,9 @@ public sealed partial class LegStepRunnerTests
             var wrote = false;
             var legs = new FakeLegs { Answer = answer, WhileItRuns = _ => wrote = FormOf(harness, worktree) is not null };
             var result = await Keeper(harness, legs).RunAsync(Keep(repository), Token);
+            var after = await File.ReadAllBytesAsync(file, Token);
 
-            ended.Add((how, wrote, before.SequenceEqual(await File.ReadAllBytesAsync(file, Token)), result.Passed, result.Exit, error is null ? null : result.Error, result.Attempt!.Legs!.Count));
+            ended.Add((how, wrote, before.SequenceEqual(after), result.Passed, result.Exit, error is null ? null : result.Error, result.Attempt!.Legs!.Count));
         }
 
         Assert.Equal(cases.Select(expected => (expected.How, true, true, false, expected.Exit, expected.Error, expected.Answer.Report.Lines.Count)), ended);

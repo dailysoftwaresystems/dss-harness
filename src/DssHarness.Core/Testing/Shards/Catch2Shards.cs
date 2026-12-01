@@ -51,6 +51,31 @@ public sealed class Catch2Shards : ITestShardStrategy
     /// <summary>What Catch2 takes for a blank at either end of a name.</summary>
     private static readonly char[] Blanks = [' ', '\t', '\r', '\n'];
 
+    /// <summary>Each option of one letter, by its whole name: before what reads it as the type is made.</summary>
+    private static Dictionary<string, string> Whole { get; } = new(StringComparer.Ordinal)
+    {
+        ["-o"] = Out,
+        ["-r"] = Reporter,
+        ["-n"] = "--name",
+        ["-x"] = "--abortx",
+        ["-w"] = "--warn",
+        ["-d"] = Durations,
+        ["-D"] = "--min-duration",
+        ["-f"] = InputFile,
+        ["-c"] = "--section",
+        ["-g"] = "--generator-index",
+        ["-p"] = "--path-filter",
+        ["-v"] = "--verbosity",
+        ["-s"] = "--success",
+        ["-b"] = "--break",
+        ["-e"] = "--nothrow",
+        ["-i"] = "--invisibles",
+        ["-#"] = "--filenames-as-tags",
+        ["-a"] = "--abort",
+        ["-h"] = "--help",
+        ["-?"] = "--help",
+    };
+
     private static readonly RunnerOptions Options = new()
     {
         Valued = RunnerOptions.Set(
@@ -79,31 +104,6 @@ public sealed class Catch2Shards : ITestShardStrategy
     };
 
     private const string Splits = "which splits its tests again in each shard";
-
-    /// <summary>Each option of one letter, by its whole name.</summary>
-    private static Dictionary<string, string> Whole { get; } = new(StringComparer.Ordinal)
-    {
-        ["-o"] = Out,
-        ["-r"] = Reporter,
-        ["-n"] = "--name",
-        ["-x"] = "--abortx",
-        ["-w"] = "--warn",
-        ["-d"] = Durations,
-        ["-D"] = "--min-duration",
-        ["-f"] = InputFile,
-        ["-c"] = "--section",
-        ["-g"] = "--generator-index",
-        ["-p"] = "--path-filter",
-        ["-v"] = "--verbosity",
-        ["-s"] = "--success",
-        ["-b"] = "--break",
-        ["-e"] = "--nothrow",
-        ["-i"] = "--invisibles",
-        ["-#"] = "--filenames-as-tags",
-        ["-a"] = "--abort",
-        ["-h"] = "--help",
-        ["-?"] = "--help",
-    };
 
     /// <inheritdoc/>
     public string Runner => "Catch2";

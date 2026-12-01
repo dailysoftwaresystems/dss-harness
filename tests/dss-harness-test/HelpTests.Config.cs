@@ -249,7 +249,7 @@ public sealed partial class HelpTests
 
         foreach (var text in new[]
         {
-            "filterArg, excludeArg and labelArg, so one set of options serves every runner. For",
+            "filterArg, excludeArg and labelArg, so one set of options serves every runner. Each is",
             "ctest, '-R' chooses tests by name, '-L' chooses them by label and '-LE' leaves a label",
             "apart - ctest leaves out only what every -LE matches - declares excludeJoin, and several",
             "one the sync made, or one it took over. Each sync makes its HEAD name the commit this",

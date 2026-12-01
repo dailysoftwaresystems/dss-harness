@@ -318,9 +318,14 @@ A test invocation's `shard` form says how its tests are split, in its runner's o
 runner list its tests (`list`), what gives a shard the ones it runs (`run`, `env`), and what has it write
 its report (`report`). The invocation is then split by that and by nothing else. Nobody needs to write one.
 Where a `test` step of the implementation workflow has `shards`, and nothing says how to split what it
-tests, the run builds a way before it reads its request: an agent finds it, the item pipeline builds what
-it needs and makes the CI job of those tests a matrix, and the engine writes the form, the one key of
-`config.json` a run writes. The `shard-tests` workflow does that alone, for one leg:
+tests, the run builds a way before it reads its request: an agent finds it and writes the work items it
+needs, which the item pipeline's own implementer builds - the CI job of those tests made a matrix among
+them - and the engine writes the form, the one key of `config.json` a run writes. The step that does it,
+`shard-ways`, follows the run's codebase graph, which its agents read, and so the run's first build: that
+build holds none of the way's changes, and each leg a later step runs is built again with them, every step
+that runs a test waiting for the way. A failure of its steps goes to the nearest `recover` - the run's, or
+the `shard-tests` workflow's, which asks a person - for a workflow used as a step takes no failure policy
+handed through it. The `shard-tests` workflow does that alone, for one leg:
 `dssharness run-orchestrator shard-tests --input leg=<leg> --input shards=<n>`. Either keeps a form only
 where every leg that would use it - each that takes the same test settings, with the same runner,
 arguments and working directory, on a system of one it was built for - was shown to run in its shards what

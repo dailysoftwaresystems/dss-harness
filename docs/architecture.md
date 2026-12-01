@@ -10824,10 +10824,21 @@ among them, and then the form is tried, for it stands on what they made. Where i
 its legs came to and asked again, in three iterations at most, and then a person is. What its `forEach` reads is the
 agent's answer, which the check passed, and never the check's output: a check in a loop whose items are read so opens a
 round of the run (`FlowUpdateGates.RoundOpenedBy`), whose items have to settle the issues owed to the next round. The
+agent, not the engine, writes those items, for only what it found says whether the runner needs a change, the CI job
+alone, or nothing; the pipeline's own implementer builds them, as it builds any item. The
 implementation workflow uses it once for each way its run is missing (`orient.unsharded`), before it reads its request
-and after its codebase graph, which the pipeline's steps read. Once a form is kept, no later run's `orient` names it.
-The workflow that only builds one has neither rounds nor a recovery that fixes anything, so it asks a person about each
-failure, and its triage never leaves an issue to a later round.
+and after its codebase graph, which the pipeline's steps read (`graph: tools` where a graph is made upstream). So the
+run's first build, which the graph follows, holds none of the way's changes; each leg a later step runs is built again
+with them, and every step that runs a test waits for the way through `intake`. Once a form is kept, no later run's
+`orient` names it. It takes no `failTo`: a step input is one word (`WorkflowValidator.StepInputRules`), so none can be
+handed through it to the item pipeline it uses, which is given `failTo: recover` itself, and its own steps fail to the
+nearest `recover` - the implementation workflow's, or that of the workflow that only builds a way, which every flow that
+uses it must declare (`RecoveryFrom`). That workflow has neither rounds nor a recovery that fixes anything, so it asks a
+person about each failure, and its triage never leaves an issue to a later round. Nothing of its own proves its CI job:
+it opens no pull request, so the matrix is shown green by the checks of the pull request the person opens. Two flow tests
+run the engine over all of it - the fold, the delete-agent, the commit and the `shard-form` step - with scripted legs
+(`ImplementationFlowTests.ShardWays`), and one end-to-end test runs a real program no strategy knows by a form of its own
+(`ShardsEndToEndTests`); no one test does both.
 
 A runner none serves, and a command that could not be split as it stands - one that builds as it tests, chooses tests
 again in each shard, waits for a person, or has each write its report over the others' - is refused, `10`, before

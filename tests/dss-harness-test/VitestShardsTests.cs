@@ -114,14 +114,15 @@ public sealed class VitestShardsTests : IDisposable
                     return new ShardAnswer(0, at == 0 ? Version : string.Empty, string.Empty);
                 })));
         }
+    }
 
-        async Task<string> RefusedAsync(Answers answers)
-        {
-            var refused = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("npx|vitest", answers), TestContext.Current.CancellationToken));
+    /// <summary>Why listing the tests vitest started by <c>npx vitest</c> is refused, the refusal being the command's failure.</summary>
+    private async Task<string> RefusedAsync(Answers answers)
+    {
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("npx|vitest", answers), TestContext.Current.CancellationToken));
 
-            Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
-            return refused.Message;
-        }
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        return refused.Message;
     }
 
     /// <summary>

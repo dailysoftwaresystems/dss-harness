@@ -186,18 +186,26 @@ public sealed class FlowStepRunnerTests : IDisposable
             },
             LegSets = { ["both"] = ["second", "known"] },
         });
-        var definition = new WorkflowDefinition
-        {
-            Name = "flow",
-            Steps =
-            [
-                new() { Name = "orient", Type = "orient" },
-                new() { Name = "some", Type = "test", Legs = ["both", "formed"], Shards = 3 },
-                new() { Name = "more", Type = "test", Legs = ["first"], Shards = 5 },
-                new() { Name = "one", Type = "test", Legs = ["alone"], Shards = 1 },
-                new() { Name = "whole", Type = "test" },
-            ],
-        };
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: orient
+                type: orient
+              - name: some
+                type: test
+                legs: [both, formed]
+                shards: 3
+              - name: more
+                type: test
+                legs: [first]
+                shards: 5
+              - name: one
+                type: test
+                legs: [alone]
+                shards: 1
+              - name: whole
+                type: test
+            """);
 
         var result = await Orient(harness).RunAsync(Run(OrientStep, repository.Path, definition: definition), Token);
 

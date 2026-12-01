@@ -145,7 +145,7 @@ public sealed class FlowShardsTests : IDisposable
         Assert.Equal(
             "shard-ways after codebase when !empty(orient.unsharded) over orient.unsharded, recover, ./shard-tests/shard-tests.yml: leg=item.leg, orient=orient, shards=item.shards",
             Said(named));
-        Assert.Equal(WorkflowTemplates.ShippedWorkflows[1], UnshardedLegs.Workflow);
+        Assert.Equal(UnshardedLegs.Workflow, WorkflowTemplates.ShippedWorkflows[1]);
 
         static string Said(WorkflowStep step)
             => $"{step.Name} after {string.Join(", ", step.DependsOn)} when {step.When} over {step.ForEach}, {step.OnFailure}, {step.UseSource}: "

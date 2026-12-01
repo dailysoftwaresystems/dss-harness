@@ -8528,7 +8528,7 @@ public sealed class ImplementationFlowTests
                 var line = lines[Asked.Count];
                 var exit = line.Verdict == LegVerdict.Passed ? HarnessExit.Success : HarnessExit.CommandFailed;
 
-                Asked.Add((string.Join(", ", request.LegNames), request.Split, ListIn(request.Directory), TextIn(request.Directory, Entry), TextIn(request.Directory, Job)));
+                Asked.Add((string.Join(", ", request.LegNames ?? []), request.Split, ListIn(request.Directory), TextIn(request.Directory, Entry), TextIn(request.Directory, Job)));
 
                 return Task.FromResult(new LegRunResult("test", run, request.Directory, LedgerReport.From([line], 0), exit, "its tests ran", Cancelled: false, Unfinished: [], Details: []));
             }

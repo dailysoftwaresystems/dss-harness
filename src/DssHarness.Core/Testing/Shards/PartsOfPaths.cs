@@ -18,7 +18,7 @@ internal static class PartsOfPaths
     {
         ArgumentNullException.ThrowIfNull(paths);
 
-        var below = new Dictionary<string, List<(string Path, string Rest)>>(StringComparer.Ordinal);
+        var below = new Dictionary<string, List<(string Path, string Tail)>>(StringComparer.Ordinal);
 
         foreach (var path in paths)
         {
@@ -43,7 +43,7 @@ internal static class PartsOfPaths
     }
 
     /// <summary>The pairs of one directory's files.</summary>
-    private static IEnumerable<(string Chosen, string With)> In(IReadOnlyList<(string Path, string Rest)> files)
+    private static IEnumerable<(string Chosen, string With)> In(IReadOnlyList<(string Path, string Tail)> files)
     {
         var nodes = new List<Node> { new() };
 
