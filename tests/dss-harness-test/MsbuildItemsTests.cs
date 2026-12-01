@@ -402,11 +402,26 @@ public sealed class MsbuildItemsTests
     /// <summary>
     /// A project that takes in no SDK sees a file from outside it where nothing says by its name alone, beside itself, as
     /// MSBuild's own targets place one - a glob's and an update's too - and embeds it by that name: the SDK's
-    /// <c>LinkBase</c> and <c>RecursiveDir</c> are no part of it. One file a list names is seen so by itself.
+    /// <c>LinkBase</c> and <c>RecursiveDir</c> are no part of it. One file a list names is seen so by itself. So does a
+    /// project that takes in one, of a type the SDK does not link, or where it is told not to link any.
     /// </summary>
     [Fact]
     public void AProjectWithNoSdk_SeesAFileFromOutsideByItsNameAlone()
-        => Assert.Equal(
+    {
+        Assert.Equal(
+            [Embedded, "3: ../protos/**/*.proto -> {name}{ext} copied built", "4: ../shared/**/*.json -> seen/{dir}{name}{ext} copied"],
+            Items(
+                """
+                <ItemGroup>
+                  <Protobuf Include="..\protos\**\*.proto" LinkBase="p" CopyToOutputDirectory="Always" />
+                  <None Include="..\shared\**\*.json" LinkBase="seen" CopyToOutputDirectory="Always" />
+                </ItemGroup>
+                """,
+                Sdk));
+        Assert.Equal(
+            [Embedded, "2: ../shared/**/*.json -> {name}{ext} copied"],
+            Items("<PropertyGroup><SetLinkMetadataAutomatically>false</SetLinkMetadataAutomatically></PropertyGroup><ItemGroup><None Include=\"..\\shared\\**\\*.json\" LinkBase=\"seen\" CopyToOutputDirectory=\"Always\" /></ItemGroup>", Sdk));
+        Assert.Equal(
             [
                 "3: ../Shared/**/*.sql -> {name}{ext} = App.{dotted}{name}{ext}",
                 "4: ../Shared/a.txt copied",
@@ -423,6 +438,7 @@ public sealed class MsbuildItemsTests
                 </ItemGroup>
                 """,
                 "<Project ToolsVersion=\"15.0\">"));
+    }
 
     /// <summary>
     /// Every branch is taken - a condition's, each of a choice, a target's - and what an item definition says holds for
@@ -698,11 +714,13 @@ public sealed class MsbuildItemsTests
 
     /// <summary>
     /// What the program or a test runner reads where the build puts what it builds is imported where an item brings it
-    /// there: a file copied beside the assembly as xUnit's or the testing platform's configuration - by its own name, or
-    /// the assembly's, of any assembly in a file projects import - and a None or a Content the SDK takes for the program's
-    /// configuration, by its own name or its Link's, wherever it stands; but not one copied below, nor named after another
-    /// assembly, nor left where it is, nor of another type, nor the project's own beside it, which is looked for there. One
-    /// from outside the project that nothing places is copied by its own name beside the assembly, as the SDK links it.
+    /// there: a file copied beside the assembly as xUnit's configuration by its own name, or as either runner's by the
+    /// assembly's - of any assembly in a file projects import - and a None or a Content the build takes for the program's
+    /// configuration by its own name, whatever its case, wherever it stands; but not one copied below, nor named after
+    /// another assembly, nor the testing platform's by its own name, which it reads in the project's directory alone, nor
+    /// one left where it is, nor of another type, nor one only its Link names so, nor the project's own beside it, which
+    /// is looked for there. One from outside the project that nothing places is copied by its own name beside the
+    /// assembly, as the SDK links it.
     /// </summary>
     [Fact]
     public void WhatTheProgramAndItsTestsReadWhereItIsBuilt_IsImported_WhereverAnItemBringsItFrom()
@@ -720,10 +738,11 @@ public sealed class MsbuildItemsTests
               <Content Include="..\Shared\shared.config" Link="app.config" />
               <EmbeddedResource Include="..\Shared\app.config" />
               <None Include="app.config" />
+              <Content Include="..\Shared\APP.CONFIG" Link="settings.config" />
             </ItemGroup>
             """;
 
-        Assert.Equal(["3: ../xunit.runner.json", "4: ../Shared/runner.json", "5: config/testconfig.json", "10: Properties/App.config", "11: ../Shared/shared.config"], Imports(Text));
+        Assert.Equal(["3: ../xunit.runner.json", "4: ../Shared/runner.json", "10: Properties/App.config", "14: ../Shared/APP.CONFIG"], Imports(Text));
         Assert.Equal(
             ["1: xunit.runner.json", "1: Any.testconfig.json", "1: deep/Any.testconfig.json"],
             ProjectExtracts.Imports(Props(

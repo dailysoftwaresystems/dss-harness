@@ -6463,16 +6463,16 @@ What a project is built and tested with, and what it takes in, every project's r
 a sign: those the project names - an MSBuild `Import`, and one that looks for its file upwards (`GetPathOfFileAbove`) of
 the nearest alone (`ExtractImport.From`), the settings its properties name (`RunSettingsFilePath`), each file its items
 name by path that the build makes something of, and each that an item brings where the program or a test runner reads
-it - one copied beside the assembly as xUnit's or the testing platform's configuration, by its own name or the
-assembly's, and a `None` or a `Content` the SDK takes for `app.config`, by its own name or its `Link`'s (one owner of
-those names, `MsbuildExtractor`); a package's test set-up; a `tsconfig`'s `extends` - and those its tools
+it - one copied beside the assembly as xUnit's configuration by its own name, or as xUnit's or the testing platform's
+by the assembly's, and a `None` or a `Content` the build takes for `app.config` by its own name, whatever its case and
+wherever it stands, never by its `Link` (one owner of those names, `MsbuildExtractor`); a package's test set-up; a `tsconfig`'s `extends` - and those its tools
 look for by names of their own, beside it and in each directory above it, every level an import of its own, since a tool
 often reads the outer ones too: lock files, runners' configurations, `Directory.Build.props` (`MsbuildItems`,
 `NpmTools`, `PackageTools`, `PyprojectFiles`) - never the project's own code or data, nor what only checks, formats or
 measures its code. The second are its items. MSBuild's are worked out as the build does (`MsbuildItems`), once every
 property is read: `Include`, `Exclude`, `Update` and `Remove` in their order, where each file is copied (`Link`,
-`LinkBase`, `TargetPath` - an SDK's `LinkBase` and `RecursiveDir`, so a project that takes in none sees one from outside
-it by its name alone), the name it is embedded by (`LogicalName`, or the default one), and the one kind of file the
+`LinkBase`, `TargetPath` - an SDK's `LinkBase` and `RecursiveDir`, of the seven types it links, so a project that takes
+in none, an item of another type, or an SDK told not to link sees one from outside it by its name alone), the name it is embedded by (`LogicalName`, or the default one), and the one kind of file the
 SDK takes in by itself that is found by another name than where it stands - a `.resx`, under the name a
 `ResourceManager` is given, with no `.resources`; code, views and a web project's content below the project need no
 item, for they are found where they stand. A path an item writes, or leaves out, is that file alone: a reader whose

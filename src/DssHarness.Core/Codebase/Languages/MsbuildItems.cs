@@ -103,6 +103,12 @@ internal sealed class MsbuildItems
     /// <summary>What the name of every other type ends with whose items the build only carries along: the resources, assets, images, fonts, icons and splash screens of each platform.</summary>
     private static readonly string[] CarriedEndings = ["Resource", "Asset", "Image", "Font", "Icon", "SplashScreen"];
 
+    /// <summary>The item types whose items from outside the project an SDK links by itself, below their <c>LinkBase</c> and in their <c>RecursiveDir</c>.</summary>
+    private static readonly HashSet<string> SdkLinked = new(StringComparer.OrdinalIgnoreCase)
+    {
+        Compile, "AdditionalFiles", "None", "Content", EmbeddedResource, "Page", "Resource",
+    };
+
     /// <summary>The properties that name a file the tests or the restore are run with.</summary>
     private static readonly HashSet<string> Settings = new(StringComparer.OrdinalIgnoreCase) { "AppConfig", "NuGetLockFilePath", "RestoreConfigFile", "RunSettingsFilePath" };
 
@@ -665,21 +671,29 @@ internal sealed class MsbuildItems
     /// <paramref name="given"/>, where the build puts what it builds: copied beside the assembly - at its <c>TargetPath</c>,
     /// else its <c>Link</c>, else where it stands - as the configuration of xUnit or of the testing platform, of the
     /// project's assembly, or of any in a file projects import (<see cref="MsbuildExtractor.IsRunnerConfiguration"/>); or a
-    /// <c>None</c> or a <c>Content</c> the SDK takes for the program's configuration, by its own name or its <c>Link</c>'s
-    /// wherever it stands (<see cref="MsbuildExtractor.IsProgramConfiguration"/>). A project's own file beside it, by the
-    /// name it is read by, is looked for there already.
+    /// <c>None</c> or a <c>Content</c> the build takes for the program's configuration by its own name, wherever it stands
+    /// (<see cref="MsbuildExtractor.IsProgramConfiguration"/>). A project's own file beside it, by the name it is read by,
+    /// is looked for there already.
     /// </summary>
     private bool IsReadWhereBuilt(Item item, Given given)
     {
         var file = item.Files.Written;
 
-        string Place(string template) => CodeFileJoin.Filled(template, file, string.Empty, seen: null);
         bool Elsewhere(string place) => !_project || place != file;
-        bool Configures(string place) => CodeGraphIds.FileName(place) is var name && Elsewhere(name) && MsbuildExtractor.IsProgramConfiguration(name);
 
-        return (given.Copies && Place(given.Target ?? file) is var copied && Elsewhere(copied) && MsbuildExtractor.IsRunnerConfiguration(copied, _project ? Value("AssemblyName") : null))
-            || (item.Of.Configures && (Configures(file) || (given.Link is { } link && Configures(Place(link)))));
+        return (given.Copies && CodeFileJoin.Filled(given.Target ?? file, file, string.Empty, seen: null) is var copied && Elsewhere(copied)
+                && MsbuildExtractor.IsRunnerConfiguration(copied, _project ? Value("AssemblyName") : null))
+            || (item.Of.Configures && CodeGraphIds.FileName(file) is var name && Elsewhere(name) && MsbuildExtractor.IsProgramConfiguration(name));
     }
+
+    /// <summary>
+    /// Whether the build sees <paramref name="item"/>, from outside its project, where an SDK links it by itself - below its
+    /// <c>LinkBase</c>, in its <c>RecursiveDir</c>: of a project that takes in an SDK, which has not been told not to, an
+    /// item of one of the types the SDK links (<see cref="OfType.LinkedBySdk"/>). Any other is seen, and copied, by its
+    /// name alone, as MSBuild's <c>AssignTargetPath</c> places one from outside.
+    /// </summary>
+    private bool LinkedBySdk(Item item)
+        => _sdk && item.Of.LinkedBySdk && !string.Equals(Value("SetLinkMetadataAutomatically"), "false", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Whether <paramref name="item"/> is outside the project: what another file names from its own directory is outside the project that imports it, as far as it says.</summary>
     private bool IsOutside(Item item) => !_project || item.Files.Written.StartsWith("../", StringComparison.Ordinal);
@@ -690,12 +704,12 @@ internal sealed class MsbuildItems
         var (said, between) = (item.Said, item.Between);
 
         // Where the project sees it, where it says so: one from outside under its LinkBase, where there is one, with its
-        // RecursiveDir, which an extract need not say of one that a list of the project's own includes - in a project that
-        // takes in an SDK, whose they are; in one that takes in none, by its name alone, which an extract need not say of
-        // one file a list of the project's own names.
+        // RecursiveDir, which an extract need not say of one that a list of the project's own includes - where an SDK
+        // links it (LinkedBySdk), whose they are; else by its name alone, which an extract need not say of one file a list
+        // of the project's own names. Of a file projects import, whose importer is not known, as an SDK links it.
         var link = said.Link?.Filled(between)
             ?? (!IsOutside(item) ? null
-                : _project && !_sdk ? (item.Files.Glob is null && between == Directories ? null : _named.Filled(between))
+                : _project && !LinkedBySdk(item) ? (item.Files.Glob is null && between == Directories ? null : _named.Filled(between))
                 : said.LinkBase?.Filled(between) ?? (_project && between == Directories ? null : _outside.Filled(between)));
         var target = said.TargetPath?.Filled(between) ?? link;
         var name = said.Name?.Filled(between);
@@ -1634,8 +1648,11 @@ internal sealed class MsbuildItems
         /// <summary>Whether each is embedded, by a name of its own where none is said.</summary>
         public bool Embeds { get; } = string.Equals(type, EmbeddedResource, StringComparison.OrdinalIgnoreCase);
 
-        /// <summary>Whether the SDK looks among them for the program's configuration: the <c>None</c> and the <c>Content</c> items.</summary>
+        /// <summary>Whether the build looks among them for the program's configuration: the <c>None</c> and the <c>Content</c> items.</summary>
         public bool Configures { get; } = string.Equals(type, "None", StringComparison.OrdinalIgnoreCase) || string.Equals(type, "Content", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Whether an SDK links each from outside the project by itself, as it does those of <see cref="SdkLinked"/>.</summary>
+        public bool LinkedBySdk { get; } = SdkLinked.Contains(type);
 
         /// <summary>Every one that is not gone.</summary>
         public Placed<Item> Items { get; } = new();

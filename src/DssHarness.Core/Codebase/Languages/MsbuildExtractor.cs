@@ -49,8 +49,15 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
     /// <summary>The configuration a project's program reads, in both spellings the SDK takes.</summary>
     private static readonly string[] ProgramConfiguration = ["app.config", "App.config"];
 
-    /// <summary>The configuration of xUnit and of the testing platform, which each looks for named after the assembly too.</summary>
-    private static readonly string[] RunnerConfiguration = ["xunit.runner.json", "testconfig.json"];
+    /// <summary>The configuration xUnit reads beside the assembly by its own name, as by the assembly's.</summary>
+    private const string XunitConfiguration = "xunit.runner.json";
+
+    /// <summary>
+    /// The configuration of xUnit and of the testing platform, which each looks for named after the assembly too: xUnit
+    /// beside the assembly by either name, and the testing platform there by the assembly's alone, which its build copies
+    /// the project's own to.
+    /// </summary>
+    private static readonly string[] RunnerConfiguration = [XunitConfiguration, "testconfig.json"];
 
     /// <summary>
     /// What is looked for in a project's own directory, whatever the project is called: the configuration its program
@@ -76,7 +83,7 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "MSBuild projects (.csproj) and solutions (.slnx): a project node for each, named by its file name, a project's summary from its Description, a projectReference to each project it names that the repository holds, each property its own PropertyGroup declares a key of the project's alone with its value as its summary, each $(Name) an attribute or an element's text writes a uses of the property it reads - the project's own of that name, the last declared before it under no condition and each after that one where it is read as properties are (in a PropertyGroup or an Import), every one elsewhere, else the key of that name an XML file declares, a .props or .targets PropertyGroup's property. What a project is built and tested with it imports: the file each Import Project names, the nearest above that GetPathOfFileAbove asks for among them; what AppConfig, NuGetLockFilePath, RestoreConfigFile and RunSettingsFilePath name; an assembly a Reference takes by its path; each file an item names, by its path or a wildcard, that the build makes something of (a Protobuf, an AdditionalFiles, an OpenApiReference: any type but code, views, Content, None, and those whose name ends with Resource, Asset, Image, Font, Icon or SplashScreen); and what the tools look for by names of their own - in its directory and each above it Directory.Build.props, .targets and .rsp, Directory.Packages.props, global.json, nuget.config, .config/dotnet-tools.json and .runsettings, in its own app.config, runtimeconfig.template.json, packages.config, packages.lock.json, xunit.runner.json, testconfig.json, those NuGet and xUnit name after the project or its assembly, and its .user file; and what an item brings where the program or a test runner reads it - a file copied beside the assembly as xUnit's or the testing platform's configuration, by its own name or the assembly's, and a None or a Content named app.config, by its own name or its Link's, which the SDK takes for the program's. A solution imports those above it alike, Directory.Solution.props and .targets in the place of a project's, and the targets named before and after it. What a project takes in is what its items say once Include, Exclude, Update and Remove are worked out in their order: what it embeds, under its LogicalName or the default name its RootNamespace and its place make - a .resx, those the SDK embeds by itself among them, under the name a ResourceManager is given; what it copies beside what it builds, at its TargetPath, its Link or below its LinkBase - in a project that takes in no SDK, one from outside it by its name alone, where nothing says where; what it packs or carries along; and code from outside its directory",
+        "MSBuild projects (.csproj) and solutions (.slnx): a project node for each, named by its file name, a project's summary from its Description, a projectReference to each project it names that the repository holds, each property its own PropertyGroup declares a key of the project's alone with its value as its summary, each $(Name) an attribute or an element's text writes a uses of the property it reads - the project's own of that name, the last declared before it under no condition and each after that one where it is read as properties are (in a PropertyGroup or an Import), every one elsewhere, else the key of that name an XML file declares, a .props or .targets PropertyGroup's property. What a project is built and tested with it imports: the file each Import Project names, the nearest above that GetPathOfFileAbove asks for among them; what AppConfig, NuGetLockFilePath, RestoreConfigFile and RunSettingsFilePath name; an assembly a Reference takes by its path; each file an item names, by its path or a wildcard, that the build makes something of (a Protobuf, an AdditionalFiles, an OpenApiReference: any type but code, views, Content, None, and those whose name ends with Resource, Asset, Image, Font, Icon or SplashScreen); and what the tools look for by names of their own - in its directory and each above it Directory.Build.props, .targets and .rsp, Directory.Packages.props, global.json, nuget.config, .config/dotnet-tools.json and .runsettings, in its own app.config, runtimeconfig.template.json, packages.config, packages.lock.json, xunit.runner.json, testconfig.json, those NuGet and xUnit name after the project or its assembly, and its .user file; and what an item brings where the program or a test runner reads it - a file copied beside the assembly as xUnit's configuration by its own name, or as xUnit's or the testing platform's by the assembly's, and a None or a Content whose file is named app.config, whatever its case and wherever it stands, which the build takes for the program's. A solution imports those above it alike, Directory.Solution.props and .targets in the place of a project's, and the targets named before and after it. What a project takes in is what its items say once Include, Exclude, Update and Remove are worked out in their order: what it embeds, under its LogicalName or the default name its RootNamespace and its place make - a .resx, those the SDK embeds by itself among them, under the name a ResourceManager is given; what it copies beside what it builds, at its TargetPath, its Link or below its LinkBase - one from outside it that nothing places by its name alone, but, in a project that takes in an SDK, one of the types it links (Compile, AdditionalFiles, None, Content, EmbeddedResource, Page and Resource) below its LinkBase, in its RecursiveDir; what it packs or carries along; and code from outside its directory",
         [
             ("evaluation", "what MSBuild evaluates beyond the project's own words: a reference, an import and an item under a condition are taken whatever the condition, a Remove under one is not, and a property declared under several conditions is an edge of candidates to each declaration a use may read. An import's and an item's paths and names are worked out from the project's own properties and from MSBuild's of where it stands and what it is called, and one that needs anything else names nothing: a property of another file or the SDK's, $(SolutionDir) among them, one whose declarations under conditions differ, a property function, an item list (@(Name)), an item's metadata in a path or a wildcard written by its code (%2A, %3F); nor does one longer than any path, of 32,767 characters"),
             ("imported-items", "what a .props or .targets file says of a project's items and properties: its own are read as though no other file said more, so a RootNamespace set for a whole tree is not in the names resources are embedded by"),
@@ -350,25 +357,25 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
     }
 
     /// <summary>
-    /// Whether the SDK takes a <c>None</c> or a <c>Content</c> item whose file or <c>Link</c> is named
-    /// <paramref name="name"/> for the configuration of the program, as it takes the one beside the project: the name
-    /// whatever its case.
+    /// Whether the build takes a <c>None</c> or a <c>Content</c> item whose file is named <paramref name="name"/> for the
+    /// configuration of the program, wherever it stands, as MSBuild's <c>FindAppConfigFile</c> does where no
+    /// <c>AppConfig</c> is said: the name whatever its case, and never an item's <c>Link</c>.
     /// </summary>
     /// <param name="name">A file's name.</param>
     internal static bool IsProgramConfiguration(string name) => string.Equals(name, ProgramConfiguration[0], StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Whether xUnit or the testing platform reads the file copied to <paramref name="place"/> beside the assembly: its
-    /// configuration by its own name, or by the assembly's - <paramref name="assembly"/>, or any where that is not told
-    /// (<see langword="null"/>), as in a file that projects import.
+    /// Whether xUnit or the testing platform reads the file copied to <paramref name="place"/> beside the assembly: xUnit's
+    /// configuration by its own name, or either's by the assembly's - <paramref name="assembly"/>, or any where that is not
+    /// told (<see langword="null"/>), as in a file that projects import.
     /// </summary>
     /// <param name="place">Where the file is copied, from where the assembly is put.</param>
     /// <param name="assembly">The assembly's name; <see langword="null"/> where it is not told.</param>
     internal static bool IsRunnerConfiguration(string place, string? assembly)
-        => RunnerConfiguration.Any(runner => place == runner
-            || (assembly is null
+        => place == XunitConfiguration
+            || RunnerConfiguration.Any(runner => assembly is null
                 ? place.Length > runner.Length + 1 && place.EndsWith($".{runner}", StringComparison.Ordinal) && !place.Contains('/', StringComparison.Ordinal)
-                : place == $"{assembly}.{runner}"));
+                : place == $"{assembly}.{runner}");
 
     /// <summary>
     /// Where in <paramref name="text"/> the node the reader stands on is written - an attribute's name, a text's first
