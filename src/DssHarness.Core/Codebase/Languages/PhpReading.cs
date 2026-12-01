@@ -2052,7 +2052,7 @@ internal sealed class PhpReading
             }
             else
             {
-                Used(scan, at, previous, member, From, locals, line);
+                Used(scan, at, previous, member, From, locals, owner, line);
             }
 
             return at;
@@ -2127,7 +2127,7 @@ internal sealed class PhpReading
     /// <c>::</c> - a class a member is reached through - is none; one a <c>case</c> or a conditional writes before its colon is a value
     /// the code reads, and is.
     /// </summary>
-    private void Used(ScannedText scan, int at, int accessor, bool member, Func<QualifiedName> key, Locals locals, int line)
+    private void Used(ScannedText scan, int at, int accessor, bool member, Func<QualifiedName> key, Locals locals, QualifiedName? owner, int line)
     {
         var word = scan.Text(at);
 
@@ -2152,7 +2152,7 @@ internal sealed class PhpReading
 
             if (!scan.Is(accessor, "::"))
             {
-                var made = _extract.Reference(key(), CodeEdgeKinds.Uses, name, line, qualifier: Receiver(scan, accessor, locals));
+                var made = _extract.Reference(key(), CodeEdgeKinds.Uses, name, line, qualifier: Receiver(scan, accessor, locals, owner));
 
                 // A member a chain goes on from: the next member's chain is linked to this use.
                 if (made >= 0 && (scan.Is(scan.Next(at), "->") || scan.Is(scan.Next(at), "?->")))
@@ -2165,7 +2165,7 @@ internal sealed class PhpReading
 
             if (IsWord(scan, before, "self") || IsWord(scan, before, "static") || IsWord(scan, before, "$this"))
             {
-                _extract.Reference(key(), CodeEdgeKinds.Uses, name, line, qualifier: new ExtractQualifier(CodeQualifierKinds.This));
+                _extract.Reference(key(), CodeEdgeKinds.Uses, name, line, qualifier: Own(owner));
             }
             else if (IsWord(scan, before, "parent"))
             {
@@ -2360,7 +2360,7 @@ internal sealed class PhpReading
         {
             if (IsWord(scan, before, "self") || IsWord(scan, before, "static") || IsWord(scan, before, "$this"))
             {
-                _extract.Reference(key, CodeEdgeKinds.Calls, word, line, arity, new ExtractQualifier(CodeQualifierKinds.This));
+                _extract.Reference(key, CodeEdgeKinds.Calls, word, line, arity, Own(owner));
             }
             else if (IsWord(scan, before, "parent"))
             {
@@ -2382,17 +2382,26 @@ internal sealed class PhpReading
             return;
         }
 
-        _extract.Reference(key, CodeEdgeKinds.Calls, word, line, arity, Receiver(scan, accessor, locals));
+        _extract.Reference(key, CodeEdgeKinds.Calls, word, line, arity, Receiver(scan, accessor, locals, owner));
     }
 
     /// <summary>
-    /// What a call on the receiver before the arrow at <paramref name="arrow"/> is qualified by: <c>$this</c>; a chain of
-    /// its properties, by their names - one property its name, two or more linked to the use of the last
-    /// (<see cref="ExtractQualifier.Link"/>), which says the rest; the class a variable is of where the code says; a value
-    /// by no name the code types, else. Each member of a chain is read once, from the use of the member before it, so a
-    /// chain of any length is read in a time of its length and written in its names once.
+    /// What <c>$this</c>, <c>self</c> and <c>static</c> qualify a member by where the code stands in the type
+    /// <paramref name="owner"/>: that type's own; outside every type - a Pest test's closure, which <c>uses()</c> binds a
+    /// test case to - a value of no type the file says, so the member is found by its name, a trait's among them.
     /// </summary>
-    private ExtractQualifier Receiver(ScannedText scan, int arrow, Locals locals)
+    private static ExtractQualifier Own(QualifiedName? owner)
+        => owner is null ? new ExtractQualifier(CodeQualifierKinds.Value) : new ExtractQualifier(CodeQualifierKinds.This);
+
+    /// <summary>
+    /// What a call on the receiver before the arrow at <paramref name="arrow"/> is qualified by, where the code stands in the
+    /// type <paramref name="owner"/>: <c>$this</c> (<see cref="Own"/>); a chain of its properties, by their names - one
+    /// property its name, two or more linked to the use of the last (<see cref="ExtractQualifier.Link"/>), which says the
+    /// rest; the class a variable is of where the code says; a value by no name the code types, else. Each member of a
+    /// chain is read once, from the use of the member before it, so a chain of any length is read in a time of its length
+    /// and written in its names once.
+    /// </summary>
+    private ExtractQualifier Receiver(ScannedText scan, int arrow, Locals locals, QualifiedName? owner)
     {
         var at = scan.Previous(arrow);
 
@@ -2422,7 +2431,7 @@ internal sealed class PhpReading
 
             if (variable == "$this")
             {
-                return new ExtractQualifier(CodeQualifierKinds.This);
+                return Own(owner);
             }
 
             return locals.Types.TryGetValue(variable, out var type) && type is not null

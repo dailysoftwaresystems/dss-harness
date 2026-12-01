@@ -566,7 +566,8 @@ public sealed class RazorExtractorTests : CodeGraphExtractorContractTests<RazorE
     /// <summary>
     /// A statement's continuations - an <c>else if</c>, a <c>catch</c> - are read with it, written with no <c>@</c> as
     /// Razor writes them, so what their heads declare is theirs: a pattern's variable, a catch's, and a local a body
-    /// declares with no <c>@{ }</c> are no members, and what the heads read is read.
+    /// declares with no <c>@{ }</c> are no members, and what the heads read is read. A region that reads such a variable
+    /// is given it as a parameter of the type it is declared with, so the region names that type too.
     /// </summary>
     [Fact]
     public void AStatementsContinuations_AndItsBodysLocals_DeclareWhatTheyName()
@@ -610,7 +611,7 @@ public sealed class RazorExtractorTests : CodeGraphExtractorContractTests<RazorE
             [("Items", 1), ("Current", 6), ("Current", 10), ("Items", 16), ("total", 24)],
             extract.References.Where(reference => reference.From == "razor:Shared.Stmt" && reference.Qualifier?.Kind == CodeQualifierKinds.This).Select(reference => (reference.Name, reference.Line)));
         Assert.Equal(
-            [("Order", 6), ("Refund", 10), ("Exception", 18)],
+            [("Order", 6), ("Order", 8), ("Refund", 10), ("Refund", 12), ("Exception", 18), ("Exception", 20)],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.References).Select(reference => (reference.Name, reference.Line)));
     }
 

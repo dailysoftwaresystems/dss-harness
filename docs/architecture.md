@@ -6143,7 +6143,11 @@ What runs a declaration besides what names it, and what may find it with no name
 can be told what a change affects (`CodebaseAffected`, below) with no language known there. `WithHolder`: what makes or
 runs what it is declared in runs it - a constructor, a fixture's set-up, what a framework runs around a group's tests,
 an initializer of a value's own field or property, every name a Python class's body binds, a Dart `@override` member, a
-Vue component's `<script setup>`, which is run as the component is made and never as its file is loaded. `Unmade`: no
+Vue component's `<script setup>`, which is run as the component is made and never as its file is loaded, and what a
+language runs by no name the code writes: an operator and a conversion in C#, C++, Dart and Python, a C# indexer and the
+methods C# calls by a contract (a `foreach`'s `GetEnumerator`, `Deconstruct`, `GetAwaiter`) or every value's equality,
+hashing, ordering and printing do (`Equals`, `GetHashCode`, `CompareTo`, `ToString`), and the `begin` and `end` a C++
+range-for calls. `Unmade`: no
 value is made of a type itself, an abstract or a static one, whether or not it is one of tests. `WithProject`: its
 project's tests are run with it - an assembly's fixture or attribute, a module initializer, a GoogleTest environment.
 `Top`: it stands for what its file's top does, run where the file is loaded - JavaScript's and Python's `(module)`,
@@ -6458,16 +6462,23 @@ What a project is built and tested with, and what it takes in, every project's r
 (`ProjectFiles`). The first are imports that show nothing (`Show = []`), so a file the tree lacks is neither an edge nor
 a sign: those the project names - an MSBuild `Import`, and one that looks for its file upwards (`GetPathOfFileAbove`) of
 the nearest alone (`ExtractImport.From`), the settings its properties name (`RunSettingsFilePath`), each file its items
-name by path that the build makes something of; a package's test set-up; a `tsconfig`'s `extends` - and those its tools
+name by path that the build makes something of, and each that an item brings where the program or a test runner reads
+it - one copied beside the assembly as xUnit's or the testing platform's configuration, by its own name or the
+assembly's, and a `None` or a `Content` the SDK takes for `app.config`, by its own name or its `Link`'s (one owner of
+those names, `MsbuildExtractor`); a package's test set-up; a `tsconfig`'s `extends` - and those its tools
 look for by names of their own, beside it and in each directory above it, every level an import of its own, since a tool
 often reads the outer ones too: lock files, runners' configurations, `Directory.Build.props` (`MsbuildItems`,
 `NpmTools`, `PackageTools`, `PyprojectFiles`) - never the project's own code or data, nor what only checks, formats or
 measures its code. The second are its items. MSBuild's are worked out as the build does (`MsbuildItems`), once every
 property is read: `Include`, `Exclude`, `Update` and `Remove` in their order, where each file is copied (`Link`,
-`LinkBase`, `TargetPath`), the name it is embedded by (`LogicalName`, or the default one), and the one kind of file the
+`LinkBase`, `TargetPath` - an SDK's `LinkBase` and `RecursiveDir`, so a project that takes in none sees one from outside
+it by its name alone), the name it is embedded by (`LogicalName`, or the default one), and the one kind of file the
 SDK takes in by itself that is found by another name than where it stands - a `.resx`, under the name a
 `ResourceManager` is given, with no `.resources`; code, views and a web project's content below the project need no
-item, for they are found where they stand. npm's are its `files`, pubspec's its assets and fonts by the keys code finds
+item, for they are found where they stand. A path an item writes, or leaves out, is that file alone: a reader whose
+tool reads one as a directory's everything too writes the glob of it as well (`ProjectFiles.WithContents`), so an
+MSBuild item or exclusion that names a directory names no file, as MSBuild's own does. npm's are its `files`,
+pubspec's its assets and fonts by the keys code finds
 them by, Python's its package data, Composer's what it loads and packs, and a `tsconfig`'s its `files` and `include`. A
 solution (`CodeSubKinds.Solution`) is a project that only names others.
 
@@ -6508,7 +6519,8 @@ does not apply - held by that namespace's node, the file's own where it declares
 the define's lines, an open scope. A receiver's type is the call's qualifier
 where the file states it - a typed parameter, a local a
 `new` made, a caught exception, a typed property reached through `$this` - `self::`, `static::` and `$this::` a `this`
-qualifier and `parent::` a `base` one. `require` and `include` of a path the code writes - a text, or one joined to
+qualifier and `parent::` a `base` one; written in no type - a Pest test's closure, which `uses()` binds a test case to -
+`$this`, `self::` and `static::` are a value of no type the file says, so a member of theirs is any of its name. `require` and `include` of a path the code writes - a text, or one joined to
 `__DIR__` or `dirname(__DIR__)` - import it by a path from the file's directory; one the code computes is marked dynamic,
 its code read, as a call through a variable or of a value the code computes, `call_user_func` and `eval` are. A class
 that extends a `TestCase`, or is named for a test and extends one, is a test class, its public `test...` methods tests,

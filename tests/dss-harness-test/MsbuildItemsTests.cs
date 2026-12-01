@@ -9,17 +9,25 @@ public sealed class MsbuildItemsTests
 {
     private const string App = "src/App/App.csproj";
 
+    /// <summary>The root of a project that takes in an SDK.</summary>
+    private const string Sdk = "<Project Sdk=\"Microsoft.NET.Sdk\">";
+
+    /// <summary>What the SDK embeds by itself of a project <see cref="App"/> whose root is <see cref="Sdk"/>.</summary>
+    private const string Embedded = "1: **/*.resx - bin/**, obj/** = App.{dotted}{name}";
+
     /// <summary>
     /// An item says of its files, as an attribute or an element of its own, where the project sees them - the directories
     /// its wildcard stands for, the file's name and its extension filled in for each, one from outside below its
     /// <c>LinkBase</c> and one from inside where it stands - whether it copies them - a value that is not seen may - and
     /// where that says otherwise, where it puts the copy; and the name they are embedded by, whatever the type. What is
-    /// written by its code begins no metadata and no list of items.
+    /// written by its code begins no metadata and no list of items. A <c>LinkBase</c> is an SDK's, which embeds the
+    /// <c>.resx</c> files below the project by itself.
     /// </summary>
     [Fact]
     public void AnItem_SaysWhereItsFilesAreSeen_WhetherTheyAreCopied_AndTheNameTheyAreEmbeddedBy()
         => Assert.Equal(
             [
+                Embedded,
                 "3: data/a.json, data/b.json copied",
                 "4: c.txt copied",
                 "5: d.txt copied",
@@ -54,7 +62,8 @@ public sealed class MsbuildItemsTests
                   <None Include="n.txt" Link="%24n.txt" />
                   <None Include="o.txt" Link="%25(Filename)%40(o)" />
                 </ItemGroup>
-                """));
+                """,
+                Sdk));
 
     /// <summary>
     /// A place or a name that nothing is left of, filled, is none, as one that is blank is: the file is seen where it
@@ -88,10 +97,10 @@ public sealed class MsbuildItemsTests
         Assert.Equal([$"2: {deep}/f.txt -> {string.Concat(Enumerable.Repeat("d/", 16_300))}x copied"], Filled(163));
         Assert.Equal([$"2: {deep}/f.txt"], Filled(164));
 
-        string[] Under(int length) => Items($"<ItemGroup><None Include=\"../g.txt\" LinkBase=\"{new string('a', length)}\" /></ItemGroup>");
+        string[] Under(int length) => Items($"<ItemGroup><None Include=\"../g.txt\" LinkBase=\"{new string('a', length)}\" /></ItemGroup>", Sdk);
 
-        Assert.Equal([$"2: ../g.txt -> {new string('a', 32_750)}/{{dir}}{{name}}{{ext}}"], Under(32_750));
-        Assert.Equal(["2: ../g.txt"], Under(32_751));
+        Assert.Equal([Embedded, $"2: ../g.txt -> {new string('a', 32_750)}/{{dir}}{{name}}{{ext}}"], Under(32_750));
+        Assert.Equal([Embedded, "2: ../g.txt"], Under(32_751));
     }
 
     /// <summary>
@@ -258,15 +267,13 @@ public sealed class MsbuildItemsTests
     [Fact]
     public void AnSdk_EmbedsTheResxFilesBelowTheProject_UnlessItIsToldNotTo()
     {
-        const string Embedded = "1: **/*.resx - bin/**, obj/** = App.{dotted}{name}";
-
-        Assert.Equal([Embedded], Items("", "<Project Sdk=\"Microsoft.NET.Sdk\">"));
+        Assert.Equal([Embedded], Items("", Sdk));
         Assert.Equal([Embedded], Items("<Sdk Name=\"Microsoft.NET.Sdk\" />"));
         Assert.Equal([Embedded], Items("<Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" />"));
         Assert.Empty(Items(""));
         Assert.Empty(Items("<Target Name=\"T\"><Sdk Name=\"x\" /></Target>"));
 
-        string[] Told(string properties) => Items($"<PropertyGroup>{properties}</PropertyGroup>", "<Project Sdk=\"Microsoft.NET.Sdk\">");
+        string[] Told(string properties) => Items($"<PropertyGroup>{properties}</PropertyGroup>", Sdk);
 
         Assert.Empty(Told("<EnableDefaultItems>false</EnableDefaultItems>"));
         Assert.Empty(Told("<EnableDefaultEmbeddedResourceItems>False</EnableDefaultEmbeddedResourceItems>"));
@@ -348,8 +355,6 @@ public sealed class MsbuildItemsTests
                 "4: data/sub/a.txt -> in/data/sub/{name}{ext}",
                 "5: b.txt -> in/{name}{ext}",
                 "6: c/*/d.txt -> in/c/{dir}{name}{ext}",
-                "7: ../out/**",
-                "8: ../out/e/f.txt -> e/{name}{ext} copied",
             ],
             Items("""
                 <ItemGroup>
@@ -357,11 +362,67 @@ public sealed class MsbuildItemsTests
                   <None Update="data/sub/a.txt" Link="in/%(RecursiveDir)%(Filename)%(Extension)" />
                   <None Update="b.txt" Link="in/%(RecursiveDir)%(Filename)%(Extension)" />
                   <None Update="c/*/d.txt" Link="in/%(RecursiveDir)%(Filename)%(Extension)" />
+                </ItemGroup>
+                """));
+
+        Assert.Equal(
+            [Embedded, "3: ../out/**", "4: ../out/e/f.txt -> e/{name}{ext} copied"],
+            Items("""
+                <ItemGroup>
                   <Content Include="../out/**" />
                   <Content Update="../out/e/f.txt" CopyToOutputDirectory="Always" />
                 </ItemGroup>
-                """));
+                """,
+                Sdk));
     }
+
+    /// <summary>
+    /// An update of a file that many globs of one element hold asks once whether what the element leaves out holds it,
+    /// not once for each of those globs: a thousand updates of what a thousand globs hold, which leave out a thousand
+    /// more, are read in a time of their pairs.
+    /// </summary>
+    [Fact]
+    public void UpdatesOfWhatManyGlobsOfOneElementHold_AskWhatItLeavesOutOnceEach()
+    {
+        const int Many = 1_000;
+
+        // Each glob is the name with some of its letters any letter, so every one holds every file updated.
+        List<string> globs = [.. Enumerable.Range(0, Many).Select(at => $"d/{string.Concat("abcdefghij".Select((letter, place) => ((at >> place) & 1) == 1 ? '?' : letter))}*.txt")];
+        List<string> excluded = [.. Enumerable.Range(0, Many).Select(at => $"d/z{at}*.txt")];
+        List<string> updated = [.. Enumerable.Range(0, Many).Select(at => $"d/abcdefghij{at}.txt")];
+        var text = $"<ItemGroup><None Include=\"{string.Join(';', globs)}\" Exclude=\"{string.Join(';', excluded)}\" />{string.Concat(updated.Select(file => $"<None Update=\"{file}\" CopyToOutputDirectory=\"Always\" />"))}</ItemGroup>";
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var items = Items(text);
+
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"it took {watch.Elapsed}");
+        Assert.Equal([$"2: {string.Join(", ", globs)} - {string.Join(", ", excluded)}", $"2: {string.Join(", ", updated)} copied"], items);
+    }
+
+    /// <summary>
+    /// A project that takes in no SDK sees a file from outside it where nothing says by its name alone, beside itself, as
+    /// MSBuild's own targets place one - a glob's and an update's too - and embeds it by that name: the SDK's
+    /// <c>LinkBase</c> and <c>RecursiveDir</c> are no part of it. One file a list names is seen so by itself.
+    /// </summary>
+    [Fact]
+    public void AProjectWithNoSdk_SeesAFileFromOutsideByItsNameAlone()
+        => Assert.Equal(
+            [
+                "3: ../Shared/**/*.sql -> {name}{ext} = App.{dotted}{name}{ext}",
+                "4: ../Shared/a.txt copied",
+                "5: ../out/** -> {name}{ext}",
+                "6: ../out/e/f.txt -> {name}{ext} copied",
+            ],
+            Items(
+                """
+                <ItemGroup>
+                  <EmbeddedResource Include="..\Shared\**\*.sql" />
+                  <None Include="..\Shared\a.txt" LinkBase="seen" CopyToOutputDirectory="Always" />
+                  <Content Include="../out/**" />
+                  <Content Update="../out/e/f.txt" CopyToOutputDirectory="Always" />
+                </ItemGroup>
+                """,
+                "<Project ToolsVersion=\"15.0\">"));
 
     /// <summary>
     /// Every branch is taken - a condition's, each of a choice, a target's - and what an item definition says holds for
@@ -633,6 +694,41 @@ public sealed class MsbuildItemsTests
         ProjectExtracts.Found(
             new MsbuildExtractor(), "a/All.slnx", "<Solution><Import Project=\"a.props\" /></Solution>",
             ["before.All.slnx.targets", "after.All.slnx.targets"], ["Directory.Solution.props", "Directory.Solution.targets", .. above]);
+    }
+
+    /// <summary>
+    /// What the program or a test runner reads where the build puts what it builds is imported where an item brings it
+    /// there: a file copied beside the assembly as xUnit's or the testing platform's configuration - by its own name, or
+    /// the assembly's, of any assembly in a file projects import - and a None or a Content the SDK takes for the program's
+    /// configuration, by its own name or its Link's, wherever it stands; but not one copied below, nor named after another
+    /// assembly, nor left where it is, nor of another type, nor the project's own beside it, which is looked for there. One
+    /// from outside the project that nothing places is copied by its own name beside the assembly, as the SDK links it.
+    /// </summary>
+    [Fact]
+    public void WhatTheProgramAndItsTestsReadWhereItIsBuilt_IsImported_WhereverAnItemBringsItFrom()
+    {
+        const string Text = """
+            <ItemGroup>
+              <Content Include="..\xunit.runner.json" Link="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+              <None Include="..\Shared\runner.json" Link="App.testconfig.json" CopyToOutputDirectory="Always" />
+              <None Include="config\testconfig.json" TargetPath="testconfig.json" CopyToOutputDirectory="Always" />
+              <None Include="..\Shared\Other.xunit.runner.json" Link="Other.xunit.runner.json" CopyToOutputDirectory="Always" />
+              <None Include="..\Shared\deep\xunit.runner.json" Link="deep\xunit.runner.json" CopyToOutputDirectory="Always" />
+              <None Include="..\Shared\kept\xunit.runner.json" Link="xunit.runner.json" />
+              <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+              <None Include="Properties\App.config" />
+              <Content Include="..\Shared\shared.config" Link="app.config" />
+              <EmbeddedResource Include="..\Shared\app.config" />
+              <None Include="app.config" />
+            </ItemGroup>
+            """;
+
+        Assert.Equal(["3: ../xunit.runner.json", "4: ../Shared/runner.json", "5: config/testconfig.json", "10: Properties/App.config", "11: ../Shared/shared.config"], Imports(Text));
+        Assert.Equal(
+            ["1: xunit.runner.json", "1: Any.testconfig.json", "1: deep/Any.testconfig.json"],
+            ProjectExtracts.Imports(Props(
+                "tests/Directory.Build.props",
+                "<Project><ItemGroup><None Include=\"$(MSBuildThisFileDirectory)xunit.runner.json;$(MSBuildThisFileDirectory)Any.testconfig.json;$(MSBuildThisFileDirectory)deep/Any.testconfig.json\" CopyToOutputDirectory=\"PreserveNewest\" /><None Include=\"$(MSBuildThisFileDirectory)testconfig.json\" /></ItemGroup></Project>").Imports));
     }
 
     /// <summary>

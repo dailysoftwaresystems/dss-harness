@@ -107,6 +107,64 @@ public sealed class CodebaseAffectedTests
         Assert.Equal(Tests("CartTests", tests), AffectedTree.Named(tree.Affected(Cart, changed).Tests));
     }
 
+    /// <summary>
+    /// What C# runs by a contract and by no name the code writes - an operator, a conversion, an indexer, what a
+    /// <c>foreach</c> calls, a value's text - is followed to whatever makes or names its type, as its constructor is: no
+    /// reference names it, so with no such step a change to it would reach no test.
+    /// </summary>
+    [Theory]
+    [InlineData("csharp:Shop.Money.operator +(Money,Money)")]
+    [InlineData("csharp:Shop.Money.implicit operator int(Money)")]
+    [InlineData("csharp:Shop.Money.this[int]")]
+    [InlineData("csharp:Shop.Money.GetEnumerator()")]
+    [InlineData("csharp:Shop.Money.ToString()")]
+    public void WhatTheLanguageRunsByNoName_IsFollowedToWhatMakesOrNamesItsType(string changed)
+    {
+        var tree = AffectedTree.Of(
+            ("src/Money.cs", """
+                namespace Shop;
+
+                public class Money
+                {
+                    public int Cents;
+                    public static Money operator +(Money left, Money right) => left;
+                    public static implicit operator int(Money money) => money.Cents;
+                    public int this[int at] => Cents;
+                    public IEnumerator<int> GetEnumerator() { yield return Cents; }
+                    public override string ToString() => string.Empty;
+                }
+                """),
+            ("tests/MoneyTests.cs", """
+                using Shop;
+
+                public class MoneyTests
+                {
+                    [Fact] public void Adds() { var sum = new Money() + new Money(); }
+                    [Fact] public void Other() { }
+                }
+                """));
+
+        Assert.Equal(["csharp:MoneyTests.Adds()"], AffectedTree.Named(tree.Affected("src/Money.cs", changed).Tests));
+    }
+
+    /// <summary>
+    /// A test another function than <c>main</c> declares is run where that function is called, so what it reaches leads on
+    /// to each test file whose <c>main</c> calls it, in another file too - and to no other test file.
+    /// </summary>
+    [Fact]
+    public void ATestASharedFunctionDeclares_IsRunWhereThatFunctionIsCalled()
+    {
+        var tree = AffectedTree.Of(
+            ("lib/store.dart", "class Store {\n  void add(int value) {}\n}\n"),
+            ("test/store_checks.dart", "import 'package:test/test.dart';\nimport '../lib/store.dart';\n\nvoid checksStore(Store Function() make) {\n  test('adds', () { make().add(1); });\n}\n"),
+            ("test/memory_store_test.dart", "import 'store_checks.dart';\nimport '../lib/store.dart';\n\nvoid main() {\n  checksStore(() => Store());\n}\n"),
+            ("test/other_test.dart", "import 'package:test/test.dart';\n\nvoid main() {\n  test('other', () {});\n}\n"));
+
+        Assert.Equal(
+            ["dart:test/memory_store_test.dart.main", "dart:test/store_checks.dart.checksStore.'adds'"],
+            AffectedTree.Named(tree.Affected("lib/store.dart", "dart:lib/store.dart.Store.add").Tests));
+    }
+
     /// <summary>What a type runs for all of it and for no value, its static constructor, is of everything it declares, whatever makes it or not.</summary>
     [Fact]
     public void AStaticConstructor_IsOfEverythingItsTypeDeclares()
@@ -933,6 +991,10 @@ public sealed class CodebaseAffectedTests
         Assert.Throws<ArgumentOutOfRangeException>("change", () => affected.ReachedBy(new GraphAffecting("other")));
         Assert.Throws<ArgumentOutOfRangeException>("test", () => affected.PathOf(adds with { Id = "other" }));
         Assert.Throws<ArgumentOutOfRangeException>("doubt", () => affected.PathOf(new GraphAffectedDoubt(GraphAffectedDoubts.Unheld, "other", "why")));
+
+        // A declaration reached that no program begins at is no program, and an id nothing reached is none either.
+        Assert.Throws<ArgumentOutOfRangeException>("program", () => affected.PathOf("csharp:Shop.Cart.Add()"));
+        Assert.Throws<ArgumentOutOfRangeException>("program", () => affected.PathOf("other"));
     }
 
     /// <summary>No change is no test and no doubt.</summary>

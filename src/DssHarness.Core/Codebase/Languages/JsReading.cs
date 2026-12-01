@@ -58,6 +58,9 @@ internal sealed class JsReading
         ComputedCode = "computed-code",
         AnyValue = "any-value";
 
+    /// <summary>The words that begin a declaration of locals, none of which an expression holds where code is strict, as a module's is.</summary>
+    private static readonly HashSet<string> Declares = new(StringComparer.Ordinal) { "const", "let", "var" };
+
     /// <summary>JavaScript's reserved words, and the few TypeScript reserves beside them.</summary>
     private static readonly HashSet<string> Reserved = new(StringComparer.Ordinal)
     {
@@ -5405,7 +5408,7 @@ internal sealed class JsReading
             }
         }
 
-        foreach (var later in ScanCalls.LaterDeclarators(scan, at, Math.Min(to, scan.Count), lineEnds: true))
+        foreach (var later in ScanCalls.LaterDeclarators(scan, at, Math.Min(to, scan.Count), lineEnds: true, Declares))
         {
             var after = scan.Next(later);
 
@@ -5930,15 +5933,16 @@ internal sealed class JsReading
     /// <summary>
     /// What the file's names say before its code is read, in one pass over its tokens: each local a function binds to a
     /// module it loads (<see cref="_inner"/>); whether <c>__dirname</c> and <c>__filename</c> are the file's own
-    /// (<see cref="_elsewhere"/>) - a declaration that gives one a value made of none of them, nor of
-    /// <c>import.meta</c>, makes it something else; and the test frameworks whose names it reads members of
+    /// (<see cref="_elsewhere"/>) - one the file declares is, only where the value it is given comes to exactly the file's
+    /// directory, or the file, as its paths are worked out (<see cref="ScanPaths.ValueOf"/>), each declaration in turn, so
+    /// one may be made of another declared before it; and the test frameworks whose names it reads members of
     /// (<see cref="_signs"/>), where all it does with a name is that, for one it declares, is given or hands on may be
     /// anything.
     /// </summary>
     private void Names()
     {
-        var declared = new List<(string Name, int From, int To)>();
-        var places = new List<int>();
+        // Each declared, with the first and the last token of the value it is given; -1 where it is given none the file says.
+        var declared = new List<(string Name, int First, int Last)>();
         var read = new HashSet<string>(StringComparer.Ordinal);
         var other = new HashSet<string>(StringComparer.Ordinal);
 
@@ -5965,8 +5969,6 @@ internal sealed class JsReading
 
                 // if (import.meta.vitest) { const { it, expect } = import.meta.vitest; ... }: tests written beside what they test.
                 case "import" when _scan.Is(member, "meta"):
-                    places.Add(at);
-
                     if (_scan.Is(_scan.Next(member), ".") && _scan.Next(_scan.Next(member)) is var vitest && _scan.Is(vitest, "vitest"))
                     {
                         Keep(at, vitest, "vitest");
@@ -5974,17 +5976,17 @@ internal sealed class JsReading
 
                     break;
 
-                case "__dirname" or "__filename":
-                    if (IsDeclaring(_scan, _scan.Previous(at)) && _scan.Is(next, "="))
-                    {
-                        declared.Add((word, next, StatementEnd(at, _scan.Count)));
-                    }
-                    else
-                    {
-                        places.Add(at);
-                    }
+                // const __dirname = ..., or with a type of one name written before its '=': the value is from past that to
+                // the statement's end, its ';' left out.
+                case "__dirname" or "__filename" when IsDeclaring(_scan, _scan.Previous(at)):
+                {
+                    var equals = _scan.Is(next, ":") && _scan.IsName(_scan.Next(next)) ? _scan.Next(_scan.Next(next)) : next;
+                    var last = _scan.Previous(StatementEnd(at, _scan.Count));
 
+                    last = _scan.Is(last, ";") ? _scan.Previous(last) : last;
+                    declared.Add(_scan.Is(equals, "=") && last > equals ? (word, _scan.Next(equals), last) : (word, -1, -1));
                     break;
+                }
 
                 case "test" when member >= 0 && JsTests.IsPlaywrights(_scan.Text(member)) && (ModuleOf(word) is not { } bound || JsTests.Framework(bound.Module) is null):
                     _signs.Add(CodeTestFrameworks.Playwright);
@@ -6000,12 +6002,12 @@ internal sealed class JsReading
             }
         }
 
-        foreach (var (name, from, to) in declared)
+        foreach (var (name, first, last) in declared)
         {
-            var place = places.BinarySearch(from);
-            place = place < 0 ? ~place : place;
+            var value = first < 0 ? null : _paths.ValueOf(_scan, first, last, _text.Interpolations);
+            var names = value is not null && value.StartsWith(PathText.Here, StringComparison.Ordinal) ? CodeGraphIds.Clean(value[PathText.Here.Length..]) : null;
 
-            if (place == places.Count || places[place] >= to)
+            if (names != (name == "__dirname" ? "." : CodeGraphIds.FileName(_path)))
             {
                 _elsewhere.Add(name);
             }

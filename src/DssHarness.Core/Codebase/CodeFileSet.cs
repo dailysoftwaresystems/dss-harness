@@ -213,6 +213,9 @@ internal sealed class CodeFilesLeft
     /// <summary>Those that hold a wildcard, by the directory each begins with.</summary>
     private readonly Lazy<ILookup<string, string>> _wild;
 
+    /// <summary>Those that may leave out a file below each directory asked of, made once for it however many globs begin there.</summary>
+    private readonly Dictionary<string, CodeFilesLeft> _below = new(StringComparer.Ordinal);
+
     /// <summary>The files <paramref name="globs"/> leave out.</summary>
     /// <param name="globs">Globs of whole paths, each from the tree's root with forward separators.</param>
     public CodeFilesLeft(IReadOnlyList<string> globs)
@@ -239,12 +242,18 @@ internal sealed class CodeFilesLeft
 
     /// <summary>
     /// Those that may leave out a file in <paramref name="directory"/> or below it, in order: each that begins there, and
-    /// each that begins above it with a wildcard, since one that is a path is of its own directory alone.
+    /// each that begins above it with a wildcard, since one that is a path is of its own directory alone. Made once for
+    /// each directory, so the globs of an item that begin in one are told what may leave theirs out at the cost of one.
     /// </summary>
     /// <param name="directory">A directory, from the tree's root with forward separators; empty for the root.</param>
     public CodeFilesLeft Below(string directory)
     {
         ArgumentNullException.ThrowIfNull(directory);
+
+        if (_below.TryGetValue(directory, out var made))
+        {
+            return made;
+        }
 
         var begun = _begun.Value;
         var (from, to) = CodeFilesSeen.Beginning(begun.Length, at => begun[at].Within, CodeGraphIds.In(directory, string.Empty));
@@ -256,7 +265,7 @@ internal sealed class CodeFilesLeft
             below.AddRange(_wild.Value[above]);
         }
 
-        return new CodeFilesLeft([.. below.Order(StringComparer.Ordinal)]);
+        return _below[directory] = new CodeFilesLeft([.. below.Order(StringComparer.Ordinal)]);
     }
 }
 

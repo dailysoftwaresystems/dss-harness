@@ -295,11 +295,13 @@ internal sealed class PhpMarks
     /// <summary>
     /// The lines of the documentation of the declaration at <paramref name="at"/>, in order, each with its number. It is
     /// the one comment PHP gives of a declaration, and so the one whatever reads annotations reads: the last that
-    /// <c>/**</c> and white space begin, of those directly above it and directly above its <paramref name="head"/>.
+    /// <c>/**</c> and white space begin, of those between it and the code before it and between its
+    /// <paramref name="head"/> and the code before that - a blank line between parts none of them, as PHP keeps the
+    /// last it read until a declaration takes it or a brace closes.
     /// </summary>
     private static IEnumerable<(string Written, int Line)> Documentation(ScannedText scan, int at, int head)
     {
-        var documentation = scan.CommentsAbove(at).Concat(scan.CommentsAbove(head))
+        var documentation = scan.CommentsBefore(at).Concat(scan.CommentsBefore(head))
             .LastOrDefault(comment => comment.Length > 3 && scan.Source.At(comment.Start, "/**") && char.IsWhiteSpace(scan.Source[comment.Start + 3]));
 
         if (documentation.Length == 0)

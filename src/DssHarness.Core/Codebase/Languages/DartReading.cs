@@ -2380,6 +2380,44 @@ internal sealed class DartReading
         }
 
         _extract.Reference(key, CodeEdgeKinds.Uses, word, line);
+
+        if (IsWritten(scan, at))
+        {
+            _extract.Reference(key, CodeEdgeKinds.Uses, Setter(word), line);
+        }
+    }
+
+    /// <summary>The name a setter of <paramref name="word"/> is declared by (<c>count=</c>), which a write of it uses besides the name itself, as a getter of it may be read.</summary>
+    private static string Setter(string word) => word + "=";
+
+    /// <summary>
+    /// Whether the name at <paramref name="at"/> - alone, or the last of a chain of members, a cascade's section's among
+    /// them - is written: an assignment or a compound one after it, an increment or a decrement after it or before the
+    /// chain. The chain is read back only from its last name, so each is read once.
+    /// </summary>
+    private static bool IsWritten(ScannedText scan, int at)
+    {
+        var next = scan.Next(at);
+
+        if (next >= 0 && next < scan.Count && Writes.Contains(scan.Text(next)))
+        {
+            return true;
+        }
+
+        if (IsMember(scan, next))
+        {
+            return false;
+        }
+
+        var first = at;
+
+        while (IsMember(scan, scan.Previous(first)) && scan.Previous(scan.Previous(first)) is var name && name >= 0 && scan.IsName(name))
+        {
+            first = name;
+        }
+
+        var before = scan.Previous(first);
+        return before >= 0 && (scan.Is(before, "++") || scan.Is(before, "--"));
     }
 
     /// <summary>Whether the name at <paramref name="at"/>, a colon after it, is a map's key - <c>{kRed: 1}</c> - an entry's first, of a brace that is a collection's.</summary>
@@ -2476,6 +2514,9 @@ internal sealed class DartReading
     /// <summary>Whether the token at <paramref name="at"/> makes what follows it a member of what precedes it: <c>.</c>, <c>?.</c>, <c>..</c>, <c>?..</c>.</summary>
     private static bool IsMember(ScannedText scan, int at) => at >= 0 && at < scan.Count && Accessors.Contains(scan.Text(at));
 
+    /// <summary>The operators that write the name before them, as a setter of it is run: an assignment, a compound one, an increment and a decrement.</summary>
+    private static readonly HashSet<string> Writes = new(StringComparer.Ordinal) { "=", "+=", "-=", "*=", "/=", "~/=", "%=", "<<=", ">>=", ">>>=", "&=", "^=", "|=", "??=", "++", "--" };
+
     /// <summary>
     /// The first <c>..</c> or <c>?..</c> of the cascade the one at <paramref name="cascade"/> is a section of: back over
     /// the sections before it at its own depth - each a member's name, its arguments and what it assigns - to what
@@ -2516,11 +2557,18 @@ internal sealed class DartReading
     /// </summary>
     private void MemberUse(ScannedText scan, int at, QualifiedName key, Locals locals, string word, int line)
     {
-        var made = _extract.Reference(key, CodeEdgeKinds.Uses, word, line, qualifier: Receiver(scan, scan.Previous(at), locals, out var dynamic));
+        var receiver = Receiver(scan, scan.Previous(at), locals, out var dynamic);
+        var made = _extract.Reference(key, CodeEdgeKinds.Uses, word, line, qualifier: receiver);
 
         if (made >= 0)
         {
             _chained[(scan, at)] = (made, dynamic);
+        }
+
+        // A member written is its setter's use too, of the same receiver: cart.count = 3, cart..count += 1.
+        if (IsWritten(scan, at))
+        {
+            _extract.Reference(key, CodeEdgeKinds.Uses, Setter(word), line, qualifier: receiver);
         }
     }
 
@@ -3290,6 +3338,10 @@ internal sealed class DartReading
             Summary = scan == _scan ? ScanComments.Summary(scan, at) : null,
             Test = true,
             Listed = named || listed is null ? listed : listed with { Groups = null, Name = null },
+
+            // Declared by another function than main, it runs where that function is called: each test of a file whose
+            // main calls checksStore(make) runs the tests checksStore declares.
+            WithHolder = !IsMain(place.Function),
         });
 
         // blocTest<CartBloc, CartState>(...): the types it is given are the test's too.

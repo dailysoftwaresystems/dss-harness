@@ -439,6 +439,31 @@ public sealed class CFamilyAffectedTests
     }
 
     /// <summary>
+    /// A test's name or its suite's that is a macro the file defines is none a runner is said to list it by - GoogleTest's
+    /// and Boost's macros expand it before they name anything, <c>MAYBE_Adds</c> standing for <c>DISABLED_Adds</c> - while
+    /// its node is named as the code writes it.
+    /// </summary>
+    [Fact]
+    public void ANameThatIsAMacro_IsNoneARunnerIsSaidToListItBy()
+    {
+        const string Defines = "#define MAYBE_Adds DISABLED_Adds\n#define MAYBE_Cart Cart\n";
+
+        Assert.Equal(
+            [
+                new RunnerTestRow("cpp:tests/cart_test.cc:Cart.MAYBE_Adds", CodeTestFrameworks.GoogleTest, null, "Cart"),
+                new RunnerTestRow("cpp:tests/cart_test.cc:MAYBE_Cart.Holds", CodeTestFrameworks.GoogleTest, "Holds", "?"),
+                new RunnerTestRow("cpp:tests/cart_test.cc:Cart.Holds", CodeTestFrameworks.GoogleTest, "Holds", "Cart"),
+            ],
+            RunnerTestRow.Of(Read("tests/cart_test.cc", $"#include <gtest/gtest.h>\n{Defines}TEST(Cart, MAYBE_Adds) {{}}\nTEST(MAYBE_Cart, Holds) {{}}\nTEST(Cart, Holds) {{}}\n")));
+        Assert.Equal(
+            [
+                new RunnerTestRow("cpp:tests/shop_test.cpp:MAYBE_Cart/MAYBE_Adds", CodeTestFrameworks.Boost, null, "?"),
+                new RunnerTestRow("cpp:tests/shop_test.cpp:MAYBE_Cart/holds", CodeTestFrameworks.Boost, "holds", "?"),
+            ],
+            RunnerTestRow.Of(Read("tests/shop_test.cpp", $"#include <boost/test/unit_test.hpp>\n{Defines}BOOST_AUTO_TEST_SUITE(MAYBE_Cart)\nBOOST_AUTO_TEST_CASE(MAYBE_Adds) {{}}\nBOOST_AUTO_TEST_CASE(holds) {{}}\nBOOST_AUTO_TEST_SUITE_END()\n")));
+    }
+
+    /// <summary>
     /// A test is a member of its file alone, from its macro to the end of its body, named by its suite and its own name, as
     /// nothing in code is, and seen by nothing.
     /// </summary>
@@ -991,6 +1016,39 @@ public sealed class CFamilyAffectedTests
             ],
             Ids(extract, node => node.WithProject));
         Assert.Equal(["cpp:Database.Database()", "cpp:CartTest.SetUp()"], Ids(extract, node => node.WithHolder));
+    }
+
+    /// <summary>
+    /// What C++ runs by no name the code writes is run with what holds it, so a change to it reaches the code that uses
+    /// its type or loads its file: an operator - a member's, a conversion, a call's, a free one - and the begin and end a
+    /// range-for calls, a type's of none and a free one of the value it is given; not a free function of those names given
+    /// none, nor another member.
+    /// </summary>
+    [Fact]
+    public void WhatTheLanguageRunsByNoName_IsRunWithWhatHoldsIt()
+    {
+        var extract = Read("src/money.h", """
+            struct Money {
+                int cents;
+                Money operator+(Money other) const { return {cents + other.cents}; }
+                explicit operator bool() const { return cents != 0; }
+                int operator()(int scale) const { return cents * scale; }
+                int *begin() { return &cents; }
+                int *end() { return &cents + 1; }
+                void add(int more) { cents += more; }
+            };
+            bool operator==(Money left, Money right);
+            int *begin(Money &money);
+            int *end(Money &money);
+            int begin();
+            """);
+
+        Assert.Equal(
+            [
+                "cpp:Money.operator+(Money)const", "cpp:Money.operator bool()const", "cpp:Money.operator()(int)const", "cpp:Money.begin()", "cpp:Money.end()",
+                "cpp:operator==(Money,Money)", "cpp:begin(Money&)", "cpp:end(Money&)",
+            ],
+            Ids(extract, node => node.WithHolder));
     }
 
     /// <summary>

@@ -173,14 +173,15 @@ internal sealed class ProjectFiles(string path, int lines)
     public void TakeOutside(IEnumerable<string> files, int line, IEnumerable<string>? except = null) => Take(files.Where(IsOutside), line, except?.Where(IsOutside));
 
     /// <summary>
-    /// <paramref name="glob"/> with everything in each directory it may name, as a tool that packs files reads one - a
-    /// wildcard may name a directory as well as a file; of a path, which of the two it is, is told where the files are.
+    /// <paramref name="glob"/> with everything in each directory it may name, as a tool that packs files reads one, or
+    /// leaves them out - a path or a wildcard may name a directory as well as a file, which of the two it is told where the
+    /// files are, by the glob of the directory's files, since a path is a file alone (<see cref="ExtractItem.Files"/>).
     /// One that is empty is everything.
     /// </summary>
     /// <param name="glob">A glob of a set of files (<see cref="PathText.Glob"/>).</param>
     public static string[] WithContents(string glob)
         => glob.Length == 0 ? ["**"]
-            : !GlobPattern.IsPattern(glob) || $"/{glob}".EndsWith("/**", StringComparison.Ordinal) || $"/{glob}".EndsWith("/**/*", StringComparison.Ordinal) ? [glob]
+            : $"/{glob}".EndsWith("/**", StringComparison.Ordinal) || $"/{glob}".EndsWith("/**/*", StringComparison.Ordinal) ? [glob]
             : $"/{glob}".EndsWith("/*", StringComparison.Ordinal) ? [$"{glob}*"]
             : [glob, $"{glob}/**"];
 

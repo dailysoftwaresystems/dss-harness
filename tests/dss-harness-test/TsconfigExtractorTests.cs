@@ -297,13 +297,14 @@ public sealed class TsconfigExtractorTests : CodeGraphExtractorContractTests<Tsc
     /// <summary>
     /// A project takes in what its files and its include name outside its directory, the directory of the configuration
     /// written as a variable or not, less what its exclude does there - of what it includes, not of its files - and
-    /// nothing it holds there already.
+    /// nothing it holds there already: a name its include or its exclude ends with, the file and everything in the
+    /// directory of that name, and one of its files, the file alone.
     /// </summary>
     [Fact]
     public void WhatAProjectHoldsOutsideItsDirectory_IsWhatItTakesIn()
     {
         Assert.Equal(
-            ["2: ../types/a.d.ts", "3: ../shared, ../lib/**/*, ../kit/*/src, ../kit/*/src/**, ../kit/*, ../more/src - ../lib/test"],
+            ["2: ../types/a.d.ts", "3: ../shared, ../shared/**, ../lib/**/*, ../kit/*/src, ../kit/*/src/**, ../kit/*, ../more/src, ../more/src/** - ../lib/test, ../lib/test/**"],
             ProjectExtracts.Items(Read("app/tsconfig.json", """
                 {
                   "files": ["main.ts", "../types/a.d.ts"],

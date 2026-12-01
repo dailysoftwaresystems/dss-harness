@@ -402,6 +402,25 @@ internal sealed class ScannedText
         return run;
     }
 
+    /// <summary>
+    /// The comments between the token at <paramref name="at"/> and the token before it, in order, whatever lines and blank
+    /// lines part them - those <see cref="CommentsAbove"/> stops at among them. Each is read once for the token it stands
+    /// before.
+    /// </summary>
+    public IReadOnlyList<ScanComment> CommentsBefore(int at)
+    {
+        var floor = at > 0 ? Tokens[at - 1].End : 0;
+        var run = new List<ScanComment>();
+
+        for (var index = LastCommentBefore(Tokens[at].Start); index >= 0 && Comments[index].Start >= floor; index--)
+        {
+            run.Add(Comments[index]);
+        }
+
+        run.Reverse();
+        return run;
+    }
+
     /// <summary>Whether a comment begins from <paramref name="start"/> to before <paramref name="end"/>.</summary>
     public bool HoldsComment(long start, long end) => LastCommentBefore(end) is var last and >= 0 && Comments[last].Start >= start;
 

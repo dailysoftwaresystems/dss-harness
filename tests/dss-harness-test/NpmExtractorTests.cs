@@ -433,7 +433,7 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
         string[] Packed(string files) => ProjectExtracts.Items(Read("lib/package.json", $"{{\n\"files\": {files}\n}}").Items);
 
         Assert.Equal(
-            ["2: dist, lib/**, types/*.d.ts, types/*.d.ts/**, README.md, bin/** - dist/test, **/*.map"],
+            ["2: dist, dist/**, lib/**, types/*.d.ts, types/*.d.ts/**, README.md, README.md/**, bin/** - dist/test, dist/test/**, **/*.map, **/*.map/**"],
             Packed("""["!before", "/dist/", "./lib/*", "types/*.d.ts", "README.md", "bin/**", "!dist/test", "!**/*.map"]"""));
         Assert.Equal(["2: **"], Packed("""["."]"""));
         Assert.Equal(["2: **"], Packed("""["*"]"""));

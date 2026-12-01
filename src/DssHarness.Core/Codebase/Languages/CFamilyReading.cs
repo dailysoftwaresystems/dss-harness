@@ -1966,6 +1966,12 @@ internal sealed class CFamilyReading
 
         // What GoogleTest runs around a fixture's tests - an environment's, around the whole program's.
         var runsAround = owner is not null && parameters.Most == 0 && Around.Contains(head.Name);
+
+        // What C++ runs by no name the code writes, wherever a value of what holds it is used: an operator or a conversion,
+        // which an expression's operators and casts run, and the begin and end a range-for calls - a type's of none, or one
+        // of a value it is given.
+        var unnamed = _cpp && (subKind == "operator"
+            || (head.Name is "begin" or "end" && ((owner is not null && parameters.Most == 0) || (parameters.Least == 1 && parameters.Most == 1))));
         var ofEnvironment = runsAround && head.Name is "SetUp" or "TearDown" && _environments.Contains(owner!);
         var entry = body >= 0 && atScope && frame.Prefix is null && Entries.Contains(head.Name);
         var loaded = atScope && (RunsAtLoad(start, head.First) || RunsAtLoad(head.Close + 1, body >= 0 ? body : last + 1) || _loaded.Contains(head.Name));
@@ -2010,7 +2016,7 @@ internal sealed class CFamilyReading
             MinArity = parameters.Least,
             MaxArity = parameters.Most,
             Prototype = !defined,
-            WithHolder = subKind is "constructor" or "destructor" || (runsAround && !ofEnvironment),
+            WithHolder = subKind is "constructor" or "destructor" || (runsAround && !ofEnvironment) || unnamed,
             WithProject = ofEnvironment || loaded,
             Entry = entry,
         });
@@ -2942,8 +2948,8 @@ internal sealed class CFamilyReading
             Test = true,
             Listed = new ExtractTest(written.Frameworks)
             {
-                Groups = suite is not null ? [suite] : SuiteSaid(written) ?? _suite?.Names,
-                Name = macro.Titled ? Title(written) : Word(written, macro.Name),
+                Groups = suite is not null ? [Shown(written, macro.Suite)] : SuiteSaid(written) ?? _suite?.Names,
+                Name = macro.Titled ? Title(written) : Shown(written, macro.Name),
                 Cases = macro.Cases,
                 Tags = macro.Tagged && TextAt(written, macro.Name + 1) is { } tags ? CFamilyTests.Tags(tags) : null,
             },
@@ -3105,7 +3111,7 @@ internal sealed class CFamilyReading
 
         CodeOf(written, key, frame.Owner);
 
-        return new TestSuite(around, written.Macro.Titled ? TextAt(written, written.Macro.Name) : Word(written, written.Macro.Name), qualified, key, fixture ?? around?.Fixture);
+        return new TestSuite(around, written.Macro.Titled ? TextAt(written, written.Macro.Name) : Shown(written, written.Macro.Name), qualified, key, fixture ?? around?.Fixture);
     }
 
     /// <summary>A use of <paramref name="suite"/> by the node of <paramref name="key"/>, which is in it.</summary>
@@ -3246,6 +3252,14 @@ internal sealed class CFamilyReading
         => place >= 0 && place < written.Arguments.Count && _scan.Code(written.Arguments[place].Start, written.Arguments[place].End).Take(2).ToList() is [var only] && _scan.IsName(only)
             ? _scan.Text(only)
             : null;
+
+    /// <summary>
+    /// The name a runner lists a test or a suite by where a macro's argument at <paramref name="place"/> is one name
+    /// (<see cref="Word"/>); <see langword="null"/> where that name is a macro the file defines, which the test's macro
+    /// expands before it names anything - <c>MAYBE_Adds</c> standing for <c>DISABLED_Adds</c> - so code makes the name.
+    /// The name as written still names the node.
+    /// </summary>
+    private string? Shown(TestMacro written, int place) => Word(written, place) is { } word && !_macros.Contains(word) ? word : null;
 
     /// <summary>The names the tokens of <paramref name="argument"/> declare, and write again: each that is no word of the language.</summary>
     private IEnumerable<string> NamesIn((int Start, int End) argument)

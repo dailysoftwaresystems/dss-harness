@@ -13,7 +13,10 @@ internal enum ScanPathMeaning
     /// <summary>The path it is called on, or its first argument, whatever else it is given: <c>p.resolve()</c>, <c>realpath($p)</c>, <c>new File(p)</c>.</summary>
     Keeps,
 
-    /// <summary>Its first argument from its second, where that ends with a separator, else from the directory that is in: <c>new URL('a.json', import.meta.url)</c>.</summary>
+    /// <summary>
+    /// Its first argument from its second, where that names a directory as an address does - it ends with a separator, or
+    /// with the name <c>.</c> or <c>..</c> - else from the directory that is in: <c>new URL('a.json', import.meta.url)</c>.
+    /// </summary>
     Beside,
 
     /// <summary>The directory that path is in - as many up as its second argument says, where that is a number: <c>dirname($p, 2)</c>, <c>p.parent</c>.</summary>
@@ -170,6 +173,33 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
                 return;
             }
         }
+    }
+
+    /// <summary>
+    /// What the expression from <paramref name="first"/> to <paramref name="last"/> comes to, as <see cref="PathText"/>
+    /// writes a path - a value not seen marked in it where it holds one; <see langword="null"/> where the whole of it is a
+    /// value not seen, which reading stops at. It adds no path to the extract and tells no string, so the code is read as
+    /// it would have been: what a name a file declares stands for is told by what its value comes to
+    /// (<c>const __dirname = ...</c>).
+    /// </summary>
+    /// <param name="scan">The text.</param>
+    /// <param name="first">The index of the expression's first token.</param>
+    /// <param name="last">The index of its last.</param>
+    /// <param name="holes">Where the code each literal of the text holds is written, by where the literal begins; none where its language writes none.</param>
+    public string? ValueOf(ScannedText scan, int first, int last, IReadOnlyDictionary<long, List<(long Start, long End)>>? holes = null)
+    {
+        ArgumentNullException.ThrowIfNull(scan);
+
+        if (first < 0 || last < first || last >= scan.Count)
+        {
+            return null;
+        }
+
+        var found = _found.GetValue(scan, static text => new Found(Enclosing(text)));
+        var reading = new Reading(this, scan, found, holes, rules, file.AsSpan().Count('/')) { Valued = true };
+
+        reading.Read(first, last, pattern: false);
+        return reading.Whole;
     }
 
     /// <summary>
@@ -600,6 +630,21 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
 
         private Mark Now => new(_of.Count, _made.Count);
 
+        /// <summary>The whole read last; none before a whole is read, or where reading stopped short of its end (<see cref="Valued"/>).</summary>
+        private Value? _whole;
+
+        /// <summary>
+        /// Whether only the whole's value is asked for (<see cref="ValueOf"/>): once the whole is a value not seen, reading
+        /// stops, so a whole that runs on past what it is - a statement left open over many - costs what it was read of.
+        /// </summary>
+        public bool Valued { get; init; }
+
+        /// <summary>
+        /// What the whole that was read last came to, as <see cref="PathText"/> writes a path; <see langword="null"/> before a
+        /// whole is read, or where reading stopped short of its end (<see cref="Valued"/>). Spelt only when asked.
+        /// </summary>
+        public string? Whole => _whole?.ToString();
+
         /// <summary>
         /// The expressions the tokens from <paramref name="first"/> to <paramref name="last"/> are: those of their own
         /// that what only is read on or given up comes to, in the order they were read, and the whole last.
@@ -618,6 +663,14 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
                 if (at < group.End)
                 {
                     at = Step(group, at);
+
+                    // A whole whose value is not seen comes to none, and what follows in it is no part of its own.
+                    if (Valued && _groups.Count == 1 && group.Passed)
+                    {
+                        _whole = null;
+                        return _expressions;
+                    }
+
                     continue;
                 }
 
@@ -626,6 +679,7 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
 
                 if (_groups.Count == 0)
                 {
+                    _whole = value;
                     Tell(group.Operand, value, pattern);
                     return _expressions;
                 }
@@ -1053,6 +1107,34 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
         /// <summary>Whether it ends with a separator.</summary>
         private bool EndsOpen => _last is { } end && end.Text[end.Length - 1] is '/' or '\\';
 
+        /// <summary>
+        /// Whether its last name is <c>.</c> or <c>..</c>: read back from its end over no more than the four characters
+        /// that tell it, across its pieces, so it costs the same however long its text is.
+        /// </summary>
+        private bool EndsWithDots
+        {
+            get
+            {
+                const int Told = 4;
+                Span<char> tail = stackalloc char[Told];
+                var count = 0;
+
+                for (var piece = _last; piece is not null && count < Told; piece = piece.Before)
+                {
+                    for (var at = piece.Length - 1; at >= 0 && count < Told; at--)
+                    {
+                        tail[Told - ++count] = piece.Text[at];
+                    }
+                }
+
+                var end = tail[(Told - count)..];
+                var dots = end.Length - end.TrimEnd('.').Length;
+
+                // One dot or two, and before them nothing or a separator.
+                return dots is 1 or 2 && (dots == end.Length || end[^(dots + 1)] is '/' or '\\');
+            }
+        }
+
         /// <summary>A value that is not seen.</summary>
         public static Value NotSeen() => new(PathText.Unseen, isText: false);
 
@@ -1142,9 +1224,13 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
             return this;
         }
 
-        /// <summary>Makes it what an address is relative to it from: itself where it ends with a separator, else the directory it is in (<see cref="Up"/>).</summary>
+        /// <summary>
+        /// Makes it what an address is relative to it from: itself where it names a directory as an address does - it ends
+        /// with a separator, or its last name is <c>.</c> or <c>..</c>, as <c>new URL('.', import.meta.url)</c>'s is - else
+        /// the directory it is in (<see cref="Up"/>).
+        /// </summary>
         /// <param name="depth">How many directories down its file is.</param>
-        public Value Base(int depth) => EndsOpen ? this : Up(1, depth);
+        public Value Base(int depth) => EndsOpen || EndsWithDots ? this : Up(1, depth);
 
         /// <summary>Its whole text.</summary>
         public override string ToString()

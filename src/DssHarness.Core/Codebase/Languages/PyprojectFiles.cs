@@ -155,7 +155,7 @@ internal static class PyprojectFiles
         // A brace of its own would be read as the beginning of a part to fill.
         if (to is null || to.StartsWith("..", StringComparison.Ordinal) || to.Contains('{', StringComparison.Ordinal))
         {
-            files.Take([source], line);
+            files.Take([source, $"{source}/**"], line);
             return;
         }
 

@@ -502,9 +502,42 @@ public sealed class DartAffectedTests
     }
 
     /// <summary>
+    /// A name written - an assignment, a compound one, an increment before it or after it, a cascade's section - is its
+    /// setter's use too (<c>count=</c>), of the same receiver, beside the use of its name a getter answers, and so is a
+    /// top-level one: what a setter does is reached from the code that writes it. A read, a comparison and a name a chain
+    /// goes on past write nothing.
+    /// </summary>
+    [Fact]
+    public void AWrite_IsItsSettersUse()
+    {
+        var extract = Read("lib/use.dart", """
+            void go(Cart cart) {
+              cart.count = 3;
+              cart.count += 1;
+              cart.count++;
+              ++cart.count;
+              cart..count = 2;
+              total = 4;
+              print(cart.count);
+              if (cart.count == 1) {}
+              ++shop.cart.count;
+            }
+            """);
+
+        Assert.Equal(
+            [
+                ("count", 2, "type Cart"), ("count=", 2, "type Cart"), ("count", 3, "type Cart"), ("count=", 3, "type Cart"), ("count", 4, "type Cart"), ("count=", 4, "type Cart"),
+                ("count", 5, "type Cart"), ("count=", 5, "type Cart"), ("count", 6, "type Cart"), ("count=", 6, "type Cart"), ("total", 7, ""), ("total=", 7, ""),
+                ("count", 8, "type Cart"), ("count", 9, "type Cart"), ("shop", 10, ""), ("cart", 10, "value shop"), ("count", 10, "value shop.cart"), ("count=", 10, "value shop.cart"),
+            ],
+            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.Name, reference.Line, $"{reference.Qualifier?.Kind} {extract.Written(reference.Qualifier)}".Trim())));
+    }
+
+    /// <summary>
     /// A test a function declares, or a function inside <c>main</c>, is run where that is called, in groups the text does
     /// not write around it: it is listed by no name and in no group, with its tags. One of another function than
-    /// <c>main</c>, and a group of its own, refers to it, and is reached from it.
+    /// <c>main</c>, and a group of its own, refers to it, and is reached from it - and is run with it, so what reaches the
+    /// test leads on to that function and to whatever calls it.
     /// </summary>
     [Fact]
     public void ATestAnotherFunctionDeclares_IsListedByNoName_AndRefersToIt()
@@ -548,6 +581,9 @@ public sealed class DartAffectedTests
             ],
             Link(("lib/testing.dart", Text)).Edges.Where(edge => edge.Kind == CodeEdgeKinds.References)
                 .Select(edge => (edge.From, edge.To, edge.Line, edge.Confidence)).OrderBy(edge => edge.From, StringComparer.Ordinal));
+        Assert.Equal(
+            ["dart:lib/testing.dart.checksCart.'adds'", "dart:lib/testing.dart.checksCart.'Cart'", "dart:lib/testing.dart.checksCart.'Cart'.'empties'"],
+            extract.Nodes.Where(node => node.WithHolder).Select(node => node.Id.Whole()));
 
         static RunnerTestRow Row(string id, string? name, bool cases = false, string? tags = null)
             => new($"dart:lib/testing.dart.{id}", CodeTestFrameworks.Dart, name, Cases: cases, Tags: tags);
@@ -662,8 +698,8 @@ public sealed class DartAffectedTests
 
     /// <summary>
     /// Linked: the <c>main</c> of each test file refers to the <c>testExecutable</c> of the nearest
-    /// <c>flutter_test_config.dart</c> above it, which Flutter runs around it, and to none of another name's file; no name
-    /// of that file is visible to a test, and a test file with none above it shows no limit.
+    /// <c>flutter_test_config.dart</c> above it, which Flutter runs around it, and to none of another name's file nor of one
+    /// further up - whatever the code's own calls of those names link to - and a test file with none above it shows no limit.
     /// </summary>
     [Fact]
     public void Linked_ATestFilesMain_RefersToTheNearestConfigurationAboveIt()
@@ -681,7 +717,8 @@ public sealed class DartAffectedTests
                 ("dart:test/app_test.dart.main", "dart:test/flutter_test_config.dart.testExecutable", CodeEdgeKinds.References, 1, CodeConfidences.Exact),
                 ("dart:test/widgets/cart_test.dart.main", "dart:test/widgets/flutter_test_config.dart.testExecutable", CodeEdgeKinds.References, 1, CodeConfidences.Exact),
             ],
-            linked.Edges.Select(edge => (edge.From, edge.To, edge.Kind, edge.Line, edge.Confidence)).OrderBy(edge => edge.From, StringComparer.Ordinal));
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.References)
+                .Select(edge => (edge.From, edge.To, edge.Kind, edge.Line, edge.Confidence)).OrderBy(edge => edge.From, StringComparer.Ordinal));
         Assert.DoesNotContain(linked.Signs, sign => sign.Value.Contains(CodeGraphLimit.UnprovidedFixture));
     }
 

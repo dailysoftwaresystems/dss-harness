@@ -157,8 +157,11 @@ internal sealed class MsbuildItems
     /// <summary>Every item of every type, in the order each was made.</summary>
     private readonly List<Item> _items = [];
 
-    /// <summary>Where the project sees a file from outside it where nothing says: below itself, in its <c>RecursiveDir</c>.</summary>
+    /// <summary>Where the project sees a file from outside it where nothing says: below itself, in its <c>RecursiveDir</c>, as an SDK links it.</summary>
     private readonly Template _outside = new(Directories + OwnName);
+
+    /// <summary>Where a project that takes in no SDK sees a file from outside it where nothing says: by its name alone, beside itself, as MSBuild's own targets place it.</summary>
+    private readonly Template _named = new(OwnName);
 
     /// <summary>The line of the file's root element.</summary>
     private int _line = 1;
@@ -415,14 +418,14 @@ internal sealed class MsbuildItems
 
         foreach (var item in _items.Where(item => !item.Gone))
         {
+            var gives = GivenBy(item);
+
             // What the build makes something of is part of how the project is built: one file an import, those of a
-            // wildcard an item that says so.
-            if (item.Of.Builds && item.Files.Glob is null)
+            // wildcard an item that says so. So is one file a program or a test runner reads where the build puts it.
+            if (item.Files.Glob is null && (item.Of.Builds || IsReadWhereBuilt(item, gives)))
             {
                 _files.Import([item.Files.Written], item.Line);
             }
-
-            var gives = GivenBy(item);
 
             // A project's code below it is there already, wherever the project shows it.
             if (item.Of.Compiles && !IsOutside(item) && !gives.Copies && gives.Name is null)
@@ -592,8 +595,12 @@ internal sealed class MsbuildItems
             return;
         }
 
+        // The items of one element share what it leaves out, which is held against the files once.
+        var excluded = new Dictionary<Origin, bool>();
+        bool Excludes(Origin origin) => excluded.TryGetValue(origin, out var held) ? held : excluded[origin] = origin.Excluded.Holds(files);
+
         var removed = of.Removed.Last(files);
-        var from = of.Items.Above(files.Directory, 0).Where(item => item.Holds(files, removed)).MaxBy(item => item.Order);
+        var from = of.Items.Above(files.Directory, 0).Where(item => item.Holds(files, removed, Excludes)).MaxBy(item => item.Order);
 
         if (from is null && removed >= 0)
         {
@@ -653,6 +660,27 @@ internal sealed class MsbuildItems
         of.Removed.Add(files);
     }
 
+    /// <summary>
+    /// Whether the program or a test runner reads the one file of <paramref name="item"/>, which it is
+    /// <paramref name="given"/>, where the build puts what it builds: copied beside the assembly - at its <c>TargetPath</c>,
+    /// else its <c>Link</c>, else where it stands - as the configuration of xUnit or of the testing platform, of the
+    /// project's assembly, or of any in a file projects import (<see cref="MsbuildExtractor.IsRunnerConfiguration"/>); or a
+    /// <c>None</c> or a <c>Content</c> the SDK takes for the program's configuration, by its own name or its <c>Link</c>'s
+    /// wherever it stands (<see cref="MsbuildExtractor.IsProgramConfiguration"/>). A project's own file beside it, by the
+    /// name it is read by, is looked for there already.
+    /// </summary>
+    private bool IsReadWhereBuilt(Item item, Given given)
+    {
+        var file = item.Files.Written;
+
+        string Place(string template) => CodeFileJoin.Filled(template, file, string.Empty, seen: null);
+        bool Elsewhere(string place) => !_project || place != file;
+        bool Configures(string place) => CodeGraphIds.FileName(place) is var name && Elsewhere(name) && MsbuildExtractor.IsProgramConfiguration(name);
+
+        return (given.Copies && Place(given.Target ?? file) is var copied && Elsewhere(copied) && MsbuildExtractor.IsRunnerConfiguration(copied, _project ? Value("AssemblyName") : null))
+            || (item.Of.Configures && (Configures(file) || (given.Link is { } link && Configures(Place(link)))));
+    }
+
     /// <summary>Whether <paramref name="item"/> is outside the project: what another file names from its own directory is outside the project that imports it, as far as it says.</summary>
     private bool IsOutside(Item item) => !_project || item.Files.Written.StartsWith("../", StringComparison.Ordinal);
 
@@ -662,9 +690,13 @@ internal sealed class MsbuildItems
         var (said, between) = (item.Said, item.Between);
 
         // Where the project sees it, where it says so: one from outside under its LinkBase, where there is one, with its
-        // RecursiveDir, which an extract need not say of one that a list of the project's own includes.
+        // RecursiveDir, which an extract need not say of one that a list of the project's own includes - in a project that
+        // takes in an SDK, whose they are; in one that takes in none, by its name alone, which an extract need not say of
+        // one file a list of the project's own names.
         var link = said.Link?.Filled(between)
-            ?? (!IsOutside(item) ? null : said.LinkBase?.Filled(between) ?? (_project && between == Directories ? null : _outside.Filled(between)));
+            ?? (!IsOutside(item) ? null
+                : _project && !_sdk ? (item.Files.Glob is null && between == Directories ? null : _named.Filled(between))
+                : said.LinkBase?.Filled(between) ?? (_project && between == Directories ? null : _outside.Filled(between)));
         var target = said.TargetPath?.Filled(between) ?? link;
         var name = said.Name?.Filled(between);
         var linked = link != PathText.Unseen;
@@ -1577,9 +1609,13 @@ internal sealed class MsbuildItems
         /// <summary>Leaves <paramref name="left"/> out of it alone.</summary>
         public void Leave(Files left) => (_apart ??= new Left()).Add(left);
 
-        /// <summary>Whether it holds all <paramref name="named"/> names, the last removal of all of which is the one of the order <paramref name="removed"/>, below zero where none is.</summary>
-        public bool Holds(Files named, int removed)
-            => removed < origin.Removed && Files.Covers(named) && !origin.Excluded.Holds(named) && _apart?.Holds(named) != true;
+        /// <summary>
+        /// Whether it holds all <paramref name="named"/> names, the last removal of all of which is the one of the order
+        /// <paramref name="removed"/>, below zero where none is - <paramref name="excludes"/> telling whether what an
+        /// element leaves out holds them, asked once of each element however many of its items there are.
+        /// </summary>
+        public bool Holds(Files named, int removed, Func<Origin, bool> excludes)
+            => removed < origin.Removed && Files.Covers(named) && !excludes(origin) && _apart?.Holds(named) != true;
     }
 
     /// <summary>The items of one type.</summary>
@@ -1597,6 +1633,9 @@ internal sealed class MsbuildItems
 
         /// <summary>Whether each is embedded, by a name of its own where none is said.</summary>
         public bool Embeds { get; } = string.Equals(type, EmbeddedResource, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Whether the SDK looks among them for the program's configuration: the <c>None</c> and the <c>Content</c> items.</summary>
+        public bool Configures { get; } = string.Equals(type, "None", StringComparison.OrdinalIgnoreCase) || string.Equals(type, "Content", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>Every one that is not gone.</summary>
         public Placed<Item> Items { get; } = new();

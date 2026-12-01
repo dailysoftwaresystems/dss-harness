@@ -351,6 +351,7 @@ public sealed class PhpAffectedTests
     [InlineData("/** @Route */\n#[Pure]", true)]
     [InlineData("/** @Route */\n#[Pure]\n/** Runs. */", false)]
     [InlineData("/** Runs. */\n#[Pure]\n/** @Route */", true)]
+    [InlineData("/** @Route */\n\n#[Pure]\n\n", true)]
     public void AnAnnotation_IsOneOfItsDocumentation_ByTheClassItNames(string above, bool found)
     {
         var extract = Read("src/a.php", $$"""
@@ -370,7 +371,8 @@ public sealed class PhpAffectedTests
 
     /// <summary>
     /// An annotation of PHPUnit's is one as PHPUnit reads it: in the case it writes it in, with nothing or a blank after it,
-    /// in the documentation alone - and the rest of its line its value, in which there is no other.
+    /// in the documentation alone - the last <c>/**</c> comment after the code before the method, blank lines or none - and
+    /// the rest of its line its value, in which there is no other.
     /// </summary>
     [Theory]
     [InlineData("/** @test */", true)]
@@ -387,6 +389,10 @@ public sealed class PhpAffectedTests
     [InlineData("//  @test", false)]
     [InlineData("#   @test", false)]
     [InlineData("/** @test */\n/** Adds a row. */", false)]
+    [InlineData("/** @test */\n", true)]
+    [InlineData("/** @test */\n\n// Adds a row.\n", true)]
+    [InlineData("/** @test */\n\n/** Adds a row. */", false)]
+    [InlineData("/** @test */\npublic $rows;", false)]
     public void AnAnnotationOfPhpUnits_IsOneAsPhpUnitReadsIt(string above, bool test)
         => Assert.Equal(test, Assert.Single(Read("tests/ATest.php", $"<?php\nclass ATest extends TestCase {{\n{above}\npublic function adds() {{}}\n}}\n").Nodes, node => node.Name == "adds").Test);
 
@@ -991,6 +997,46 @@ public sealed class PhpAffectedTests
             ["php:other/tests/OtherTest.php.'others'"],
             linked.Signs.Where(sign => sign.Value.Contains(CodeGraphLimit.UnprovidedFixture)).Select(sign => sign.Key));
         Assert.Equal(["pest-datasets"], new PhpExtractor().Help.DoesNotSee.Where(limit => limit.Signs.Contains(CodeGraphLimit.UnprovidedFixture)).Select(limit => limit.Name));
+    }
+
+    /// <summary>
+    /// <c>$this</c>, <c>self</c> and <c>static</c> written in no type - a Pest test's closure, which <c>uses()</c> binds a
+    /// test case to - say a value of no type the file says, so a member of theirs is any of its name, a trait's the test
+    /// case uses among them; written in a type, they are the type's own still, and no other type's member of the name.
+    /// </summary>
+    [Fact]
+    public void ThisInNoType_IsAValueOfNoType_WhoseMembersAreFoundByTheirNames()
+    {
+        const string Members = "function signIn() { } static function make() { } static function reset() { } public $user; const LIMIT = 1;";
+        const string Uses = "$this->signIn(); self::make(); static::reset(); $limit = self::LIMIT; return $this->user;";
+
+        var linked = Link(
+            ("src/Other.php", $"<?php\nnamespace App;\nclass Other {{ {Members} }}\n"),
+            ("tests/Pest.php", "<?php\nuses(Tests\\TestCase::class)->in('Feature');\n"),
+            ("tests/SignsIn.php", $"<?php\nnamespace Tests;\ntrait SignsIn {{ {Members} }}\n"),
+            ("tests/TestCase.php", $"<?php\nnamespace Tests;\nclass TestCase {{ use SignsIn; function own() {{ {Uses} }} }}\n"),
+            ("tests/Feature/CartTest.php", $"<?php\nit('adds', function () {{ {Uses} }});\n"));
+
+        Assert.Equal(
+            [
+                ("php:Tests.TestCase.own", "php:Tests.SignsIn.$user", CodeEdgeKinds.Uses),
+                ("php:Tests.TestCase.own", "php:Tests.SignsIn.LIMIT", CodeEdgeKinds.Uses),
+                ("php:Tests.TestCase.own", "php:Tests.SignsIn.make", CodeEdgeKinds.Calls),
+                ("php:Tests.TestCase.own", "php:Tests.SignsIn.reset", CodeEdgeKinds.Calls),
+                ("php:Tests.TestCase.own", "php:Tests.SignsIn.signIn", CodeEdgeKinds.Calls),
+                ("php:tests/Feature/CartTest.php.'adds'", "php:App.Other.$user", CodeEdgeKinds.Uses),
+                ("php:tests/Feature/CartTest.php.'adds'", "php:App.Other.LIMIT", CodeEdgeKinds.Uses),
+                ("php:tests/Feature/CartTest.php.'adds'", "php:App.Other.make", CodeEdgeKinds.Calls),
+                ("php:tests/Feature/CartTest.php.'adds'", "php:App.Other.reset", CodeEdgeKinds.Calls),
+                ("php:tests/Feature/CartTest.php.'adds'", "php:App.Other.signIn", CodeEdgeKinds.Calls),
+                ("php:tests/Feature/CartTest.php.'adds'", "php:Tests.SignsIn.$user", CodeEdgeKinds.Uses),
+                ("php:tests/Feature/CartTest.php.'adds'", "php:Tests.SignsIn.LIMIT", CodeEdgeKinds.Uses),
+                ("php:tests/Feature/CartTest.php.'adds'", "php:Tests.SignsIn.make", CodeEdgeKinds.Calls),
+                ("php:tests/Feature/CartTest.php.'adds'", "php:Tests.SignsIn.reset", CodeEdgeKinds.Calls),
+                ("php:tests/Feature/CartTest.php.'adds'", "php:Tests.SignsIn.signIn", CodeEdgeKinds.Calls),
+            ],
+            linked.Edges.Where(edge => edge.From is "php:Tests.TestCase.own" or "php:tests/Feature/CartTest.php.'adds'" && edge.Kind is CodeEdgeKinds.Calls or CodeEdgeKinds.Uses)
+                .Select(edge => (edge.From, edge.To, edge.Kind)).OrderBy(edge => edge.From, StringComparer.Ordinal).ThenBy(edge => edge.To, StringComparer.Ordinal));
     }
 
     /// <summary>

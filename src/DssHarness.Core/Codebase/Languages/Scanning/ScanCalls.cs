@@ -344,19 +344,23 @@ internal static class ScanCalls
     /// Where each later declarator of the declaration whose first declarator begins at <paramref name="first"/> begins -
     /// the token after each comma at the declaration's own level, <c>b</c> and <c>*c</c> of <c>int a = 1, b, *c;</c> -
     /// up to the statement's end, the closer of what holds it or <paramref name="end"/>; where <paramref name="lineEnds"/>,
-    /// as a line break may end JavaScript's statement, up to a line the declaration does not go on to with a comma. What
+    /// as a line break may end JavaScript's statement, up to a line the declaration does not go on to with a comma; and
+    /// before a word of <paramref name="begins"/> at its own level, which begins another declaration, so the declarations
+    /// of one line that leaves out what ends each are each read up to the next, in a time of the line's length. What
     /// begins there is the reader's to read: a declarator's name, or a pattern or a type's commas where it is none.
     /// </summary>
     /// <param name="scan">The text.</param>
     /// <param name="first">The index of the first declarator's first token: its name, or the pattern it opens.</param>
     /// <param name="end">The index the declaration ends before at the latest.</param>
     /// <param name="lineEnds">Whether a line break the declaration does not go on past with a comma ends it.</param>
-    public static List<int> LaterDeclarators(ScannedText scan, int first, int end, bool lineEnds)
+    /// <param name="begins">The words that begin a declaration and stand in no expression; none where every word may.</param>
+    public static List<int> LaterDeclarators(ScannedText scan, int first, int end, bool lineEnds, IReadOnlySet<string>? begins = null)
     {
         var starts = new List<int>();
         var last = first;
 
-        for (var at = first; at >= 0 && at < end && !scan.EndsStatement(at) && !scan.Is(at, ")") && !scan.Is(at, "]") && !scan.Is(at, "}"); at = scan.Next(at))
+        for (var at = first; at >= 0 && at < end && !scan.EndsStatement(at) && !scan.Is(at, ")") && !scan.Is(at, "]") && !scan.Is(at, "}")
+            && (at == first || begins is null || !scan.IsName(at) || !begins.Contains(scan.Text(at))); at = scan.Next(at))
         {
             if (lineEnds && at != first && scan[at].Line > scan[last].EndLine && !scan.Is(last, ",") && !scan.Is(at, ","))
             {

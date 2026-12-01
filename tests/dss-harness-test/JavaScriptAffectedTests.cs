@@ -58,12 +58,19 @@ public sealed class JavaScriptAffectedTests
         static ExtractPath Path(string names, int line, bool beside = true) => new(names, line) { Node = "javascript:src/io/load.mjs.joined", Beside = beside };
     }
 
-    /// <summary>An address is relative to another that ends with a separator, and else to the folder that is in.</summary>
+    /// <summary>
+    /// An address is relative to another that names a directory - it ends with a separator, or with <c>.</c> or
+    /// <c>..</c> - and else to the folder that is in.
+    /// </summary>
     [Theory]
     [InlineData("new URL('b.json', new URL('a/', import.meta.url))", "a/b.json")]
     [InlineData("new URL('b.json', new URL('a/c', import.meta.url))", "a/b.json")]
     [InlineData("new URL('b.json', new URL('a/c/', import.meta.url)).href", "a/c/b.json")]
     [InlineData("new URL('../b.json', new URL('a/c/', import.meta.url))", "a/b.json")]
+    [InlineData("new URL('b.json', new URL('.', import.meta.url))", "b.json")]
+    [InlineData("new URL('b.json', new URL('..', import.meta.url))", "../b.json")]
+    [InlineData("new URL('b.json', new URL('a/..', import.meta.url))", "b.json")]
+    [InlineData("new URL('b.json', new URL('a..', import.meta.url))", "b.json")]
     public void AnAddress_IsRelativeToTheFolderOfAnother(string code, string names)
         => Assert.Equal([new ExtractPath(names, 1) { Beside = true }], Read("src/load.mjs", $"use({code});").Paths!.Select(path => path with { Node = null }));
 
@@ -193,27 +200,32 @@ public sealed class JavaScriptAffectedTests
     }
 
     /// <summary>
-    /// A file may make <c>__dirname</c> and <c>__filename</c> itself: of where it stands, as a module does, they name it
-    /// still; of anything else, they are values that are not seen, and a path they begin may begin anywhere.
+    /// A file may make <c>__dirname</c> and <c>__filename</c> itself: where the value it gives one comes to exactly where it
+    /// stands, as a module's does, they name it still; of anything else - the folder the code runs in, a directory above
+    /// its own - they are values that are not seen, and a path they begin may begin anywhere, so the file it names is
+    /// found by how the path ends and never only beside the file.
     /// </summary>
-    [Fact]
-    public void TheNamesOfTheFilesOwnDirectory_NameItOnlyWhereTheyAreMadeOfWhereItIs()
+    [Theory]
+    [InlineData("const __filename = fileURLToPath(import.meta.url);\nconst __dirname = path.dirname(__filename);", true)]
+    [InlineData("const __dirname = fileURLToPath(new URL('.', import.meta.url));\n", true)]
+    [InlineData("const __dirname: string = path.dirname(fileURLToPath(import.meta.url));\n", true)]
+    [InlineData("const __dirname = path.resolve();\n", false)]
+    [InlineData("const __dirname = '.';\n", false)]
+    [InlineData("const __dirname = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');\n", false)]
+    [InlineData("const __dirname = fileURLToPath(new URL('..', import.meta.url));\n", false)]
+    [InlineData("const __dirname = path.dirname(path.dirname(fileURLToPath(import.meta.url)));\n", false)]
+    [InlineData("const __filename = fileURLToPath(new URL('..', import.meta.url));\nconst __dirname = path.dirname(__filename);", false)]
+    [InlineData("let __dirname;\n", false)]
+    public void TheNamesOfTheFilesOwnDirectory_NameItOnlyWhereTheyAreMadeOfWhereItIs(string made, bool own)
     {
-        var own = Read("src/where.mjs", """
+        var extract = Read("src/where.mjs", $$"""
             import path from 'path';
             import { fileURLToPath } from 'url';
-            const __filename = fileURLToPath(import.meta.url);
-            const __dirname = path.dirname(__filename);
-            export const a = path.join(__dirname, 'a.json');
-            """);
-        var other = Read("src/where.mjs", """
-            import path from 'path';
-            const __dirname = path.resolve();
-            export const a = path.join(__dirname, 'a.json');
+            {{made}}
+            export const a = path.join(__dirname, 'data/a.json');
             """);
 
-        Assert.Equal([new ExtractPath("a.json", 5) { Node = "javascript:src/where.mjs.a", Beside = true }], own.Paths);
-        Assert.Equal([new ExtractPath("a.json", 3) { Node = "javascript:src/where.mjs.a" }], other.Paths);
+        Assert.Equal([new ExtractPath("data/a.json", 5) { Node = "javascript:src/where.mjs.a", Beside = own }], extract.Paths);
     }
 
     /// <summary>
@@ -235,6 +247,46 @@ public sealed class JavaScriptAffectedTests
         Assert.Equal(
             [("./data.js", "data")],
             Read("src/open.js", "const first = await\nconst second = 1, data = require('./data.js');\n").Imports.Select(import => (import.Target, import.Prefix)));
+    }
+
+    /// <summary>
+    /// The declarations of one line that leaves out what ends each are each read up to the next: ten thousand of them, each
+    /// with a later declarator, allocate no more than their own reading, where reading each to the line's end would
+    /// allocate the later declarators of all that follow it, hundreds of megabytes; a later declarator after one is still
+    /// read.
+    /// </summary>
+    [Fact]
+    public void DeclarationsOfOneLineLeftOpen_AreEachReadUpToTheNext()
+    {
+        const int Many = 10_000;
+
+        var input = new CodeFileInput("src/many.js", string.Concat(Enumerable.Range(0, Many).Select(at => $"const a{at} = {at}, b{at} = {at} ")) + "\n");
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        _ = new JavaScriptExtractor().Extract(input);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(allocated < 128 * 1024 * 1024, $"{allocated:N0} bytes");
+        Assert.Equal(
+            [("./m.js", "m")],
+            Read("src/open.js", "const first = 1 const second = 2, m = require('./m.js')\n").Imports.Select(import => (import.Target, import.Prefix)));
+    }
+
+    /// <summary>
+    /// What each <c>__dirname</c> a file declares is given is worked out no further than its value is seen: forty thousand
+    /// declarations in one statement left open are read in time, where working each one's value out to the statement's
+    /// end would read the rest of the statement again for each, billions of tokens in all.
+    /// </summary>
+    [Fact]
+    public void ManyDeclarationsOfTheFilesDirectory_InOneStatementLeftOpen_AreReadInTime()
+    {
+        const int Many = 40_000;
+
+        var text = "import path from 'path';\n" + string.Concat(Enumerable.Repeat("const __dirname = await\n", Many)) + "other();\nexport const a = path.join(__dirname, 'a.json');\n";
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var extract = new JavaScriptExtractor().Extract(new CodeFileInput("src/where.mjs", text));
+
+        Assert.Equal([new ExtractPath("a.json", Many + 3) { Node = "javascript:src/where.mjs.a" }], extract.Paths);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"it took {watch.Elapsed}");
     }
 
     /// <summary>A module one function loads gives its calls by the names that function takes them by, as an import of the file does.</summary>

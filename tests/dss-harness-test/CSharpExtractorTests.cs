@@ -824,10 +824,23 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
 
     /// <summary>
     /// A type code gives a member as a type argument, whatever the member is called on, is a reference, with each type
-    /// argument of its own, as is one an array, a <c>default</c>, a <c>stackalloc</c> or a <c>sizeof</c> is of: each once,
-    /// and of none a type parameter or a built-in type.
+    /// argument of its own - those of every part of a name, left of a dot too - as is one an array, a <c>default</c>, a
+    /// <c>stackalloc</c> or a <c>sizeof</c> is of, a lambda's, an anonymous method's or a local function's parameter, return,
+    /// constraint or attribute names, or a query's range variable is cast to: each once, and of none a type parameter -
+    /// a generic local function's own within it alone - or a built-in type. A change to any of them can break the code
+    /// that names it, and with no reference the walk from it reaches no test.
     /// </summary>
     [Theory]
+    [InlineData("ImmutableArray<Cart>.Builder builder = null;", "ImmutableArray`1.Builder Cart")]
+    [InlineData("Dictionary<string, Cart>.ValueCollection values = null;", "Dictionary`2.ValueCollection Cart")]
+    [InlineData("var made = new Outer<Cart>.Inner<Line>();", "Cart Line")]
+    [InlineData("Func<Cart, int> count = (Cart cart) => 1;", "Func`2 Cart Cart")]
+    [InlineData("Func<Cart, int> count = delegate (Cart cart) { return 1; };", "Func`2 Cart Cart")]
+    [InlineData("var make = Cart ([Marked] Line line) => null;", "Cart Line MarkedAttribute")]
+    [InlineData("Cart Count<TItem>(Line line, TItem item) where TItem : Tag => null;", "Cart Tag Line")]
+    [InlineData("void Keep<TItem>() { TItem kept = default; Add<TItem>(); } TItem after = default;", "TItem")]
+    [InlineData("var carts = from Cart cart in thing.All select cart;", "Cart")]
+    [InlineData("var pairs = from Cart cart in thing.All join Line line in thing.Lines on cart.Id equals line.Id select cart;", "Cart Line")]
     [InlineData("Add<Cart>();", "Cart")]
     [InlineData("this.Add<Cart, List<Item>>();", "Cart List`1 Item")]
     [InlineData("Add<Shop.Cart?, (Item, Tag[])>()?.Go<Other>();", "Shop.Cart Item Tag Other")]
@@ -851,6 +864,34 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
         Assert.Equal(
             $"Thing {expected}".TrimEnd(),
             string.Join(' ', extract.References.Where(reference => reference.Kind == CodeEdgeKinds.References).Select(reference => ExtractText.Qualify(reference.Qualifier?.Name, reference.Name).Whole())));
+    }
+
+    /// <summary>
+    /// A generic method passed by its name alone - an argument, a value given to a variable - is a use of it, as such a
+    /// name without type arguments is, so a change to it reaches the code that hands it on; a call of it is a call, the
+    /// type a member access goes through no use, and a local function passed so is its member's own code.
+    /// </summary>
+    [Fact]
+    public void AGenericMethodPassedByItsNameAlone_IsAUseOfIt()
+    {
+        var extract = Extractor.Extract(new CodeFileInput("src/Pass.cs", """
+            class Pass
+            {
+                void Run(Thing thing)
+                {
+                    thing.Select(Map<Cart>);
+                    Func<int> add = Add<Cart>;
+                    Map<Cart>();
+                    Box<Cart>.Open();
+                    thing.Go(Keep<Cart>);
+                    int Keep<TItem>() => 0;
+                }
+            }
+            """));
+
+        const string Run = "csharp:Pass.Run(Thing)";
+
+        Assert.Equal([(Run, "Map", 5, ""), (Run, "Add", 6, "")], Uses(extract));
     }
 
     /// <summary>

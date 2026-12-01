@@ -129,7 +129,7 @@ public sealed class NpmExtractor : ICodeGraphExtractor
         {
             if (entry.StartsWith('!'))
             {
-                left.Add(PathText.Glob(entry[1..]));
+                left.AddRange(ProjectFiles.WithContents(PathText.Glob(entry[1..])));
                 continue;
             }
 

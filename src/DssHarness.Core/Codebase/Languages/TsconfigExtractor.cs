@@ -72,14 +72,14 @@ public sealed class TsconfigExtractor : ICodeGraphExtractor
             Extends(extended, files);
         }
 
-        // What exclude leaves out, include alone names: a file listed by itself is held whatever it says.
-        (JsonOutlineValue? Included, JsonOutlineValue? Excluded)[] held = [(root?["files"], null), (root?["include"], root?["exclude"])];
+        // What exclude leaves out, include alone names: a file listed by itself is held whatever it says, and is a file.
+        (JsonOutlineValue? Included, JsonOutlineValue? Excluded, bool Directories)[] held = [(root?["files"], null, false), (root?["include"], root?["exclude"], true)];
 
-        foreach (var (included, excluded) in held)
+        foreach (var (included, excluded, directories) in held)
         {
             if (included is not null)
             {
-                files.TakeOutside(Globs(included), included.Line, Globs(excluded));
+                files.TakeOutside(Globs(included, directories), included.Line, Globs(excluded, directories: true));
             }
         }
 
@@ -133,13 +133,14 @@ public sealed class TsconfigExtractor : ICodeGraphExtractor
 
     /// <summary>
     /// The globs <paramref name="list"/>, a list of files a configuration holds or leaves out, names, each from its
-    /// directory, with everything in a directory that the name that ends one says, as TypeScript reads it: a wildcard that
-    /// ends one names files alone.
+    /// directory - where it may name <paramref name="directories"/>, with everything in a directory that the name that
+    /// ends one says, as TypeScript reads it: a wildcard that ends one names files alone, and so does every one of its
+    /// <c>files</c>.
     /// </summary>
-    private static IEnumerable<string> Globs(JsonOutlineValue? list)
+    private static IEnumerable<string> Globs(JsonOutlineValue? list, bool directories)
         => PackageManifest.Strings(list).Select(said => said.Text!.Replace('\\', '/'))
             .Select(written => PathText.Glob(written.StartsWith(OwnDirectory, StringComparison.Ordinal) ? $".{written[OwnDirectory.Length..]}" : written))
-            .SelectMany(glob => GlobPattern.IsPattern(CodeGraphIds.FileName(glob)) ? [glob] : ProjectFiles.WithContents(glob));
+            .SelectMany(glob => !directories || GlobPattern.IsPattern(CodeGraphIds.FileName(glob)) ? [glob] : ProjectFiles.WithContents(glob));
 
     /// <summary>
     /// The path of the project a reference of the file at <paramref name="path"/> names by <paramref name="written"/>, as

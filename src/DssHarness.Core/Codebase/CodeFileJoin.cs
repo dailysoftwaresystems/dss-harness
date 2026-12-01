@@ -36,6 +36,13 @@ namespace DssHarness.Core.Codebase;
 /// each ending made once, as it is asked for (<see cref="Endings"/>) - so the whole costs what the tree's paths and the
 /// code's strings do, however many files one name has.
 /// </para>
+/// <para>
+/// What a project's items take in is the one part that is not so. What an item leaves out is worked out once for each
+/// directory its globs begin in (<see cref="CodeFilesLeft.Below"/>), but each of those globs is a set of its own whose
+/// id says all that may leave out a file of it, and each file a glob that copies or embeds matches is held against each
+/// wildcard of those: an item of many globs that leave out many more, all in one directory, costs the one times the
+/// other.
+/// </para>
 /// </remarks>
 internal sealed class CodeFileJoin
 {
@@ -205,9 +212,10 @@ internal sealed class CodeFileJoin
     }
 
     /// <summary>
-    /// What <paramref name="written"/>, relative to <paramref name="directory"/>, takes in, from the tree's root: the file
-    /// it names, the glob of every file of the directory it names, or the glob it is; <see langword="null"/> where it
-    /// climbs out of the tree, names nothing the tree holds, or is no glob a set holds.
+    /// What <paramref name="written"/>, relative to <paramref name="directory"/>, takes in or leaves out, from the tree's
+    /// root: the file it names, or the glob it is; <see langword="null"/> where it climbs out of the tree, names no file
+    /// the tree holds - a directory among them, as MSBuild's items do, a reader that means everything in one writing the
+    /// glob of it (<see cref="ExtractItem.Files"/>) - or is no glob a set holds.
     /// </summary>
     private string? Taken(string directory, string written)
     {
@@ -216,9 +224,7 @@ internal sealed class CodeFileJoin
             return null;
         }
 
-        var glob = GlobPattern.IsPattern(path) || _held.Contains(path) ? path
-            : _directories.Contains(path) ? CodeGraphIds.In(path, "**")
-            : null;
+        var glob = GlobPattern.IsPattern(path) || _held.Contains(path) ? path : null;
 
         return glob is not null && GlobPattern.Problem(glob) is null && _directories.Contains(CodeFileSet.Begins(glob)) ? glob : null;
     }
@@ -256,9 +262,13 @@ internal sealed class CodeFileJoin
     /// <paramref name="template"/>, a name an item gives each file (<see cref="ExtractItem"/>), filled for
     /// <paramref name="path"/> - <paramref name="between"/> its directories below the one the glob begins with, and
     /// <paramref name="seen"/> where its project sees it, where that is known - read once from its start, so a file's own
-    /// name that holds braces fills nothing.
+    /// name that holds braces fills nothing. The one rule of filling one: an MSBuild project asks it of one file too.
     /// </summary>
-    private static string Filled(string template, string path, string between, string? seen)
+    /// <param name="template">The name.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="between">Its directories below the one its glob begins with; empty for a file named alone.</param>
+    /// <param name="seen">Where its project sees it; <see langword="null"/> where that is not known.</param>
+    internal static string Filled(string template, string path, string between, string? seen)
     {
         var name = CodeGraphIds.FileName(path);
         var dot = name.LastIndexOf('.');

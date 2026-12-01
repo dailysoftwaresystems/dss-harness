@@ -472,6 +472,42 @@ public sealed class CSharpMarksTests
     }
 
     /// <summary>
+    /// What C# runs by a contract and by no name the code writes is run with what holds it, so a change to it reaches the
+    /// code that uses its type: an operator, a conversion, an indexer, the methods a <c>foreach</c>, a deconstruction and
+    /// an <c>await</c> call, and those every value's equality, hashing, ordering and printing call - an instance's, and
+    /// no static method of those names.
+    /// </summary>
+    [Fact]
+    public void WhatTheLanguageRunsByAContract_IsRunWithWhatHoldsIt()
+    {
+        var extract = Read("""
+            class Money : IEnumerable<int>
+            {
+                public static Money operator +(Money left, Money right) => left;
+                public static implicit operator int(Money money) => 0;
+                public static explicit operator Money(int cents) => new();
+                public int this[int at] => at;
+                public IEnumerator<int> GetEnumerator() => null;
+                public void Deconstruct(out int cents) => cents = 0;
+                public Awaiter GetAwaiter() => default;
+                public override bool Equals(object? other) => false;
+                public override int GetHashCode() => 0;
+                public override string ToString() => "";
+                public int CompareTo(Money? other) => 0;
+                public static bool Equals(Money left, Money right) => false;
+                public void Add() { }
+            }
+            """);
+
+        Assert.Equal(
+            [
+                "operator +(Money,Money)", "implicit operator int(Money)", "explicit operator Money(int)", "this[int]", "GetEnumerator()", "Deconstruct(out int)",
+                "GetAwaiter()", "Equals(object?)", "GetHashCode()", "ToString()", "CompareTo(Money?)",
+            ],
+            extract.Nodes.Where(node => node.WithHolder).Select(node => node.Id.Whole()["csharp:Money.".Length..]));
+    }
+
+    /// <summary>
     /// What runs for the whole project is run with it: NUnit's <c>[SetUpFixture]</c> types, MSTest's set-ups of an assembly
     /// and of every test, a <c>[ModuleInitializer]</c> - and the attributes of the assembly and the module, a member of the
     /// file's own over their lines that holds what they name and their strings.

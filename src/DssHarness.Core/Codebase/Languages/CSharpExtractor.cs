@@ -412,7 +412,8 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// <summary>
     /// The values a member's code reads by a name alone where its walk stands - its parameters, variables and local
     /// functions, each seen where C# scopes it, then its type's fields - each value with the type it is declared with where
-    /// the file says. The walk tells it where it stands (<see cref="At"/>), in the order the file writes its code.
+    /// the file says, and the type parameters a type it writes there may be. The walk tells it where it stands
+    /// (<see cref="At"/>), in the order the file writes its code.
     /// </summary>
     /// <remarks>
     /// Each declaration's scope is a span of the text (<see cref="Scopes"/>), and scopes nest as the syntax does: a scope
@@ -431,6 +432,15 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// <summary>The declarations seen now, by name, the innermost last.</summary>
         private readonly Dictionary<string, List<Local>> _seen = new(StringComparer.Ordinal);
 
+        /// <summary>The member's own type parameters, which every type the code writes may be.</summary>
+        private readonly IReadOnlySet<string> _outerTypeParameters;
+
+        /// <summary>The type parameters seen now: the member's, and those of each generic local function the walk stands in.</summary>
+        private readonly HashSet<string> _typeParameters;
+
+        /// <summary>How many generic local functions the walk stands in declare each type parameter the member does not.</summary>
+        private readonly Dictionary<string, int> _localTypeParameters = new(StringComparer.Ordinal);
+
         /// <summary>How many of <see cref="_declared"/> the walk has reached.</summary>
         private int _reached;
 
@@ -443,6 +453,8 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         {
             Fields = fields;
             Captured = captured;
+            _outerTypeParameters = typeParameters;
+            _typeParameters = new HashSet<string>(typeParameters, StringComparer.Ordinal);
 
             var declared = new List<Local>();
 
@@ -465,12 +477,25 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// <summary>The parameters among <see cref="Fields"/> no member is declared of (<see cref="TypeFrame.Captured"/>).</summary>
         public IReadOnlySet<string> Captured { get; }
 
+        /// <summary>
+        /// The type parameters seen where the walk stands - the member's, and those each generic local function it stands in
+        /// declares - which no type the code writes there names: a set that follows the walk, read where it stands.
+        /// </summary>
+        public IReadOnlySet<string> TypeParameters => _typeParameters;
+
         /// <summary>Stands the walk at <paramref name="position"/>: the scopes it has left are closed, and those it has reached opened.</summary>
         public void At(int position)
         {
             while (_open.TryPeek(out var top) && top.End <= position)
             {
                 _open.Pop();
+
+                if (top.TypeParameter)
+                {
+                    Closed(top.Name);
+                    continue;
+                }
+
                 var seen = _seen[top.Name];
                 seen.RemoveAt(seen.LastIndexOf(top));
             }
@@ -481,6 +506,14 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
                 if (entering.End <= position)
                 {
+                    continue;
+                }
+
+                // A local function's type parameter is no value: it is seen as a type parameter, on the same stack.
+                if (entering.TypeParameter)
+                {
+                    Opened(entering.Name);
+                    _open.Push(entering);
                     continue;
                 }
 
@@ -502,6 +535,33 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
                 seen.Add(entering);
                 _open.Push(entering);
+            }
+        }
+
+        /// <summary>One more generic local function the walk stands in declares the type parameter <paramref name="name"/>.</summary>
+        private void Opened(string name)
+        {
+            if (_outerTypeParameters.Contains(name))
+            {
+                return;
+            }
+
+            _localTypeParameters[name] = _localTypeParameters.GetValueOrDefault(name) + 1;
+            _typeParameters.Add(name);
+        }
+
+        /// <summary>The walk has left one generic local function that declares the type parameter <paramref name="name"/>.</summary>
+        private void Closed(string name)
+        {
+            if (_outerTypeParameters.Contains(name))
+            {
+                return;
+            }
+
+            if (--_localTypeParameters[name] == 0)
+            {
+                _localTypeParameters.Remove(name);
+                _typeParameters.Remove(name);
             }
         }
 
@@ -530,18 +590,31 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         {
             if (identifier.ValueText is { Length: > 0 } name)
             {
-                declared.Add(new Local(name, scope.Start, scope.End, written is null ? null : ValueKey(written, typeParameters), function));
+                declared.Add(new Local(name, scope.Start, scope.End, written is null ? null : ValueKey(written, typeParameters), function, typeParameter: false));
+            }
+        }
+
+        /// <summary>Each type parameter <paramref name="list"/> declares, seen in <paramref name="scope"/>; none where it is none.</summary>
+        public static void AddTypeParameters(List<Local> declared, TypeParameterListSyntax? list, (int Start, int End) scope)
+        {
+            foreach (var parameter in list?.Parameters ?? [])
+            {
+                if (parameter.Identifier.ValueText is { Length: > 0 } name)
+                {
+                    declared.Add(new Local(name, scope.Start, scope.End, type: null, function: false, typeParameter: true));
+                }
             }
         }
     }
 
-    /// <summary>A parameter, a variable or a local function, and the span of the text it is seen in.</summary>
+    /// <summary>A parameter, a variable, a local function or a local function's type parameter, and the span of the text it is seen in.</summary>
     /// <param name="name">Its name.</param>
     /// <param name="start">Where its scope begins.</param>
     /// <param name="end">Where its scope ends: past its last character.</param>
     /// <param name="type">The type it is declared with where the file says.</param>
     /// <param name="function">Whether it is a local function.</param>
-    private sealed class Local(string name, int start, int end, string? type, bool function)
+    /// <param name="typeParameter">Whether it is a type parameter a local function declares, which names a type and no value.</param>
+    private sealed class Local(string name, int start, int end, string? type, bool function, bool typeParameter)
     {
         public string Name { get; } = name;
 
@@ -552,6 +625,8 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         public string? Type { get; set; } = type;
 
         public bool Function { get; } = function;
+
+        public bool TypeParameter { get; } = typeParameter;
     }
 
     /// <summary>
@@ -659,8 +734,11 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                     Known.Add(declared, caught.Identifier, caught.Type, Span(caught.Parent ?? caught), typeParameters);
                     break;
 
+                // A generic local function's type parameters are seen over all of it: its return type, its parameters,
+                // its constraints and its body.
                 case LocalFunctionStatementSyntax function:
                     Known.Add(declared, function.Identifier, null, Statements(function), typeParameters, function: true);
+                    Known.AddTypeParameters(declared, function.TypeParameterList, Span(function));
                     break;
 
                 case FromClauseSyntax clause:
@@ -1538,7 +1616,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
             var opens = body is not null ? body.OpenBraceToken : arrow is not null ? arrow.ArrowToken : member.SemicolonToken;
             var test = member is MethodDeclarationSyntax tested ? marks.Listed(tested) : null;
-            var around = test is null && marks.IsAround(member);
+            var around = test is null && (marks.IsAround(member) || RunsUnnamed(member));
             var project = test is null && marks.IsProject(member.AttributeLists);
 
             var made = new ExtractNode(MemberId(type, tail), CodeNodeKinds.Member, name, ExtractText.Qualify(type.Node.Qualified, name), Line(member.SpanStart), EndLine(member), Header(member, opens))
@@ -1606,7 +1684,8 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 Prototype = bodiless && declaredOnly,
                 ValueType = parameters is null ? NodeValueType(member.Type, type.TypeParameters) : null,
                 Extends = type.Receiver is { } receiver && !member.Modifiers.Any(SyntaxKind.StaticKeyword) ? ValueKey(receiver, type.TypeParameters) : null,
-                WithHolder = marks.IsAround(member.AttributeLists) || (member is PropertyDeclarationSyntax { Initializer: not null } && !member.Modifiers.Any(SyntaxKind.StaticKeyword)),
+                // An indexer is read and written by brackets on a value, and by no name the code writes.
+                WithHolder = marks.IsAround(member.AttributeLists) || member is IndexerDeclarationSyntax || (member is PropertyDeclarationSyntax { Initializer: not null } && !member.Modifiers.Any(SyntaxKind.StaticKeyword)),
                 Found = marks.IsFound(member.AttributeLists),
             });
 
@@ -1739,12 +1818,18 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// variable, a <c>typeof</c>, a <c>sizeof</c>, a cast, an <c>as</c>, an <c>is</c> or a pattern names, an array or a
         /// <c>default</c> is of, or a member is given as a type argument; its strings, and the paths it makes, each read
         /// before the strings that are part of it. <paramref name="scope"/> are parameters the code sees but is not part
-        /// of: a primary constructor's, to its base's arguments.
+        /// of: a primary constructor's, to its base's arguments. A lambda's, an anonymous method's and a local function's
+        /// own types - its parameters', its return's, a local function's constraints and attributes - and a query's range
+        /// variables' are named by the member too, as the code's other types are, but for the type parameters a generic
+        /// local function declares, which are seen over that function alone (<see cref="Known.TypeParameters"/>).
         /// </summary>
-        private void Walk(ExtractNode from, TypeFrame? type, IEnumerable<SyntaxNode> code, IReadOnlySet<string> typeParameters, IEnumerable<ParameterSyntax>? scope = null)
+        private void Walk(ExtractNode from, TypeFrame? type, IEnumerable<SyntaxNode> code, IReadOnlySet<string> memberTypeParameters, IEnumerable<ParameterSyntax>? scope = null)
         {
             var nodes = code.SelectMany(part => part.DescendantNodesAndSelf()).ToList();
-            var walk = new Walked(from, nodes, new Known(nodes, scope, typeParameters, type?.Fields ?? new Dictionary<string, string?>(StringComparer.Ordinal), type?.Captured ?? new HashSet<string>(StringComparer.Ordinal)));
+            var walk = new Walked(from, nodes, new Known(nodes, scope, memberTypeParameters, type?.Fields ?? new Dictionary<string, string?>(StringComparer.Ordinal), type?.Captured ?? new HashSet<string>(StringComparer.Ordinal)));
+
+            // The type parameters seen where the walk stands, which follow it into and out of each generic local function.
+            var typeParameters = walk.Known.TypeParameters;
 
             foreach (var node in nodes)
             {
@@ -1802,10 +1887,47 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                         Mention(from, array.Type, typeParameters);
                         break;
 
+                    // A lambda's, an anonymous method's and a local function's parameter - (CartRequest request) => ... -
+                    // with its attributes; a member's own are its declaration's, named where it is read.
+                    case ParameterSyntax parameter when parameter.Parent is ParameterListSyntax { Parent: AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax }:
+                        Mention(from, parameter.Type, typeParameters);
+                        Attributes(from, parameter.AttributeLists, typeParameters);
+                        break;
+
+                    case LambdaExpressionSyntax lambda:
+                        Mention(from, (lambda as ParenthesizedLambdaExpressionSyntax)?.ReturnType, typeParameters);
+                        Attributes(from, lambda.AttributeLists, typeParameters);
+                        break;
+
+                    case LocalFunctionStatementSyntax function:
+                        Mention(from, function.ReturnType, typeParameters);
+                        Constraints(from, function.ConstraintClauses, typeParameters);
+                        Attributes(from, function.AttributeLists, typeParameters);
+                        break;
+
+                    // A query's range variable of a type it says - from Cart cart in ..., join Cart cart in ... - which the
+                    // query casts each value to.
+                    case FromClauseSyntax clause:
+                        Mention(from, clause.Type, typeParameters);
+                        break;
+
+                    case JoinClauseSyntax clause:
+                        Mention(from, clause.Type, typeParameters);
+                        break;
+
                     // What a member, or the type it is a member of, is given - Add<Cart>(), Box<Cart>.Open() - where the
-                    // name is no type's itself, whose type arguments are named with it.
+                    // name is no type's itself, whose type arguments are named with it; and a generic method passed by its
+                    // name alone - Select(Map<Cart>) - a use of it, as such a name without type arguments is: a call's
+                    // callee is the call's, a member access's names and a conditional access's member their own, and a
+                    // local function's code is its member's.
                     case GenericNameSyntax generic when !SyntaxFacts.IsInNamespaceOrTypeContext(generic):
                         Arguments(from, generic, typeParameters);
+
+                        if (generic.Parent is not (InvocationExpressionSyntax or MemberAccessExpressionSyntax or MemberBindingExpressionSyntax) && !walk.Known.Function(generic.Identifier.ValueText))
+                        {
+                            Used(from, generic, qualifier: null);
+                        }
+
                         break;
 
                     case CastExpressionSyntax cast:
@@ -2692,15 +2814,55 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// <summary>The type arguments a named type is written with, each mentioned.</summary>
         private void Arguments(ExtractNode from, TypeSyntax type, IReadOnlySet<string> typeParameters) => Mention(from, TypeArguments(type), typeParameters);
 
-        /// <summary>The type arguments <paramref name="type"/> is written with, where it is a generic name: its last part's.</summary>
-        private static IEnumerable<TypeSyntax> TypeArguments(TypeSyntax type) => type switch
+        /// <summary>
+        /// The type arguments <paramref name="type"/> is written with, where it is a name or a nullable one: every generic
+        /// part's, in the order they are written - <c>Dictionary&lt;string, Cart&gt;.ValueCollection</c>'s and
+        /// <c>Outer&lt;Cart&gt;.Inner&lt;Line&gt;</c>'s among them - read from its end on a loop, so a name of any length is
+        /// no call deeper.
+        /// </summary>
+        private static List<TypeSyntax> TypeArguments(TypeSyntax type)
         {
-            GenericNameSyntax name => name.TypeArgumentList.Arguments,
-            QualifiedNameSyntax { Right: GenericNameSyntax name } => name.TypeArgumentList.Arguments,
-            AliasQualifiedNameSyntax { Name: GenericNameSyntax name } => name.TypeArgumentList.Arguments,
-            NullableTypeSyntax { ElementType: GenericNameSyntax name } => name.TypeArgumentList.Arguments,
-            _ => [],
-        };
+            // Its parts, last first.
+            var parts = new List<SimpleNameSyntax>();
+            var at = type is NullableTypeSyntax nullable ? nullable.ElementType : type;
+
+            while (at is not null)
+            {
+                switch (at)
+                {
+                    case QualifiedNameSyntax qualified:
+                        parts.Add(qualified.Right);
+                        at = qualified.Left;
+                        break;
+
+                    case AliasQualifiedNameSyntax alias:
+                        parts.Add(alias.Name);
+                        at = null;
+                        break;
+
+                    case SimpleNameSyntax simple:
+                        parts.Add(simple);
+                        at = null;
+                        break;
+
+                    default:
+                        at = null;
+                        break;
+                }
+            }
+
+            var arguments = new List<TypeSyntax>();
+
+            for (var part = parts.Count - 1; part >= 0; part--)
+            {
+                if (parts[part] is GenericNameSyntax generic)
+                {
+                    arguments.AddRange(generic.TypeArgumentList.Arguments);
+                }
+            }
+
+            return arguments;
+        }
 
         private void MentionParameters(ExtractNode from, BaseParameterListSyntax? parameters, IReadOnlySet<string> typeParameters)
         {
@@ -3082,6 +3244,28 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// <summary><paramref name="outer"/>'s type parameters and those <paramref name="list"/> declares: the names a type of it may be.</summary>
     private static IReadOnlySet<string> With(IReadOnlySet<string>? outer, TypeParameterListSyntax? list)
         => (outer ?? new HashSet<string>(StringComparer.Ordinal)).Concat(list?.Parameters.Select(parameter => parameter.Identifier.ValueText) ?? []).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The instance methods C# calls by a contract and by no name the code writes - a <c>foreach</c>'s
+    /// <c>GetEnumerator</c>, a deconstruction's <c>Deconstruct</c>, an <c>await</c>'s <c>GetAwaiter</c> - and those every
+    /// value's equality, hashing, ordering and printing call, wherever a value of the type is used.
+    /// </summary>
+    private static readonly HashSet<string> CalledUnnamed = new(StringComparer.Ordinal)
+    {
+        "GetEnumerator", "GetAsyncEnumerator", "Deconstruct", "GetAwaiter", "Equals", "GetHashCode", "ToString", "CompareTo",
+    };
+
+    /// <summary>
+    /// Whether <paramref name="member"/> runs where a value of its type is used, though no code names it: an operator and a
+    /// conversion, which an expression's operators and casts run, and an instance method C# or every value calls by a
+    /// contract (<see cref="CalledUnnamed"/>) - what runs it is whatever uses its type.
+    /// </summary>
+    private static bool RunsUnnamed(BaseMethodDeclarationSyntax member) => member switch
+    {
+        OperatorDeclarationSyntax or ConversionOperatorDeclarationSyntax => true,
+        MethodDeclarationSyntax method => !method.Modifiers.Any(SyntaxKind.StaticKeyword) && CalledUnnamed.Contains(method.Identifier.ValueText),
+        _ => false,
+    };
 
     /// <summary>Whether <paramref name="type"/> is a word C# reads as a type of its own where it is written alone: <c>var</c>, <c>dynamic</c>, <c>nint</c> and their kin.</summary>
     private static bool IsContextual(TypeSyntax type)

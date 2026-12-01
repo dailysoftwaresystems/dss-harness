@@ -110,7 +110,8 @@ public sealed class CodeFileSetTests
 
     /// <summary>
     /// What may leave a file out of a directory, or of one below it, is what begins there, and each glob that begins above:
-    /// not a path of another directory, nor what begins in one whose name only begins alike.
+    /// not a path of another directory, nor what begins in one whose name only begins alike. It is made once for the
+    /// directory, however often it is asked.
     /// </summary>
     [Theory]
     [InlineData("", "**/*.tmp a.txt src/**/bin/** src/a.txt src/app/*.cs src/app/b.txt src/app/deep/** src/apple/**")]
@@ -123,6 +124,7 @@ public sealed class CodeFileSetTests
         var left = new CodeFilesLeft(["src/apple/**", "src/app/deep/**", "src/app/b.txt", "src/app/*.cs", "src/a.txt", "src/**/bin/**", "a.txt", "**/*.tmp"]);
 
         Assert.Equal(below, string.Join(' ', left.Below(directory).Globs));
+        Assert.Same(left.Below(directory), left.Below(directory));
     }
 
     /// <summary>

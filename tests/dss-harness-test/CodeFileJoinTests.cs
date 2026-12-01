@@ -147,9 +147,10 @@ public sealed class CodeFileJoinTests
     // ---- What a project takes in ----
 
     /// <summary>
-    /// A project includes what its items name: a file, a folder as everything in it, a glob as a set of its own, less what
-    /// the item leaves out - from its folder, which it may climb out of, as far as the tree goes. What the tree does not
-    /// hold, and what is in no folder of it, is none; and what the build makes something of, its file imports too.
+    /// A project includes what its items name: a file, a glob as a set of its own, less what the item leaves out - from its
+    /// folder, which it may climb out of, as far as the tree goes. A folder named alone is no file, and leaves nothing
+    /// out: a reader that means everything in one writes the glob of it. What the tree does not hold, and what is in no
+    /// folder of it, is none; and what the build makes something of, its file imports too.
     /// </summary>
     [Fact]
     public void AProject_IncludesWhatItsItemsName()
@@ -159,7 +160,8 @@ public sealed class CodeFileJoinTests
             Project(
                 new ExtractItem(["a.txt", "data", "../../shared/s.txt", "gone.txt", "gone/**", "../../../out.txt", "../../../**"], 1),
                 new ExtractItem(["a.txt", "data/b.json", "data/**", "protos/**"], 2) { Except = ["protos/x/c.proto", "data/b.json", "gone"] },
-                new ExtractItem(["protos/**/*.proto"], 3) { Builds = true }),
+                new ExtractItem(["protos/**/*.proto"], 3) { Builds = true },
+                new ExtractItem(["data/**"], 4) { Except = ["data", "protos"] }),
             Held("src/app/a.txt"),
             Held("src/app/data/b.json"),
             Held("src/app/protos/x/c.proto"),
@@ -168,10 +170,11 @@ public sealed class CodeFileJoinTests
 
         Assert.Equal(
             [
-                $"{ProjectId} includes file:src/app/a.txt 1", $"{ProjectId} includes files:src/app/data/** 1", $"{ProjectId} includes file:shared/s.txt 1",
+                $"{ProjectId} includes file:src/app/a.txt 1", $"{ProjectId} includes file:shared/s.txt 1",
                 $"{ProjectId} includes file:src/app/a.txt 2", $"{ProjectId} includes files:src/app/data/**//src/app/data/b.json 2",
                 $"{ProjectId} includes files:src/app/protos/**//src/app/protos/x/c.proto 2",
                 $"{ProjectId} includes files:src/app/protos/**/*.proto 3", $"file:{App} imports files:src/app/protos/**/*.proto 3",
+                $"{ProjectId} includes files:src/app/data/** 4",
             ],
             Edges(joined));
         Assert.All(joined.Edges, edge => Assert.Equal(CodeConfidences.Exact, edge.Confidence));

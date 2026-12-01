@@ -1472,7 +1472,8 @@ public sealed record ExtractPath(string Names, int Line)
 /// </summary>
 /// <param name="Files">
 /// The files, each a path or a glob relative to the project file's own folder, cleaned (<see cref="CodeGraphIds.Clean"/>),
-/// a <c>..</c> kept only where it climbs above that folder. A path of a folder is every file in it.
+/// a <c>..</c> kept only where it climbs above that folder. A path is the file of that path alone, never a folder's
+/// files, which a project that takes them in names by a glob of them (<c>data/**</c>).
 /// </param>
 /// <param name="Line">The line it is written on.</param>
 /// <remarks>

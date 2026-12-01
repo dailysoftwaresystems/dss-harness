@@ -146,7 +146,7 @@ public sealed class ComposerExtractorTests : CodeGraphExtractorContractTests<Com
         Assert.Equal(
             ["8: ci.xml", "8: boot.php", "8: para.xml", "2: src/helpers.php", "2: ../shared/functions.php", "3: tests/bootstrap.php"],
             ProjectExtracts.Written(new ComposerExtractor(), "app/composer.json", Text));
-        Assert.Equal(["2: ../b/src", "4: ../c", "5: ../d/**"], ProjectExtracts.Items(Read("app/composer.json", Text).Items));
+        Assert.Equal(["2: ../b/src, ../b/src/**", "4: ../c, ../c/**", "5: ../d/**"], ProjectExtracts.Items(Read("app/composer.json", Text).Items));
     }
 
     private static FileExtract Read(string path, string text) => new ComposerExtractor().Extract(new CodeFileInput(path, text));

@@ -53,6 +53,9 @@ public sealed class CodebaseAffected
     /// <summary>Those of the tests a change reaches.</summary>
     private readonly HashSet<string> _reached;
 
+    /// <summary>The ids of <see cref="Programs"/>.</summary>
+    private readonly HashSet<string> _programs;
+
     /// <summary>How each doubt was met.</summary>
     private readonly Dictionary<GraphAffectedDoubt, DoubtMet> _met = [];
 
@@ -105,6 +108,7 @@ public sealed class CodebaseAffected
                 .Select(place => place.Of),
         ];
 
+        _programs = Programs.ToHashSet(StringComparer.Ordinal);
         _changesOf = new(() => _walk.SourcesOf(ends, Changes));
         _doubtsOf = new(() => _doubted.SourcesOf(added, Doubts));
     }
@@ -269,7 +273,14 @@ public sealed class CodebaseAffected
 
     /// <summary>The best path to <paramref name="program"/>, from a change that reaches it.</summary>
     /// <param name="program">One of <see cref="Programs"/>.</param>
-    public IReadOnlyList<GraphAffectedStep> PathOf(string program) => PathTo(CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Declaration, program));
+    public IReadOnlyList<GraphAffectedStep> PathOf(string program)
+    {
+        ArgumentNullException.ThrowIfNull(program);
+
+        return _programs.Contains(program)
+            ? PathTo(CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Declaration, program))
+            : throw new ArgumentOutOfRangeException(nameof(program), program, "Not a program the changes reach.");
+    }
 
     /// <summary>Everything <paramref name="change"/> reaches, the nearest first: each node once, but for the change itself, with how it stands to the one it was reached from.</summary>
     /// <param name="change">One of <see cref="Changes"/>.</param>
