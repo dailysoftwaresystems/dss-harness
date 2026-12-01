@@ -641,8 +641,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
 /// the first time it is asked for and kept then, so a declaration of many names of a long type holds the type once and each
 /// name's own part, and nothing more until a header is read. Two are equal, and hash alike, as their whole texts are.
 /// </summary>
-/// <param name="Head">The type the declaration writes, shared by every later declarator of it; <see langword="null"/> where the header is whole (<see cref="Own"/>).</param>
-/// <param name="Own">The declarator's own part after the type, or the whole header where <paramref name="Head"/> is <see langword="null"/>.</param>
+/// <param name="head">The type the declaration writes, shared by every later declarator of it; <see langword="null"/> where the header is whole (<see cref="Own"/>).</param>
+/// <param name="own">The declarator's own part after the type, or the whole header where <paramref name="head"/> is <see langword="null"/>.</param>
 internal sealed class HeaderText(string? head, string own) : IEquatable<HeaderText>
 {
     /// <summary>The whole text, made once it is first asked for.</summary>
@@ -705,7 +705,7 @@ internal sealed class HeaderText(string? head, string own) : IEquatable<HeaderTe
 public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, QualifiedName Qualified, int Start, int End, string Signature)
 {
     /// <summary>The header as it is held: whole, or a type shared with every other declarator of its declaration and the own part.</summary>
-    private HeaderText? _signature;
+    private HeaderText? _signature = HeaderText.Whole(Signature);
 
     /// <summary>
     /// The header as it is held (<see cref="HeaderText"/>): whole where <see cref="HeaderText.Head"/> is <see langword="null"/>,

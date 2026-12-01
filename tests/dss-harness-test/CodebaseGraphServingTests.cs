@@ -278,7 +278,7 @@ public sealed partial class CodebaseGraphServingTests
             ratios);
     }
 
-    /// <summary>A sites answer's section header: the kind of file its places stand in, and the directory (<see cref="SiteList.Sections"/>).</summary>
+    /// <summary>A sites answer's section header: the kind of file its places stand in, and the directory, the count of places in brackets.</summary>
     [GeneratedRegex(@"^(?<kind>\S+) in .+ \(\d+\):$")]
     private static partial Regex SectionOf();
 
