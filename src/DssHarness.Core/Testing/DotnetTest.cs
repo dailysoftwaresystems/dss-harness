@@ -139,7 +139,8 @@ internal static class DotnetTest
     /// <summary>
     /// Whether <paramref name="invocation"/> names what is tested as a file the leg's build makes: an assembly of it or its
     /// one product, straight after <c>test</c> or another such, or what <see cref="ModulesOption"/> is given. One that
-    /// stands anywhere else, as what an option is given, says nothing of what is tested.
+    /// stands anywhere else, as what an option is given - after a space, or glued to its option by <c>=</c> or <c>:</c>,
+    /// whatever that option is called - says nothing of what is tested.
     /// </summary>
     private static bool TestsAFileItsLegBuilt(ResolvedTestInvocation invocation)
     {
@@ -148,7 +149,7 @@ internal static class DotnetTest
             .SkipWhile(argument => argument != ResolvedTestInvocation.TestCommandName)
             .Skip(1)
             .TakeWhile(argument => argument == $"{{{LegPathNames.Product}}}"
-                || Assemblies.Contains(Path.GetExtension(argument), StringComparer.OrdinalIgnoreCase));
+                || (!argument.StartsWith('-') && Assemblies.Contains(Path.GetExtension(argument), StringComparer.OrdinalIgnoreCase)));
         var modules = own.Where((argument, index) =>
             (index > 0 && own[index - 1] == ModulesOption) || MSBuildWitness.HoldsValueOf(ModulesOption, argument));
 

@@ -75,11 +75,16 @@ public sealed partial class ShardsEndToEndTests
     /// <summary>
     /// This suite's own executable, xUnit v3's, runs the classes chosen in one shard each where more were asked for: every
     /// test of the run that was not split is in exactly one of them, by name and by count, and the leg's count is the same.
-    /// One of two shards alone, and then the other, run them all between them too.
+    /// One of two shards alone, and then the other, run them all between them too. The leg is built by the harness first,
+    /// as its tests are run without building: skipped where this machine has no CMake.
     /// </summary>
     [Fact]
     public async Task AnXunitExecutablesShards_AreItsRunThatWasNotSplit_ByNameAndCount()
     {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a build of the leg", "cmake");
+
         using var temp = new TempDirectory();
 
         await RepositoryAsync(
@@ -91,7 +96,8 @@ public sealed partial class ShardsEndToEndTests
                 FilterArg = "--filter-class",
                 SuccessPattern = "Passed!",
                 CountPattern = @"total:\s+(?<total>\d+)",
-            });
+            },
+            string.Empty);
 
         string[] chosen = [.. new[] { nameof(ShardDealerTests), nameof(BuildToolsTests), nameof(ReportedTestsTests) }.SelectMany(name => new[] { "--filter", $"DssHarness.Tests.{name}" })];
 
@@ -245,18 +251,17 @@ public sealed partial class ShardsEndToEndTests
     {
         var harness = new HarnessFactory();
 
-        BuildTools.Need(harness.ProcessRunner, "a real run of ctest", "cmake", "ctest");
+        BuildTools.Need(harness.ProcessRunner, "a build of the leg and a real run of ctest", "cmake", "ctest");
 
         using var temp = new TempDirectory();
         var seeded = DefaultConfigFactory.Create([new DetectedProject("cmake", ".", "CMakeLists.txt")], harness.Platform.PlatformKey, harness.Platform.Processor);
 
-        await RepositoryAsync(temp, seeded.Projects.Single().Test!.All!);
-
-        // The tests a configure would write, which is all ctest reads of a build.
+        // The tests the project declares, which its configure writes for ctest to read.
         string[] names = ["plain", "with spaces", "a+b(c)[d]", "x;y", "fails", "Plain", "dollar$", "Réservé 你好"];
 
-        temp.WriteFile(
-            Path.Combine(Build(harness), "CTestTestfile.cmake"),
+        await RepositoryAsync(
+            temp,
+            seeded.Projects.Single().Test!.All!,
             string.Concat(names.Select(name => $"add_test([=[{name}]=] \"cmake\" \"-E\" \"{(name == "fails" ? "false" : "true")}\")\n")));
 
         var whole = await TestedAsync(temp, HarnessExit.CommandFailed, "*.xml");
@@ -289,14 +294,13 @@ public sealed partial class ShardsEndToEndTests
     {
         var harness = new HarnessFactory();
 
-        BuildTools.Need(harness.ProcessRunner, "a real run of ctest", "cmake", "ctest");
+        BuildTools.Need(harness.ProcessRunner, "a build of the leg and a real run of ctest", "cmake", "ctest");
 
         using var temp = new TempDirectory();
         var seeded = DefaultConfigFactory.Create([new DetectedProject("cmake", ".", "CMakeLists.txt")], harness.Platform.PlatformKey, harness.Platform.Processor);
         const string off = "add_test(off \"cmake\" \"-E\" \"false\")\nset_tests_properties(off PROPERTIES DISABLED TRUE)\n";
 
-        await RepositoryAsync(temp, seeded.Projects.Single().Test!.All!);
-        temp.WriteFile(Path.Combine(Build(harness), "CTestTestfile.cmake"), $"{off}add_test(on \"cmake\" \"-E\" \"true\")\n");
+        await RepositoryAsync(temp, seeded.Projects.Single().Test!.All!, off + "add_test(on \"cmake\" \"-E\" \"true\")\n");
 
         var whole = await TestedAsync(temp, HarnessExit.Success, "*.xml");
         var split = await TestedAsync(temp, HarnessExit.Success, "*.xml", "--shards", "2");
@@ -308,7 +312,9 @@ public sealed partial class ShardsEndToEndTests
         Assert.Equal((whole.Count, 1), (split.Count, whole.Count));
         Assert.Equal(["off"], alone.Reported);
 
-        temp.WriteFile(Path.Combine(Build(harness), "CTestTestfile.cmake"), $"{off}{off.Replace("off", "dark", StringComparison.Ordinal)}");
+        // Two disabled tests and no other, as a project comes to declare them: built again, as the leg's tests are run without building.
+        temp.WriteFile("CMakeLists.txt", NoLanguage + off + off.Replace("off", "dark", StringComparison.Ordinal));
+        await BuildAsync(temp);
 
         var dark = await TestedAsync(temp, HarnessExit.CommandFailed, "*.xml");
 
@@ -338,7 +344,7 @@ public sealed partial class ShardsEndToEndTests
     {
         var harness = new HarnessFactory();
 
-        BuildTools.Need(harness.ProcessRunner, "a real run of ctest", "cmake", "ctest");
+        BuildTools.Need(harness.ProcessRunner, "a build of the legs and a real run of ctest", "cmake", "ctest");
 
         using var machine = new TempDirectory();
         using var first = new TempDirectory();
@@ -354,23 +360,19 @@ public sealed partial class ShardsEndToEndTests
             """).Replace('\\', '/');
         var admission = new AdmissionSettings { HeavyLegs = 4, Processes = 1, PollSeconds = 1, MaxMemoryPercent = 100, SettleSeconds = [0, 0], MaxWaitMinutes = 5 };
         var state = CliRunner.OwnUserState(machine.Combine("state"));
+        var declared = string.Concat(Enumerable.Range(1, 3).Select(test => $"add_test(test{test} \"cmake\" \"-P\" \"{alone}\")\n"));
 
         foreach (var repository in (TempDirectory[])[first, second])
         {
             await RepositoryAsync(
                 repository,
                 new TestInvocation { Runner = Ctest.Program, Args = ["--test-dir", "{buildDir}", "--output-on-failure", "-j", "1"], SuccessPattern = "tests passed" },
+                declared,
                 admission,
                 setUp: null,
+                outputs: null,
                 "debug",
                 "release");
-
-            foreach (var build in (string[])["debug", "release"])
-            {
-                repository.WriteFile(
-                    Path.Combine(Build(harness, build), "CTestTestfile.cmake"),
-                    string.Concat(Enumerable.Range(1, 3).Select(test => $"add_test(test{test} \"cmake\" \"-P\" \"{alone}\")\n")));
-            }
         }
 
         var ran = await Task.WhenAll(((TempDirectory[])[first, second]).Select(repository => CliRunner.RunAsync(
@@ -406,7 +408,7 @@ public sealed partial class ShardsEndToEndTests
     {
         var harness = new HarnessFactory();
 
-        BuildTools.Need(harness.ProcessRunner, "a real run of ctest", "cmake", "ctest");
+        BuildTools.Need(harness.ProcessRunner, "a build of the leg and a real run of ctest", "cmake", "ctest");
 
         using var temp = new TempDirectory();
         var log = temp.Combine(SetUpScripts.LogName).Replace('\\', '/');
@@ -422,19 +424,14 @@ public sealed partial class ShardsEndToEndTests
                 SuccessPattern = "tests passed",
                 SetUp = ["db"],
             },
+            string.Concat(Enumerable.Range(1, 3).Select(test => $"add_test(test{test} \"cmake\" \"-P\" \"{said}\")\n")),
             setUp: ("db", SetUpScripts.SetUp("db")));
-        temp.WriteFile(
-            Path.Combine(Build(harness), "CTestTestfile.cmake"),
-            string.Concat(Enumerable.Range(1, 3).Select(test => $"add_test(test{test} \"cmake\" \"-P\" \"{said}\")\n")));
 
         var tested = await TestedAsync(temp, HarnessExit.Success, "*.xml", LegSetUps.Option, "--shards", "3");
 
         Assert.Equal((3, 3, 3), Shards(tested));
         Assert.Equal<string>(["up-db", "tested", "tested", "tested", "down-db"], SetUpScripts.Logged(temp.Path));
     }
-
-    /// <summary>The build directory of a leg built by the configuration <paramref name="build"/>, relative to its repository.</summary>
-    private static string Build(HarnessFactory harness, string build = "debug") => Path.Combine("build", $"{harness.Platform.Processor}-cc-{build}");
 
     /// <summary>How many shards ran, how many units they were dealt, and how many tests.</summary>
     private static (int Ran, int Units, int? Tests) Shards((JsonElement Leg, IReadOnlyList<string> Reported, int? Count, string Said) tested)
@@ -483,12 +480,78 @@ public sealed partial class ShardsEndToEndTests
         return [.. reported.Where(test => !test.Loaded).Select(test => test.Full).Order(StringComparer.Ordinal)];
     }
 
-    /// <summary>Builds the repository's leg, as the harness does.</summary>
+    /// <summary>Builds the repository's legs, as the harness does.</summary>
     private static async Task BuildAsync(TempDirectory temp)
     {
         var built = await CliRunner.RunAsync(["build", "-C", temp.Path], TestContext.Current.CancellationToken);
 
         Assert.True(built.ExitCode == HarnessExit.Success, built.StandardError + built.StandardOutput);
+    }
+
+    /// <summary>A CMake project that declares no language and its tests, so building it needs CMake and no compiler; its one output is what its configure writes for ctest.</summary>
+    private const string NoLanguage = "cmake_minimum_required(VERSION 3.20)\nproject(app NONE)\nenable_testing()\n";
+
+    /// <summary>What the configure of <see cref="NoLanguage"/> writes, which is all ctest reads of a build.</summary>
+    private static readonly BuildOutput[] CtestFile = ["CTestTestfile.cmake"];
+
+    /// <summary>
+    /// The toolchain file the leg's names, as a toolchain CMake builds with names a compiler: one that names none, for a
+    /// project of no language needs none, and one of a language takes the first CMake finds.
+    /// </summary>
+    private const string NoCompiler = "no-compiler.cmake";
+
+    /// <summary>
+    /// A repository with a leg for each configuration of <paramref name="builds"/> - one, where none is given - of a CMake
+    /// project that declares no language (<see cref="NoLanguage"/>), built by the harness so that its tests, run without
+    /// building, are witnessed on the build it made: a leg's tests prove nothing of a build directory no recorded build
+    /// made. What ctest runs is what <paramref name="declared"/> adds to the project, as a real one's configure writes it;
+    /// <see langword="null"/> where the project brings its own CMake project, which its leg builds for itself, and whose
+    /// outputs are then <paramref name="outputs"/>. The leg's tests are <paramref name="tests"/>, its machine admits by
+    /// <paramref name="admission"/>, and it declares <paramref name="setUp"/>.
+    /// </summary>
+    private static async Task RepositoryAsync(
+        TempDirectory temp,
+        TestInvocation tests,
+        string? declared,
+        AdmissionSettings? admission = null,
+        (string Name, SetUpConfig SetUp)? setUp = null,
+        IReadOnlyList<BuildOutput>? outputs = null,
+        params string[] builds)
+    {
+        var harness = new HarnessFactory();
+        var config = new HarnessConfig
+        {
+            // No generator of its own: CMake takes the machine's, as a project with nothing to compile needs none whose
+            // dependency records are read (a Ninja build with no object is unmeasured, as nothing shows it recorded headers).
+            Toolchains = { ["cc"] = new ToolchainConfig { Platforms = [harness.Platform.PlatformKey], CacheVars = { ["CMAKE_TOOLCHAIN_FILE"] = NoCompiler } } },
+            Projects = { new ProjectConfig { Name = "app", Type = "cmake", Path = ".", BuildOutputs = declared is null ? [.. outputs ?? []] : [.. CtestFile], Test = new TestConfig { All = tests } } },
+            Defaults = new HarnessDefaults { Admission = admission },
+        };
+
+        if (setUp is { } named)
+        {
+            config.SetUp[named.Name] = named.SetUp;
+        }
+
+        foreach (var build in builds is [] ? ["debug"] : builds)
+        {
+            config.BuildConfigs[build] = new BuildConfiguration();
+            config.Legs[build] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = build, Toolchain = "cc" };
+        }
+
+        if (declared is not null)
+        {
+            temp.WriteFile("CMakeLists.txt", NoLanguage + declared);
+        }
+
+        temp.WriteFile(NoCompiler, "# Names no compiler: a project of no language needs none, and one of a language takes the first CMake finds.\n");
+
+        await harness.InitializeHarnessAsync(temp.Path, TestContext.Current.CancellationToken, config);
+
+        if (declared is not null)
+        {
+            await BuildAsync(temp);
+        }
     }
 
     /// <summary>
@@ -617,40 +680,5 @@ public sealed partial class ShardsEndToEndTests
         {
             BuildTools.Lacks($"This machine could not restore {string.Join(", ", packages)}: {restored.StandardOutput.Trim()} {restored.StandardError.Trim()}");
         }
-    }
-
-    /// <summary>
-    /// A repository with a leg for each configuration of <paramref name="builds"/> - one, where none is given - each built
-    /// already, whose tests are <paramref name="tests"/>, whose machine admits by <paramref name="admission"/>, and which
-    /// declares <paramref name="setUp"/>.
-    /// </summary>
-    private static async Task RepositoryAsync(
-        TempDirectory temp,
-        TestInvocation tests,
-        AdmissionSettings? admission = null,
-        (string Name, SetUpConfig SetUp)? setUp = null,
-        params string[] builds)
-    {
-        var harness = new HarnessFactory();
-        var config = new HarnessConfig
-        {
-            Toolchains = { ["cc"] = new ToolchainConfig { Platforms = [harness.Platform.PlatformKey], Env = { ["CC"] = "cc" } } },
-            Projects = { new ProjectConfig { Name = "app", Type = "cmake", Path = ".", Test = new TestConfig { All = tests } } },
-            Defaults = new HarnessDefaults { Admission = admission },
-        };
-
-        if (setUp is { } declared)
-        {
-            config.SetUp[declared.Name] = declared.SetUp;
-        }
-
-        foreach (var build in builds is [] ? ["debug"] : builds)
-        {
-            config.BuildConfigs[build] = new BuildConfiguration();
-            config.Legs[build] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = build, Toolchain = "cc" };
-            temp.WriteFile(Path.Combine(Build(harness, build), ".keep"), string.Empty);
-        }
-
-        await harness.InitializeHarnessAsync(temp.Path, TestContext.Current.CancellationToken, config);
     }
 }

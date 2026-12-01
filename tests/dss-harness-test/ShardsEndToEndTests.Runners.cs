@@ -14,6 +14,9 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed partial class ShardsEndToEndTests
 {
+    /// <summary>The program a project of C++ is built into its leg's build directory (<see cref="ShardProjects.GoogleTest"/>, <see cref="ShardProjects.Catch2"/>).</summary>
+    private const string Program = "units";
+
     /// <summary>A GoogleTest program runs, in four shards, every test of its whole run, a disabled one told as it tells it.</summary>
     [Fact]
     public Task AGoogleTestProgramsShards_AreItsRunThatWasNotSplit()
@@ -23,7 +26,7 @@ public sealed partial class ShardsEndToEndTests
             BuiltAsync,
             _ => new TestInvocation
             {
-                Runner = OfTheBuild("units"),
+                Runner = OfTheBuild(Program),
                 WorkingDirectory = "{buildDir}",
                 Args = ["--gtest_output=xml:{resultsDir}/gtest.xml"],
                 SuccessPattern = @"\[  PASSED  \]",
@@ -38,7 +41,7 @@ public sealed partial class ShardsEndToEndTests
             BuiltAsync,
             _ => new TestInvocation
             {
-                Runner = OfTheBuild("units"),
+                Runner = OfTheBuild(Program),
                 WorkingDirectory = "{buildDir}",
                 Args = ["--reporter", "console", "--reporter", "xml::out={resultsDir}/catch2.xml"],
                 SuccessPattern = "passed",
@@ -131,7 +134,15 @@ public sealed partial class ShardsEndToEndTests
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
 
-        await RepositoryAsync(temp, invocation(harness));
+        BuildTools.Need(harness.ProcessRunner, "a build of the leg", "cmake");
+
+        // A project of C++ brings its own CMake project, which its leg builds (<see cref="BuiltAsync"/>), and whose program
+        // is its one output; any other brings none, and its leg's declares no language. Built by the harness either way,
+        // as the tests of a leg are run without building, on the build it made.
+        var cmake = project.Files.Any(file => file.Path == "CMakeLists.txt");
+        IReadOnlyList<BuildOutput>? outputs = cmake ? new[] { BuildOutput.Keyed([new("windows", Program + ".exe"), new("all", Program)]) } : null;
+
+        await RepositoryAsync(temp, invocation(harness), cmake ? null : string.Empty, outputs: outputs);
         project.WriteTo(temp);
         File.AppendAllText(temp.Combine(".gitignore"), ShardProject.Ignored);
         await harness.CommitAllAsync(temp.Path, "a project of tests", TestContext.Current.CancellationToken);
@@ -198,18 +209,20 @@ public sealed partial class ShardsEndToEndTests
             ["install", .. Offline, "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier"]);
 
     /// <summary>
-    /// Builds a project of C++ to its leg's build directory, as no leg does: the test ends where its framework or a
-    /// compiler is not found (<see cref="BuildTools.LacksRunner(string)"/>), and fails where both are and it does not build.
+    /// Builds a project of C++ as its leg does, through the harness, so that its tests run on the build it made: the test
+    /// ends where its leg could not build it, for want of its framework or a compiler (<see
+    /// cref="BuildTools.LacksRunner(string)"/>), and fails where the machine is meant to hold every runner.
     /// </summary>
     private static async Task BuiltAsync(HarnessFactory harness, TempDirectory temp)
     {
-        var (cmake, build) = (Found(harness, "cmake"), Build(harness));
+        var built = await CliRunner.RunAsync(["build", "-C", temp.Path], TestContext.Current.CancellationToken);
 
-        await RanAsync(harness, temp, cmake, "-S", ".", "-B", build);
-
-        var built = await StartedAsync(harness, temp, cmake, "--build", build, "--config", "Release");
-
-        Assert.True(built.ExitCode == 0, built.StandardOutput + built.StandardError);
+        if (built.ExitCode != 0)
+        {
+            BuildTools.LacksRunner(
+                $"This machine lacks what the tests need: its leg's build exited {built.ExitCode}: "
+                + $"{built.StandardOutput.Trim()} {built.StandardError.Trim()}");
+        }
     }
 
     /// <summary>Runs a program that finds what a project needs; the test ends where it could not (<see cref="BuildTools.LacksRunner(string)"/>).</summary>

@@ -142,6 +142,7 @@ public static class UnshardedLegs
             Command = new TestCommand(invocation.Runner, invocation.Args, invocation.Env, WorkingDirectory: null),
             Results = tree,
             Start = TestInvocationResolver.StartDirectory(WorkingDirectoryOf(config, tree, leg, invocation), tree),
+            Tree = tree,
             Platform = leg.Os.ToLowerInvariant(),
             Files = files,
             Variable = name => invocation.Env.TryGetValue(name, out var set) ? set : null,
