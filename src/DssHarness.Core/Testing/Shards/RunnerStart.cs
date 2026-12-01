@@ -3,15 +3,17 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
 
 /// <summary>
-/// How a command starts a runner of JavaScript's or PHP's: by its own program, by the language's, or by a package manager
-/// or a script of the project's, only where every argument added after its own is known to reach it. The one owner of
-/// that rule: any other command starts no runner it knows, and its tests are not split.
+/// How a command starts a runner of JavaScript's, PHP's or Dart's: by its own program, by the language's, by a package or
+/// version manager, or by a script of the project's, only where every argument added after its own is known to reach it.
+/// The one owner of that rule: any other command starts no runner it knows, and its tests are not split.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -28,6 +30,14 @@ namespace DssHarness.Core.Testing.Shards;
 /// manager starts that command by, so what it gives its runner can be read and changed as a command's own arguments are.
 /// Composer's is started as it is, for it may start PHP itself, and what it gives comes before everything else
 /// (<see cref="Scripted"/>).
+/// </para>
+/// <para>
+/// Read from the documentation of <c>dart run</c>, its source in Dart 3.11.1, and the source of fvm 4.3.2; measured of
+/// neither. <c>dart run test</c> is to behave as <c>dart test</c>, its source says, and gives the program everything after
+/// its name; a file called <c>test</c> would be run in its place. Its own options are known where each is one argument.
+/// fvm hands on everything after <c>dart</c> or <c>flutter</c>, and starts that through a shell. The Dart it is written in
+/// quotes every argument for a shell of Linux's or macOS's, and on Windows only those that hold a blank or a quote, so
+/// there cmd.exe reads the rest again (<see cref="Reread"/>).
 /// </para>
 /// </remarks>
 internal sealed record RunnerStart
@@ -47,6 +57,16 @@ internal sealed record RunnerStart
 
     /// <summary>What Node.js takes before its script that has it run something else.</summary>
     private static readonly IReadOnlySet<string> NodeOther = RunnerOptions.Set("-e --eval -p --print -pe -c --check -i --interactive -v --version -h --help --test --watch --run -");
+
+    /// <summary>What <c>dart run</c> takes before what it runs, which takes no value, and with which it waits for no one.</summary>
+    private static readonly IReadOnlySet<string> RunFlags = RunnerOptions.Set(
+        "-r --resident --quiet --enable-asserts --serve-devtools --warn-on-pause-with-no-debugger --profile-microtasks --profile-startup "
+        + "--disable-service-auth-codes --enable-service-port-fallback --trace-loading --dds --no-dds --print-dtd");
+
+    /// <summary>The version manager of Dart's and Flutter's.</summary>
+    private const string Fvm = "fvm";
+
+    private const string Test = "test";
 
     /// <summary>The program that is started.</summary>
     public required string Program { get; init; }
@@ -74,6 +94,57 @@ internal sealed record RunnerStart
         ArgumentNullException.ThrowIfNull(command);
 
         return command with { Program = Program, Arguments = [.. Before, .. own] };
+    }
+
+    /// <summary>
+    /// The first argument of <paramref name="command"/> that cmd.exe would read again as its own, and so run or change: one of
+    /// a batch file's, or on Windows of what fvm hands on. <see langword="null"/> where there is none.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <param name="platform">The operating system it starts on, as a configuration names it.</param>
+    public static string? Reread(TestCommand command, string platform)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        return BatchFiles.Is(command.Program) || (platform == PlatformNames.Windows && Is(command.Program, Fvm)) ? BatchFiles.Reread(command.Arguments) : null;
+    }
+
+    /// <summary>
+    /// How <paramref name="command"/> starts the tests of <paramref name="program"/>'s: its <c>test</c> command, <c>dart
+    /// run</c> of what that runs, or either by fvm; null where it does not, or not so that it is known.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="command">The command: theirs, or a shard's.</param>
+    /// <param name="program">The program: <c>dart</c> or <c>flutter</c>.</param>
+    public static RunnerStart? OfDart(SplitTests tests, TestCommand command, string program)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(command);
+
+        var arguments = command.Arguments;
+        var byFvm = Is(command.Program, Fvm);
+        var at = byFvm ? arguments.TakeWhile(argument => argument == "--verbose").Count() + 1 : 0;
+
+        if (byFvm ? at > arguments.Count || arguments[at - 1] != program : !Is(command.Program, program))
+        {
+            return null;
+        }
+
+        at += arguments.Skip(at).TakeWhile(argument => argument.StartsWith('-')).Count();
+
+        var run = program == "dart" && at < arguments.Count && arguments[at] == "run";
+
+        if (run)
+        {
+            at++;
+            at += arguments.Skip(at).TakeWhile(argument => RunFlags.Contains(argument) || (argument.StartsWith('-') && argument.Contains('=', StringComparison.Ordinal))).Count();
+        }
+
+        // 'dart run' runs a file of that name before anything else called so.
+        return at < arguments.Count
+            && (arguments[at] == Test ? !run || !tests.Files.FileExists(Path.Combine(tests.Start, Test)) : run && arguments[at] == $"{Test}:{Test}")
+                ? new RunnerStart { Program = command.Program, Before = [.. arguments.Take(at + 1)], Own = [.. arguments.Skip(at + 1)], ByShell = byFvm }
+                : null;
     }
 
     /// <summary>How <paramref name="command"/> starts a runner of JavaScript's; null where it does not, or not so that it is known.</summary>
@@ -375,6 +446,9 @@ internal sealed record RunnerStart
 
     /// <summary>Whether <paramref name="named"/> is what npx is told to run for <paramref name="name"/>: it, or it at a version.</summary>
     private static bool IsOf(string named, string name) => named == name || named.StartsWith($"{name}@", StringComparison.Ordinal);
+
+    /// <summary>Whether <paramref name="program"/> is <paramref name="name"/>, however its path is spelled (<see cref="ResolvedTestInvocation.RunsTestsOf"/>).</summary>
+    private static bool Is(string program, string name) => string.Equals(Path.GetFileNameWithoutExtension(program), name, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>A program's name, without its directory, or the ending Windows starts one by.</summary>
     private static string NameOf(string program)

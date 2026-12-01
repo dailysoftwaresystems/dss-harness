@@ -322,7 +322,9 @@ public static partial class HelpTopics
         builder.AppendLine("per-system setting is read.");
         builder.AppendLine();
         builder.AppendLine("'test --filter', '--exclude' and '--label' reach the runner through the invocation's");
-        builder.AppendLine("filterArg, excludeArg and labelArg, so one set of options serves every runner. For");
+        builder.AppendLine("filterArg, excludeArg and labelArg, so one set of options serves every runner. Each is");
+        builder.AppendLine("given its value in the next argument, or in its own where it ends with '=', as");
+        builder.AppendLine("GoogleTest's --gtest_filter= must, for it reads a value nowhere else. For");
         builder.AppendLine("ctest, '-R' chooses tests by name, '-L' chooses them by label and '-LE' leaves a label");
         builder.AppendLine("out; a label could otherwise be left out but never chosen. The filter chooses the tests");
         builder.AppendLine("to run, each --exclude leaves its tests out, and each --label names one more the tests");
@@ -339,6 +341,9 @@ public static partial class HelpTopics
         builder.AppendLine("--filter, and dart test runs only a test every --name matches - so the units reach");
         builder.AppendLine("each as one value joined by '|', the join the harness knows each of the three reads");
         builder.AppendLine("as alternatives, where its invocation declares no filterJoin; init writes none.");
+        builder.AppendLine("GoogleTest keeps only the last --gtest_filter=, and reads every pattern after a '-' as");
+        builder.AppendLine("one to leave out: its units are joined by ':', and one of several that holds a '-' is");
+        builder.AppendLine("refused, to be given in a run of its own.");
         builder.AppendLine("Another runner is given each unit after a filterArg of its own where it declares no");
         builder.AppendLine("filterJoin, and an empty filterJoin does that over a join the shared section");
         builder.AppendLine("declares. A workflow's test step gives its filter's units the same way.");
@@ -503,7 +508,11 @@ public static partial class HelpTopics
         builder.AppendLine("filterJoin other than '|', which each would read as part of one pattern or filter");
         builder.AppendLine("expression; dart test's --plain-name, which reads plain text, takes several units");
         builder.AppendLine("neither way, and is refused for --name. Each is refused a filter beside the same");
-        builder.AppendLine("option its args give, as a run starts.");
+        builder.AppendLine("option its args give, as a run starts. An option of GoogleTest's that is declared");
+        builder.AppendLine("without its '=' is refused, for given its value apart GoogleTest prints its help, runs");
+        builder.AppendLine("no test and exits 0; so are its filter declared as an excludeArg or a labelArg, any");
+        builder.AppendLine("join of its units but ':', and an option the harness knows of ctest, dotnet test or");
+        builder.AppendLine("dart test that is declared with a '='.");
         builder.AppendLine();
         builder.AppendLine("The file is checked when it is read: unknown keys, a key written twice, and");
         builder.AppendLine("references to undeclared names are rejected, with every problem listed at once.");

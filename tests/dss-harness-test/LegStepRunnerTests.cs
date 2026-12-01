@@ -552,7 +552,8 @@ public sealed class LegStepRunnerTests : IDisposable
                     "test.s3of4",
                     Undealt: [new UndealtTest("Numbers.Late"), new UndealtTest("Numbers.Round", "s1of4")]),
                 new LegShard(4, 4, 2, 2, 0, "not-admitted", "no slot"),
-            ]);
+            ],
+            "94631fb7167375ad");
         var red = new LegEntry
         {
             Leg = "linux",

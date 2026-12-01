@@ -51,7 +51,7 @@ public sealed class PhpUnitShardsTests : IDisposable
                 ("App\\Tests\\CartTest", "tests/CartTest.php", "App\\\\Tests\\\\CartTest", "App.Tests.CartTest.testAdds|App.Tests.CartTest.testAdds|App.Tests.CartTest.testClears"),
                 ("StoreTest", "tests/StoreTest.php", "StoreTest", "StoreTest.testKeeps"),
             ],
-            listing!.Units.Select(unit => (unit.Name, unit.Source, unit.Given, string.Join('|', unit.Tests.Select(test => test.Name)))));
+            listing.Units.Select(unit => (unit.Name, unit.Source, unit.Given, string.Join('|', unit.Tests.Select(test => test.Name)))));
         Assert.Equal("a data provider may have had other sets when it ran", listing.MayBeGone);
         Assert.Equal(["php vendor/bin/phpunit --testsuite unit --filter test --list-tests-xml={list} tests"], answers.Asked.Select(Listed));
     }
@@ -70,7 +70,7 @@ public sealed class PhpUnitShardsTests : IDisposable
                 </tests>
                 """)),
             TestContext.Current.CancellationToken);
-        var unit = Assert.Single(listing!.Units);
+        var unit = Assert.Single(listing.Units);
 
         Assert.Equal(("App\\CartTest", null, "App.CartTest.testAdds"), (unit.Name, unit.Source, Assert.Single(unit.Tests).Name));
         Assert.Equal("PHPUnit 10 lists what its configuration's groups leave out, and a data provider may have had other sets when it ran", listing.MayBeGone);

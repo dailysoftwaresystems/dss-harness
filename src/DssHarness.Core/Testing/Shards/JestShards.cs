@@ -98,7 +98,7 @@ public sealed class JestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
-    public async Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken)
+    public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
@@ -144,10 +144,6 @@ public sealed class JestShards : ITestShardStrategy
                 };
             });
     }
-
-    /// <inheritdoc/>
-    public ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run)
-        => throw new NotSupportedException("jest lists its tests, and is given the files each shard was dealt.");
 
     /// <inheritdoc/>
     public IEnumerable<string> ListedAs(ReportedTest test) => SourceFiles.ListedAs(test);

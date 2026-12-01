@@ -72,7 +72,8 @@ public static class TestInvocationResolver
 
     /// <summary>
     /// What is wrong with how <paramref name="invocation"/> passes --filter, --label and --exclude on, where its runner
-    /// would read them otherwise, and with how it runs its tests on the leg's build (<see cref="DotnetTest.Misread"/>). Each of ctest's options chooses tests or leaves them out, by name or by label, and one
+    /// would read them otherwise - as it reads no value where it is given one (<see cref="OptionValues.Misread"/>) - and with
+    /// how it runs its tests on the leg's build (<see cref="DotnetTest.Misread"/>). Each of ctest's options chooses tests or leaves them out, by name or by label, and one
     /// declared for another purpose does the opposite of what was asked without a word: an excludeArg of -L runs only
     /// the tests --exclude names. And ctest reads a joined value as one regular expression, so a join other than '|'
     /// leaves out nothing, and chooses nothing: measured with ctest 4.3.2, -LE "slow;gpu" ran every test. How several
@@ -83,6 +84,11 @@ public static class TestInvocationResolver
     public static IEnumerable<string> Misread(ResolvedTestInvocation invocation)
     {
         ArgumentNullException.ThrowIfNull(invocation);
+
+        foreach (var problem in OptionValues.Misread(invocation))
+        {
+            yield return problem;
+        }
 
         if (Ctest.SelectionOf(invocation.Runner, invocation.FilterArg) is { Excludes: true })
         {
@@ -208,19 +214,17 @@ public static class TestInvocationResolver
 
             RefuseBeside(invocation, preset, Ctest.SelectionOf(invocation.Runner, invocation.FilterArg), "A filter", sameFilterRefuses: true);
             FilterUnits.RefuseGivenInArgs(invocation);
-            FilterUnits.RefuseApart(invocation, filters.Count);
+            FilterUnits.RefuseApart(invocation, filters);
 
             foreach (var value in join is null ? filters : [string.Join(join, filters)])
             {
-                arguments.Add(invocation.FilterArg);
-                arguments.Add(value);
+                arguments.AddRange(OptionValues.Of(invocation.FilterArg, value));
             }
         }
 
         foreach (var exclude in exclusions)
         {
-            arguments.Add(invocation.ExcludeArg!);
-            arguments.Add(exclude);
+            arguments.AddRange(OptionValues.Of(invocation.ExcludeArg!, exclude));
         }
 
         if (labels is { Count: > 0 })
@@ -238,8 +242,7 @@ public static class TestInvocationResolver
 
             foreach (var label in labels)
             {
-                arguments.Add(invocation.LabelArg);
-                arguments.Add(label);
+                arguments.AddRange(OptionValues.Of(invocation.LabelArg, label));
             }
         }
 
@@ -472,7 +475,7 @@ public static class TestInvocationResolver
         }
 
         var option = Ctest.SelectionOf(invocation.Runner, invocation.ExcludeArg);
-        var own = Ctest.Values(invocation.Args, option?.Spellings ?? [invocation.ExcludeArg]).Values;
+        var own = Ctest.Values(invocation.Args, option?.Spellings ?? [OptionValues.NameOf(invocation.ExcludeArg)]).Values;
         var read = option is { Narrows: false } ? own.TakeLast(1) : own;
 
         return [.. read.SelectMany(value => invocation.ExcludeJoin is { Length: > 0 } join ? value.Split(join) : [value]).Where(value => value.Length > 0)];
@@ -522,7 +525,7 @@ public static class TestInvocationResolver
 
         var join = invocation.ExcludeJoin is { Length: > 0 } declared ? declared : null;
         var option = Ctest.SelectionOf(invocation.Runner, invocation.ExcludeArg);
-        var (own, others) = Ctest.Values(invocation.Args, option?.Spellings ?? [invocation.ExcludeArg]);
+        var (own, others) = Ctest.Values(invocation.Args, option?.Spellings ?? [OptionValues.NameOf(invocation.ExcludeArg)]);
 
         if (own.Count + given.Count > 1 && join is null && option is not null)
         {

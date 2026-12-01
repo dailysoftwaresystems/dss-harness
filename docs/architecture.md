@@ -2840,7 +2840,12 @@ left out reading as the one value that works, so no `config.json` an earlier `in
 and no join - is refused for it, and `init` writes none; the file's reader refuses an empty `filterJoin` and a join but
 `|` (`TestInvocationResolver.Misread`), and dart's `--plain-name`, which reads plain text and takes several units
 neither way, for `--name`; and `CommandFor` refuses several units apart and a filter beside the same option the args
-give. How the run stands without its `always` steps (`run.status`, `run.done` and the
+give. GoogleTest, known by its `--gtest_filter=`, keeps only the last and is given its units joined by `:`, but one of
+several that holds a `-`, after the first of which it reads every pattern as one to leave out, is refused. A
+`filterArg`, `excludeArg` or `labelArg` that ends with `=` is given its value in its own argument (`OptionValues`, the
+one owner of how an option is given one): the file's reader refuses an option of GoogleTest's without it, which would
+print its help, run no test and exit 0, its filter as an `excludeArg` or a `labelArg`, and a known option of ctest,
+`dotnet test` or `dart test` with it, which every other rule would pass by. How the run stands without its `always` steps (`run.status`, `run.done` and the
 rest) is read by an `always` step alone; a placeholder stands in a key that is a template and is
 refused in any other where the file is read; a pull request's `base` reads nothing but the run's
 inputs and `run.name`, one base for every pull request; and a prompt's own placeholders - a reason
@@ -10631,10 +10636,10 @@ GoogleTest and Catch2, a class for the .NET runners and PHPUnit, a source file f
 holds, by the name a report gives each, or, where its runner lists files alone, none: such a file is told by each test a
 report says is of it, or by the report's word that it was loaded (`ReportedTest.Loaded`). Where a listing says which
 source file holds a unit, the unit does too (`TestUnit.Source`), by its path from where the tests start, the same on
-every machine (`SourceFiles`). A runner that cannot list its tests answers none, and is given its own split (`Split`).
-Tests that two strategies would serve are refused, naming both. What each runner was measured to do is said on its
-strategy, and what it printed is kept in `tests/dss-harness-test/fixtures/shards/<runner>/`. ctest and the .NET runners
-were measured. Every other strategy is written from its runner's documentation and source, and says so: the tests that
+every machine (`SourceFiles`). A runner that cannot list its tests cannot be split: its own split would leave nothing to
+hold its shards to. Tests that two strategies would serve are refused, naming both. What each runner was measured to do
+is said on its strategy, and what it printed is kept in `tests/dss-harness-test/fixtures/shards/<runner>/`. ctest and the
+.NET runners were measured. Every other strategy is written from its runner's documentation and source, and says so: the tests that
 read what those runners write are skipped, each saying what it waits for, until it is captured (`ShardCapturesTests`, of
 the projects in `ShardProjects`), for a capture is never made up.
 
@@ -10686,7 +10691,7 @@ the projects in `ShardProjects`), for a capture is never made up.
 - **jest** (`JestShards`) lists files by `--listTests --json`, and is given them by `--runTestsByPath`, which takes each
   as a path and never as an expression. **vitest** (`VitestShards`) lists them by `list --filesOnly --json` from 3.0,
   where its version says it has that: one that did not would read `list` as a file and run it, so the version is asked
-  first, and an older one is given its own split. It takes no path as itself alone, so files that one path may choose
+  first, and an older one is refused. It takes no path as itself alone, so files that one path may choose
   are found at once, whatever directory each project is read below (`PartsOfPaths`), and are kept in one shard (`Ties`,
   which ctest's are kept by too) where a listing given that path has them.
 - **Playwright** (`PlaywrightShards`) lists each test as JSON by `--list`, and from 1.56 is given its files in a
@@ -10700,7 +10705,10 @@ the projects in `ShardProjects`), for a capture is never made up.
   `@Tags` may have passed over without a word is asked about, by having the runner load it with a name no test can have;
   where a configuration it may read could choose among files, all are, and where only the runner can tell what its
   command names, it is asked about that. Each is given its files by their paths, escaped for Dart's as the URIs it reads
-  them as. A run in which no test was found exits 79, whatever it is given (below).
+  them as. A run in which no test was found exits 79, whatever it is given (below). Every run starts its compiler from
+  one file of the project's, over which another run copies its own with nothing to keep the two apart, and `flutter
+  test` writes its tests' assets so too. So no two of one leg's shards run at once (`OneAtATime`): each runs on all of
+  the leg's cores, the machine that dispatched it is asked to let one run, and its line says why.
 - **PHPUnit** (`PhpUnitShards`) lists its tests by `--list-tests-xml`, which from 11.5 on is of what its command
   chooses; 10 says what it passes over, and is refused. A shard is given the whole names of its classes in one anchored
   `--filter`, with the command's own held in front of them as it would be read alone. A test that depends on one of
@@ -10709,13 +10717,15 @@ the projects in `ShardProjects`), for a capture is never made up.
   skipped a test for want of one it was not given (`Otherwise`).
 
 A GoogleTest or Catch2 program is told as xUnit v3's own executable is, by one rule (`OwnProgram`). What starts jest,
-vitest, Playwright or PHPUnit is read by another (`RunnerStart`): its own program, `node` or `php` and its file, `npx`,
-`npm`, `pnpm`, `yarn` or Composer, or a project's script that is one command of plain words - each only where every
+vitest, Playwright, PHPUnit or Dart's tests is read by another (`RunnerStart`): its own program, `node` or `php` and its
+file, `npx`, `npm`, `pnpm`, `yarn`, Composer, `dart run` or `fvm`, or a project's script that is one command of plain
+words - each only where every
 argument added is sure to reach the runner, for one that did not would have each shard run everything. A command is read
 by the options its runner takes (`RunnerOptions`), so that what is left is what it is told to test. An option no one
 knows, followed by what may be its value, is refused rather than guessed, and so is `true` or `false` after one that
-takes none, which jest's and vitest's parsers may read as its value. A command that cmd.exe would read again as its own
-is never started.
+takes none, which jest's and vitest's parsers may read as its value. Nothing is started, a listing or a shard, where
+cmd.exe would read again as its own an argument of a batch file or, on Windows, one that `fvm` hands on
+(`RunnerStart.Reread`).
 
 A run whose strategy knows its report by name says so (`ShardRun.Report`), and only that file is read: coverage, or
 another program's report, may stand beside it. A report the command writes has to be below `{resultsDir}`, each shard's

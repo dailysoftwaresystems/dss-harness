@@ -1029,9 +1029,10 @@ public sealed class LedgerReport
                 FailedUnits = line.FailedUnits?.Document(show),
 
                 // Only where the leg's tests were split: how many shards were asked for, the one run alone where one was, how
-                // many units they were dealt and what from, and each that ran - what it was dealt, its time and verdict, why
-                // it did not pass, every unit it did not report whole, every test it reported and was not dealt, the phase
-                // whose log says why, and that log where it was brought back from the machine that ran the leg.
+                // many units they were dealt and what from, why they ran one at a time where they did, and each that ran -
+                // what it was dealt, its time and verdict, why it did not pass, every unit it did not report whole, every
+                // test it reported and was not dealt, the phase whose log says why, and that log where it was brought back
+                // from the machine that ran the leg.
                 Shards = line.Shards is { } shards
                     ? new
                     {
@@ -1039,6 +1040,7 @@ public sealed class LedgerReport
                         shards.Shard,
                         shards.Units,
                         shards.Listing,
+                        shards.OneAtATime,
                         Ran = shards.Ran.Select(shard => new
                         {
                             shard.Index,

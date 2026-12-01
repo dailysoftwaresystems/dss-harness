@@ -279,6 +279,11 @@ public sealed partial class HelpTests
             "--filter, and dart test runs only a test every --name matches - so the units reach",
             "each as one value joined by '|', the join the harness knows each of the three reads",
             "as alternatives, where its invocation declares no filterJoin; init writes none.",
+            "given its value in the next argument, or in its own where it ends with '=', as",
+            "GoogleTest keeps only the last --gtest_filter=, and reads every pattern after a '-' as",
+            "one to leave out: its units are joined by ':', and one of several that holds a '-' is",
+            "without its '=' is refused, for given its value apart GoogleTest prints its help, runs",
+            "dart test that is declared with a '='.",
             "declares. A workflow's test step gives its filter's units the same way.",
             "given - of several filter units, where it is so of every one. With excludeArg '-LE',",
         })

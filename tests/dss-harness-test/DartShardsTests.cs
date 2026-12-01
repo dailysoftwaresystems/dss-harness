@@ -35,7 +35,7 @@ public sealed class DartShardsTests : IDisposable
 
         var listing = await new DartShards().ListAsync(Tests(command), TestContext.Current.CancellationToken);
 
-        Assert.Equal(units.Split('|', StringSplitOptions.RemoveEmptyEntries), listing!.Units.Select(unit => unit.Name));
+        Assert.Equal(units.Split('|', StringSplitOptions.RemoveEmptyEntries), listing.Units.Select(unit => unit.Name));
         Assert.All(listing.Units, unit => Assert.Equal(unit.Name, unit.Source));
         Assert.All(listing.Units, unit => Assert.Empty(unit.Tests));
     }
@@ -56,7 +56,7 @@ public sealed class DartShardsTests : IDisposable
             Tests("dart|test|-x|never|--file-reporter|json:{results}/own.jsonl", Loading(asked, "test/slow_test.dart")),
             TestContext.Current.CancellationToken);
 
-        Assert.Equal(["test/a_test.dart", "test/slow_test.dart"], listing!.Units.Select(unit => unit.Name));
+        Assert.Equal(["test/a_test.dart", "test/slow_test.dart"], listing.Units.Select(unit => unit.Name));
         Assert.Equal([$"dart test -x never {Asking} test/chrome_test.dart test/slow_test.dart"], asked);
     }
 
@@ -93,15 +93,9 @@ public sealed class DartShardsTests : IDisposable
             TestContext.Current.CancellationToken);
 
         string[] units = every ? ["test/a_test.dart", "other/c_test.dart"] : ["test/a_test.dart", "test/b_test.dart"];
-        string[] lines = (every, strategy) switch
-        {
-            (true, _) => [$"{command.Replace('|', ' ')} {Asking}"],
-            (false, DartShards) => [],
-            _ => [$"flutter test {Asking} test/a_test.dart"],
-        };
 
-        Assert.Equal(units, listing!.Units.Select(unit => unit.Name));
-        Assert.Equal(lines, asked);
+        Assert.Equal(units, listing.Units.Select(unit => unit.Name));
+        Assert.Equal(every ? [$"{command.Replace('|', ' ')} {Asking}"] : Array.Empty<string>(), asked);
     }
 
     /// <summary>
@@ -119,13 +113,13 @@ public sealed class DartShardsTests : IDisposable
         var asked = new List<string>();
         var listing = await new DartShards().ListAsync(Tests($"dart|test|test|{target}", Loading(asked, "test/a_test.dart")), TestContext.Current.CancellationToken);
 
-        Assert.Equal(["test/a_test.dart"], listing!.Units.Select(unit => unit.Name));
+        Assert.Equal(["test/a_test.dart"], listing.Units.Select(unit => unit.Name));
         Assert.Equal([$"dart test {Asking} test {target}"], asked);
     }
 
     /// <summary>
     /// Dart's runner follows a link to a directory, and on Windows takes a file whatever the case of its name, so it is
-    /// asked where there is either; Flutter's does neither, and is asked about its first file alone.
+    /// asked where there is either; Flutter's does neither, and is asked nothing.
     /// </summary>
     [Theory]
     [InlineData(true, false)]
@@ -151,7 +145,7 @@ public sealed class DartShardsTests : IDisposable
             Assert.Equal(units, (await strategy.ListAsync(tests, TestContext.Current.CancellationToken))!.Units.Select(unit => unit.Name));
         }
 
-        Assert.Equal([$"dart test {Asking}", $"flutter test {Asking} test/a_test.dart"], asked);
+        Assert.Equal([$"dart test {Asking}"], asked);
     }
 
     /// <summary>What the runner did not say, or did not say whole, is refused, and so is a directory that could not be read: neither is ever read as no files.</summary>
@@ -201,7 +195,7 @@ public sealed class DartShardsTests : IDisposable
         var tests = Tests("dart|test|-x|never", Loading(asked, [.. names]));
         var listing = await strategy.ListAsync(tests, TestContext.Current.CancellationToken);
 
-        Assert.Equal(names, listing!.Units.Select(unit => unit.Name));
+        Assert.Equal(names, listing.Units.Select(unit => unit.Name));
         Assert.InRange(asked.Count, 2, 4);
         Assert.All(asked, line => Assert.InRange(line.Length, 1, GivenText.Longest + 500));
 
@@ -275,15 +269,62 @@ public sealed class DartShardsTests : IDisposable
         Assert.Equal(problem?.Replace("{results}/", $"{tests.Results}/", StringComparison.Ordinal), strategy.Problem(tests));
     }
 
-    /// <summary>Each is told by its program and its <c>test</c> command, and a test was listed as the file that holds it.</summary>
+    /// <summary>
+    /// What starts the runner is kept in front of what a listing and a shard give it: <c>dart run</c>'s own options, and
+    /// fvm, whose shell's line holds less.
+    /// </summary>
+    [Fact]
+    public async Task What_starts_it_is_kept_in_front()
+    {
+        _temp.WriteFile("test/a_test.dart", "@Tags(['slow'])\nlibrary;\n");
+
+        var asked = new List<string>();
+        var tests = Tests("fvm|dart|run|--enable-asserts|test|-j|1|test", Loading(asked, "test/a_test.dart"));
+        var listing = await new DartShards().ListAsync(tests, TestContext.Current.CancellationToken);
+        var run = Assert.Single(new DartShards().Give(tests, listing, listing.Units, Shards.Next(tests)));
+
+        Assert.Equal([$"fvm dart run --enable-asserts test -j 1 {Asking} test/a_test.dart"], asked);
+        Assert.Equal($"fvm dart run --enable-asserts test -j 1 --file-reporter=json:{run.Report} test/a_test.dart", Line(run.Command));
+
+        IReadOnlyList<TestUnit> many = [.. Enumerable.Range(0, 100).Select(at => Unit($"test/{new string('a', 90)}{at}_test.dart"))];
+
+        Assert.Equal(
+            (1, true),
+            (new DartShards().Give(Tests("dart|run|test"), listing, many, Shards.Next(Tests("dart|run|test"))).Count,
+                new DartShards().Give(tests, listing, many, Shards.Next(tests)).Count > 1));
+
+        // So does what is asked about, each of those files among it.
+        foreach (var unit in many)
+        {
+            _temp.WriteFile(unit.Name, "@Tags(['slow'])\nlibrary;\n");
+        }
+
+        asked.Clear();
+        await new DartShards().ListAsync(Tests("dart|run|test", Loading(asked)), TestContext.Current.CancellationToken);
+
+        Assert.Single(asked);
+
+        asked.Clear();
+        await new DartShards().ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.True(asked.Count > 1);
+    }
+
+    /// <summary>
+    /// Each is told by how its tests are started, and a test was listed as the file that holds it. Their runs share what
+    /// their compilers start from, so no two run at once.
+    /// </summary>
     [Fact]
     public void Each_is_told_by_its_program_and_its_command()
     {
         Assert.True(new DartShards().Matches(Tests("dart|--enable-asserts|test")));
-        Assert.False(new DartShards().Matches(Tests("dart|run|test")));
+        Assert.True(new DartShards().Matches(Tests("dart|run|test")));
         Assert.False(new DartShards().Matches(Tests("flutter|test")));
         Assert.True(new FlutterShards().Matches(Tests("flutter|test")));
-        Assert.False(new FlutterShards().Matches(Tests("fvm|flutter|test")));
+        Assert.True(new FlutterShards().Matches(Tests("fvm|flutter|test")));
+        Assert.Equal(
+            ("each run of dart test writes the one file that every other's compiler starts from", "each run of flutter test writes the one file that every other's compiler starts from"),
+            (new DartShards().OneAtATime, new FlutterShards().OneAtATime));
         Assert.Equal(["test/a_test.dart"], new DartShards().ListedAs(new ReportedTest("adds", null, 1) { Source = "test/a_test.dart" }));
         Assert.Equal((79, 79), (new DartShards().NoTests, new FlutterShards().NoTests));
     }

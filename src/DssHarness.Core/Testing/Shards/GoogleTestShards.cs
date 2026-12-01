@@ -27,7 +27,8 @@ namespace DssHarness.Core.Testing.Shards;
 /// <c>*</c>, <c>?</c> or <c>-</c>, as a type's own name may, can be given no way. It reads its options from a file too, one
 /// a line, but where it is built with Abseil's; so where one command line may not hold every name, it is first asked to
 /// list by a file that chooses none, which shows whether it read it. Where it did not, a shard is as many runs as hold its
-/// names. Its own split, by <c>GTEST_TOTAL_SHARDS</c> and <c>GTEST_SHARD_INDEX</c>, is never used: it can list its tests.
+/// names. Its own split, by <c>GTEST_TOTAL_SHARDS</c> and <c>GTEST_SHARD_INDEX</c>, is never used: nothing would say which
+/// tests each shard is to run.
 /// </para>
 /// </remarks>
 public sealed class GoogleTestShards : ITestShardStrategy
@@ -39,7 +40,10 @@ public sealed class GoogleTestShards : ITestShardStrategy
     private const string Own = "--gtest_";
 
     private const string List = "--gtest_list_tests";
-    private const string Filter = "--gtest_filter";
+
+    /// <summary>The option that chooses its tests.</summary>
+    internal const string Filter = "--gtest_filter";
+
     private const string Output = "--gtest_output";
     private const string FlagFile = "--gtest_flagfile";
     private const string RunsDisabled = "--gtest_also_run_disabled_tests";
@@ -52,7 +56,7 @@ public sealed class GoogleTestShards : ITestShardStrategy
     private const string Special = ":*?-\r\n";
 
     /// <summary>The options that read nothing unless their value is joined to them.</summary>
-    private static readonly IReadOnlySet<string> Joined = RunnerOptions.Set(
+    internal static readonly IReadOnlySet<string> Joined = RunnerOptions.Set(
         "--gtest_filter --gtest_output --gtest_flagfile --gtest_repeat --gtest_random_seed --gtest_color --gtest_death_test_style "
         + "--gtest_stack_trace_depth --gtest_stream_result_to --gtest_total_shards --gtest_shard_index");
 
@@ -115,7 +119,7 @@ public sealed class GoogleTestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
-    public async Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken)
+    public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
@@ -206,10 +210,6 @@ public sealed class GoogleTestShards : ITestShardStrategy
 
         return [Reported(tests, run, $"{FlagFile}={run.Given}")];
     }
-
-    /// <inheritdoc/>
-    public ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run)
-        => throw new NotSupportedException("A GoogleTest program lists its tests, and is given the ones each shard was dealt.");
 
     /// <inheritdoc/>
     public IEnumerable<string> ListedAs(ReportedTest test)

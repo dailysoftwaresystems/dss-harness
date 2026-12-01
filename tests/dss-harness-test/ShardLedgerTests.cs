@@ -113,7 +113,7 @@ public sealed class ShardLedgerTests
         {
             TailPhase = "test.s2of4",
             Logs = [new("test.s1of4", "run/s1"), new("test.s2of4", "run/s2"), new("test.s3of4", "run/s3")],
-            Shards = new(4, null, 4, [Red(1, "test.s1of4"), Red(2, "test.s2of4"), Red(3, null), new LegShard(4, 4, 1, 1, 1, "passed")]),
+            Shards = new(4, null, 4, [Red(1, "test.s1of4"), Red(2, "test.s2of4"), Red(3, null), new LegShard(4, 4, 1, 1, 1, "passed")], "94631fb7167375ad"),
         };
         var elsewhere = here with
         {
@@ -158,6 +158,25 @@ public sealed class ShardLedgerTests
         Assert.Equal(alone, LedgerDocument.Read(document)!.Legs!.Single().Entry(text => text).Shards);
         Assert.NotEqual(alone, alone with { Listing = "a77a30f87849f711" });
         Assert.NotEqual(Split.Ran[1], Split.Ran[1] with { Undealt = null });
+    }
+
+    /// <summary>Shards that ran one at a time say so, and why, on their leg's line and in the document, which is read back with it; others say nothing of it.</summary>
+    [Fact]
+    public void ShardsThatRanOneAtATime_SayWhy()
+    {
+        var one = Split with { OneAtATime = "its runs share a cache" };
+        var report = Report(Entry() with { Shards = one });
+        var document = report.ToJson(cancelled: false, unfinished: []);
+
+        using var json = JsonDocument.Parse(document);
+
+        Assert.Contains(
+            report.Render(),
+            row => row.EndsWith("test exited 1; 3 shard(s) of the 4 asked for: its 3 unit(s) can be dealt to no more, one at a time: its runs share a cache", StringComparison.Ordinal));
+        Assert.Equal("its runs share a cache", json.RootElement.GetProperty("legs")[0].GetProperty("shards").GetProperty("oneAtATime").GetString());
+        Assert.Equal(one, LedgerDocument.Read(document)!.Legs!.Single().Entry(text => text).Shards);
+        Assert.NotEqual(Split, one);
+        Assert.Equal("3 shard(s) of 3 unit(s)", (Split with { Asked = 3 }).Describe());
     }
 
     /// <summary>

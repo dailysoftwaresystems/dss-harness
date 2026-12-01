@@ -7,36 +7,36 @@ namespace DssHarness.Core.Testing.Shards;
 /// <summary>What a leg's tests ran as where they were split into shards, as its line in the ledger keeps it.</summary>
 /// <param name="Asked">How many shards were asked for.</param>
 /// <param name="Shard">The one shard that was run, where only one was; <see langword="null"/> where every one was.</param>
-/// <param name="Units">
-/// How many units the leg's command chose, over every shard; <see langword="null"/> where the runner split its tests itself,
-/// and listed none.
-/// </param>
+/// <param name="Units">How many units the leg's command chose, over every shard.</param>
 /// <param name="Ran">Each shard that was run here, in order: no more than were asked for, and fewer where the units fill no more.</param>
 /// <param name="Listing">
 /// What its units were dealt from (<see cref="ShardDealer.FingerprintOf"/>): machines that each ran one of its shards ran
-/// them all between them only where each says the same. <see langword="null"/> where the runner listed none.
+/// them all between them only where each says the same.
 /// </param>
-public sealed record LegShards(int Asked, int? Shard, int? Units, IReadOnlyList<LegShard> Ran, string? Listing = null)
+/// <param name="OneAtATime">
+/// Why they ran one at a time (<see cref="ITestShardStrategy.OneAtATime"/>); <see langword="null"/> where they ran beside
+/// each other, or only one was run here.
+/// </param>
+public sealed record LegShards(int Asked, int? Shard, int Units, IReadOnlyList<LegShard> Ran, string Listing, string? OneAtATime = null)
 {
     /// <summary>
-    /// The split as the leg's line says it: how many shards of how many units, and that fewer ran than were asked for; of
-    /// one shard run alone, what its units were dealt from, which each machine that runs another of them says as well.
+    /// The split as the leg's line says it: how many shards of how many units, that fewer ran than were asked for, and why
+    /// they ran one at a time where they did; of one shard run alone, what its units were dealt from, which each machine
+    /// that runs another of them says as well.
     /// </summary>
     public string Describe()
     {
         if (Shard is { } only)
         {
-            return Units is null
-                ? $"shard {Number(only)} of {Number(Asked)}, as its runner splits its tests"
-                : $"shard {Number(only)} of {Number(Asked)}, {ReportText.Counted(Ran.Sum(shard => shard.Units ?? 0), "unit")} of its {Number(Units.Value)}"
-                    + (Listing is null ? string.Empty : $" (listing {Listing})");
+            return $"shard {Number(only)} of {Number(Asked)}, {ReportText.Counted(Ran.Sum(shard => shard.Units), "unit")} of its {Number(Units)} (listing {Listing})";
         }
 
         var ran = ReportText.Counted(Ran.Count, "shard");
 
-        return Units is not { } units ? $"{ran}, as its runner splits its tests"
-            : Ran.Count < Asked ? $"{ran} of the {Number(Asked)} asked for: its {ReportText.Counted(units, "unit")} can be dealt to no more"
-            : $"{ran} of {ReportText.Counted(units, "unit")}";
+        return (Ran.Count < Asked
+                ? $"{ran} of the {Number(Asked)} asked for: its {ReportText.Counted(Units, "unit")} can be dealt to no more"
+                : $"{ran} of {ReportText.Counted(Units, "unit")}")
+            + (OneAtATime is null ? string.Empty : $", one at a time: {OneAtATime}");
     }
 
     /// <inheritdoc/>
@@ -46,6 +46,7 @@ public sealed record LegShards(int Asked, int? Shard, int? Units, IReadOnlyList<
             && Shard == other.Shard
             && Units == other.Units
             && string.Equals(Listing, other.Listing, StringComparison.Ordinal)
+            && string.Equals(OneAtATime, other.OneAtATime, StringComparison.Ordinal)
             && Ran.SequenceEqual(other.Ran);
 
     /// <inheritdoc/>
@@ -66,7 +67,7 @@ public sealed record UndealtTest(string Name, string? Shard = null)
 /// <summary>One shard of a leg's tests, as it ran.</summary>
 /// <param name="Index">Which it is, from one.</param>
 /// <param name="Count">How many shards the leg's units were dealt to.</param>
-/// <param name="Units">How many units it was dealt; <see langword="null"/> where the runner split its tests itself.</param>
+/// <param name="Units">How many units it was dealt.</param>
 /// <param name="Tests">How many tests it was dealt, as its runner listed them; <see langword="null"/> where it listed none.</param>
 /// <param name="Seconds">How long its runner worked, its waits left out.</param>
 /// <param name="Verdict">What it came to, as a verdict is shown (<see cref="Verdicts.Display"/>).</param>
@@ -81,7 +82,7 @@ public sealed record UndealtTest(string Name, string? Shard = null)
 public sealed record LegShard(
     int Index,
     int Count,
-    int? Units,
+    int Units,
     int? Tests,
     double Seconds,
     string Verdict,
@@ -99,9 +100,7 @@ public sealed record LegShard(
     /// <summary>The shard as a line below the ledger's table says it: which it is, what it came to and in how long, and what it was dealt.</summary>
     public string Describe()
     {
-        var dealt = Units is not { } units ? string.Empty
-            : Tests is { } tests ? $", {ReportText.Counted(units, "unit")} holding {ReportText.Counted(tests, "test")}"
-            : $", {ReportText.Counted(units, "unit")}";
+        var dealt = $", {ReportText.Counted(Units, "unit")}" + (Tests is { } tests ? $" holding {ReportText.Counted(tests, "test")}" : string.Empty);
         var why = Detail is null ? string.Empty : $": {Detail}";
 
         return string.Create(

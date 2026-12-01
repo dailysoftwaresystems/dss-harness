@@ -141,7 +141,10 @@ public sealed class TestInvocation
     /// Argument introducing a test filter, such as <c>-R</c> for ctest or
     /// <c>--filter</c> for dotnet, so one <c>--filter</c> option works everywhere. For ctest, one of
     /// its options that choose tests: one that leaves them out is refused when the configuration is
-    /// read, since <c>--filter</c> would run every test but those it names.
+    /// read, since <c>--filter</c> would run every test but those it names. Its value is given in the
+    /// argument after it, or in its own where it ends with <c>=</c>, such as GoogleTest's
+    /// <c>--gtest_filter=</c>, as <see cref="ExcludeArg"/>'s and <see cref="LabelArg"/>'s are
+    /// (<see cref="Testing.OptionValues"/>).
     /// </summary>
     public string? FilterArg { get; init; }
 
@@ -150,7 +153,8 @@ public sealed class TestInvocation
     /// name pattern - into the one value <see cref="FilterArg"/> is given. Unset, a runner the harness knows is given them
     /// joined by its own, <c>|</c>: ctest, whose <c>-R</c> keeps only the last it is given; <c>dotnet test</c>, which
     /// refuses a second <c>--filter</c> and whose filter expression joins alternatives so; and <c>dart test</c>, which runs
-    /// only a test every <c>--name</c> matches. Unset for any other runner, or empty, each unit is given a
+    /// only a test every <c>--name</c> matches. GoogleTest, which keeps only the last <c>--gtest_filter=</c>, is given them
+    /// joined by <c>:</c>. Unset for any other runner, or empty, each unit is given a
     /// <see cref="FilterArg"/> of its own; empty says so in an operating system's section over a join the shared one
     /// declares.
     /// </summary>

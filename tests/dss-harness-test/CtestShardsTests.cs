@@ -133,7 +133,7 @@ public sealed class CtestShardsTests : IDisposable
             Tests(new Answers((_, at) => new ShardAnswer(0, at == 0 ? said : """{"kind":"ctestInfo","tests":[]}""", string.Empty))),
             TestContext.Current.CancellationToken);
 
-        Assert.Equal([version], listing!.About);
+        Assert.Equal([version], listing.About);
         Assert.Empty(listing.Units);
     }
 

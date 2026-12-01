@@ -676,6 +676,7 @@ public sealed class TestService(
             Command = ResultsIn(listing, cores.Value),
             Results = listing,
             Start = TestInvocationResolver.StartDirectory(command.WorkingDirectory, request.TreeRoot),
+            Platform = request.PlatformKey,
             Files = _fileSystem,
             Variable = name => environment.TryGetValue(name, out var set) ? set : Environment.GetEnvironmentVariable(name),
         });

@@ -46,7 +46,9 @@ emulation is unsupported, so no leg is emulated. Each leg restores, builds the s
 errors and the NuGet audit is on, from [`Directory.Build.props`](../../../../Directory.Build.props)), installs `ninja`
 if the runner lacks it, and runs the test binary directly, not through `dotnet test`, with
 `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1` so a test that needs a real build fails where a tool is missing instead of
-skipping green.
+skipping green. `ubuntu-latest` also installs every test runner whose tests the harness splits (its Test runners step:
+each at one version, held to its publisher's checksum where it is not Ubuntu's own package) and sets
+`DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`, so a test that runs one fails there where it is missing.
 
 Where one runner would take too long over the suite it runs in shards of whole test classes. The `deal` job deals
 every runner's shards once for the run, before any shard starts (its Deal step's `RUNNERS` says how many each runner
@@ -115,7 +117,8 @@ released. Never add a suite back to either; a slow runner is met by more shards 
    what Deploy starts publishes the commit it pinned and promoted; `BuildToolsTests` pins the build-tools variable on the step that runs the suite;
    `TestMatrixTests` pins the one deal a run's shards run by, who reads and keeps the times, and that no awk is handed a value through `-v`.
 2. A workflow that newly runs the suite sets `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS: "1"` on that step, among its
-   variables, and joins the `BuildToolsTests` theory with the job that runs it.
+   variables, and joins the `BuildToolsTests` theory with the job that runs it. A test that needs a tool no runner holds
+   yet comes with the step that installs it on one, at least.
 3. Pin any new action to a full commit SHA with `# v<version>` beside it.
 4. Move the workflow's header comment, the "Pipelines" table and any prose in `docs/releasing.md` with the change.
 5. A workflow edit is proven only by CI on the pull request; nothing here runs a workflow locally.

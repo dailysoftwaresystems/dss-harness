@@ -3,7 +3,8 @@ namespace DssHarness.Tests;
 /// <summary>
 /// A project of tests for each runner that is started by no .NET: what its end-to-end tests run
 /// (<see cref="ShardsEndToEndTests"/>) and what its captures are of (<see cref="ShardCapturesTests"/>), so both are held to
-/// the same names. Each has what that runner's listing, its choosing and its report may tell apart.
+/// the same names. Each has what that runner's listing, its choosing and its report may tell apart, and units for four
+/// shards.
 /// </summary>
 internal sealed record ShardProject
 {
@@ -112,10 +113,10 @@ internal static class ShardProjects
         Reports = ["Adds", "a \"quoted\", [tagged] ~name\\with *stars* in it", "adds", "asserts nothing", "skips"],
     };
 
-    /// <summary>jest's: files named alike in two directories, one of tests of rows, and one whose only test is skipped.</summary>
+    /// <summary>jest's: five files, two named alike in two directories, one of tests of rows, and one whose only test is skipped.</summary>
     public static ShardProject Jest { get; } = JavaScript("""{ "private": true, "devDependencies": { "jest": "30.5.2" } }""");
 
-    /// <summary>vitest's, of the same tests as jest's.</summary>
+    /// <summary>vitest's, of the same tests as jest's: of its five files, one path chooses two.</summary>
     public static ShardProject Vitest { get; } = JavaScript(
         """{ "private": true, "devDependencies": { "vitest": "4.1.12" } }""",
         ("vitest.config.mjs", "export default { test: { globals: true } };"));
@@ -196,7 +197,7 @@ internal static class ShardProjects
             sdk: flutter
         """);
 
-    /// <summary>A class with a data provider, whose sets are named as an expression reads otherwise, and a skipped test; and two of no namespace, one named as the other begins.</summary>
+    /// <summary>A class with a data provider, whose sets are named as an expression reads otherwise, and a skipped test; and three of no namespace, one named as another begins.</summary>
     public static ShardProject PhpUnit { get; } = new()
     {
         Files =
@@ -226,14 +227,15 @@ internal static class ShardProjects
                     public function testWaits(): void { $this->markTestSkipped('not today'); }
                 }
                 """),
+            ("tests/OrderTest.php", PhpClass("OrderTest")),
             ("tests/StoreTest.php", PhpClass("StoreTest")),
             ("tests/StoreTestMoreTest.php", PhpClass("StoreTestMoreTest")),
         ],
-        Units = ["App\\Tests\\CartTest", "StoreTest", "StoreTestMoreTest"],
+        Units = ["App\\Tests\\CartTest", "OrderTest", "StoreTest", "StoreTestMoreTest"],
         Reports =
         [
             "App.Tests.CartTest.testAdds with data set \"a|b (c)\"", "App.Tests.CartTest.testAdds with data set \"one\"", "App.Tests.CartTest.testWaits",
-            "StoreTest.testKeeps", "StoreTestMoreTest.testKeeps",
+            "OrderTest.testKeeps", "StoreTest.testKeeps", "StoreTestMoreTest.testKeeps",
         ],
     };
 
@@ -249,10 +251,12 @@ internal static class ShardProjects
                 .. more,
                 ("a.test.js", JavaScriptAdds),
                 ("b.test.js", "test.skip('waits', () => {});"),
+                ("c.test.js", "test('multiplies', () => { expect(2 * 3).toBe(6); });"),
+                ("d.test.js", "test('subtracts', () => { expect(3 - 1).toBe(2); });"),
                 ("sub/a.test.js", "test('adds', () => { expect(2 + 2).toBe(4); });"),
             ],
-            Units = ["a.test.js", "b.test.js", "sub/a.test.js"],
-            Reports = ["adds", "adds", "rows holds a|b", "rows holds c & d", "waits"],
+            Units = ["a.test.js", "b.test.js", "c.test.js", "d.test.js", "sub/a.test.js"],
+            Reports = ["adds", "adds", "multiplies", "rows holds a|b", "rows holds c & d", "subtracts", "waits"],
         };
 
     private static ShardProject DartTests(string package, string pubspec)
@@ -271,6 +275,13 @@ internal static class ShardProjects
                           test('holds $row', () => expect(row, isNotEmpty));
                         }
                       });
+                    }
+                    """),
+                ("test/c_test.dart", $$"""
+                    import '{{package}}';
+
+                    void main() {
+                      test('multiplies', () => expect(2 * 3, 6));
                     }
                     """),
                 ("test/quiet_test.dart", $$"""
@@ -298,8 +309,8 @@ internal static class ShardProjects
                     }
                     """),
             ],
-            Units = ["test/a_test.dart", "test/quiet_test.dart", "test/sub/b_test.dart"],
-            Reports = ["adds", "adds", "rows holds a|b", "rows holds c & d", "waits"],
+            Units = ["test/a_test.dart", "test/c_test.dart", "test/quiet_test.dart", "test/sub/b_test.dart"],
+            Reports = ["adds", "adds", "multiplies", "rows holds a|b", "rows holds c & d", "waits"],
         };
 
     private static string PhpClass(string name)

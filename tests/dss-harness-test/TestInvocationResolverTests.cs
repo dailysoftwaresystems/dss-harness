@@ -950,6 +950,72 @@ public sealed class TestInvocationResolverTests
     }
 
     /// <summary>
+    /// An option that ends with a <c>=</c> is given each value in its own argument, and any other in the next: a filter's,
+    /// an exclusion's and a label's. The exclusions its args give in that form are found, and joined with those given.
+    /// </summary>
+    [Fact]
+    public void AnOptionThatEndsWithAnEqualsSign_IsGivenItsValueInItsOwnArgument()
+    {
+        var joined = Invocation(args: ["--fast"], filterArg: "--only=", excludeArg: "--skip=", labelArg: "--tag=", runner: "run-suite");
+
+        Assert.Equal(
+            ["--fast", "--only=a b", "--only=c", "--skip=d", "--tag=e"],
+            TestInvocationResolver.CommandFor(joined, cores: 6, filters: ["a b", "c"], excludes: ["d"], labels: ["e"]).Arguments);
+        Assert.Equal(
+            ["--fast", "--only", "a", "--skip", "d", "--tag", "e"],
+            TestInvocationResolver.CommandFor(
+                joined with { FilterArg = "--only", ExcludeArg = "--skip", LabelArg = "--tag" }, cores: 6, filters: ["a"], excludes: ["d"], labels: ["e"]).Arguments);
+
+        var skips = joined with { Args = ["--skip=x", "--fast"], ExcludeJoin = "," };
+
+        Assert.Equal(["--fast", "--skip=x,d"], TestInvocationResolver.CommandFor(skips, cores: 6, filters: null, excludes: ["d"]).Arguments);
+        Assert.Equal(["x"], TestInvocationResolver.ExclusionsOf(skips));
+    }
+
+    /// <summary>
+    /// Several filter units reach GoogleTest, which keeps only the last filter it is given, as one value joined by ':'. One
+    /// of several that holds a '-', after which it reads every pattern as one to leave out, is refused, and so is a filter
+    /// beside its args' own; one given alone is its own to read.
+    /// </summary>
+    [Fact]
+    public void SeveralFilterUnits_ReachGoogleTestJoined_AndNoneMayLeaveOutAnothers()
+    {
+        var googleTest = Invocation(args: ["--gtest_color=no"], filterArg: "--gtest_filter=", runner: "./unit");
+
+        Assert.Empty(TestInvocationResolver.Misread(googleTest));
+        Assert.Equal(
+            ["--gtest_color=no", "--gtest_filter=Math.Adds:Text.*"],
+            TestInvocationResolver.CommandFor(googleTest, cores: 6, filters: ["Math.Adds", "Text.*"], excludes: null).Arguments);
+        Assert.Equal(
+            ["--gtest_color=no", "--gtest_filter=Math.*-Math.Slow"],
+            TestInvocationResolver.CommandFor(googleTest, cores: 6, filters: ["Math.*-Math.Slow"], excludes: null).Arguments);
+
+        Assert.Equal(
+            (HarnessExit.UsageError,
+                "2 filter units would reach GoogleTest as one filter, in which every pattern after the first '-' is one to leave out, whichever "
+                + "unit it is of, and 'Math.*-Math.Slow' holds one: never the tests any of them names. Give that unit in a run of its own."),
+            Refused(googleTest, "Math.*-Math.Slow", "Text.*"));
+        Assert.Equal(
+            (HarnessExit.UsageError,
+                "2 filter units would reach GoogleTest apart, the test settings' filterJoin being empty: each after --gtest_filter=, of which it "
+                + "keeps only the last - never the tests any of them names. Leave filterJoin out of the test settings, so they reach it as one "
+                + "filter, joined by ':'."),
+            Refused(googleTest with { FilterJoin = string.Empty }, "Math.Adds", "Text.*"));
+        Assert.Equal(
+            (HarnessExit.UsageError,
+                "A filter was given, and the test settings' args give --gtest_filter= already, of which GoogleTest keeps only the last: the "
+                + "filter would not choose the tests it names among theirs. Give it in the args, or take theirs out."),
+            Refused(googleTest with { Args = ["--gtest_filter=Math.*"] }, "Math.Adds"));
+
+        static (int, string) Refused(ResolvedTestInvocation invocation, params string[] filters)
+        {
+            var refused = Assert.Throws<HarnessException>(() => TestInvocationResolver.CommandFor(invocation, cores: 6, filters: filters, excludes: null));
+
+            return (refused.ExitCode, refused.Message);
+        }
+    }
+
+    /// <summary>
     /// Several filter units reach a runner that declares filterJoin as one value joined by it, so the tests any of them
     /// names run, and one unit as itself; a runner the harness does not know without one is given each after a filterArg
     /// of its own, an empty filterJoin doing that over the join the shared section declares, which an operating system's

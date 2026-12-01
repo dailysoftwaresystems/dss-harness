@@ -160,7 +160,7 @@ public sealed class PhpUnitShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
-    public async Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken)
+    public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
@@ -269,10 +269,6 @@ public sealed class PhpUnitShards : ITestShardStrategy
                 };
             });
     }
-
-    /// <inheritdoc/>
-    public ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run)
-        => throw new NotSupportedException("PHPUnit lists its tests, and is given the classes each shard was dealt.");
 
     /// <inheritdoc/>
     public IEnumerable<string> ListedAs(ReportedTest test)

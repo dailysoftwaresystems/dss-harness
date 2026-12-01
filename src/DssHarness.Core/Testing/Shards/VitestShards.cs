@@ -10,7 +10,7 @@ namespace DssHarness.Core.Testing.Shards;
 
 /// <summary>
 /// vitest's tests in shards, each source file a unit: listed by its <c>list --filesOnly</c>, given by their whole paths, and
-/// read back from its JSON report. One before 3.0 splits its own tests.
+/// read back from its JSON report. One before 3.0 is refused: nothing would show that its shards ran every file.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -115,16 +115,19 @@ public sealed class VitestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
-    public async Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken)
+    public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         var start = StartOf(tests, tests.Command)!;
         var words = Options.Read(start.Own);
 
-        if (await VersionAsync(tests, start, cancellationToken).ConfigureAwait(false) < ListsFiles)
+        if (await VersionAsync(tests, start, cancellationToken).ConfigureAwait(false) is var version && version < ListsFiles)
         {
-            return null;
+            throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"vitest {version} is not known to list the files it would test and run none of them, and nothing else would show that its shards "
+                + $"ran every one: {ListsFiles} is the first that is. No test was run. Update vitest, or run its tests without {ShardSplit.ShardsOption}.");
         }
 
         var listed = await FilesAsync(TargetsOf(words).Files).ConfigureAwait(false);
@@ -191,16 +194,7 @@ public sealed class VitestShards : ITestShardStrategy
             units,
             unit => unit.Given!,
             GivenText.RoomOf(tests.Command, StartOf(tests, tests.Command)!.ByShell),
-            paths => Reported(tests, next(), [], _ => paths));
-    }
-
-    /// <inheritdoc/>
-    public ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run)
-    {
-        ArgumentNullException.ThrowIfNull(tests);
-        ArgumentNullException.ThrowIfNull(run);
-
-        return Reported(tests, run, [string.Create(System.Globalization.CultureInfo.InvariantCulture, $"--shard={shard}/{shards}")], words => TargetsOf(words).Files);
+            paths => Reported(tests, next(), paths));
     }
 
     /// <inheritdoc/>
@@ -213,7 +207,7 @@ public sealed class VitestShards : ITestShardStrategy
     /// directory beside every reporter its command names: the default one, which says what they came to, where it names
     /// none.
     /// </summary>
-    private static ShardRun Reported(SplitTests tests, ShardRun run, IReadOnlyList<string> added, Func<RunnerWords, IReadOnlyList<string>> files)
+    private static ShardRun Reported(SplitTests tests, ShardRun run, IReadOnlyList<string> files)
     {
         var start = StartOf(tests, run.Command)!;
         var words = Options.Read(start.Own);
@@ -227,8 +221,8 @@ public sealed class VitestShards : ITestShardStrategy
 
         IEnumerable<string> reporting = reporters.Count == 0 ? ["default", Json] : reporters.Contains(Json) ? reporters : [.. reporters, Json];
         var own = words.With(
-            [.. added, .. outputs.Select(output => $"{Output}.{output.Reporter}={output.Path}"), .. reporting.Select(reporter => $"{Reporter}={reporter}")],
-            files(words),
+            [.. outputs.Select(output => $"{Output}.{output.Reporter}={output.Path}"), .. reporting.Select(reporter => $"{Reporter}={reporter}")],
+            files,
             [Reporter, "--reporters", .. words.Options.Select(option => option.Name).Where(IsOutput)]);
 
         return run with

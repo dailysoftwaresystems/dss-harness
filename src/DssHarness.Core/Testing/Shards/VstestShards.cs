@@ -92,7 +92,7 @@ public sealed class VstestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
-    public async Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken)
+    public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
@@ -150,10 +150,6 @@ public sealed class VstestShards : ITestShardStrategy
 
         return [.. runs.Select(run => Reported(next(), begins + string.Join('|', run) + ends))];
     }
-
-    /// <inheritdoc/>
-    public ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run)
-        => throw new NotSupportedException("VSTest lists its tests, and is given the ones each shard was dealt.");
 
     /// <inheritdoc/>
     public IEnumerable<string> ListedAs(ReportedTest test) => DotnetOptions.ListedAs(test);

@@ -30,7 +30,7 @@ public sealed class JestShardsTests : IDisposable
 
         Assert.Equal(
             [("src/a.test.js", "src/a.test.js", paths[0]), ("b (x).test.js", "b (x).test.js", paths[1])],
-            listing!.Units.Select(unit => (unit.Name, unit.Source, unit.Given)));
+            listing.Units.Select(unit => (unit.Name, unit.Source, unit.Given)));
         Assert.All(listing.Units, unit => Assert.Empty(unit.Tests));
         Assert.Equal(["npx jest --ci -t adds --listTests --json src"], answers.Asked.Select(Line));
     }

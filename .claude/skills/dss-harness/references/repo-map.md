@@ -76,7 +76,7 @@ them.
 | `Secrets` | Host connection data and its permission checks, and the dotenv readers (`HostSecretsStore`, `ItemEnvironment`, `DotEnvFile`, `DotEnvDirectories`) |
 | `Sync` | Syncing a tree to hosts (`SyncService`, `SyncManifest`, `HostCopies`) |
 | `Text` | Every regular expression, linear in its text with no timeout (`LinearRegex`), and the one diff of two sequences (`SequenceDiff`) |
-| `Testing` | `test` and ctest (`TestService`, `TestInvocationResolver`); `Shards` a leg's tests in shards - one `ITestShardStrategy` a runner, found by scan, with how a command starts its runner (`RunnerStart`, `OwnProgram`) and is read (`RunnerOptions`) and how source files are named (`SourceFiles`), the deal (`ShardDealer`), the runs (`ShardedTests`), the turns a run's shards take (`ShardTurns`), when each may start (`ShardStarts`, its memory weighed by `Execution/UnitMemory`; `ShardGrant` where the machine that dispatched the leg says how many may, held there by `Runs/DispatchedShards`) and what each unit took (`TestCosts`) |
+| `Testing` | `test` and ctest (`TestService`, `TestInvocationResolver`), how an option is given its value (`OptionValues`) and several filters are given as one (`FilterUnits`); `Shards` a leg's tests in shards - one `ITestShardStrategy` a runner, found by scan, with how a command starts its runner (`RunnerStart`, `OwnProgram`) and is read (`RunnerOptions`) and how source files are named (`SourceFiles`), the deal (`ShardDealer`), the runs (`ShardedTests`), the turns a run's shards take (`ShardTurns`), when each may start (`ShardStarts`, its memory weighed by `Execution/UnitMemory`; `ShardGrant` where the machine that dispatched the leg says how many may, held there by `Runs/DispatchedShards`) and what each unit took (`TestCosts`) |
 | `Tools` | `install-missing-tools` (`IToolProvisionService`), which judges each tool by the host's own survey (`IHostInspector`) |
 | `Waiting` | A wait for the thing itself, told every five minutes and ended only at the user's bound (`Waits`), and the one retry owner (`Retrying`) |
 | `Walks` | Walks with a visited set on explicit stacks (`Walk`, `Memo`, `Chain`, `Fixpoint`), recursion given the stack its depth needs (`DeepCalls`) |
@@ -145,7 +145,9 @@ dotnet build DssHarness.slnx
   touched; the whole suite still runs before a push.
 - Tests that build real CMake projects need `cmake`, `ninja` and a C and C++ compiler on `PATH` (and Visual Studio's C++
   build tools on Windows). Missing, they skip naming what is missing; with `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1`, as
-  CI sets it, they fail instead ([`BuildTools.cs`](../../../../tests/dss-harness-test/BuildTools.cs)).
+  CI sets it, they fail instead ([`BuildTools.cs`](../../../../tests/dss-harness-test/BuildTools.cs)). Those that run
+  another test runner's shards need that runner, and skip the same way; with `DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`,
+  as CI's `ubuntu-latest` sets it, they fetch their projects' packages and fail instead.
 - **Linux from a Windows machine:** copy the tracked and untracked-unignored files
   (`git ls-files -co --exclude-standard`) into a WSL distribution, build Release there and run
   `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1 ./build/bin/dss-harness-test/release/dss-harness-test`. If your NuGet

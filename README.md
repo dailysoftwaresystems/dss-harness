@@ -295,11 +295,11 @@ vitest, Playwright, `dart test` and `flutter test` - is dealt to one shard, by h
 a shard last reported it (`test-costs.json`, beside the tree's runs). `--shard 2` runs that one alone,
 and deals by how many tests each unit names, so every job of a CI matrix deals the same tests alike;
 each says a fingerprint of what it dealt, and they ran every test between them only where those are the
-same. A runner started by `npx`, `npm`, `pnpm`, `yarn` or Composer, or by a script of the project's, is
-known where what a shard is given is sure to reach it. Any other is refused before the build, and what
+same. A runner started by `npx`, `npm`, `pnpm`, `yarn` or Composer, or by a script of the project's, or
+`dart run test` or fvm, is known where what a shard is given is sure to reach it. Dart's and Flutter's
+shards run one at a time, and their leg's line says why. Any other is refused before the build, and what
 only the listing can tell fails that leg alone. A shard whose reports lack a test it was dealt, or hold
-one it was not, is red, its units and tests named, whatever it exited. Only the shards of a vitest
-before 3.0, which cannot list its files alone and splits its own tests, are held to nothing. The leg has
+one it was not, is red, its units and tests named, whatever it exited. The leg has
 one verdict - a red shard's before that of one its machine did not take - one count and one digest, and
 its ledger, `--json` and a step's measure say each shard. Each shard takes one of its machine's process
 slots - `processes` of them, or as many as its logical processors where nothing says, whether or not it
@@ -1119,7 +1119,10 @@ joins them, as `test --filter`, given more than once, gives them. None of ctest,
 `dotnet test` refuses a second `--filter`, `dart test` runs only a test every `--name` matches - so
 where an invocation of one declares no `filterJoin` its units are joined by `|`, the join the harness
 knows each reads as alternatives, and `init` writes none; each is refused, when `config.json` is
-read, an empty `filterJoin` or a join but `|`. A filter that reads no unit runs
+read, an empty `filterJoin` or a join but `|`. GoogleTest keeps only the last `--gtest_filter=`, so its
+units are joined by `:`, and one of several that holds a `-`, after which it leaves out what it reads, is
+refused. An option whose runner reads its value only in the same argument, as GoogleTest's do, is
+declared with the `=` that ends it, and refused without it. A filter that reads no unit runs
 no test: the step ends skipped, saying why - its `noTests`, filled where it starts. Its
 `filterWhen` is an expression that switches the filter: where it reads false the step gives none
 and every test of its legs runs. Its `affected` keeps the units it runs in the run's record of
@@ -2810,6 +2813,12 @@ compiler on the `PATH` (`gcc` and `g++` on Windows, `cc` and `c++` elsewhere), a
 one of them needs Visual Studio's C++ build tools. A machine lacking any of these skips those
 tests, naming what it lacks; set `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1`, as the continuous
 integration runners do, to have them fail instead.
+
+Those that run another test runner's shards need that runner: GoogleTest or Catch2 3 where CMake
+finds it, Node.js and npm, Dart, Flutter, or PHP with a PHPUnit of 11.5 or later as `phpunit.phar`
+or `phpunit`. A machine lacking one, or the packages of the project it runs over, skips its test;
+set `DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`, as the one continuous integration runner that
+installs them all does, to have those tests fetch the packages and fail instead.
 
 ## Documentation
 

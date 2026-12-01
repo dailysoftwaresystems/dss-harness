@@ -70,7 +70,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
-    public async Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken)
+    public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
@@ -121,10 +121,6 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
         return [TestApplications.Given(tests, listing, units, run, [.. arguments, .. ends])];
     }
-
-    /// <inheritdoc/>
-    public ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run)
-        => throw new NotSupportedException("The platform's applications list their tests, and are given the ones each shard was dealt.");
 
     /// <inheritdoc/>
     public IEnumerable<string> ListedAs(ReportedTest test) => DotnetOptions.ListedAs(test);

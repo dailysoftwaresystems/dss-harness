@@ -36,7 +36,7 @@ public sealed class Catch2ShardsTests : IDisposable
                 ("Scenario: a \"quoted\", [tagged] ~one", "\"Scenario: a \\\"quoted\\\"\\, [tagged] ~one\"", null),
                 (@"back\slash*es", @"""back\\slash*es""", (string?)null),
             ],
-            listing!.Units.Select(unit => (unit.Name, string.Join('|', unit.Tests.Select(test => test.Given)), unit.Together)));
+            listing.Units.Select(unit => (unit.Name, string.Join('|', unit.Tests.Select(test => test.Given)), unit.Together)));
         Assert.All(listing.Units, unit => Assert.All(unit.Tests, test => Assert.Equal((unit.Name, false), (test.Name, test.Off))));
         Assert.Equal(
             ["./unit --order rand -sb --list-tests --reporter=xml::out={list} [fast] ~[slow],Adds"],
@@ -51,7 +51,7 @@ public sealed class Catch2ShardsTests : IDisposable
 
         Assert.Equal(
             [("Adds", "Adds"), ("Clears", null), ("adds", "Adds"), ("ADDS", (string?)"Adds")],
-            listing!.Units.Select(unit => (unit.Name, unit.Together)));
+            listing.Units.Select(unit => (unit.Name, unit.Together)));
     }
 
     /// <summary>What is no listing of Catch2 3's is refused and said, and so is a name it can be given no way: neither is ever read as fewer tests.</summary>

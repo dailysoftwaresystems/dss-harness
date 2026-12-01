@@ -227,7 +227,7 @@ public sealed class DotnetShardsTests : IDisposable
                 assembly => assembly == "a.dll" ? "A.B.Theory\nA.B.Fact\nA.B.Theory\n" : "A.B.Fact\n")),
             TestContext.Current.CancellationToken);
 
-        Assert.Equal(["A.B.Theory", "A.B.Fact", "A.B.Fact"], Assert.Single(listing!.Units).Tests.Select(test => test.Name));
+        Assert.Equal(["A.B.Theory", "A.B.Fact", "A.B.Fact"], Assert.Single(listing.Units).Tests.Select(test => test.Name));
     }
 
     /// <summary>
@@ -1137,7 +1137,7 @@ public sealed class DotnetShardsTests : IDisposable
             : command.Arguments.Contains("--help") ? new ShardAnswer(0, "    --report-xunit-trx\n", string.Empty)
             : new ShardAnswer(0, listed, string.Empty));
 
-    private Task<TestListing?> OlderAsync(string listed)
+    private Task<TestListing> OlderAsync(string listed)
         => new TestingPlatformShards().ListAsync(
             PlatformTests(Older(ShardFixtures.Text("testing-platform", listed), ShardFixtures.Text("testing-platform", "version-1-automated-list.json")), ["--no-build"]),
             TestContext.Current.CancellationToken);

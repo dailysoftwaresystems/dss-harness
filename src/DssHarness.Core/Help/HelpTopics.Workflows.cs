@@ -342,8 +342,8 @@ public static partial class HelpTopics
         builder.AppendLine("asks for more shards than the maxParallelProcesses it counts against. A test step's filter names");
         builder.AppendLine("the tests it runs as units - a list, or an expression read where it starts - each given after");
         builder.AppendLine("the invocation's filterArg, all joined into one value by its filterJoin - by '|' for ctest,");
-        builder.AppendLine("dotnet test and dart test where it declares none; a filter that reads no unit runs no test,");
-        builder.AppendLine("and the step ends skipped, saying its noTests. Its filterWhen switches the filter: where it");
+        builder.AppendLine("dotnet test and dart test, and ':' for GoogleTest, where it declares none; a filter that");
+        builder.AppendLine("reads no unit runs no test, and the step ends skipped, saying its noTests. Its filterWhen switches the filter: where it");
         builder.AppendLine("reads false every test of its legs runs, as the shipped gate does where the run's input");
         builder.AppendLine("finalTests is all. Its affected keeps the units it runs in the run's affected-tests.json");
         builder.AppendLine("under the key it fills, before the step runs: a later step under that key replaces them, and");

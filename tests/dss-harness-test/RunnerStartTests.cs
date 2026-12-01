@@ -3,8 +3,8 @@ using DssHarness.Core.Testing.Shards;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// How a command starts a runner of JavaScript's or PHP's: by every usual way, where each argument added after its own is
-/// known to reach it, and by no other.
+/// How a command starts a runner of JavaScript's, PHP's or Dart's: by every usual way, where each argument added after its
+/// own is known to reach it, and by no other.
 /// </summary>
 public sealed class RunnerStartTests : IDisposable
 {
@@ -227,6 +227,74 @@ public sealed class RunnerStartTests : IDisposable
         Assert.Equal(["--ci"], RunnerStart.OfPhpUnit(Tests("composer|one"), Tests("composer|one").Command)!.Scripted);
         Assert.Null(RunnerStart.OfPhpUnit(Tests("composer|two"), Tests("composer|two").Command));
     }
+
+    /// <summary>
+    /// Dart's tests and Flutter's by their program's test command, by <c>dart run</c> of what that runs, and either by fvm,
+    /// which starts it through a shell: what comes before the runner's own arguments is kept.
+    /// </summary>
+    [Theory]
+    [InlineData("dart", "dart|test", "test", "", false)]
+    [InlineData("dart", "/sdk/bin/dart|--enable-asserts|test|-n|a", "--enable-asserts|test", "-n|a", false)]
+    [InlineData("dart", "dart|run|test|-n|a|test", "run|test", "-n|a|test", false)]
+    [InlineData("dart", "dart.exe|run|--enable-asserts|--define=A=b|-DC=d|test:test|a", "run|--enable-asserts|--define=A=b|-DC=d|test:test", "a", false)]
+    [InlineData("dart", "fvm|dart|test|a", "dart|test", "a", true)]
+    [InlineData("dart", "fvm.exe|--verbose|dart|run|test|a", "--verbose|dart|run|test", "a", true)]
+    [InlineData("flutter", "flutter.bat|--no-color|test|a", "--no-color|test", "a", false)]
+    [InlineData("flutter", "fvm|flutter|test|a", "flutter|test", "a", true)]
+    public void Darts_tests_are_started_by_every_usual_way(string program, string command, string before, string own, bool byShell)
+        => Assert.Equal((command.Split('|')[0], before, own, byShell, null), Said(RunnerStart.OfDart(Tests(command), Tests(command).Command, program)));
+
+    /// <summary>
+    /// A command that may run something else, or wait for a person, starts no tests of Dart's that are known: another target
+    /// of <c>dart run</c>, an option of its own whose value stands apart, another of fvm's commands, and another program.
+    /// </summary>
+    [Theory]
+    [InlineData("dart", "dart")]
+    [InlineData("dart", "dart|analyze|test")]
+    [InlineData("dart", "dart|run")]
+    [InlineData("dart", "dart|run|:test")]
+    [InlineData("dart", "dart|run|other|test")]
+    [InlineData("dart", "dart|run|tool/tests.dart|test")]
+    [InlineData("dart", "dart|run|--define|A|test")]
+    [InlineData("dart", "dart|run|--pause-isolates-on-start|test")]
+    [InlineData("dart", "dart|test:test")]
+    [InlineData("dart", "flutter|test")]
+    [InlineData("dart", "fvm")]
+    [InlineData("dart", "fvm|--verbose")]
+    [InlineData("dart", "fvm|flutter|test")]
+    [InlineData("dart", "fvm|exec|dart|test")]
+    [InlineData("flutter", "flutter|run|test")]
+    [InlineData("flutter", "fvm|spawn|3.47.2|test")]
+    [InlineData("flutter", "very_good|test")]
+    public void What_may_run_something_else_starts_no_tests_of_Darts(string program, string command)
+        => Assert.Null(RunnerStart.OfDart(Tests(command), Tests(command).Command, program));
+
+    /// <summary><c>dart run</c> runs a file called <c>test</c> in place of the tests, so it starts none that are known where there is one.</summary>
+    [Fact]
+    public void A_file_that_dart_run_would_run_in_place_of_the_tests_is_none()
+    {
+        _temp.WriteFile("test/a_test.dart");
+
+        Assert.NotNull(RunnerStart.OfDart(Tests("dart|run|test"), Tests("dart|run|test").Command, "dart"));
+
+        _temp.WriteFile("below/test");
+
+        Assert.Null(RunnerStart.OfDart(Tests("dart|run|test", "below"), Tests("dart|run|test", "below").Command, "dart"));
+        Assert.NotNull(RunnerStart.OfDart(Tests("dart|test", "below"), Tests("dart|test", "below").Command, "dart"));
+        Assert.NotNull(RunnerStart.OfDart(Tests("dart|run|test:test", "below"), Tests("dart|run|test:test", "below").Command, "dart"));
+    }
+
+    /// <summary>cmd.exe reads again what a batch file is given, wherever it is said to start, and on Windows what fvm hands on: the first that holds what it reads as its own.</summary>
+    [Theory]
+    [InlineData("flutter.bat|test|a|b&c|^d", "linux", "b&c")]
+    [InlineData("flutter.bat|test|a", "windows", null)]
+    [InlineData("fvm|flutter|test|a|b&c", "windows", "b&c")]
+    [InlineData("C:/fvm/fvm.exe|flutter|test|100%", "windows", "100%")]
+    [InlineData("fvm|flutter|test|a b", "windows", null)]
+    [InlineData("fvm|flutter|test|b&c", "linux", null)]
+    [InlineData("flutter|test|b&c", "windows", null)]
+    public void What_cmd_would_read_again_is_told(string command, string platform, string? reread)
+        => Assert.Equal(reread, RunnerStart.Reread(Tests(command).Command, platform));
 
     private void Scripts(string file, params (string Name, string Script)[] scripts)
         => _temp.WriteFile(file, $$"""{ "scripts": { {{string.Join(", ", scripts.Select(script => $"{System.Text.Json.JsonSerializer.Serialize(script.Name)}: {System.Text.Json.JsonSerializer.Serialize(script.Script)}"))}} } }""");

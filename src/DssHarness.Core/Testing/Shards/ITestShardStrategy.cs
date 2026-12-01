@@ -34,13 +34,13 @@ public interface ITestShardStrategy
     string? Problem(SplitTests tests);
 
     /// <summary>
-    /// Lists the units of the leg's own build that its command chooses, each once, no test run; none where it chooses none,
-    /// and <see langword="null"/> where the runner cannot list them and is given its own split (<see cref="Split"/>).
+    /// Lists the units of the leg's own build that its command chooses, each once, no test run; none where it chooses none.
+    /// A runner that cannot list them cannot be split: nothing would show that its shards ran every test between them.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="cancellationToken">Stops the listing.</param>
     /// <exception cref="HarnessException">They could not be listed, or not by what each runs as, which fails their leg alone.</exception>
-    Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken);
+    Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken);
 
     /// <summary>
     /// The runs that together run every test of <paramref name="units"/>, and no other test the leg's command chooses: one,
@@ -53,13 +53,6 @@ public interface ITestShardStrategy
     /// <param name="next">Makes the next run, whole: the leg's command, with a directory of its own for its results.</param>
     /// <exception cref="HarnessException">The runner cannot be given them, which fails its leg alone.</exception>
     IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> units, Func<ShardRun> next);
-
-    /// <summary>The run of one shard of the runner's own split, for a runner that cannot list its tests.</summary>
-    /// <param name="tests">The leg's tests.</param>
-    /// <param name="shard">Which shard, from one.</param>
-    /// <param name="shards">How many there are.</param>
-    /// <param name="run">The run, whole, with a directory of its own for its results.</param>
-    ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run);
 
     /// <summary>
     /// The name <paramref name="test"/> was listed by, of those it could have been: a listed test's
@@ -82,6 +75,12 @@ public interface ITestShardStrategy
     /// leg's processes is shown to have run some: the leg's whole run, of which these are parts, ends as one that passed.
     /// </summary>
     int? NoTests => null;
+
+    /// <summary>
+    /// Why no two of its runs over one leg may run at once, to follow that they run one at a time: what they share, and
+    /// nothing keeps apart. <see langword="null"/> where they may.
+    /// </summary>
+    string? OneAtATime => null;
 
     /// <summary>
     /// What a run that has ended did otherwise than the leg's whole run would, because another shard runs what one of its
@@ -132,6 +131,9 @@ public sealed record SplitTests
 
     /// <summary>Where the runner starts, whole.</summary>
     public required string Start { get; init; }
+
+    /// <summary>The operating system it starts on, as a configuration names it.</summary>
+    public required string Platform { get; init; }
 
     /// <summary>The file system the runner's files are on.</summary>
     public required IFileSystem Files { get; init; }

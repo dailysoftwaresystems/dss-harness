@@ -335,11 +335,25 @@ public sealed class ShardedTestsTests
 
         Assert.Equal(
             (HarnessExit.CommandFailed,
-                $"'run.cmd' is a batch file, whose arguments cmd.exe reads again, and what a shard would be given - '{argument}' - holds "
-                + $"what cmd reads as its own: one of {BatchFiles.Said}. No test was run. Start the program the batch file starts instead."),
+                $"cmd.exe reads again what 'run.cmd' is given, and one argument of it - '{argument}' - holds what cmd reads as its own: "
+                + $"one of {BatchFiles.Said}. No test was run. Start the program that 'run.cmd' starts instead."),
             (thrown.ExitCode, thrown.Message));
         Assert.Empty(kit.Ran);
         Assert.Empty(kit.Asked);
+    }
+
+    /// <summary>A listing is never started with what cmd.exe would read again either: it is refused as a shard would be.</summary>
+    [Fact]
+    public async Task AListing_ThatCmdWouldReadAgain_IsNeverStarted()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Strategy.Lists = command => command with { Program = "run.cmd", Arguments = ["a|b"] };
+
+        var thrown = await Assert.ThrowsAsync<HarnessException>(() => kit.RunAsync(new ShardSplit(2)));
+
+        Assert.StartsWith("cmd.exe reads again what 'run.cmd' is given, and one argument of it - 'a|b' - holds", thrown.Message, StringComparison.Ordinal);
+        Assert.Null(kit.ListedIn);
     }
 
     /// <summary>
@@ -588,44 +602,26 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
-    /// A shard its runner split itself is asked for no match of the success pattern where its report names tests and says
-    /// none ran, as any shard is. One whose report names no test says nothing of any, and is red: nothing shows it ran.
+    /// A shard is asked for no match of the success pattern where its report names tests and says none ran. One whose
+    /// report names no test says nothing of any, and is asked for it, whatever another shard showed.
     /// </summary>
     [Theory]
-    [InlineData("skipped", LegVerdict.Passed)]
-    [InlineData("", LegVerdict.Unwitnessed)]
-    public async Task AShardItsRunnerSplit_ThatReportsNoTest_IsStillAskedForTheMatch(string reported, LegVerdict verdict)
+    [InlineData(true, LegVerdict.Passed, null)]
+    [InlineData(
+        false,
+        LegVerdict.Failed,
+        "test.s2of2 exited 0 and its success pattern never matched its output; it did not report 1 of the 1 unit(s) it was dealt whole: B")]
+    public async Task AShardThatReportsNoTest_IsStillAskedForTheMatch(bool reported, LegVerdict verdict, string? detail)
     {
-        using var kit = new Kit([]);
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
 
-        kit.Strategy.Lists = false;
         kit.Says = process => process == "s1of2";
-        kit.Skips = test => test == "skipped";
-        kit.Reports = (process, _) => process == "s1of2" ? ["ran"] : reported.Length == 0 ? [] : [reported];
+        kit.Skips = test => test == "B.1";
+        kit.Reports = (process, tests) => process == "s1of2" || reported ? tests : [];
 
-        Assert.Equal(verdict, (await kit.RunAsync(new ShardSplit(2))).Entry.Verdict);
-    }
+        var result = await kit.RunAsync(new ShardSplit(2));
 
-    /// <summary>
-    /// A runner that cannot list its tests is given its own split, one process a shard, and nothing is dealt, counted or
-    /// timed by unit: its line says the runner split them.
-    /// </summary>
-    [Theory]
-    [InlineData(null, "3 shard(s), as its runner splits its tests")]
-    [InlineData(2, "shard 2 of 3, as its runner splits its tests")]
-    public async Task ARunnerThatListsNothing_IsGivenItsOwnSplit(int? shard, string said)
-    {
-        using var kit = new Kit(Units(("A", 1)));
-
-        kit.Strategy.Lists = false;
-        kit.Reports = (_, _) => [];
-
-        var result = await kit.RunAsync(new ShardSplit(3, shard));
-
-        Assert.Equal(LegVerdict.Passed, result.Entry.Verdict);
-        Assert.Equal(shard is { } only ? [$"s{only}of3: --split={only}/3"] : ["s1of3: --split=1/3", "s2of3: --split=2/3", "s3of3: --split=3/3"], kit.Ran.Order(StringComparer.Ordinal));
-        Assert.Equal((said, (int?)null), (result.Entry.Shards!.Describe(), result.Entry.Shards.Units));
-        Assert.False(File.Exists(TestCosts.PathFor(kit.Records)));
+        Assert.Equal((verdict, detail), (result.Entry.Verdict, result.Entry.Shards!.Ran[1].Detail));
     }
 
     /// <summary>
@@ -697,6 +693,34 @@ public sealed class ShardedTestsTests
         await kit.RunAsync(new ShardSplit(2, 1));
 
         Assert.Equal(["s1of2: A.1 A.2 Serial.1"], kit.Ran);
+    }
+
+    /// <summary>
+    /// Where no two of its runner's runs may run at once, the shards run one after another, each on every core its leg has,
+    /// and the machine that dispatched the leg is asked to let one run, however many it would. The leg's line says why. A
+    /// shard run alone here has none beside it, and says nothing of it.
+    /// </summary>
+    [Fact]
+    public async Task ShardsThatMayNotRunAtOnce_RunOneAfterAnother_AndTheLegsLineSaysWhy()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)));
+        var asked = new List<int>();
+
+        kit.Strategy.OneAtATime = "its runs share a cache";
+        kit.Grant = (shards, _) =>
+        {
+            asked.Add(shards);
+            return Task.FromResult(ShardGrant.Of(3, () => { }));
+        };
+
+        var result = await kit.RunAsync(new ShardSplit(3));
+
+        Assert.Equal((LegVerdict.Passed, 1), (result.Entry.Verdict, kit.Peak));
+        Assert.Equal(["s1of3: A.1", "s2of3: B.1", "s3of3: C.1"], kit.Ran);
+        Assert.Equal([1], asked);
+        Assert.Equal([6], kit.Cores.Distinct());
+        Assert.Equal("3 shard(s) of 3 unit(s), one at a time: its runs share a cache", result.Entry.Shards!.Describe());
+        Assert.Null((await kit.RunAsync(new ShardSplit(3, 2))).Entry.Shards!.OneAtATime);
     }
 
     /// <summary>
@@ -1522,8 +1546,6 @@ public sealed class ShardedTestsTests
 
         public string? Cannot { get; set; }
 
-        public bool Lists { get; set; } = true;
-
         /// <summary>How many units one process is given at most.</summary>
         public int Most { get; set; } = int.MaxValue;
 
@@ -1547,6 +1569,12 @@ public sealed class ShardedTestsTests
 
         public int? NoTests { get; set; }
 
+        /// <summary>Why no two of its runs may run at once.</summary>
+        public string? OneAtATime { get; set; }
+
+        /// <summary>What becomes of the command that lists its tests.</summary>
+        public Func<TestCommand, TestCommand> Lists { get; set; } = command => command;
+
         public Func<string, string> UnitOf { get; set; } = test => test;
 
         public ShardAnswer? Answer { get; private set; }
@@ -1558,14 +1586,12 @@ public sealed class ShardedTestsTests
 
         public string? Problem(SplitTests tests) => Cannot;
 
-        public async Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken)
+        public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
         {
             Asked = tests;
-            Answer = await tests.Ask(tests.Command with { Arguments = [.. tests.Command.Arguments, ListOption] }, cancellationToken);
+            Answer = await tests.Ask(Lists(tests.Command with { Arguments = [.. tests.Command.Arguments, ListOption] }), cancellationToken);
 
-            return Lists
-                ? new TestListing([.. units.Select(unit => Together is null ? unit : unit with { Together = Together })]) { MayBeGone = MayBeGone, Needed = Needed }
-                : null;
+            return new TestListing([.. units.Select(unit => Together is null ? unit : unit with { Together = Together })]) { MayBeGone = MayBeGone, Needed = Needed };
         }
 
         public IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> chosen, Func<ShardRun> next)
@@ -1582,8 +1608,6 @@ public sealed class ShardedTestsTests
 
                 return Made(run.With(run.Given));
             })];
-
-        public ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run) => run.With($"--split={shard}/{shards}");
 
         public IEnumerable<string> ListedAs(ReportedTest test) => [UnitOf(test.Full)];
 

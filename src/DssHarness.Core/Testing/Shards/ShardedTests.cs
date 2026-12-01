@@ -134,6 +134,8 @@ internal sealed record ShardRan(LegShard Fact, ReachedVerdict Reached, IReadOnly
 /// <para>
 /// A unit that must run alone (<see cref="TestUnit.Alone"/>) - which its runner keeps within one process, and cannot across
 /// several - runs once every shard's other units have ended: one process at a time, still of the shard it was dealt to.
+/// Where no two of its runner's runs may run at once (<see cref="ITestShardStrategy.OneAtATime"/>), so does every unit, and
+/// the leg's line says why.
 /// </para>
 /// </remarks>
 /// <param name="phases">Starts each process, and the runner's listing.</param>
@@ -209,8 +211,12 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         var asked = 0;
         var tests = leg.Tests with { Ask = (command, token) => AskAsync(leg, command, ++asked, token) };
         var listing = await leg.Strategy.ListAsync(tests, cancellationToken).ConfigureAwait(false);
-        var (shards, dealtTo) = listing is null ? (SplitByTheRunner(leg.Split), []) : Deal(leg, listing);
-        var atOnce = Math.Min(shards.Count, leg.Turns?.Most ?? shards.Count);
+        var (shards, dealtTo) = Deal(leg, listing);
+        var oneAtATime = shards.Count > 1 ? leg.Strategy.OneAtATime : null;
+
+        // What runs alone does so after the rest, whatever the run allows.
+        var beside = Math.Max(1, shards.Count(shard => !shard.Units.All(Alone)));
+        var atOnce = Math.Min(beside, leg.Turns?.Most ?? beside);
         var cores = Math.Max(1, leg.Cores / atOnce);
 
         // Every shard's processes are made ready before any starts, and before any slot is asked for, which is held for
@@ -221,24 +227,22 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         {
             var next = Next(leg, shard, cores);
 
-            running.Add(shard.Units is { } units
-                ? new Running(shard, Given(units.Where(unit => !Alone(unit)), next), Given(units.Where(Alone), next))
-                : new Running(shard, new Part([], [leg.Strategy.Split(tests, shard.Index, shard.Count, next())]), new Part([], [])));
+            running.Add(new Running(shard, Given(shard.Units.Where(unit => !Alone(unit)), next), Given(shard.Units.Where(Alone), next)));
         }
 
         foreach (var run in running.SelectMany(shard => shard.Parts).SelectMany(part => part.Runs))
         {
-            RefuseReread(run.Command);
+            RefuseReread(leg, run.Command);
         }
 
         // The only shard run here has no other to wait for, and its runner keeps its own units apart.
-        bool Alone(TestUnit unit) => unit.Alone && shards.Count > 1;
+        bool Alone(TestUnit unit) => oneAtATime is not null || (unit.Alone && shards.Count > 1);
 
         Part Given(IEnumerable<TestUnit> chosen, Func<ShardRun> next)
-            => chosen.ToList() is { Count: > 0 } units ? new Part(units, leg.Strategy.Give(tests, listing!, units, next)) : new Part([], []);
+            => chosen.ToList() is { Count: > 0 } units ? new Part(units, leg.Strategy.Give(tests, listing, units, next)) : new Part([], []);
 
         LegShards Fact(IEnumerable<LegShard> ran)
-            => new(leg.Split.Shards, leg.Split.Shard, listing?.Units.Count, [.. ran], listing is null ? null : ShardDealer.FingerprintOf(listing.Units));
+            => new(leg.Split.Shards, leg.Split.Shard, listing.Units.Count, [.. ran], ShardDealer.FingerprintOf(listing.Units), oneAtATime);
 
         leg.Progress($"runs its tests in {Fact(shards.Select(shard => shard.Fact(0, LegVerdict.Passed))).Describe()}");
 
@@ -270,15 +274,18 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         return (Fact(ran.Select(shard => shard.Fact)), ran, Worked(running.SelectMany(shard => shard.Ran)));
     }
 
-    /// <summary>Refuses what cmd.exe would read again as its own, and so run or change, of a batch file's arguments: no process is ever started with it.</summary>
-    private static void RefuseReread(TestCommand command)
+    /// <summary>
+    /// Refuses what cmd.exe would read again as its own, and so run or change, of what <paramref name="command"/> is given
+    /// (<see cref="RunnerStart.Reread"/>): neither a listing nor a shard's process is ever started with it.
+    /// </summary>
+    private static void RefuseReread(ShardedLeg leg, TestCommand command)
     {
-        if (BatchFiles.Is(command.Program) && BatchFiles.Reread(command.Arguments) is { } reread)
+        if (RunnerStart.Reread(command, leg.Tests.Platform) is { } reread)
         {
             throw new HarnessException(
                 HarnessExit.CommandFailed,
-                $"'{command.Program}' is a batch file, whose arguments cmd.exe reads again, and what a shard would be given - '{reread}' - holds "
-                + $"what cmd reads as its own: one of {BatchFiles.Said}. No test was run. Start the program the batch file starts instead.");
+                $"cmd.exe reads again what '{command.Program}' is given, and one argument of it - '{reread}' - holds what cmd reads as its own: "
+                + $"one of {BatchFiles.Said}. No test was run. Start the program that '{command.Program}' starts instead.");
         }
     }
 
@@ -317,10 +324,6 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         return worked;
     }
 
-    /// <summary>Every shard asked for, as the runner splits its own tests.</summary>
-    private static IReadOnlyList<Dealt> SplitByTheRunner(ShardSplit split)
-        => [.. Enumerable.Range(1, split.Shards).Where(shard => split.Shard is null || shard == split.Shard).Select(shard => new Dealt(shard, split.Shards, null))];
-
     /// <summary>
     /// The shards <paramref name="listing"/>'s units are dealt to, the one asked for alone where one was, and by the name of
     /// each test listed, the shard it was dealt to, whether that runs here or not.
@@ -351,7 +354,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
         foreach (var shard in every)
         {
-            foreach (var name in shard.Units!.SelectMany(unit => unit.Names))
+            foreach (var name in shard.Units.SelectMany(unit => unit.Names))
             {
                 dealtTo.TryAdd(name, shard.Name);
             }
@@ -465,7 +468,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     private ShardRan Ended(
         ShardedLeg leg,
         Running shard,
-        TestListing? listing,
+        TestListing listing,
         Dictionary<string, string> dealtTo,
         bool shownHere,
         Dictionary<string, double> seconds)
@@ -480,7 +483,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             var tested = ReachedVerdict.WorstOf([.. shard.Ran.OrderBy(ran => ran.Phase.Stopped == PhaseStop.None).Select(ran => leg.Verdict(ran.Phase, ran.Run.Command))]);
 
             // What its machine did not take of it never ran, which its refusal says: only what did is held to its reports.
-            if (dealt.Units is not null && Wrong(shard, unreported, undealt, unread, listing?.MayBeGone) is { } wrong)
+            if (Wrong(shard, unreported, undealt, unread, listing.MayBeGone) is { } wrong)
             {
                 tested = tested.Verdict == LegVerdict.Passed
                     ? ReachedVerdict.Of(LegVerdict.Failed, $"{leg.Phase}.{dealt.Name} exited 0: {wrong}")
@@ -547,20 +550,19 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// the leg's tests are known to run, a process whose whole report names tests and says none ran is asked for no match of
     /// the success pattern; and where <paramref name="shownHere"/> says another process here ran some, it may end as its
     /// runner ends where it finds no test (<see cref="ITestShardStrategy.NoTests"/>). One shard run alone may not: the
-    /// others' processes run elsewhere, and nothing here shows that any found one. Of a shard its runner split itself
-    /// nothing is known to hold its reports to.
+    /// others' processes run elsewhere, and nothing here shows that any found one.
     /// </summary>
     private (IReadOnlyList<string> Unreported, IReadOnlyList<UndealtTest> Undealt, string? Unread) Read(
         ShardedLeg leg,
         Running shard,
-        TestListing? listing,
+        TestListing listing,
         Dictionary<string, string> dealtTo,
         bool shownHere,
         Dictionary<string, double> seconds)
     {
         var shown = shownHere || leg.Split.Shard is not null;
         var sources = new SourceFiles(_fileSystem, leg.Tests.Start);
-        var units = shard.Dealt.Units ?? [];
+        var units = shard.Dealt.Units;
         var undealt = new SortedDictionary<string, string?>(StringComparer.Ordinal);
         var listed = units
             .SelectMany(unit => unit.Tests.Count == 0 ? [unit.Name] : unit.Tests.Select(test => test.Name))
@@ -577,7 +579,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             {
                 (named, ran) = (true, ran || test.Ran);
 
-                if (listing is not null && leg.Strategy.ListedAs(test).Any(listing.Needed.Contains))
+                if (leg.Strategy.ListedAs(test).Any(listing.Needed.Contains))
                 {
                     return;
                 }
@@ -586,7 +588,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 {
                     listed[name].Add(test.Seconds);
                 }
-                else if (shard.Dealt.Units is not null)
+                else
                 {
                     var other = leg.Strategy.ListedAs(test).FirstOrDefault(dealtTo.ContainsKey);
 
@@ -601,7 +603,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                     phase = phase with { Witnessed = null };
                 }
 
-                if (shownHere && phase.ProgramExit is { } ended && ended == leg.Strategy.NoTests && listing is not null)
+                if (shownHere && phase.ProgramExit is { } ended && ended == leg.Strategy.NoTests)
                 {
                     phase = phase with { ExitCode = 0 };
                 }
@@ -609,7 +611,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 shard.Ran[at] = process with { Phase = phase, NoneRan = true };
             }
 
-            problem ??= listing is null ? null : leg.Strategy.Otherwise(leg.Tests, listing, run);
+            problem ??= leg.Strategy.Otherwise(leg.Tests, listing, run);
             unread ??= problem is null ? null : $"of {leg.Phase}.{Path.GetFileName(run.Results)}, {problem}";
         }
 
@@ -638,6 +640,8 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// </summary>
     private async Task<ShardAnswer> AskAsync(ShardedLeg leg, TestCommand command, int number, CancellationToken cancellationToken)
     {
+        RefuseReread(leg, command);
+
         var output = new StringBuilder();
         var error = new StringBuilder();
         var asked = leg.Starts(string.Create(CultureInfo.InvariantCulture, $"{leg.Phase}.{Listing}{(number == 1 ? string.Empty : $".{number}")}"), command) with
@@ -665,13 +669,13 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// <summary>One shard, as it was dealt.</summary>
     /// <param name="Index">Which it is, from one.</param>
     /// <param name="Count">How many the units were dealt to - as many as were asked for, where this one alone is run.</param>
-    /// <param name="Units">Its units; <see langword="null"/> where the runner splits its own tests.</param>
-    private sealed record Dealt(int Index, int Count, IReadOnlyList<TestUnit>? Units)
+    /// <param name="Units">Its units.</param>
+    private sealed record Dealt(int Index, int Count, IReadOnlyList<TestUnit> Units)
     {
         public string Name { get; } = LegShard.NameOf(Index, Count);
 
         public LegShard Fact(double seconds, LegVerdict verdict)
-            => new(Index, Count, Units?.Count, Units?.Sum(unit => unit.Tests.Count) is > 0 and var tests ? tests : null, seconds, Verdicts.Display(verdict));
+            => new(Index, Count, Units.Count, Units.Sum(unit => unit.Tests.Count) is > 0 and var tests ? tests : null, seconds, Verdicts.Display(verdict));
     }
 
     /// <summary>One of a shard's processes, ended.</summary>

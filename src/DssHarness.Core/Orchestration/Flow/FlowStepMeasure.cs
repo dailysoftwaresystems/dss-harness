@@ -770,8 +770,8 @@ public sealed record FlowStepLeg(
 /// <param name="Count">How many the leg's units were dealt to.</param>
 /// <param name="Seconds">How long its runner worked.</param>
 /// <param name="Verdict">What it came to.</param>
-/// <param name="Units">How many units it was dealt; null where the runner split its tests itself.</param>
-public sealed record FlowStepShard(int Index, int Count, double Seconds, string Verdict, int? Units = null);
+/// <param name="Units">How many units it was dealt.</param>
+public sealed record FlowStepShard(int Index, int Count, double Seconds, string Verdict, int Units);
 
 /// <summary>One phase of a leg, and its time.</summary>
 /// <param name="Phase">The phase, as the leg's ledger names it.</param>

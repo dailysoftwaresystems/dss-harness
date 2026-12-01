@@ -54,7 +54,7 @@ public sealed class ShardCapturesTests : IDisposable
         var sources = new SourceFiles(tests.Files, tests.Start);
         var reported = new List<ReportedTest>();
 
-        Assert.Equal(capture.Project.Units, listing!.Units.Select(unit => unit.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(capture.Project.Units, listing.Units.Select(unit => unit.Name).Order(StringComparer.Ordinal));
         Assert.Null(ResultFiles.ReadTests(() => new MemoryStream(Encoding.UTF8.GetBytes(Text(folder, capture.Report))), reported.Add));
         Assert.Equal(capture.Project.Reports, reported.Where(test => !test.Loaded).Select(test => test.Full).Order(StringComparer.Ordinal));
 
@@ -79,7 +79,7 @@ public sealed class ShardCapturesTests : IDisposable
         var printed = capture with { Answer = (_, _) => new ShardAnswer(0, ShardFixtures.Text("googletest", "printed.txt"), string.Empty) };
         var listing = await capture.Strategy.ListAsync(Tests(printed), TestContext.Current.CancellationToken);
 
-        Assert.Equal(capture.Project.Units, listing!.Units.Select(unit => unit.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(capture.Project.Units, listing.Units.Select(unit => unit.Name).Order(StringComparer.Ordinal));
     }
 
     /// <summary>

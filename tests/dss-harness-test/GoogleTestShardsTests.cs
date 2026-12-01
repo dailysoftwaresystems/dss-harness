@@ -57,7 +57,7 @@ public sealed class GoogleTestShardsTests : IDisposable
                 ("All/ByValue.Holds/1", 2, false),
                 ("All/ByValue.Holds/DISABLED_two", 1, true),
             ],
-            listing!.Units.Select(unit => (unit.Name, unit.Tests.Count, unit.Tests.All(test => test.Off && test.Name == unit.Name))));
+            listing.Units.Select(unit => (unit.Name, unit.Tests.Count, unit.Tests.All(test => test.Off && test.Name == unit.Name))));
         Assert.All(listing.Units, unit => Assert.All(unit.Tests, test => Assert.Equal(unit.Name, test.Name)));
         Assert.Empty(listing.About);
         Assert.Equal(["./unit --gtest_filter=* --gtest_output=xml:{results}/own.xml --gtest_list_tests --gtest_output=xml:{list} --fast"], answers.Asked.Select(Asked));
@@ -75,7 +75,7 @@ public sealed class GoogleTestShardsTests : IDisposable
         var tests = Tests(command, Listing(List("ATest", "DISABLED_B"))) with { Variable = name => name == variable ? "1" : null };
         var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
 
-        Assert.Equal(off, Assert.Single(Assert.Single(listing!.Units).Tests).Off);
+        Assert.Equal(off, Assert.Single(Assert.Single(listing.Units).Tests).Off);
     }
 
     /// <summary>One that writes no list as XML is read by what it prints, with what its types and its values are left out, and whatever it prints before its first suite.</summary>
@@ -87,7 +87,7 @@ public sealed class GoogleTestShardsTests : IDisposable
     {
         var listing = await _strategy.ListAsync(Tests("./unit|--gtest_shuffle", Listing(null, output: output)), TestContext.Current.CancellationToken);
 
-        Assert.Equal(units.Split('|', StringSplitOptions.RemoveEmptyEntries), listing!.Units.Select(unit => unit.Name));
+        Assert.Equal(units.Split('|', StringSplitOptions.RemoveEmptyEntries), listing.Units.Select(unit => unit.Name));
     }
 
     /// <summary>
@@ -180,7 +180,7 @@ public sealed class GoogleTestShardsTests : IDisposable
         var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
 
         Assert.Equal((2, "--gtest_filter=-*\n"), (answers.Asked.Count, chosen));
-        Assert.Equal(names.Select(name => $"A.{name}"), listing!.Units.Select(unit => unit.Name));
+        Assert.Equal(names.Select(name => $"A.{name}"), listing.Units.Select(unit => unit.Name));
 
         var runs = _strategy.Give(tests, listing, listing.Units, Shards.Next(tests));
 

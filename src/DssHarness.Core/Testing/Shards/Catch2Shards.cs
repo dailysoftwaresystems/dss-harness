@@ -24,8 +24,10 @@ namespace DssHarness.Core.Testing.Shards;
 /// <para>
 /// Its JUnit report holds a case for each section that asserts something, and none of a test that asserts nothing, so it
 /// shows no test ran; its own XML report holds each test once, as it starts. Catch2 fails a run none of whose tests ran,
-/// or each of which was skipped, unless it is asked not to, as each shard is. Its own split, by <c>--shard-count</c> and
-/// <c>--shard-index</c>, is never used: it can list its tests.
+/// or each of which was skipped, unless it is asked not to, as each shard is. Its XML report says what a test took only
+/// where <c>--durations yes</c> asks it to, though its JUnit report always does; of an option that is given twice it seems
+/// to refuse the second, so none its command gives is added. Its own split, by <c>--shard-count</c> and
+/// <c>--shard-index</c>, is never used: nothing would say which tests each shard is to run.
 /// </para>
 /// </remarks>
 public sealed class Catch2Shards : ITestShardStrategy
@@ -136,7 +138,7 @@ public sealed class Catch2Shards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
-    public async Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken)
+    public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
@@ -219,10 +221,6 @@ public sealed class Catch2Shards : ITestShardStrategy
             },
         ];
     }
-
-    /// <inheritdoc/>
-    public ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run)
-        => throw new NotSupportedException("A Catch2 program lists its tests, and is given the ones each shard was dealt.");
 
     /// <inheritdoc/>
     public IEnumerable<string> ListedAs(ReportedTest test)

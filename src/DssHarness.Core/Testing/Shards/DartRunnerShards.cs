@@ -17,6 +17,11 @@ namespace DssHarness.Core.Testing.Shards;
 /// this user's may include one, and can name none of it itself. It loads a file and declares its tests, and runs none.
 /// </para>
 /// <para>
+/// Every run starts its compiler from one file that every other run of the project may write as it reads it: <c>dart
+/// test</c> copies over it as it ends, and <c>flutter test</c> as it runs, with nothing to keep two apart. So no two of one
+/// leg's shards run at once (<see cref="OneAtATime"/>). What becomes of two that do is still to be measured.
+/// </para>
+/// <para>
 /// Where a name or a tag chooses tests in some files alone, a shard that has none of those ends with 79, as it would where
 /// nothing had any, and no option changes that (<see cref="ITestShardStrategy.NoTests"/>). Its own split,
 /// <c>--total-shards</c>, parts the tests within each file, and is never used: the files can always be told.
@@ -59,6 +64,9 @@ public abstract class DartRunnerShards : ITestShardStrategy
     /// <inheritdoc/>
     public int? NoTests => 79;
 
+    /// <inheritdoc/>
+    public virtual string? OneAtATime => $"each run of {Runner} writes the one file that every other's compiler starts from";
+
     /// <summary>The program whose <c>test</c> command it is.</summary>
     protected abstract string Program { get; }
 
@@ -73,7 +81,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        return tests.Invocation.RunsTestsOf(Program);
+        return StartOf(tests, tests.Command) is not null;
     }
 
     /// <inheritdoc/>
@@ -81,7 +89,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var (_, words) = Parts(tests.Command);
+        var words = Options.Read(StartOf(tests, tests.Command)!.Own);
 
         return words.UnclearProblem
             ?? words.Refused(Refused)
@@ -96,11 +104,12 @@ public abstract class DartRunnerShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
-    public async Task<TestListing?> ListAsync(SplitTests tests, CancellationToken cancellationToken)
+    public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var (before, words) = Parts(tests.Command);
+        var start = StartOf(tests, tests.Command)!;
+        var words = Options.Read(start.Own);
         var sources = new SourceFiles(tests.Files, tests.Start);
         IReadOnlyList<TestUnit> units = [];
         IReadOnlyList<TestUnit> asked = [];
@@ -115,7 +124,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
             if (found is not null)
             {
                 units = sources.Units(found);
-                asked = [.. units.Where((unit, at) => Asked(at) || Marked(tests, unit))];
+                asked = [.. units.Where(unit => Marked(tests, unit))];
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -132,7 +141,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
         }
 
         var loaded = new HashSet<string>(StringComparer.Ordinal);
-        var parts = GivenText.Divide(asked, unit => GivenText.LengthOf(PathOf(unit)), around: 0, out var tooLong, GivenText.RoomOf(tests.Command))
+        var parts = GivenText.Divide(asked, unit => GivenText.LengthOf(PathOf(unit)), around: 0, out var tooLong, GivenText.RoomOf(tests.Command, start.ByShell))
             ?? throw Unlisted($"cannot be given '{tooLong!.Name}', which is longer than one command line holds");
 
         foreach (var part in parts)
@@ -153,7 +162,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
             tests.Files.DeleteFile(list);
 
             var answer = await tests.Ask(
-                tests.Command with { Arguments = [.. before, .. words.With([NoName, $"{Report}={Json}{list}"], targets, Report)] },
+                start.Giving(tests.Command, words.With([NoName, $"{Report}={Json}{list}"], targets, Report)),
                 cancellationToken).ConfigureAwait(false);
 
             if (!tests.Files.FileExists(list))
@@ -184,24 +193,21 @@ public abstract class DartRunnerShards : ITestShardStrategy
             Runner,
             units,
             PathOf,
-            GivenText.RoomOf(tests.Command),
+            GivenText.RoomOf(tests.Command, StartOf(tests, tests.Command)!.ByShell),
             paths =>
             {
                 var run = next();
-                var (before, words) = Parts(run.Command);
+                var start = StartOf(tests, run.Command)!;
+                var words = Options.Read(start.Own);
                 var report = words.Values(Report).LastOrDefault() is { } named ? named[Json.Length..] : Path.Combine(run.Results, ReportName);
 
                 return run with
                 {
-                    Command = run.Command with { Arguments = [.. before, .. words.With([$"{Report}={Json}{report}"], paths, Report)] },
+                    Command = start.Giving(run.Command, words.With([$"{Report}={Json}{report}"], paths, Report)),
                     Report = ShardReports.At(tests, report),
                 };
             });
     }
-
-    /// <inheritdoc/>
-    public ShardRun Split(SplitTests tests, int shard, int shards, ShardRun run)
-        => throw new NotSupportedException("The files Dart's runner loads are always told, and each shard is given those it was dealt.");
 
     /// <inheritdoc/>
     public IEnumerable<string> ListedAs(ReportedTest test) => SourceFiles.ListedAs(test);
@@ -223,10 +229,6 @@ public abstract class DartRunnerShards : ITestShardStrategy
     /// <param name="targets">What its command is told to test, as it is given.</param>
     private protected abstract IReadOnlyList<string>? Found(SplitTests tests, IReadOnlyList<string> targets);
 
-    /// <summary>Whether a file found is asked about whatever it holds, by its place among them.</summary>
-    /// <param name="at">Its place, from zero.</param>
-    private protected virtual bool Asked(int at) => false;
-
     /// <summary>The files below <paramref name="directory"/>, whose names say they hold tests as the runner reads them.</summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="directory">The directory, whole.</param>
@@ -236,13 +238,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
     /// <summary>The argument that gives the runner <paramref name="unit"/>: never one it would read as an option.</summary>
     private string PathOf(TestUnit unit) => Argument(unit.Name.StartsWith('-') ? $"./{unit.Name}" : unit.Name);
 
-    /// <summary>What comes before the runner's own arguments, its <c>test</c> among them, and those.</summary>
-    private (IReadOnlyList<string> Before, RunnerWords Words) Parts(TestCommand command)
-    {
-        var before = command.Arguments.TakeWhile(argument => argument != Test).Count() + 1;
-
-        return ([.. command.Arguments.Take(before)], Options.Read([.. command.Arguments.Skip(before)]));
-    }
+    private RunnerStart? StartOf(SplitTests tests, TestCommand command) => RunnerStart.OfDart(tests, command, Program);
 
     /// <summary>
     /// Whether a configuration it may read holds the name of a key that may choose the files it loads, or pass over one,
@@ -366,9 +362,7 @@ public sealed class DartShards : DartRunnerShards
 /// </summary>
 /// <remarks>
 /// It finds them itself, by the end of their names and through no link to a directory, so no key of its configuration
-/// chooses them. Its runs share what they write below <c>build</c>: the tests' assets, written again where they are old,
-/// and the cache its compiler starts from. The first file is always asked about, which has that written before any shard
-/// starts. What several of its runs at once do with them is still to be measured.
+/// chooses them. Its runs share the tests' assets too, below <c>build</c>, which each writes again where they are old.
 /// </remarks>
 public sealed class FlutterShards : DartRunnerShards
 {
@@ -438,7 +432,4 @@ public sealed class FlutterShards : DartRunnerShards
 
         return found;
     }
-
-    /// <inheritdoc/>
-    private protected override bool Asked(int at) => at == 0;
 }

@@ -33,7 +33,7 @@ public sealed class VitestShardsTests : IDisposable
 
         Assert.Equal(
             [("src/a.test.ts", "src/a.test.ts", Whole("src/a.test.ts"), null), ("src/b.test.ts", "src/b.test.ts", Whole("src/b.test.ts"), null)],
-            listing!.Units.Select(unit => (unit.Name, unit.Source, unit.Given, unit.Together)));
+            listing.Units.Select(unit => (unit.Name, unit.Source, unit.Given, unit.Together)));
         Assert.Equal(
             ["npx vitest --version", "npx vitest list --project web --test-name-pattern=adds --filesOnly --json={list} src"],
             asked);
@@ -57,7 +57,7 @@ public sealed class VitestShardsTests : IDisposable
 
         Assert.Equal(
             together.Split(' ', StringSplitOptions.RemoveEmptyEntries),
-            listing!.Units.Where(unit => unit.Together is not null).GroupBy(unit => unit.Together).Select(group => string.Join('+', group.Select(unit => unit.Name))));
+            listing.Units.Where(unit => unit.Together is not null).GroupBy(unit => unit.Together).Select(group => string.Join('+', group.Select(unit => unit.Name))));
         Assert.Equal(
             [
                 "node node_modules/vitest/vitest.mjs --version",
@@ -67,22 +67,23 @@ public sealed class VitestShardsTests : IDisposable
             asked);
     }
 
-    /// <summary>One whose use of a listing of files alone is not known is asked for none, and is given its own split instead.</summary>
-    [Theory]
-    [InlineData("vitest/2.1.9 linux-x64 node-v22.12.0", false)]
-    [InlineData("npm notice\nvitest/3.0.0 win32-x64 node-v22.12.0\r\n", true)]
-    public async Task One_before_3_lists_nothing_and_is_given_its_own_split(string version, bool lists)
+    /// <summary>One whose use of a listing of files alone is not known is refused, and is asked for none: the first that is known lists its files.</summary>
+    [Fact]
+    public async Task One_before_3_is_refused_and_asked_for_no_list()
     {
         var asked = new List<string>();
-        var tests = Tests("npx|vitest|run|--reporter=dot|src", Answering(asked, _ => ["a.test.ts"], version));
-        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
-        var run = _strategy.Split(tests, 2, 3, Shards.Next(tests)());
 
-        Assert.Equal(lists, listing is not null);
-        Assert.Equal(lists ? 2 : 1, asked.Count);
         Assert.Equal(
-            $"npx vitest run --shard=2/3 --outputFile.json={run.Report} --reporter=dot --reporter=json src",
-            Line(run.Command));
+            "vitest 2.1.9 is not known to list the files it would test and run none of them, and nothing else would show that its shards ran "
+            + "every one: 3.0 is the first that is. No test was run. Update vitest, or run its tests without --shards.",
+            await RefusedAsync(Answering(asked, _ => ["a.test.ts"], "vitest/2.1.9 linux-x64 node-v22.12.0")));
+        Assert.Single(asked);
+
+        var listing = await _strategy.ListAsync(
+            Tests("npx|vitest|run", Answering(asked, _ => ["a.test.ts"], "npm notice\nvitest/3.0.0 win32-x64 node-v22.12.0\r\n")),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["a.test.ts"], listing.Units.Select(unit => unit.Name));
     }
 
     /// <summary>

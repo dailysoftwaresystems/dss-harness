@@ -39,7 +39,7 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             "A test step's filter names the tests it runs as units - a list, or an expression read where it starts - each given after "
-                + "the invocation's filterArg, all joined into one value by its filterJoin - by '|' for ctest, dotnet test and dart test "
+                + "the invocation's filterArg, all joined into one value by its filterJoin - by '|' for ctest, dotnet test and dart test, and ':' for GoogleTest, "
                 + "where it declares none; a filter that reads no unit runs no test, and the step ends skipped, saying its noTests. Its "
                 + "filterWhen switches the filter: where it reads "
                 + "false every test of its legs runs, as the shipped gate does where the run's input finalTests is all. Its affected keeps "

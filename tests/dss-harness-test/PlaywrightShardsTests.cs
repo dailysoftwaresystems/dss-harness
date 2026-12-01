@@ -37,7 +37,7 @@ public sealed class PlaywrightShardsTests : IDisposable
                 ("e2e/a.spec.ts", "e2e/a.spec.ts", "[] › a.spec.ts", "e2e/a.spec.ts › opens"),
                 ("[chromium] › e2e/sub/b.spec.ts", "e2e/sub/b.spec.ts", "[chromium] › sub/b.spec.ts", "[chromium] › e2e/sub/b.spec.ts › signs in"),
             ],
-            listing!.Units.Select(unit => (unit.Name, unit.Source, unit.Given, string.Join('|', unit.Tests.Select(test => test.Name)))));
+            listing.Units.Select(unit => (unit.Name, unit.Source, unit.Given, string.Join('|', unit.Tests.Select(test => test.Name)))));
         Assert.Empty(listing.Needed);
         Assert.Equal(
             [
@@ -65,7 +65,7 @@ public sealed class PlaywrightShardsTests : IDisposable
             Answering(asked, (_, lines) => lines.Count == 0 || lines.Contains("[chromium] › a.spec.ts") ? listed : listed.Where(test => lines.Contains($"[{test.Project}] › {test.File}"))));
         var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
 
-        Assert.Equal(units.Split('|'), listing!.Units.Select(unit => unit.Name));
+        Assert.Equal(units.Split('|'), listing.Units.Select(unit => unit.Name));
         Assert.Equal(needed.Split('|', StringSplitOptions.RemoveEmptyEntries), listing.Needed.Order(StringComparer.Ordinal));
         Assert.Equal(times, asked.Count);
     }
@@ -98,7 +98,7 @@ public sealed class PlaywrightShardsTests : IDisposable
         Assert.Equal(["", "[chromium] › a.spec.ts|[chromium] › shared.ts", "[webkit] › a.spec.ts|[webkit] › shared.ts"], lines);
         Assert.Equal(
             ["[chromium] › a.spec.ts\n[chromium] › shared.ts", "[webkit] › a.spec.ts\n[webkit] › shared.ts", "[chromium] › b.spec.ts\n[chromium] › shared.ts"],
-            listing!.Units.Select(unit => unit.Given));
+            listing.Units.Select(unit => unit.Given));
         Assert.Equal([false, false, false, true], listing.Units.SelectMany(unit => unit.Tests).Select(test => test.Off));
 
         var run = Assert.Single(_strategy.Give(tests, listing, [listing.Units[0], listing.Units[2]], Shards.Next(tests)));
