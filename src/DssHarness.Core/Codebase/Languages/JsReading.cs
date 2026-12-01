@@ -5408,7 +5408,7 @@ internal sealed class JsReading
             }
         }
 
-        foreach (var later in ScanCalls.LaterDeclarators(scan, at, Math.Min(to, scan.Count), lineEnds: true, DeclaringWords))
+        foreach (var later in ScanCalls.LaterDeclarators(scan, at, Math.Min(to, scan.Count), lineEnds: true, other => IsDeclaring(scan, other)))
         {
             var after = scan.Next(later);
 

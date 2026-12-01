@@ -2777,17 +2777,19 @@ internal sealed class DartReading
     }
 
     /// <summary>
-    /// The type the initializer from <paramref name="at"/> to <paramref name="end"/> makes, where it is a constructor's
-    /// call and nothing more - <c>Foo(...)</c>, <c>const Foo.named(...)</c>, a cascade on one; <see langword="null"/> otherwise.
+    /// The type the initializer from <paramref name="at"/> makes, where it is a constructor's call and nothing more -
+    /// <c>Foo(...)</c>, <c>const Foo.named(...)</c>, a cascade on one, the call followed by a <c>;</c> or the comma
+    /// before the next declarator; <see langword="null"/> otherwise. It reads the call alone, never on to the statement's
+    /// end, so a declaration of many declarators reads each one's value once.
     /// </summary>
-    private string? Made(ScannedText scan, int at, int end)
+    private string? InitializerType(ScannedText scan, int at)
     {
         if (scan.Is(at, "new") || scan.Is(at, "const"))
         {
             at = scan.Next(at);
         }
 
-        var (names, past) = ChainAt(scan, at, end);
+        var (names, past) = ChainAt(scan, at, scan.Count);
 
         if (names.Count == 0)
         {
@@ -2812,7 +2814,7 @@ internal sealed class DartReading
 
         var after = scan.Past(past);
 
-        if (!(after >= end || scan.Is(after, ";") || scan.Is(after, ",") || scan.Is(after, "..") || scan.Is(after, "?..")))
+        if (!(scan.Is(after, ";") || scan.Is(after, ",") || scan.Is(after, "..") || scan.Is(after, "?..")))
         {
             return null;
         }
@@ -2887,53 +2889,71 @@ internal sealed class DartReading
     /// </summary>
     private void Local(ScannedText scan, int at, Locals locals)
     {
-        var next = scan.Next(at);
-        var word = scan.Text(at);
-
-        if (Reserved.Contains(word) || !EndsDeclarator(scan, next))
+        if (Declared(scan, at) is not { } declared)
         {
             return;
         }
 
-        var previous = scan.Previous(at);
-        var inferred = scan.Is(previous, "var") || scan.Is(previous, "final") || scan.Is(previous, "const") || scan.Is(previous, "late");
+        var next = scan.Next(at);
+        var word = scan.Text(at);
 
-        if (inferred)
+        if (declared.Inferred)
         {
-            locals.Types[word] = scan.Is(next, "=") ? Made(scan, scan.Next(next), scan.StatementEnd(next, scan.Count)) : null;
+            locals.Types[word] = scan.Is(next, "=") ? InitializerType(scan, scan.Next(next)) : null;
         }
-        else if (TypeBefore(scan, previous, nullableToo: !scan.Is(next, ":")) is { } typed)
+        else
         {
-            locals.Types[word] = typed.Type;
+            locals.Types[word] = declared.Type;
 
-            if (typed.Function)
+            if (declared.Function)
             {
                 locals.Functions.Add(word);
             }
         }
-        else
-        {
-            return;
-        }
 
         // A declaration's later declarators - final a = 1, b = 2 - are locals of it too: of its type, or of what each one's
-        // value makes where it is inferred.
+        // value makes where it is inferred; up to a name another declares, where a statement is left without its ;.
         if (!(scan.Is(next, "=") || scan.Is(next, ",") || scan.Is(next, ";")))
         {
             return;
         }
 
-        foreach (var later in ScanCalls.LaterDeclarators(scan, at, scan.Count, lineEnds: false))
+        foreach (var later in ScanCalls.LaterDeclarators(scan, at, scan.Count, lineEnds: false, other => Declared(scan, other) is not null))
         {
             var after = scan.Next(later);
 
             if (scan.IsName(later) && !Reserved.Contains(scan.Text(later)) && (scan.Is(after, "=") || scan.Is(after, ",") || scan.Is(after, ";")))
             {
-                locals.Types[scan.Text(later)] = !inferred ? locals.Types[word]
-                    : scan.Is(after, "=") ? Made(scan, scan.Next(after), scan.StatementEnd(after, scan.Count))
+                locals.Types[scan.Text(later)] = !declared.Inferred ? locals.Types[word]
+                    : scan.Is(after, "=") ? InitializerType(scan, scan.Next(after))
                     : null;
             }
         }
+    }
+
+    /// <summary>
+    /// What a local the body declares at <paramref name="at"/> is declared as, where it declares one: after <c>var</c>,
+    /// <c>final</c>, <c>const</c> or <c>late</c>, inferred; after a type, of that type, and whether it is a function type;
+    /// <see langword="null"/> where the name declares nothing. The one rule a body's local is told by, which
+    /// <see cref="Local"/> reads and each declaration's later declarators are read up to.
+    /// </summary>
+    private (bool Inferred, string? Type, bool Function)? Declared(ScannedText scan, int at)
+    {
+        var next = scan.Next(at);
+
+        if (!scan.IsName(at) || Reserved.Contains(scan.Text(at)) || !EndsDeclarator(scan, next))
+        {
+            return null;
+        }
+
+        var previous = scan.Previous(at);
+
+        if (scan.Is(previous, "var") || scan.Is(previous, "final") || scan.Is(previous, "const") || scan.Is(previous, "late"))
+        {
+            return (true, null, false);
+        }
+
+        return TypeBefore(scan, previous, nullableToo: !scan.Is(next, ":")) is { } typed ? (false, typed.Type, typed.Function) : null;
     }
 
     /// <summary>

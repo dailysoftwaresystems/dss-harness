@@ -1523,6 +1523,27 @@ public sealed class CFamilyAffectedTests
         Assert.Equal(names.Select(name => $"typedef int {name}"), aliases.Nodes.Select(node => node.Signature));
     }
 
+    /// <summary>
+    /// The declarations of a body that leaves out what ends each, each begun after an <c>else</c>, are each read up to
+    /// the next: twenty thousand of them, each with a later declarator, allocate no more than their own reading, where
+    /// reading each to the block's end would list the later declarators of all that follow it, gigabytes; each later
+    /// declarator is still its declaration's variable, no use.
+    /// </summary>
+    [Fact]
+    public void DeclarationsOfABodyLeftOpen_AreEachReadUpToTheNext()
+    {
+        const int Many = 20_000;
+
+        var text = "int f(void) { " + string.Concat(Enumerable.Range(0, Many).Select(at => $"else int a{at} = 0, b{at} = 0 ")) + "}\n";
+        _ = Read("src/warm.c", "int f(void) { else int a = 0, b = 0 }\n");
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var extract = Read("src/many.c", text);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(allocated < 256 * 1024 * 1024, $"it allocated {allocated} bytes");
+        Assert.Empty(extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses));
+    }
+
     /// <summary>A test macro's name called a hundred thousand deep in code is read in linear time: what each call holds is not looked through for the text a test is given.</summary>
     [Fact]
     public void TestMacrosCalledAHundredThousandDeep_AreReadInLinearTime()

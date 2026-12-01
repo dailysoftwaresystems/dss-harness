@@ -6054,7 +6054,8 @@ code), a parameter's of a lambda, a closure, an arrow or a function a body write
 class's bases, traits and member types, an `as`'s or an `is`'s, a pattern's, a TypeScript assertion's (`<T>x`) - C and C++
 taking a bare name in parentheses for a type's where the file knows it as no value, a C# `x is State.Done` both a
 reference and a use of `Done`, which the syntax cannot tell apart; a declaration is no use either - each declarator of
-`int a = 1, b`, a pattern's variables, a macro's parameter, a function pointer's own parameters, a structured binding, a
+`int a = 1, b`, read up to a name the reader's own rule says the next declaration declares where a statement leaves out
+what ends it (`ScanCalls.LaterDeclarators`), so the declarations of one level read no token twice, a pattern's variables, a macro's parameter, a function pointer's own parameters, a structured binding, a
 discard - nor is a type or a namespace a member is reached
 through, nor a label a `goto`, a `break` or a `continue` names (`ScanCalls.NamesLabel`), and a member named as a word of
 the language - PHP's `$node->parent`, `FieldType::String` - is its member's use. A use that names nothing the

@@ -427,6 +427,30 @@ public sealed class DartAffectedTests
     }
 
     /// <summary>
+    /// The declarations of a body that leaves out what ends each are each read up to the next, inferred or typed: twenty
+    /// thousand of them, each with a later declarator, allocate no more than their own reading, where reading each to the
+    /// block's end would list the later declarators of all that follow it, gigabytes; each later declarator is still its
+    /// declaration's local, no use, and the last one's value still says its type.
+    /// </summary>
+    [Fact]
+    public void DeclarationsOfABodyLeftOpen_AreEachReadUpToTheNext()
+    {
+        const int Many = 20_000;
+
+        var stretch = string.Concat(Enumerable.Range(0, Many).Select(at => string.Create(CultureInfo.InvariantCulture, $"{(at % 2 == 0 ? "var" : "int")} a{at} = 0, b{at} = 0 ")));
+        _ = Read("lib/warm.dart", "void f() { var a = 0, b = 0 int c = 0, d = 0 }\n");
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var extract = Read("lib/many.dart", "void f() { " + stretch + "var a = 0, b = Model(); b.run(); }\n");
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(allocated < 256 * 1024 * 1024, $"it allocated {allocated} bytes");
+        Assert.Empty(extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses));
+        Assert.Equal(
+            [(CodeQualifierKinds.Type, "Model")],
+            extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Calls, Name: "run" }).Select(reference => (reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
+    }
+
+    /// <summary>
     /// No value is made of an abstract or a sealed class itself, of a mixin or of an extension; and one may be of any other
     /// type: a class that says only what may be built on it, a mixin class, an enum, an extension type, an alias.
     /// </summary>

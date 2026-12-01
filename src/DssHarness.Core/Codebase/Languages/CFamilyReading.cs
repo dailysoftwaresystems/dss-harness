@@ -3776,10 +3776,11 @@ internal sealed class CFamilyReading
             }
         }
 
-        // A statement's later declarators - int a = 1, *b, c[2] - are variables of the same declaration, of its type.
+        // A statement's later declarators - int a = 1, *b, c[2] - are variables of the same declaration, of its type: up to
+        // a name another declares, where a statement left without its ; goes on to one after an else, a do or a label.
         if (opening is Opening.Statement or Opening.For)
         {
-            foreach (var later in ScanCalls.LaterDeclarators(scan, at, scan.Count, lineEnds: false))
+            foreach (var later in ScanCalls.LaterDeclarators(scan, at, scan.Count, lineEnds: false, other => Declaring(scan, other) is not null))
             {
                 var declarator = later;
 
