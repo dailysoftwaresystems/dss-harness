@@ -50,19 +50,19 @@ public sealed class StructuralScannerTests
     }
 
     /// <summary>
-    /// A run of closers nothing opened is matched in time linear in its length - each passed over at once, where nothing
+    /// A run of closers nothing opened is matched in work linear in its length - each passed over at once, where nothing
     /// it could close is open, with no walk down what is open - and what follows still matches.
     /// </summary>
     [Fact]
-    public void ARunOfClosersNothingOpened_IsMatchedInLinearTime()
+    public void ARunOfClosersNothingOpened_IsMatchedInLinearWork()
     {
-        const int Run = 50_000;
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        var scan = CFamilyLexer.Scan(new string('[', Run) + new string(')', Run) + new string('(', Run) + new string('}', Run) + "{}", cpp: false);
+        static string Text(int run) => new string('[', run) + new string(')', run) + new string('(', run) + new string('}', run) + "{}";
 
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"took {clock.Elapsed}");
-        Assert.Equal([-1, -1], new[] { Run, 3 * Run }.Select(scan.Match));
-        Assert.Equal(4 * Run + 1, scan.Match(4 * Run));
+        LinearWork.Holds(run => () => CFamilyLexer.Scan(Text(run), cpp: false), 300);
+
+        var scan = CFamilyLexer.Scan(Text(300), cpp: false);
+        Assert.Equal([-1, -1], new[] { 300, 900 }.Select(scan.Match));
+        Assert.Equal(1201, scan.Match(1200));
     }
 
     /// <summary>

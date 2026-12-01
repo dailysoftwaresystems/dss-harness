@@ -59,31 +59,36 @@ public sealed class GlobPatternTests
         Assert.False(pattern.Matches("b"));
     }
 
-    /// <summary>A path of many segments is matched in time: every depth it could be covered at is decided in one pass.</summary>
+    /// <summary>A path of many segments is matched in work linear in them: every depth it could be covered at is decided in one pass.</summary>
     [Fact]
-    public void APathOfManySegments_IsMatchedInTime()
+    public void APathOfManySegments_IsMatchedInLinearWork()
     {
-        var path = string.Join('/', Enumerable.Repeat("a", 64_000));
-        var clock = System.Diagnostics.Stopwatch.StartNew();
+        static string Path(int segments) => string.Join('/', Enumerable.Repeat("a", segments));
 
-        Assert.False(GlobPattern.Parse("**/private/**").Matches(path));
-        Assert.True(GlobPattern.Parse("**/a/**").Matches(path));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"took {clock.Elapsed}");
+        var outside = GlobPattern.Parse("**/private/**");
+        var inside = GlobPattern.Parse("**/a/**");
+
+        LinearWork.Holds(segments => () => outside.Matches(Path(segments)), 1_000);
+        LinearWork.Holds(segments => () => inside.Matches(Path(segments)), 1_000);
+        Assert.False(outside.Matches(Path(1_000)));
+        Assert.True(inside.Matches(Path(1_000)));
     }
 
     /// <summary>
-    /// A pattern of many <c>**</c> is matched in time however many ways it could split a path among them - each place in
-    /// the pattern against each in the path decided once - and a run of <c>**</c> is one, a trailing run one or more still.
+    /// A pattern of many <c>**</c> is matched in work linear in its places however many ways it could split a path among
+    /// them - each place in the pattern against each in the path decided once - and a run of <c>**</c> is one, a trailing
+    /// run one or more still.
     /// </summary>
     [Fact]
-    public void APatternOfManyDoubleStars_IsMatchedInTime()
+    public void APatternOfManyDoubleStars_IsMatchedInLinearWork()
     {
-        var spread = GlobPattern.Parse(string.Concat(Enumerable.Repeat("**/a/", 15)) + "zzz");
-        var clock = System.Diagnostics.Stopwatch.StartNew();
+        static GlobPattern Spread(int stars) => GlobPattern.Parse(string.Concat(Enumerable.Repeat("**/a/", stars)) + "zzz");
 
-        Assert.False(spread.Matches(string.Join('/', Enumerable.Repeat("a", 30))));
-        Assert.True(spread.Matches(string.Join('/', Enumerable.Repeat("a", 30)) + "/zzz"));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"took {clock.Elapsed}");
+        var path = string.Join('/', Enumerable.Repeat("a", 30));
+        LinearWork.Holds(stars => () => Spread(stars).Matches(path), 15);
+        LinearWork.Holds(segments => () => Spread(15).Matches(string.Join('/', Enumerable.Repeat("a", segments))), 30);
+        Assert.False(Spread(15).Matches(path));
+        Assert.True(Spread(15).Matches(path + "/zzz"));
 
         Assert.Equal("a/**/b", GlobPattern.Parse("a/**/**/**/b").ToString());
         Assert.Equal("a/**", GlobPattern.Parse("a/**/**").ToString());

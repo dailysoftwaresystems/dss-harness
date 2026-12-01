@@ -595,6 +595,8 @@ internal sealed class CSharpPaths(IReadOnlyList<UsingDirectiveSyntax> usings, Co
             case IdentifierNameSyntax called:
                 foreach (var used in _statics)
                 {
+                    Work.Step();
+
                     if (Calls.TryGetValue((used, called.Identifier.ValueText), out var meant))
                     {
                         return meant;

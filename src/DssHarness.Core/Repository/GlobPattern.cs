@@ -423,6 +423,7 @@ public sealed class GlobPattern
         {
             for (var candidateIndex = deepest; candidateIndex >= 0; candidateIndex--)
             {
+                Work.Step();
                 covers[patternIndex, candidateIndex] = _segments[patternIndex] == "**"
 
                     // A trailing '**' stands for one segment or more, never for the path itself: see the

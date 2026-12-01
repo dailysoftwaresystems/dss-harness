@@ -519,6 +519,7 @@ internal sealed class ScannedText
 
         for (var at = 0; at < tokens.Count; at++)
         {
+            Work.Step();
             var token = tokens[at];
 
             if (token.Kind == ScanTokenKind.Directive)
@@ -580,6 +581,8 @@ internal sealed class ScannedText
 
         for (var depth = open.Count - 1; depth >= 0; depth--)
         {
+            Work.Step();
+
             if (open[depth].Bracket == bracket)
             {
                 foreach (var opener in open[depth].Tokens)

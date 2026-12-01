@@ -579,20 +579,19 @@ public sealed class CSharpPathsTests
     }
 
     /// <summary>
-    /// A call by a method's name alone is read in time to the file, however many classes it names its members of: those
-    /// this reader knows no member of are passed over once.
+    /// A call by a method's name alone is read in work linear in the file, however many classes it names its members of:
+    /// those this reader knows no member of are passed over once, never asked of each call.
     /// </summary>
     [Fact]
-    public void ACallByItsNameAlone_IsReadInTime_HoweverManyClassesTheFileUses()
+    public void ACallByItsNameAlone_IsReadInLinearWork_HoweverManyClassesTheFileUses()
     {
-        const int Many = 20_000;
+        static string Text(int many)
+            => string.Concat(Enumerable.Range(0, many).Select(at => $"using static C{at.ToString(CultureInfo.InvariantCulture)};\n"))
+                + $"using static System.IO.Path;\nclass Files {{ object[] Made() => [{Times("Call(), ", many)}Combine(\"a\", \"a.json\")]; }}";
 
-        var usings = string.Concat(Enumerable.Range(0, Many).Select(at => $"using static C{at.ToString(CultureInfo.InvariantCulture)};\n"));
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var extract = Read($"{usings}using static System.IO.Path;\nclass Files {{ object[] Made() => [{Times("Call(), ", Many)}Combine(\"a\", \"a.json\")]; }}");
+        LinearWork.Holds(many => () => Read(Text(many)), 200);
 
-        Assert.Equal([new ExtractPath("a/a.json", Many + 2) { Node = "csharp:Files.Made()" }], extract.Paths);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"it took {watch.Elapsed}");
+        Assert.Equal([new ExtractPath("a/a.json", 202) { Node = "csharp:Files.Made()" }], Read(Text(200)).Paths);
     }
 
     /// <summary>

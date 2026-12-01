@@ -628,26 +628,26 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
 
     /// <summary>
     /// A list of macro uses with no semicolon between them - an X-macro list, QEMU's helper definitions, a use repeated -
-    /// is read in time linear in its length: what probes each for an old-style definition stops at the first token none
+    /// is read in work linear in its length: what probes each for an old-style definition stops at the first token none
     /// could be - a use's group that names no parameter, or the token after one that does - never walking on to the next
     /// semicolon or the end, and each use is marked a macro standing in a declaration's place.
     /// </summary>
     [Fact]
-    public void AListOfMacroUses_IsReadInLinearTime()
+    public void AListOfMacroUses_IsReadInLinearWork()
     {
-        const int Uses = 20_000;
-        var text = string.Concat(Enumerable.Range(0, Uses).Select(at => (at % 4) switch
+        // Each four uses alike, so each four cost alike.
+        static string Text(int fours) => string.Concat(Enumerable.Range(0, 4 * fours).Select(at => (at % 4) switch
         {
             0 => $"X(color{at})\n",
             1 => $"DEF_HELPER_2(helper{at}, i32, env)\n",
             _ => "X(red)\n",
         }));
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        var extract = Read("x.h", text);
 
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"took {clock.Elapsed}");
+        LinearWork.Holds(fours => () => Read("x.h", Text(fours)), 100);
+
+        var extract = Read("x.h", Text(100));
         Assert.Empty(extract.Nodes);
-        Assert.Equal(Enumerable.Range(1, Uses), extract.Dynamic.Select(dynamic => dynamic.Line));
+        Assert.Equal(Enumerable.Range(1, 400), extract.Dynamic.Select(dynamic => dynamic.Line));
     }
 
     /// <summary>
