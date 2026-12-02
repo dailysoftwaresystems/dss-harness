@@ -6369,7 +6369,9 @@ internal sealed class JsReading
             return null;
         }
 
-        var qualified = parent is null ? ExtractText.Qualify(_scope, name) : _extract.Node(parent).Qualified.Under(name);
+        // A test is its file's, a script's as well as a module's: nothing names a test, and two files' tests of one
+        // description are two, each run as its file is.
+        var qualified = parent is null ? ExtractText.Qualify(_scope ?? QualifiedName.Of(_path), name) : _extract.Node(parent).Qualified.Under(name);
         var key = _extract.Add(new ExtractNode(Id(qualified), CodeNodeKinds.Member, name, qualified, scan[at].Line, scan[test.Close].EndLine, ExtractText.Signature($"{test.Written}({name})"))
         {
             SubKind = group ? "testGroup" : "test",

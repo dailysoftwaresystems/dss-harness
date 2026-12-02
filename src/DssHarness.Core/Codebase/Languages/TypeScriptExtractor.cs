@@ -14,7 +14,7 @@ public sealed class TypeScriptExtractor : ICodeGraphExtractor
     public string Language => "typescript";
 
     /// <inheritdoc/>
-    public int Version => 5;
+    public int Version => 6;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".ts", ".mts", ".cts", ".tsx");

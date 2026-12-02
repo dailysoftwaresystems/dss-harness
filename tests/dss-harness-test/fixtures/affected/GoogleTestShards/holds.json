@@ -1,0 +1,39 @@
+{
+  "units": [
+    {
+      "unit": "Math.Adds",
+      "file": "units.cpp",
+      "line": 3
+    },
+    {
+      "unit": "Math.DISABLED_Divides",
+      "file": "units.cpp",
+      "line": 4
+    },
+    {
+      "unit": "Math.Skips",
+      "file": "units.cpp",
+      "line": 5
+    },
+    {
+      "unit": "Some/ByValue.Holds/0",
+      "file": "units.cpp",
+      "line": 13
+    },
+    {
+      "unit": "Some/ByValue.Holds/1",
+      "file": "units.cpp",
+      "line": 13
+    },
+    {
+      "unit": "Typed/0.Holds",
+      "file": "units.cpp",
+      "line": 10
+    },
+    {
+      "unit": "Typed/1.Holds",
+      "file": "units.cpp",
+      "line": 10
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+{
+  "none": "the codebase graph reads no CMake, so nothing says which entry runs which test",
+  "units": []
+}

@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -84,6 +85,13 @@ public sealed class PlaywrightShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => "Playwright";
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Playwright];
+
+    /// <inheritdoc/>
+    /// <remarks>Each unit of its file, one for each project that runs the file (<see cref="SourceFiles.Holding"/>).</remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 
     /// <inheritdoc/>
     public bool Matches(SplitTests tests)

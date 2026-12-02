@@ -39,6 +39,34 @@ public sealed record TestUnit(string Name, IReadOnlyList<ListedTest> Tests)
     public string? Source { get; init; }
 
     /// <summary>
+    /// Every source file its tests are in, each once, as <see cref="Source"/> names one: the one file of a unit that is a file,
+    /// and each file a unit of several files holds tests in - a class over two partials, an inherited test, whatever a
+    /// <c>shard</c> form's list names. Where none is given it is <see cref="Source"/> alone, and empty where the unit names
+    /// none.
+    /// </summary>
+    public IReadOnlyList<string> Sources
+    {
+        get
+        {
+            if (_sources is { } given)
+            {
+                return given;
+            }
+
+            if (Source is not { } source)
+            {
+                return [];
+            }
+
+            return [source];
+        }
+
+        init => _sources = value;
+    }
+
+    private readonly IReadOnlyList<string>? _sources;
+
+    /// <summary>
     /// What the runner is given to run it, where its tests are not listed: what only the strategy that listed it reads.
     /// </summary>
     public string? Given { get; init; }

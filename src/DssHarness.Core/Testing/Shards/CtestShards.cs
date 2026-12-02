@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -51,6 +52,17 @@ public sealed class CtestShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => Ctest.Program;
+
+    /// <inheritdoc/>
+    /// <remarks>Its entries run programs, of any framework or none: a program the changes reach may be any entry's.</remarks>
+    public bool RunsPrograms => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// None for any test: the codebase graph reads no CMake, so nothing says which entry runs which of its tests, and each one
+    /// the changes reach leaves the leg in doubt - it runs whole.
+    /// </remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => [];
 
     /// <inheritdoc/>
     public bool Matches(SplitTests tests)

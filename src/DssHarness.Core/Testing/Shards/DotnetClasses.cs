@@ -1,3 +1,5 @@
+using DssHarness.Core.Testing.Affected;
+
 namespace DssHarness.Core.Testing.Shards;
 
 /// <summary>The units of a .NET runner's tests: a class each, over every assembly it is in.</summary>
@@ -20,4 +22,33 @@ internal static class DotnetClasses
 
         return [.. classes.Select(named => new TestUnit(named.Key, [.. named]) { Together = alike.GetValueOrDefault(named.Key) })];
     }
+
+    /// <summary>
+    /// The unit of <paramref name="listing"/> that holds <paramref name="test"/>: the class that runs it, by the name a .NET
+    /// runner lists a class by - its namespace and a dot, then the names of the types around it and its own, each after a
+    /// <c>+</c> (<c>Alpha.Outer+Inner</c>). None where no type runs it, and none where a name is of a generic type, whose
+    /// arguments the runner prints and the graph does not: the strategy cannot tell which unit runs it, a doubt.
+    /// </summary>
+    /// <param name="listing">A .NET runner's listing, its units classes.</param>
+    /// <param name="test">A test the codebase graph says a change reaches.</param>
+    public static IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(test);
+
+        if (test.Types.Count == 0 || test.Types.Any(name => name.Length == 0 || name.IndexOfAny(Generic) >= 0))
+        {
+            return [];
+        }
+
+        var type = string.Join('+', test.Types);
+
+        return ListingIndex.Named(listing, test.Scope is { Length: > 0 } scope ? $"{scope}.{type}" : type);
+    }
+
+    /// <summary>What a type's name holds that a runner prints of it otherwise than the graph names it: its arguments, its arity.</summary>
+    private static readonly char[] Generic = ['<', '>', '`', '[', ']', '+', '.'];
+
+    /// <summary>The frameworks a runner of .NET's own runs - <c>dotnet test</c> on VSTest or Microsoft.Testing.Platform.</summary>
+    public static IReadOnlyList<string> Frameworks { get; } = [Codebase.CodeTestFrameworks.XUnit, Codebase.CodeTestFrameworks.NUnit, Codebase.CodeTestFrameworks.MSTest];
 }

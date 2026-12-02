@@ -12372,6 +12372,43 @@ an earlier one, or for another of its own:
   and no longer so, the leg is `not-admitted` then. The memory and the room are decided as they are first read, after
   room was made where the machine says so - which waits for nobody, another leg making it being an answer too.
 
+## Affected tests
+
+A work item's own changes choose the tests each leg runs (`Testing/Affected`, `AffectedTests`): what the codebase graph
+says they reach, asked once for a test step before any leg runs (`AffectedAsk`, leg by leg the same and kept), and then,
+on each leg once it is built and listed, which units of its own listing hold each test (`AffectedLeg`). No model is asked
+which tests to run: the choice spends no tokens and starts no process.
+
+**The ask.** `AffectedTests.Of` tells the graph's answer (`CodebaseAffected`, above) in the choice's own words: each test a
+change reaches, with the changes that reach it and the best path to it; each test a doubt adds - where what a change
+affects cannot be told, the tests of its projects; each doubt with why, the projects it names and the tests it adds, one
+no project's tests answer said to be so (`AffectedDoubt.Unbounded`); each change read in full that reaches no test, with
+all it did reach (`AffectedUntested`), which the flow's checks judge; and each program the changes reach. A test is
+flattened into a record that travels to a machine with no graph (`AffectedTest`), with the names its runner prints before
+its own: the one list of a record that keeps a null item, where code makes the name (`AffectedNamesConverter`). A run with
+no graph asks with one doubt no project bounds (`AffectedAsk.NoGraph`). The units named for an item - by its plan, its
+builder, a check - never come from the graph, and run as they are written (`AffectedNamed`).
+
+**Which unit holds a test.** Each strategy says which of its listing's units hold a test (`ITestShardStrategy.Holding`), by
+what its runner prints and what the graph says of the test: for the .NET runners the class that runs it, by its namespace
+and its name after the names of the types around it, each after a `+`, and none for a generic type, whose arguments the
+runner prints and the graph does not; for GoogleTest and Catch2 the test, and each case the runner makes of it; for
+PHPUnit the class, by its name and its file where the listing names one; for the others the test's source file, held
+from the folder of the tree the leg's tests start in (`TestListing.StartsIn`, `SourceFiles.Holders`), and, where that is
+not known, every file whose path ends as the unit's does. ctest and a form hold none: nothing the graph reads says which
+of their units runs which test. The interface answers none; a strategy that leaves it so is red in the registry test
+over every strategy's fixture (`fixtures/affected`), which holds each to its runner's real listing and the graph's
+reading of the same project. A strategy also names the frameworks its runner runs (`Frameworks`) and whether its units
+run programs (`RunsPrograms`). A listing's units are found by name, by file and by a strategy's own key through one index
+made once a listing (`ListingIndex`), so the match is linear in the tests and the units.
+
+**More, never fewer.** Each unit a test is held by is chosen once, in the listing's order, with every unit it must run in
+one process with; only a unit of the listing is ever chosen. A test no unit holds is another leg's only where the graph
+names its frameworks and none of them is one the runner runs; otherwise the leg runs whole (`match`). So does a leg under
+a doubt no project bounds, one whose units run programs where the changes reach a program (`program`), one no single
+strategy serves (`runner`), and every leg of a run with no graph (`noGraph`). A whole leg says what made it so and is
+given no choice. Nothing is capped.
+
 ## Mutation testing
 
 `check-mutations` is the mechanical proof that a repository's tests can fail. For every selected

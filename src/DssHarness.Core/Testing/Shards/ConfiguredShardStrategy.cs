@@ -3,6 +3,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 
 namespace DssHarness.Core.Testing.Shards;
 
@@ -41,6 +42,13 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => "the invocation's shard form";
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// None for any test: its units are the repository's own, which nothing the codebase graph reads names, so each test the
+    /// changes reach leaves the leg in doubt - it runs whole.
+    /// </remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => [];
 
     /// <inheritdoc/>
     public bool Matches(SplitTests tests)

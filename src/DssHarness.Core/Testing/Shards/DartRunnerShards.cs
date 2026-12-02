@@ -1,5 +1,6 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 
 namespace DssHarness.Core.Testing.Shards;
 
@@ -65,6 +66,13 @@ public abstract class DartRunnerShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => $"{Program} {Test}";
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Dart];
+
+    /// <inheritdoc/>
+    /// <remarks>Each unit of its file: its units are the files of its tests (<see cref="SourceFiles.Holding"/>).</remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 
     /// <inheritdoc/>
     public int? NoTests => 79;
