@@ -12209,10 +12209,14 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
 - **doctest** (`DoctestShards`) is a program known by an option only doctest takes, with its `dt-` prefix or without. It
   lists its test cases by `--list-test-cases` as its XML reporter writes them, and is given a shard's names in one
   `--test-case=`, a comma and a backslash escaped: of several it reads the last, so the shard's takes the place of the
-  command's. Its filters are wildcards matched as doctest matches them, byte by byte of a name's UTF-8 with the case of
-  its ASCII letters aside, so the tests one name would choose beside its own are tied to it in one shard (`Ties`): found
-  by one table of the names and, for a wildcard, among those that begin as it does - never every name against every
-  other. Its own XML report is read back, given `--duration=true` so that it says what each case took, which names every
+  command's. Its filters are wildcards with no escape, matched as doctest matches them, byte by byte of a name's UTF-8
+  with the case of its ASCII letters aside: names read alike are tied in one shard, found by one table of them. A name
+  with a wildcard that another could match - another begins as it does before its first wildcard, and another ends as
+  it does after its last, each counted in a tree of the names (`Spelled`) - is given by its place: doctest numbers the
+  tests that pass the command's filters in the order it runs them and runs one range of the numbers by `--first` and
+  `--last`, which the listing, made in that order with those filters, gives. Each range of a shard's places is a run of
+  its own that keeps every filter of the command. So is a name beyond ASCII on a Windows leg, whose program reads its
+  command line in the system's code page. No name is ever matched against another. Its own XML report is read back, given `--duration=true` so that it says what each case took, which names every
   test case of the program, the ones a shard was not given as skipped with no results: those are read as loaded, not run.
   A name written across two lines comes back from the listing with a blank for the break, so a shard dealt it runs
   nothing of it and is red. `--quiet`, with which it writes no report, is refused.

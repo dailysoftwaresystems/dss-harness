@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Text;
 using System.Xml;
 using DssHarness.Core.Mutations;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 
@@ -19,14 +21,19 @@ namespace DssHarness.Core.Testing.Shards;
 /// filters leave, its skipped tests only where <c>--no-skip</c> asks for them; its XML reporter writes it as
 /// <c>&lt;doctest&gt;&lt;TestCase name= testsuite= filename= line= skipped=&gt;</c>, the suite the innermost one alone. A
 /// template's cases are named by its text and the type in angle brackets (<c>sizes&lt;int&gt;</c>). The filters are
-/// whole-name wildcards, <c>*</c> and <c>?</c>, matched without regard to case unless <c>--case-sensitive</c> is given, so
-/// every test a name's filter would run besides it - its case-alike, what its wildcards match - is tied with it in one shard.
-/// They are matched as doctest matches them, byte by byte of a name's UTF-8 with only its ASCII letters' case folded, a
-/// <c>?</c> one byte: a name without a wildcard is tied to the names it equals so read, found by one table of them, and one
-/// with a wildcard is matched only against the names that begin as it does and are of a length it can match, never
-/// against every other.
-/// Of several <c>--test-case=</c> the last alone is read, so the shard's is the only one on its command line; the suite, file
-/// and exclusion filters stay, for the listing was made with them. A comma and a backslash in a name are escaped to the filter.
+/// whole-name wildcards, <c>*</c> and <c>?</c>, with no escape for either, matched as doctest matches them: byte by byte of
+/// a name's UTF-8, a <c>?</c> one byte, the case of ASCII letters alone folded unless <c>--case-sensitive</c> is given. A
+/// name without a wildcard, as a filter, runs the names it equals so read, which are tied with it in one shard, found by one
+/// table of them. One with a wildcard is given by its name where no other name can match it - none begins as it does
+/// before its first wildcard, or none ends as it does after its last, of its length where it holds no <c>*</c>, each
+/// counted in one tree of the names - and otherwise by its place: doctest numbers the tests that pass the command's
+/// filters in the order it runs them, and <c>--first</c> and <c>--last</c> run those of one range of the numbers, which the
+/// listing, made in that order with those filters, gives (<c>Context::run</c>). So no name is ever matched against
+/// another. On a Windows leg a name beyond ASCII is given by its place too, for a program reads its command line in the
+/// system's code page. Each range of a shard's places is a process of its own, which keeps every filter of the command.
+/// Of several <c>--test-case=</c> the last alone is read, so the shard's is the only one on a command line that gives names;
+/// the suite, file and exclusion filters stay, for the listing was made with them. A comma and a backslash in a name are
+/// escaped to the filter.
 /// A name written across two lines is listed, and reported, in an attribute, which every XML reader gives back with one blank
 /// in place of the break: its unit is named so, and a filter of that name chooses nothing, so a shard dealt it reports none of
 /// it and is red - never a pass that ran less. Name such a test on one line.
@@ -57,6 +64,12 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions
 
     /// <summary>What has its report say how long each test case took; of several, doctest reads the last.</summary>
     private const string Timed = "--duration=true";
+
+    /// <summary>
+    /// What begins a listed test's <see cref="ListedTest.Given"/> where it is given by its place, before the place: a line's
+    /// end, which no name read from an attribute of doctest's listing holds.
+    /// </summary>
+    private const char Placed = '\n';
 
     /// <summary>
     /// What a test-case filter reads as a separator and as an escape; a backslash before either gives the character, and
@@ -250,22 +263,25 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions
             throw Unlisted($"lists a test case of no name, and no test-case filter chooses it alone. Give it a name");
         }
 
-        var ties = new Ties();
-        var spelled = cases.Select(test => test.Name).Distinct(StringComparer.Ordinal).ToList();
+        // A filter is a wildcard pattern matched without regard to case: whatever else a name given as one would run is tied
+        // to it, so the two are never dealt apart and the shard that runs one runs exactly what it was dealt; a name no filter
+        // of it chooses alone is given by its place, the test's number among those listed, which doctest's range reads.
+        var (placed, tied) = Chosen([.. cases.Select(test => test.Name).Distinct(StringComparer.Ordinal)], words.Gives(CaseSensitive), tests.Platform == PlatformNames.Windows);
+        var together = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        // A filter is a wildcard pattern matched without regard to case: whatever else it would run is tied to it, so the
-        // two are never dealt apart and the shard that runs one runs exactly what it was dealt.
-        foreach (var (pattern, other) in Chosen(spelled, words.Gives(CaseSensitive)))
+        foreach (var alike in tied)
         {
-            ties.Tie(pattern, other);
+            foreach (var name in alike)
+            {
+                together[name] = alike[0];
+            }
         }
 
-        var groups = spelled.GroupBy(ties.Of, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Order(StringComparer.Ordinal).ToList(), StringComparer.Ordinal);
-
-        var units = cases.GroupBy(test => test.Name, StringComparer.Ordinal)
-            .Select(same => (Unit: new TestUnit(same.Key, [.. same.Select(test => new ListedTest(test.Name, Quoted(test.Name)))])
+        var units = cases.Select((test, at) => (test.Name, test.Suite, Place: at + 1))
+            .GroupBy(test => test.Name, StringComparer.Ordinal)
+            .Select(same => (Unit: new TestUnit(same.Key, [.. same.Select(test => new ListedTest(test.Name, placed.Contains(test.Name) ? $"{Placed}{test.Place.ToString(CultureInfo.InvariantCulture)}" : Quoted(test.Name)))])
             {
-                Together = groups[ties.Of(same.Key)] is { Count: > 1 } tied ? tied[0] : null,
+                Together = together.GetValueOrDefault(same.Key),
             }, Suites: string.Join(Suites, same.Select(test => test.Suite).Distinct(StringComparer.Ordinal))))
             .ToList();
 
@@ -278,6 +294,10 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The units given by their names are in as few runs as their names fit; those given by their places are in a run for
+    /// each range of places among them, which runs exactly those.
+    /// </remarks>
     public IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> units, Func<ShardRun> next)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -285,13 +305,40 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions
         ArgumentNullException.ThrowIfNull(next);
         ArgumentOutOfRangeException.ThrowIfZero(units.Count);
 
-        return GivenText.Runs(
-            Runner,
-            units,
-            unit => unit.Tests[0].Given,
-            GivenText.RoomOf(tests.Command),
-            names => Reported(tests, next(), string.Join(',', names)),
-            name => GivenText.LengthWithin($"{name},"));
+        var named = units.Where(unit => !IsPlaced(unit)).ToList();
+        var runs = new List<ShardRun>();
+
+        if (named.Count > 0)
+        {
+            runs.AddRange(GivenText.Runs(
+                Runner,
+                named,
+                unit => unit.Tests[0].Given,
+                GivenText.RoomOf(tests.Command),
+                names => Reported(tests, next(), [$"--{Filter}={string.Join(',', names)}"], Filter),
+                name => GivenText.LengthWithin($"{name},")));
+        }
+
+        var places = units.Where(IsPlaced)
+            .SelectMany(unit => unit.Tests.Select(test => int.Parse(test.Given.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture)))
+            .Order()
+            .ToList();
+
+        for (var at = 0; at < places.Count;)
+        {
+            var (first, last) = (places[at], places[at]);
+
+            while (++at < places.Count && places[at] == last + 1)
+            {
+                last = places[at];
+            }
+
+            runs.Add(Reported(tests, next(), [$"--first={first.ToString(CultureInfo.InvariantCulture)}", $"--last={last.ToString(CultureInfo.InvariantCulture)}"]));
+        }
+
+        return runs;
+
+        static bool IsPlaced(TestUnit unit) => unit.Tests[0].Given.StartsWith(Placed);
     }
 
     /// <inheritdoc/>
@@ -348,83 +395,38 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions
     }
 
     /// <summary>
-    /// Each pair of <paramref name="names"/> one of which, given to doctest's filter as a unit is given, would run the other
-    /// too: those read alike, and each that a name holding a wildcard matches (<see cref="Wildcmp"/>). A name is read as doctest
-    /// reads a name and a filter, by the bytes of its UTF-8 with the case of each ASCII letter folded unless
-    /// <paramref name="caseSensitive"/> (<c>tolower</c> in the C locale, <c>detail::wildcmp</c>). Names read alike are found by
-    /// one table of them; a name with a wildcard is matched against the names in order of their length and then their bytes
-    /// that begin as it does before its first wildcard and are of a length it can match - its own where it holds no
-    /// <c>*</c>, any as long as what it holds besides its stars where it does - each such run found by a search of that order:
-    /// never every name against every other.
+    /// How each of <paramref name="names"/> is given doctest's filter, where a name is a pattern of it. One without a wildcard
+    /// chooses the names read alike with it - as doctest reads a name and a filter, by the bytes of its UTF-8 with the case of
+    /// each ASCII letter folded unless <paramref name="caseSensitive"/> (<c>tolower</c> in the C locale, <c>detail::wildcmp</c>) -
+    /// which are tied, found by one table of them. One with a wildcard is given by its name where it can match no other
+    /// (<see cref="Spelled.Alone"/>), tied as any is; every other is given by its places, and so is a name beyond ASCII on a
+    /// Windows leg, whose program reads its command line in the system's code page. No name is matched against another.
     /// </summary>
     /// <param name="names">The listed names, each once.</param>
     /// <param name="caseSensitive">Whether <c>--case-sensitive</c> is given.</param>
-    internal static IEnumerable<(string Pattern, string Other)> Chosen(IReadOnlyList<string> names, bool caseSensitive)
+    /// <param name="windows">Whether the leg is a Windows one.</param>
+    /// <returns>The names given by their places; and those given by their names that are read alike, two or more each in their ordinal order.</returns>
+    internal static (IReadOnlySet<string> Placed, IReadOnlyList<IReadOnlyList<string>> Tied) Chosen(IReadOnlyList<string> names, bool caseSensitive, bool windows)
     {
         ArgumentNullException.ThrowIfNull(names);
 
-        var named = names.ToLookup(name => Read(name, caseSensitive), StringComparer.Ordinal);
+        var spelled = new Spelled(names, caseSensitive);
+        var placed = new HashSet<string>(StringComparer.Ordinal);
+        var tied = new List<IReadOnlyList<string>>();
 
-        foreach (var alike in named)
+        foreach (var alike in spelled.Keys)
         {
-            foreach (var other in alike.Skip(1))
+            if ((windows && alike.Key.AsSpan().ContainsAnyExceptInRange((char)0, (char)0x7F)) || !spelled.Alone(alike.Key))
             {
-                yield return (alike.First(), other);
+                placed.UnionWith(alike);
+            }
+            else if (alike.Count() > 1)
+            {
+                tied.Add([.. alike.Order(StringComparer.Ordinal)]);
             }
         }
 
-        var keys = named.Select(alike => alike.Key).OrderBy(key => key.Length).ThenBy(key => key, StringComparer.Ordinal).ToArray();
-        var blocks = new SortedDictionary<int, (int Start, int End)>();
-
-        for (var at = 0; at < keys.Length; at++)
-        {
-            blocks[keys[at].Length] = blocks.TryGetValue(keys[at].Length, out var block) ? (block.Start, at + 1) : (at, at + 1);
-        }
-
-        foreach (var pattern in keys.Where(key => key.AsSpan().IndexOfAny('*', '?') >= 0))
-        {
-            var prefix = pattern[..pattern.AsSpan().IndexOfAny('*', '?')];
-            var stars = pattern.AsSpan().Count('*');
-            var least = pattern.Length - stars;
-
-            foreach (var (length, block) in blocks)
-            {
-                if (stars == 0 ? length != pattern.Length : length < least)
-                {
-                    continue;
-                }
-
-                for (var at = Lower(keys, block.Start, block.End, prefix); at < block.End && keys[at].StartsWith(prefix, StringComparison.Ordinal); at++)
-                {
-                    Work.Step();
-
-                    if (!ReferenceEquals(keys[at], pattern) && Wildcmp(keys[at], pattern))
-                    {
-                        yield return (named[pattern].First(), named[keys[at]].First());
-                    }
-                }
-            }
-        }
-
-        // The first of the keys from start to end, in their order, that is not before the prefix.
-        static int Lower(string[] keys, int start, int end, string prefix)
-        {
-            while (start < end)
-            {
-                var middle = start + ((end - start) / 2);
-
-                if (string.CompareOrdinal(keys[middle], prefix) < 0)
-                {
-                    start = middle + 1;
-                }
-                else
-                {
-                    end = middle;
-                }
-            }
-
-            return start;
-        }
+        return (placed, tied);
     }
 
     /// <summary>A name as doctest reads it: a character a byte of its UTF-8, an ASCII letter in lower case unless <paramref name="caseSensitive"/>.</summary>
@@ -445,50 +447,15 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions
         });
     }
 
-    /// <summary>
-    /// Whether <paramref name="name"/> is matched by doctest's filter <paramref name="pattern"/>, both read as doctest reads them
-    /// (<see cref="Read"/>): <c>*</c> any run of bytes, <c>?</c> one, the rest itself (<c>detail::wildcmp</c>), read in two passes
-    /// that each move forward only.
-    /// </summary>
-    /// <param name="name">The test case's name, read.</param>
-    /// <param name="pattern">The filter, read.</param>
-    private static bool Wildcmp(string name, string pattern)
+    /// <summary><paramref name="text"/> read from its end to its start.</summary>
+    /// <param name="text">The text.</param>
+    private static string Backwards(string text) => string.Create(text.Length, text, static (backwards, given) =>
     {
-        var at = 0;
-        var wild = 0;
-        var star = -1;
-        var resume = 0;
-
-        while (at < name.Length)
+        for (var at = 0; at < given.Length; at++)
         {
-            if (wild < pattern.Length && (pattern[wild] == '?' || pattern[wild] == name[at]))
-            {
-                at++;
-                wild++;
-            }
-            else if (wild < pattern.Length && pattern[wild] == '*')
-            {
-                star = wild++;
-                resume = at;
-            }
-            else if (star >= 0)
-            {
-                wild = star + 1;
-                at = ++resume;
-            }
-            else
-            {
-                return false;
-            }
+            backwards[at] = given[given.Length - 1 - at];
         }
-
-        while (wild < pattern.Length && pattern[wild] == '*')
-        {
-            wild++;
-        }
-
-        return wild == pattern.Length;
-    }
+    });
 
     /// <summary>
     /// Whether <paramref name="argument"/> gives an option only doctest's programs take: any with its <c>dt-</c> prefix, a filter
@@ -524,18 +491,22 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions
         return Whole.GetValueOrDefault(name, name);
     }
 
-    /// <summary><paramref name="run"/>, of what <paramref name="chosen"/> chooses, with its XML report below its own results directory in place of any output its command names.</summary>
+    /// <summary>
+    /// <paramref name="run"/>, of what <paramref name="chosen"/> chooses, with its XML report below its own results directory in
+    /// place of any output its command names.
+    /// </summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="run">The run, made as any is.</param>
-    /// <param name="chosen">The names, escaped, joined as the filter takes them.</param>
-    private static ShardRun Reported(SplitTests tests, ShardRun run, string chosen)
+    /// <param name="chosen">The options that choose its tests: a filter of their names, or the range of their places.</param>
+    /// <param name="replaced">The option of the command's that <paramref name="chosen"/> takes the place of, if any.</param>
+    private static ShardRun Reported(SplitTests tests, ShardRun run, IReadOnlyList<string> chosen, params string[] replaced)
     {
         var words = Options.Read(run.Command.Arguments);
         var report = Path.Combine(run.Results, ReportName);
 
         return run with
         {
-            Command = run.Command with { Arguments = words.With([$"--{Filter}={chosen}", Timed, "--reporters=xml", $"--out={report}"], null, Filter, Reporters, Out) },
+            Command = run.Command with { Arguments = words.With([.. chosen, Timed, "--reporters=xml", $"--out={report}"], null, [.. replaced, Reporters, Out]) },
             Report = ShardReports.At(tests, report),
         };
     }
@@ -557,5 +528,123 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions
         }
 
         return quoted.ToString();
+    }
+
+    /// <summary>
+    /// A listing's names as doctest's filter reads them (<see cref="Read"/>): each such key with the names read as it, and
+    /// the keys in one tree of their characters and in one of them read backwards, where each place counts the keys below
+    /// it - how many begin, or end, with any text, and how many of each length do. Built and asked in steps linear in the
+    /// names.
+    /// </summary>
+    private sealed class Spelled
+    {
+        private readonly Tree _forward = new();
+        private readonly Tree _backward = new();
+
+        /// <summary>Reads <paramref name="names"/>.</summary>
+        /// <param name="names">The listed names, each once.</param>
+        /// <param name="caseSensitive">Whether <c>--case-sensitive</c> is given.</param>
+        public Spelled(IReadOnlyList<string> names, bool caseSensitive)
+        {
+            Keys = names.ToLookup(name => Read(name, caseSensitive), StringComparer.Ordinal);
+
+            foreach (var alike in Keys)
+            {
+                _forward.Add(alike.Key);
+                _backward.Add(Backwards(alike.Key));
+            }
+        }
+
+        /// <summary>Each key, with the names read as it.</summary>
+        public ILookup<string, string> Keys { get; }
+
+        /// <summary>
+        /// Whether <paramref name="key"/>, as a filter, matches no other key: it holds no wildcard; or no other key begins as it
+        /// does before its first wildcard, or none ends as it does after its last, as every key it matches must - of its own
+        /// length where it holds no <c>*</c>, a <c>?</c> one character.
+        /// </summary>
+        /// <param name="key">One of the keys.</param>
+        public bool Alone(string key)
+        {
+            var first = key.AsSpan().IndexOfAny('*', '?');
+
+            if (first < 0)
+            {
+                return true;
+            }
+
+            int? length = key.AsSpan().Contains('*') ? null : key.Length;
+
+            return _forward.Count(key.AsSpan(0, first), length) == 1
+                || _backward.Count(Backwards(key[(key.AsSpan().LastIndexOfAny('*', '?') + 1)..]), length) == 1;
+        }
+    }
+
+    /// <summary>Keys in a tree of their characters, each place counting the keys below it, and those of each length.</summary>
+    private sealed class Tree
+    {
+        /// <summary>The place each character leads to from a place; the root is 0.</summary>
+        private readonly Dictionary<(int Place, char Next), int> _next = [];
+
+        /// <summary>How many keys are below each place, itself among them.</summary>
+        private readonly List<int> _below = [0];
+
+        /// <summary>How many keys of each length are below a place.</summary>
+        private readonly Dictionary<(int Place, int Length), int> _ofLength = [];
+
+        /// <summary>Adds <paramref name="key"/>, in a step for each of its characters.</summary>
+        /// <param name="key">The key.</param>
+        public void Add(string key)
+        {
+            var place = 0;
+
+            Held(place, key.Length);
+
+            foreach (var next in key)
+            {
+                Work.Step();
+
+                if (!_next.TryGetValue((place, next), out var child))
+                {
+                    child = _below.Count;
+                    _next[(place, next)] = child;
+                    _below.Add(0);
+                }
+
+                place = child;
+                Held(place, key.Length);
+            }
+        }
+
+        /// <summary>How many keys begin with <paramref name="start"/>, of the length <paramref name="length"/> says where it says one; in a step for each of its characters.</summary>
+        /// <param name="start">What they begin with.</param>
+        /// <param name="length">Their length, where only those of one are counted.</param>
+        public int Count(ReadOnlySpan<char> start, int? length)
+        {
+            var place = 0;
+
+            foreach (var next in start)
+            {
+                Work.Step();
+
+                if (!_next.TryGetValue((place, next), out var child))
+                {
+                    return 0;
+                }
+
+                place = child;
+            }
+
+            return length is { } of ? _ofLength.GetValueOrDefault((place, of)) : _below[place];
+        }
+
+        /// <summary>Counts a key of <paramref name="length"/> below <paramref name="place"/>.</summary>
+        /// <param name="place">The place.</param>
+        /// <param name="length">The key's length.</param>
+        private void Held(int place, int length)
+        {
+            _below[place]++;
+            _ofLength[(place, length)] = _ofLength.GetValueOrDefault((place, length)) + 1;
+        }
     }
 }

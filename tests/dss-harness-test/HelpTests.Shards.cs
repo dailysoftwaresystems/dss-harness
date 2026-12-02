@@ -79,6 +79,9 @@ public sealed partial class HelpTests
                 + "its own, read back from the report of the junit reporter as of the one spec it was given. A pattern computed, or holding [ ] ( ) "
                 + "or !, is refused, as are --component and --project.",
             "doctest's filter is a wildcard matched byte by byte, the case of ASCII letters aside,",
+            "A name with a '*' or '?' that another name could match is given by its place among the tests listed, by --first and --last beside "
+                + "the command's own filters, as is a name beyond ASCII on Windows, whose programs read their command line in the system's code "
+                + "page; every other by its name.",
             "--quiet, with which it writes none, is refused.",
             "Its listing lists every test whatever the command's own --run_test chooses, so one is refused, and so is --result_code=no, with "
                 + "which it passes whatever its tests came to. No report of its says what a test took: its tests are dealt by how many they are.",

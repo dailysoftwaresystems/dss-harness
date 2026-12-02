@@ -1,3 +1,4 @@
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -117,35 +118,101 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
         => Assert.Equal(problem, _strategy.Problem(Tests(command)));
 
     /// <summary>
-    /// The pairs of names one of which doctest's filter would run beside the other are read as doctest reads both, a byte of
-    /// UTF-8 at a time with the case of ASCII letters folded: names alike so; and each a name with a wildcard matches, a
-    /// <c>?</c> one byte - so <c>a??</c> matches <c>aé</c>, of three bytes - among the names that begin as it does and are of a
-    /// length it can match. Given <c>--case-sensitive</c>, names that differ in case are none.
+    /// How each name is given doctest's filter is read as doctest reads a name and a filter, a byte of UTF-8 at a time with
+    /// the case of ASCII letters folded. Names alike so are tied. A name with a wildcard is given by its name where no other
+    /// can match it: none other of its length begins as it does before its first wildcard - <c>b?</c>, of two bytes, beside
+    /// <c>bcd</c> - or none ends as it does after its last - <c>with * stars? and</c>, beside <c>with a</c>. Every other is
+    /// given by its place, and so are the names read alike with it: <c>a??</c>, which matches <c>aé</c> of three bytes;
+    /// <c>a*</c>; <c>is empty?</c>, which matches <c>is empty!</c>. Given <c>--case-sensitive</c>, names that differ in case
+    /// are none; on a Windows leg a name beyond ASCII is given by its place.
     /// </summary>
     [Fact]
-    public void The_names_a_filter_would_run_together_are_read_as_doctest_reads_them()
+    public void How_a_name_is_given_is_read_as_doctest_reads_its_filter()
     {
-        Assert.Equal(
-            [("adds", "Adds"), ("a*", "a??"), ("a*", "abc"), ("a*", "aé"), ("a*", "adds"), ("a??", "abc"), ("a??", "aé")],
-            DoctestShards.Chosen(["adds", "Adds", "a??", "aé", "abc", "a*", "b?"], caseSensitive: false));
-        Assert.Empty(DoctestShards.Chosen(["adds", "Adds"], caseSensitive: true));
+        var (placed, tied) = DoctestShards.Chosen(
+            ["adds", "Adds", "a??", "aé", "a*", "b?", "bcd", "is empty?", "Is Empty?", "is empty!", "with * stars? and", "with a"],
+            caseSensitive: false,
+            windows: false);
+        var (sensitive, apart) = DoctestShards.Chosen(["adds", "Adds"], caseSensitive: true, windows: false);
+        var (beyond, alike) = DoctestShards.Chosen(["café ✓", "adds", "Adds"], caseSensitive: false, windows: true);
+
+        Assert.Equal(["Is Empty?", "a*", "a??", "is empty?"], placed.Order(StringComparer.Ordinal));
+        Assert.Equal(["Adds", "adds"], Assert.Single(tied));
+        Assert.Empty(sensitive);
+        Assert.Empty(apart);
+        Assert.Equal(["café ✓"], beyond);
+        Assert.Equal(["Adds", "adds"], Assert.Single(alike));
     }
 
     /// <summary>
-    /// The ties of a listing are found in steps linear in its names: by one table of them, and a name with a wildcard among
-    /// the names that begin as it does - never every name against every other.
+    /// How a listing's names are given is found in steps linear in its names - a family of wildcard names that begin and end
+    /// alike and are of one length among them - for no name is ever matched against another.
     /// </summary>
     [Fact]
-    public void The_ties_of_a_listing_are_found_in_linear_work()
+    public void How_a_listings_names_are_given_is_found_in_linear_work()
         => LinearWork.Holds(
             size =>
             {
-                IReadOnlyList<string> names = [.. Enumerable.Range(0, size).SelectMany(at => new[] { $"case {at}", $"Case {at}", $"does {at} work?" })];
+                IReadOnlyList<string> names = [.. Enumerable.Range(0, size).SelectMany(at => new[] { $"case {at}", $"Case {at}", $"does {at} work?", $"t?{at}?" })];
 
-                return () => _ = DoctestShards.Chosen(names, caseSensitive: false).Count();
+                return () => _ = DoctestShards.Chosen(names, caseSensitive: false, windows: false);
             },
             200,
-            "doctest's ties");
+            "how doctest's names are given");
+
+    /// <summary>
+    /// A test whose name no filter chooses alone is given by its place among the tests the listing names, in their order:
+    /// each range of a shard's places a run of doctest's <c>--first</c> and <c>--last</c>, with every filter of the command's
+    /// own, for the places are numbers among the tests those choose. Names read alike given so are tied to nothing, and the
+    /// shard's other tests are given by their names, in a run of their own.
+    /// </summary>
+    [Fact]
+    public async Task A_test_no_filter_chooses_alone_is_given_by_its_place()
+    {
+        const string Listed = "<doctest binary=\"units\">"
+            + "<TestCase name=\"is empty?\" testsuite=\"\" filename=\"units.cpp\" line=\"1\"/>"
+            + "<TestCase name=\"a?c\" testsuite=\"\" filename=\"units.cpp\" line=\"2\"/>"
+            + "<TestCase name=\"is empty!\" testsuite=\"\" filename=\"units.cpp\" line=\"3\"/>"
+            + "<TestCase name=\"abc\" testsuite=\"\" filename=\"units.cpp\" line=\"4\"/>"
+            + "<TestCase name=\"a?c\" testsuite=\"other\" filename=\"units.cpp\" line=\"5\"/>"
+            + "<TestCase name=\"Is Empty?\" testsuite=\"\" filename=\"units.cpp\" line=\"6\"/>"
+            + "</doctest>";
+        var tests = Tests("units|--test-case=*|--no-colors", Writing([], Listed));
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+        var runs = _strategy.Give(tests, listing, listing.Units, Shards.Next(tests));
+
+        Assert.Equal(["is empty?", "a?c", "is empty!", "abc", "Is Empty?"], listing.Units.Select(unit => unit.Name));
+        Assert.All(listing.Units, unit => Assert.Null(unit.Together));
+        Assert.Equal(
+            [
+                $"units --no-colors --test-case=is empty!,abc --duration=true --reporters=xml --out={runs[0].Report}",
+                $"units --test-case=* --no-colors --first=1 --last=2 --duration=true --reporters=xml --out={runs[1].Report}",
+                $"units --test-case=* --no-colors --first=5 --last=6 --duration=true --reporters=xml --out={runs[2].Report}",
+            ],
+            runs.Select(run => Line(run.Command)));
+        Assert.Equal([.. runs.Select(run => Path.Combine(run.Results, DoctestShards.ReportName))], runs.Select(run => run.Report));
+    }
+
+    /// <summary>
+    /// On a Windows leg, where a program reads its command line in the system's code page, a name beyond ASCII is given by its
+    /// place; on any other, by its name.
+    /// </summary>
+    [Fact]
+    public async Task On_a_Windows_leg_a_name_beyond_ASCII_is_given_by_its_place()
+    {
+        var linux = Tests("units", Writing([], ShardFixtures.Text("doctest", "list.xml")));
+        var windows = linux with { Platform = PlatformNames.Windows };
+        var cancel = TestContext.Current.CancellationToken;
+
+        Assert.Equal(
+            ["units --test-case=fails --duration=true --reporters=xml --out={report}", "units --first=23 --last=23 --duration=true --reporters=xml --out={report}"],
+            Given(windows, await _strategy.ListAsync(windows, cancel)));
+        Assert.Equal(["units --test-case=fails,café ✓ --duration=true --reporters=xml --out={report}"], Given(linux, await _strategy.ListAsync(linux, cancel)));
+
+        IEnumerable<string> Given(SplitTests tests, TestListing listing)
+            => _strategy.Give(tests, listing, [.. listing.Units.Where(unit => unit.Name is "fails" or "café ✓")], Shards.Next(tests))
+                .Select(run => Line(run.Command).Replace(run.Report!, "{report}", StringComparison.Ordinal));
+    }
 
     /// <summary>A listing that names no test case, or that doctest does not write, is refused and no test is read as none.</summary>
     [Fact]
