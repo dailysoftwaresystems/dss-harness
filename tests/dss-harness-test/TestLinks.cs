@@ -50,6 +50,31 @@ internal static class TestLinks
         }
     }
 
+    /// <summary>
+    /// Makes <paramref name="link"/> the file <paramref name="target"/> as well, nothing of it written: a hard link where both
+    /// are on one volume, else a symbolic link where the system lets this user make one, else a copy. Removing the link
+    /// removes nothing of the file.
+    /// </summary>
+    /// <param name="link">Where the link goes.</param>
+    /// <param name="target">The file it is.</param>
+    public static void FileLink(string link, string target)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        ArgumentNullException.ThrowIfNull(target);
+
+        if (OperatingSystem.IsWindows()
+            ? CreateHardLinkW(link, target, IntPtr.Zero)
+            : HardLink([.. Encoding.UTF8.GetBytes(target), 0], [.. Encoding.UTF8.GetBytes(link), 0]) == 0)
+        {
+            return;
+        }
+
+        if (!Try(() => File.CreateSymbolicLink(link, target)))
+        {
+            File.Copy(target, link);
+        }
+    }
+
     /// <summary>Removes <paramref name="link"/>, one that <see cref="DirectoryLink"/> made, and nothing of what it leads to.</summary>
     /// <param name="link">The link.</param>
     public static void RemoveDirectoryLink(string link)
@@ -351,6 +376,15 @@ internal static class TestLinks
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool MoveFileW(string existing, string newName);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string newName, string existing, IntPtr security);
+
+    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int HardLink(byte[] existing, byte[] link);
 
     [DllImport("libc", EntryPoint = "symlink", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]

@@ -1688,7 +1688,11 @@ public sealed partial class TestServiceTests
     /// Where a response file the args name asks for xUnit v3's own report - before <c>--</c>, as dotnet reads one, or after
     /// it, as each application does: a line each, trimmed, none that is blank or starts with a <c>#</c> - the test applications
     /// run one at a time too, and a file that gives one at a time already keeps its own words. A file that is not there
-    /// gives nothing: dotnet refuses it before any test runs.
+    /// gives nothing: dotnet refuses it before any test runs. Before dotnet's own arguments end, a file is read as dotnet
+    /// reads one, a file a line names in turn, and a -- among its lines ends its own there, so the one at a time lands before
+    /// the file; after them, as each application reads one - the words of each line, a double quote holding white space in
+    /// one and left out, the option in any spelling it reads, a file a word names in turn - and a file it refuses, one that
+    /// names itself or holds a quote it does not close, asks nothing.
     /// </summary>
     /// <param name="args">The invocation's args.</param>
     /// <param name="held">What <c>a.rsp</c>, at the tree's root, holds.</param>
@@ -1699,6 +1703,14 @@ public sealed partial class TestServiceTests
     [InlineData(new[] { "test", "@a.rsp" }, "--max-parallel-test-modules\n1\n--report-xunit-trx\n", new[] { "test", "@a.rsp" })]
     [InlineData(new[] { "test", "@a.rsp" }, "--max-parallel-test-modules\n# 4\n1\n--report-xunit-trx\n", new[] { "test", "@a.rsp" })]
     [InlineData(new[] { "test", "@b.rsp" }, "--report-xunit-trx\n", new[] { "test", "@b.rsp" })]
+    [InlineData(new[] { "test", "--", "@a.rsp" }, "--no-progress --report-xunit-trx\n", new[] { "test", "--max-parallel-test-modules", "1", "--", "@a.rsp" })]
+    [InlineData(new[] { "test", "--", "@a.rsp" }, "\"--report-xunit-trx\"\n", new[] { "test", "--max-parallel-test-modules", "1", "--", "@a.rsp" })]
+    [InlineData(new[] { "test", "--", "@a.rsp" }, "-Report-Xunit-Trx\n", new[] { "test", "--max-parallel-test-modules", "1", "--", "@a.rsp" })]
+    [InlineData(new[] { "test", "--", "@a.rsp" }, "--no-progress @c.rsp\n", new[] { "test", "--max-parallel-test-modules", "1", "--", "@a.rsp" })]
+    [InlineData(new[] { "test", "@a.rsp" }, "@c.rsp\n", new[] { "test", "@a.rsp", "--max-parallel-test-modules", "1" })]
+    [InlineData(new[] { "test", "@a.rsp" }, "--\n--report-xunit-trx\n", new[] { "test", "--max-parallel-test-modules", "1", "@a.rsp" })]
+    [InlineData(new[] { "test", "--", "@a.rsp" }, "@a.rsp\n--report-xunit-trx\n", new[] { "test", "--", "@a.rsp" })]
+    [InlineData(new[] { "test", "--", "@a.rsp" }, "\"--report-xunit-trx\n", new[] { "test", "--", "@a.rsp" })]
     public async Task ADotnetTestWhoseResponseFileAsksForXunitsReport_RunsItsApplicationsOneAtATime(string[] args, string held, string[] started)
     {
         using var temp = new TempDirectory();
@@ -1707,6 +1719,7 @@ public sealed partial class TestServiceTests
         temp.WriteFile(Fixture, "fixture");
         temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
         temp.WriteFile("a.rsp", held);
+        temp.WriteFile("c.rsp", "--report-xunit-trx\n");
 
         var runner = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
         var result = await Service(factory, runner).RunAsync(
@@ -1745,21 +1758,24 @@ public sealed partial class TestServiceTests
 
     /// <summary>
     /// Where a variable the test applications start with turns xUnit v3's own report on - by its name in any case, each
-    /// <c>__</c> a <c>:</c>, as the platform reads its variables as its configuration: the invocation's, or what its host gives
-    /// the leg - they run one at a time too; one that turns it off, or names no option of that configuration, asks nothing.
+    /// <c>__</c> a <c>:</c>, as the platform reads its variables as its configuration: the invocation's, what its host gives
+    /// the leg, or what the process that starts them inherits from the harness's own, as a shell's or a CI job's - they run
+    /// one at a time too; one that turns it off, or names no option of that configuration, asks nothing.
     /// </summary>
     /// <param name="name">The variable's name.</param>
     /// <param name="value">What it holds.</param>
-    /// <param name="host">Whether the leg's host gives it, rather than the invocation.</param>
+    /// <param name="from">What gives it: the invocation, the leg's host, or what the process inherits.</param>
     /// <param name="oneAtATime">Whether the applications run one at a time.</param>
     [Theory]
-    [InlineData("commandLineOptions__report-xunit-trx", "true", false, true)]
-    [InlineData("CommandLineOptions__Report-Xunit-Html", "on", true, true)]
-    [InlineData("commandLineOptions__report-xunit-trx-filename__0", "r.trx", false, true)]
-    [InlineData("commandLineOptions__report-xunit-trx", "false", false, false)]
-    [InlineData("commandLineOptions_report-xunit-trx", "true", false, false)]
-    [InlineData("xunit__report-xunit-trx", "true", true, false)]
-    public async Task ADotnetTestWhoseVariablesAskForXunitsReport_RunsItsApplicationsOneAtATime(string name, string value, bool host, bool oneAtATime)
+    [InlineData("commandLineOptions__report-xunit-trx", "true", "invocation", true)]
+    [InlineData("CommandLineOptions__Report-Xunit-Html", "on", "host", true)]
+    [InlineData("commandLineOptions__report-xunit-trx-filename__0", "r.trx", "invocation", true)]
+    [InlineData("commandLineOptions__report-xunit-trx", "false", "invocation", false)]
+    [InlineData("commandLineOptions_report-xunit-trx", "true", "invocation", false)]
+    [InlineData("xunit__report-xunit-trx", "true", "host", false)]
+    [InlineData("commandLineOptions__report-xunit-trx", "true", "inherited", true)]
+    [InlineData("commandLineOptions__report-xunit-trx", "false", "inherited", false)]
+    public async Task ADotnetTestWhoseVariablesAskForXunitsReport_RunsItsApplicationsOneAtATime(string name, string value, string from, bool oneAtATime)
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
@@ -1767,11 +1783,16 @@ public sealed partial class TestServiceTests
         temp.WriteFile(Fixture, "fixture");
         temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
 
-        var runner = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
-        var request = Request(temp, new TestInvocation { Runner = "dotnet", Args = ["test"], Env = host ? null : new() { [name] = value }, SuccessPattern = "tests passed" });
+        var runner = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed")
+        {
+            Inherited = from == "inherited" ? new Dictionary<string, string?> { [name] = value } : null,
+        };
+        var request = Request(
+            temp,
+            new TestInvocation { Runner = "dotnet", Args = ["test"], Env = from == "invocation" ? new() { [name] = value } : null, SuccessPattern = "tests passed" });
         var result = await Service(factory, runner).RunAsync(
             Config(),
-            host ? request with { HostEnvironment = new Dictionary<string, string> { [name] = value } } : request,
+            from == "host" ? request with { HostEnvironment = new Dictionary<string, string> { [name] = value } } : request,
             TestContext.Current.CancellationToken);
 
         Assert.Equal(oneAtATime ? ["test", "--max-parallel-test-modules", "1"] : ["test"], runner.Started!.Arguments);
@@ -1781,7 +1802,7 @@ public sealed partial class TestServiceTests
     /// <summary>
     /// What dotnet test's own arguments give before any test starts is read before the build, as the rest of them is: a
     /// property they give MSBuild that hands the applications their arguments - TestingPlatformCommandLineArguments,
-    /// StartArguments or RunArguments, in any spelling of the option and any case of the property, beside others - word by
+    /// StartArguments or RunArguments, in any spelling the SDK gives the option and any case of the property, beside others - word by
     /// word, a quote around one left out; and a variable they give the applications with -e, over the leg's own. Where one
     /// asks for xUnit v3's own report, they run one at a time - first, so the targets file, which reads MSBuild's final
     /// values as each project's tests start, finds them so and refuses nothing; where none does, as they are.
@@ -1797,6 +1818,9 @@ public sealed partial class TestServiceTests
     [InlineData(new[] { "-p:Other=--report-xunit-trx" }, false, false)]
     [InlineData(new[] { "-e", "commandLineOptions__report-xunit-trx=true" }, false, true)]
     [InlineData(new[] { "-e:commandLineOptions__report-xunit-trx=false" }, true, false)]
+    [InlineData(new[] { "--p:TestingPlatformCommandLineArguments=--report-xunit-trx" }, false, true)]
+    [InlineData(new[] { "-p:TestingPlatformCommandLineArguments=-Report-Xunit-Trx" }, false, true)]
+    [InlineData(new[] { "-p:TestingPlatformCommandLineArguments=---report-xunit-trx" }, false, false)]
     public async Task WhatDotnetTestsOwnArgumentsHandTheApplications_AskingForXunitsReport_RunsThemOneAtATime(string[] given, bool environmentAsks, bool oneAtATime)
     {
         using var temp = new TempDirectory();
@@ -1852,21 +1876,25 @@ public sealed partial class TestServiceTests
 
     /// <summary>
     /// Where the configuration file of a test application the leg's build made turns xUnit v3's own report on - the one
-    /// beside it, by its options' names in any case, or the one the args name in its place - a run of them whole runs them
-    /// one at a time: MSBuild said which applications the build made, and what each reads beside it is read as the tests are
-    /// started. One that turns the report off asks nothing, nor does one beside no application the build made.
+    /// beside it, by its options' names in any case, or the one the args name in its place, by its option in any spelling the
+    /// platform reads - a run of them whole runs them one at a time: MSBuild said which applications the build made, and what
+    /// each reads beside it is read as the tests are started. One that turns the report off asks nothing, nor does one beside
+    /// no application the build made.
     /// </summary>
     /// <param name="named">The configuration file the args name, at the tree's root; <see langword="null"/> for the one beside <c>U.dll</c>.</param>
     /// <param name="beside">What it is called where it is beside an application, of what the build made.</param>
     /// <param name="held">What it holds.</param>
     /// <param name="oneAtATime">Whether the applications run one at a time.</param>
+    /// <param name="option">How the args spell the option that names the file.</param>
     [Theory]
     [InlineData(null, "U.testconfig.json", """{ "commandLineOptions": { "report-xunit-trx": true } }""", true)]
     [InlineData(null, "U.testconfig.json", """{ "commandLineOptions": { "Report-Xunit-Html": "on" } }""", true)]
     [InlineData(null, "U.testconfig.json", """{ "commandLineOptions": { "report-xunit-trx": false } }""", false)]
     [InlineData(null, "V.testconfig.json", """{ "commandLineOptions": { "report-xunit-trx": true } }""", false)]
     [InlineData("c.json", null, """{ "commandLineOptions": { "report-xunit-trx": true } }""", true)]
-    public async Task ADotnetTestWhoseApplicationsConfigurationAsksForXunitsReport_RunsThemOneAtATime_Whole(string? named, string? beside, string held, bool oneAtATime)
+    [InlineData("c.json", null, """{ "commandLineOptions": { "report-xunit-trx": true } }""", true, "-Config-File")]
+    public async Task ADotnetTestWhoseApplicationsConfigurationAsksForXunitsReport_RunsThemOneAtATime_Whole(
+        string? named, string? beside, string held, bool oneAtATime, string option = "--config-file")
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
@@ -1892,7 +1920,7 @@ public sealed partial class TestServiceTests
                 new TestInvocation
                 {
                     Runner = "dotnet",
-                    Args = ["test", "{buildProject}", "--no-build", "{buildArgs}", .. named is null ? Array.Empty<string>() : ["--", "--config-file", named]],
+                    Args = ["test", "{buildProject}", "--no-build", "{buildArgs}", .. named is null ? Array.Empty<string>() : ["--", option, named]],
                     SuccessPattern = "tests passed",
                 }) with
             {
@@ -1953,8 +1981,8 @@ public sealed partial class TestServiceTests
 
     /// <summary>
     /// A report the leg's tests name one file for, in the results directory every test application its build made is given
-    /// - xUnit v3's or the TRX extension's on Microsoft.Testing.Platform, a logger's LogFileName on VSTest, wherever it is
-    /// asked - which each application writes over the one before it: refused before any test runs where the run's results
+    /// - xUnit v3's or the TRX extension's on Microsoft.Testing.Platform, in any spelling the platform reads, a logger's
+    /// LogFileName on VSTest, wherever it is asked - which each application writes over the one before it: refused before any test runs where the run's results
     /// are read from that file, naming the option, for they would say one application's tests alone; and said on the leg's
     /// line where nothing of the harness reads it. Nothing is said where one application runs, or where they are given no
     /// results directory to share, as each then writes beside its own.
@@ -1972,6 +2000,7 @@ public sealed partial class TestServiceTests
     [InlineData(false, new[] { "--logger", "trx;LogFileName=r.trx", "--results-directory", "{resultsDir}" }, "{resultsDir}/other.xml", new[] { "T.dll", "U.dll" }, "the LogFileName of '--logger'")]
     [InlineData(false, new[] { "--logger", "trx;LogFileName=r.trx" }, "{resultsDir}/*.trx", new[] { "T.dll", "U.dll" }, "")]
     [InlineData(true, new[] { "--results-directory", "{resultsDir}", "--", "--report-xunit-trx", "--report-xunit-trx-filename", "r.trx" }, "{resultsDir}/*.trx", new[] { "T.dll" }, "")]
+    [InlineData(true, new[] { "--results-directory", "{resultsDir}", "--", "--report-xunit-trx", "-Report-Xunit-Trx-Filename", "r.trx" }, "{resultsDir}/*.trx", new[] { "T.dll", "U.dll" }, "'-Report-Xunit-Trx-Filename'")]
     public async Task AReportOfOneFileEachApplicationWritesOver_IsRefusedWhereTheResultsReadIt_AndSaidOnTheLegsLineElsewhere(
         bool platform, string[] args, string? results, string[] made, string said)
     {
@@ -2108,6 +2137,229 @@ public sealed partial class TestServiceTests
         Assert.Equal(
             meets == "said",
             factory.StandardError.ToString().Contains($"{Leg}: {asked}dotnet test ran them side by side, so one of them may be lost. Ask for it in the leg's args", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A report the projects of a leg's tests name one file for in what MSBuild hands their test applications - what a
+    /// property gives, a response file one names - which several of them write, each over the one before it: held after the
+    /// run to the rule a file the leg's args name is held to before it. Where the leg's results are read from that file, the
+    /// tests prove nothing, naming each project, the property and the file; where they are not, it is said on the leg's
+    /// line. The file is placed under the results directory the leg's args give, or else the one each project's own
+    /// arguments give, from where its application starts, or at a whole name - each option in any spelling the platform
+    /// reads; nothing is said where no directory is given,
+    /// nor of one application - each framework a project is built for being one - nor where each names a file of its own.
+    /// What the leg's args give, which the projects leave as they gave it, is said before the run, and never again after it.
+    /// </summary>
+    /// <param name="args">What the invocation's args give after what names the leg's build.</param>
+    /// <param name="results">What its results are read from; none where <see langword="null"/>.</param>
+    /// <param name="handed">Each test application: its project, the file its build made, and what TestingPlatformCommandLineArguments gives it, a '|' between.</param>
+    /// <param name="file">The file several of them write, whole; nothing is said where it is empty.</param>
+    /// <param name="read">Whether the leg's results are read from it: the tests prove nothing; else it is said on the leg's line.</param>
+    [Theory]
+    [InlineData(new[] { "--results-directory", "{resultsDir}" }, "{resultsDir}/*.trx", new[] { "T|T.dll|--report-trx --report-trx-filename=r.trx", "U|U.dll|--report-trx --report-trx-filename=r.trx" }, "{resultsDir}/r.trx", true)]
+    [InlineData(new[] { "--results-directory", "{resultsDir}" }, null, new[] { "T|T.dll|--report-trx --report-trx-filename=r.trx", "U|U.dll|--report-trx --report-trx-filename=r.trx" }, "{resultsDir}/r.trx", false)]
+    [InlineData(new string[0], "{resultsDir}/*.trx", new[] { "T|T.dll|--report-trx --report-trx-filename=r.trx", "U|U.dll|--report-trx --report-trx-filename=r.trx" }, "", false)]
+    [InlineData(new string[0], "{resultsDir}/*.trx", new[] { "T|T.dll|--results-directory=shared --report-trx-filename=r.trx", "U|U.dll|--report-trx-filename=r.trx --results-directory=shared" }, "{tree}/shared/r.trx", false)]
+    [InlineData(new string[0], null, new[] { "T|T.dll|--report-trx-filename={tree}/r.trx", "U|U.dll|--report-trx-filename={tree}/r.trx" }, "{tree}/r.trx", false)]
+    [InlineData(new[] { "--results-directory", "{resultsDir}" }, "{resultsDir}/*.trx", new[] { "T|net8.0/T.dll|--report-trx-filename=r.trx", "T|net10.0/T.dll|--report-trx-filename=r.trx" }, "{resultsDir}/r.trx", true)]
+    [InlineData(new[] { "--results-directory", "{resultsDir}" }, "{resultsDir}/r.trx", new[] { "T|T.dll|@a.rsp", "U|U.dll|--report-trx-filename=r.trx" }, "{resultsDir}/r.trx", true)]
+    [InlineData(new[] { "--results-directory", "{resultsDir}" }, "{resultsDir}/*.trx", new[] { "T|T.dll|--report-trx-filename=t.trx", "U|U.dll|--report-trx-filename=u.trx" }, "", false)]
+    [InlineData(new[] { "--results-directory", "{resultsDir}" }, "{resultsDir}/*.trx", new[] { "T|T.dll|--report-trx-filename=r.trx" }, "", false)]
+    [InlineData(new[] { "--results-directory", "{resultsDir}" }, "{resultsDir}/*.trx", new[] { "T|T.dll|-Report-Trx-Filename=r.trx", "U|U.dll|--report-trx-filename=r.trx" }, "{resultsDir}/r.trx", true)]
+    [InlineData(new string[0], "{resultsDir}/*.trx", new[] { "T|T.dll|-Results-Directory=shared --report-trx-filename=r.trx", "U|U.dll|--report-trx-filename=r.trx --RESULTS-DIRECTORY=shared" }, "{tree}/shared/r.trx", false)]
+    [InlineData(
+        new[] { "--results-directory", "{resultsDir}", "-p:TestingPlatformCommandLineArguments=--report-trx --report-trx-filename r.trx" },
+        null,
+        new[] { "T|T.dll|--report-trx --report-trx-filename=r.trx", "U|U.dll|--report-trx --report-trx-filename=r.trx" },
+        "",
+        false)]
+    public async Task AReportFileTheProjectsHandSeveralApplications_IsHeldAfterTheRun_AsOneTheArgsName(
+        string[] args, string? results, string[] handed, string file, bool read)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var directory = Output(temp);
+        var witness = new MSBuildWitness(factory.FileSystem, temp.Path, directory, Built.Project);
+        var applications = handed
+            .Select(one => one.Split('|'))
+            .Select(one => (Name: one[0], Made: one[1], Options: one[2].Replace("{tree}", temp.Path, StringComparison.Ordinal)))
+            .ToList();
+
+        temp.WriteFile(Fixture, "fixture");
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+
+        var response = temp.WriteFile("a.rsp", "--report-trx-filename\nr.trx\n");
+
+        static string Project(string name) => Path.GetFullPath($"/tree/{name}.csproj");
+
+        static string Framework(string made) => made.StartsWith("net", StringComparison.Ordinal) ? made[..made.IndexOf('/', StringComparison.Ordinal)] : "net10.0";
+
+        // The option a project's arguments name the file by, as they spell it.
+        static string Named(string options) => options.Split(' ').First(word => word.Contains("-filename", StringComparison.OrdinalIgnoreCase)).Split('=')[0];
+
+        witness.BeginBuild();
+
+        foreach (var (name, made, _) in applications)
+        {
+            MSBuildWords.Say(MSBuildWords.In(directory, witness.MadeArgument), Project(name), Output(temp, made), framework: Framework(made));
+        }
+
+        witness.EndBuild();
+
+        var tested = MSBuildWords.In(directory, MSBuildWitness.TestedArgument(Built.Project, "test"));
+        var runner = new ScriptedRunner(
+            () =>
+            {
+                foreach (var (name, made, options) in applications)
+                {
+                    MSBuildWords.Say(
+                        tested,
+                        Project(name),
+                        Output(temp, made),
+                        framework: Framework(made),
+                        platform: "true",
+                        options: options,
+                        @base: temp.Path,
+                        named: options.StartsWith('@') ? FileContentHash.Of(File.ReadAllBytes(response)).ToUpperInvariant() + response : string.Empty);
+                }
+
+                return Task.CompletedTask;
+            },
+            0,
+            "tests passed");
+        var request = Request(
+            temp,
+            new TestInvocation { Runner = "dotnet", Args = ["test", "{buildProject}", "--no-build", "{buildArgs}", .. args], SuccessPattern = "tests passed" },
+            results: results is null ? null : [results]) with
+        {
+            Build = Built,
+        };
+
+        var result = await Service(factory, runner).RunAsync(Config(), request, TestContext.Current.CancellationToken);
+        var whole = file.Length == 0
+            ? string.Empty
+            : Path.GetFullPath(file.Replace("{resultsDir}", ResultsDirectory(temp), StringComparison.Ordinal).Replace("{tree}", temp.Path, StringComparison.Ordinal));
+        IReadOnlyList<string> said =
+        [
+            .. applications
+                .Select(one => one.Options.StartsWith('@')
+                    ? $"'--report-trx-filename' in '{response}', which the TestingPlatformCommandLineArguments of '{Project(one.Name)}' names"
+                    : $"'{Named(one.Options)}' in the TestingPlatformCommandLineArguments of '{Project(one.Name)}'")
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal),
+        ];
+        var each = $"{applications.Count} test applications each wrote their report to '{whole}', as {string.Join(", ", said)} "
+            + $"{(said.Count == 1 ? "names" : "name")} it, over the one before it";
+        var noted = factory.StandardError.ToString();
+
+        Assert.Equal(
+            file.Length > 0 && read
+                ? (LegVerdict.Unwitnessed, $"its tests passed, and prove nothing of this leg: {each}, and the leg's results are read from that file, which says one "
+                    + $"application's tests alone; {DotnetTest.OwnReportFiles}")
+                : (LegVerdict.Passed, string.Empty),
+            (result.Verdict.Verdict, result.Verdict.Detail));
+        Assert.Equal(file.Length > 0 && !read ? 1 : 0, Regex.Count(noted, "each wrote their report to"));
+
+        if (file.Length > 0 && !read)
+        {
+            Assert.Contains($"{Leg}: its {each}: one of them is left there. Leave the file's name out, and each writes one of its own.", noted, StringComparison.Ordinal);
+        }
+
+        // What the leg's args give is said before the run, once.
+        Assert.Equal(args.Any(arg => arg.StartsWith("-p:", StringComparison.Ordinal)) ? 1 : 0, Regex.Count(noted, "each write their report to"));
+    }
+
+    /// <summary>
+    /// What asked test applications side by side for xUnit v3's own report is said of each record as it was met: of a
+    /// record MSBuild refused, what the targets file read, why the leg failed, and nothing of what it could not read, as that
+    /// process ran no test; of a record it refused nothing of, all that asked, the results the leg reads lacking a report.
+    /// </summary>
+    [Fact]
+    public void WhatARecordMSBuildRefusedAsked_IsSaidAsRefusedAlone()
+    {
+        var lost = DotnetTest.Lost([[("'alpha'", true), ("'beta'", false)], [("'gamma'", false)]], ReportsAtOnce.Refused);
+
+        Assert.NotNull(lost);
+        Assert.Contains("'alpha' asks the test applications for xUnit v3's own report", lost, StringComparison.Ordinal);
+        Assert.Contains("MSBuild refused it before any test started", lost, StringComparison.Ordinal);
+        Assert.Contains("; and 'gamma' asks the test applications for xUnit v3's own report", lost, StringComparison.Ordinal);
+        Assert.Contains("dotnet test ran them side by side, so the results the leg reads may lack one", lost, StringComparison.Ordinal);
+        Assert.DoesNotContain("beta", lost, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What a test application of Microsoft.Testing.Platform reads of a response file is the words of each line, as 2.5.1's
+    /// ResponseFileHelper parts them: each line trimmed, none that is blank or starts with a #, white space parting two words
+    /// but where a double quote holds it - a quote that starts a word ending it where it closes, one inside a word only
+    /// keeping white space in it - each quote left out; a line that holds a quote it does not close is refused.
+    /// </summary>
+    /// <param name="held">What the file holds.</param>
+    /// <param name="words">The words it reads; none where <see langword="null"/>: refused.</param>
+    [Theory]
+    [InlineData("  --a  b\t c  \r\n# --d e\n\n--f", new[] { "--a", "b", "c", "--f" })]
+    [InlineData("--name \"a b\" x\"y z\"w", new[] { "--name", "a b", "xy zw" })]
+    [InlineData("\"\" \"a\"b", new[] { "", "a", "b" })]
+    [InlineData("\"--report-xunit-trx\"\r--x", new[] { "--report-xunit-trx", "--x" })]
+    [InlineData("a \"b", null)]
+    public void WhatAnApplicationReadsOfAResponseFile_IsTheWordsOfItsLines(string held, string[]? words)
+    {
+        if (words is null)
+        {
+            Assert.Throws<FormatException>(() => TestingPlatformConfiguration.ResponseFileWords(held));
+        }
+        else
+        {
+            Assert.Equal(words, TestingPlatformConfiguration.ResponseFileWords(held));
+        }
+    }
+
+    /// <summary>
+    /// What a test's results would read of a file to be written there is what they find of it once it is: a plain entry, or
+    /// a directory that holds it, in a case other than the file's names it where the directory's file system finds names in
+    /// any case, and does not where it tells cases apart - one comparison, the file system's, on both sides.
+    /// </summary>
+    /// <param name="entry">What the results name, below the results directory.</param>
+    [Theory]
+    [InlineData("TestResults/Report.trx")]
+    [InlineData("testresults")]
+    [InlineData("TestResults/report.trx")]
+    [InlineData("TestResults/*.trx")]
+    [InlineData("Other/report.trx")]
+    public void WhatResultsWouldRead_IsWhatTheyFindOnceItIsWritten(string entry)
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var paths = new LegPaths(temp.Path, temp.Combine("build"));
+        var file = temp.WriteFile(Path.Combine("TestResults", "report.trx"), "<TestRun />");
+
+        Assert.Equal(
+            DeclaredFiles.Find(fileSystem, [entry], paths, temp.Path, temp.Path, "test.results").Files.Count > 0,
+            DeclaredFiles.Names(fileSystem, [entry], paths, temp.Path, file, "test.results"));
+    }
+
+    /// <summary>
+    /// Where a process of dotnet test has the test applications it starts write their reports is what its own arguments say
+    /// - the last results directory they give before any --, a response file's among them - whole from where it starts;
+    /// nowhere where they give none, or none but an empty one; and a process that lists tests writes no report of a run.
+    /// </summary>
+    /// <param name="arguments">What the process is started with.</param>
+    /// <param name="directory">The directory, from where it starts; none where <see langword="null"/>; no reports at all where '-'.</param>
+    [Theory]
+    [InlineData(new[] { "test", "--results-directory", "r", "--", "--results-directory", "x" }, "r")]
+    [InlineData(new[] { "test", "--results-directory=r", "--results-directory:s" }, "s")]
+    [InlineData(new[] { "test", "@a.rsp" }, "f")]
+    [InlineData(new[] { "test", "--results-directory=" }, null)]
+    [InlineData(new[] { "test" }, null)]
+    [InlineData(new[] { "test", "--list-tests", "--results-directory", "r" }, "-")]
+    public void WhereAProcessHasItsApplicationsWriteTheirReports_IsWhatItsOwnArgumentsSay(string[] arguments, string? directory)
+    {
+        using var temp = new TempDirectory();
+
+        temp.WriteFile("a.rsp", "--results-directory\nf\n");
+
+        Assert.Equal(
+            directory == "-" ? null : new TestReports(directory is null ? null : Path.GetFullPath(directory, temp.Path)),
+            DotnetTest.ReportsOf(new TestCommand("dotnet", arguments, new Dictionary<string, string>()), new HarnessFactory().FileSystem, temp.Path));
     }
 
     /// <summary>
@@ -2389,6 +2641,24 @@ public sealed partial class TestServiceTests
 
         /// <summary>Whether it says nothing more once it has done what it does, until it is stopped.</summary>
         public bool Stalled { get; init; }
+
+        /// <summary>
+        /// What a process it starts inherits beside what it is given, standing in for this process's own variables, which a
+        /// test never sets; nothing more where <see langword="null"/>.
+        /// </summary>
+        public IReadOnlyDictionary<string, string?>? Inherited { get; init; }
+
+        public IReadOnlyDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment)
+        {
+            var given = new Dictionary<string, string?>(Inherited ?? new Dictionary<string, string?>());
+
+            foreach (var (name, value) in environment)
+            {
+                given[name] = value;
+            }
+
+            return ProcessRunner.Sees(given).AsReadOnly();
+        }
 
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {

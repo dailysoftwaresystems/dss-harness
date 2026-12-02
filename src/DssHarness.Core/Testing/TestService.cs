@@ -418,9 +418,20 @@ public sealed class TestService(
         // it is read too as its tests are started - whole, as here, or in shards (DotnetTest.Started).
         var applications = witness?.TestApplications() ?? [];
 
+        // What each shard's strategy reads of the reports in its own results directory, below the leg's: none in a run whole.
+        string? shardReports = null;
+
+        // Whether the leg's results are read from a file, whole: what its results name, and in shards each report a shard's
+        // strategy reads below the leg's results directory.
+        bool Reads(string file)
+            => DeclaredFiles.Names(_fileSystem, invocation.Results ?? [], paths, paths.ResultsDirectory!, file, "test.results")
+                || (shardReports is { } reports
+                    && PathContainment.IsInsideOrSame(paths.ResultsDirectory!, file, PathCase.ComparisonOf(PathCase.In(_fileSystem, paths.ResultsDirectory!)))
+                    && FileSystemName.MatchesSimpleExpression(reports, Path.GetFileName(file)));
+
         if (sharded is null)
         {
-            command = DotnetTest.Started(command, invocation, _fileSystem, working, request.TreeRoot, applications, request.HostEnvironment, HarnessExit.CommandFailed);
+            command = DotnetTest.Started(command, invocation, _fileSystem, working, request.TreeRoot, applications, Variables(request.HostEnvironment), HarnessExit.CommandFailed);
 
             // A report each application would write over the one before it: refused where the results are read from it, said
             // on the leg's line where nothing of the harness reads it.
@@ -431,11 +442,11 @@ public sealed class TestService(
                     working,
                     request.TreeRoot,
                     applications,
-                    request.HostEnvironment,
-                    file => DeclaredFiles.Names(invocation.Results ?? [], paths, paths.ResultsDirectory!, file, "test.results"),
-                    HarnessExit.CommandFailed) is { } overwritten)
+                    Variables(request.HostEnvironment),
+                    Reads,
+                    HarnessExit.CommandFailed) is { } writtenOver)
             {
-                _output.Warn(CommandName, $"{request.Leg}: {overwritten}");
+                _output.Warn(CommandName, $"{request.Leg}: {writtenOver}");
             }
         }
 
@@ -450,7 +461,9 @@ public sealed class TestService(
                 ? null
                 : DotnetTest.ReportsAtOnceOf(starting, invocation, _fileSystem, working, applications.Count, read: sharded is not null || invocation.Results is { Count: > 0 });
 
-            witness?.BeginTests(starting.Arguments, atOnce);
+            // Where it has its applications write their reports, as its own arguments say it before it starts: what a report
+            // their projects name one file for is placed by after it ran.
+            witness?.BeginTests(starting.Arguments, atOnce, DotnetTest.ReportsOf(starting, _fileSystem, working));
 
             var startedWith = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, starting.Environment);
 
@@ -492,6 +505,9 @@ public sealed class TestService(
 
         if (sharded is { } tests)
         {
+            var strategy = ShardedTests.StrategyFor(_strategies, request.Leg, tests, request.Split!);
+
+            shardReports = strategy.Reports;
             (split, shards, whole, took) = await new ShardedTests(_phaseRunner, _fileSystem, _time)
                 .RunAsync(
                     new ShardedLeg
@@ -499,10 +515,10 @@ public sealed class TestService(
                         Leg = request.Leg,
                         Phase = request.PhaseName,
                         Split = request.Split!,
-                        Strategy = ShardedTests.StrategyFor(_strategies, request.Leg, tests, request.Split!),
+                        Strategy = strategy,
                         Tests = tests,
                         Applications = applications,
-                        HostEnvironment = request.HostEnvironment,
+                        Variables = Variables(request.HostEnvironment),
                         Results = paths.ResultsDirectory!,
                         Command = resultsIn,
                         Cores = cores.Value,
@@ -566,11 +582,25 @@ public sealed class TestService(
         // or prove nothing; said on its line where nothing reads them.
         var atOnce = witness?.AskedAtOnce() ?? [];
 
-        IReadOnlyList<(string, bool)> Met(ReportsAtOnce meets) => [.. atOnce.Where(one => one.Meets == meets).Select(one => (one.Asked, one.TargetsRead))];
+        IReadOnlyList<IReadOnlyList<(string, bool)>> Met(ReportsAtOnce meets) => [.. atOnce.Where(one => one.Meets == meets).Select(one => one.Asked)];
 
         if (DotnetTest.Lost(Met(ReportsAtOnce.Said), ReportsAtOnce.Said) is { } lost)
         {
             _output.Warn(CommandName, $"{request.Leg}: {lost}");
+        }
+
+        // A report the projects of the leg's tests had several applications write to one file, as MSBuild said it as they
+        // started, held to the rule a file the leg's args name is: where the leg's results are read from that file, why its
+        // tests prove nothing, naming each project, the property and the file; said on its line where they are not. What the
+        // leg's own args give a run whole was held to it before the run started.
+        var (overwritten, leftThere) = DotnetTest.OneReportFileHanded(
+            witness?.ReportsHanded(argumentsJudged: sharded is null) ?? [],
+            Reads,
+            PathCase.In(_fileSystem, request.BuildDirectory));
+
+        if (leftThere is not null)
+        {
+            _output.Warn(CommandName, $"{request.Leg}: {leftThere}");
         }
 
         // Why a pass would prove nothing of the leg's tree - of a split leg as of any other: what MSBuild said of every
@@ -589,6 +619,7 @@ public sealed class TestService(
                         shards: [.. shards.SelectMany(shard => shard.Processes).Select(process => ShardedTests.PhaseOf(request.PhaseName, process.Results)).Distinct(StringComparer.Ordinal)],
                         everyShardRan: split.Shard is null),
             DotnetTest.Lost(Met(ReportsAtOnce.Refused), ReportsAtOnce.Refused),
+            overwritten,
         ];
 
         // A shard a bound stopped names the leg's verdict ahead of one that merely failed beside it.
@@ -794,7 +825,7 @@ public sealed class TestService(
                 TestInvocationResolver.StartDirectory(made.WorkingDirectory, request.TreeRoot),
                 request.TreeRoot,
                 [],
-                request.HostEnvironment,
+                Variables(request.HostEnvironment),
                 HarnessExit.UsageError);
         }
 
@@ -899,6 +930,16 @@ public sealed class TestService(
             return false;
         }
     }
+
+    /// <summary>
+    /// The variables a command of the leg's tests starts its applications with, all of them: <paramref name="host"/>'s and
+    /// the command's own over what the runner gives every program it starts - this process's, the shell's or the CI job's,
+    /// here or on the host whose own harness runs the leg (<see cref="PhaseRunner.Sees"/>). The one reading of them, for an
+    /// option a variable turns on (<see cref="DotnetTest.Started"/>).
+    /// </summary>
+    /// <param name="host">What the leg's host gives it.</param>
+    private Func<TestCommand, IReadOnlyDictionary<string, string?>> Variables(IReadOnlyDictionary<string, string> host)
+        => command => _phaseRunner.Sees(TestInvocationResolver.EnvironmentFor(host, command.Environment));
 
     /// <summary>The patterns the suite's own timings are read by, where the run was asked for them.</summary>
     private static IReadOnlyList<string> TimingPatterns(HarnessConfig config, TestRequest request)

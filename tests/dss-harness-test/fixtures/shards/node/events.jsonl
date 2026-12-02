@@ -1,0 +1,87 @@
+{"type":"test:enqueue","data":{"nesting":0,"name":"test\\a.test.mjs","line":1,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":0,"name":"test\\a.test.mjs","line":1,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":0,"name":"cart","line":5,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":0,"name":"cart","line":5,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":0,"name":"special (chars) [here] + * ? ^ $ | \\ /","line":43,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":1,"name":"adds","line":6,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":1,"name":"adds","line":6,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":1,"name":"removes","line":10,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":1,"name":"when empty","line":14,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":1,"name":"waits","line":28,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":1,"name":"fails","line":33,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":1,"name":"skips itself","line":37,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:complete","data":{"name":"adds","nesting":1,"testNumber":1,"details":{"duration_ms":1.1755,"passed":true},"line":6,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:start","data":{"nesting":0,"name":"cart","line":5,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:start","data":{"nesting":1,"name":"adds","line":6,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:pass","data":{"name":"adds","nesting":1,"testNumber":1,"details":{"duration_ms":1.1755},"line":6,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":1,"name":"removes","line":10,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:complete","data":{"name":"removes","nesting":1,"testNumber":2,"details":{"duration_ms":0.0961,"passed":true},"line":10,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:start","data":{"nesting":1,"name":"removes","line":10,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:pass","data":{"name":"removes","nesting":1,"testNumber":2,"details":{"duration_ms":0.0961},"line":10,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":1,"name":"when empty","line":14,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":2,"name":"counts nothing","line":15,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":2,"name":"counts nothing","line":15,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":2,"name":"is pending by option","line":19,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":2,"name":"is a todo","line":23,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:complete","data":{"name":"counts nothing","nesting":2,"testNumber":1,"details":{"duration_ms":0.177,"passed":true},"line":15,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:start","data":{"nesting":1,"name":"when empty","line":14,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:start","data":{"nesting":2,"name":"counts nothing","line":15,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:pass","data":{"name":"counts nothing","nesting":2,"testNumber":1,"details":{"duration_ms":0.177},"line":15,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":2,"name":"is pending by option","line":19,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:complete","data":{"name":"is pending by option","nesting":2,"testNumber":2,"details":{"duration_ms":0.1156,"passed":true},"line":19,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs","skip":"not today"}}
+{"type":"test:start","data":{"nesting":2,"name":"is pending by option","line":19,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:pass","data":{"name":"is pending by option","nesting":2,"testNumber":2,"details":{"duration_ms":0.1156},"line":19,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs","skip":"not today"}}
+{"type":"test:dequeue","data":{"nesting":2,"name":"is a todo","line":23,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:complete","data":{"name":"is a todo","nesting":2,"testNumber":3,"details":{"duration_ms":0.467,"error":{"code":"ERR_TEST_FAILURE","failureType":"testCodeFailure","cause":{"generatedMessage":false,"code":"ERR_ASSERTION","operator":"fail"}},"passed":false},"line":23,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs","todo":true}}
+{"type":"test:start","data":{"nesting":2,"name":"is a todo","line":23,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:fail","data":{"name":"is a todo","nesting":2,"testNumber":3,"details":{"duration_ms":0.467,"error":{"code":"ERR_TEST_FAILURE","failureType":"testCodeFailure","cause":{"generatedMessage":false,"code":"ERR_ASSERTION","operator":"fail"}}},"line":23,"column":5,"file":"D:\\a\\app\\app\\test\\a.test.mjs","todo":true}}
+{"type":"test:complete","data":{"name":"when empty","nesting":1,"testNumber":3,"details":{"duration_ms":0.9756,"type":"suite","passed":true},"line":14,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:plan","data":{"nesting":2,"count":3,"line":14,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:pass","data":{"name":"when empty","nesting":1,"testNumber":3,"details":{"duration_ms":0.9756,"type":"suite"},"line":14,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":1,"name":"waits","line":28,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:complete","data":{"name":"waits","nesting":1,"testNumber":4,"details":{"duration_ms":0.1349,"passed":true},"line":28,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:start","data":{"nesting":1,"name":"waits","line":28,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:pass","data":{"name":"waits","nesting":1,"testNumber":4,"details":{"duration_ms":0.1349},"line":28,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":1,"name":"fails","line":33,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:complete","data":{"name":"fails","nesting":1,"testNumber":5,"details":{"duration_ms":0.505,"error":{"code":"ERR_TEST_FAILURE","failureType":"testCodeFailure","cause":{"generatedMessage":true,"code":"ERR_ASSERTION","actual":1,"expected":2,"operator":"strictEqual"}},"passed":false},"line":33,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:start","data":{"nesting":1,"name":"fails","line":33,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:fail","data":{"name":"fails","nesting":1,"testNumber":5,"details":{"duration_ms":0.505,"error":{"code":"ERR_TEST_FAILURE","failureType":"testCodeFailure","cause":{"generatedMessage":true,"code":"ERR_ASSERTION","actual":1,"expected":2,"operator":"strictEqual"}}},"line":33,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":1,"name":"skips itself","line":37,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:complete","data":{"name":"skips itself","nesting":1,"testNumber":6,"details":{"duration_ms":0.2131,"error":{"code":"ERR_TEST_FAILURE","failureType":"testCodeFailure","cause":{"generatedMessage":false,"code":"ERR_ASSERTION","operator":"fail"}},"passed":false},"line":37,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs","skip":true}}
+{"type":"test:start","data":{"nesting":1,"name":"skips itself","line":37,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:fail","data":{"name":"skips itself","nesting":1,"testNumber":6,"details":{"duration_ms":0.2131,"error":{"code":"ERR_TEST_FAILURE","failureType":"testCodeFailure","cause":{"generatedMessage":false,"code":"ERR_ASSERTION","operator":"fail"}}},"line":37,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs","skip":true}}
+{"type":"test:complete","data":{"name":"cart","nesting":0,"testNumber":1,"details":{"duration_ms":3.9837,"type":"suite","error":{"code":"ERR_TEST_FAILURE","failureType":"subtestsFailed","cause":"2 subtests failed"},"passed":false},"line":5,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:plan","data":{"nesting":1,"count":6,"line":5,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:fail","data":{"name":"cart","nesting":0,"testNumber":1,"details":{"duration_ms":3.9837,"type":"suite","error":{"code":"ERR_TEST_FAILURE","failureType":"subtestsFailed","cause":"2 subtests failed"}},"line":5,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":0,"name":"special (chars) [here] + * ? ^ $ | \\ /","line":43,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":1,"name":"a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m","line":44,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":1,"name":"a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m","line":44,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":1,"name":"adds","line":48,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:enqueue","data":{"nesting":1,"name":"café ✓","line":52,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:complete","data":{"name":"a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m","nesting":1,"testNumber":1,"details":{"duration_ms":0.2344,"passed":true},"line":44,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:start","data":{"nesting":0,"name":"special (chars) [here] + * ? ^ $ | \\ /","line":43,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:start","data":{"nesting":1,"name":"a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m","line":44,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:pass","data":{"name":"a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m","nesting":1,"testNumber":1,"details":{"duration_ms":0.2344},"line":44,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":1,"name":"adds","line":48,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:complete","data":{"name":"adds","nesting":1,"testNumber":2,"details":{"duration_ms":0.5649,"passed":true},"line":48,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:start","data":{"nesting":1,"name":"adds","line":48,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:pass","data":{"name":"adds","nesting":1,"testNumber":2,"details":{"duration_ms":0.5649},"line":48,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:dequeue","data":{"nesting":1,"name":"café ✓","line":52,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:complete","data":{"name":"café ✓","nesting":1,"testNumber":3,"details":{"duration_ms":0.1871,"passed":true},"line":52,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:start","data":{"nesting":1,"name":"café ✓","line":52,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:pass","data":{"name":"café ✓","nesting":1,"testNumber":3,"details":{"duration_ms":0.1871},"line":52,"column":3,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:complete","data":{"name":"special (chars) [here] + * ? ^ $ | \\ /","nesting":0,"testNumber":2,"details":{"duration_ms":1.3563,"type":"suite","passed":true},"line":43,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:plan","data":{"nesting":1,"count":3,"line":43,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:pass","data":{"name":"special (chars) [here] + * ? ^ $ | \\ /","nesting":0,"testNumber":2,"details":{"duration_ms":1.3563,"type":"suite"},"line":43,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:summary","data":{"success":false,"counts":{"tests":11,"failed":1,"passed":7,"cancelled":0,"skipped":2,"todo":1,"topLevel":2,"suites":3},"duration_ms":18.5308,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:complete","data":{"name":"test\\a.test.mjs","nesting":0,"testNumber":1,"details":{"duration_ms":71.2703,"error":{"code":"ERR_TEST_FAILURE","failureType":"subtestsFailed","cause":"test failed","exitCode":1,"signal":null},"passed":false},"line":1,"column":1,"file":"D:\\a\\app\\app\\test\\a.test.mjs"}}
+{"type":"test:plan","data":{"nesting":0,"count":2}}
+{"type":"test:diagnostic","data":{"nesting":0,"message":"tests 11"}}
+{"type":"test:diagnostic","data":{"nesting":0,"message":"suites 3"}}
+{"type":"test:diagnostic","data":{"nesting":0,"message":"pass 7"}}
+{"type":"test:diagnostic","data":{"nesting":0,"message":"fail 1"}}
+{"type":"test:diagnostic","data":{"nesting":0,"message":"cancelled 0"}}
+{"type":"test:diagnostic","data":{"nesting":0,"message":"skipped 2"}}
+{"type":"test:diagnostic","data":{"nesting":0,"message":"todo 1"}}
+{"type":"test:diagnostic","data":{"nesting":0,"message":"duration_ms 83.9993"}}
+{"type":"test:summary","data":{"success":false,"counts":{"tests":11,"failed":1,"passed":7,"cancelled":0,"skipped":2,"todo":1,"topLevel":2,"suites":3},"duration_ms":83.9993}}

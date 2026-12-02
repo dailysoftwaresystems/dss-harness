@@ -3467,10 +3467,11 @@ public sealed class FlowPlanPiecesTests
 
     /// <summary>
     /// A work item done again whose place the run never runs - its group took a failure before it, a stop came first, a
-    /// step it depends on never ran, or the place's <c>when</c> read false or could not be read - is drawn as a place the
-    /// run runs is: the step that carries it under the add step's name and the other alternative beside it under its own,
-    /// each saying why it never ran, and no record of the add step's own. A place a stop left is drawn again whole by the session that takes the run up, under the same
-    /// names, its carrier run once.
+    /// step it depends on never ran, or the place's <c>when</c> read false - is drawn as a place the run runs is: the step
+    /// that carries it under the add step's name and the other alternative beside it under its own, each saying why it
+    /// never ran, and no record of the add step's own. One whose <c>when</c> cannot be read is drawn as it runs: its
+    /// carrier alone fails, and the other alternative is skipped as not the item's, never failed beside it. A place a stop
+    /// left is drawn again whole by the session that takes the run up, under the same names, its carrier run once.
     /// </summary>
     /// <param name="path">How the place is reached.</param>
     /// <param name="state">How each step of the place ended.</param>
@@ -3537,10 +3538,14 @@ public sealed class FlowPlanPiecesTests
             await AmendAsync(coordinator, counting, "do the one item differently", 3);
         }
 
+        // Only the carrier is ever the item's step: where the when cannot be read it alone fails.
+        var (besideState, besideWhy) = path == "its when unreadable"
+            ? (nameof(FlowInstanceState.Skipped), (string?)"not this work item's: it is 'changed', and 'rebuild' carries it")
+            : (state, why);
         Assert.Equal(
             [
                 ("rounds.items[2].build", "rounds.items.rebuild", state, 1, why),
-                ("rounds.items[2].withdraw", "rounds.items.withdraw", state, 1, why),
+                ("rounds.items[2].withdraw", "rounds.items.withdraw", besideState, 1, besideWhy),
             ],
             PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[2]"));
 
@@ -3572,16 +3577,600 @@ public sealed class FlowPlanPiecesTests
             Prose.Words(DssHarness.Core.Help.HelpTopics.Render("orchestrators")),
             StringComparison.Ordinal);
         Assert.Contains(
+            "where its when cannot be read the step that carries the item alone fails, every other alternative skipped as not the item's, so a retry or a "
+                + "resume never runs a step that is not the item's;",
+            Prose.Words(DssHarness.Core.Help.HelpTopics.Render("orchestrators")),
+            StringComparison.Ordinal);
+        Assert.Contains(
             "every other alternative but the add step skipped in its instance, saying why. A place the run never runs - its group took a failure, the run "
-                + "stopped, a step it depends on failed or never ran, its `when` is unreadable or false, its loop decided, or an update withdrew its instance or ended "
+                + "stopped, a step it depends on failed or never ran, its `when` is false, its loop decided, or an update withdrew its instance or ended "
                 + "it - is those same steps under the same names, each saying why it never ran, and never a record of the add step's own beside the "
                 + "carrier's (`FlowCoordinator.DrawPlace`, which every sweep that ends what is left undrawn draws a place through: "
-                + "`FlowCoordinator.DrawUndrawn`).",
+                + "`FlowCoordinator.DrawUndrawn`). One whose `when` cannot be read is drawn as it runs, its carrier failed in place of running and every "
+                + "other alternative skipped as not the item's: only the carrier is ever the item's step, so no step that is not is ever failed, retried or "
+                + "run again at a resume.",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
         Assert.Contains(
             "and a place a stop left is drawn again whole by the session that takes the run up, its carrier held under the add step's name and waiting on "
-                + "what the add step waits on (`FlowCoordinator.RedrawWhatTheStopLeft`).",
+                + "what the add step waits on (`FlowCoordinator.RedrawWhatTheStopLeft`), the steps the same drawing made beside a carrier the stop caught "
+                + "before it started taken back with it, under the same ids.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A place drawn as it runs, its carrier held back from starting - a step before it in the item takes the one room for
+    /// reasoning, the two items' agents open beside each other as ever - and the run stopped by that step's failure before
+    /// the carrier started, is drawn again as one by the session
+    /// that takes the run up: the carrier and the alternative skipped beside it, each under the same id, the visit it was
+    /// drawn as - never the carrier at its first visit beside a second visit of the skipped one, as if the place had been
+    /// drawn twice. The carrier runs once.
+    /// </summary>
+    [Fact]
+    public async Task AChangedItemsPlaceAStopCaughtBeforeItsCarrierStarted_IsDrawnAgainAsOneUnderTheSameIds()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(FlowWithPlace(
+            "          - name: busy\n            type: reason\n            dependsOn: [make]\n            when: piece.kind == 'changed'\n"
+            + "            onFailure: stop\n            prompt: busy.md\n            outputs: out.json\n"
+            + PlaceSteps)) with { MaxReasoningAgents = 1, MaxOpenAgents = 2 };
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var busied = 0;
+        var runner = DoingTheOneItemAgain()
+            .On("busy", _ => Interlocked.Increment(ref busied) == 1
+                ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the busy step broke")
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        using var counting = new SessionSteps(runner, Token);
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
+
+            // The first item ends, and the second waits at its probe, so the round goes on; neither item is busy.
+            _ = await GoAsync(coordinator, counting, "ask", 7);
+            _ = await GoAsync(coordinator, counting, "rounds.items[0].probe", 1);
+
+            // The update, its check and the make of the visit again; busy and the place are freed together, busy - declared
+            // first - takes the one room, the carrier waits for it, and busy's failure stops the run before the carrier began.
+            await AmendAsync(coordinator, counting, "do the one item differently", 4);
+        }
+
+        Assert.Equal(
+            [
+                ("rounds.items[2].build", "rounds.items.rebuild", nameof(FlowInstanceState.NotRun), 1, nameof(FlowNotRunCause.RunEnded)),
+                ("rounds.items[2].withdraw", "rounds.items.withdraw", nameof(FlowInstanceState.Skipped), 1, "not this work item's: it is 'changed', and 'rebuild' carries it"),
+            ],
+            PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[2]"));
+
+        var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+        using (resumedRecords)
+        {
+            // busy runs again, and the place is drawn again as one: the carrier runs once, in the add step's name.
+            var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+            _ = await counting.EndedAsync(resumed, "rounds.items[2].busy", "rounds.items[2].build");
+        }
+
+        Assert.Equal(
+            [
+                ("rounds.items[2].build", "rounds.items.rebuild", nameof(FlowInstanceState.Done), 1, null),
+                ("rounds.items[2].withdraw", "rounds.items.withdraw", nameof(FlowInstanceState.Skipped), 1, "not this work item's: it is 'changed', and 'rebuild' carries it"),
+            ],
+            PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[2]"));
+    }
+
+    /// <summary>
+    /// A place whose <c>when</c> cannot be read fails its carrier alone, the other alternative skipped as not the item's -
+    /// never failed beside it, where its own <c>onFailure: stop</c> would have the session that takes the run up run it
+    /// again; and the carrier's own failure, which stopped the run, is admitted by that <c>when</c> read again as that
+    /// session gives it a new attempt, as a retry admits one: still unreadable, it fails again, never run past a
+    /// <c>when</c> nobody read - so nothing of the place can run, and the session, beside the other item's open question,
+    /// is refused.
+    /// </summary>
+    [Fact]
+    public async Task AChangedItemsPlaceWhoseWhenCannotBeRead_FailsItsCarrierAlone_AndTheResumeRunsNothingOfIt()
+    {
+        using var temp = new TempDirectory();
+        const string Built = "          - name: build\n            type: reason\n";
+        const string Rebuilt = "            prompt: rebuild.md\n";
+        const string Withdrawn = "            prompt: withdraw.md\n";
+        Assert.Contains(Built, Flow, StringComparison.Ordinal);
+        Assert.Contains(Rebuilt, Flow, StringComparison.Ordinal);
+        Assert.Contains(Withdrawn, Flow, StringComparison.Ordinal);
+
+        // An added item reads the first term alone; a changed one reads the second, a step no scope declares.
+        var definition = Parse(Flow
+            .Replace(Built, Built + "            when: piece.kind == 'added' || nowhere.ok\n", StringComparison.Ordinal)
+            .Replace(Rebuilt, "            onFailure: stop\n" + Rebuilt, StringComparison.Ordinal)
+            .Replace(Withdrawn, "            onFailure: stop\n" + Withdrawn, StringComparison.Ordinal));
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        using var counting = new SessionSteps(DoingTheOneItemAgain(), Token);
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
+
+            // The first item ends, and the second waits at its probe, so the round goes on.
+            _ = await GoAsync(coordinator, counting, "ask", 7);
+            _ = await GoAsync(coordinator, counting, "rounds.items[0].probe", 1);
+
+            // The update, its check and the make of the visit again: the place's when cannot be read, and its carrier's
+            // failure stops the run.
+            await AmendAsync(coordinator, counting, "do the one item differently", 3);
+        }
+
+        Assert.Equal(
+            [
+                ("rounds.items[2].build", "rounds.items.rebuild", nameof(FlowInstanceState.Failed), 1, null),
+                ("rounds.items[2].withdraw", "rounds.items.withdraw", nameof(FlowInstanceState.Skipped), 1, "not this work item's: it is 'changed', and 'rebuild' carries it"),
+            ],
+            PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[2]"));
+
+        var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+        using (resumedRecords)
+        {
+            // The carrier's new attempt reads the when again, which still reads nothing: it fails again, and nothing runs.
+            var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+            counting.WorkIs(0);
+            var refused = await Assert.ThrowsAsync<HarnessException>(() => counting.Ended(resumed.RunAsync(counting.Token)));
+            Assert.Equal(
+                (HarnessExit.Refused, "nothing of this run can run until the question of step 'rounds.items[1].probe' is answered; answer-orchestrator answers it"),
+                (refused.ExitCode, refused.Message));
+        }
+    }
+
+    /// <summary>
+    /// The runner of <see cref="Flow"/> whose planner concludes "one" and "two", whose round's check opens with what it is
+    /// given, and whose every update concludes <paramref name="update"/>; where none is given, the test answers the update.
+    /// </summary>
+    private static FakeRunner Planning(Func<JsonNode?>? update)
+    {
+        var runner = new FakeRunner()
+            .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Concluded(Item("one"), Item("two"))))
+            .On("item-check", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject
+            {
+                ["ok"] = true,
+                ["problems"] = new JsonArray(),
+                ["items"] = run.Read!["items"]!.ToNode()!.DeepClone(),
+            }));
+
+        return update is null ? runner : runner.On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: update()));
+    }
+
+    /// <summary>What an update that does the "two" item differently concludes.</summary>
+    private static JsonNode? TwoDoneDifferently()
+    {
+        var differently = Item("two");
+        differently["title"] = "The two item, done differently";
+        return Concluded(new JsonArray(Piece("changed", differently.DeepClone(), "the two item is done differently")), Item("one"), differently);
+    }
+
+    /// <summary>
+    /// A work item that waits - its make held back for the run's one open agent - its place drawn NotRun by a stop under the
+    /// kind it had, the stop another item's, and given a changed piece by the plan update in flight beside that stop, has
+    /// that place drawn again for its new kind in the same session: the old drawing stands NotRun, no member of the place
+    /// any more, and the new one - the step the changed kind names under the add step's name, the other alternative beside
+    /// it - is a new visit of the place, NotRun too. The session that takes the run up draws the new one again as the stop
+    /// left it, under the same ids, and runs its carrier once, never going round a drawing read under a kind it was not
+    /// drawn for; where the process ended before the new drawing was written, that session draws it first, before the
+    /// stop's redraw, and the same place stands at the end. Each order is forced: the first build and the planning step are
+    /// held by gates the test opens, the stop's drawing settled before the second is opened.
+    /// </summary>
+    /// <param name="crash">Whether the process ends at the new drawing's first write.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AWaitingItemsPlaceAStopDrewForItsOldKind_IsDrawnAgainForTheKindAPieceGaveIt_AndRunsOnceAtTheResume(bool crash)
+    {
+        using var temp = new TempDirectory();
+        const string Built = "          - name: build\n            type: reason\n";
+        Assert.Contains(Built, Flow, StringComparison.Ordinal);
+        var parsed = Parse(Flow.Replace(Built, Built + "            onFailure: stop\n", StringComparison.Ordinal));
+
+        // No then: the plan stands as the planning step ends, and its piece is placed in the session the stop is ending.
+        var definition = parsed with { Amend = parsed.Amend! with { Then = null }, MaxOpenAgents = 1 };
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var built = new TaskCompletionSource<FlowStepResult>();
+        var planned = new TaskCompletionSource<FlowStepResult>();
+        var builds = 0;
+        var runner = Planning(null)
+            .OnAsync("build", (_, token) => Interlocked.Increment(ref builds) == 1 ? built.Task.WaitAsync(token) : Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))
+            .OnAsync("planupdate", (_, token) => planned.Task.WaitAsync(token));
+        using var counting = new SessionSteps(runner, Token);
+        var crashing = new CrashingRecords(records, _ => false, lands: false, picksStep: (instance, _) => crash && instance == "rounds.items[1].build+2");
+        const string NotRun = nameof(FlowInstanceState.NotRun);
+        const string Ended = nameof(FlowNotRunCause.RunEnded);
+        (string, string, string, int, string?)[] drawnAdded =
+        [
+            ("rounds.items[1].build", "rounds.items.build", NotRun, 1, Ended),
+            ("rounds.items[1].rebuild", "rounds.items.rebuild", NotRun, 1, Ended),
+            ("rounds.items[1].withdraw", "rounds.items.withdraw", NotRun, 1, Ended),
+        ];
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, crashing, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
+
+            // The plan, its check, the round's check, the first item's make and its build - held at work - and the update's
+            // planning step, held beside it; the second item's make waits for the run's one open agent.
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out var refused), refused);
+            counting.WorkIs(6);
+            var session = coordinator.RunAsync(counting.Token);
+            await runner.StartedAsync("rounds.items[0].build").WaitAsync(counting.Token);
+            Assert.Equal(FlowHandedOver.Taken, (await coordinator.OfferAmendmentAsync("the two item is different").WaitAsync(counting.Token)).How);
+            await runner.StartedAsync("planning.planupdate").WaitAsync(counting.Token);
+
+            // The first build fails and stops the run: the second item's place is drawn NotRun as the item is, added.
+            built.SetResult(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the one item did not build"));
+            await coordinator.SettledAsync(counting);
+            Assert.Equal(drawnAdded, PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[1]"));
+
+            // The planning step ends with a changed piece for the item that waits.
+            planned.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success, output: TwoDoneDifferently()));
+            var end = await counting.Ended(session);
+            Assert.True(FlowRunStatus.Failed == end.Status, end.Summary);
+        }
+
+        // The old drawing stands, and the new one is a new visit of the place - drawn after the stop left the item's make
+        // NotRun, so blocked by it, as any step drawn behind a NotRun dependency is: where the process ended at its first
+        // write, the old drawing alone is on the disk.
+        (string, string, string, int, string?)[] drawnAgain =
+        [
+            drawnAdded[0],
+            ("rounds.items[1].build+2", "rounds.items.rebuild", NotRun, 2, nameof(FlowNotRunCause.DependencyFailed)),
+            drawnAdded[1],
+            drawnAdded[2],
+            ("rounds.items[1].withdraw+2", "rounds.items.withdraw", NotRun, 2, nameof(FlowNotRunCause.DependencyFailed)),
+        ];
+        Assert.Equal(crash ? drawnAdded : drawnAgain, PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[1]"));
+
+        var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+        using (resumedRecords)
+        {
+            // The first build runs again, and its probe asks; answered, the first item's agent is closed, the second's
+            // made, and the step the changed kind names runs, once, in the add step's name.
+            var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+            _ = await counting.EndedAsync(resumed, "rounds.items[0].build");
+            Assert.True(resumed.TryAnswer(resumed.OpenQuestions.Single(asked => asked.Instance == "rounds.items[0].probe").Id, "go", null, out var refused), refused);
+            _ = await counting.EndedAsync(resumed, "rounds.items[0].drop", "rounds.items[1].make", "rounds.items[1].build+2");
+            Assert.Equal("changed|the two item is done differently|", AskedBy(resumed, "rounds.items[1].probe"));
+        }
+
+        Assert.Equal(
+            [
+                drawnAdded[0],
+                ("rounds.items[1].build+2", "rounds.items.rebuild", nameof(FlowInstanceState.Done), 2, null),
+                drawnAdded[1],
+                drawnAdded[2],
+                ("rounds.items[1].withdraw+2", "rounds.items.withdraw", nameof(FlowInstanceState.Skipped), 2, "not this work item's: it is 'changed', and 'rebuild' carries it"),
+            ],
+            PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[1]"));
+    }
+
+    /// <summary>
+    /// A work item that waits - its make held back for the run's one open agent - its place drawn and its carrier held
+    /// back from starting, by the run's one room for reasoning and then by the plan update's hold, and given a changed
+    /// piece, has the place drawn again for its new kind before anything of it starts: the carrier its old kind drew is
+    /// skipped, never started, saying why, the old drawing standing beside a new visit of the place, whose carrier - the
+    /// step the changed kind names, in the add step's name - is the one that runs. The order is forced: the first build
+    /// holds the room until the update is taken, and the update's visit is admitted first.
+    /// </summary>
+    [Fact]
+    public async Task AWaitingItemsPlaceDrawnForItsOldKind_IsDrawnAgainForTheKindAPieceGaveIt_BeforeAnythingOfItStarts()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(FlowWithPlace(
+            "          - name: build\n            type: reason\n            prompt: build.md\n            outputs: out.json\n"
+            + "          - name: rebuild\n            type: reason\n            prompt: rebuild.md\n            outputs: out.json\n"
+            + "          - name: withdraw\n            type: reason\n            prompt: withdraw.md\n            outputs: out.json\n")) with { MaxReasoningAgents = 1, MaxOpenAgents = 1 };
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var built = new TaskCompletionSource<FlowStepResult>();
+        var builds = 0;
+        var runner = Planning(TwoDoneDifferently)
+            .OnAsync("build", (_, token) => Interlocked.Increment(ref builds) == 1 ? built.Task.WaitAsync(token) : Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
+        using var counting = new SessionSteps(runner, Token);
+        const string Added = "not this work item's: it is 'added', and 'build' carries it";
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
+
+            // The plan, its check, the round's check, the first item's make and its build, which holds the one room while the
+            // second item's build waits for it; then the update's planning step, its check again, and the new carrier.
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out var refused), refused);
+            counting.WorkIs(8);
+            var session = coordinator.RunAsync(counting.Token);
+            await runner.StartedAsync("rounds.items[0].build").WaitAsync(counting.Token);
+            Assert.Equal(FlowHandedOver.Taken, (await coordinator.OfferAmendmentAsync("the two item is different").WaitAsync(counting.Token)).How);
+            built.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            var end = await counting.Ended(session);
+            Assert.True(FlowRunStatus.Paused == end.Status, end.Summary);
+            Assert.Equal("changed|the two item is done differently|", AskedBy(coordinator, "rounds.items[1].probe"));
+        }
+
+        Assert.Equal(
+            [
+                ("rounds.items[1].build", "rounds.items.build", nameof(FlowInstanceState.Skipped), 1, "withdrawn before it started: its work item is 'changed' now, and its place is drawn again for it"),
+                ("rounds.items[1].build+2", "rounds.items.rebuild", nameof(FlowInstanceState.Done), 2, null),
+                ("rounds.items[1].rebuild", "rounds.items.rebuild", nameof(FlowInstanceState.Skipped), 1, Added),
+                ("rounds.items[1].withdraw", "rounds.items.withdraw", nameof(FlowInstanceState.Skipped), 1, Added),
+                ("rounds.items[1].withdraw+2", "rounds.items.withdraw", nameof(FlowInstanceState.Skipped), 2, "not this work item's: it is 'changed', and 'rebuild' carries it"),
+            ],
+            PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[1]"));
+
+        // The help and the architecture say it where they say how the place is drawn.
+        Assert.Contains(
+            "an instance is of the kind of the last piece it was given, and where an item that waits is given a piece of another kind, a place of it "
+                + "drawn and not started is drawn again for that kind, each step of the old drawing that never started skipped saying so;",
+            Prose.Words(DssHarness.Core.Help.HelpTopics.Render("orchestrators")),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "An instance's kind is that of the last piece it was given (`FlowCoordinator.Give`, which a resume reads back from the update's entry): an item "
+                + "that waits given a piece of another kind - one an `added` piece names is `added` - has a place drawn for its old kind, none of it "
+                + "started, left - each step never started skipped, saying its item's kind now - and drawn again for the new kind, a new visit of it whole;",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An added piece naming a work item that waits - a flow that does not check its pieces lets one - is placed against
+    /// it as a changed piece is, given in the place of its own, and the item is of the kind the piece says, added: the
+    /// add step carries it, whether the session that placed it goes on or one that takes the run up reads it back from
+    /// the update's entry - never one kind while the session runs and another once it is read back. A place an older
+    /// build drew and ran for the item's kind before it was given a piece of another stands as it ran: the session that
+    /// takes the run up draws nothing of it again, and the run ends.
+    /// </summary>
+    /// <param name="path">How the run is taken up.</param>
+    [Theory]
+    [InlineData("uninterrupted")]
+    [InlineData("a resume between")]
+    [InlineData("an older build's records")]
+    public async Task AnAddedPieceNamingAnItemThatWaits_IsCarriedAsAdded_HoweverTheRunIsTakenUp(string path)
+    {
+        using var temp = new TempDirectory();
+        const string Scoped = "        scope: 'planning.plan.latest.scope'\n";
+        Assert.Contains(Scoped, Flow, StringComparison.Ordinal);
+        var definition = Parse(Flow.Replace(Scoped, string.Empty, StringComparison.Ordinal)) with { MaxOpenAgents = 1 };
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var another = Item("two");
+        another["title"] = "Another two item";
+        using var counting = new SessionSteps(Planning(() => Concluded(new JsonArray(Piece("added", another.DeepClone(), "another two is added")), Item("one"), another.DeepClone())), Token);
+        string asked;
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
+
+            // The first item is at its probe with the run's one open agent, so the second waits; the update and its check
+            // place the piece against it.
+            _ = await GoAsync(coordinator, counting, "ask", 5);
+            await AmendAsync(coordinator, counting, "add another two", 2);
+
+            if (path == "a resume between")
+            {
+                asked = string.Empty;
+            }
+            else
+            {
+                // The first item's agent is closed, the second's made, and the step that carries it runs.
+                _ = await GoAsync(coordinator, counting, "rounds.items[0].probe", 3);
+                asked = AskedBy(coordinator, "rounds.items[1].probe");
+            }
+        }
+
+        if (path == "a resume between")
+        {
+            var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+            using (resumedRecords)
+            {
+                var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+                _ = await GoAsync(resumed, counting, "rounds.items[0].probe", 3);
+                asked = AskedBy(resumed, "rounds.items[1].probe");
+            }
+        }
+
+        const string Added = "not this work item's: it is 'added', and 'build' carries it";
+        (string, string, string, int, string?)[] place =
+        [
+            ("rounds.items[1].build", "rounds.items.build", nameof(FlowInstanceState.Done), 1, null),
+            ("rounds.items[1].rebuild", "rounds.items.rebuild", nameof(FlowInstanceState.Skipped), 1, Added),
+            ("rounds.items[1].withdraw", "rounds.items.withdraw", nameof(FlowInstanceState.Skipped), 1, Added),
+        ];
+        Assert.Equal("added|another two is added|", asked);
+        Assert.Equal(place, PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[1]"));
+        var piece = UpdatesOf(harness, layout).Updates.Single().ThePieces.Single();
+        Assert.Equal(("added", "rounds.items[1]", "rounds.items[1].build"), (piece.Kind, piece.Placed, piece.CarriedBy));
+
+        if (path == "an older build's records")
+        {
+            // The records as an older build could leave them: the item given a changed piece once its place had run as added.
+            var updates = UpdatesOf(harness, layout);
+            harness.OrchestrationStore.WriteFlowUpdates(layout, updates with
+            {
+                Updates = [.. updates.Updates.Select(update => update with { Pieces = [.. update.ThePieces.Select(given => given with { Kind = FlowUpdatePieceKinds.Changed })] })],
+            });
+            var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+            using (resumedRecords)
+            {
+                // Its probe answered, only the second item's agent is closed: nothing of the place is drawn again.
+                var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+                var end = await GoAsync(resumed, counting, "rounds.items[1].probe", 1);
+                Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+            }
+
+            Assert.Equal(place, PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[1]"));
+        }
+    }
+
+    /// <summary>
+    /// An always step whose failure ended the run - its <c>when</c> cannot be read, and it stops the run - is admitted again
+    /// by each session that takes the run up and decided there once: its <c>when</c> read again fails it again, and that is
+    /// the session's always run of it, never a new visit of it drawn beside it by the session's always phase - so no visit
+    /// of it stands failed for the next session to admit again, and its records do not grow with the sessions.
+    /// </summary>
+    [Fact]
+    public async Task AnAlwaysStepWhoseFailureEndedTheRun_IsDecidedOnceBySessionThatTakesTheRunUp()
+    {
+        using var temp = new TempDirectory();
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            inputs:
+              - name: request
+            steps:
+              - name: work
+                type: reason
+                prompt: work.md
+                outputs: out.json
+              - name: tidy
+                type: reason
+                always: true
+                when: nowhere.ok
+                onFailure: stop
+                prompt: tidy.md
+                outputs: out.json
+            """);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        using var counting = new SessionSteps(new FakeRunner(), Token);
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+            var end = await counting.EndedAsync(coordinator, "work");
+            Assert.True(FlowRunStatus.Failed == end.Status, end.Summary);
+        }
+
+        for (var session = 2; session <= 3; session++)
+        {
+            var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+            using (resumedRecords)
+            {
+                var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+                var end = await counting.EndedAsync(resumed, 0);
+                Assert.True(FlowRunStatus.Failed == end.Status, end.Summary);
+            }
+        }
+
+        Assert.Equal(
+            [("tidy", 3, nameof(FlowInstanceState.Failed), FlowStepRecord.NameOf(FlowFailure.EndedRun))],
+            harness.OrchestrationStore.ReadFlow(layout)!.Steps.Where(step => step.Step == "tidy").Select(step => (step.Instance, step.Attempt, step.State, step.Failure)));
+        Assert.Contains(
+            "an always step admitted so is that session's decision of it, never drawn again beside it by the session's always phase, so each always "
+                + "step is decided once a session and no visit of it stands to be admitted again by the next;",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A run an older build recorded with an alternative of a place failed that is not the item's - that build failed every
+    /// alternative of a place whose <c>when</c> it could not read, each to its own policy - never runs it at the session that
+    /// takes the run up: that failure, which ended the run, is admitted again as a step that is not the item's, skipped
+    /// saying so before any <c>when</c> is read, while the item's own carrier, which a stop ended too, runs again.
+    /// </summary>
+    [Fact]
+    public async Task AnOlderBuildsRecordOfAnAlternativeNotTheItemsFailed_IsSkippedByTheResume_NeverRun()
+    {
+        using var temp = new TempDirectory();
+        const string Rebuilt = "            prompt: rebuild.md\n";
+        const string Withdrawn = "            prompt: withdraw.md\n";
+        Assert.Contains(Rebuilt, Flow, StringComparison.Ordinal);
+        Assert.Contains(Withdrawn, Flow, StringComparison.Ordinal);
+        var definition = Parse(Flow
+            .Replace(Rebuilt, "            onFailure: stop\n" + Rebuilt, StringComparison.Ordinal)
+            .Replace(Withdrawn, "            onFailure: stop\n" + Withdrawn, StringComparison.Ordinal));
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var rebuilds = 0;
+        var runner = DoingTheOneItemAgain().On("rebuild", _ => Interlocked.Increment(ref rebuilds) == 1
+            ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the one item did not build again")
+            : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        using var counting = new SessionSteps(runner, Token);
+        const string NotTheItems = "not this work item's: it is 'changed', and 'rebuild' carries it";
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
+
+            // The first item ends, and the second waits at its probe, so the round goes on.
+            _ = await GoAsync(coordinator, counting, "ask", 7);
+            _ = await GoAsync(coordinator, counting, "rounds.items[0].probe", 1);
+
+            // The update, its check, the make of the visit again and the step that carries it, whose failure stops the run.
+            await AmendAsync(coordinator, counting, "do the one item differently", 4);
+        }
+
+        var flow = harness.OrchestrationStore.ReadFlow(layout)!;
+        Assert.Equal(
+            [
+                ("rounds.items[2].build", "rounds.items.rebuild", nameof(FlowInstanceState.Failed), 1, null),
+                ("rounds.items[2].withdraw", "rounds.items.withdraw", nameof(FlowInstanceState.Skipped), 1, NotTheItems),
+            ],
+            PlaceOf(flow, "rounds.items[2]"));
+
+        // The records as an older build left a place whose when it could not read: the alternative that is not the item's
+        // failed beside its carrier, to its own policy, which stopped the run.
+        var withdraw = flow.Steps.Single(step => step.Instance == "rounds.items[2].withdraw");
+        var failed = withdraw with
+        {
+            State = nameof(FlowInstanceState.Failed),
+            SkippedBecause = null,
+            Exit = HarnessExit.ConfigInvalid,
+            Error = "the when it is drawn by could not be read",
+            Failure = FlowStepRecord.NameOf(FlowFailure.EndedRun),
+        };
+        harness.OrchestrationStore.WriteFlow(layout, flow with { Steps = [.. flow.Steps.Select(step => step.Instance == withdraw.Instance ? failed : step)] });
+        var withdrawFile = Path.Combine(layout.InstanceDirectory(withdraw.Instance, withdraw.Agent), OrchestratorLayout.StepRecordFileName);
+        harness.OrchestrationStore.WriteStepRecord(withdrawFile, harness.OrchestrationStore.ReadStepRecord(withdrawFile)! with
+        {
+            State = failed.State,
+            SkippedBecause = null,
+            Exit = failed.Exit,
+            Error = failed.Error,
+            Failure = failed.Failure,
+        });
+
+        var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+        using (resumedRecords)
+        {
+            // The carrier runs again, and its probe asks: the alternative that is not the item's is skipped, never asked.
+            var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+            _ = await counting.EndedAsync(resumed, "rounds.items[2].build");
+        }
+
+        var after = harness.OrchestrationStore.ReadFlow(layout)!;
+        Assert.Equal(
+            [
+                ("rounds.items[2].build", "rounds.items.rebuild", nameof(FlowInstanceState.Done), 1, null),
+                ("rounds.items[2].withdraw", "rounds.items.withdraw", nameof(FlowInstanceState.Skipped), 1, NotTheItems),
+            ],
+            PlaceOf(after, "rounds.items[2]"));
+        Assert.Equal(2, after.Steps.Single(step => step.Instance == "rounds.items[2].withdraw").Attempt);
+        Assert.Contains(
+            "and a step of a work-item place that is not the item's - an older build failed every alternative of a place whose `when` it could not read - is "
+                + "skipped before any `when` is read (`FlowCoordinator.AdmitByItsWhen`);",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
@@ -3805,8 +4394,10 @@ public sealed class FlowPlanPiecesTests
             }
 
             Assert.Contains(
-                "an open question is refused only where nothing can run until a question is answered - no step that starts (once the schedule has drawn what "
-                    + "the start freed, a group a failure's stop ended and the start opens again as a retry opens it among it: "
+                "an open question is refused only where nothing can run until a question is answered - no step that starts (once the schedule has made its "
+                    + "round of decisions over what the start freed, as every pass makes it before it draws - drawn it, ended the groups it ended, settled "
+                    + "what it settled: `FlowCoordinator.DecideWhatFollows` - a group a failure's stop ended and the start opens again as a retry opens it "
+                    + "among it, and a step that group's ending frees where its members all end as they are drawn: "
                     + "`FlowCoordinator.NothingGoesOnBesideAQuestion`), no redirect",
                 Prose.Document("docs", "architecture.md"),
                 StringComparison.Ordinal);
@@ -4361,12 +4952,12 @@ public sealed class FlowPlanPiecesTests
             await slowStarted.Task.WaitAsync(Token);
             await remakeStarted.Task.WaitAsync(Token);
             remakeEnds.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-            await coordinator.SettledAsync(Token);
+            await coordinator.SettledAsync(counting);
 
             // The mend ends with that redirect owed: the fix sends the rebuild back all the same, its rerun queued behind it.
             await mendStarted.Task.WaitAsync(Token);
             mendEnds.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-            await coordinator.SettledAsync(Token);
+            await coordinator.SettledAsync(counting);
 
             // The slow step ends: remake's redirect goes, and the rerun's turn finds the rebuild it sends back left by it.
             slowEnds.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
@@ -4862,7 +5453,8 @@ public sealed class FlowPlanPiecesTests
         // The architecture says it where it says what keeps and removes the units.
         Assert.Contains(
             "removed for a work item a plan update takes back and for a step its `when` skips, wherever that `when` is read (`FlowCoordinator.SkippedByItsWhen`: "
-                + "as the step is drawn, as a retry admits it again, and as a work-item place its add step's `when` skips is drawn)",
+                + "as the step is drawn, as a retry or the session that goes on after a failure that ended the run admits it again "
+                + "(`FlowCoordinator.AdmitByItsWhen`), and as a work-item place its add step's `when` skips is drawn)",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }

@@ -11,8 +11,11 @@ internal static class DotnetOptions
     /// <summary>What ends <c>dotnet test</c>'s own arguments.</summary>
     public const string Ends = "--";
 
+    /// <summary>The name of the option that says where results are written, without its dashes.</summary>
+    public const string ResultsDirectoryName = "results-directory";
+
     /// <summary>The option that says where results are written.</summary>
-    public const string ResultsDirectory = "--results-directory";
+    public const string ResultsDirectory = "--" + ResultsDirectoryName;
 
     /// <summary>The option that counts every test a run is expected to run.</summary>
     public const string MinimumExpected = "--minimum-expected-tests";
@@ -30,16 +33,6 @@ internal static class DotnetOptions
         IReadOnlyList<string> own = [.. arguments.TakeWhile(argument => argument != Ends)];
 
         return (own, [.. arguments.Skip(own.Count + 1)]);
-    }
-
-    /// <summary><paramref name="arguments"/> with <paramref name="added"/> last of those before any <c>--</c>.</summary>
-    /// <param name="arguments">The arguments.</param>
-    /// <param name="added">What is added.</param>
-    public static IReadOnlyList<string> Added(IReadOnlyList<string> arguments, params IReadOnlyList<string> added)
-    {
-        var (own, _) = Parts(arguments);
-
-        return [.. own, .. added, .. arguments.Skip(own.Count)];
     }
 
     /// <summary>
@@ -84,8 +77,7 @@ internal static class DotnetOptions
             throw new HarnessException(
                 HarnessExit.CommandFailed,
                 $"The leg's tests are in {assemblies} assemblies, and its args have each write its TRX to '{one.Name}', as {one.Said} names it, "
-                + "over the one before it, so nothing would say which tests a shard ran. No test was run. Leave the file's name out, and each "
-                + "writes one of its own.");
+                + $"over the one before it, so nothing would say which tests a shard ran. No test was run. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}");
         }
     }
 

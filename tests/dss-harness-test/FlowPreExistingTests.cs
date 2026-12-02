@@ -5400,7 +5400,7 @@ public sealed class FlowPreExistingTests
     /// session, and the reporter runs again once - never left as it ended for a redirect that never came, until a session
     /// that may never begin. The order is the test's: fix is held until the test lets it end, the mend until fix's
     /// redirect is owed asking, so the fix's rerun is decided behind it, and long until the stay is taken, so the session
-    /// goes on over the answer.
+    /// goes on over the answer. Each wait ends with the session whose work the test counts, never by a clock.
     /// </summary>
     [Fact]
     public async Task AReporterARedirectGivenUpByStayWasToReset_RunsAgainByItsFix()
@@ -5423,13 +5423,13 @@ public sealed class FlowPreExistingTests
         // fix ends: its redirect back to make would leave the worker open, and asks. Then the mend ends with that redirect
         // owed: the fix sends the report back all the same, its rerun queued behind it.
         _ = runner.Release("fix");
-        await watched.Seen.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await watched.Seen.WaitAsync(counting.Token);
         _ = runner.Release("mend");
-        await watched.Until(run => run.Steps.Any(step => step is { Instance: "recover", State: FlowInstanceState.Done })).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await watched.Until(run => run.Steps.Any(step => step is { Instance: "recover", State: FlowInstanceState.Done })).WaitAsync(counting.Token);
 
         // The redirect is given up while long still runs: the rerun is made, and the report runs again in this session.
         var asked = watched.Last!.Redirects!.Single(redirect => redirect.Handler == "work.fix").Question!;
-        Assert.Equal(FlowHandedOver.Taken, (await coordinator.OfferAnswerAsync(asked, "stay").WaitAsync(TimeSpan.FromSeconds(30), cancel)).How);
+        Assert.Equal(FlowHandedOver.Taken, (await coordinator.OfferAnswerAsync(asked, "stay").WaitAsync(counting.Token)).How);
         _ = runner.Release("long");
         _ = await counting.Ended(session);
 
@@ -5445,7 +5445,8 @@ public sealed class FlowPreExistingTests
     /// A reporter a redirect the run owes is to reset is sent back by its fix all the same, the rerun waiting behind that
     /// redirect: where the redirect is dropped with the handler that decided it - an earlier redirect leaves that handler -
     /// the rerun is made, and the reporter runs again once. The order is the test's: each of back, fix, the mend and long
-    /// is held until the test lets it end, the next let go only once the records hold what the one before decided.
+    /// is held until the test lets it end, the next let go only once the records hold what the one before decided. Each
+    /// wait ends with the session whose work the test counts, never by a clock.
     /// </summary>
     [Fact]
     public async Task AReporterARedirectDroppedWithItsHandlerWasToReset_RunsAgainByItsFix()
@@ -5466,19 +5467,19 @@ public sealed class FlowPreExistingTests
         // and the mend; then, once back's redirect leaves work, its check and long again, and the report again.
         counting.WorkIs(12);
         var session = coordinator.RunAsync(counting.Token);
-        await watched.Seen.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await watched.Seen.WaitAsync(counting.Token);
 
         // back ends while fix and long run in work: its redirect back to work waits for them.
         _ = runner.Release("back");
-        await watched.Until(run => run.Redirects?.Any(redirect => redirect.Handler == "back") == true).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await watched.Until(run => run.Redirects?.Any(redirect => redirect.Handler == "back") == true).WaitAsync(counting.Token);
 
         // fix ends: its redirect back to make would leave the worker open, and asks, behind back's.
         _ = runner.Release("fix");
-        await watched.Until(run => run.Redirects?.Any(redirect => redirect is { Handler: "work.fix", Question: not null }) == true).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await watched.Until(run => run.Redirects?.Any(redirect => redirect is { Handler: "work.fix", Question: not null }) == true).WaitAsync(counting.Token);
 
         // The mend ends with both owed: the fix sends the report back all the same, its rerun queued behind them.
         _ = runner.Release("mend");
-        await watched.Until(run => run.Steps.Any(step => step is { Instance: "recover", State: FlowInstanceState.Done })).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await watched.Until(run => run.Steps.Any(step => step is { Instance: "recover", State: FlowInstanceState.Done })).WaitAsync(counting.Token);
 
         // long ends: back's redirect leaves work and fix with it, dropping fix's redirect and its question; the rerun goes.
         _ = runner.Release("long");

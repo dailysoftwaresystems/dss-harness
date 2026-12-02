@@ -47,6 +47,22 @@ internal sealed class SourceFiles(IFileSystem files, string start)
         return test.Source is { } source ? [source] : [];
     }
 
+    /// <summary>
+    /// Whether a unit whose file is <paramref name="source"/> - from where the leg's tests start - holds tests of the file
+    /// at <paramref name="path"/> - the tree's root to it, with <c>/</c>: the same file, which is the same name where the
+    /// tests start at the tree's root, or the end of the path below it where a leg's tests start in a project's directory.
+    /// The graph's path is never longer than what the unit names: a unit of a folder names the folder.
+    /// </summary>
+    /// <param name="source">The unit's file, as its runner's listing names it; <see langword="null"/> where it names none.</param>
+    /// <param name="path">The graph's path of a test's file, from the tree's root.</param>
+    public static bool Holds(string? source, string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return source is not null && (string.Equals(source, path, StringComparison.Ordinal)
+            || (path.Length > source.Length && path.EndsWith(source, StringComparison.Ordinal) && path[path.Length - source.Length - 1] == '/'));
+    }
+
     private static string Reached(IFileSystem files, string start)
     {
         try

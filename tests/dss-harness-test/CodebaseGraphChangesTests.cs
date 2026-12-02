@@ -782,6 +782,110 @@ public sealed class CodebaseGraphChangesTests
     }
 
     /// <summary>
+    /// What changes changed was before them is told between their files as they were compared - as they were and as the
+    /// changes made them - whatever the tree holds of those files since: here it holds a method again that the change took
+    /// out once its sides were read, and what reached that method is followed all the same. Red where the view after the
+    /// changes is the tree's own.
+    /// </summary>
+    [Fact]
+    public async Task WhatChangesChangedWasBefore_IsToldOfTheirComparedSides_WhateverTheTreeHoldsSince()
+    {
+        const string Child = "public class Child : Base\n{\n    public override int Size() => Helper.Two();\n}\n";
+        const string Made = "public class Child : Base\n{\n}\n";
+        using var kept = new TempDirectory();
+        using var tree = await CodebaseContextPackTests.TreeAsync(
+            ("src/Base.cs", "public class Base\n{\n    public virtual int Size() => 1;\n}\n"),
+            ("src/Child.cs", Child),
+            ("src/Helper.cs", "public static class Helper\n{\n    public static int Two() => 2;\n}\n"),
+            ("src/User.cs", "public static class User\n{\n    public static int Use(Child child) => child.Size();\n}\n"));
+        var blob = (await tree.RunGitAsync("rev-parse", "HEAD:src/Child.cs")).Trim();
+        var before = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
+        tree.Write("src/Child.cs", Made);
+        await tree.SyncAsync();
+        var after = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
+
+        // The tree holds the file as it was again, after its sides were read.
+        tree.Write("src/Child.cs", Child);
+        var compared = await tree.Service.CompareAsync(tree.Request(), [new CodeFileSides("src/Child.cs", new CodeFileSide.Blob(blob), Held(kept, Made))], reach: true, _token);
+        List<GraphAffecting> changes = [.. compared.Files.SelectMany(file => file.Nodes.Select(node => new GraphAffecting(node.Path) { Id = node.Id }).Prepend(new GraphAffecting(file.Path)))];
+        var size = new GraphAffecting("src/Child.cs") { Id = "csharp:Child.Size()" };
+
+        Assert.Null(compared.Unheld);
+        Assert.Contains(size, changes);
+        Assert.Equal(Json(CodebaseAffected.Before(before, after, changes)), Json(compared.Before));
+        Assert.Contains("User.Use", CodebaseAffected.Of(after, changes, [compared.Before!]).ReachedBy(size).Select(step => step.Name));
+
+        static string Json(GraphBefore? made) => System.Text.Json.JsonSerializer.Serialize(made, DssHarness.Core.FileSystem.JsonStateFile.Options);
+    }
+
+    /// <summary>
+    /// What a batch changed was before it is told in work linear in the view and in the batch, with no term of the two
+    /// together - the sync of the view, its two links in memory, and what is asked of each - held by the steps it counts,
+    /// never by a clock: views of n, 2n and 3n files with one batch, batches of n, 2n and 3n changes in one view, and a
+    /// batch grown alike in a view twice as large. The view is a chain of classes, each calling the next, and each change
+    /// takes a method out of its file, so every batch is linked again.
+    /// </summary>
+    [Fact]
+    public async Task WhatABatchChangedWasBefore_IsToldInWorkLinearInTheViewAndInTheBatch()
+    {
+        List<CodebaseGraphTree> trees = [];
+
+        try
+        {
+            // The first compare of a process pays once for what it loads.
+            _ = await DssHarness.Core.Work.CountedAsync(await ComparingAsync(50, 5));
+
+            var views = new Dictionary<int, Func<Task>>();
+            var batches = new Dictionary<int, Func<Task>>();
+
+            foreach (var size in new[] { 1, 2, 3 })
+            {
+                views[100 * size] = await ComparingAsync(100 * size, 10);
+                batches[10 * size] = await ComparingAsync(100, 10 * size);
+            }
+
+            var (ten, twenty) = (await ComparingAsync(200, 10), await ComparingAsync(200, 20));
+
+            _ = await LinearWork.HoldsAsync(view => views[view], 100);
+            var grown = await LinearWork.HoldsAsync(batch => batches[batch], 10);
+
+            Assert.Equal(grown[1] - grown[0], await DssHarness.Core.Work.CountedAsync(twenty) - await DssHarness.Core.Work.CountedAsync(ten));
+        }
+        finally
+        {
+            foreach (var tree in trees)
+            {
+                tree.Dispose();
+            }
+        }
+
+        // A synced view of a chain of classes, and the compare of a batch that takes a method out of each of its first files.
+        async Task<Func<Task>> ComparingAsync(int view, int batch)
+        {
+            static string Text(int at, int view, bool gone)
+                => $"public static class C{at}\n{{\n    public static int Go() => C{(at + 1) % view}.Go() + 1;\n"
+                    + (gone ? $"    public static int Gone{at}() => C{(at + 2) % view}.Go();\n" : string.Empty)
+                    + "}\n";
+
+            var tree = await CodebaseContextPackTests.TreeAsync([.. Enumerable.Range(0, view).Select(at => ($"src/C{at}.cs", Text(at, view, gone: true)))]);
+            trees.Add(tree);
+            List<CodeFileSides> sides = [];
+
+            for (var at = 0; at < batch; at++)
+            {
+                var path = $"src/C{at}.cs";
+                var blob = (await tree.RunGitAsync("rev-parse", $"HEAD:{path}")).Trim();
+                tree.Write(path, Text(at, view, gone: false));
+                var written = Path.Combine(tree.Tree, "src", $"C{at}.cs");
+                sides.Add(new CodeFileSides(path, new CodeFileSide.Blob(blob), new CodeFileSide.Bytes(written, DssHarness.Core.FileSystem.FileContentHash.Of(File.ReadAllBytes(written)))));
+            }
+
+            var request = tree.Request();
+            return async () => Assert.NotNull((await tree.Service.CompareAsync(request, sides, reach: true, _token)).Before);
+        }
+    }
+
+    /// <summary>
     /// What changes changed was before them is asked of a graph the run has: none is made where it has none, which is said,
     /// and the changes stand. Where it is not asked, or no file a graph lists was compared, nothing is synced; a change of
     /// any file a graph lists is told, though it took nothing out - one that is not text put back as it was too.

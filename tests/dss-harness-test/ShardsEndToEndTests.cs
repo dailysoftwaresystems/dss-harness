@@ -274,6 +274,67 @@ public sealed partial class ShardsEndToEndTests
     }
 
     /// <summary>
+    /// Two projects whose TestingPlatformCommandLineArguments name one file for xUnit v3's TRX, run one at a time in the one
+    /// results directory the leg gives them and reads its results from: the second writes its report over the first's, and
+    /// what is read says one project's tests alone. The leg is never passed on it: what MSBuild said as the tests started
+    /// names each project, the property and the file, after the run - the targets file says where each report goes as it
+    /// is, and the harness alone judges it.
+    /// </summary>
+    [Fact]
+    public async Task ProjectsOwnArgumentsNamingOneReportFile_AreHeldAfterTheRun_NamingEachProjectAndTheFile()
+    {
+        using var temp = new TempDirectory();
+
+        // A real build, ordered by the times of the files it writes: on a clock that steps, it proves nothing.
+        using var clock = new ClockWatch();
+        var token = TestContext.Current.CancellationToken;
+
+        await DotnetRepositoryAsync(
+            temp,
+            testingPlatform: true,
+            extension: false,
+            (seeded, _) => new TestInvocation
+            {
+                Runner = seeded.Runner,
+                Args = [.. seeded.Args!, DotnetTest.ParallelApplicationsOption, "1"],
+                WorkingDirectory = seeded.WorkingDirectory,
+                FilterArg = seeded.FilterArg,
+                Env = seeded.Env,
+                SuccessPattern = seeded.SuccessPattern,
+                CountPattern = seeded.CountPattern,
+                Results = ["{resultsDir}/*.trx"],
+            },
+            projectsOwn: "    <TestingPlatformCommandLineArguments>--report-xunit-trx --report-xunit-trx-filename one.trx</TestingPlatformCommandLineArguments>\n");
+
+        try
+        {
+            await BuildAsync(temp);
+
+            var tested = await CliRunner.RunAsync(["test", "--no-build", "--json", "-C", temp.Path], token);
+
+            Assert.True(tested.ExitCode == LegExit.Unwitnessed, tested.StandardError + tested.StandardOutput);
+
+            using var document = JsonDocument.Parse(tested.StandardOutput);
+            var leg = document.RootElement.GetProperty("legs")[0];
+            var results = Path.Combine(document.RootElement.GetProperty("runDirectory").GetString()!, "debug", "results", "test");
+
+            Assert.Equal("unwitnessed", leg.GetProperty("verdict").GetString());
+            Assert.Matches(
+                "^its tests passed, and prove nothing of this leg: 2 test applications each wrote their report to '[^']*one[.]trx', as "
+                    + "'--report-xunit-trx-filename' in the TestingPlatformCommandLineArguments of '[^']*First[.]csproj', "
+                    + "'--report-xunit-trx-filename' in the TestingPlatformCommandLineArguments of '[^']*Second[.]csproj' name it, over the "
+                    + "one before it, and the leg's results are read from that file, which says one application's tests alone; leave the "
+                    + "file's name out, and each writes one of its own$",
+                leg.GetProperty("detail").GetString());
+            Assert.Equal(["one.trx"], Directory.EnumerateFiles(results, "*.trx", SearchOption.AllDirectories).Select(report => Path.GetFileName(report)));
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// xUnit v3's own executable, on its own command line, runs in three shards every test of its run that was not split, by
     /// name and by count.
     /// </summary>
@@ -526,20 +587,33 @@ public sealed partial class ShardsEndToEndTests
         int exit,
         string reports,
         params string[] options)
+        => (await EndedAsync(temp, [exit], reports, options)).Tested;
+
+    /// <summary>
+    /// Tests the repository's leg with <paramref name="options"/> as <see cref="TestedAsync"/> does, where it may end with any
+    /// of <paramref name="exits"/> - as a shard run alone fails only where it was dealt a test that fails, which is the
+    /// dealer's to say - and gives which it ended with too.
+    /// </summary>
+    private static async Task<(int Exit, (JsonElement Leg, IReadOnlyList<string> Reported, int? Count, string Said) Tested)> EndedAsync(
+        TempDirectory temp,
+        IReadOnlyCollection<int> exits,
+        string reports,
+        IReadOnlyList<string> options)
     {
         var tested = await CliRunner.RunAsync(["test", "--no-build", "--json", .. options, "-C", temp.Path], TestContext.Current.CancellationToken);
 
-        Assert.True(tested.ExitCode == exit, tested.StandardError + tested.StandardOutput);
+        Assert.True(exits.Contains(tested.ExitCode), tested.StandardError + tested.StandardOutput);
 
         using var document = JsonDocument.Parse(tested.StandardOutput);
         var leg = document.RootElement.GetProperty("legs")[0].Clone();
         var results = Path.Combine(document.RootElement.GetProperty("runDirectory").GetString()!, "debug", "results", "test");
 
         return (
-            leg,
-            ReportedUnder(results, reports),
-            leg.TryGetProperty("testCount", out var count) ? count.GetInt32() : null,
-            tested.StandardError);
+            tested.ExitCode,
+            (leg,
+                ReportedUnder(results, reports),
+                leg.TryGetProperty("testCount", out var count) ? count.GetInt32() : null,
+                tested.StandardError));
     }
 
     /// <summary>

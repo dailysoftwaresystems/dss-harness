@@ -162,10 +162,44 @@ public sealed class ScanPathsTests
         Assert.Equal("../../../../../z.json", Made(Read("src/a.php", "return dirname(dirname('a/b', 999999999), 999999999) . '/z.json';")));
     }
 
-    /// <summary>A value is told by as many of a chain's names as the longest any language has, C++'s separator of its older library.</summary>
-    [Fact]
-    public void AValue_IsToldByTheLongestNameOfOne()
-        => Assert.Equal("a/b.json", Made(Read("src/a.cpp", "use(std::string(\"a\") + std::experimental::filesystem::path::preferred_separator + \"b.json\");")));
+    /// <summary>
+    /// A value is told by a chain of names of any length: C++'s separator by any spelling of where its library keeps it -
+    /// the standard's, its older library's, libstdc++'s versioned namespace and libc++'s - and behind as many namespaces as
+    /// code writes.
+    /// </summary>
+    /// <param name="separator">How the code names the separator.</param>
+    [Theory]
+    [InlineData("std::filesystem::path::preferred_separator")]
+    [InlineData("std::experimental::filesystem::path::preferred_separator")]
+    [InlineData("std::experimental::filesystem::v1::path::preferred_separator")]
+    [InlineData("std::__1::__fs::filesystem::path::preferred_separator")]
+    [InlineData("a::b::c::d::e::f::g::h::i::j::path::preferred_separator")]
+    public void AValue_IsToldByAChainOfNamesOfAnyLength(string separator)
+        => Assert.Equal("a/b.json", Made(Read("src/a.cpp", $"use(std::string(\"a\") + {separator} + \"b.json\");")));
+
+    /// <summary>
+    /// A chain of names is read in steps linear in its length, in each language whose rule of a value looks past a chain's
+    /// newest name: however many of its names could end a value, and however long the runs of names before them that a
+    /// value may stand behind - a C++ separator behind a namespace written again and again, a JavaScript chain that goes on
+    /// past a name of <c>path</c> through its <c>posix</c> again and again, a Dart one past <c>package:path</c>'s through
+    /// its <c>context</c>, and a Python one whose every name ends the dotted name of a value. Each chain is joined to a text,
+    /// as a path is read only from one, so its every name that could end a value is asked. The whole file is read so, its
+    /// calls and references too: each C++ name of the chain qualified by the scopes before it, and a Dart chain's members
+    /// never asked for a declaration's type.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    /// <param name="head">What the code begins with.</param>
+    /// <param name="before">What is written again and again before its middle.</param>
+    /// <param name="middle">Its middle.</param>
+    /// <param name="after">What is written again and again after it.</param>
+    /// <param name="tail">What it ends with.</param>
+    [Theory]
+    [InlineData("src/a.cpp", "use(std::string(\"a\") + std::experimental::filesystem", "::v1", "::path", "", "::preferred_separator + \"b.json\");")]
+    [InlineData("src/a.mjs", "return 'a' + path", ".posix", ".join", ".posix.sep", " + 'b.json';")]
+    [InlineData("src/a.dart", "final made = 'a' + p", ".context", ".join", ".context.separator", " + 'b.json';")]
+    [InlineData("src/a.py", "return 'a' + os", "", "", ".path", "")]
+    public void AChainOfNames_IsReadInStepsLinearInItsLength(string path, string head, string before, string middle, string after, string tail)
+        => LinearWork.Holds(count => () => Read(path, head + Times(before, count) + middle + Times(after, count) + tail), 200, path);
 
     /// <summary>A word an expression may begin with is no function's name, so a parenthesis after it is a group of the expression around it.</summary>
     [Fact]
@@ -284,13 +318,13 @@ public sealed class ScanPathsTests
             => string.Join(' ', extract.Paths!.GroupBy(path => (path.Names, path.Within)).Select(made => string.Create(CultureInfo.InvariantCulture, $"{made.Key.Names.Length}x{made.Count()}")));
     });
 
-    /// <summary>What the implementation of the language of <paramref name="path"/> reads of a file whose one function, given <c>i</c> and <c>n</c>, does <paramref name="code"/>.</summary>
+    /// <summary>What the implementation of the language of <paramref name="path"/> reads of a file whose one function, given <c>i</c> and <c>n</c>, does <paramref name="code"/>; a Dart file has <c>package:path</c> as <c>p</c>.</summary>
     private static FileExtract Read(string path, string code) => path[(path.LastIndexOf('.') + 1)..] switch
     {
         "mjs" => new JavaScriptExtractor().Extract(new CodeFileInput(path, $"import fs from 'fs';\nimport path from 'path';\nexport function made(i, n) {{\n{code}\n}}\n")),
         "py" => new PythonExtractor().Extract(new CodeFileInput(path, $"import os\nfrom pathlib import Path\ndef made(i, n):\n    {code}\n")),
         "php" => new PhpExtractor().Extract(new CodeFileInput(path, $"<?php\nfunction made($i, $n) {{\n{code}\n}}\n")),
-        "dart" => new DartExtractor().Extract(new CodeFileInput(path, $"void made(int i, Directory n) async {{\n{code}\n}}\n")),
+        "dart" => new DartExtractor().Extract(new CodeFileInput(path, $"import 'package:path/path.dart' as p;\nvoid made(int i, Directory n) async {{\n{code}\n}}\n")),
         _ => new CppExtractor().Extract(new CodeFileInput(path, $"void made(int i, int n) {{\n{code}\n}}\n")),
     };
 

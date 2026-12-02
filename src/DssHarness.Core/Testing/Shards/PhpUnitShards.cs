@@ -75,10 +75,6 @@ public sealed class PhpUnitShards : ITestShardStrategy
     /// <summary>The line PHPUnit begins everything it says with.</summary>
     private static readonly Regex Banner = LinearRegex.Compile("^PHPUnit .* by Sebastian Bergmann");
 
-    /// <summary>A line of its log that says a test was skipped for want of another: no value there holds a quote of its own.</summary>
-    private static readonly Regex Wants = LinearRegex.Compile(
-        @"^##teamcity\[testIgnored .* message='This test depends on ""(?<class>[^"":]+)::(?<test>[^""]+)"" to pass'");
-
     /// <summary>Every option that takes a value, of each PHPUnit read.</summary>
     private static IReadOnlySet<string> Takes => RunnerOptions.Set(
         "--atleast-version --bootstrap --cache-directory --cache-result-file --columns --configuration -c -d --coverage-cache "
@@ -300,42 +296,21 @@ public sealed class PhpUnitShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(run);
 
-        var given = run.About.Skip(1).ToHashSet(StringComparer.Ordinal);
-        var wanted = new SortedSet<string>(StringComparer.Ordinal);
         var log = Path.GetRelativePath(run.Results, run.About[0]).Replace('\\', '/');
+        // The classes it was given are kept as its filter quotes them; the log names them as PHPUnit does.
+        var (wanted, unread) = DependenceSkips.Read(tests.Files, run, log, run.About.Skip(1).Select(Unquoted).ToHashSet(StringComparer.Ordinal));
 
-        try
+        if (unread is not null)
         {
-            using var text = new StreamReader(UnfollowedFiles.OpenRead(tests.Files, run.Results, run.About[0]), Encoding.UTF8);
-
-            while (text.ReadLine() is { } line)
-            {
-                if (Wants.Match(line) is { Success: true } wants && !given.Contains(Quoted(wants.Groups["class"].Value)))
-                {
-                    wanted.Add($"{wants.Groups["class"].Value}::{wants.Groups["test"].Value}");
-                }
-            }
-        }
-        catch (Exception ex) when (ex is LinkOnTheWayException or IOException or UnauthorizedAccessException or NotSupportedException)
-        {
-            return $"its log '{log}', by which a test skipped for want of one another shard runs is told, could not be read: {ex.Message.TrimEnd('.')}";
-        }
-
-        if (wanted.Count == 0)
-        {
-            return null;
+            return unread;
         }
 
         // What is not listed is of no shard, and the whole run would skip what depends on it too.
         var listed = listing.Units
             .SelectMany(unit => unit.Tests.Select(test => test.Name).Append(Reported(unit.Name, "class")))
             .ToHashSet(StringComparer.Ordinal);
-        IReadOnlyList<string> elsewhere = [.. wanted.Where(test => listed.Contains(test.Replace("::", ".", StringComparison.Ordinal).Replace('\\', '.')))];
 
-        return elsewhere.Count == 0
-            ? null
-            : $"it skipped tests that depend on ones of other classes, which it was not given: {Names.Line(elsewhere, $"its {log}")}. A listing of "
-                + $"PHPUnit's says no test's dependencies, so run the leg's tests without {ShardSplit.ShardsOption}";
+        return DependenceSkips.Problem("PHPUnit", wanted, listed, log);
     }
 
     /// <summary>How its report names a test, whatever its set: its class, with a point for each <c>\</c>, and its name.</summary>
@@ -343,6 +318,9 @@ public sealed class PhpUnitShards : ITestShardStrategy
 
     /// <summary>The expression that is <paramref name="name"/> alone, which holds nothing else one reads as its own.</summary>
     private static string Quoted(string name) => name.Replace(@"\", @"\\", StringComparison.Ordinal);
+
+    /// <summary>A class as PHPUnit names it, from its name as <see cref="Quoted"/> gave it.</summary>
+    private static string Unquoted(string given) => given.Replace(@"\\", @"\", StringComparison.Ordinal);
 
     /// <summary>
     /// Tells <paramref name="each"/> every class of a listing, and every test of another kind, and answers why it is none;

@@ -16,4 +16,15 @@ internal static class FlowSettling
     /// <param name="cancellationToken">The test's own token.</param>
     public static async Task SettledAsync(this FlowCoordinator coordinator, CancellationToken cancellationToken)
         => Assert.Equal(FlowHandedOver.Refused, (await coordinator.OfferAnswerAsync("q0", "go").WaitAsync(TimeSpan.FromSeconds(30), cancellationToken)).How);
+
+    /// <summary>
+    /// Waits, as <see cref="SettledAsync(FlowCoordinator, CancellationToken)"/> does, until the running session has read
+    /// every message posted before this call - bounded by no clock, but by the session whose work the test counts: one that
+    /// ends first hands the offer back cancelled, and one that asks for a step past the work declared for it is ended there
+    /// by <paramref name="counting"/>'s token, which ends the wait with it. The test's own token ends what is left.
+    /// </summary>
+    /// <param name="coordinator">The coordinator whose session runs.</param>
+    /// <param name="counting">The runner that counts the session's work, whose token the session runs under.</param>
+    public static async Task SettledAsync(this FlowCoordinator coordinator, SessionSteps counting)
+        => Assert.Equal(FlowHandedOver.Refused, (await coordinator.OfferAnswerAsync("q0", "go").WaitAsync(counting.Token)).How);
 }

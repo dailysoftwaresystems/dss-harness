@@ -40,7 +40,12 @@ internal sealed partial class MSBuildWitness
     /// (<see cref="DotnetTest.ReportsAtOnceOf"/>); <see langword="null"/> where its applications run one at a time, or it
     /// runs none. Kept with it, for what is said of it after it ran (<see cref="AskedAtOnce"/>).
     /// </param>
-    public void BeginTests(IReadOnlyList<string> arguments, ReportsAtOnce? atOnce)
+    /// <param name="reports">
+    /// Where its test applications write their reports, as its own arguments say it before it starts
+    /// (<see cref="DotnetTest.ReportsOf"/>); <see langword="null"/> where it runs no test. Kept with it, for what is said
+    /// after it ran of a report their projects name one file for (<see cref="ReportsHanded"/>).
+    /// </param>
+    public void BeginTests(IReadOnlyList<string> arguments, ReportsAtOnce? atOnce, TestReports? reports)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -59,18 +64,18 @@ internal sealed partial class MSBuildWitness
                 _started[record] = begun = [];
             }
 
-            begun.Add(new Begun(arguments, null, null, atOnce));
+            begun.Add(new Begun(arguments, null, null, atOnce, reports));
         }
     }
 
     /// <summary>
     /// Keeps what <see cref="Reading"/> read before a process starts - where it starts, and its response files as they were
-    /// then - with the process its <paramref name="arguments"/> were begun as (<see cref="BeginTests(IReadOnlyList{string}, Nullable{ReportsAtOnce})"/>):
+    /// then - with the process its <paramref name="arguments"/> were begun as (<see cref="BeginTests(IReadOnlyList{string}, Nullable{ReportsAtOnce}, TestReports)"/>):
     /// the same list, by reference, so two processes started beside each other are never confused. Under <see cref="_gate"/>,
     /// as <paramref name="read"/> was found: called from <see cref="Reading"/> inside its lock. Where the arguments name none
     /// of this project's records, nothing is kept: no record will be judged of them.
     /// </summary>
-    /// <param name="arguments">What the process is started with, the very list <see cref="BeginTests(IReadOnlyList{string}, Nullable{ReportsAtOnce})"/> was given.</param>
+    /// <param name="arguments">What the process is started with, the very list <see cref="BeginTests(IReadOnlyList{string}, Nullable{ReportsAtOnce}, TestReports)"/> was given.</param>
     /// <param name="startedIn">Where it is started, whole.</param>
     /// <param name="read">Its response files, as they were before it started.</param>
     private void Readied(IReadOnlyList<string> arguments, string startedIn, IReadOnlyList<MSBuildResponseFiles.Response> read)
@@ -105,7 +110,7 @@ internal sealed partial class MSBuildWitness
 
     /// <summary>
     /// Why what the processes of the leg's tests ran proves nothing of what the last build of the project made, each with its
-    /// own record (<see cref="BeginTests(IReadOnlyList{string}, Nullable{ReportsAtOnce})"/>): all that <see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?})"/>
+    /// own record (<see cref="BeginTests(IReadOnlyList{string}, Nullable{ReportsAtOnce}, TestReports)"/>): all that <see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?})"/>
     /// says of one run, of each of them; and over them together, that each of the listing, the whole command, and the shards
     /// together where every shard ran here (<paramref name="everyShardRan"/>: one shard of a <c>--shard</c> matrix covers
     /// nothing) ran every test project that build made and nothing else. What a shard's command line gives is the harness's
@@ -140,12 +145,13 @@ internal sealed partial class MSBuildWitness
 
     /// <summary>
     /// What asked the test applications of the leg's tests for xUnit v3's own report where nothing read it before they started,
-    /// of each record a process was started into with its applications side by side (<see cref="BeginTests(IReadOnlyList{string}, Nullable{ReportsAtOnce})"/>):
-    /// what each project said asks for it (<see cref="ReportsAsked"/>) - each as a message names it, with how the record's
-    /// processes were to meet it, the strictest of them, and whether the targets file read it. None where nothing did, or what
-    /// MSBuild said cannot be read, which what the leg's tests are judged by says (<see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>).
+    /// of each record a process was started into with its applications side by side (<see cref="BeginTests(IReadOnlyList{string}, Nullable{ReportsAtOnce}, TestReports)"/>):
+    /// what each project said asks for it (<see cref="ReportsAsked"/>) - each as a message names it, and whether the targets
+    /// file read it - with how the record's processes were to meet it, the strictest of them: one entry of each record of
+    /// which anything asked. None where nothing did, or what MSBuild said cannot be read, which what the leg's tests are
+    /// judged by says (<see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>).
     /// </summary>
-    public IReadOnlyList<(ReportsAtOnce Meets, string Asked, bool TargetsRead)> AskedAtOnce()
+    public IReadOnlyList<(ReportsAtOnce Meets, IReadOnlyList<(string Asked, bool TargetsRead)> Asked)> AskedAtOnce()
     {
         List<Started> started;
 
@@ -155,7 +161,7 @@ internal sealed partial class MSBuildWitness
         }
 
         var comparison = PathCase.ComparisonOf(PathCase.In(_fileSystem, _buildDirectory));
-        var asked = new List<(ReportsAtOnce, string, bool)>();
+        var asked = new List<(ReportsAtOnce, IReadOnlyList<(string, bool)>)>();
 
         try
         {
@@ -166,9 +172,11 @@ internal sealed partial class MSBuildWitness
                     continue;
                 }
 
-                foreach (var said in Read(Path.Combine(_directory, run.Record)))
+                IReadOnlyList<(string, bool)> record = [.. Read(Path.Combine(_directory, run.Record)).SelectMany(said => ReportsAsked(said, comparison)).Distinct()];
+
+                if (record.Count > 0)
                 {
-                    asked.AddRange(ReportsAsked(said, comparison).Select(what => (meets, what.Asked, what.TargetsRead)));
+                    asked.Add((meets, record));
                 }
             }
         }
@@ -177,7 +185,70 @@ internal sealed partial class MSBuildWitness
             return [];
         }
 
-        return [.. asked.Distinct()];
+        return asked;
+    }
+
+    /// <summary>
+    /// What each project of the leg's tests handed its test application that can name where a report is written, of each
+    /// process started into a record that runs tests (<see cref="BeginTests(IReadOnlyList{string}, Nullable{ReportsAtOnce}, TestReports)"/>,
+    /// with where it has them write their reports): each application of Microsoft.Testing.Platform a project of the record
+    /// said it was about to run, with what each property that hands it its arguments gave it - read as
+    /// <see cref="ArgumentsLeavingOut"/> reads them: its words, a response file one names, the options a configuration file
+    /// one names turns on, of what they held then. A property the process's own arguments give, and that the project left
+    /// as they gave it, is left out where <paramref name="argumentsJudged"/>: what they give was held to the rule before the
+    /// tests started (<see cref="DotnetTest.OneReportFile"/>). None where what MSBuild said cannot be read, which what the
+    /// leg's tests are judged by says (<see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>).
+    /// </summary>
+    /// <param name="argumentsJudged">Whether what the processes' own arguments give was judged before they started.</param>
+    public IReadOnlyList<IReadOnlyList<HandedApplication>> ReportsHanded(bool argumentsJudged)
+    {
+        List<Started> started;
+
+        lock (_gate)
+        {
+            started = [.. _started.Select(pair => new Started(pair.Key, [.. pair.Value]))];
+        }
+
+        var comparison = PathCase.ComparisonOf(PathCase.In(_fileSystem, _buildDirectory));
+        var runs = new List<IReadOnlyList<HandedApplication>>();
+
+        try
+        {
+            foreach (var run in started)
+            {
+                var running = run.Begun.Where(one => one.Reports is not null).ToList();
+
+                if (running.Count == 0)
+                {
+                    continue;
+                }
+
+                var applications = Read(Path.Combine(_directory, run.Record)).Where(said => said.OnPlatform && said.Path.Length > 0).ToList();
+
+                foreach (var begun in running)
+                {
+                    runs.Add(
+                    [
+                        .. applications.Select(said => new HandedApplication(
+                            said.Path,
+                            begun.Reports!.Directory,
+                            said.Base.Length > 0 ? said.Base : Path.GetDirectoryName(said.Project)!,
+                            [
+                                .. PlatformArgumentProperties
+                                    .Where(property => !argumentsJudged || said.Sets.Contains(property, StringComparer.Ordinal) || !CanGive(begun.Arguments, property))
+                                    .Select(property => ($"the {property} of '{said.Project}'", ArgumentsLeavingOut(said, property, ArgumentsOf(said, property), comparison).Asked))
+                                    .Where(handed => handed.Asked.Count > 0),
+                            ])),
+                    ]);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        {
+            return [];
+        }
+
+        return runs;
     }
 
     /// <summary>
@@ -421,12 +492,19 @@ internal sealed partial class MSBuildWitness
     private sealed record Started(string Record, IReadOnlyList<Begun> Begun);
 
     /// <summary>
-    /// One process of the leg's tests: what it was started with, what <see cref="Reading"/> read for it before it started, and
-    /// how it meets a project that asks for xUnit v3's own report where nothing read it before then.
+    /// One process of the leg's tests: what it was started with, what <see cref="Reading"/> read for it before it started,
+    /// how it meets a project that asks for xUnit v3's own report where nothing read it before then, and where its test
+    /// applications write their reports.
     /// </summary>
     /// <param name="Arguments">What it was started with.</param>
     /// <param name="StartedIn">Where it was started, whole; <see langword="null"/> where it was not read for.</param>
     /// <param name="Read">Its response files as they were before it started; <see langword="null"/> where it was not read for.</param>
     /// <param name="AtOnce">How it meets such a project (<see cref="DotnetTest.ReportsAtOnceOf"/>); <see langword="null"/> where it meets none.</param>
-    private sealed record Begun(IReadOnlyList<string> Arguments, string? StartedIn, IReadOnlyList<MSBuildResponseFiles.Response>? Read, ReportsAtOnce? AtOnce = null);
+    /// <param name="Reports">Where its test applications write their reports (<see cref="DotnetTest.ReportsOf"/>); <see langword="null"/> where it runs no test.</param>
+    private sealed record Begun(
+        IReadOnlyList<string> Arguments,
+        string? StartedIn,
+        IReadOnlyList<MSBuildResponseFiles.Response>? Read,
+        ReportsAtOnce? AtOnce = null,
+        TestReports? Reports = null);
 }

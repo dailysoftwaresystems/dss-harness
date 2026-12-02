@@ -31,4 +31,12 @@ public interface IProcessRunner
     /// used as given. Used by tool verification rather than running the tool to find out.
     /// </summary>
     string? FindExecutable(string command);
+
+    /// <summary>
+    /// The variables a process <see cref="RunAsync"/> starts with <paramref name="environment"/> has: this process's own
+    /// beneath it, each name found as the system finds one, and none it is started without (a variable without a value).
+    /// What a program the harness starts inherits, for what is read of its variables before it starts.
+    /// </summary>
+    /// <param name="environment">What the process is started with; a variable without a value is one it is started without.</param>
+    IReadOnlyDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment) => ProcessRunner.Sees(environment).AsReadOnly();
 }

@@ -3067,13 +3067,19 @@ internal sealed class DartReading
     /// The index of the name the declaration of a body whose type begins at <paramref name="at"/> declares - a local's, a
     /// closure's parameter's, a local function's - as <see cref="Local"/> and <see cref="IsLocalFunction"/> tell a
     /// declared name from the type before it; -1 where no declaration's type begins there. The type is no value the code
-    /// reads: its names are references.
+    /// reads: its names are references. A member's name begins none, and is told so before any type is read from it: a
+    /// chain's type is read from its first name alone, so a chain of names costs its length, asked of each name.
     /// </summary>
     private int DeclaredType(ScannedText scan, int at)
     {
+        if (IsMember(scan, scan.Previous(at)))
+        {
+            return -1;
+        }
+
         var name = TypeAfter(scan, at);
 
-        if (IsMember(scan, scan.Previous(at)) || name == at || !scan.IsName(name) || Reserved.Contains(scan.Text(name)))
+        if (name == at || !scan.IsName(name) || Reserved.Contains(scan.Text(name)))
         {
             return -1;
         }
