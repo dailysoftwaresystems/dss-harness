@@ -77,17 +77,25 @@ public sealed class CodeTestNamesTests
         Assert.Same(apart, told[3]);
     }
 
-    /// <summary>Groups nested a hundred thousand deep, each with a tag and a test of its own, are made, compared and written in time to their number.</summary>
+    /// <summary>
+    /// Groups nested deep - ten thousand, twenty and thirty - each with a tag and a test of its own, are made, compared, written
+    /// and read in work linear in their number: each name is a counted step (<see cref="Work"/>), and as many steps are taken
+    /// from ten thousand to twenty as from twenty to thirty (<see cref="LinearWork.Holds"/>), never a clock.
+    /// </summary>
     [Fact]
-    public void GroupsNestedAHundredThousandDeep_CostWhatEachAdds()
+    public void GroupsNestedTenThousandDeep_CostWhatEachAdds()
     {
-        const int Depth = 100_000;
-        var watch = System.Diagnostics.Stopwatch.StartNew();
+        LinearWork.Holds(depth => () => Nested(depth), 10_000);
+    }
+
+    /// <summary>Groups nested <paramref name="depth"/> deep are made, compared, written and read back: each name once, the record within its bound for each.</summary>
+    private static void Nested(int depth)
+    {
         TitledGroup? group = null;
         CodeTestNames<string?>? other = null;
         var nodes = new List<ExtractNode>();
 
-        for (var at = 0; at < Depth; at++)
+        for (var at = 0; at < depth; at++)
         {
             group = new TitledGroup(group, "in", cases: false, [$"t{at}"]);
             other = CodeTestNames<string?>.After(other, "in");
@@ -98,8 +106,8 @@ public sealed class CodeTestNamesTests
         var deepest = nodes[^1].Listed!;
 
         Assert.True(other!.Equals(deepest.Groups as CodeTestNames<string?>));
-        Assert.Equal((Depth, "t0", $"t{Depth - 1}"), (deepest.Tags!.Count, deepest.Tags[0], deepest.Tags[Depth - 1]));
-        Assert.Equal((Depth, Depth), (extract.GroupsOfTests().Count(), extract.TagsOfTests().Count()));
+        Assert.Equal((depth, "t0", $"t{depth - 1}"), (deepest.Tags!.Count, deepest.Tags[0], deepest.Tags[depth - 1]));
+        Assert.Equal((depth, depth), (extract.GroupsOfTests().Count(), extract.TagsOfTests().Count()));
         Assert.Null(extract.Problem("toy", 1));
 
         var text = JsonSerializer.Serialize(extract, JsonStateFile.LineOptions);
@@ -107,8 +115,7 @@ public sealed class CodeTestNamesTests
 
         Assert.True(other.Equals(back.Groups as CodeTestNames<string?>));
         Assert.Equal(deepest.Tags, back.Tags);
-        Assert.InRange(text.Length, Depth, Depth * 600L);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"it took {watch.Elapsed}");
+        Assert.InRange(text.Length, depth, depth * 600L);
     }
 
     /// <summary>

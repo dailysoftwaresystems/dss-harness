@@ -6,7 +6,9 @@ namespace DssHarness.Core.Codebase;
 /// Names a runner lists a test by, in order: those of the groups around it, outermost first
 /// (<see cref="ExtractTest.Groups"/>), the tags it carries (<see cref="ExtractTest.Tags"/>). Held as the names before the
 /// last and the last, so what tests share is held once: groups nested any depth, and every test in them, cost what each
-/// adds, and never each name once for each test under it. Two are equal where their names are.
+/// adds, and never each name once for each test under it. Each name made and each name walked to counts a step
+/// (<see cref="Work.Step"/>), so what this costs is told by counted steps, never by a clock. Two are equal where their
+/// names are.
 /// </summary>
 /// <typeparam name="T">A string: one that may be <see langword="null"/> where code may make a name.</typeparam>
 internal sealed class CodeTestNames<T> : IReadOnlyList<T>, IEquatable<CodeTestNames<T>>
@@ -40,6 +42,7 @@ internal sealed class CodeTestNames<T> : IReadOnlyList<T>, IEquatable<CodeTestNa
 
             while (at.Count - 1 > index)
             {
+                Work.Step();
                 at = at.Before!;
             }
 
@@ -47,10 +50,14 @@ internal sealed class CodeTestNames<T> : IReadOnlyList<T>, IEquatable<CodeTestNa
         }
     }
 
-    /// <summary><paramref name="before"/> and then <paramref name="name"/>.</summary>
+    /// <summary><paramref name="before"/> and then <paramref name="name"/>: a step of the work a reader does.</summary>
     /// <param name="before">The names before it; <see langword="null"/> where there are none.</param>
     /// <param name="name">The last name.</param>
-    public static CodeTestNames<T> After(CodeTestNames<T>? before, T name) => new(before, name);
+    public static CodeTestNames<T> After(CodeTestNames<T>? before, T name)
+    {
+        Work.Step();
+        return new(before, name);
+    }
 
     /// <summary><paramref name="names"/>, held so - as they are, where they are already; <see langword="null"/> where there is none.</summary>
     /// <param name="names">The names.</param>
@@ -75,6 +82,7 @@ internal sealed class CodeTestNames<T> : IReadOnlyList<T>, IEquatable<CodeTestNa
 
                 for (var names = whole; names is not null && met.Add(names); names = names.Before)
                 {
+                    Work.Step();
                     later.Push(names);
                 }
 
@@ -93,6 +101,7 @@ internal sealed class CodeTestNames<T> : IReadOnlyList<T>, IEquatable<CodeTestNa
 
         for (var at = this; at is not null; at = at.Before)
         {
+            Work.Step();
             names[at.Count - 1] = at.Name;
         }
 
@@ -112,6 +121,8 @@ internal sealed class CodeTestNames<T> : IReadOnlyList<T>, IEquatable<CodeTestNa
         // What the two share is equal to itself, however far up it goes.
         for (CodeTestNames<T>? one = this, two = other; one is not null && !ReferenceEquals(one, two); (one, two) = (one.Before, two.Before))
         {
+            Work.Step();
+
             if (!EqualityComparer<T>.Default.Equals(one.Name, two!.Name))
             {
                 return false;
