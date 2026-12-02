@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
@@ -258,7 +257,7 @@ public sealed class YamlReferencesTests
     /// <summary>
     /// A text is read once for each thing it may mean, where it is written, however many aliases it has: a long one that
     /// thousands of references, services, steps or lists alias is as many files and folders as it names by itself, on its
-    /// own line, in time that grows with the file.
+    /// own line, in work linear in the aliases (<see cref="LinearWork.Holds"/>, each a step), never by a clock.
     /// </summary>
     [Theory]
     [InlineData("a.yml", "NAME.yml", "all:\n", "  - $ref: *x\n", "", "NAME.yml")]
@@ -291,11 +290,14 @@ public sealed class YamlReferencesTests
     {
         const int Aliases = 5_000;
         var name = new string('n', 20_000);
-        var clock = Stopwatch.StartNew();
-        var extract = Read(
-            path,
-            $"x: &x {written.Replace("NAME", name, StringComparison.Ordinal)}\n{before}"
-                + string.Concat(Enumerable.Range(0, Aliases).Select(at => each.Replace("{0}", at.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))) + after);
+
+        static string Text(int aliases, string written, string before, string each, string after)
+            => $"x: &x {written}\n{before}"
+                + string.Concat(Enumerable.Range(0, aliases).Select(at => each.Replace("{0}", at.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))) + after;
+
+        LinearWork.Holds(aliases => () => Read(path, Text(aliases, written, before, each, after)), 500, $"{path}: {before.Trim()}");
+
+        var extract = Read(path, Text(Aliases, written.Replace("NAME", name, StringComparison.Ordinal), before, each, after));
 
         Assert.Equal(
             named,
@@ -304,32 +306,35 @@ public sealed class YamlReferencesTests
                 .Select(said => said.Replace(name, "NAME", StringComparison.Ordinal)));
         Assert.All(extract.Imports, import => Assert.Equal(1, import.Line));
         Assert.All(extract.Paths ?? [], folder => Assert.Equal(1, folder.Line));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), $"took {clock.Elapsed}");
     }
 
     /// <summary>
     /// A wide list many aliases name, and a wide mapping many merge, are each looked through once for each thing they may
-    /// mean, however many reach them: in time that grows with the file. The list names a file beside its own, never the file
-    /// that holds it: a file's own name refers to nothing else (<see cref="FileLinks"/>).
+    /// mean, however many reach them: in work linear in the width, each node, member and item a counted step
+    /// (<see cref="LinearWork.Holds"/>), never by a clock. The list names a file beside its own, never the file that holds it:
+    /// a file's own name refers to nothing else (<see cref="FileLinks"/>).
     /// </summary>
     [Fact]
     public void AWideListManyAliasesName_AndAWideMappingManyMerge_AreEachLookedThroughOnce()
     {
-        const int Wide = 50_000;
-        var clock = Stopwatch.StartNew();
-        var listed = Read("all.yml", $"x: &x [{string.Join(", ", Enumerable.Repeat("a.yml", Wide))}]\nall:\n" + string.Concat(Enumerable.Repeat("  - extends: *x\n", Wide)));
+        const int Wide = 5_000;
+
+        static string Listed(int wide) => $"x: &x [{string.Join(", ", Enumerable.Repeat("a.yml", wide))}]\nall:\n" + string.Concat(Enumerable.Repeat("  - extends: *x\n", wide));
+
+        static string Merged(int wide)
+            => "x: &x\n" + string.Concat(Enumerable.Range(0, wide).Select(at => $"  k{at}: {at}\n")) + $"  env_file: a.env\nservices:\n"
+                + string.Concat(Enumerable.Range(0, wide).Select(at => $"  s{at}: {{ <<: *x }}\n"));
+
+        LinearWork.Holds(wide => () => Read("all.yml", Listed(wide)), 1_000, "the wide list");
+        LinearWork.Holds(wide => () => Read("compose.yml", Merged(wide)), 1_000, "the wide mapping merged");
+
+        var listed = Read("all.yml", Listed(Wide));
 
         Assert.Equal((Wide, 1), (listed.Imports.Count, listed.Imports.Select(import => (import.Target, import.Line)).Distinct().Count()));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), $"took {clock.Elapsed}");
 
-        clock.Restart();
-        var merged = Read(
-            "compose.yml",
-            "x: &x\n" + string.Concat(Enumerable.Range(0, Wide).Select(at => $"  k{at}: {at}\n")) + "  env_file: a.env\nservices:\n"
-                + string.Concat(Enumerable.Range(0, Wide).Select(at => $"  s{at}: {{ <<: *x }}\n")));
+        var merged = Read("compose.yml", Merged(Wide));
 
         Assert.Equal([("a.env", Wide + 2, false)], Files(merged));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), $"took {clock.Elapsed}");
     }
 
     /// <summary>
@@ -473,21 +478,25 @@ public sealed class YamlReferencesTests
 
     /// <summary>
     /// What a mapping merges is looked in once for each name, however many merge it: a workflow's steps that all merge one
-    /// wide mapping are read in time that grows with the file - as a file that stops inside a mapping, its last key with no
+    /// wide mapping are read in work linear in the width, each node, member and item a counted step
+    /// (<see cref="LinearWork.Holds"/>), never by a clock - as a file that stops inside a mapping, its last key with no
     /// value, keeps what it read before.
     /// </summary>
     [Fact]
     public void AWideMappingMergedByEveryStep_IsLookedInOnce()
     {
-        const int Wide = 80_000;
-        var text = "base: &base\n" + string.Concat(Enumerable.Range(0, Wide).Select(at => $"  k{at}: {at}\n"))
-            + "  uses: ./actions/last\njobs:\n  build:\n    steps:\n" + string.Concat(Enumerable.Repeat("      - <<: *base\n", Wide));
-        var clock = Stopwatch.StartNew();
-        var extract = Read(".github/workflows/wide.yml", text);
+        const int Wide = 8_000;
+
+        static string Workflow(int wide)
+            => "base: &base\n" + string.Concat(Enumerable.Range(0, wide).Select(at => $"  k{at}: {at}\n"))
+                + "  uses: ./actions/last\njobs:\n  build:\n    steps:\n" + string.Concat(Enumerable.Repeat("      - <<: *base\n", wide));
+
+        LinearWork.Holds(wide => () => Read(".github/workflows/wide.yml", Workflow(wide)), 1_000, "a mapping merged by every step");
+
+        var extract = Read(".github/workflows/wide.yml", Workflow(Wide));
 
         Assert.Equal([("../../actions/last/action.yml", Wide + 2, false), ("../../actions/last/action.yaml", Wide + 2, true)], Files(extract));
         Assert.Equal((Wide + 2) + 3 + Wide, extract.Nodes.Count);
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), $"took {clock.Elapsed}");
 
         Assert.Equal([("a.yml", 1, false)], Files(Read("stops.yml", "$ref: a.yml\nextends: !<> b.yml\n")));
     }

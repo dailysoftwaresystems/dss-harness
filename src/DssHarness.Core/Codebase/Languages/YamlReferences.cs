@@ -118,6 +118,7 @@ internal sealed class YamlReferences
 
         while (pending.TryPop(out var at))
         {
+            Work.Step();
             var included = at.Included || IsInclude(at.Node);
 
             if (included)
@@ -559,8 +560,16 @@ internal sealed class YamlReferences
     /// </summary>
     private (string Text, int Line)? Once(YamlWritten? value, string meaning)
         => YamlNodes.Resolve(value) is { Kind: YamlWrittenKind.Scalar } written && _read.Add((written, meaning)) && Text(written) is { } text
-            ? (text, _lineOf(written))
+            ? (text, Line(written))
             : null;
+
+    /// <summary>The line <paramref name="written"/> is on: a step of the work a reference costs.</summary>
+    /// <param name="written">The scalar read.</param>
+    private int Line(YamlWritten written)
+    {
+        Work.Step();
+        return _lineOf(written);
+    }
 
     /// <summary>
     /// The members of the mapping <paramref name="value"/> is, those of what it merges after its own, in order
@@ -585,6 +594,7 @@ internal sealed class YamlReferences
 
             foreach (var (key, held) in YamlNodes.Entries(looked))
             {
+                Work.Step();
                 yield return (key.Value!, held);
             }
 
@@ -608,7 +618,11 @@ internal sealed class YamlReferences
         }
 
         return node.Kind != YamlWrittenKind.Sequence ? [node]
-            : _read.Add((node, $"{place}[]")) ? node.Children.Select(YamlNodes.Resolve).OfType<YamlWritten>()
+            : _read.Add((node, $"{place}[]")) ? node.Children.Select(child =>
+            {
+                Work.Step();
+                return YamlNodes.Resolve(child);
+            }).OfType<YamlWritten>()
             : [];
     }
 
