@@ -16,11 +16,12 @@ namespace DssHarness.Tests;
 public sealed partial class TestServiceTests
 {
     /// <summary>
-    /// A split dotnet test passes where its shards ran between them every test project the build made: what a shard's
-    /// command line gives that can leave tests out is the harness's own selection of its tests - VSTest's filter, which the
-    /// shard's args say, and on Microsoft.Testing.Platform the arguments its application is started with, which no arg of
-    /// the leg's names - and is never a property the leg's args do not say. A filter of the leg's own is said by its args in
-    /// every process, the listing's among them, as it is of a run that is not split.
+    /// A split dotnet test passes where its shards ran between them every test project the build made - each its own
+    /// alone, which covers nothing by itself: what a shard's command line gives that can leave tests out is the harness's
+    /// own selection of its tests - VSTest's filter, which the shard's args say, and on Microsoft.Testing.Platform the
+    /// arguments its application is started with, which no arg of the leg's names - and is never a property the leg's
+    /// args do not say. A filter of the leg's own is said by its args in every process, the listing's among them, as it
+    /// is of a run that is not split.
     /// </summary>
     /// <param name="gives">What each shard's record says its command line gave its tests.</param>
     /// <param name="selection">The option each shard's command is given to choose its tests.</param>
@@ -33,7 +34,7 @@ public sealed partial class TestServiceTests
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
-        var kit = ASplitDotnet(temp, factory, _ => [("T.dll", gives), ("U.dll", gives)], legFilters ? gives : null);
+        var kit = ASplitDotnet(temp, factory, unit => [(unit == "T" ? "T.dll" : "U.dll", gives)], legFilters ? gives : null);
 
         var result = await kit.RunAsync(new Filtering(selection, Units("T", "U")), new ShardSplit(2), legFilters);
 
@@ -119,30 +120,54 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
-    /// Only one of this project's own records, below the witness's directory, is readied: a path of a person's own, named
-    /// as the tested record by an arg of the leg's, is never touched. The last given is the one MSBuild obeys and the one
-    /// read: named after what the build is given, it is where dotnet test says what it ran, which is nowhere of the
-    /// witness's, so the leg proves nothing - it ran nothing, as far as the witness knows, of what the build made; named
-    /// before it, the harness's own stands, and the leg passes as any other.
+    /// Only one of this project's own records, below the witness's directory, is readied: a path of a person's own, or
+    /// another project's record in the same build directory, named as the tested record by an arg of the leg's, is never
+    /// touched. The last given is the one MSBuild obeys and the one read: named after what the build is given, it is where
+    /// dotnet test says what it ran, which is nowhere of the witness's, so the leg proves nothing - it ran nothing, as far
+    /// as the witness knows, of what the build made; named before it, the harness's own stands, and the leg passes as any
+    /// other.
     /// </summary>
-    /// <param name="last">Whether the person's arg comes after what the leg's build is given.</param>
+    /// <param name="last">Whether the arg comes after what the leg's build is given.</param>
+    /// <param name="another">Whether it names another project's record rather than a path of a person's own.</param>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task APathOfAPersonsOwn_NamedAsTheTestedRecord_IsNeverTouched(bool last)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task ARecordThatIsNotThisProjects_NamedAsTheTestedRecord_IsNeverTouched(bool last, bool another)
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
         var kit = ASplitDotnet(temp, factory, unit => [(unit == "T" ? "T.dll" : "U.dll", "VSTestTestCaseFilter")]);
-        var theirs = temp.Combine("theirs");
 
-        temp.WriteFile(Path.Combine("theirs", "kept"), "the person's own");
+        // Another project's record, as its build in the same build directory keeps one with what it said of its tests; or a
+        // path of a person's own under the leg's tree, with a file of theirs in it.
+        string named;
+        string[] kept;
+
+        if (another)
+        {
+            named = MSBuildWitness.TestedArgument(Path.GetFullPath("/tree/Other.csproj"), "test");
+
+            var record = MSBuildWords.In(Output(temp), named);
+
+            MSBuildWords.Say(record, Path.GetFullPath("/tree/Other.csproj"), Output(temp, "Other.dll"));
+            kept = Directory.GetFiles(record);
+        }
+        else
+        {
+            temp.WriteFile(Path.Combine("theirs", "kept"), "the person's own");
+            named = $"-p:DssHarnessTested={temp.Combine("theirs")}";
+            kept = [temp.Combine("theirs", "kept")];
+        }
+
+        Assert.NotEmpty(kept);
 
         var result = await kit.RunAsync(
             new Filtering("--filter", Units("T", "U")),
             new ShardSplit(2),
-            before: last ? null : new[] { $"-p:DssHarnessTested={theirs}" },
-            after: last ? new[] { $"-p:DssHarnessTested={theirs}" } : null);
+            before: last ? null : new[] { named },
+            after: last ? new[] { named } : null);
 
         Assert.Equal(
             last
@@ -151,7 +176,36 @@ public sealed partial class TestServiceTests
                     + "to run fewer tests, filter them, name one --framework, or have the leg build a solution filter or a project that holds no others")
                 : (LegVerdict.Passed, string.Empty),
             (result.Verdict.Verdict, result.Verdict.Detail));
-        Assert.Equal("the person's own", await File.ReadAllTextAsync(Path.Combine(theirs, "kept"), TestContext.Current.CancellationToken));
+        Assert.All(kept, file => Assert.True(File.Exists(file), file));
+    }
+
+    /// <summary>
+    /// A record is named by a bare name under this project's records, never one that climbs out of them: a name that
+    /// would, given as the tested record by an arg of the leg's, names none, and what it would climb to - the build's own
+    /// record, or the project's records as a whole - is never touched.
+    /// </summary>
+    /// <param name="climb">How the name ends after this project's records, where it would climb to.</param>
+    [Theory]
+    [InlineData("../made")]
+    [InlineData("..")]
+    public async Task ARecordNameThatClimbsOutOfTheLegsRecords_IsNeverTouched(string climb)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var kit = ASplitDotnet(temp, factory, unit => [(unit == "T" ? "T.dll" : "U.dll", "VSTestTestCaseFilter")]);
+        var before = Directory.GetFiles(Path.GetDirectoryName(MSBuildWords.In(Output(temp), "=witness.targets"))!, "*", SearchOption.AllDirectories);
+        var named = MSBuildWitness.TestedArgument(Built.Project, "test").Replace("/tested/test", "/tested/" + climb, StringComparison.Ordinal);
+
+        Assert.NotEmpty(before);
+
+        var result = await kit.RunAsync(new Filtering("--filter", Units("T", "U")), new ShardSplit(2), after: [named]);
+
+        Assert.Equal(
+            (LegVerdict.Unwitnessed, $"its tests passed, and prove nothing of this leg: dotnet test ran nothing of {Output(temp, "T.dll")}, {Output(temp, "U.dll")}, "
+                + "which the leg's build made as a test project: one of its options, or a variable or a response file that only one of the two reads, leaves it out; "
+                + "to run fewer tests, filter them, name one --framework, or have the leg build a solution filter or a project that holds no others"),
+            (result.Verdict.Verdict, result.Verdict.Detail));
+        Assert.All(before, file => Assert.True(File.Exists(file), file));
     }
 
     /// <summary>Two classes of one test each: the units of a split dotnet test.</summary>
