@@ -1079,7 +1079,7 @@ public sealed class FlowItemsTests
             """);
         var builds = 0;
         var fixes = 0;
-        Runner Runs() => new()
+        Runner Runs() => new Runner()
             .On("plan", _ => Task.FromResult(Planned(Item("one", "1"))))
             .On("build", _ => Task.FromResult(++builds < 3 ? Red : Green))
             .On("fixed", _ => Task.FromResult(++fixes == 1 ? Red : Green));
