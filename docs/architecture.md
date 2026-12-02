@@ -10861,7 +10861,8 @@ Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
   option
   by option where each word is one argument however a command line, MSBuild or a response file reads it - an option
   being, as the platform reads one, a word of one dash or two before any other character, named up to the first `:` or
-  `=`, and any other word a value of the option before it - each option by its name, each other value as `_`, and each
+  `=`, and any other word a value of the option before it - each option by its name, where a report is written as it
+  is (`--results-directory`, and an option that begins `--report-` and ends `-filename`), each other value as `_`, and each
   file that `--config-file`, `--settings` or an `@` names by its path, with a hash of what it held - and as `!` where
   not. Each option is then counted by the one rule a `testconfig.json`'s options are, the files read as a run settings
   file is, from where the application starts: where `dotnet test` starts it (RunWorkingDirectory, or where it was
@@ -12762,6 +12763,22 @@ names its file by the user, the machine and the second, and makes it new, taking
 `[1]` after it, and so on - where another process made that one first, as `LogFilePrefix` takes the
 next second (`ReserveTrxFilePath`, read of 10.0.115 and 11.0.100); so the projects of one run that
 end in one second each keep their own, and no run on VSTest is held to one project at a time.
+
+A report a project names one file for in what MSBuild hands its test applications -
+`TestingPlatformCommandLineArguments`, `StartArguments` or `RunArguments`, a response file or a
+configuration file one of those names, and `VSTestCLIRunSettings` where the platform's own task starts
+them - is held to the same rule after the tests ran (`DotnetTest.OneReportFileHanded`, over
+`MSBuildWitness.ReportsHanded`): the targets file says where a report is written as it is, never as
+`_` - `--results-directory`, and an option that begins `--report-` and ends `-filename`
+(`MSBuildWitness.KeptValues`) - and the harness alone judges it. Each application's file is placed
+under the directory its process of `dotnet test` gave it, read before that process started
+(`DotnetTest.ReportsOf`), or else the one its project's own arguments give it, from where it starts;
+at a whole name where it is one; and nowhere where no directory is given. Where several write one
+file - each framework a project is built for being an application of its own - the tests prove
+nothing where the leg's results are read from it, in shards each report a shard's strategy reads
+below the leg's results directory, naming each project, the property and the file; and it is said on
+the leg's line where they are not. What the leg's own args give, which a project leaves as they gave
+it, was held to the rule before a run whole started, and is held to it after a run in shards.
 
 Where a digest goes (`LegStepRunner.Output`, `Execution\LedgerReport.cs`, `Orchestration\Flow\FlowChecks.cs`): every
 red entry of a leg step's output carries one, in `digest`, said for a model - the first error whole with its stack

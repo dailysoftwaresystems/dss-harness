@@ -30,10 +30,28 @@ internal static class DotnetTest
     public const string ParallelApplicationsOption = "--max-parallel-test-modules";
 
     /// <summary>
+    /// What the name of every option of a report of Microsoft.Testing.Platform begins with, without its dashes: xUnit v3's own
+    /// and the TRX extension's, each format's, and those that name their files (<see cref="OneFileReports"/>).
+    /// </summary>
+    public const string ReportOptionsName = "report-";
+
+    /// <summary>
+    /// What the name of an option of a report that names the one file it is written to ends with, after a dash - the
+    /// format's name before it, where the option has one (<see cref="OneFileReports"/>).
+    /// </summary>
+    public const string ReportFileEnd = "filename";
+
+    /// <summary>
     /// What every option of xUnit v3's own reports begins with: <c>--report-xunit-trx</c>, each other format's, and those
     /// that name their files.
     /// </summary>
-    public const string XunitReports = "--report-xunit-";
+    public const string XunitReports = "--" + ReportOptionsName + "xunit-";
+
+    /// <summary>
+    /// What has test applications that each write a report to the one file a name gives it write one of their own: said
+    /// after every refusal and note of it, as a clause (<see cref="Sentence"/>).
+    /// </summary>
+    public const string OwnReportFiles = "leave the file's name out, and each writes one of its own";
 
     /// <summary>
     /// Why xUnit v3's own report is lost where test applications that write it run side by side: said by every refusal and
@@ -234,17 +252,22 @@ internal static class DotnetTest
         }
 
         return asked;
+    }
 
-        // Each option, and what it says of it after it, as a command line would give its value - named by where it is: the
-        // file, or the variable.
-        static IEnumerable<AskedArgument> Configured(TestingPlatformConfiguration.Entry entry, string where)
+    /// <summary>
+    /// What <paramref name="entry"/> of a configuration file of Microsoft.Testing.Platform, or a variable that gives one,
+    /// asks: the option it turns on, by its name in any case as the platform reads it, and what it says of it after it, as a
+    /// command line would give its value - each named by where it is.
+    /// </summary>
+    /// <param name="entry">The entry, of the options section (<see cref="TestingPlatformConfiguration.OptionsSection"/>).</param>
+    /// <param name="where">Where it is: the file, whole, or the variable.</param>
+    public static IEnumerable<AskedArgument> Configured(TestingPlatformConfiguration.Entry entry, string where)
+    {
+        yield return new AskedArgument($"--{entry.Name}", where, Own: false, AnyCase: true);
+
+        if (entry.Scalar is { } value)
         {
-            yield return new AskedArgument($"--{entry.Name}", where, Own: false, AnyCase: true);
-
-            if (entry.Scalar is { } value)
-            {
-                yield return new AskedArgument(value, where, Own: false);
-            }
+            yield return new AskedArgument(value, where, Own: false);
         }
     }
 
@@ -464,7 +487,7 @@ internal static class DotnetTest
         {
             said.Add(refuses
                 ? $"{Asks(ran)}; dotnet test ran them side by side, so the results the leg reads may lack one; {OneAtATime}"
-                : $"{Asks(ran)}; dotnet test ran them side by side, so one of them may be lost. {char.ToUpperInvariant(OneAtATime[0])}{OneAtATime[1..]}.");
+                : $"{Asks(ran)}; dotnet test ran them side by side, so one of them may be lost. {Sentence(OneAtATime)}");
         }
 
         return said.Count == 0 ? null : string.Join("; and ", said);
@@ -524,7 +547,7 @@ internal static class DotnetTest
                 continue;
             }
 
-            if (word.Begins("--report-") && option.EndsWith("-filename", word.AnyCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            if (word.Begins("--" + ReportOptionsName) && option.EndsWith("-" + ReportFileEnd, word.AnyCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
             {
                 named.Add((word with { Text = option }, value, (word with { Text = option }).Said));
             }
@@ -579,13 +602,11 @@ internal static class DotnetTest
         }
 
         var asked = Asked(command.Arguments, fileSystem, start, tree, applications, TestInvocationResolver.EnvironmentFor(host, command.Environment), refusedWith);
-        var directory = DotnetOptions.Values([.. asked.Where(word => word.Own).Select(word => word.Text)], DotnetOptions.ResultsDirectory).LastOrDefault();
+        var directory = ResultsDirectoryOf([.. asked.Where(word => word.Own).Select(word => word.Text)], start);
 
         foreach (var (_, name, said) in OneFileReports(asked))
         {
-            var file = Path.IsPathFullyQualified(name) ? name : directory is null ? null : Path.GetFullPath(name, Path.GetFullPath(directory, start));
-
-            if (file is null)
+            if (Placed(name, directory) is not { } file)
             {
                 continue;
             }
@@ -597,14 +618,134 @@ internal static class DotnetTest
                 throw new HarnessException(
                     refusedWith,
                     $"The leg's {written}, and its results are read from that file, which would say one application's tests alone. "
-                    + "No test was run. Leave the file's name out, and each writes one of its own.");
+                    + $"No test was run. {Sentence(OwnReportFiles)}");
             }
 
-            return $"its {written}: one of them is left there. Leave the file's name out, and each writes one of its own.";
+            return $"its {written}: one of them is left there. {Sentence(OwnReportFiles)}";
         }
 
         return null;
     }
+
+    /// <summary>
+    /// Where the test applications that <paramref name="command"/>, a process of <c>dotnet test</c>, starts write their
+    /// reports, as its own arguments say it (<see cref="Given"/>, before any <c>--</c>): under the last
+    /// <see cref="DotnetOptions.ResultsDirectory"/> they give, whole from where it starts. Read before it starts, for what is
+    /// said of what their projects name after it ran (<see cref="OneReportFileHanded"/>). <see langword="null"/> where it
+    /// lists tests (<see cref="ListTests"/>), which runs none and writes no report of a run.
+    /// </summary>
+    /// <param name="command">The process's command.</param>
+    /// <param name="fileSystem">What a response file is read through.</param>
+    /// <param name="start">Where it starts.</param>
+    public static TestReports? ReportsOf(TestCommand command, IFileSystem fileSystem, string start)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        IReadOnlyList<string> own = [.. Given(command.Arguments, fileSystem, start).Where(word => word.Own).Select(word => word.Text)];
+
+        return own.Any(argument => DotnetOptions.Is(argument, ListTests)) ? null : new TestReports(ResultsDirectoryOf(own, start));
+    }
+
+    /// <summary>
+    /// A report the projects of a run's test applications name one file for, by what MSBuild hands each application as the
+    /// targets file said it as the tests started (<see cref="MSBuildWitness.ReportsHanded"/>), which several of them then
+    /// write, each over the one before it, so one is left there: held after the run to the rule a file the leg's args name
+    /// is held to before it (<see cref="OneReportFile"/>). Each option is read where it is asked (<see cref="OneFileReports"/>),
+    /// and its file placed as one the leg's args name: under the directory the process gave the application, or else the
+    /// one its project's own arguments give it, from where it starts; a whole name where it is; and nowhere where no
+    /// directory is given, each application then writing under its own. Of one application, nothing, whatever names the
+    /// file - each framework a project is built for is an application of its own. Where the leg's results are read from it
+    /// (<paramref name="read"/>), they say one application's tests alone: why the tests prove nothing, naming each project,
+    /// the property and the file. Where nothing of the harness reads it, a note on the leg's line.
+    /// </summary>
+    /// <param name="runs">The test applications each process of the leg's tests started, with what their projects handed them.</param>
+    /// <param name="read">Whether the leg's results are read from a file, whole.</param>
+    /// <param name="paths">How paths compare where the leg's build is.</param>
+    /// <returns>
+    /// Why the tests prove nothing, a clause to follow another; and what a note says, to follow the leg's name - each
+    /// <see langword="null"/> where there is nothing to say.
+    /// </returns>
+    public static (string? Unproved, string? Note) OneReportFileHanded(
+        IReadOnlyList<IReadOnlyList<HandedApplication>> runs,
+        Func<string, bool> read,
+        StringComparer paths)
+    {
+        ArgumentNullException.ThrowIfNull(runs);
+        ArgumentNullException.ThrowIfNull(read);
+
+        var unproved = new List<string>();
+        var left = new List<string>();
+
+        foreach (var run in runs)
+        {
+            var written = new Dictionary<string, (HashSet<string> Applications, SortedSet<string> Said)>(paths);
+
+            foreach (var application in run)
+            {
+                var directory = application.Directory
+                    ?? ResultsDirectoryOf([.. application.Handed.SelectMany(handed => handed.Asked).Select(word => word.Text)], application.Start);
+
+                foreach (var (of, asked) in application.Handed)
+                {
+                    foreach (var (option, name, said) in OneFileReports(asked))
+                    {
+                        if (Placed(name, directory) is not { } file)
+                        {
+                            continue;
+                        }
+
+                        if (!written.TryGetValue(file, out var writing))
+                        {
+                            written[file] = writing = (new HashSet<string>(paths), new SortedSet<string>(StringComparer.Ordinal));
+                        }
+
+                        writing.Applications.Add(application.Application);
+                        writing.Said.Add(option.In is null ? $"{said} in {of}" : $"{said}, which {of} names");
+                    }
+                }
+            }
+
+            foreach (var (file, (applications, said)) in written.Where(one => one.Value.Applications.Count > 1).OrderBy(one => one.Key, StringComparer.Ordinal))
+            {
+                var each = $"{applications.Count} test applications each wrote their report to '{file}', as {Names.All([.. said])} "
+                    + $"{(said.Count == 1 ? "names" : "name")} it, over the one before it";
+
+                if (read(file))
+                {
+                    unproved.Add($"{each}, and the leg's results are read from that file, which says one application's tests alone; {OwnReportFiles}");
+                }
+                else
+                {
+                    left.Add($"its {each}: one of them is left there");
+                }
+            }
+        }
+
+        return (
+            unproved.Count == 0 ? null : string.Join("; and ", unproved.Distinct(StringComparer.Ordinal)),
+            left.Count == 0 ? null : $"{string.Join("; and ", left.Distinct(StringComparer.Ordinal))}. {Sentence(OwnReportFiles)}");
+    }
+
+    /// <summary><paramref name="clause"/> as a sentence of its own: its first letter a capital, and a full stop after it.</summary>
+    /// <param name="clause">A clause, which follows another where it is not a sentence.</param>
+    public static string Sentence(string clause)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(clause);
+
+        return $"{char.ToUpperInvariant(clause[0])}{clause[1..]}.";
+    }
+
+    /// <summary>The last <see cref="DotnetOptions.ResultsDirectory"/> <paramref name="arguments"/> give, whole from <paramref name="start"/>; null where they give none.</summary>
+    private static string? ResultsDirectoryOf(IReadOnlyList<string> arguments, string start)
+        => DotnetOptions.Values(arguments, DotnetOptions.ResultsDirectory).LastOrDefault() is { Length: > 0 } directory ? SpeltPath.Whole(directory, start) : null;
+
+    /// <summary>
+    /// Where an application given <paramref name="directory"/> for its results writes a report named <paramref name="name"/>,
+    /// whole: there, or at a whole name itself, wherever it is given one; null where a name that is not whole is given no
+    /// directory - each application writes under its own - or the name names nothing.
+    /// </summary>
+    private static string? Placed(string name, string? directory)
+        => directory is null && !Path.IsPathFullyQualified(name) ? null : SpeltPath.Whole(name, directory ?? name);
 
     /// <summary>
     /// Whether <paramref name="invocation"/> runs <c>dotnet test</c> and nothing holds it to the leg's build: its args name
@@ -720,6 +861,23 @@ internal sealed record AskedArgument(string Text, string? In, bool Own, bool Any
     /// <param name="start">What an option's name begins with, its dashes among it.</param>
     public bool Begins(string start) => Text.StartsWith(start, AnyCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 }
+
+/// <summary>Where the test applications one process of <c>dotnet test</c> starts write their reports (<see cref="DotnetTest.ReportsOf"/>).</summary>
+/// <param name="Directory">The results directory its own arguments give them, whole; <see langword="null"/> where they give none, and each writes under its own.</param>
+internal sealed record TestReports(string? Directory);
+
+/// <summary>
+/// A test application one process of <c>dotnet test</c> started, with what its project handed it, as the targets file said
+/// it as the tests started (<see cref="MSBuildWitness.ReportsHanded"/>): what can name where a report is written.
+/// </summary>
+/// <param name="Application">The application, whole.</param>
+/// <param name="Directory">Where the process had it write its results (<see cref="TestReports.Directory"/>); <see langword="null"/> where it said nowhere.</param>
+/// <param name="Start">Where it starts, whole, which a directory its project names is read from.</param>
+/// <param name="Handed">
+/// What each property that hands it its arguments gave it: the property as a message names it, and each argument it gave,
+/// with the file it is in - a response file it names, or a configuration file - as the application reads it.
+/// </param>
+internal sealed record HandedApplication(string Application, string? Directory, string Start, IReadOnlyList<(string Of, IReadOnlyList<AskedArgument> Asked)> Handed);
 
 /// <summary>
 /// How a process of <c>dotnet test</c> whose test applications run side by side meets a project that asks for xUnit v3's own

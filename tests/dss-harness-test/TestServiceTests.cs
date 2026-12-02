@@ -2111,6 +2111,155 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// A report the projects of a leg's tests name one file for in what MSBuild hands their test applications - what a
+    /// property gives, a response file one names - which several of them write, each over the one before it: held after the
+    /// run to the rule a file the leg's args name is held to before it. Where the leg's results are read from that file, the
+    /// tests prove nothing, naming each project, the property and the file; where they are not, it is said on the leg's
+    /// line. The file is placed under the results directory the leg's args give, or else the one each project's own
+    /// arguments give, from where its application starts, or at a whole name; nothing is said where no directory is given,
+    /// nor of one application - each framework a project is built for being one - nor where each names a file of its own.
+    /// What the leg's args give, which the projects leave as they gave it, is said before the run, and never again after it.
+    /// </summary>
+    /// <param name="args">What the invocation's args give after what names the leg's build.</param>
+    /// <param name="results">What its results are read from; none where <see langword="null"/>.</param>
+    /// <param name="handed">Each test application: its project, the file its build made, and what TestingPlatformCommandLineArguments gives it, a '|' between.</param>
+    /// <param name="file">The file several of them write, whole; nothing is said where it is empty.</param>
+    /// <param name="read">Whether the leg's results are read from it: the tests prove nothing; else it is said on the leg's line.</param>
+    [Theory]
+    [InlineData(new[] { "--results-directory", "{resultsDir}" }, "{resultsDir}/*.trx", new[] { "T|T.dll|--report-trx --report-trx-filename=r.trx", "U|U.dll|--report-trx --report-trx-filename=r.trx" }, "{resultsDir}/r.trx", true)]
+    [InlineData(new[] { "--results-directory", "{resultsDir}" }, null, new[] { "T|T.dll|--report-trx --report-trx-filename=r.trx", "U|U.dll|--report-trx --report-trx-filename=r.trx" }, "{resultsDir}/r.trx", false)]
+    [InlineData(new string[0], "{resultsDir}/*.trx", new[] { "T|T.dll|--report-trx --report-trx-filename=r.trx", "U|U.dll|--report-trx --report-trx-filename=r.trx" }, "", false)]
+    [InlineData(new string[0], "{resultsDir}/*.trx", new[] { "T|T.dll|--results-directory=shared --report-trx-filename=r.trx", "U|U.dll|--report-trx-filename=r.trx --results-directory=shared" }, "{tree}/shared/r.trx", false)]
+    [InlineData(new string[0], null, new[] { "T|T.dll|--report-trx-filename={tree}/r.trx", "U|U.dll|--report-trx-filename={tree}/r.trx" }, "{tree}/r.trx", false)]
+    [InlineData(new[] { "--results-directory", "{resultsDir}" }, "{resultsDir}/*.trx", new[] { "T|net8.0/T.dll|--report-trx-filename=r.trx", "T|net10.0/T.dll|--report-trx-filename=r.trx" }, "{resultsDir}/r.trx", true)]
+    [InlineData(new[] { "--results-directory", "{resultsDir}" }, "{resultsDir}/r.trx", new[] { "T|T.dll|@a.rsp", "U|U.dll|--report-trx-filename=r.trx" }, "{resultsDir}/r.trx", true)]
+    [InlineData(new[] { "--results-directory", "{resultsDir}" }, "{resultsDir}/*.trx", new[] { "T|T.dll|--report-trx-filename=t.trx", "U|U.dll|--report-trx-filename=u.trx" }, "", false)]
+    [InlineData(new[] { "--results-directory", "{resultsDir}" }, "{resultsDir}/*.trx", new[] { "T|T.dll|--report-trx-filename=r.trx" }, "", false)]
+    [InlineData(
+        new[] { "--results-directory", "{resultsDir}", "-p:TestingPlatformCommandLineArguments=--report-trx --report-trx-filename r.trx" },
+        null,
+        new[] { "T|T.dll|--report-trx --report-trx-filename=r.trx", "U|U.dll|--report-trx --report-trx-filename=r.trx" },
+        "",
+        false)]
+    public async Task AReportFileTheProjectsHandSeveralApplications_IsHeldAfterTheRun_AsOneTheArgsName(
+        string[] args, string? results, string[] handed, string file, bool read)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var directory = Output(temp);
+        var witness = new MSBuildWitness(factory.FileSystem, temp.Path, directory, Built.Project);
+        var applications = handed
+            .Select(one => one.Split('|'))
+            .Select(one => (Name: one[0], Made: one[1], Options: one[2].Replace("{tree}", temp.Path, StringComparison.Ordinal)))
+            .ToList();
+
+        temp.WriteFile(Fixture, "fixture");
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+
+        var response = temp.WriteFile("a.rsp", "--report-trx-filename\nr.trx\n");
+
+        static string Project(string name) => Path.GetFullPath($"/tree/{name}.csproj");
+
+        static string Framework(string made) => made.StartsWith("net", StringComparison.Ordinal) ? made[..made.IndexOf('/', StringComparison.Ordinal)] : "net10.0";
+
+        witness.BeginBuild();
+
+        foreach (var (name, made, _) in applications)
+        {
+            MSBuildWords.Say(MSBuildWords.In(directory, witness.MadeArgument), Project(name), Output(temp, made), framework: Framework(made));
+        }
+
+        witness.EndBuild();
+
+        var tested = MSBuildWords.In(directory, MSBuildWitness.TestedArgument(Built.Project, "test"));
+        var runner = new ScriptedRunner(
+            () =>
+            {
+                foreach (var (name, made, options) in applications)
+                {
+                    MSBuildWords.Say(
+                        tested,
+                        Project(name),
+                        Output(temp, made),
+                        framework: Framework(made),
+                        platform: "true",
+                        options: options,
+                        @base: temp.Path,
+                        named: options.StartsWith('@') ? FileContentHash.Of(File.ReadAllBytes(response)).ToUpperInvariant() + response : string.Empty);
+                }
+
+                return Task.CompletedTask;
+            },
+            0,
+            "tests passed");
+        var request = Request(
+            temp,
+            new TestInvocation { Runner = "dotnet", Args = ["test", "{buildProject}", "--no-build", "{buildArgs}", .. args], SuccessPattern = "tests passed" },
+            results: results is null ? null : [results]) with
+        {
+            Build = Built,
+        };
+
+        var result = await Service(factory, runner).RunAsync(Config(), request, TestContext.Current.CancellationToken);
+        var whole = file.Length == 0
+            ? string.Empty
+            : Path.GetFullPath(file.Replace("{resultsDir}", ResultsDirectory(temp), StringComparison.Ordinal).Replace("{tree}", temp.Path, StringComparison.Ordinal));
+        IReadOnlyList<string> said =
+        [
+            .. applications
+                .Select(one => one.Options.StartsWith('@')
+                    ? $"'--report-trx-filename' in '{response}', which the TestingPlatformCommandLineArguments of '{Project(one.Name)}' names"
+                    : $"'--report-trx-filename' in the TestingPlatformCommandLineArguments of '{Project(one.Name)}'")
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal),
+        ];
+        var each = $"{applications.Count} test applications each wrote their report to '{whole}', as {string.Join(", ", said)} "
+            + $"{(said.Count == 1 ? "names" : "name")} it, over the one before it";
+        var noted = factory.StandardError.ToString();
+
+        Assert.Equal(
+            file.Length > 0 && read
+                ? (LegVerdict.Unwitnessed, $"its tests passed, and prove nothing of this leg: {each}, and the leg's results are read from that file, which says one "
+                    + $"application's tests alone; {DotnetTest.OwnReportFiles}")
+                : (LegVerdict.Passed, string.Empty),
+            (result.Verdict.Verdict, result.Verdict.Detail));
+        Assert.Equal(file.Length > 0 && !read ? 1 : 0, Regex.Count(noted, "each wrote their report to"));
+
+        if (file.Length > 0 && !read)
+        {
+            Assert.Contains($"{Leg}: its {each}: one of them is left there. Leave the file's name out, and each writes one of its own.", noted, StringComparison.Ordinal);
+        }
+
+        // What the leg's args give is said before the run, once.
+        Assert.Equal(args.Any(arg => arg.StartsWith("-p:", StringComparison.Ordinal)) ? 1 : 0, Regex.Count(noted, "each write their report to"));
+    }
+
+    /// <summary>
+    /// Where a process of dotnet test has the test applications it starts write their reports is what its own arguments say
+    /// - the last results directory they give before any --, a response file's among them - whole from where it starts;
+    /// nowhere where they give none, or none but an empty one; and a process that lists tests writes no report of a run.
+    /// </summary>
+    /// <param name="arguments">What the process is started with.</param>
+    /// <param name="directory">The directory, from where it starts; none where <see langword="null"/>; no reports at all where '-'.</param>
+    [Theory]
+    [InlineData(new[] { "test", "--results-directory", "r", "--", "--results-directory", "x" }, "r")]
+    [InlineData(new[] { "test", "--results-directory=r", "--results-directory:s" }, "s")]
+    [InlineData(new[] { "test", "@a.rsp" }, "f")]
+    [InlineData(new[] { "test", "--results-directory=" }, null)]
+    [InlineData(new[] { "test" }, null)]
+    [InlineData(new[] { "test", "--list-tests", "--results-directory", "r" }, "-")]
+    public void WhereAProcessHasItsApplicationsWriteTheirReports_IsWhatItsOwnArgumentsSay(string[] arguments, string? directory)
+    {
+        using var temp = new TempDirectory();
+
+        temp.WriteFile("a.rsp", "--results-directory\nf\n");
+
+        Assert.Equal(
+            directory == "-" ? null : new TestReports(directory is null ? null : Path.GetFullPath(directory, temp.Path)),
+            DotnetTest.ReportsOf(new TestCommand("dotnet", arguments, new Dictionary<string, string>()), new HarnessFactory().FileSystem, temp.Path));
+    }
+
+    /// <summary>
     /// Tests that pass and prove nothing of the leg's tree come out unwitnessed, saying each reason there is: what MSBuild
     /// said they ran is not what it said their build made, and what the build they ran on leaves unproved. Tests that fail
     /// fail, and say it beside their own reason; those that were stopped say only that. What an earlier run of them was

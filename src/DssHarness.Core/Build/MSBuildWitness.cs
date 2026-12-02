@@ -104,6 +104,16 @@ internal sealed partial class MSBuildWitness
     /// </summary>
     internal const string XunitAsked = @"(?:^|[\s\x22])" + DotnetTest.XunitReports;
 
+    /// <summary>
+    /// The options of a test application whose values the targets file says as they are, never as <c>_</c>, as a pattern of
+    /// their names without their dashes: where its reports are written - its results directory, and the one file each report
+    /// that names one is written to, an option that begins <c>report-</c> and ends <c>-filename</c> as
+    /// <see cref="DotnetTest.OneFileReports"/> reads one - which the harness alone judges, after the tests ran
+    /// (<see cref="ReportsHanded"/>). No character of the names it is made of is one a pattern reads as its own.
+    /// </summary>
+    internal const string KeptValues =
+        Testing.Shards.DotnetOptions.ResultsDirectoryName + "|" + DotnetTest.ReportOptionsName + @"(?:[^\s=:]*-)?" + DotnetTest.ReportFileEnd;
+
     /// <summary>What a build directory calls the directory MSBuild says it in, which is no part of what a build leaves.</summary>
     internal const string DirectoryName = ".harness-witness";
 
@@ -325,8 +335,8 @@ internal sealed partial class MSBuildWitness
         {CommandLineSettingStepsText}
               <_DssHarnessOwnTestTargets>$([MSBuild]::NormalizePath('$(MSBuildExtensionsPath)', 'Microsoft.TestPlatform.targets'))</_DssHarnessOwnTestTargets>
               <_DssHarnessPlain>{PlainArguments}</_DssHarnessPlain>
-              <_DssHarnessFileValues>(?i)(^|\s)(--?(?!-)(?:config-file|settings))\s+((?!@|--?[^-\s])\S+)</_DssHarnessFileValues>
-              <_DssHarnessJoinedValues>(?i)(^|\s)(--?(?!-)(?!(?:config-file|settings)[=:])[^\s=:]*)[=:]\S*</_DssHarnessJoinedValues>
+              <_DssHarnessFileValues>(?i)(^|\s)(--?(?!-)(?:config-file|settings|{KeptValues}))\s+((?!@|--?[^-\s])\S+)</_DssHarnessFileValues>
+              <_DssHarnessJoinedValues>(?i)(^|\s)(--?(?!-)(?!(?:config-file|settings|{KeptValues})[=:])[^\s=:]*)[=:]\S*</_DssHarnessJoinedValues>
               <_DssHarnessValues>(^|\s)(?!@|--?[^-\s])\S+</_DssHarnessValues>
               <_DssHarnessFiles>(?i)(?:^|\s)(?:--?(?!-)(?:config-file|settings)[=:]|@)(\S+)|(?:^|\s)\S+</_DssHarnessFiles>
               <_DssHarnessOptions Condition="'$(_DssHarnessOnPlatform)' == 'true'">$(TestingPlatformCommandLineArguments)</_DssHarnessOptions>
@@ -1137,8 +1147,8 @@ internal sealed partial class MSBuildWitness
     /// <param name="Variables">The names of the variables a project gives its test application; never what one holds.</param>
     /// <param name="Options">
     /// What a project gives its test application of Microsoft.Testing.Platform in TestingPlatformCommandLineArguments: each
-    /// option by its name, each file one names by its path, and each other value as <c>_</c>; <c>!</c> where it cannot be
-    /// told so (<see cref="PlainArguments"/>).
+    /// option by its name, each file one names by its path, where its reports are written as it is (<see cref="KeptValues"/>),
+    /// and each other value as <c>_</c>; <c>!</c> where it cannot be told so (<see cref="PlainArguments"/>).
     /// </param>
     /// <param name="Starting">What it gives it in StartArguments, so.</param>
     /// <param name="Runs">What else <c>dotnet test</c> starts it with, of RunArguments, so.</param>

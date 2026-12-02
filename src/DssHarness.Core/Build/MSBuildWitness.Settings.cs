@@ -138,10 +138,10 @@ internal sealed partial class MSBuildWitness
     /// which each extension adds to, and any other can - a filter, explicit tests alone, a listing in place of a run, exit
     /// codes passed over, a response file or a settings file - so it is taken to.
     /// </summary>
-    private static readonly string[] HarmlessOptions = ["results-directory", "output", "no-progress", "no-ansi", "timeout"];
+    private static readonly string[] HarmlessOptions = [Testing.Shards.DotnetOptions.ResultsDirectoryName, "output", "no-progress", "no-ansi", "timeout"];
 
     /// <summary>What the names of the other options that leave no test out start with (<see cref="HarmlessOptions"/>).</summary>
-    private static readonly string[] HarmlessOptionKinds = ["report-", "coverage", "diagnostic", "crashdump", "hangdump"];
+    private static readonly string[] HarmlessOptionKinds = [DotnetTest.ReportOptionsName, "coverage", "diagnostic", "crashdump", "hangdump"];
 
     /// <summary>A form the value of a setting can be said in on VSTest's command line, as a regular expression, and what it is said as.</summary>
     private sealed record SettingValue(string Form, string Said);
@@ -265,7 +265,7 @@ internal sealed partial class MSBuildWitness
             // in place of the one beside the application; it leaves tests out only where nothing that the args give is.
             foreach (var property in said.OnPlatform ? PlatformArgumentProperties : ArgumentProperties)
             {
-                var (elements, read, configures, _) = ArgumentsLeavingOut(said, property, ArgumentsOf(said, property), comparison);
+                var (elements, read, configures, _, _) = ArgumentsLeavingOut(said, property, ArgumentsOf(said, property), comparison);
 
                 named |= configures;
 
@@ -516,22 +516,30 @@ internal sealed partial class MSBuildWitness
     /// holds, of which a file is read only where MSBuild hashed it as well, and a response file never. And whether any of
     /// them names a configuration file, which the application then reads in place of the one beside it. And each option of
     /// xUnit v3's own reports such a file asks for - a response file's, or one a configuration file turns on - as a message
-    /// names it: what the targets file does not read (<see cref="ReportsAsked"/>).
+    /// names it: what the targets file does not read (<see cref="ReportsAsked"/>). And each argument they give the
+    /// application, with the file it is in - a response file's, and each option a configuration file one names turns on
+    /// (<see cref="DotnetTest.Configured"/>) - as the application reads it: what names where its reports are written
+    /// (<see cref="ReportsHanded"/>).
     /// </summary>
     /// <param name="said">What the project said as the tests were about to run.</param>
     /// <param name="property">The property, as a message names it.</param>
     /// <param name="words">What MSBuild said of it: each option and file as it is, each other value as <c>_</c>.</param>
     /// <param name="comparison">How paths compare where the build directory is.</param>
-    private (IReadOnlyList<string> Leaving, bool Read, bool Configures, IReadOnlyList<string> Reports) ArgumentsLeavingOut(Said said, string property, string words, StringComparison comparison)
+    private (IReadOnlyList<string> Leaving, bool Read, bool Configures, IReadOnlyList<string> Reports, IReadOnlyList<AskedArgument> Asked) ArgumentsLeavingOut(
+        Said said,
+        string property,
+        string words,
+        StringComparison comparison)
     {
         var leaving = new SortedSet<string>(StringComparer.Ordinal);
         var reports = new List<string>();
+        var asked = new List<AskedArgument>();
         var read = true;
         var configures = false;
 
         Told(words, heldIn: null);
 
-        return ([.. leaving], read, configures, reports);
+        return ([.. leaving], read, configures, reports, asked);
 
         // Of the words themselves, or of the response file heldIn names, whole.
         void Told(string text, string? heldIn)
@@ -571,6 +579,9 @@ internal sealed partial class MSBuildWitness
                     continue;
                 }
 
+                // Each argument as the application reads it, with the file it is in.
+                asked.Add(new AskedArgument(argument, heldIn, Own: false));
+
                 if (!IsOption(argument))
                 {
                     // What the application makes of a value no option is given is not known.
@@ -608,6 +619,9 @@ internal sealed partial class MSBuildWitness
                         if (Named(name, TestingPlatformConfiguration.Option.TrimStart('-')))
                         {
                             reports.AddRange(ConfigurationReports(held, whole));
+                            asked.AddRange(TestingPlatformConfiguration.Entries(held)
+                                .Where(entry => entry.On && Named(entry.Section, TestingPlatformConfiguration.OptionsSection))
+                                .SelectMany(entry => DotnetTest.Configured(entry, whole)));
                         }
                     }
 

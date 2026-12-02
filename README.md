@@ -452,6 +452,11 @@ option is refused. A report they are given one file's name for - an option that 
 `--report-` and ends `-filename`, or a VSTest logger's `LogFileName` - each application writes
 over the one before it, where they share a results directory: refused before the tests run where
 the run's results are read from that file, and said on the leg's line where they are not. Where a
+project names such a file in what MSBuild hands its applications -
+`TestingPlatformCommandLineArguments`, `StartArguments` or `RunArguments`, or a file one of those
+names - as MSBuild says it as the tests start, it is held to the same after they ran: the tests
+prove nothing where the run's results are read from that file, naming each project, the property
+and the file, and it is said on the leg's line where they are not. Where a
 project asks for xUnit v3's own report in what MSBuild hands its application -
 `TestingPlatformCommandLineArguments`, `StartArguments` or `RunArguments`, a file one of those
 names, or a variable the project gives it - which nothing reads before the tests start, and its

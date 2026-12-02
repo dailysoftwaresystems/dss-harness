@@ -206,6 +206,8 @@ public sealed partial class HelpTests
     /// The config topic, the README and the architecture each say that a report given one file's name - an option that ends
     /// -filename, a VSTest logger's LogFileName - is written over by each application: refused where the results read it,
     /// said on the leg's line where they do not; and the architecture says why VSTest's TRX logger, given no name, loses none.
+    /// Each says a project naming such a file in what MSBuild hands its applications is held to the same after the run, and
+    /// the architecture by what, and that the targets file says where a report goes as it is.
     /// </summary>
     [Fact]
     public void EveryDocument_SaysAReportOfOneFileIsWrittenOverByEachApplication()
@@ -227,6 +229,26 @@ public sealed partial class HelpTests
                 + "then say one application's tests alone, and said on the leg's line where they are not "
                 + $"(`{nameof(DotnetTest)}.{nameof(DotnetTest.OneReportFile)}`, over the test applications the witness says the build "
                 + $"made, and `{nameof(DeclaredFiles)}.{nameof(DeclaredFiles.Names)}`",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        const string Handed = "Where a project names such a file in what MSBuild hands its applications - "
+            + "TestingPlatformCommandLineArguments, StartArguments or RunArguments, or a file one of those names - as MSBuild says it "
+            + "as the tests start, it is held to the same after they ran: the tests prove nothing where the run's results are read "
+            + "from that file, naming each project, the property and the file, and it is said on the leg's line where they are not.";
+
+        Assert.Contains(Handed, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(
+            Handed.Replace(
+                "TestingPlatformCommandLineArguments, StartArguments or RunArguments",
+                "`TestingPlatformCommandLineArguments`, `StartArguments` or `RunArguments`",
+                StringComparison.Ordinal),
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"is held to the same rule after the tests ran (`{nameof(DotnetTest)}.{nameof(DotnetTest.OneReportFileHanded)}`, over "
+                + $"`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.ReportsHanded)}`): the targets file says where a report is written as "
+                + "it is, never as `_` - `--results-directory`, and an option that begins `--report-` and ends `-filename` "
+                + $"(`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.KeptValues)}`) - and the harness alone judges it.",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
         Assert.Contains(

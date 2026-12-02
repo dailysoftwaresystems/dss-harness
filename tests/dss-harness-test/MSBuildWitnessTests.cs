@@ -1040,7 +1040,7 @@ public sealed class MSBuildWitnessTests
     [InlineData("TestingPlatformCommandLineArguments", "", null)]
     [InlineData(
         "TestingPlatformCommandLineArguments",
-        "--results-directory=_ --Report-Trx --report-trx-filename _ --no-progress --no-ansi --output=_ --timeout _ _ --coverage --diagnostic-verbosity=_ --crashdump --hangdump-timeout _",
+        "--results-directory=out --Report-Trx --report-trx-filename=r.trx --no-progress --no-ansi --output=_ --timeout _ _ --coverage --diagnostic-verbosity=_ --crashdump --hangdump-timeout _",
         null)]
     [InlineData("TestingPlatformCommandLineArguments", "--filter-class=_", "TestingPlatformCommandLineArguments (--filter-class)")]
     [InlineData("TestingPlatformCommandLineArguments", "--no-progress --treenode-filter _ -x", "TestingPlatformCommandLineArguments (--treenode-filter), TestingPlatformCommandLineArguments (-x)")]
@@ -1126,7 +1126,7 @@ public sealed class MSBuildWitnessTests
 
         static string Held(string file) => Hashed(file) + file;
 
-        Assert.Null(Unproved("--results-directory=_ @plain.rsp", run, Held(plain)));
+        Assert.Null(Unproved("--results-directory=out @plain.rsp", run, Held(plain)));
         Assert.Equal(Leaving("TestingPlatformCommandLineArguments (--filter-uid)"), Unproved("@more.rsp", run, Held(plain), Held(more)));
         Assert.Equal(Leaving("TestingPlatformCommandLineArguments"), Unproved("@quoted.rsp", run, Held(quoted)));
         Assert.Null(Unproved("@notes.rsp", run, Held(notes)));
@@ -1469,17 +1469,26 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
-    /// What a test application is started with is said option by option and never what a value holds: where each word is
-    /// one argument however it is read, each option by its name - an option, as the platform reads one, being a word of one
-    /// dash or two before any other character, so that one dash alone, two or three are said as values - each value given to
-    /// one as <c>_</c>, a run settings, configuration or response file by its path as it is spelt, and all else as <c>!</c>;
+    /// What a test application is started with is said option by option, and of a value only where a file or a report is:
+    /// where each word is one argument however it is read, each option by its name - an option, as the platform reads one,
+    /// being a word of one dash or two before any other character, so that one dash alone, two or three are said as values -
+    /// each value given to one as <c>_</c> but where its reports are written, its results directory and the one file a report
+    /// names, as it is, in any case (<see cref="MSBuildWitness.KeptValues"/>), a run settings, configuration or response file
+    /// by its path as it is spelt, and all else as <c>!</c>;
     /// and each file named is listed to be hashed. The arguments a project gives an application, those it starts with, the
     /// rest of what dotnet test starts it with, and, where the platform's own task starts it, each item of VSTestCLIRunSettings
     /// that task gives it as an argument are each said so.
     /// </summary>
     [Theory]
     [InlineData("", "")]
-    [InlineData("  --filter-class  Secret.Name\n --results-directory=s3cret --report-trx", "--filter-class _ --results-directory=_ --report-trx")]
+    [InlineData("  --filter-class  Secret.Name\n --results-directory=out --report-trx", "--filter-class _ --results-directory=out --report-trx")]
+    [InlineData(
+        "--report-trx --report-trx-filename r.trx --Results-Directory C:\\r --report-xunit-html-filename:a/b.html --REPORT-FILENAME=x",
+        "--report-trx --report-trx-filename=r.trx --Results-Directory=C:\\r --report-xunit-html-filename:a/b.html --REPORT-FILENAME=x")]
+    [InlineData(
+        "--report-trx-filenamex y --report-trx-filename -x ---report-trx-filename w --results-directory @r.rsp --report-trx-filename",
+        "--report-trx-filenamex _ --report-trx-filename -x _ _ --results-directory @r.rsp --report-trx-filename",
+        "r.rsp")]
     [InlineData(
         "--config-file cfg/x.json --SETTINGS:a.runsettings @more.rsp -x pos --settings",
         "--config-file=cfg/x.json --SETTINGS:a.runsettings @more.rsp -x _ --settings",
@@ -2140,7 +2149,7 @@ public sealed class MSBuildWitnessTests
 
             foreach (var atOnce in processes)
             {
-                witness.BeginTests(arguments, atOnce);
+                witness.BeginTests(arguments, atOnce, null);
             }
 
             leg.Says("T", "T.dll", leg.TestedIn, platform: "true", variables: "PLAIN commandLineOptions__report-xunit-trx", reports: "TestingPlatformCommandLineArguments RunArguments");
@@ -2172,6 +2181,79 @@ public sealed class MSBuildWitnessTests
             [.. said.OrderBy(one => one.Asked, StringComparer.Ordinal).Select(one => (ReportsAtOnce.Said, one.Asked, one.TargetsRead))],
             Asked(ReportsAtOnce.Said, null));
         Assert.Empty(Asked(null, null));
+    }
+
+    /// <summary>
+    /// What each project handed its test application that can name where a report is written is said of each process that
+    /// runs tests and was started into a record, with where that process has them write their reports: each application of
+    /// Microsoft.Testing.Platform a project of the record said, where it starts, and each property's arguments as the
+    /// application reads them - a value of where a report goes as it is, a response file one names by the arguments it held
+    /// (not a line that starts with a #), a configuration file one names by the options it turns on, in any case - each named
+    /// by the property and the project. A property the process's own arguments give, which the project left as they gave it,
+    /// is left out where those were judged before it started, and not where they were not; one the project set is never.
+    /// Of a process that lists tests, and of a project on VSTest, nothing.
+    /// </summary>
+    [Fact]
+    public void WhatEachProjectHandsItsApplication_OfWhereAReportIsWritten_IsSaidOfEachProcessThatRunsTests()
+    {
+        using var leg = new Leg();
+        var run = leg.Whole("run");
+        var results = leg.Whole("results");
+        var response = leg.Write("run/a.rsp", "# --report-xunit-trx-filename\n--report-trx-filename\nr.trx\n");
+        var config = leg.Write("run/cfg/x.json", """{ "commandLineOptions": { "Report-Trx-Filename": "c.trx", "report-trx": true } }""");
+        var listing = MSBuildWords.In(leg.BuildDirectory, MSBuildWitness.TestedArgument(leg.Project("App.slnx"), "test-2"));
+        var (t, u, w) = (leg.Project("T"), leg.Project("U"), leg.Project("W"));
+        var witness = leg.Beside("App.slnx");
+
+        witness.BeginTests(["test", MSBuildWitness.TestedArgument(leg.Project("App.slnx"), "test"), "-p:StartArguments=--x"], null, new TestReports(results));
+        witness.BeginTests(["test", MSBuildWitness.TestedArgument(leg.Project("App.slnx"), "test-2"), DotnetTest.ListTests], null, null);
+
+        leg.Says(
+            "T",
+            "T.dll",
+            leg.TestedIn,
+            platform: "true",
+            options: "--report-trx --report-trx-filename=r.trx --results-directory=out",
+            starts: "--report-trx-filename=s.trx",
+            @base: run);
+        leg.Says(
+            "U",
+            "U.dll",
+            leg.TestedIn,
+            platform: "true",
+            options: "@a.rsp --config-file=cfg/x.json",
+            @base: run,
+            named: string.Join('|', Hashed(response) + response, Hashed(config) + config));
+        leg.Says("W", "W.dll", leg.TestedIn, sets: "StartArguments", platform: "true", starts: "--report-trx-filename=w.trx", @base: run);
+        leg.Says("V", "V.dll", leg.TestedIn, options: "--report-trx-filename=v.trx");
+        leg.Says("T", "T.dll", listing, platform: "true", options: "--report-trx-filename=r.trx", @base: run);
+
+        List<string> Handed(bool argumentsJudged)
+        {
+            var runs = witness.ReportsHanded(argumentsJudged);
+
+            Assert.Equal([3], runs.Select(one => one.Count));
+
+            return
+            [
+                .. runs.SelectMany(one => one).SelectMany(application => application.Handed.Select(handed =>
+                    $"{Path.GetFileName(application.Application)} {application.Directory} {application.Start}: {handed.Of}: "
+                    + string.Join(' ', handed.Asked.Select(word => word.Said)))).Order(StringComparer.Ordinal),
+            ];
+        }
+
+        string[] judged =
+        [
+            $"T.dll {results} {run}: the TestingPlatformCommandLineArguments of '{t}': '--report-trx' '--report-trx-filename=r.trx' '--results-directory=out'",
+            $"U.dll {results} {run}: the TestingPlatformCommandLineArguments of '{u}': '--report-trx-filename' in '{response}' 'r.trx' in '{response}' "
+                + $"'--config-file=cfg/x.json' '--Report-Trx-Filename' in '{config}' 'c.trx' in '{config}' '--report-trx' in '{config}' 'true' in '{config}'",
+            $"W.dll {results} {run}: the StartArguments of '{w}': '--report-trx-filename=w.trx'",
+        ];
+
+        Assert.Equal(judged.Order(StringComparer.Ordinal), Handed(argumentsJudged: true));
+        Assert.Equal(
+            judged.Append($"T.dll {results} {run}: the StartArguments of '{t}': '--report-trx-filename=s.trx'").Order(StringComparer.Ordinal),
+            Handed(argumentsJudged: false));
     }
 
     /// <summary>A leg's build directory, and what MSBuild says there, as its targets file has it say it.</summary>
