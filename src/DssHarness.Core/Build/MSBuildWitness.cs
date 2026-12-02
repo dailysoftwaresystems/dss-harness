@@ -40,7 +40,7 @@ namespace DssHarness.Core.Build;
 /// Microsoft.Testing.Platform; which properties reach the tests is read from those SDKs' own targets, and from those of
 /// Microsoft.Testing.Platform 1.9.1 and 2.5.1.
 /// </remarks>
-internal sealed class MSBuildWitness
+internal sealed partial class MSBuildWitness
 {
     /// <summary>The variable, read as the property, that names a file each project imports after its own.</summary>
     internal const string Imports = "CustomAfterDirectoryBuildTargets";
@@ -373,7 +373,8 @@ internal sealed class MSBuildWitness
     /// Why what <c>dotnet test</c> ran in <paramref name="phase"/> proves nothing of what the last build of the project made
     /// - it ran something else, or not all of it, or nothing says either, or what that build made is not the leg's alone -
     /// as a sentence that follows another; or <see langword="null"/> where it ran every test project that build made and
-    /// nothing else.
+    /// nothing else. One run of the leg's tests; the leg's processes each with a record of its own are
+    /// <see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyList{string}, bool)"/>.
     /// </summary>
     /// <param name="phase">The test phase.</param>
     /// <param name="arguments">What <c>dotnet test</c> was started with, whose <c>--framework</c> leaves the rest out.</param>
@@ -382,99 +383,7 @@ internal sealed class MSBuildWitness
         ArgumentException.ThrowIfNullOrWhiteSpace(phase);
         ArgumentNullException.ThrowIfNull(arguments);
 
-        IReadOnlyList<Said> made;
-        IReadOnlyList<(string Place, string Project)> makings;
-        IReadOnlyList<Said> tested;
-        Func<string, bool> asked;
-        IReadOnlyList<string> unheard;
-        IReadOnlyList<string> profiles;
-        var paths = PathCase.In(_fileSystem, _buildDirectory);
-
-        try
-        {
-            if (!_fileSystem.FileExists(Whole))
-            {
-                return $"no build of '{_project}' that finished here says what it made, so nothing says what its tests are of; build the leg";
-            }
-
-            made = Read(Made);
-            makings = Makings();
-            tested = Read(Path.Combine(_directory, TestedBelow(_project, phase)));
-            (asked, unheard) = Asked(made, paths);
-            profiles = arguments.TakeWhile(argument => argument != "--").Contains(NoLaunchProfile, StringComparer.Ordinal)
-                ? []
-                : [.. LaunchFilesOf(tested).Distinct(paths).Order(paths)];
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
-        {
-            return Unread(ex);
-        }
-
-        if (unheard.Count > 0)
-        {
-            return $"the build of {Names.All(unheard)} said nothing, so nothing says which tests it made: a project of it sets "
-                + $"{Imports} itself, or its MSBuild is older than 17.8, which reads none";
-        }
-
-        if (NotKept(made, makings, paths) is { } notKept)
-        {
-            return notKept;
-        }
-
-        // One that only builds others, as some project kinds do, makes nothing of its own.
-        var ran = tested.Select(said => said.Path).Where(path => path.Length > 0).ToHashSet(paths);
-        var elsewhere = ran.Except(made.Select(said => said.Path), paths).Order(paths).ToList();
-
-        if (elsewhere.Count > 0)
-        {
-            return $"dotnet test ran {Names.All(elsewhere)}, which the leg's build did not make: one of its options, or a "
-                + "variable or a response file that only one of the two reads, sends it to what another build left";
-        }
-
-        var programs = tested.Where(said => !said.Starts(paths)).Select(said => said.Command).Distinct(paths).Order(paths).ToList();
-
-        if (programs.Count > 0)
-        {
-            return $"dotnet test started {Names.All(programs)}, which is no program of the test project's own that the leg's "
-                + "build made: RunCommand says so, which a project, an option, a variable or a response file set";
-        }
-
-        if (profiles.Count > 0)
-        {
-            return $"dotnet test gives its tests the arguments and variables of the first launch profile in {Names.All(profiles)}, "
-                + $"which can leave tests out: give it {NoLaunchProfile}";
-        }
-
-        var choosing = tested
-            .SelectMany(said => said.Sets.Concat(said.Gives.Where(property => !CanGive(arguments, property))))
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
-            .ToList();
-
-        if (choosing.Count > 0)
-        {
-            return $"dotnet test gives its tests the value of {Names.All(choosing)}, which can leave tests out, and the leg's "
-                + "args do not say it: a project, a file it imports, a variable or a response file does; remove it there, and "
-                + "give a filter with the leg's args";
-        }
-
-        var framework = FrameworkOf(arguments);
-        var missed = made
-            .Where(said => said.Tests && asked(said.Project))
-            .Where(said => framework is null || string.Equals(said.Framework, framework, StringComparison.OrdinalIgnoreCase))
-            .Select(said => said.Path)
-            .Where(path => path.Length > 0 && !ran.Contains(path))
-            .Distinct(paths)
-            .Order(paths)
-            .ToList();
-
-        return missed.Count > 0
-            ? $"dotnet test ran nothing of {Names.All(missed)}, which the leg's build made as a test project: one of its "
-                + "options, or a variable or a response file that only one of the two reads, leaves it out; to run fewer tests, "
-                + "filter them, name one --framework, or have the leg build a solution filter or a project that holds no others"
-            : ran.Count == 0
-                ? "dotnet test ran no test project, and what the leg builds holds none" + (framework is null ? string.Empty : $" for {framework}")
-                : null;
+        return Unproved([new Started(TestedBelow(_project, phase), [arguments])], arguments, new HashSet<string>(StringComparer.Ordinal), everyShardRan: true);
     }
 
     private static string Unread(Exception why) => $"what MSBuild said of its build and its tests could not be read: {why.Message.TrimEnd('.')}";

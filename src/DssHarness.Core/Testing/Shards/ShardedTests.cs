@@ -171,6 +171,15 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// <summary>What the listing's results directory, and its phase's name after the tests', are called.</summary>
     internal const string Listing = "list";
 
+    /// <summary>
+    /// The name of a process of the leg's tests whose results go to a directory of their own, which names its log and the
+    /// record in which it says what <c>dotnet test</c> ran (<see cref="Build.MSBuildWitness.TestedArgument"/>): the leg's
+    /// phase, then the name of that directory - a listing's, a shard's, of the whole command's.
+    /// </summary>
+    /// <param name="phase">The leg's test phase.</param>
+    /// <param name="results">Where the process's results go.</param>
+    internal static string PhaseOf(string phase, string results) => $"{phase}.{Path.GetFileName(results)}";
+
     private readonly PhaseRunner _phases = phases;
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly TimeProvider _time = time;
@@ -492,10 +501,10 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         }
     }
 
-    /// <summary>Runs <paramref name="run"/> under <paramref name="start"/>, its phase named for its results directory.</summary>
+    /// <summary>Runs <paramref name="run"/> under <paramref name="start"/>, its phase named for its results directory (<see cref="PhaseOf"/>).</summary>
     private async Task<Process> ProcessAsync(ShardedLeg leg, ShardRun run, ShardStart start, CancellationToken cancellationToken)
     {
-        var asked = leg.Starts($"{leg.Phase}.{Path.GetFileName(run.Results)}", run.Command);
+        var asked = leg.Starts(PhaseOf(leg.Phase, run.Results), run.Command);
 
         // A command of this tool one of its tests starts runs under this slot, and waits for none.
         if (start.Record is { } record)

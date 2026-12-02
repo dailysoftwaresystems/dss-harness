@@ -11374,8 +11374,14 @@ is refused, and is told of the command's own arguments alone. The file has one r
 which reads it through no link, as the platform reads it; one that cannot be read so, or is no JSON object, is refused.
 
 Why a pass would prove nothing of the leg's tree - the build is one an earlier run left, or what MSBuild said of the
-tests is not what the leg's build made - is said of a split leg as of any other, once for all its shards: each process
-a shard, a listing or the whole command starts is given what has MSBuild say what `dotnet test` ran.
+tests is not what the leg's build made - is said of a split leg as of any other, once for all its shards. Each process
+a shard, a listing or the whole command starts is given what has MSBuild say what `dotnet test` ran, into a record of
+its own named for where its results go (`ShardedTests.PhaseOf`), readied as its first process starts and never an
+earlier run's (`MSBuildWitness.BeginTests`). The leg is held to what they ran together: the listing alone, the whole
+command alone, and the shards together where every shard ran here - each must have run every test project the build
+made and nothing else - and one shard of a `--shard` matrix alone covers nothing. What a shard's command line gives
+that can leave tests out is the harness's own selection of its tests, never a property the leg's args do not say;
+what a project sets is, as of any run.
 
 **A form of its own** (`ConfiguredShardStrategy`). Where nothing here knows how to split a runner's tests, its invocation
 may say it in that runner's terms (`ShardForm`, its `shard`). `list` follows the whole command, and prints each test it

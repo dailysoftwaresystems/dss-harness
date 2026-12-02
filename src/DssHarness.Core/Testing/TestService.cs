@@ -411,34 +411,40 @@ public sealed class TestService(
             ? new MSBuildWitness(_fileSystem, request.TreeRoot, request.BuildDirectory, build.Project)
             : null;
 
-        witness?.BeginTests(request.PhaseName);
-
-        // One phase of the tests, started as every other is, with what has MSBuild say what dotnet test runs.
-        PhaseRequest Starts(string named, TestCommand starting) => new()
+        // One phase of the tests, started as every other is, with what has MSBuild say what dotnet test runs - into a record of
+        // this process's own, readied here before anything is started into it, so nothing an earlier run said is read.
+        PhaseRequest Starts(string named, TestCommand starting)
         {
-            Leg = request.Leg,
-            Phase = named,
+            witness?.BeginTests(starting.Arguments);
 
-            // A runner named by a relative path is read from the directory it starts in, as
-            // its arguments are: './unit_tests' with a workingDirectory of '{buildDir}' is
-            // the build's own. Left to the start, it would be read against wherever this
-            // process began, which for a leg on a worktree is the main checkout.
-            FileName = ProcessRunner.Anchored(starting.Program, working),
-            Arguments = starting.Arguments,
-            LogFile = records.PhaseLog(named),
-            ProgramDirectories = request.ProgramDirectories,
-            WorkingDirectory = working,
-            Environment = Saying(TestInvocationResolver.EnvironmentFor(request.HostEnvironment, starting.Environment)),
-            SuccessPattern = invocation.SuccessPattern,
-            StallSeconds = config.Defaults.StallSeconds,
-            TimingPatterns = TimingPatterns(config, request),
-            ClockStepToleranceMilliseconds = config.Defaults.ClockStepToleranceMilliseconds,
-        };
+            return new PhaseRequest
+            {
+                Leg = request.Leg,
+                Phase = named,
+
+                // A runner named by a relative path is read from the directory it starts in, as
+                // its arguments are: './unit_tests' with a workingDirectory of '{buildDir}' is
+                // the build's own. Left to the start, it would be read against wherever this
+                // process began, which for a leg on a worktree is the main checkout.
+                FileName = ProcessRunner.Anchored(starting.Program, working),
+                Arguments = starting.Arguments,
+                LogFile = records.PhaseLog(named),
+                ProgramDirectories = request.ProgramDirectories,
+                WorkingDirectory = working,
+                Environment = Saying(TestInvocationResolver.EnvironmentFor(request.HostEnvironment, starting.Environment)),
+                SuccessPattern = invocation.SuccessPattern,
+                StallSeconds = config.Defaults.StallSeconds,
+                TimingPatterns = TimingPatterns(config, request),
+                ClockStepToleranceMilliseconds = config.Defaults.ClockStepToleranceMilliseconds,
+            };
+        }
 
         // What a phase is started with, with what has MSBuild say what dotnet test runs where the witness listens.
         IReadOnlyDictionary<string, string?> Saying(IReadOnlyDictionary<string, string?> environment) => witness?.Saying(environment, []) ?? environment;
 
         LegShards? split = null;
+        IReadOnlyList<ShardRan> shards = [];
+        WholeRan? whole = null;
         IReadOnlyList<TestsRan> parts = [];
         IReadOnlyList<TestProcess> processes;
         IReadOnlyList<TestProcess> counted;
@@ -446,7 +452,7 @@ public sealed class TestService(
 
         if (sharded is { } tests)
         {
-            (split, var shards, var whole, took) = await new ShardedTests(_phaseRunner, _fileSystem, _time)
+            (split, shards, whole, took) = await new ShardedTests(_phaseRunner, _fileSystem, _time)
                 .RunAsync(
                     new ShardedLeg
                     {
@@ -494,8 +500,20 @@ public sealed class TestService(
         ContentionWarnings.Write(_output, CommandName, request.Leg, contention, config.Contention);
 
         // Why a pass would prove nothing of the leg's tree - of a split leg as of any other: what MSBuild said of every
-        // process of it, held to the leg's own args.
-        IReadOnlyList<string?> unproved = [request.Unproved, witness?.Unproved(request.PhaseName, command.Arguments)];
+        // process of it, held to the leg's own args - of a split leg, as its records are held together: the listing and the
+        // whole command each alone, and the shards together where every shard ran here.
+        IReadOnlyList<string?> unproved =
+        [
+            request.Unproved,
+            witness is null ? null
+                : split is null
+                    ? witness.Unproved(request.PhaseName, command.Arguments)
+                    : witness.Unproved(
+                        request.PhaseName,
+                        command.Arguments,
+                        shards: [.. shards.SelectMany(shard => shard.Processes).Select(process => ShardedTests.PhaseOf(request.PhaseName, process.Results)).Distinct(StringComparer.Ordinal)],
+                        everyShardRan: split.Shard is null),
+        ];
 
         // A shard a bound stopped names the leg's verdict ahead of one that merely failed beside it.
         var stoppedFirst = parts.OrderBy(part => !part.Stopped).ToList();
@@ -668,13 +686,23 @@ public sealed class TestService(
         };
         IReadOnlyList<string> remote = request.InCopy ? invocation.RemoteExcludes ?? [] : [];
 
+        // A process whose results go to a directory of their own - a listing's, a shard's, of the whole command's - says what
+        // dotnet test ran in a record of its own too (MSBuildWitness), named for where they go.
         TestCommand Given(IReadOnlyList<string> excludes, int? on = null, string? results = null)
             => TestInvocationResolver.CommandFor(
                 invocation,
                 on ?? cores.Value,
                 request.Filters,
                 excludes,
-                results is null ? paths : paths with { ResultsDirectory = results },
+                results is null
+                    ? paths
+                    : paths with
+                    {
+                        ResultsDirectory = results,
+                        Build = request.Build is { } given
+                            ? given with { Arguments = [.. given.Arguments, MSBuildWitness.TestedArgument(given.Project, ShardedTests.PhaseOf(request.PhaseName, results))] }
+                            : null,
+                    },
                 request.Labels,
                 _fileSystem);
 
