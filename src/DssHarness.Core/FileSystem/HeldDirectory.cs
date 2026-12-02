@@ -283,10 +283,11 @@ public sealed class HeldDirectory : IDisposable
     /// a regular file refused before a byte is read, a pipe never waited on.
     /// </summary>
     /// <param name="name">One name.</param>
+    /// <returns>The file, opened to read; a <see cref="FileStream"/>, whose handle tells its mode (<see cref="CopyInto(string, HeldDirectory, string)"/>).</returns>
     /// <exception cref="LinkOnTheWayException">It is a link.</exception>
     /// <exception cref="FileNotFoundException">Nothing is there.</exception>
     /// <exception cref="IOException">It is no regular file, or could not be opened.</exception>
-    public Stream OpenRead(string name)
+    public FileStream OpenRead(string name)
         => new FileStream(_native.OpenFile(_handle, name, Child(name)), FileAccess.Read, 4096);
 
     /// <summary>
@@ -476,7 +477,7 @@ public sealed class HeldDirectory : IDisposable
         }
     }
 
-    /// <summary><see cref="WalkWhere"/>, asked of each entry alone: the directory it is in is not given.</summary>
+    /// <summary><see cref="WalkWhere(HeldDirectory, Func{HeldDirectory, HeldName, string, bool}, CancellationToken)"/>, asked of each entry alone: the directory it is in is not given.</summary>
     /// <param name="top">The directory to walk, which this takes over: let go once the walk ends, however it ends.</param>
     /// <param name="enters">
     /// Whether a directory is entered, given its entry and the path of the directory it is in from <paramref name="top"/>,
@@ -512,15 +513,35 @@ public sealed class HeldDirectory : IDisposable
     /// <exception cref="UnauthorizedAccessException">This process may not list <paramref name="top"/>.</exception>
     /// <exception cref="OperationCanceledException">It was stopped.</exception>
     internal static IEnumerable<HeldWalkStep> WalkWhere(HeldDirectory top, Func<HeldDirectory, HeldName, string, bool> enters, CancellationToken cancellationToken)
+        => WalkWhere(top, enters, listed: null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="WalkWhere(HeldDirectory, Func{HeldDirectory, HeldName, string, bool}, CancellationToken)"/>, where whoever walks
+    /// may say what a directory entered below <paramref name="top"/> holds instead of having it listed: <paramref name="listed"/>,
+    /// given the directory entered, held, answers the entries to meet in it, or null to have it listed - for one known not
+    /// to have changed since it was listed before (<see cref="TreeMirror.Sync"/>), whose directories alone are to be looked at.
+    /// </summary>
+    /// <param name="top">The directory to walk, which this takes over: let go once the walk ends, however it ends. It is always listed.</param>
+    /// <param name="enters">
+    /// Whether a directory is entered, given the directory it is in, held, so how it stands may be asked first
+    /// (<see cref="StandingOf(string)"/>); its entry; and the path of the directory it is in from <paramref name="top"/>,
+    /// empty for that one. One that is not entered is met as any other entry, and nothing below it is walked.
+    /// </param>
+    /// <param name="listed">What a directory entered holds, as whoever walks says it, asked once it is entered and before anything of it is met; null where it is to be listed, as it is where this is null.</param>
+    /// <param name="cancellationToken">Stops the walk between entries.</param>
+    /// <exception cref="IOException"><paramref name="top"/> could not be listed, or a directory walked is no longer in the one it was entered from.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not list <paramref name="top"/>.</exception>
+    /// <exception cref="OperationCanceledException">It was stopped.</exception>
+    internal static IEnumerable<HeldWalkStep> WalkWhere(HeldDirectory top, Func<HeldDirectory, HeldName, string, bool> enters, Func<HeldDirectory, IReadOnlyList<HeldName>?>? listed, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(top);
         ArgumentNullException.ThrowIfNull(enters);
 
-        return Walked(top, enters, cancellationToken);
+        return Walked(top, enters, listed, cancellationToken);
     }
 
-    /// <summary><see cref="WalkWhere"/>, its arguments checked.</summary>
-    private static IEnumerable<HeldWalkStep> Walked(HeldDirectory top, Func<HeldDirectory, HeldName, string, bool> enters, CancellationToken cancellationToken)
+    /// <summary>The walk <see cref="WalkWhere(HeldDirectory, Func{HeldDirectory, HeldName, string, bool}, CancellationToken)"/> makes, a listing of whoever walks taken where one is given, its arguments checked.</summary>
+    private static IEnumerable<HeldWalkStep> Walked(HeldDirectory top, Func<HeldDirectory, HeldName, string, bool> enters, Func<HeldDirectory, IReadOnlyList<HeldName>?>? listed, CancellationToken cancellationToken)
     {
         var current = top;
         var levels = new Stack<WalkedLevel>();
@@ -573,7 +594,8 @@ public sealed class HeldDirectory : IDisposable
 
                         try
                         {
-                            below = Ordered(current, child.Entries(), relative, enters);
+                            // Its entries are judged in it, the directory they are in: never in the one it is in.
+                            below = Ordered(child, listed?.Invoke(child) ?? child.Entries(), relative, enters);
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         {
@@ -887,6 +909,30 @@ public sealed class HeldDirectory : IDisposable
         _native.Remove(_handle, Checked(entry.Name), directory, path);
     }
 
+    /// <summary>
+    /// Copies the regular file <paramref name="name"/> of this directory into <paramref name="into"/> as <paramref name="newName"/>,
+    /// by its bytes and keeping its mode: read from the file opened as itself (<see cref="OpenRead"/>), written whole and at once
+    /// as every write into a held directory is (<see cref="Write"/>) - a file made beside, renamed over. For a mirror where the
+    /// system refuses a hard link of the file (<see cref="TreeMirror"/>).
+    /// </summary>
+    /// <param name="name">One name in this directory, a regular file.</param>
+    /// <param name="into">The directory the copy is made in.</param>
+    /// <param name="newName">Its name there.</param>
+    /// <exception cref="LinkOnTheWayException">A link stands at <paramref name="name"/>.</exception>
+    /// <exception cref="FileNotFoundException">Nothing is there.</exception>
+    /// <exception cref="IOException">It is no regular file, or could not be read or copied.</exception>
+    internal void CopyInto(string name, HeldDirectory into, string newName)
+    {
+        ArgumentNullException.ThrowIfNull(into);
+
+        using var opened = OpenRead(name);
+
+        // The mode is read through the handle where the system keeps one; Write asks for it on those systems alone.
+        UnixFileMode? mode = OperatingSystem.IsWindows() ? null : File.GetUnixFileMode(opened.SafeFileHandle);
+
+        into.Write(newName, stream => opened.CopyTo(stream), mode: mode is { } kept ? _ => kept : null);
+    }
+
     /// <summary>Removes a file begun and not put in place; one that cannot be is left, and never hides why it was not placed.</summary>
     private void TakeBack(Stream stream, string temporary)
     {
@@ -898,6 +944,136 @@ public sealed class HeldDirectory : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
         }
+    }
+
+    /// <summary><see cref="KindOf(string)"/> for an entry by the name a listing gave it: its bytes where those are no UTF-8 (<see cref="HeldName.Bytes"/>).</summary>
+    /// <param name="entry">The entry, in this directory.</param>
+    internal PathKind KindOf(HeldName entry) => entry.Bytes is null ? KindOf(entry.Name) : HeldStanding.KindOf(StandingOf(entry));
+
+    /// <summary><see cref="IdentityOf(string)"/> for an entry by the name a listing gave it: its bytes where those are no UTF-8.</summary>
+    /// <param name="entry">The entry, in this directory.</param>
+    internal byte[]? IdentityOf(HeldName entry) => entry.Bytes is { } bytes ? _native.EntryIdentityOf(_handle, bytes, Child(entry)) : IdentityOf(entry.Name);
+
+    /// <summary><see cref="RemoveIfEmpty(string)"/> for an entry by the name a listing gave it: its bytes where those are no UTF-8.</summary>
+    /// <param name="entry">The entry, in this directory.</param>
+    /// <exception cref="IOException">It could not be removed for any reason but that it holds something or is no directory.</exception>
+    internal bool RemoveIfEmpty(HeldName entry)
+    {
+        if (entry.Bytes is not { } bytes)
+        {
+            return RemoveIfEmpty(entry.Name);
+        }
+
+        try
+        {
+            _native.Remove(_handle, bytes, directory: true, Child(entry));
+            return true;
+        }
+        catch (Exception ex) when (ex is HeldNotEmptyException or HeldNotADirectoryException or FileNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Makes the directory <paramref name="entry"/> of this directory where it is not there - by its bytes where those are no
+    /// UTF-8, as git can make one in a mirror (<see cref="TreeMirror"/>) - and lets it go.
+    /// </summary>
+    /// <param name="entry">The entry, in this directory.</param>
+    /// <exception cref="IOException">It could not be made, or what is there is no directory.</exception>
+    internal void MakeBelow(HeldName entry)
+    {
+        if (entry.Bytes is { } bytes)
+        {
+            _native.MakeDirectory(_handle, bytes, Child(entry)).Dispose();
+            return;
+        }
+
+        Below(entry.Name, make: true).Dispose();
+    }
+
+    /// <summary><see cref="Link(string, HeldDirectory, string)"/> of an entry by the name a listing gave it: its bytes where those are no UTF-8.</summary>
+    /// <param name="entry">The entry, in this directory.</param>
+    /// <param name="into">The directory the link is made in.</param>
+    /// <param name="newName">Its name there, told.</param>
+    /// <exception cref="IOException">It could not be linked.</exception>
+    internal void Link(HeldName entry, HeldDirectory into, string newName)
+    {
+        ArgumentNullException.ThrowIfNull(into);
+
+        if (entry.Bytes is { } bytes)
+        {
+            _native.Link(_handle, bytes, into._handle, Checked(newName), Child(entry));
+            return;
+        }
+
+        Link(entry.Name, into, newName);
+    }
+
+    /// <summary><see cref="CopyLink(string, HeldDirectory, string)"/> of a link by the name a listing gave it: its bytes where those are no UTF-8.</summary>
+    /// <param name="entry">The link, in this directory.</param>
+    /// <param name="into">The directory the link is made in.</param>
+    /// <param name="newName">Its name there, told.</param>
+    /// <exception cref="IOException">It could not be read or made.</exception>
+    internal void CopyLink(HeldName entry, HeldDirectory into, string newName)
+    {
+        ArgumentNullException.ThrowIfNull(into);
+
+        if (entry.Bytes is { } bytes)
+        {
+            _native.CopyLink(_handle, bytes, into._handle, Checked(newName), Child(entry));
+            return;
+        }
+
+        CopyLink(entry.Name, into, newName);
+    }
+
+    /// <summary>What the link named by bytes that are no UTF-8 says, byte for byte; null where no link is there. A told name's link is read by <see cref="LinkOf"/>.</summary>
+    /// <param name="entry">The entry, in this directory, named by bytes that are no UTF-8.</param>
+    /// <exception cref="ArgumentException">Its name is told.</exception>
+    internal byte[]? LinkSays(HeldName entry)
+        => entry.Bytes is { } bytes ? _native.LinkSays(_handle, bytes, Child(entry)) : throw new ArgumentException($"'{entry.Name}' is a told name, whose link is read as it says where it leads.", nameof(entry));
+
+    /// <summary><see cref="CopyInto(string, HeldDirectory, string)"/> of a regular file by the name a listing gave it: its bytes where those are no UTF-8.</summary>
+    /// <param name="entry">The file, in this directory.</param>
+    /// <param name="into">The directory the copy is made in.</param>
+    /// <param name="newName">Its name there, told.</param>
+    /// <exception cref="IOException">It is no regular file, or could not be read or copied.</exception>
+    internal void CopyInto(HeldName entry, HeldDirectory into, string newName)
+    {
+        ArgumentNullException.ThrowIfNull(into);
+
+        if (entry.Bytes is not { } bytes)
+        {
+            CopyInto(entry.Name, into, newName);
+            return;
+        }
+
+        using var opened = new FileStream(_native.OpenFile(_handle, bytes, Child(entry)), FileAccess.Read, 4096);
+        UnixFileMode? mode = OperatingSystem.IsWindows() ? null : File.GetUnixFileMode(opened.SafeFileHandle);
+
+        into.Write(newName, stream => opened.CopyTo(stream), mode: mode is { } kept ? _ => kept : null);
+    }
+
+    /// <summary>
+    /// <see cref="Move(string, HeldDirectory, string, bool)"/> of the told entry <paramref name="name"/> over the entry
+    /// <paramref name="newEntry"/> of <paramref name="into"/>, replacing it: by its bytes where those are no UTF-8.
+    /// </summary>
+    /// <param name="name">One told name in this directory.</param>
+    /// <param name="into">The directory it goes into.</param>
+    /// <param name="newEntry">Its name there.</param>
+    /// <exception cref="IOException">It could not be renamed.</exception>
+    internal void Move(string name, HeldDirectory into, HeldName newEntry)
+    {
+        ArgumentNullException.ThrowIfNull(into);
+
+        if (newEntry.Bytes is { } bytes)
+        {
+            _native.Rename(_handle, Checked(name), into._handle, bytes, Child(name), into.Child(newEntry));
+            return;
+        }
+
+        Move(name, into, newEntry.Name, replace: true);
     }
 
     /// <summary>The path of the entry <paramref name="name"/> of this directory.</summary>
@@ -1190,6 +1366,36 @@ internal interface IHeldNative
 
     /// <summary>Whether a program can hold an entry so that it cannot be deleted, as on Windows alone.</summary>
     bool TellsHolds { get; }
+
+    /// <summary>
+    /// <see cref="MakeDirectory(SafeFileHandle, string, string)"/> for a name of bytes that are no UTF-8 - one git made in a
+    /// mirror, carried to the tree (<see cref="TreeMirror"/>): by them, never by the name it reads as
+    /// (<see cref="OpenDirectory(SafeFileHandle, byte[], string)"/>).
+    /// </summary>
+    SafeFileHandle MakeDirectory(SafeFileHandle parent, byte[] name, string path);
+
+    /// <summary>What tells the entry named by bytes that are no UTF-8 from every other file, by them; null where nothing is there.</summary>
+    byte[]? EntryIdentityOf(SafeFileHandle parent, byte[] name, string path);
+
+    /// <summary>Hard-links the entry named by bytes that are no UTF-8, as itself, as the told name <paramref name="newName"/> in <paramref name="into"/>.</summary>
+    /// <exception cref="IOException">It could not be linked.</exception>
+    void Link(SafeFileHandle parent, byte[] name, SafeFileHandle into, string newName, string path);
+
+    /// <summary>Makes in <paramref name="into"/> the link <paramref name="newName"/> saying what the link named by bytes that are no UTF-8 says, byte for byte.</summary>
+    /// <exception cref="IOException">It could not be read or made.</exception>
+    void CopyLink(SafeFileHandle parent, byte[] name, SafeFileHandle into, string newName, string path);
+
+    /// <summary>What the link named by bytes that are no UTF-8 says, byte for byte; null where no link is there.</summary>
+    byte[]? LinkSays(SafeFileHandle parent, byte[] name, string path);
+
+    /// <summary><see cref="OpenFile(SafeFileHandle, string, string)"/> for a regular file named by bytes that are no UTF-8.</summary>
+    SafeFileHandle OpenFile(SafeFileHandle parent, byte[] name, string path);
+
+    /// <summary>
+    /// Renames the entry <paramref name="fromName"/> of <paramref name="fromParent"/> as itself to the name of bytes that are
+    /// no UTF-8 <paramref name="toName"/> in <paramref name="toParent"/>, replacing what is there.
+    /// </summary>
+    void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, byte[] toName, string from, string to);
 
     /// <summary>
     /// Whether the open of a file can wait, as the system keeps files that are no regular files, no directories and no

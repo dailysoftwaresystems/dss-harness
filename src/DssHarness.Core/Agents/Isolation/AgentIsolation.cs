@@ -1373,7 +1373,10 @@ public sealed class AgentIsolation(
             }
         }
 
+        // Where mirrors are made, each tree's mirror's place in its git directory too, made first where it is not there: the
+        // work writes a git directory it writes, and a mirror the work could write would have git open what the work put there.
         var sealedPlaces = gitPlaces.Places
+            .Concat(GitMirrors.MadeHere ? gitPlaces.Directories.Select(directory => new IsolatedPath(Path.Combine(directory.GitDirectory, GitMirrors.PlaceName), Directory: true)) : [])
             .Concat(included)
             .Concat(ground.Trees.Select(tree => new IsolatedPath(Path.Combine(tree, HarnessLayout.DirectoryName), Directory: true)))
             .Concat(ground.StateDirectories.Select(State))

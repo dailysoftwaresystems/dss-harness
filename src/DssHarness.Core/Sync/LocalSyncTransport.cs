@@ -534,27 +534,50 @@ public sealed class LocalSyncTransport(
     /// its own, or they are no file sent.
     /// </summary>
     /// <exception cref="HarnessException">One is named as no piece is, or does not hold what its name says.</exception>
+    /// <remarks>
+    /// A name the system gives as bytes that are no UTF-8 is no piece's - each is named by its digits - and is never asked
+    /// for by what it reads as, which names another entry or none: said by its bytes (<see cref="HeldName.Said"/>) and
+    /// refused before any piece is opened. A name is read as a piece's before what it names is opened.
+    /// </remarks>
     private static (IReadOnlyList<string> Names, long Bytes) Arrived(string root, string relativePath, HeldDirectory pieces)
     {
-        var names = pieces.Entries().Select(entry => entry.Name).Order(StringComparer.Ordinal).ToList();
+        var entries = pieces.Entries();
+
+        if (entries.FirstOrDefault(entry => !entry.Told) is { } untold)
+        {
+            throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"What is kept of '{relativePath}' in '{root}' until the rest of it arrives is no file sent: '{untold.Said}' is named "
+                + "as no piece is. Send it again from its start.");
+        }
+
+        var names = entries.Select(entry => entry.Name).Order(StringComparer.Ordinal).ToList();
         var bytes = 0L;
 
         foreach (var name in names)
         {
-            using var read = pieces.OpenRead(name);
-
-            if (!long.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out var end) || end <= bytes || read.Length != end - bytes)
+            if (!long.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out var end) || end <= bytes)
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
-                    $"What is kept of '{relativePath}' in '{root}' until the rest of it arrives is no file sent: '{name}' does not "
-                    + $"follow the {ReportText.Counted(bytes, "byte")} before it. Send it again from its start.");
+                throw NotFollowing(name);
+            }
+
+            using (var read = pieces.OpenRead(name))
+            {
+                if (read.Length != end - bytes)
+                {
+                    throw NotFollowing(name);
+                }
             }
 
             bytes = end;
         }
 
         return (names, bytes);
+
+        HarnessException NotFollowing(string name) => new(
+            HarnessExit.CommandFailed,
+            $"What is kept of '{relativePath}' in '{root}' until the rest of it arrives is no file sent: '{name}' does not "
+            + $"follow the {ReportText.Counted(bytes, "byte")} before it. Send it again from its start.");
     }
 
     /// <summary>

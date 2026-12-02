@@ -301,6 +301,130 @@ internal sealed class UnixHeld : IHeldNative
     /// <inheritdoc/>
     public byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path) => UnixFiles.EntryAt(parent, name, path)?.Identity;
 
+    /// <inheritdoc/>
+    public SafeFileHandle MakeDirectory(SafeFileHandle parent, byte[] name, string path)
+    {
+        if (Kept(parent, at => MkdirAtByBytes(at, UnixFiles.Spoken(name), 0x1FF)) != 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+
+            if (error != Exists)
+            {
+                throw Failed(error, path);
+            }
+        }
+
+        // Made, or made by someone else in the meantime: opened as any directory on the way is, a link put there refused.
+        var opened = OpenDirectory(parent, name, path);
+
+        return opened.Handle ?? throw HeldDirectory.NotADirectory(opened.Kind, path, path);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>On Linux by a descriptor of the entry itself opened with <c>O_PATH</c>, which opens nothing of it; on macOS by <c>fstatat</c> with the bytes.</remarks>
+    public byte[]? EntryIdentityOf(SafeFileHandle parent, byte[] name, string path)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return UnixFiles.IdentityAt(parent, name, path);
+        }
+
+        var descriptor = AtBytes(parent, name, OnlyPath | NoFollow | CloseOnExec);
+
+        if (descriptor < 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+
+            return error == NoSuchEntry ? null : throw Failed(error, path);
+        }
+
+        using var opened = Owned(descriptor);
+
+        return IdentityOf(opened, path);
+    }
+
+    /// <inheritdoc/>
+    public void Link(SafeFileHandle parent, byte[] name, SafeFileHandle into, string newName, string path)
+    {
+        if (Kept(parent, from => Kept(into, to => LinkEntryFromBytes(from, UnixFiles.Spoken(name), to, newName, 0))) != 0)
+        {
+            throw Failed(Marshal.GetLastPInvokeError(), path);
+        }
+    }
+
+    /// <inheritdoc/>
+    public void CopyLink(SafeFileHandle parent, byte[] name, SafeFileHandle into, string newName, string path)
+    {
+        var said = LinkSays(parent, name, path) ?? throw Failed(NoSuchEntry, path);
+
+        if (Kept(into, to => MakeLinkSaying([.. said, 0], to, newName)) != 0)
+        {
+            throw Failed(Marshal.GetLastPInvokeError(), path);
+        }
+    }
+
+    /// <inheritdoc/>
+    public byte[]? LinkSays(SafeFileHandle parent, byte[] name, string path)
+    {
+        var spoken = UnixFiles.Spoken(name);
+
+        for (var room = UnixFiles.LongestPath; ; room *= 2)
+        {
+            var buffer = new byte[room];
+            var read = Kept(parent, at => ReadLinkAtByBytes(at, spoken, buffer, (nuint)buffer.Length));
+
+            if (read < 0)
+            {
+                var error = Marshal.GetLastPInvokeError();
+
+                // EINVAL: what is there is no link.
+                return error is Invalid or NoSuchEntry ? null : throw Failed(error, path);
+            }
+
+            if (read < buffer.Length)
+            {
+                return buffer[..(int)read];
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    public SafeFileHandle OpenFile(SafeFileHandle parent, byte[] name, string path)
+    {
+        var descriptor = AtBytes(parent, name, ReadOnly | NoFollow | NonBlocking | NoControllingTerminal | CloseOnExec);
+
+        if (descriptor < 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+
+            throw error == Loop ? new LinkOnTheWayException(path, path) : Failed(error, path);
+        }
+
+        var handle = Owned(descriptor);
+
+        try
+        {
+            UnixFiles.RequireRegular(handle, path);
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, byte[] toName, string from, string to)
+    {
+        var spoken = UnixFiles.Spoken(toName);
+
+        if (Kept(fromParent, at => Kept(toParent, into => RenameAtToBytes(at, fromName, into, spoken))) != 0)
+        {
+            throw Failed(Marshal.GetLastPInvokeError(), from);
+        }
+    }
+
     /// <summary>A call on a descriptor, the handle it belongs to held open through it.</summary>
     private static T Kept<T>(SafeFileHandle handle, Func<int, T> call)
     {
@@ -865,6 +989,26 @@ internal sealed class UnixHeld : IHeldNative
     [DllImport("libc", EntryPoint = "mkdirat", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int MkdirAt(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int mode);
+
+    /// <summary>mkdirat with the name as its bytes ended by a NUL (<see cref="UnixFiles.Spoken(byte[])"/>), the same call as <see cref="MkdirAt"/>.</summary>
+    [DllImport("libc", EntryPoint = "mkdirat", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int MkdirAtByBytes(int directory, byte[] name, int mode);
+
+    /// <summary>linkat from a name as its bytes ended by a NUL to a told name, the same call as <see cref="LinkEntry"/>.</summary>
+    [DllImport("libc", EntryPoint = "linkat", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int LinkEntryFromBytes(int from, byte[] name, int into, [MarshalAs(UnmanagedType.LPUTF8Str)] string newName, int flags);
+
+    /// <summary>readlinkat of a name as its bytes ended by a NUL, the same call as <see cref="ReadLinkAt"/>.</summary>
+    [DllImport("libc", EntryPoint = "readlinkat", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern nint ReadLinkAtByBytes(int directory, byte[] name, byte[] buffer, nuint size);
+
+    /// <summary>renameat from a told name to a name as its bytes ended by a NUL, the same call as <see cref="RenameAtNative"/>.</summary>
+    [DllImport("libc", EntryPoint = "renameat", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int RenameAtToBytes(int fromDirectory, [MarshalAs(UnmanagedType.LPUTF8Str)] string from, int toDirectory, byte[] to);
 
     [DllImport("libc", EntryPoint = "unlinkat", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]

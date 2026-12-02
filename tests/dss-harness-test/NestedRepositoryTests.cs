@@ -1,3 +1,4 @@
+using System.Text;
 using DssHarness.Core.Git;
 using DssHarness.Core.Results;
 
@@ -120,7 +121,10 @@ public sealed class NestedRepositoryTests
 
     /// <summary>
     /// A nested repository's git directory is the one its <c>.git</c> file names, from where that file is, though it is not
-    /// there; and what is at its <c>.git</c> where that is no such file. A name that no path can be is refused.
+    /// there; and what is at its <c>.git</c> where that is no such file. The file is read as git reads it, by the one reading
+    /// (<see cref="GitFile.Followed"/>): whole - a second line is part of the path, the line feeds and carriage returns at the
+    /// file's end taken off, the path ended at its first NUL - and one larger than git reads names nothing. A path that is
+    /// no UTF-8 is refused: no name the tool takes says it.
     /// </summary>
     [Fact]
     public async Task AGitDirectory_IsTheOneItsFileNames()
@@ -129,21 +133,29 @@ public sealed class NestedRepositoryTests
         var harness = new HarnessFactory();
         var file = temp.Combine(".git");
 
-        async Task<string> NamedAsync(string content)
+        async Task<string> NamedAsync(string content) => await BytesNamedAsync(Encoding.UTF8.GetBytes(content));
+
+        async Task<string> BytesNamedAsync(byte[] content)
         {
-            await File.WriteAllTextAsync(file, content, Token);
+            await File.WriteAllBytesAsync(file, content, Token);
 
             return (await NestedRepository.AtAsync(harness.FileSystem, temp.Path, Token)).GitDirectory;
         }
 
         Assert.Equal(file, (await NestedRepository.AtAsync(harness.FileSystem, temp.Path, Token)).GitDirectory);
-        Assert.Equal(temp.Combine("modules", "a b"), await NamedAsync("gitdir: modules/a b/\nmore\n"));
+        Assert.Equal(temp.Combine("modules", "a b"), await NamedAsync("gitdir: modules/a b\r\n\n"));
+        Assert.Equal(Path.GetFullPath("modules/a b/\nmore", temp.Path), await NamedAsync("gitdir: modules/a b/\nmore\n"));
         Assert.Equal(Path.GetFullPath(Path.Combine(temp.Path, "..", "elsewhere")), await NamedAsync("gitdir: ../elsewhere"));
         Assert.Equal(temp.Combine("whole"), await NamedAsync($"gitdir: {temp.Combine("whole")}"));
-        Assert.Equal(file, await NamedAsync("gitdir:  "));
+        Assert.Equal(temp.Combine("a"), await NamedAsync("gitdir: a\0b"));
+        Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(" ", temp.Path)), await NamedAsync("gitdir:  "));
+        Assert.Equal(file, await NamedAsync("gitdir: \n"));
+        Assert.Equal(file, await NamedAsync("gitdir:modules"));
         Assert.Equal(file, await NamedAsync("another: modules"));
         Assert.Equal(file, await NamedAsync(string.Empty));
-        await Assert.ThrowsAsync<IOException>(() => NamedAsync("gitdir: a\0b"));
+        Assert.Equal(file, await NamedAsync("gitdir: " + new string('m', GitFile.Largest)));
+        Assert.Equal(temp.Combine(new string('m', 200)), await NamedAsync("gitdir: " + new string('m', 200)));
+        await Assert.ThrowsAsync<IOException>(() => BytesNamedAsync([.. "gitdir: a"u8, 0xFF]));
 
         File.Delete(file);
         Directory.CreateDirectory(file);

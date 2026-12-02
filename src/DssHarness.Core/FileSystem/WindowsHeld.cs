@@ -122,6 +122,27 @@ internal sealed class WindowsHeld : IHeldNative
     /// <inheritdoc/>
     public HeldStanding? StandingAt(SafeFileHandle parent, byte[] name, string path) => throw NoBytes();
 
+    /// <inheritdoc/>
+    public SafeFileHandle MakeDirectory(SafeFileHandle parent, byte[] name, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public byte[]? EntryIdentityOf(SafeFileHandle parent, byte[] name, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public void Link(SafeFileHandle parent, byte[] name, SafeFileHandle into, string newName, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public void CopyLink(SafeFileHandle parent, byte[] name, SafeFileHandle into, string newName, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public byte[]? LinkSays(SafeFileHandle parent, byte[] name, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public SafeFileHandle OpenFile(SafeFileHandle parent, byte[] name, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, byte[] toName, string from, string to) => throw NoBytes();
+
     /// <summary>
     /// What a name given as bytes is refused by: this system's listing names every entry in UTF-16 (<see cref="Entries"/>),
     /// which is always whole, so no entry here is named by bytes, and nothing is ever asked of one.

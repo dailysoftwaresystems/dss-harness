@@ -3701,7 +3701,8 @@ public sealed class GitClientProtocolTests
     /// Every git of the tool's own runs with no file-system monitor and no object replaced, and every one but a question
     /// with no hook - each set in git's own variables, once the inherited ones are gone - while one that runs the hooks on
     /// purpose keeps them; in the root of a tree whose git directories were pinned, git is given them, and in any other
-    /// directory none.
+    /// directory none. Asked with verbs that open no name of the work tree, which run where they are asked on every system
+    /// (GitMirrorTests holds what meets a pinned tree's mirror).
     /// </summary>
     [Fact]
     public async Task EveryGitOfTheTools_RunsNoMonitor_NoHookButOnPurpose_AndInAPinnedTree_ItsPinnedDirectories()
@@ -3715,11 +3716,11 @@ public sealed class GitClientProtocolTests
         pins.Pin("/r/.worktrees/a1", "/r/.git/worktrees/a1", "/r/.git");
         var git = new GitClient(runner, Substitute.For<IHarnessOutput>(), localVariables: GitLocalVariables.Fixed(LocalNames), platform: new SaidPlatform(PlatformId.Linux), pins: pins);
 
-        await git.RunAsync("/r/.worktrees/a1", ["add", "a.txt"], cancellationToken: cancellationToken);
+        await git.RunAsync("/r/.worktrees/a1", ["update-ref", "refs/heads/x", "HEAD"], cancellationToken: cancellationToken);
         await git.RunAsync("/r/.worktrees/a1/src", ["rev-parse", "HEAD"], cancellationToken: cancellationToken);
         await git.RunWithHooksAsync("/r", ["commit", "-m", "x"], TimeSpan.FromMinutes(1), isolation: null, values: null, cancellationToken);
 
-        Assert.Equal(["add", "a.txt"], requests[0].Arguments);
+        Assert.Equal(["update-ref", "refs/heads/x", "HEAD"], requests[0].Arguments);
         Assert.Equal(
             ("'core.fsmonitor=false' 'submodule.recurse=false' 'core.hooksPath=/dev/null'", "/r/.git/worktrees/a1", "/r/.git", Path.GetFullPath("/r/.worktrees/a1")),
             (requests[0].Environment!["GIT_CONFIG_PARAMETERS"], requests[0].Environment!["GIT_DIR"], requests[0].Environment!["GIT_COMMON_DIR"], requests[0].Environment!["GIT_WORK_TREE"]));

@@ -73,6 +73,21 @@ internal class PassThroughNative(IHeldNative? system = null) : IHeldNative
     public virtual void CopyLink(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path) => _system.CopyLink(parent, name, into, newName, path);
 
     public virtual byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path) => _system.EntryIdentityOf(parent, name, path);
+
+    public virtual SafeFileHandle MakeDirectory(SafeFileHandle parent, byte[] name, string path) => _system.MakeDirectory(parent, name, path);
+
+    public virtual byte[]? EntryIdentityOf(SafeFileHandle parent, byte[] name, string path) => _system.EntryIdentityOf(parent, name, path);
+
+    public virtual void Link(SafeFileHandle parent, byte[] name, SafeFileHandle into, string newName, string path) => _system.Link(parent, name, into, newName, path);
+
+    public virtual void CopyLink(SafeFileHandle parent, byte[] name, SafeFileHandle into, string newName, string path) => _system.CopyLink(parent, name, into, newName, path);
+
+    public virtual byte[]? LinkSays(SafeFileHandle parent, byte[] name, string path) => _system.LinkSays(parent, name, path);
+
+    public virtual SafeFileHandle OpenFile(SafeFileHandle parent, byte[] name, string path) => _system.OpenFile(parent, name, path);
+
+    public virtual void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, byte[] toName, string from, string to)
+        => _system.Rename(fromParent, fromName, toParent, toName, from, to);
 }
 
 /// <summary>
@@ -99,6 +114,16 @@ internal sealed class Asking : PassThroughNative
 
     /// <summary>Each name this was asked of by the bytes a listing gave it, as a path says it (<see cref="HeldName.Escaped"/>), in order, with what was asked of it: open, remove file, remove directory, look up.</summary>
     public List<(string Asked, string Name)> ByBytes { get; } = [];
+
+    /// <summary>Each root this was asked to hold, in order: the first thing any walk by handles asks.</summary>
+    public List<string> Anchors { get; } = [];
+
+    public override SafeFileHandle OpenAnchor(string path)
+    {
+        Anchors.Add(path);
+
+        return base.OpenAnchor(path);
+    }
 
     public override HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path) => Asked("open", name, () => base.OpenDirectory(parent, name, path));
 

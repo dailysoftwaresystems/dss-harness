@@ -217,6 +217,9 @@ public sealed class AgentIsolationTests
             new(Path.Combine(own, "modules"), Directory: true, Writable: false),
             new(Path.Combine(own, AgentIsolation.CommonDirectoryFile), Directory: false, Writable: false),
             new(Path.Combine(own, "worktrees"), Directory: true, Writable: false),
+
+            // Where mirrors are made, the place of the tree's in its git directory, which the work writes.
+            .. (GitMirrors.MadeHere ? new[] { new IsolatedWrite(Path.Combine(own, GitMirrors.PlaceName), Directory: true, Writable: false) } : []),
         ];
 
         Assert.Equal((AgentIsolationMode.Required, false, null, null), (isolated.Mode, isolated.Refused, isolated.Notice, isolated.Refusal("'think'")));
@@ -239,7 +242,12 @@ public sealed class AgentIsolationTests
         Assert.False(File.Exists(Path.Combine(git, "config.worktree")) || Directory.Exists(Path.Combine(git, "modules")), "a place in the main checkout's git directory, which no command writes, is made");
         Assert.False(Directory.Exists(launch), launch);
         Assert.Empty(isolated.LegacyWorktrees);
-        Assert.Equal((new GitDirectoryPin(worktree, own, own), new GitDirectoryPin(kit.Main, git, git)), (pins.Of(worktree), pins.Of(kit.Main)));
+
+        // Each pin carries the launch's hidden places, of which the mirror of its tree holds nothing; a pin is
+        // compared by what it holds, its hidden places as a sequence.
+        Assert.Equal(
+            (new GitDirectoryPin(worktree, own, own) { Hidden = commands.Hidden }, new GitDirectoryPin(kit.Main, git, git) { Hidden = commands.Hidden }),
+            (pins.Of(worktree), pins.Of(kit.Main)));
         Assert.Equal(new AgentIsolationRecord(AgentIsolationMode.Required) { Mechanism = "test", Version = "1.0" }, isolated.Record);
 
         // Claude Code's whole process, in an outer layer of its own: the slots still hidden, and Claude Code's own
@@ -332,6 +340,9 @@ public sealed class AgentIsolationTests
             new(Path.Combine(linked, AgentIsolation.CommonDirectoryFile), Directory: false, Writable: false),
             new(Path.Combine(linked, "gitdir"), Directory: false, Writable: false),
             new(Path.Combine(linked, "modules"), Directory: true, Writable: false),
+
+            // Where mirrors are made, the place of the tree's in its own git directory, which the work writes.
+            .. (GitMirrors.MadeHere ? new[] { new IsolatedWrite(Path.Combine(linked, GitMirrors.PlaceName), Directory: true, Writable: false) } : []),
         ];
 
         Assert.Equal(writes.OrderBy(write => write.Path, StringComparer.Ordinal), commands.Writes.OrderBy(write => write.Path, StringComparer.Ordinal));

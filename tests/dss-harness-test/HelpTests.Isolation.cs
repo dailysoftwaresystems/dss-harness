@@ -393,8 +393,10 @@ public sealed partial class HelpTests
                 + "holds no path that is not there, leaving the ground with no isolation - and its "
                 + "worktrees/; each linked worktree's config.worktree, commondir and gitdir; every linked worktree's .git file, the "
                 + "agent's own and every other git lists; and every git directory's modules/ whole - the common one's and each linked "
-                + "worktree's - which holds the submodules' own git directories, so a submodule's git fails inside. Written by nobody "
-                + "too are every configuration file git says it reads there (git "
+                + "worktree's - which holds the submodules' own git directories, so a submodule's git fails inside; and on Linux and "
+                + $"macOS each tree's place for its mirror, {DssHarness.Core.Git.GitMirrors.PlaceName} in its git directory, which "
+                + "holds the mirror of the tree and of every repository of its own below it. Written by nobody too are every "
+                + "configuration file git says it reads there (git "
                 + "config --show-origin), every file one includes whether its condition holds now or not - an onbranch: a later "
                 + "checkout makes true among them -",
             prose,
@@ -464,6 +466,28 @@ public sealed partial class HelpTests
                 + "editor and a prompt read the repository as it stands: the refs and objects the work wrote, an operation's state it "
                 + "left until a person removes it, and a repository it made inside its tree, whose own configuration - an fsmonitor, a "
                 + "filter - git started in that directory reads and runs, as it does any repository's.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "any repository's. On Linux and macOS a question of the tool's over such a tree - a status, a listing, a diff, a "
+                + "log - is asked over a mirror of it made in its git directory, which the isolation seals - hard links of its "
+                + "regular files, its links as links that lead no further than the mirror, no pipe, socket or device - never over the "
+                + "tree, so a pipe the work put where "
+                + "git reads holds nothing; in a submodule's or a linked worktree's directory over that one's own mirror; in a "
+                + "repository of its own below the tree - an orchestrator's agent's below the main checkout, or one the work made - "
+                + "over a mirror of its own that holds its git directory too, its configuration made by the tool of the keys that run "
+                + "nothing and name no place and of its remotes as data, each address one git reaches by a transport it counts safe "
+                + "(http, https, ssh, git), a conditional include said - every git of the tool's there, a fetch, a push and a reading "
+                + "of the configuration among them, its answers naming the tree - so nothing the work configured there is read as it "
+                + "stands or run, a program only the user's own, and in a submodule's or a linked worktree's of such a repository not "
+                + "at all; and where a .git the tool neither made nor pinned stands "
+                + "between, not at all. A command of the tool's that writes such a tree "
+                + "runs over the mirror too, with the tree's own index, and what it wrote is carried back to the tree through held "
+                + "directories - journaled before the first write, so a crash's half is finished at the next start - an entry the "
+                + "work changed meanwhile, or the mirror leaves out, left as it is and said; nothing it stages is an entry left out. "
+                + "A question there answers no entry the mirror leaves out as gone - git leaves each unexamined, as the tree's index "
+                + "holds it - and says what is left out, by name. A git of the tool's whose verb it has not classed by what it opens "
+                + "is refused over such a tree, said, and no hook runs over a mirror. Under bubblewrap",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(

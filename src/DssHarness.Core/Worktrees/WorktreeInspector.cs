@@ -832,8 +832,8 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     }
 
     /// <summary>
-    /// The git directory the <c>.git</c> of <paramref name="directory"/> names, read as git reads it - the first line of a
-    /// file, and otherwise the <c>.git</c> itself - by the tool, through no link and never waiting on what is no regular file,
+    /// The git directory the <c>.git</c> of <paramref name="directory"/> names, read as git reads it - a file whole, by the
+    /// one reading (<see cref="GitFile.Followed"/>), and otherwise the <c>.git</c> itself - by the tool, through no link and never waiting on what is no regular file,
     /// from the directory as its links lead, as git reads it from there; <see langword="null"/> where it cannot be read.
     /// </summary>
     /// <param name="directory">A directory that holds a <c>.git</c> of its own.</param>
