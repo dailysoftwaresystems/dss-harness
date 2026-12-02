@@ -5396,15 +5396,18 @@ public sealed class FlowPreExistingTests
 
     /// <summary>
     /// A reporter a redirect the run owes is to reset is sent back by its fix all the same, the rerun waiting behind that
-    /// redirect: where the redirect is given up by <c>stay</c>, the rerun is made, and the reporter runs again once - never
-    /// left as it ended for a redirect that never came. The order is the test's: fix is held until the test lets it end,
-    /// and the mend until fix's redirect is owed asking, so the fix's rerun is decided behind it.
+    /// redirect: where the redirect is given up by <c>stay</c> while the session goes on, the rerun is made in that
+    /// session, and the reporter runs again once - never left as it ended for a redirect that never came, until a session
+    /// that may never begin. The order is the test's: fix is held until the test lets it end, the mend until fix's
+    /// redirect is owed asking, so the fix's rerun is decided behind it, and long until the stay is taken, so the session
+    /// goes on over the answer.
     /// </summary>
     [Fact]
     public async Task AReporterARedirectGivenUpByStayWasToReset_RunsAgainByItsFix()
     {
         var definition = Parse(ARedirectOwedOverTheReporter);
         var runner = OverTheReporter();
+        runner.Hold("long");
         runner.Hold("fix");
         runner.Hold("mend");
         var watched = new Watched(null, run => run.Redirects?.Any(redirect => redirect is { Handler: "work.fix", Question: not null }) == true);
@@ -5412,8 +5415,9 @@ public sealed class FlowPreExistingTests
         using var counting = new SessionSteps(runner, cancel);
         var coordinator = TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: watched);
 
-        // The worker, the check that fails, long, the report of the issue, watch, fix, the issue's triage and the mend.
-        counting.WorkIs(8);
+        // The worker, the check that fails, long, the report of the issue, watch, fix, the issue's triage, the mend, and
+        // the report again.
+        counting.WorkIs(9);
         var session = coordinator.RunAsync(counting.Token);
 
         // fix ends: its redirect back to make would leave the worker open, and asks. Then the mend ends with that redirect
@@ -5421,14 +5425,18 @@ public sealed class FlowPreExistingTests
         _ = runner.Release("fix");
         await watched.Seen.WaitAsync(TimeSpan.FromSeconds(30), cancel);
         _ = runner.Release("mend");
+        await watched.Until(run => run.Steps.Any(step => step is { Instance: "recover", State: FlowInstanceState.Done })).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+
+        // The redirect is given up while long still runs: the rerun is made, and the report runs again in this session.
+        var asked = watched.Last!.Redirects!.Single(redirect => redirect.Handler == "work.fix").Question!;
+        Assert.Equal(FlowHandedOver.Taken, (await coordinator.OfferAnswerAsync(asked, "stay").WaitAsync(TimeSpan.FromSeconds(30), cancel)).How);
+        _ = runner.Release("long");
         _ = await counting.Ended(session);
 
-        // The redirect is given up: the rerun is made, and the report runs again.
-        var asked = Assert.Single(coordinator.OpenQuestions);
-        Assert.Equal(("openAgents", "work.fix"), (asked.Kind, asked.Instance));
-        Assert.True(coordinator.TryAnswer(asked.Id, "stay", out var problem), problem);
-        _ = await counting.EndedAsync(coordinator, "report+2");
-
+        Assert.Equal(
+            ["make.worker", "recover.mend", "report", "report+2", "triage", "watch", "work.check", "work.fix", "work.long"],
+            runner.Started.Select(started => started.Instance).Order(StringComparer.Ordinal));
+        Assert.Empty(coordinator.OpenQuestions);
         Assert.Equal("recover", coordinator.Instances["report"].LeftBy);
         Assert.Null(coordinator.Instances["make"].LeftBy);
     }
