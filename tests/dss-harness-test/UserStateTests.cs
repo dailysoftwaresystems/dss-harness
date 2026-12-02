@@ -115,4 +115,23 @@ public sealed class UserStateTests
         TestHost.IsKeptInTheProcesssOwnState(UserState.Directory);
         TestHost.IsKeptInTheProcesssOwnState(isolation);
     }
+
+    /// <summary>
+    /// Every CLI a test starts keeps npm's cache - where npm writes a log of each of its runs - in the test process's own
+    /// state, never in the machine user's, by its own environment and not this process's; and a test that names a cache of
+    /// its own to a CLI has that one.
+    /// </summary>
+    [Fact]
+    public void EveryCliATestStarts_KeepsNpmsCacheInTheProcesssOwnState_NeverTheMachineUsers()
+    {
+        var given = CliRunner.Request(["--version"]).Environment!;
+
+        Assert.Equal(CliRunner.NpmCache, given.GetValueOrDefault(CliRunner.NpmCacheVariable));
+        TestHost.IsKeptInTheProcesssOwnState(CliRunner.NpmCache);
+        Assert.NotEqual(CliRunner.NpmCache, System.Environment.GetEnvironmentVariable(CliRunner.NpmCacheVariable));
+
+        var own = Path.Combine(TestHost.UserStateDirectory, "own-npm-cache");
+
+        Assert.Equal(own, CliRunner.Request(["--version"], environment: new Dictionary<string, string?> { [CliRunner.NpmCacheVariable] = own }).Environment!.GetValueOrDefault(CliRunner.NpmCacheVariable));
+    }
 }

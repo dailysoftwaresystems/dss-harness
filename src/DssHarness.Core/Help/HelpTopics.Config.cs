@@ -560,7 +560,9 @@ public static partial class HelpTopics
             + "a report there is each test framework's own option and every test application of the solution is given the "
             + "same arguments - a repository whose test projects share one adds it, with the files it writes. Where they write "
             + $"xUnit v3's own report (--report-xunit-trx, or any option that begins {DotnetTest.XunitReports}) - asked by the args, by "
-            + "a response file they name after @, read by its lines as dotnet and each application read it, or by an application's "
+            + "a response file they name after @, read by its lines as dotnet and each application read it, by a variable they start "
+            + $"with, which the platform reads as its configuration ({TestingPlatformConfiguration.OptionsSection}__ and the option's "
+            + "name, in any case), or by an application's "
             + $"configuration file, the one {TestingPlatformConfiguration.Option} names or else the one beside each application the "
             + "leg's build made - which xUnit v3 names by "
             + "the user, the machine and the microsecond each application started in - never by the application - in the one "
@@ -570,7 +572,14 @@ public static partial class HelpTopics
             + "are given one file's name for - an option that begins --report- and ends -filename, or a VSTest logger's "
             + $"{DotnetTest.LoggerFileName} - each application writes over the one before it, where they share a results "
             + "directory: refused before the tests run where the run's results are read from that file, and said on the leg's "
-            + "line where they are not.");
+            + "line where they are not. Where a project asks for xUnit v3's own report in what MSBuild hands its application - "
+            + "TestingPlatformCommandLineArguments, StartArguments or RunArguments, a file one of those names, or a variable the "
+            + "project gives it - which nothing reads before the tests start, and its applications run side by side, MSBuild "
+            + "refuses that project as its tests are about to start where the run's results are read, so no test runs, and the "
+            + "leg fails naming it and the property - what a file or a variable asks, which MSBuild does not read, leaves the "
+            + "tests unwitnessed - and it is said on the leg's line where they are not. What the args give before the build - one of those "
+            + "properties after -p:, or a variable after -e - is read with them, and has the applications run one at a time "
+            + "first.");
         builder.AppendLine();
         AppendWrapped(
             builder,

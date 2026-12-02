@@ -7,6 +7,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Testing;
 
 namespace DssHarness.Core.Build;
 
@@ -87,6 +88,21 @@ internal sealed partial class MSBuildWitness
 
     /// <summary>The property that has <c>dotnet test</c> say what it runs, and where below <see cref="DirectoryName"/>.</summary>
     private const string TestedIn = "DssHarnessTested";
+
+    /// <summary>
+    /// The property, given as a variable, that tells the targets file to refuse a project whose test application MSBuild's
+    /// final values ask for xUnit v3's own report as its tests are about to start: the verdict of the rule a run of side by
+    /// side applications meets (<see cref="DotnetTest.ReportsAtOnceOf"/>), of the one process it is given to.
+    /// </summary>
+    internal const string RefusesReports = "DssHarnessRefusesXunitReports";
+
+    /// <summary>
+    /// What the targets file matches in the value of each property that hands a test application its arguments, for an option
+    /// of xUnit v3's own reports among them: one that starts the value, or follows white space or a quote, as each word of
+    /// the command line the application is started with does. No character of <see cref="DotnetTest.XunitReports"/> is one
+    /// a pattern reads as its own.
+    /// </summary>
+    internal const string XunitAsked = @"(?:^|[\s\x22])" + DotnetTest.XunitReports;
 
     /// <summary>What a build directory calls the directory MSBuild says it in, which is no part of what a build leaves.</summary>
     internal const string DirectoryName = ".harness-witness";
@@ -340,6 +356,12 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessNamedIn>$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessOptions) $(_DssHarnessStarts) $(_DssHarnessRunsWith) $(_DssHarnessCliOptions)', '$(_DssHarnessFiles)', ';$1'))</_DssHarnessNamedIn>
               <_DssHarnessBase Condition="'$(_DssHarnessStarted)' == 'true'">$([MSBuild]::NormalizePath('$(MSBuildStartupDirectory)', '$(RunWorkingDirectory)'))</_DssHarnessBase>
               <_DssHarnessBase Condition="'$(_DssHarnessStarted)' != 'true' and '$(_DssHarnessOnPlatform)' == 'true'">$(MSBuildProjectDirectory)</_DssHarnessBase>
+              <_DssHarnessXunitAsked>{XunitAsked}</_DssHarnessXunitAsked>
+              <_DssHarnessReports />
+              <_DssHarnessReports Condition="'$(_DssHarnessStarted)' == 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(TestingPlatformCommandLineArguments)', '$(_DssHarnessXunitAsked)'))">TestingPlatformCommandLineArguments</_DssHarnessReports>
+              <_DssHarnessReports Condition="'$(_DssHarnessStarted)' == 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(StartArguments)', '$(_DssHarnessXunitAsked)'))">$(_DssHarnessReports) StartArguments</_DssHarnessReports>
+              <_DssHarnessReports Condition="'$(_DssHarnessStarted)' == 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(_DssHarnessArguments)', '$(_DssHarnessXunitAsked)'))">$(_DssHarnessReports) RunArguments</_DssHarnessReports>
+              <_DssHarnessReports>$(_DssHarnessReports.Trim())</_DssHarnessReports>
             </PropertyGroup>
             <ItemGroup>
               <_DssHarnessNamedPart Include="$([MSBuild]::Unescape($(_DssHarnessNamedIn)))" />
@@ -439,12 +461,18 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessSaid Include="base $([MSBuild]::Escape($(_DssHarnessBase)))" />
               <_DssHarnessSaid Include="named $([MSBuild]::Escape($(_DssHarnessNamedSaid)))" />
               <_DssHarnessSaid Include="cli $([MSBuild]::Escape($(_DssHarnessCliSettings)$(_DssHarnessCliOptions)))" />
+              <_DssHarnessSaid Include="reports $(_DssHarnessReports)" />
             </ItemGroup>
             <WriteLinesToFile File="$(_DssHarnessIn)$(_DssHarnessId).xml" Lines="$([MSBuild]::Escape($(CurrentSolutionConfigurationContents)))"
                               Condition="'$(_DssHarnessLists)' == 'true'" />
             <MakeDir Directories="$(_DssHarnessIn)listed" Condition="'$(_DssHarnessLists)' == 'true'" />
             <MakeDir Directories="$(_DssHarnessIn)$(_DssHarnessProject)" Condition="'$(DssHarnessMade)' != ''" />
             <WriteLinesToFile File="$(_DssHarnessIn)$(_DssHarnessId).txt" Lines="@(_DssHarnessSaid)" />
+          </Target>
+
+          <Target Name="_DssHarnessReportsAtOnce" AfterTargets="_DssHarnessSay"
+                  Condition="'$(DssHarnessTested)' != '' and '$({RefusesReports})' == 'true' and '$(_DssHarnessReports)' != ''">
+            <Error Text="dssharness: $(MSBuildProjectName) asks its test application for xUnit v3's own report in its $(_DssHarnessReports.Replace(' ', ' and ')), {DotnetTest.ReportsLost}; dotnet test runs the applications side by side, and the leg's results are read from there. No test was run: {DotnetTest.OneAtATime}." />
           </Target>
 
         </Project>
@@ -583,7 +611,13 @@ internal sealed partial class MSBuildWitness
     /// </summary>
     /// <param name="environment">The environment a process starts with, over this one's own.</param>
     /// <param name="legsBuilds">Every directory a leg of the tree is built in, for a build to leave out; none for tests, which compile nothing.</param>
-    public Dictionary<string, string?> Saying(IReadOnlyDictionary<string, string?> environment, IEnumerable<string> legsBuilds)
+    /// <param name="atOnce">
+    /// How a process of the leg's tests meets a project that asks for xUnit v3's own report where nothing read it before it
+    /// started (<see cref="DotnetTest.ReportsAtOnceOf"/>): where it is refused, the targets file is told to refuse it
+    /// (<see cref="RefusesReports"/>); otherwise it is told nothing, and a variable the process would see that tells it so is
+    /// removed. None for a build.
+    /// </param>
+    public Dictionary<string, string?> Saying(IReadOnlyDictionary<string, string?> environment, IEnumerable<string> legsBuilds, ReportsAtOnce? atOnce = null)
     {
         ArgumentNullException.ThrowIfNull(environment);
         ArgumentNullException.ThrowIfNull(legsBuilds);
@@ -608,6 +642,15 @@ internal sealed partial class MSBuildWitness
         if (string.Join(';', legsBuilds.Select(directory => Path.Combine(directory, "**"))) is { Length: > 0 } builds)
         {
             saying[LegsBuilds] = builds;
+        }
+
+        if (atOnce == ReportsAtOnce.Refused)
+        {
+            saying[RefusesReports] = "true";
+        }
+        else if (ProcessRunner.Sees(environment).Any(pair => string.Equals(pair.Key, RefusesReports, StringComparison.OrdinalIgnoreCase) && pair.Value is not null))
+        {
+            saying[RefusesReports] = null;
         }
 
         return saying;
@@ -1107,6 +1150,11 @@ internal sealed partial class MSBuildWitness
     /// <c>_</c>; and, where the platform's own task starts the test application, what it gives it of the same property, said
     /// as the arguments a test application is started with are; <c>!</c> where they cannot be told apart.
     /// </param>
+    /// <param name="Reports">
+    /// Each property that hands the test application <c>dotnet test</c> starts its arguments - TestingPlatformCommandLineArguments,
+    /// StartArguments, RunArguments - whose final value asks for xUnit v3's own report (<see cref="XunitAsked"/>), as the
+    /// targets file read it as the tests were about to start: what nothing else can read before they start.
+    /// </param>
     private sealed record Said(
         bool Tests,
         string Framework,
@@ -1128,7 +1176,8 @@ internal sealed partial class MSBuildWitness
         string Runs,
         string Base,
         IReadOnlyList<(string Hash, string File)> Hashed,
-        string CommandLineSettings)
+        string CommandLineSettings,
+        IReadOnlyList<string> Reports)
     {
         /// <summary>What it makes, whole: what its build comes to, and its compiler's own files.</summary>
         public IEnumerable<string> Made => new[] { Path, Objects }.Where(place => place.Length > 0);
@@ -1159,7 +1208,7 @@ internal sealed partial class MSBuildWitness
                 buildDirectory,
                 [
                     "tests", "framework", "project", "path", "objects", "command", "names", "designer", "sets", "gives", "platform",
-                    "settings", "hash", "config", "variables", "options", "starts", "runs", "base", "named", "cli",
+                    "settings", "hash", "config", "variables", "options", "starts", "runs", "base", "named", "cli", "reports",
                 ]);
 
             return new Said(
@@ -1191,7 +1240,8 @@ internal sealed partial class MSBuildWitness
                 [.. said["named"].Split('|', StringSplitOptions.RemoveEmptyEntries)
                     .Where(entry => entry.Length > HashLength)
                     .Select(entry => (entry[..HashLength], entry[HashLength..]))],
-                said["cli"]);
+                said["cli"],
+                said["reports"].Split(' ', StringSplitOptions.RemoveEmptyEntries));
         }
 
         /// <summary>
@@ -1218,7 +1268,7 @@ internal sealed partial class MSBuildWitness
 
             return new Said(
                 false, string.Empty, whole("project"), whole("path"), whole("objects"), string.Empty, false, string.Empty, [], [], false, string.Empty,
-                string.Empty, string.Empty, [], string.Empty, string.Empty, string.Empty, string.Empty, [], string.Empty);
+                string.Empty, string.Empty, [], string.Empty, string.Empty, string.Empty, string.Empty, [], string.Empty, []);
         }
 
         /// <summary>

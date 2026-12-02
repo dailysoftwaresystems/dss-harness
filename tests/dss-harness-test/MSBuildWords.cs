@@ -36,6 +36,7 @@ internal static class MSBuildWords
     /// <param name="base">Where a file those name by a path that is not whole is read from; empty where that is not known.</param>
     /// <param name="named">Each file those name that was there, as a hash and then its path, a <c>|</c> between two.</param>
     /// <param name="cli">The run settings VSTest is given on its command line, setting by setting, as MSBuild says them.</param>
+    /// <param name="reports">The properties whose final value asks the application for xUnit v3's own report, a space between two.</param>
     public static void Say(
         string directory,
         string project,
@@ -58,7 +59,8 @@ internal static class MSBuildWords
         string runs = "",
         string @base = "",
         string named = "",
-        string cli = "")
+        string cli = "",
+        string reports = "")
     {
         Directory.CreateDirectory(directory);
         File.WriteAllText(
@@ -66,7 +68,7 @@ internal static class MSBuildWords
             $"tests {(tests ? "true" : "false")}\r\nframework {framework}\r\nproject {project}\r\npath {output}\r\n"
             + $"objects {objects}\r\ncommand {command}\r\nnames {names}\r\ndesigner {designer}\r\nsets {sets}\r\ngives {gives}\r\n"
             + $"platform {platform}\r\nsettings {settings}\r\nhash {hash}\r\nconfig {config}\r\nvariables {variables}\r\n"
-            + $"options {options}\r\nstarts {starts}\r\nruns {runs}\r\nbase {@base}\r\nnamed {named}\r\ncli {cli}\r\n");
+            + $"options {options}\r\nstarts {starts}\r\nruns {runs}\r\nbase {@base}\r\nnamed {named}\r\ncli {cli}\r\nreports {reports}\r\n");
     }
 
     /// <summary>Says <c>dotnet test</c> entered the target that runs a project's tests, as the targets file has it say so.</summary>

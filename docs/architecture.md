@@ -12080,7 +12080,9 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   as by count, so what it writes is read as names and never counted. It reads no file, so a shard is as many runs as
   hold its exact `FullyQualifiedName=` filters, escaped for VSTest and then for MSBuild.
 - **`dotnet test` on Microsoft.Testing.Platform** (`TestingPlatformShards`) names the applications, with how many tests
-  it shows of each, and each is asked itself (`TestApplications`) - by `--list-tests json`, which says each test's class,
+  it shows of each, and each is asked itself (`TestApplications`), given what of the command's arguments `dotnet test`
+  hands on - a response file before its `--` read as `dotnet` reads one, its lines in its place (`DotnetTest.Given`) -
+  by `--list-tests json`, which says each test's class,
   or where its platform has no JSON by xUnit v3's own runner, with none of the run's report options, which the
   platform's TRX extension refuses beside a listing. An application that lists another number than `dotnet test` shows
   of it is refused: its project gives it something the listing does not know. They are given their tests in a file after
@@ -13351,7 +13353,15 @@ place of one that names a response file after `@`, the lines that file holds, re
 command line reads one (the SDK's `Parser.TokenPerLine`, read of 10.0.115) and each application does -
 by the one reader of them, `TestingPlatformConfiguration.ResponseFileLines`, which the witness reads a
 response file a project gives its application by too - from where the command starts, one that is not
-there giving nothing, as `dotnet` refuses it before any test runs; and each option the configuration
+there giving nothing, as `dotnet` refuses it before any test runs; what a property they give MSBuild
+hands the applications, word by word (`DotnetTest.Handed`, below); each option a variable the
+applications start with turns on - of the leg's environment, its host's and its invocation's, as the
+witness judges them, and over it each one the arguments give with `-e` - as the platform reads every
+variable it is started with as its configuration,
+by its name in any case, each `__` a `:`, after its command line and before its file (2.5.1's
+`EnvironmentVariablesConfigurationProvider`, read), by the one reader of that reading,
+`TestingPlatformConfiguration.OptionOf`, which the witness reads a variable a project gives its
+application by too; and each option the configuration
 file of a test application turns on, by its name in any case - the one `--config-file` names, which is
 read before the build, or else the one beside each test application the leg's build made, as MSBuild
 said them as each project's build ended (`MSBuildWitness.TestApplications`), which is read as the
@@ -13359,6 +13369,34 @@ tests start, a run of them whole as each shard - by the one reader of that file
 (`TestingPlatformConfiguration.Entries`), through no link; one that cannot be read is refused, for
 nothing could say what it asks. VSTest's `dotnet test` hands that option to MSBuild, which refuses it
 (MSB1001, measured with 10.0.115), and is never given it.
+
+What a project asks of its test application through MSBuild - `TestingPlatformCommandLineArguments`,
+`StartArguments` and `RunArguments` (`MSBuildWitness.ArgumentProperties`), a file one of them names, a
+variable the project gives it - nothing reads before the tests start: MSBuild's final values exist only
+as each project's tests are about to start, inside `dotnet test`. So the rule's verdict for each process
+of the leg's tests is worked out before it starts (`DotnetTest.ReportsAtOnceOf`, by the rule's own
+reading of one at a time: one application, `--max-parallel-test-modules 1` given - as the rule gives it
+wherever what it reads asks - or a listing is nothing; otherwise refused where the leg's results are
+read, its `results` or a shard's reports, and said where not), and the targets file is told the verdict,
+never what it is made of, as a variable of that process alone (`MSBuildWitness.RefusesReports`, given by
+`MSBuildWitness.Saying`). It reads each of those properties' final value for an option of xUnit v3's own
+reports (`MSBuildWitness.XunitAsked`: one that starts the value or follows white space or a quote, in its
+case alone), says which ask in its record (`reports`), and where it is told to refuse raises an MSBuild
+error naming the project and the properties, after its record is written and before any test starts
+(`_DssHarnessReportsAtOnce`), in the rule's own words (`DotnetTest.ReportsLost`, `DotnetTest.OneAtATime`).
+After the run, what asked is read of each record a process was started into side by side
+(`MSBuildWitness.AskedAtOnce`): the properties the targets file named, and what it cannot read - an option
+a response file one of them names holds, or that a configuration file one names turns on, by the one
+readers of those, of what they held then, and a variable the project gives the application, by
+`TestingPlatformConfiguration.OptionOf` - each with the strictest way its processes were to meet it, and
+whether the targets file read it (`DotnetTest.Lost`). Refused, what it read is why the leg failed - MSBuild
+refused it before any test started - which the leg's line says on every SDK, as the .NET SDK 10.0.115's
+`dotnet test` says only that a project's ComputeRunArguments failed and never MSBuild's error (measured;
+11.0.100 prints it); what it could not read is why the tests prove nothing; said, a note on the leg's line.
+What `dotnet test`'s own arguments give before the build is read with them, by the rule's own reading,
+first: one of those properties after any spelling of `-p` or `--property`, word by word
+(`DotnetTest.Handed`), and a variable after `-e` or `--environment`, over the leg's own; so the
+applications already run one at a time when the targets file looks, and it refuses nothing.
 
 A report the leg's tests name one file for - on Microsoft.Testing.Platform an option that begins
 `--report-` and ends `-filename`, xUnit v3's for each format and the TRX extension's, and on VSTest a
