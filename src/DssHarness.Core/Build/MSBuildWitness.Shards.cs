@@ -15,6 +15,12 @@ internal sealed partial class MSBuildWitness
     /// <summary>Each record of the leg's tests, by where it is below the witness's directory, with every process started into it, in the order they were.</summary>
     private readonly Dictionary<string, List<Begun>> _started = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Each record of this project's tests readied this run, by where it is below the witness's directory: only what one of
+    /// them says is read of a run, and never an earlier run's words.
+    /// </summary>
+    private readonly HashSet<string> _readied = new(StringComparer.Ordinal);
+
     private readonly Lock _gate = new();
 
     /// <summary>Where the records of this project's tests are below the witness's directory - its key, then <c>tested/</c> - before the name of each (<see cref="TestedBelow"/>).</summary>
@@ -42,6 +48,7 @@ internal sealed partial class MSBuildWitness
             if (!_started.TryGetValue(record, out var begun))
             {
                 Ready(Path.Combine(_directory, record));
+                _readied.Add(record);
 
                 _started[record] = begun = [];
             }
@@ -118,7 +125,8 @@ internal sealed partial class MSBuildWitness
             started = [.. _started.Select(pair => new Started(pair.Key, [.. pair.Value]))];
         }
 
-        // Where no process was started through this witness, the leg's tests are one run of its own phase.
+        // Where no process was started through this witness, the leg's tests are one run of its own phase - its record readied
+        // by the single run's form where nothing else readied it, so an earlier run's words are never taken for this one's.
         return started.Count == 0
             ? Unproved(phase, arguments, environment)
             : Unproved(started, arguments, environment, shards.Select(name => TestedBelow(_project, name)).ToHashSet(StringComparer.Ordinal), everyShardRan);

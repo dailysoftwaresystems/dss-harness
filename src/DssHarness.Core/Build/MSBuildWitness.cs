@@ -533,7 +533,17 @@ internal sealed partial class MSBuildWitness
 
     /// <summary>Readies <c>dotnet test</c> of the project to say what it runs: whatever an earlier run of the phase said is gone.</summary>
     /// <param name="phase">The test phase.</param>
-    public void BeginTests(string phase) => Ready(Path.Combine(_directory, TestedBelow(_project, phase)));
+    public void BeginTests(string phase)
+    {
+        var record = TestedBelow(_project, phase);
+
+        Ready(Path.Combine(_directory, record));
+
+        lock (_gate)
+        {
+            _readied.Add(record);
+        }
+    }
 
     /// <summary>
     /// Reads, before the process is started, every response file MSBuild will read for <paramref name="arguments"/> started in
@@ -633,8 +643,10 @@ internal sealed partial class MSBuildWitness
     /// Why what <c>dotnet test</c> ran in <paramref name="phase"/> proves nothing of what the last build of the project made
     /// - it ran something else, or not all of it, or nothing says either, or what that build made is not the leg's alone -
     /// as a sentence that follows another; or <see langword="null"/> where it ran every test project that build made and
-    /// nothing else. One run of the leg's tests; the leg's processes each with a record of its own are
-    /// <see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>.
+    /// nothing else. One run of the leg's tests, judged by its record only where this run readied it
+    /// (<see cref="BeginTests(string)"/>, or the first process that named it); where nothing did, the record is readied as it
+    /// is read, so an earlier run's words are never taken for this one's. The leg's processes each with a record of its own
+    /// are <see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>.
     /// </summary>
     /// <param name="phase">The test phase.</param>
     /// <param name="arguments">What <c>dotnet test</c> was started with, whose <c>--framework</c> leaves the rest out.</param>
@@ -648,7 +660,20 @@ internal sealed partial class MSBuildWitness
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(environment);
 
-        return Unproved([new Started(TestedBelow(_project, phase), [new Begun(arguments, _startedIn, _read)])], arguments, environment, new HashSet<string>(StringComparer.Ordinal), everyShardRan: true);
+        var record = TestedBelow(_project, phase);
+
+        // Where nothing readied the run's record - no process named a record of this project's, and BeginTests(string) was
+        // not called - whatever an earlier run left in it is gone now, before it is read: this run is never judged on another's words.
+        lock (_gate)
+        {
+            if (!_readied.Contains(record))
+            {
+                Ready(Path.Combine(_directory, record));
+                _readied.Add(record);
+            }
+        }
+
+        return Unproved([new Started(record, [new Begun(arguments, _startedIn, _read)])], arguments, environment, new HashSet<string>(StringComparer.Ordinal), everyShardRan: true);
     }
 
     private static string Unread(Exception why) => $"what MSBuild said of its build and its tests could not be read: {why.Message.TrimEnd('.')}";
