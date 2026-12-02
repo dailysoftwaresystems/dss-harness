@@ -31,7 +31,7 @@ public sealed partial class HelpTests
             (agents, "This tool - by its command or its package's name, run by dotnet tool run, dotnet tool exec or dnx, or as dotnet runs "
                 + "a local tool - takes its own slots and is never held so, and a command that runs it beside such a program is refused, "
                 + "naming both, to be run as two commands."),
-            (admission, "the process class's capacity: how many heavy processes - shards of legs' tests ('dssharness help shards') and heavy "
+            (admission, "the process class's capacity: how many heavy processes - shards of legs' tests (see 'dssharness help shards') and heavy "
                 + "programs legs and agents run whole - the machine runs at once, of every command on it, at least 1"),
             (admission, "Heavy programs. The process class is asked as well by each heavy program a leg or an agent runs whole, for exactly "
                 + "its run: each phase of a leg's build, its tests where they are not split, a runner's step and a set-up's line whose "

@@ -235,7 +235,8 @@ public sealed partial class HelpTests
             (readme, "A runner started by `npx`, `npm`, `pnpm`, `yarn` or Composer, or by a script of the project's, or `dart run test` or fvm, is known where what a shard is given is sure to reach it."),
             (readme, "one verdict - a red shard's before that of one its machine did not take -"),
             (readme, "`processes` of them, or as many as its logical processors where nothing says, whether or not it declares `admission`"),
-            (readme, "a leg in a WSL distribution takes its shards' together, from before the first starts until the last has ended, and none for its build."),
+            (readme, "a leg in a WSL distribution takes its shards' together, from before the first starts until the last has ended, and one for each "
+                + "heavy program it runs whole, as each runs."),
             (readme, "A run's `maxParallelProcesses` holds the shards of all its legs, wherever they run."),
             (readme, "starts only while the memory is below `maxMemoryPercent`, which it waits for holding nothing"),
             (readme, "No shard that holds a slot waits for another command's, nor does a command its tests start, so one slot of each is enough for every command to end."),

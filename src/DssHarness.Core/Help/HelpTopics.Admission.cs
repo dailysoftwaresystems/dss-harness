@@ -99,8 +99,8 @@ public static partial class HelpTopics
         builder.AppendLine("  reclaimIdleBuilds true or false: whether a leg short of room first removes other");
         builder.AppendLine("                    trees' idle builds on the same filesystem (false)");
         builder.AppendLine("  processes         the process class's capacity: how many heavy processes - shards of");
-        builder.AppendLine("                    legs' tests ('dssharness help shards') and heavy programs legs and");
-        builder.AppendLine("                    agents run whole - the machine runs at once, of every");
+        builder.AppendLine("                    legs' tests (see 'dssharness help shards') and heavy programs legs");
+        builder.AppendLine("                    and agents run whole - the machine runs at once, of every");
         builder.AppendLine($"                    command on it, at least 1 ({AdmissionSettings.MachinesProcessors})");
         builder.AppendLine("  agents            the agent class's capacity: reasoning agents the machine runs at");
         builder.AppendLine($"                    once, at least 1 ({AdmissionSettings.DefaultAgents}); shown by queue, asked by no agent yet");
