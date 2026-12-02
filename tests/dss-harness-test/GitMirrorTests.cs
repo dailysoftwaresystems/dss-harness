@@ -56,7 +56,7 @@ public sealed class GitMirrorTests
         Assert.Equal(["-c", "core.ignoreStat=false", "ls-files", "-z", "-t"], requests[0].Arguments);
         Assert.Equal(copy, requests[0].Environment!["GIT_INDEX_FILE"]);
         Assert.Equal(work, requests[1].WorkingDirectory);
-        Assert.Equal(["-c", "core.ignoreStat=false", "update-index", "-q", "--refresh"], requests[1].Arguments);
+        Assert.Equal(["-c", "core.ignoreStat=false", "update-index", "--no-split-index", "-q", "--refresh"], requests[1].Arguments);
         Assert.Equal(copy, requests[1].Environment!["GIT_INDEX_FILE"]);
         Assert.Equal(work, requests[1].Environment!["GIT_WORK_TREE"]);
         Assert.Equal(gitDirectory, requests[1].Environment!["GIT_DIR"]);
@@ -71,6 +71,13 @@ public sealed class GitMirrorTests
         Assert.Equal(work, requests[2].Environment!["GIT_WORK_TREE"]);
         Assert.Equal(gitDirectory, requests[2].Environment!["GIT_DIR"]);
         Assert.Equal(gitDirectory, requests[2].Environment!["GIT_COMMON_DIR"]);
+
+        // No housekeeping over a mirror, after the tool's own settings, whatever a configuration says; an object is fetched as
+        // it is read where the configuration is the person's.
+        Assert.Equal(
+            $"'{GitOwnSettings.NoMonitor}' '{GitOwnSettings.NoRecursion}' 'core.hooksPath=/dev/null' 'gc.auto=0' 'gc.autoDetach=false' 'maintenance.auto=false'",
+            requests[2].Environment![GitOwnSettings.ParametersVariable]);
+        Assert.False(requests[2].Environment!.ContainsKey(GitOwnSettings.NoLazyFetchVariable));
 
         // What the mirror holds.
         Assert.Equal("a", File.ReadAllText(Path.Combine(work, "a.txt")));
@@ -242,6 +249,7 @@ public sealed class GitMirrorTests
         Assert.Equal(Path.Combine(ownWork, GitFile.Name), asked.Environment!["GIT_COMMON_DIR"]);
         Assert.Equal(ownWork, asked.Environment!["GIT_WORK_TREE"]);
         Assert.Equal(Path.Combine(own, "index"), asked.Environment!["GIT_INDEX_FILE"]);
+        Assert.Equal("1", asked.Environment![GitOwnSettings.NoLazyFetchVariable]);
         Assert.True(Directory.Exists(Path.Combine(ownWork, GitFile.Name)));
         Assert.Null(new DirectoryInfo(Path.Combine(ownWork, GitFile.Name)).LinkTarget);
 
@@ -595,12 +603,124 @@ public sealed class GitMirrorTests
             new Staging(fromFile, null, "'git add --pathspec-from-file=f' reads its paths from a file of its own, and the mirror of the tree leaves entries out, which git over it would stage as removed: it is refused"),
             GitMirrors.Staged(fromFile, leftOut, "", Written));
 
-        foreach (var asked in new[] { new[] { "--literal-pathspecs", "add", "--", "e" }, ["add", "-p"], ["commit", "-m", "x"], ["checkout", "--", "d/p"] })
+        // A path below a directory left out, by every verb that stages what it names.
+        LeftOutOf[] hidden = [new("h", "a hidden place, which the work is shown nothing of")];
+
+        foreach (var arguments in new[]
+        {
+            new[] { "--literal-pathspecs", "add", "--", "h/x" },
+            ["update-index", "--remove", "--", "h/x"],
+            ["rm", "--cached", "h/x"],
+            ["mv", "h/x", "y"],
+        })
+        {
+            Same(
+                new Staging(arguments, null, $"'h/x', which 'git {string.Join(' ', arguments)}' names, is or may hold an entry the mirror of the tree leaves out, which git over it would stage as removed: it is refused"),
+                GitMirrors.Staged(arguments, hidden, "", Written));
+        }
+
+        // A stash saves every change, and the forms that stage what they do not name, refused.
+        foreach (var arguments in new[] { new[] { "stash" }, ["stash", "push", "-m", "x"], ["stash", "save"], ["stash", "create"], ["stash", "-u"] })
+        {
+            Same(
+                new Staging(arguments, null, $"'git {string.Join(' ', arguments)}' saves every change of the work tree, and the mirror of the tree leaves entries out, which git over it would save as removed: it is refused"),
+                GitMirrors.Staged(arguments, leftOut, "", Written));
+        }
+
+        foreach (var arguments in new[] { new[] { "update-index", "--again" }, ["update-index", "-g"], ["update-index", "--stdin"], ["rm", "--pathspec-from-file=f"], ["add", "-p"], ["add", "--interactive"], ["commit", "-p"] })
+        {
+            Same(
+                new Staging(arguments, null, $"'git {string.Join(' ', arguments)}' stages from the work tree paths it does not name, and the mirror of the tree leaves entries out, which git over it would stage as removed: it is refused"),
+                GitMirrors.Staged(arguments, leftOut, "", Written));
+        }
+
+        foreach (var asked in new[] { new[] { "--literal-pathspecs", "add", "--", "e" }, ["commit", "-m", "x"], ["checkout", "--", "d/p"], ["stash", "list"], ["stash", "pop"], ["rm", "--", "e"], ["update-index", "--refresh"] })
         {
             Same(new Staging(asked, null, null), GitMirrors.Staged(asked, leftOut, "", Written));
         }
 
         Same(new Staging(["add", "-A"], null, null), GitMirrors.Staged(["add", "-A"], [], "", Written));
+    }
+
+    /// <summary>
+    /// A mirror that could not be made is made again at the next git over its tree: the failure is never kept for the
+    /// process's life, which would refuse the tree every git of the tool's until it ended. Here the pinned git directory is
+    /// not there at the first question - the mirror's place cannot be made in it - and is at the second.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task AMirrorThatCouldNotBeMade_IsMadeAgainAtTheNextGit_NeverAFailureKeptForTheProcess()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var tree = temp.Combine("late");
+        var gitDirectory = temp.Combine("late-git");
+        Directory.CreateDirectory(tree);
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, gitDirectory, gitDirectory);
+        var (git, requests) = Scripted(pins);
+        var token = TestContext.Current.CancellationToken;
+
+        await Assert.ThrowsAnyAsync<IOException>(() => git.RunAsync(tree, ["status"], cancellationToken: token));
+        Assert.Empty(requests);
+
+        Directory.CreateDirectory(gitDirectory);
+        await git.RunAsync(tree, ["status"], cancellationToken: token);
+
+        // No index of the tree's, so none copied or refreshed: the question alone, over the mirror made now.
+        Assert.Equal(["status"], Verbs(requests));
+        Assert.Equal(Path.Combine(gitDirectory, GitMirrors.PlaceName, "tree"), requests[0].WorkingDirectory);
+    }
+
+    /// <summary>
+    /// In a repository of its own below a pinned tree, a write of the configuration is refused, said, and runs nowhere - git
+    /// there reads the configuration the tool made of the work's, which no write reaches and no sync back carries - and a
+    /// reading runs over its mirror; each form of <c>git config</c> told by the one reading of its words
+    /// (<see cref="GitMirrors.WritesConfiguration"/>), a form not known taken as one that writes.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task AConfigurationWrite_InARepositoryOfItsOwn_IsRefused_AndAReadingRunsOverItsMirror()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, gitDirectory, pins) = Pinned(temp);
+        var own = Path.Combine(tree, "own");
+        Directory.CreateDirectory(Path.Combine(own, ".git"));
+        var output = Substitute.For<IHarnessOutput>();
+        var (git, requests) = Scripted(pins, output);
+        var token = TestContext.Current.CancellationToken;
+
+        foreach (var arguments in new[] { new[] { "config", "user.name", "x" }, ["config", "--unset", "user.name"], ["config", "set", "user.name", "x"], ["config", "--file", "f", "k", "v"] })
+        {
+            var said = $"'git {string.Join(' ', arguments)}' is refused in '{own}', in a repository of its own below a tree an isolated agent works over: "
+                + "it writes a configuration, and git there reads the one the tool made of the work's, which no write reaches";
+
+            var answered = await git.RunAsync(own, arguments, cancellationToken: token);
+
+            Assert.Equal(128, answered.ExitCode);
+            Assert.Equal(said, answered.StandardError);
+            output.Received(1).Warn("git", said);
+        }
+
+        Assert.Empty(requests);
+
+        foreach (var arguments in new[] { new[] { "config", "--get", "user.name" }, ["config", "user.name"], ["config", "get", "user.name"], ["config", "-l"], ["config", "--file", "f", "--list"], ["status"] })
+        {
+            Assert.False(GitMirrors.WritesConfiguration(arguments));
+        }
+
+        foreach (var arguments in new[] { new[] { "config" }, ["config", "--add", "a.b", "c"], ["config", "edit"], ["-c", "x.y=z", "config", "a.b", "c"] })
+        {
+            Assert.True(GitMirrors.WritesConfiguration(arguments));
+        }
+
+        await git.RunAsync(own, ["config", "--get", "user.name"], cancellationToken: token);
+
+        Assert.Equal(["config"], Verbs(requests));
+        Assert.Equal(Path.Combine(NestedPlace(gitDirectory, own), "tree", GitFile.Name), requests[0].Environment!["GIT_DIR"]);
     }
 
     /// <summary>
@@ -932,7 +1052,7 @@ public sealed class GitMirrorTests
         Assert.Null(new DirectoryInfo(Path.Combine(work, ".git")).LinkTarget);
         Assert.Equal(
             "[core]\n\trepositoryformatversion = \"0\"\n[core]\n\tfilemode = \"true\"\n[core]\n\tbare = \"false\"\n[user]\n\tname = \"Included\"\n"
-            + "[user]\n\temail = \"included@test.invalid\"\n[gc]\n\tauto = \"0\"\n[maintenance]\n\tauto = \"false\"\n",
+            + "[user]\n\temail = \"included@test.invalid\"\n",
             File.ReadAllText(Path.Combine(work, ".git", "config")));
 
         // A writer: over the mirror too, and what it did carried back to the repository's own git directory - the configuration

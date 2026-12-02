@@ -4463,8 +4463,8 @@ git as `GIT_DIR` and `GIT_COMMON_DIR`, a writer's index the mirror's. A git dire
 repository's own in its mirror, and one of a repository nested in any tree's - is held by its inodes but for what
 leads git elsewhere or runs what the work configured: its `config` made by the tool (`GitMirrorSettings`, written with
 `GitConfigText.Section` and `GitConfigText.Subsection`) of the keys that run nothing and name no place - the
-repository's format and every extension, its index, how its files read, who writes its commits, that no housekeeping
-starts - and of its remotes as data (`remote.<name>.url`, `pushurl`, `fetch`, `push`; `branch.<name>.remote`,
+repository's format and every extension, its index, how its files read, who writes its commits - and of its remotes as
+data (`remote.<name>.url`, `pushurl`, `fetch`, `push`; `branch.<name>.remote`,
 `pushremote`, `merge`, which `GitRemotes.TrackedRemoteAsync` reads; `remote.pushDefault`), each address judged by the
 transport git would reach it by as git's transport layer reads one (`GitTransport.Of`: a `<helper>::`, a `<scheme>://`,
 the scp-like form, a path) and carried only where that is one git counts safe (`GitTransport.Safe`: http, https, ssh,
@@ -4476,7 +4476,11 @@ configuration, as for any git the tool starts - and every git over such a mirror
 (`GitConfigText.Read`), each `include.path` followed in its place as git follows one, by handles, a link followed,
 never into a hidden place and never waiting on what is no regular file, `~/` from `HOME`, none deeper than git's ten
 and a conditional include not at all, but said (`TreeMirror` `Settings`, `TreeMirror.Narrowed`, said once a set by
-`GitMirrors`), the whole left out and said where it is none git reads;
+`GitMirrors`), the whole left out and said where it is none git reads; each key of a filter, a diff or a merge driver
+and the repository's `core.attributesFile` said too, as an answer over the mirror reads such a file as it is stored
+(`GitMirrorSettings.Made`); a write of the configuration there refused, said (`GitMirrors.WritesConfiguration`: every
+form of `git config` but a reading one), as it would answer done and be lost; no object fetched as it is read
+(`GIT_NO_LAZY_FETCH`, `GitOver.Given`), so a partial clone of the work's reaches its remote from no question;
 its `objects/info/alternates` kept as a copy only where each directory it names is a pinned repository's objects
 (`GitDirectoryPins.ObjectDirectories`); a worktree's own files (`config.worktree`, `commondir`, `gitdir`), each remote
 it records the old way (in `remotes/`, `branches/`), its submodules' and linked worktrees' git directories (`modules/`,
@@ -4505,9 +4509,16 @@ its index runs over the mirror as well, synced before it, with the tree's own in
 in the tree, the mirror held for it alone until it is done: a command that stages from the work tree is given every path
 but those the mirror leaves out, each a name and never a pattern (`TreeMirror.Pathspecs`, `--pathspec-from-file` with
 `:(top)` and `:(top,literal,exclude)<path>`, NUL-ended, so no name needs quoting and none is too long for a command
-line), `commit -a` runs as `add -u` so given and then `commit` without it, and one that names an entry left out is
-refused, said (`GitMirrors.Staged`) - an entry left out reads as gone to git over the mirror, and would be staged as
-removed; none inside a git directory the mirror holds is weighed, named or marked (`TreeMirror.LeftOutNamed`,
+line), `commit -a` runs as `add -u` so given and then `commit` without it, and one that names an entry left out, a
+directory above one or a path below one is refused, said (`GitMirrors.Staged`, `update-index`, `rm` and `mv` weighed by
+the paths they name, `NamedAlone`) - an entry left out reads as gone to git over the mirror, and would be staged as
+removed; a stash (but its forms that read a stash), `update-index --again` or `--stdin`, and an interactive `add` or
+`commit`, which stage what they do not name, are refused, said. No housekeeping starts over a mirror
+(`GitOwnSettings.NoHousekeeping`: `gc.auto=0`, `gc.autoDetach=false`, `maintenance.auto=false`, after the tool's own
+settings, whatever a configuration says), as a `gc --auto` would repack and prune a held git directory under the next
+sync and its sync back; the copy's refresh and marks are run with `--no-split-index`, so no shared index is written
+beside the pinned git directory; and the person's `GIT_*_PATHSPECS` reach no git of the tool's
+(`GitOwnSettings.PathspecVariables`), as they would read the tool's pathspecs otherwise than written; none inside a git directory the mirror holds is weighed, named or marked (`TreeMirror.LeftOutNamed`,
 `TreeMirror.LeftOutPaths`), for git names no path through a `.git`.
 What the writer did to the mirror's work tree is then carried to the tree (`TreeMirror.SyncBack`): the mirror
 listed by handles before the command (the baseline) and after it, O(entries), each difference a step - a removal, the

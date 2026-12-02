@@ -240,17 +240,28 @@ internal sealed partial class TreeMirror : IDisposable
         // one of each nested repository's mirror kept in the place, by the tree that mirror names.
         List<LeftOutOf> finished = [.. FinishPending(native, tree, place), .. FinishedBelow(native, tree, place)];
 
-        Cleared(native, place);
-
-        using var own = HeldDirectory.Hold(native, System.IO.Path.GetDirectoryName(place)!, place, make: true);
-        using var root = own.Below(Work, make: true);
-
-        if (!gitMirrored)
+        try
         {
-            root.MakeLink(gitDirectory, GitFile.Name);
-        }
+            Cleared(native, place);
 
-        own.Write(Of, stream => stream.Write(Encoding.UTF8.GetBytes(tree)));
+            using var own = HeldDirectory.Hold(native, System.IO.Path.GetDirectoryName(place)!, place, make: true);
+            using var root = own.Below(Work, make: true);
+
+            if (!gitMirrored)
+            {
+                root.MakeLink(gitDirectory, GitFile.Name);
+            }
+
+            own.Write(Of, stream => stream.Write(Encoding.UTF8.GetBytes(tree)));
+        }
+        catch (Exception ex) when (finished.Count > 0 && ex is IOException or UnauthorizedAccessException)
+        {
+            // What the finish did not carry is never dropped: its journal is gone, so the failure carries it.
+            throw new IOException(
+                $"{Why(ex)}; and the sync back a crash stopped part way, finished first, did not carry "
+                + string.Join(", ", finished.Select(left => left.Path.Length == 0 ? left.Why : $"'{left.Path}' ({left.Why})")),
+                ex);
+        }
 
         return new TreeMirror(native, hidden, tree, gitDirectory, place, gitMirrored, objects ?? (() => [])) { Finished = finished };
     }

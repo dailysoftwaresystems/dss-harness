@@ -1859,7 +1859,8 @@ worktree's directory over that one's own mirror; in a repository of its own belo
 orchestrator's agent's below the main checkout, or one the work made - over a mirror of its own that
 holds its git directory too, its configuration made by the tool of the keys that run nothing and
 name no place and of its remotes as data, each address one git reaches by a transport it counts
-safe (http, https, ssh, git), a conditional include said - every git of the tool's there, a fetch,
+safe (http, https, ssh, git), a conditional include and each filter's or driver's key said, a
+write of the configuration refused - every git of the tool's there, a fetch,
 a push and a reading of the configuration among them, its answers naming the tree - so nothing the
 work configured there is read as it stands or run, a program only the user's own, and in a
 submodule's or a linked worktree's of such a repository not at all; and where a `.git` the tool neither made nor
