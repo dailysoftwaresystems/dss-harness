@@ -1997,8 +1997,9 @@ public sealed class FlowCoordinator
             // a step spent is counted.
             EachQueued(TakeMessage);
 
-            // A resume beside an open question is not refused where something can run - a step that starts, a
-            // redirect the run owes that can be made now, which draws its steps again and may take the question back,
+            // A resume beside an open question is not refused where something can run - a step that starts, once the
+            // schedule has drawn what the start freed (a group the start runs again among it), a redirect the run owes
+            // that can be made now, which draws its steps again and may take the question back,
             // a plan update under way that moves on without a step - its plan standing, whose pieces placed may take the
             // question back (NextOfTheUpdate) - or the recommendation an open question still owes, which a person is never
             // left to answer without; it is refused only where nothing can until the question is answered - before
@@ -2008,11 +2009,8 @@ public sealed class FlowCoordinator
                 && _sessions == 1
                 && !_answeredAtStart
                 && OpenBudgetQuestion is null
-                && NextIds().Count == 0
-                && RedirectToMake() is null
-                && !(UnderWayUpdate is { } underWay && NextOfTheUpdate(underWay, PlannerOf(underWay)) != UpdateNext.Waits)
-                && !OpenQuestions.Any(asked => OwesAdvice(asked) && _answerable.ContainsKey(asked.Id))
-                && _created.FirstOrDefault(instance => instance.WaitingQuestion is not null) is { } waitsOnOne)
+                && _created.FirstOrDefault(instance => instance.WaitingQuestion is not null) is { } waitsOnOne
+                && NothingGoesOnBesideAQuestion())
             {
                 throw new HarnessException(
                     HarnessExit.Refused,
@@ -5111,10 +5109,12 @@ public sealed class FlowCoordinator
     /// <summary>
     /// <c>retry</c>, wherever it is answered: the step runs again as a new attempt. A step is admitted afresh, its
     /// <c>when</c> read again first - false skips it, unreadable fails it again - for an attempt never runs past a
-    /// when nobody read. A group is opened again whole, as a new visit of it with fresh members, through what opened it -
-    /// the schedule, by its dependencies and its when; for a handler, the ending it was raised for, which waits on the new
-    /// visit in the place of the old (<see cref="RaiseAgain"/>) - and its failed visit stands, settled by the answer. A
-    /// visit of the recovery is given the same failure again: the recovery's next visit, held to its bound.
+    /// when nobody read: the <c>when</c> it is drawn by (<see cref="WiredBy"/>), so the alternative that carries a work
+    /// item reads the add step's, as the place was drawn by it, never one of its own. A group is opened again whole, as a
+    /// new visit of it with fresh members, through what opened it - the schedule, by its dependencies and its when; for a
+    /// handler, the ending it was raised for, which waits on the new visit in the place of the old (<see cref="RaiseAgain"/>)
+    /// - and its failed visit stands, settled by the answer. A visit of the recovery is given the same failure again: the
+    /// recovery's next visit, held to its bound.
     /// </summary>
     private void Retry(FlowInstance instance)
     {
@@ -5122,7 +5122,7 @@ public sealed class FlowCoordinator
         {
             NewAttempt(instance);
 
-            if (instance.Step.When is { } when && instance.DeclaredScope is { } declared)
+            if (WiredBy(instance).When is { } when && instance.DeclaredScope is { } declared)
             {
                 var holds = Holds(when, declared, out var problem, reader: instance);
 
@@ -5307,12 +5307,7 @@ public sealed class FlowCoordinator
         while (changed)
         {
             changed = false;
-
-            foreach (var scope in _scopes.ToList())
-            {
-                changed |= Instantiate(scope);
-            }
-
+            changed |= InstantiateEachScope();
             changed |= EndGroups();
             changed |= CarryTheStop();
             changed |= SettleUpdates();
@@ -5321,6 +5316,53 @@ public sealed class FlowCoordinator
         }
 
         DrawFreed();
+    }
+
+    /// <summary>
+    /// One round of the schedule's drawing: each scope in turn instantiates the declarations its dependencies freed
+    /// (<see cref="Instantiate"/>) - a group opened there has its own steps drawn in the round after. Whether anything was
+    /// drawn. Every pass rounds it until nothing more follows (<see cref="Progress"/>), and so does a resume deciding whether
+    /// anything goes on beside a question (<see cref="NothingGoesOnBesideAQuestion"/>).
+    /// </summary>
+    private bool InstantiateEachScope()
+    {
+        var changed = false;
+
+        foreach (var scope in _scopes.ToList())
+        {
+            changed |= Instantiate(scope);
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// Whether nothing of the run goes on beside an open question at a resume's start: no redirect the run owes can be
+    /// made, no plan update under way moves on without a step, no open question still owes its recommendation, and no
+    /// step starts - once the schedule has drawn what the start freed (<see cref="InstantiateEachScope"/>), for what the
+    /// start runs again is not all drawn by the start itself: a group a failure's stop ended is opened again as a retry
+    /// opens it (<see cref="Retry"/>), by the schedule, and its steps are what starts. The schedule draws here only where
+    /// nothing else goes on; a start that goes on draws what it freed in its first pass, as every session does. The one
+    /// owner of the rule a resume beside a question is refused by.
+    /// </summary>
+    private bool NothingGoesOnBesideAQuestion()
+    {
+        if (RedirectToMake() is not null
+            || (UnderWayUpdate is { } underWay && NextOfTheUpdate(underWay, PlannerOf(underWay)) != UpdateNext.Waits)
+            || OpenQuestions.Any(asked => OwesAdvice(asked) && _answerable.ContainsKey(asked.Id))
+            || NextIds().Count > 0)
+        {
+            return false;
+        }
+
+        var drew = true;
+
+        while (drew)
+        {
+            drew = InstantiateEachScope();
+        }
+
+        return NextIds().Count == 0;
     }
 
     /// <summary>
@@ -7197,7 +7239,9 @@ public sealed class FlowCoordinator
 
     /// <summary>
     /// The declaration whose dependencies and <c>when</c> <paramref name="instance"/> is drawn by: the add step for each
-    /// alternative of the work-item group, which runs in its place, and its own for every other step.
+    /// alternative of the work-item group, which runs in its place, and its own for every other step. The one owner of
+    /// which <c>when</c> decides an instance: what admission says it waits on, the redraw a stop left, and a retry that
+    /// reads its <c>when</c> again (<see cref="Retry"/>) all read it.
     /// </summary>
     private WorkflowStep WiredBy(FlowInstance instance)
         => instance.DeclaredScope is { } scope && WorkItemStepsOf(scope) is { } three && three.All.Any(step => ReferenceEquals(step, instance.Step))
@@ -13757,15 +13801,45 @@ public sealed class FlowCoordinator
         return given > 0 ? $"{tried}, and {given.ToString(System.Globalization.CultureInfo.InvariantCulture)} answer{(given == 1 ? string.Empty : "s")} given already" : tried;
     }
 
-    /// <summary>What the answer changes, as the run's person reads it: which steps wait on this one, by name; null where none do.</summary>
+    /// <summary>What the answer changes, as the run's person reads it: which steps wait on this one (<see cref="WaitingOn"/>), by id; null where none do.</summary>
     private string? MeansOf(FlowInstance instance)
     {
-        var waiting = _created
-            .Where(held => held.DeclaredScope == instance.DeclaredScope && held.Step.DependsOn.Contains(instance.Step.Name, StringComparer.Ordinal))
-            .Select(held => held.Id)
-            .ToList();
+        var waiting = WaitingOn(instance);
 
         return waiting.Count == 0 ? null : $"'{string.Join("', '", waiting)}' wait{(waiting.Count == 1 ? "s" : string.Empty)} on this";
+    }
+
+    /// <summary>
+    /// The steps that wait on <paramref name="instance"/>: each step of its scope that depends on it - by the name the scope
+    /// holds it under (<see cref="FlowInstance.HeldAs"/>), so what depends on the add step waits on the alternative that
+    /// carries a work item in its place - and has not ended in this visit of the scope, in the order the scope declares
+    /// them: one drawn and left of the run (<see cref="FlowInstance.Left"/>) by its id, and one not drawn yet by the id its
+    /// next visit takes (<see cref="FlowInstanceId.OfVisit"/>). One an earlier visit ran, which a redirect took out of the
+    /// scope since, waits as its next visit; one that ended in this visit waits on nothing. The one owner of who waits on a
+    /// step: what a question of it says its answer changes (<see cref="MeansOf"/>).
+    /// </summary>
+    private List<string> WaitingOn(FlowInstance instance)
+    {
+        if (instance.DeclaredScope is not { } scope)
+        {
+            return [];
+        }
+
+        var waiting = new List<string>();
+
+        foreach (var dependent in DeclarationsOf(scope).Where(declaration => declaration.DependsOn.Contains(instance.HeldAs, StringComparer.Ordinal)))
+        {
+            if (scope.Members.GetValueOrDefault(dependent.Name) is not { } drawn)
+            {
+                waiting.Add(FlowInstanceId.OfVisit(MemberId(scope, dependent.Name), scope.Visits.GetValueOrDefault(dependent.Name) + 1));
+            }
+            else if (drawn.Left)
+            {
+                waiting.Add(drawn.Id);
+            }
+        }
+
+        return waiting;
     }
 
     /// <summary>Writes the run's questions and answers, whole, through the records seam: the one owner of what every question said, and of what became of every answer handed over.</summary>
@@ -14935,7 +15009,7 @@ public sealed class FlowCoordinator
             : FlowInstanceId.VisitOf(memberId);
 
         var instance = new FlowInstance(
-            scopeId ?? memberId ?? (visit == 1 ? MemberId(scope, name) : $"{MemberId(scope, name)}+{visit}"),
+            scopeId ?? memberId ?? FlowInstanceId.OfVisit(MemberId(scope, name), visit),
             declaration,
             PathOf(scope, declaration))
         {

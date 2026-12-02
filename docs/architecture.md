@@ -4847,7 +4847,9 @@ the finder's words where only a later entry is), its records and its own convers
 the asking step's own directory (`OrchestratorLayout.InstanceDirectory`, named on the request as `RecordDirectory` and
 `SessionsDirectory`, whatever agent the step names or none), numbered one past the highest already there, its prompt
 filled by the one grammar with the question as an object of its texts (`{question.step}`, `{question.kind}`,
-`{question.problem}` with what was tried, `{question.answers}` each with what it does, `{question.record}` - the
+`{question.problem}` with what was tried and what waits on the answer (`FlowCoordinator.WaitingOn`: each step of the
+asking step's scope that depends on it, by the name its scope holds it under, and has not ended in this visit - by its
+id, or the id its next visit takes where it is not drawn yet), `{question.answers}` each with what it does, `{question.record}` - the
 asking step's own records rendered as a continuation record renders a step), the run's inputs and `{recommendations}`,
 and its output the engine's own schema in the subset every answer is held to - closed objects, `anyOf` one shape for
 the answers that take a text, which it requires, and one for those that do not - whose `answer` enum is the question's
@@ -5214,7 +5216,8 @@ finds its place's agent live done with it), and wherever the run looks a step up
 scope holds it under (`FlowInstance.HeldAs`): its ending raises, owes and leaves the add step's handlers
 (`FlowCoordinator.HandlersOf`); a retry of it, the recovery's rerun of it and a reporter's rerun once its issue is fixed
 each draw the place again under that name - a new visit of the whole place, the alternative beside it skipped again with
-it (`FlowCoordinator.PlaceToDraw`) - and a changed answer to it visits it again there. A read of the add step (`{add.latest}`) or a resume of it
+it (`FlowCoordinator.PlaceToDraw`) - and a changed answer to it visits it again there. A retry of it reads the place's
+`when` again, the add step's, as the place was drawn by it (`FlowCoordinator.WiredBy`), never one of its own. A read of the add step (`{add.latest}`) or a resume of it
 follows whichever ran (`FlowCoordinator.EndedDoneLastOf`, which `<step>.latest` reads for every step that goes on with
 another's work: the newest answer among the step and every visit whose `resume`, resolved in its own scope or one
 around it as its conversation is, reaches it, directly or through another step that does - wherever that step is
@@ -5823,7 +5826,9 @@ step that never ended, nor one its scope never drew, and a run is never said don
 takes it up before its session - over a step a pause or a stop stopped, which runs again at the resume, nor over a
 failure or a handler's raise owed to the next session. What the session's start writes is held, in the
 order made and each with the run as it stood, until it is known the session goes on: a resume beside
-an open question is refused only where nothing can run until a question is answered - no step that starts, no redirect
+an open question is refused only where nothing can run until a question is answered - no step that starts (once the
+schedule has drawn what the start freed, a group a failure's stop ended and the start opens again as a retry opens it
+among it: `FlowCoordinator.NothingGoesOnBesideAQuestion`), no redirect
 owed that can be made, no plan update under way that moves on without a step (its planning step raised where a crash
 cut the raise off, its end, its `then`, or its pieces placed where its plan stands, `FlowCoordinator.NextOfTheUpdate`,
 the one owner of when an update moves on, which `SettleUpdates` carries out) - and then it has
