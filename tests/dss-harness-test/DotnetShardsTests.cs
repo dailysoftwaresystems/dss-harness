@@ -552,16 +552,9 @@ public sealed class DotnetShardsTests : IDisposable
     [Fact]
     public async Task A_listing_asks_for_no_report_a_response_file_holds()
     {
-        File.WriteAllText(Path.Combine(_temp.Path, "own.rsp"), "--no-build
---
--Report-Trx
---filter-not-class
-Y
-");
-        File.WriteAllText(Path.Combine(_temp.Path, "app.rsp"), "--report-xunit-trx --filter-not-class X
-");
-        File.WriteAllText(Path.Combine(_temp.Path, "plain.rsp"), "--filter-not-namespace Z
-");
+        File.WriteAllText(Path.Combine(_temp.Path, "own.rsp"), "--no-build\n--\n-Report-Trx\n--filter-not-class\nY\n");
+        File.WriteAllText(Path.Combine(_temp.Path, "app.rsp"), "--report-xunit-trx --filter-not-class X\n");
+        File.WriteAllText(Path.Combine(_temp.Path, "plain.rsp"), "--filter-not-namespace Z\n");
 
         var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
         var tests = PlatformTests(answers, ["@own.rsp", "@app.rsp", "--report-trx", "@plain.rsp"]);
