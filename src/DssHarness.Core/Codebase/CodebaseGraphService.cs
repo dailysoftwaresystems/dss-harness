@@ -2819,16 +2819,13 @@ public sealed class CodebaseGraphService(
     /// <summary>
     /// <paramref name="now"/> as it was with each file of <paramref name="were"/> as it was - one that was not there left
     /// out - linked again in memory from what <paramref name="now"/>'s link holds (<see cref="CodeGraphLinker.Relink"/>).
+    /// Each of the tree's files is taken once and each of <paramref name="were"/> once, in no order: the linker puts them in
+    /// its own.
     /// </summary>
     private static Tree Was(Tree now, IReadOnlyDictionary<string, SideRead> were, IReadOnlyList<string>? keyNaming)
     {
-        var files = new SortedDictionary<string, CodeGraphFile>(StringComparer.Ordinal);
+        var files = new Dictionary<string, CodeGraphFile>(now.Files!, StringComparer.Ordinal);
         var entries = new Dictionary<string, CodeGraphFileEntry>(now.Entries, StringComparer.Ordinal);
-
-        foreach (var (path, file) in now.Files!)
-        {
-            files[path] = file;
-        }
 
         foreach (var (path, was) in were)
         {

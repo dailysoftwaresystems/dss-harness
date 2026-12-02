@@ -5445,8 +5445,9 @@ anything they took out of the agent's tree - its callers, what it overrode and s
 else no later view says) is told of all of them together, the changes in the graph's words: every file a graph lists
 that was compared, so a change no side's bytes tell is named too, and every declaration it tells - none of a file that
 was not compared, whose change is not known. The agent's view is synced whole for it, and made where the run had made
-none, then linked again in memory with every file compared put back as it was (`CodeGraphLinker.Relink`, so its cost
-is of what the change concerns), and the two views are held to each other. Nothing of that link is written. A graph is
+none, then linked again in memory with every file compared put back as it was (`CodeGraphLinker.Relink`: only what the
+changes concern is found again, the joins made again whole - each of the view's files taken once and each change once),
+and the two views are held to each other. Nothing of that link is written. A graph is
 never made for it: a run without one, or whose view cannot be synced, keeps why instead (`FlowOwnChanges.Unheld`), and
 what led from each change of it before is not known.
 
