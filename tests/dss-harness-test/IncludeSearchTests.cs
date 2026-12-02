@@ -178,8 +178,10 @@ public sealed class IncludeSearchTests
     }
 
     /// <summary>
-    /// A directory on the share that a compile runs on is looked in, by its whole name too, as is one on a drive from
-    /// there, and the root of either; and however many separators come after that. So is a file there by its whole name.
+    /// A directory on the share that a compile runs on is looked in, by its whole name too, as is one on a drive of this
+    /// machine from there, and the root of either; and however many separators come after that. So is a file there by its
+    /// whole name. The drive is the test's own: a letter with no device behind it is another machine's, and is not looked in
+    /// (<see cref="SpeltPathTests.ADriveLetter_IsAnotherMachines_UnlessItsDeviceIsADisks"/>); <c>Q:</c> stands for it here.
     /// </summary>
     [Theory]
     [InlineData(@"cl /I\\machine.invalid\share\early\lib", "#include <config.h>", @"\\machine.invalid\share\held\config.h")]
@@ -195,6 +197,9 @@ public sealed class IncludeSearchTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows has a share or a drive be the root of a path.");
 
         using var temp = new TempDirectory();
+        var drive = Path.GetPathRoot(temp.Path)![..1];
+        command = command.Replace("Q:", drive + ":", StringComparison.Ordinal);
+        came = came.Replace("Q:", drive + ":", StringComparison.Ordinal);
         var compile = new CompileRead(
             @"\\machine.invalid\share\build\app.o",
             @"\\machine.invalid\share\src\app.cpp",
@@ -215,11 +220,12 @@ public sealed class IncludeSearchTests
 
     /// <summary>
     /// A share and a drive that are both one directory here: what is asked of either is asked of that, and nothing is
-    /// asked of any other place.
+    /// asked of any other place. The drive is the one <paramref name="directory"/> is on, a disk of this machine's as its
+    /// device says.
     /// </summary>
     private sealed class ShareAndDrive(string directory) : PassThroughFileSystem(new HarnessFactory().FileSystem)
     {
-        private static readonly string[] Roots = [@"\\machine.invalid\share\", @"Q:\"];
+        private readonly string[] _roots = [@"\\machine.invalid\share\", Path.GetPathRoot(directory)!];
 
         public override bool FileExists(string path) => Here(path) is { } here && base.FileExists(here);
 
@@ -235,7 +241,7 @@ public sealed class IncludeSearchTests
         public override IEnumerable<string> EnumerateDirectories(string path)
             => base.EnumerateDirectories(Here(path)!).Select(found => There(path, found));
 
-        private static string? RootOf(string path) => Array.Find(Roots, root => (path + '\\').StartsWith(root, StringComparison.OrdinalIgnoreCase));
+        private string? RootOf(string path) => Array.Find(_roots, root => (path + '\\').StartsWith(root, StringComparison.OrdinalIgnoreCase));
 
         private string? Here(string path) => RootOf(path) is { } root ? Path.Combine(directory, (path + '\\')[root.Length..].Trim('\\')) : null;
 

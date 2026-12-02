@@ -467,14 +467,29 @@ one of the tree; or where `ExternalProject` builds, installs or records a projec
 given `BUILD_IN_SOURCE`; but what its own build command makes somewhere else again, as `make -C` does, is
 not told. A .NET leg is too where `dotnet test`
 starts something other than what was built, as `RunCommand` can say, or could read a launch profile; or
-where a property its `args` do not give can leave tests out, as a project, a file it imports, a variable
-or a response file can set `VSTestTestCaseFilter`, or `StartArguments` on Microsoft.Testing.Platform: it
-names the property, and never what it says (`help config`). So it tests every test project of the file
-the leg builds: fewer tests by a filter, one framework's by `--framework`, or those of a solution filter
-or a project the leg builds instead. MSBuild says it through
+where what its `args` do not give can leave tests out or pass tests that failed, as a project, a file it
+imports, a variable or a response file can set `VSTestTestCaseFilter`, a setting of `VSTestCLIRunSettings`
+that leaves tests out, `VSTestConsolePath`, `VSTestTaskAssemblyFile` or the `VSTestTargets` the SDK
+imported, which have another program, task or targets run them, or a run settings file that holds a
+filter, or on Microsoft.Testing.Platform an option of `StartArguments` that can leave tests out, or the
+variable `TESTINGPLATFORM_EXITCODE_IGNORE`, and as the `testconfig.json` beside a test application can,
+unless what it is started with names another: it names the property, the option, the variable or the
+element of the file, and never what it says (`help config`). So is one where a target of a project's own,
+named `VSTest` or `InvokeTestingPlatform`, runs its tests in place of the SDK's test task or the
+platform's. Build logic of a project's own that does what the SDK's does is not told from the SDK's, as
+nothing says which file a target or a task comes from: a target that calls
+`ShowCallOfVSTestTaskWithParameter` or `_TestRunStart`, which the SDK's and the platform's call just
+before their task starts the tests, and then runs something else; a `UsingTask` for `VSTestTask` that
+comes ahead of the SDK's or says `Override`; or a test adapter of its own, as `VSTestTestAdapterPath` can
+name, which runs and reports what it likes. A run settings file is read only as it was when the tests began, through no link,
+or the leg is `unwitnessed`; the one `--settings` names in the `args` is theirs. So it tests every test
+project of the file the leg builds: fewer tests by a filter, one framework's by `--framework`, or those
+of a solution filter or a project the leg builds instead. MSBuild says it through
 the variable `CustomAfterDirectoryBuildTargets`: a file it already names is imported too, and a
 repository whose projects set that property themselves leaves the leg `unwitnessed`, as they say
-nothing. A `config.json` an earlier `init` wrote runs as it always did, and each run of such a leg warns
+nothing. Which test targets the SDK imports is noted through `CustomAfterMicrosoftCommonTargets`, and a
+file it already names is imported too; where a project sets that property itself, they are told by what
+`VSTestTargets` holds last. A `config.json` an earlier `init` wrote runs as it always did, and each run of such a leg warns
 that nothing holds its tests to the leg's build and says what to write. A .NET test that finds a file by
 the number of folders above where it runs finds another place in the leg's build (`help config`).
 
@@ -494,7 +509,8 @@ or an environment one, and keeps a cache variable it is no longer given. So each
 hashes what its arguments choose, the variables the configuration sets and its developer environment;
 and wherever it is set, each variable the CMake or MSBuild files name, each one that CMake, a compiler
 or a linker reads, such as `CFLAGS`, and .NET's `Configuration` and `Platform` — for .NET also the
-response files MSBuild reads unasked, with what they name. One that differs starts from clean, saying
+response files MSBuild reads, those it reads unasked and each one the command line names, with
+what they name. One that differs starts from clean, saying
 what did. `PATH`, and where temporary files go, is one only where the configuration sets it. **The first
 CMake and .NET build of each leg after an update from a
 version that recorded none starts from clean too**, once: nothing says what is there was built from. A
@@ -543,10 +559,13 @@ content, as an archive whose entries keep theirs unpacks it: what is made of tha
 
 **A CMake build that finds it cannot go on starts again from clean, in the same run and once.** No build
 tool removes what its rules no longer make, such as the old library after a target is renamed, and what
-reads, runs or looks for it would take it. So where ninja or make built, what an earlier build made that
-no rule makes any more starts this one from clean; an object no target has is only removed. So does a
-link to a directory in the build directory that comes, goes or leads elsewhere as it builds. What a
-configure itself no longer makes is in no rule, and stands.
+reads, runs or looks for it would take it. So where ninja or make built, what the rules made as this
+build began, or as one that did not run all its phases did, and no rule makes any more after a phase,
+starts this one from clean; an object no target has is only removed. So does a link to a directory in
+the build directory that comes, goes or leads elsewhere as it builds. What a configure itself no longer
+makes is in no rule, and stands; so does what a configure run outside this tool left no rule making,
+which nothing tells from that: where ninja names it, the check of the path budget leaves it out and
+notes it (`dssharness help worktrees`).
 
 **A CMake build is configured without the cache the last one left**, which holds what its defaults, finds
 and checks came to before, where a `CMakeLists.txt`, `.cmake` or preset file changed, or any other file
@@ -1805,7 +1824,10 @@ status of the tool's: deleting a worktree asks each checked-out submodule whose 
 its superproject's modules for its own, and names one whose repository is anywhere else - a `.git`
 of its own in the work tree - and each below that, as a change never looked into, which stops the
 deletion as any uncommitted change does. One whose repository is of another work tree, as that of a
-copy of a submodule's directory is, is named the same way. Where a git is asked of a repository whose
+copy of a submodule's directory is, is named the same way. No git is run in one never looked into, nor
+handed a file of it - what submodules it holds is read from a copy of its index the tool read, never
+waiting on what is no regular file - as whatever writes the tree can put a pipe in the place of any
+file of it, which git waits on for ever. Where a git is asked of a repository whose
 configuration is not known to be the person's, as a submodule's commits are counted, it fetches
 nothing that repository lacks: it may name any program to do so, by `uploadpack`, `ext::` or an alias
 of its own. Otherwise a git of the tool's reads the repository's configuration as git does, its

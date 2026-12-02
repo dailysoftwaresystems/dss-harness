@@ -34,19 +34,19 @@ internal static class TestingPlatformConfiguration
     /// <summary>What the configuration file beside an application ends with, in place of the application's own ending.</summary>
     private const string Kind = ".testconfig.json";
 
-    /// <summary>What an application's name ends with that its configuration file's does not.</summary>
-    private static readonly string[] Programs = [".dll", ".exe"];
-
     /// <summary>
-    /// The configuration file beside <paramref name="application"/>: named for it, without <c>.dll</c> or <c>.exe</c>, which
-    /// is all a name it was built with may end with, so a name of other dots keeps them.
+    /// The configuration file beside <paramref name="application"/>, as the platform itself names it (<c>JsonConfigurationSource</c>,
+    /// read of 1.9.1, 2.3.3, 2.4.0 and 2.5.1 alike): the application's name with its last extension taken off, whatever that
+    /// extension is, and <see cref="Kind"/> after. So <c>T.dll</c> and <c>Suite.Tests.exe</c> have <c>T.testconfig.json</c> and
+    /// <c>Suite.Tests.testconfig.json</c>, and <c>Suite.Tests</c> - an executable with no extension, as a Linux apphost - has
+    /// <c>Suite.testconfig.json</c>: the last of its dots is taken for an extension.
     /// </summary>
     /// <param name="application">The application, as it is started.</param>
     public static string Beside(string application)
     {
         ArgumentNullException.ThrowIfNull(application);
 
-        return (Programs.Contains(Path.GetExtension(application), StringComparer.OrdinalIgnoreCase) ? application[..^4] : application) + Kind;
+        return Path.ChangeExtension(application, Kind);
     }
 
     /// <summary>

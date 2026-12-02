@@ -503,8 +503,9 @@ public sealed class BuildService(
         var cameTo = BuildRecord.BytesIn(_fileSystem, buildDirectory);
 
         // When this build began touching the directory, so that what it wrote there can be told from what
-        // it found. A directory kept between builds holds objects of targets that no longer exist - a test
-        // renamed shorter leaves the old name's object behind - and the deepest path in it is often one of
+        // it found. A directory kept between builds can hold objects of targets that no longer exist - a test
+        // renamed shorter, by a configure run outside this tool, leaves the old name's object behind, where one
+        // of this tool's has the build start from clean instead - and the deepest path in it can be one of
         // those, which this build did not produce and raising a reserve would not affect.
         var began = _wallClock.GetUtcNow().UtcDateTime;
 
@@ -948,7 +949,10 @@ public sealed class BuildService(
         // Left out of the check, and noted rather than warned about: a new worktree's build directory starts
         // from clean and never holds an output no target produces any more, so the reserve has nothing to answer
         // for it. Said only where one is deeper than the reserve - where the check would have warned - so a
-        // directory whose dead outputs harm nothing stays quiet. The harness removes nothing: ninja does, asked.
+        // directory whose dead outputs harm nothing stays quiet. What a phase of this build left no rule making is
+        // gone by now (SettleAsync), so one here was dead as the build began: left by a configure run outside this
+        // tool, as the user's own in this directory, which nothing says a rule ever made. Of those the harness
+        // removes nothing: ninja does, asked.
         if (left.DeadDeepest.Length > reserve)
         {
             _output.Info(

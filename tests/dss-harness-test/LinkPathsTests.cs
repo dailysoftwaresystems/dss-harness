@@ -130,6 +130,39 @@ public sealed class LinkPathsTests
     }
 
     /// <summary>
+    /// A volume mounted on a directory whose name ends in a space - which only a path that keeps the name as it is reaches -
+    /// resolves to what the system names that volume, opened by the name its link was read by: asked for by a path that
+    /// ends at it, Windows takes the space off and opens the entry without it, another link, here one to another directory.
+    /// Linux and macOS take no name for another (<see cref="AParentInWhatALinkSays_IsWhereTheSystemGoes"/>).
+    /// </summary>
+    [Fact]
+    public void AMountedVolume_IsOpenedByTheNameItsLinkWasReadBy()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows mounts a volume by a link, and takes a space off the end of a name.");
+
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var spaced = @"\\?\" + temp.Combine("way ");
+
+        temp.WriteFile(Path.Combine("held", "note.txt"), "note");
+        Directory.CreateDirectory(temp.Combine("other"));
+        TestLinks.Junction(temp.Combine("made"), TestLinks.OnItsVolume(temp.Combine("held")));
+
+        try
+        {
+            // Renamed under Windows' own \\?\, which keeps the name's last space: the runtime's own move reads that form as a root apart and refuses.
+            TestLinks.Renamed(temp.Combine("made"), spaced);
+            TestLinks.Junction(temp.Combine("way"), temp.Combine("other"));
+            Assert.Equal(Path.Combine(real, "held", "note.txt"), LinkPaths.Resolve(temp.Combine("way ", "note.txt")));
+        }
+        finally
+        {
+            // As what a volume is mounted in, which nothing else removes, by whichever of its two names it bears.
+            Directory.Delete(Directory.Exists(spaced) ? spaced : temp.Combine("made"));
+        }
+    }
+
+    /// <summary>
     /// What is further down than the system looks up at once is left as it is spelt, though a link can be there, and one
     /// that is reached by a shorter path is followed: whether one is there cannot be told of the longer.
     /// </summary>

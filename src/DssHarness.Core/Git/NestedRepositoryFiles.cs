@@ -6,8 +6,9 @@ namespace DssHarness.Core.Git;
 
 /// <summary>
 /// Lists the files of each repository nested in a tree (<see cref="NestedRepository"/>) by its own index and its own ignore
-/// rules. The git of the tree is handed copies of the files of its git directory that say those, which the tool reads as it
-/// reads any file and keeps where nothing isolated writes, so git opens nothing that whoever made the repository named.
+/// rules, and what that index lists. The git of the tree is handed copies of the files of its git directory that say those,
+/// which the tool reads as it reads any file - never through a link, and never waiting on what is no regular file - and keeps
+/// where nothing isolated writes, so git opens nothing that whoever made the repository named.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -116,6 +117,46 @@ internal sealed class NestedRepositoryFiles(
         async Task<(IReadOnlyList<GitName> Listed, IReadOnlyList<GitName> Ignored)> ListedAsync()
             => (await gitClient.ListTreeFilesAsync(root, cancellationToken: cancellationToken, nested: asked).ConfigureAwait(false),
                 await gitClient.ListIgnoredFilesAsync(root, cancellationToken, asked).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// What the index of <paramref name="nested"/> lists, as <see cref="IGitClient.ListIndexAsync(string, CancellationToken, NestedRepository?)"/>
+    /// lists it, asked of the git of the tree over a copy of it, as <see cref="ListAsync"/> asks: so git opens nothing of that
+    /// repository's - an index that is a pipe, which git would wait on for ever, among it. Nothing where there is no index to
+    /// hand over, or git cannot read the one it is handed.
+    /// </summary>
+    /// <param name="nested">A repository in the tree.</param>
+    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <exception cref="IOException">The tree's own configuration could not be read, or the copy not written.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read the one, or write the other.</exception>
+    public async Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(NestedRepository nested, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(nested);
+
+        _treeNamesObjectsBy ??= (await NestedRepository.AtAsync(fileSystem, root, cancellationToken).ConfigureAwait(false)).NamesObjectsBy(fileSystem);
+
+        if (await IndexOfAsync(nested, cancellationToken).ConfigureAwait(false) is not { } index)
+        {
+            return [];
+        }
+
+        using var scratch = new ScratchDirectory(fileSystem, "nested", warn);
+
+        fileSystem.CreateDirectory(scratch.Path);
+
+        var asked = nested with { Index = Path.Combine(scratch.Path, "index") };
+
+        await fileSystem.WriteAllBytesAtomicAsync(asked.Index, index, cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            return await gitClient.ListIndexAsync(root, cancellationToken, asked).ConfigureAwait(false);
+        }
+        catch (HarnessException)
+        {
+            // One that git cannot read, so there is none.
+            return [];
+        }
     }
 
     /// <summary>What the index of <paramref name="nested"/> holds, where the tree's git can read it and no link is at its place; <see langword="null"/> where not.</summary>

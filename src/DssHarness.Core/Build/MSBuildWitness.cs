@@ -32,13 +32,35 @@ namespace DssHarness.Core.Build;
 /// was made with one that is gone, or without one that came with an old time, would stand. The compiler reads two more,
 /// whose times MSBuild is given: its response files, and the configuration it binds by. While <c>dotnet test</c> runs, it stops
 /// whatever would compile or clean a project the leg's build made, before it does either; one that build did not make is
-/// the tests' own. And each project says which of the properties that can leave some of its tests out do so as
-/// <c>dotnet test</c> is about to run it, and never what one holds, which can be a secret: those it is started with, its
-/// filter on VSTest, and any other arguments or settings that hold one. What the command line gives alone keeps its value
-/// where it is cleared as the project is read, which tells it from one that a project, a file it imports or a variable
-/// sets, and then each is put back. Measured with the .NET SDKs 10.0.115 and 11.0.100, on VSTest and on
+/// the tests' own. A project says what its tests run just before the SDK's test task starts them, or the platform's, in
+/// the targets of the SDK and of Microsoft.Testing.Platform's package that start each - <c>ShowCallOfVSTestTaskWithParameter</c>
+/// and <c>_TestRunStart</c> - and that it entered the target that runs them, <c>VSTest</c> or <c>InvokeTestingPlatform</c>:
+/// one that entered it and said nothing ran a target of its own in their place. And each project says which of the
+/// properties that can leave some of its tests out, or have tests that failed pass, do so as <c>dotnet test</c> is about to
+/// run it, and never what one holds, which can be a secret: its filter, its run settings file, the program, the task and
+/// the targets that run it on VSTest, or a listing of them in place of a run, the program the platform's task starts in
+/// place of what was built, and any settings it is given on the command line, whatever they say. The arguments a test
+/// application is started with it says option by option - an option there being, as the platform reads one, a word of one
+/// dash or two before any other character - each other value as <c>_</c> and each file one names by its
+/// path: what can be told so is read by the one rule of which options leave no test out (<see cref="OptionChooses"/>),
+/// and what cannot is counted whole. What the command line gives alone keeps its value where it is cleared as the project
+/// is read, which tells it from one that a project, a file it imports or a variable sets, and then each is put back. A run
+/// settings file, on Microsoft.Testing.Platform the configuration file beside a test application, and each file the
+/// arguments name, is said by its name and by a hash of what it held then, and read here only where it still holds that,
+/// a file the arguments name from where the application starts: where <c>dotnet test</c> starts it, or the project's
+/// directory where the platform's own task does; with it the names of the variables a project gives its test application,
+/// which the variables <c>dotnet test</c> itself is started with join (<see cref="Choosing(IReadOnlyList{Said}, IReadOnlyList{string}, IDictionary{string, string?}, StringComparison)"/>). The response files MSBuild
+/// reads - the nearest <c>Directory.Build.rsp</c> above the project, the <c>MSBuild.rsp</c> beside it, and each one the
+/// args name, with the files those name - are read before the process starts (<see cref="Reading"/>) and judged after it
+/// by what they name, never what they hold: a property one gives that can leave tests out, which the args typed do not
+/// give, is named with its file; a variable one gives the application, and on the platform what stands after <c>--</c>,
+/// which the targets never see, counts; and one no longer as it was when the process began proves nothing, naming the
+/// file. Measured with the .NET SDKs 10.0.115 and 11.0.100, on VSTest and on
 /// Microsoft.Testing.Platform; which properties reach the tests is read from those SDKs' own targets, and from those of
-/// Microsoft.Testing.Platform 1.9.1 and 2.5.1.
+/// Microsoft.Testing.Platform 1.9.1 and 2.5.1. Which targets start the tests, which run settings file, console program and
+/// task VSTest is given, and what a file, an argument or a variable can do, is read, not measured: from the targets and
+/// code of those SDKs, of the platform 2.3.3 and 2.5.1 and of xUnit v3 3.2.2 and 4.0.2, and from the pages of the
+/// frameworks that are not installed here.
 /// </remarks>
 internal sealed partial class MSBuildWitness
 {
@@ -47,6 +69,15 @@ internal sealed partial class MSBuildWitness
 
     /// <summary>The variable that names the file <see cref="Imports"/> named before, which is imported all the same.</summary>
     private const string ImportsToo = "DssHarnessImports";
+
+    /// <summary>
+    /// The variable, read as the property, that names a file each project imports just before the SDK imports its test
+    /// targets: the last place a variable reaches before them.
+    /// </summary>
+    internal const string CommonImports = "CustomAfterMicrosoftCommonTargets";
+
+    /// <summary>The variable that names the file <see cref="CommonImports"/> named before, which is imported all the same.</summary>
+    private const string CommonImportsToo = "DssHarnessCommonImports";
 
     /// <summary>The variable that lists what every leg's build directory holds, for a project at the tree's root to leave out.</summary>
     private const string LegsBuilds = "DssHarnessLegsBuilds";
@@ -62,8 +93,50 @@ internal sealed partial class MSBuildWitness
 
     private const string TargetsName = "witness.targets";
 
+    private const string NoteName = "witness.common.targets";
+
+    /// <summary>
+    /// Each variable, read as the property, that names a file of this one's for each project to import, with the variable
+    /// that names what it named before, the file's name and what it holds. A property, as <see cref="Targets"/> is: made
+    /// the first time it is asked for, never while this class is still being set.
+    /// </summary>
+    private static (string Variable, string Before, string Name, string Text)[] Hooks =>
+    [
+        (Imports, ImportsToo, TargetsName, Targets),
+        (CommonImports, CommonImportsToo, NoteName, TestTargetsNote),
+    ];
+
     /// <summary>The kinds of project that import <see cref="Imports"/>' file wherever they are built, and so always say so.</summary>
     private static readonly string[] Heard = [".csproj", ".fsproj", ".vbproj"];
+
+    /// <summary>
+    /// The file each project imports just before the SDK imports its test targets, which <see cref="CommonImports"/> names:
+    /// it notes what VSTestTargets holds then, which is what the SDK imports, as a value set later changes nothing. It
+    /// imports what that variable named before, or else the file MSBuild itself has it name, where that is there. Its text
+    /// is the same for every leg, and is written again only where it is not this, as the targets file is.
+    /// </summary>
+    internal const string TestTargetsNote = """
+        <Project>
+
+          <!--
+            Written by dssharness. It notes which test targets the SDK imports next, for the targets file beside it to
+            tell, and does nothing else.
+          -->
+
+          <PropertyGroup>
+            <_DssHarnessCommonImports>$(DssHarnessCommonImports)</_DssHarnessCommonImports>
+            <_DssHarnessCommonImports Condition="'$(_DssHarnessCommonImports)' == ''">$(MSBuildExtensionsPath)\v$(MSBuildToolsVersion)\Custom.After.Microsoft.Common.targets</_DssHarnessCommonImports>
+          </PropertyGroup>
+
+          <Import Project="$(_DssHarnessCommonImports)" Condition="Exists('$(_DssHarnessCommonImports)')" />
+
+          <PropertyGroup>
+            <_DssHarnessTestTargetsNoted>true</_DssHarnessTestTargetsNoted>
+            <_DssHarnessTestTargetsImported>$(VSTestTargets)</_DssHarnessTestTargetsImported>
+          </PropertyGroup>
+
+        </Project>
+        """;
 
     /// <summary>
     /// The targets file. Its text is the same for every leg, and is written again only where it is not this: MSBuild takes
@@ -72,7 +145,11 @@ internal sealed partial class MSBuildWitness
     /// A project is marked made by a directory, which several builds of it can make at once, named by its path in one case:
     /// where two come to one name, a build by the tests of one the leg's build did not make fails as the other's would.
     /// </summary>
-    internal const string Targets = """
+    /// <remarks>
+    /// Which test targets the SDK imported is told from what <see cref="TestTargetsNote"/> noted; where a project sets
+    /// <see cref="CommonImports"/>' property itself, nothing is noted, and VSTestTargets is told by what it holds last.
+    /// </remarks>
+    private static string TargetsText() => $"""
         <Project>
 
           <!--
@@ -89,7 +166,13 @@ internal sealed partial class MSBuildWitness
           <Target Name="_DssHarnessMade" AfterTargets="Build" DependsOnTargets="_DssHarnessSay"
                   Condition="'$(DssHarnessMade)' != ''" />
 
-          <Target Name="_DssHarnessTestedByVSTest" BeforeTargets="VSTest;InvokeTestingPlatform" DependsOnTargets="_DssHarnessSay"
+          <Target Name="_DssHarnessEntersTests" BeforeTargets="VSTest;InvokeTestingPlatform"
+                  Condition="'$(DssHarnessTested)' != '' and ('$(IsTestProject)' == 'true' or ('$(IsTestingPlatformApplication)' == 'true' and '$(TestingPlatformDotnetTestSupport)' == 'true'))">
+            <WriteLinesToFile File="$(MSBuildThisFileDirectory)$(DssHarnessTested)/$([System.Guid]::NewGuid()).entered"
+                              Lines="project $([MSBuild]::Escape($(MSBuildProjectFullPath)));framework $(TargetFramework)" />
+          </Target>
+
+          <Target Name="_DssHarnessTestedByVSTest" BeforeTargets="ShowCallOfVSTestTaskWithParameter;_TestRunStart" DependsOnTargets="_DssHarnessSay"
                   Condition="'$(DssHarnessTested)' != '' and ('$(IsTestProject)' == 'true' or ('$(IsTestingPlatformApplication)' == 'true' and '$(TestingPlatformDotnetTestSupport)' == 'true'))" />
 
           <Target Name="_DssHarnessTestedByTestingPlatform" AfterTargets="ComputeRunArguments" DependsOnTargets="_DssHarnessRuns;_DssHarnessSay"
@@ -121,6 +204,34 @@ internal sealed partial class MSBuildWitness
             <VSTestCLIRunSettings />
             <_DssHarnessSettingsGiven>$(VSTestCLIRunSettings)</_DssHarnessSettingsGiven>
             <VSTestCLIRunSettings>$(_DssHarnessHeld)</VSTestCLIRunSettings>
+            <_DssHarnessHeld>$(VSTestSetting)</_DssHarnessHeld>
+            <VSTestSetting />
+            <_DssHarnessSettingFileGiven>$(VSTestSetting)</_DssHarnessSettingFileGiven>
+            <VSTestSetting>$(_DssHarnessHeld)</VSTestSetting>
+            <_DssHarnessHeld>$(RunSettingsFilePath)</_DssHarnessHeld>
+            <RunSettingsFilePath />
+            <_DssHarnessRunSettingsFileGiven>$(RunSettingsFilePath)</_DssHarnessRunSettingsFileGiven>
+            <RunSettingsFilePath>$(_DssHarnessHeld)</RunSettingsFilePath>
+            <_DssHarnessHeld>$(VSTestConsolePath)</_DssHarnessHeld>
+            <VSTestConsolePath />
+            <_DssHarnessConsoleGiven>$(VSTestConsolePath)</_DssHarnessConsoleGiven>
+            <VSTestConsolePath>$(_DssHarnessHeld)</VSTestConsolePath>
+            <_DssHarnessHeld>$(VSTestTaskAssemblyFile)</_DssHarnessHeld>
+            <VSTestTaskAssemblyFile />
+            <_DssHarnessTaskAssemblyGiven>$(VSTestTaskAssemblyFile)</_DssHarnessTaskAssemblyGiven>
+            <VSTestTaskAssemblyFile>$(_DssHarnessHeld)</VSTestTaskAssemblyFile>
+            <_DssHarnessHeld>$(VSTestTargets)</_DssHarnessHeld>
+            <VSTestTargets />
+            <_DssHarnessTestTargetsGiven>$(VSTestTargets)</_DssHarnessTestTargetsGiven>
+            <VSTestTargets>$(_DssHarnessHeld)</VSTestTargets>
+            <_DssHarnessHeld>$(VSTestListTests)</_DssHarnessHeld>
+            <VSTestListTests />
+            <_DssHarnessListGiven>$(VSTestListTests)</_DssHarnessListGiven>
+            <VSTestListTests>$(_DssHarnessHeld)</VSTestListTests>
+            <_DssHarnessHeld>$(TestingPlatformExecutablePath)</_DssHarnessHeld>
+            <TestingPlatformExecutablePath />
+            <_DssHarnessExecutableGiven>$(TestingPlatformExecutablePath)</_DssHarnessExecutableGiven>
+            <TestingPlatformExecutablePath>$(_DssHarnessHeld)</TestingPlatformExecutablePath>
             <_DssHarnessHeld />
           </PropertyGroup>
 
@@ -170,26 +281,90 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessArguments>$(RunArguments)</_DssHarnessArguments>
               <_DssHarnessArguments Condition="'$(TestingPlatformCommandLineArguments)' != ''">$(_DssHarnessArguments.Replace($(TestingPlatformCommandLineArguments), ''))</_DssHarnessArguments>
               <_DssHarnessArguments Condition="'$(StartArguments)' != ''">$(_DssHarnessArguments.Replace($(StartArguments), ''))</_DssHarnessArguments>
+              <_DssHarnessArguments Condition="'$(_NetCoreRunArguments)' != ''">$(_DssHarnessArguments.Replace($(_NetCoreRunArguments), ''))</_DssHarnessArguments>
+              <_DssHarnessArguments Condition="'$(TargetPath)' != ''">$(_DssHarnessArguments.Replace('&quot;$(TargetPath)&quot;', ''))</_DssHarnessArguments>
             </PropertyGroup>
           </Target>
 
           <Target Name="_DssHarnessChooses" Condition="'$(DssHarnessTested)' != ''">
+            <ItemGroup>
+              <_DssHarnessCliItem Include="$(VSTestCLIRunSettings)" Condition="'$(VSTestCLIRunSettings)' != ''" />
+            </ItemGroup>
             <PropertyGroup>
               <_DssHarnessStarted Condition="'$(_DssHarnessCommand)' != ''">true</_DssHarnessStarted>
               <_DssHarnessOnPlatform>$(_DssHarnessStarted)</_DssHarnessOnPlatform>
               <_DssHarnessOnPlatform Condition="'$(IsTestingPlatformApplication)' == 'true' and '$(TestingPlatformDotnetTestSupport)' == 'true'">true</_DssHarnessOnPlatform>
-              <_DssHarnessChoice>(?i)(^|[\s&quot;])-[a-z-]*filter|TestCaseFilter|-explicit[\s=:&quot;]+only</_DssHarnessChoice>
-              <_DssHarnessArgumentsChoose>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_DssHarnessArguments)', '$(_DssHarnessChoice)'))</_DssHarnessArgumentsChoose>
-              <_DssHarnessPlatformArgumentsChoose>$([System.Text.RegularExpressions.Regex]::IsMatch('$(TestingPlatformCommandLineArguments)', '$(_DssHarnessChoice)'))</_DssHarnessPlatformArgumentsChoose>
-              <_DssHarnessSettingsChoose>$([System.Text.RegularExpressions.Regex]::IsMatch('$(VSTestCLIRunSettings)', '$(_DssHarnessChoice)'))</_DssHarnessSettingsChoose>
+              <_DssHarnessConsole Condition="'$(_DssHarnessOnPlatform)' != 'true' and '$(VSTestConsolePath)' != ''">$([MSBuild]::NormalizePath('$(VSTestConsolePath)'))</_DssHarnessConsole>
+              <_DssHarnessOwnConsole>$([MSBuild]::NormalizePath('$(MSBuildExtensionsPath)', 'vstest.console.dll'))</_DssHarnessOwnConsole>
+              <_DssHarnessSettingsFile Condition="'$(_DssHarnessOnPlatform)' != 'true'">$([MSBuild]::ValueOrDefault('$(VSTestSetting)', '$(RunSettingsFilePath)'))</_DssHarnessSettingsFile>
+              <_DssHarnessSettingsPath Condition="'$(_DssHarnessSettingsFile)' != ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(_DssHarnessSettingsFile)'))</_DssHarnessSettingsPath>
+              <_DssHarnessConfig Condition="'$(_DssHarnessOnPlatform)' == 'true' and '$(TargetPath)' != ''">$([System.IO.Path]::ChangeExtension('$(TargetPath)', '.testconfig.json'))</_DssHarnessConfig>
+              <_DssHarnessVariables Condition="'$(_DssHarnessOnPlatform)' == 'true'">@(RuntimeEnvironmentVariable, ' ') @(TestingPlatformEnvironmentVariable, ' ')</_DssHarnessVariables>
+              <_DssHarnessTaskAssembly Condition="'$(_DssHarnessOnPlatform)' != 'true' and '$(VSTestTaskAssemblyFile)' != ''">$([MSBuild]::NormalizePath('$(MSBuildExtensionsPath)', '$(VSTestTaskAssemblyFile)'))</_DssHarnessTaskAssembly>
+              <_DssHarnessOwnTaskAssembly>$([MSBuild]::NormalizePath('$(MSBuildExtensionsPath)', 'Microsoft.TestPlatform.Build.dll'))</_DssHarnessOwnTaskAssembly>
+              <_DssHarnessTestTargets Condition="'$(_DssHarnessOnPlatform)' != 'true' and '$(_DssHarnessTestTargetsNoted)' == 'true' and '$(_DssHarnessTestTargetsImported)' != ''">$([MSBuild]::NormalizePath('$(_DssHarnessTestTargetsImported)'))</_DssHarnessTestTargets>
+              <_DssHarnessTestTargets Condition="'$(_DssHarnessOnPlatform)' != 'true' and '$(_DssHarnessTestTargetsNoted)' != 'true' and '$(VSTestTargets)' != ''">$([MSBuild]::NormalizePath('$(VSTestTargets)'))</_DssHarnessTestTargets>
+              <_DssHarnessListsTests Condition="'$(VSTestListTests.Trim())' == 'true' or '$(VSTestListTests.Trim())' == 'on' or '$(VSTestListTests.Trim())' == 'yes' or '$(VSTestListTests.Trim())' == '!false' or '$(VSTestListTests.Trim())' == '!off' or '$(VSTestListTests.Trim())' == '!no'">true</_DssHarnessListsTests>
+              <_DssHarnessCliSettings Condition="'$(_DssHarnessOnPlatform)' != 'true'">$([System.Text.RegularExpressions.Regex]::Replace('$(VSTestCLIRunSettings)', '[\r\n]', ';'))</_DssHarnessCliSettings>
+        {CommandLineSettingStepsText}
+              <_DssHarnessOwnTestTargets>$([MSBuild]::NormalizePath('$(MSBuildExtensionsPath)', 'Microsoft.TestPlatform.targets'))</_DssHarnessOwnTestTargets>
+              <_DssHarnessPlain>{PlainArguments}</_DssHarnessPlain>
+              <_DssHarnessFileValues>(?i)(^|\s)(--?(?!-)(?:config-file|settings))\s+((?!@|--?[^-\s])\S+)</_DssHarnessFileValues>
+              <_DssHarnessJoinedValues>(?i)(^|\s)(--?(?!-)(?!(?:config-file|settings)[=:])[^\s=:]*)[=:]\S*</_DssHarnessJoinedValues>
+              <_DssHarnessValues>(^|\s)(?!@|--?[^-\s])\S+</_DssHarnessValues>
+              <_DssHarnessFiles>(?i)(?:^|\s)(?:--?(?!-)(?:config-file|settings)[=:]|@)(\S+)|(?:^|\s)\S+</_DssHarnessFiles>
+              <_DssHarnessOptions Condition="'$(_DssHarnessOnPlatform)' == 'true'">$(TestingPlatformCommandLineArguments)</_DssHarnessOptions>
+              <_DssHarnessOptions Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(_DssHarnessOptions)', '$(_DssHarnessPlain)'))">!</_DssHarnessOptions>
+              <_DssHarnessOptions Condition="'$(_DssHarnessOptions)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessOptions)', '\s+', ' ').Trim())</_DssHarnessOptions>
+              <_DssHarnessOptions Condition="'$(_DssHarnessOptions)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessOptions)', '$(_DssHarnessFileValues)', '$1$2=$3'))</_DssHarnessOptions>
+              <_DssHarnessOptions Condition="'$(_DssHarnessOptions)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessOptions)', '$(_DssHarnessJoinedValues)', '$1$2=_'))</_DssHarnessOptions>
+              <_DssHarnessOptions Condition="'$(_DssHarnessOptions)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessOptions)', '$(_DssHarnessValues)', '$1_'))</_DssHarnessOptions>
+              <_DssHarnessCliOptions Condition="'$(_DssHarnessOnPlatform)' == 'true' and '$(_DssHarnessStarted)' != 'true'">@(_DssHarnessCliItem, ' ')</_DssHarnessCliOptions>
+              <_DssHarnessCliOptions Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(_DssHarnessCliOptions)', '$(_DssHarnessPlain)'))">!</_DssHarnessCliOptions>
+              <_DssHarnessCliOptions Condition="'$(_DssHarnessCliOptions)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessCliOptions)', '\s+', ' ').Trim())</_DssHarnessCliOptions>
+              <_DssHarnessCliOptions Condition="'$(_DssHarnessCliOptions)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessCliOptions)', '$(_DssHarnessFileValues)', '$1$2=$3'))</_DssHarnessCliOptions>
+              <_DssHarnessCliOptions Condition="'$(_DssHarnessCliOptions)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessCliOptions)', '$(_DssHarnessJoinedValues)', '$1$2=_'))</_DssHarnessCliOptions>
+              <_DssHarnessCliOptions Condition="'$(_DssHarnessCliOptions)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessCliOptions)', '$(_DssHarnessValues)', '$1_'))</_DssHarnessCliOptions>
+              <_DssHarnessStarts Condition="'$(_DssHarnessStarted)' == 'true'">$(StartArguments)</_DssHarnessStarts>
+              <_DssHarnessStarts Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(_DssHarnessStarts)', '$(_DssHarnessPlain)'))">!</_DssHarnessStarts>
+              <_DssHarnessStarts Condition="'$(_DssHarnessStarts)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessStarts)', '\s+', ' ').Trim())</_DssHarnessStarts>
+              <_DssHarnessStarts Condition="'$(_DssHarnessStarts)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessStarts)', '$(_DssHarnessFileValues)', '$1$2=$3'))</_DssHarnessStarts>
+              <_DssHarnessStarts Condition="'$(_DssHarnessStarts)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessStarts)', '$(_DssHarnessJoinedValues)', '$1$2=_'))</_DssHarnessStarts>
+              <_DssHarnessStarts Condition="'$(_DssHarnessStarts)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessStarts)', '$(_DssHarnessValues)', '$1_'))</_DssHarnessStarts>
+              <_DssHarnessRunsWith Condition="'$(_DssHarnessStarted)' == 'true'">$(_DssHarnessArguments)</_DssHarnessRunsWith>
+              <_DssHarnessRunsWith Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(_DssHarnessRunsWith)', '$(_DssHarnessPlain)'))">!</_DssHarnessRunsWith>
+              <_DssHarnessRunsWith Condition="'$(_DssHarnessRunsWith)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessRunsWith)', '\s+', ' ').Trim())</_DssHarnessRunsWith>
+              <_DssHarnessRunsWith Condition="'$(_DssHarnessRunsWith)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessRunsWith)', '$(_DssHarnessFileValues)', '$1$2=$3'))</_DssHarnessRunsWith>
+              <_DssHarnessRunsWith Condition="'$(_DssHarnessRunsWith)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessRunsWith)', '$(_DssHarnessJoinedValues)', '$1$2=_'))</_DssHarnessRunsWith>
+              <_DssHarnessRunsWith Condition="'$(_DssHarnessRunsWith)' != '!'">$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessRunsWith)', '$(_DssHarnessValues)', '$1_'))</_DssHarnessRunsWith>
+              <_DssHarnessNamedIn>$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessOptions) $(_DssHarnessStarts) $(_DssHarnessRunsWith) $(_DssHarnessCliOptions)', '$(_DssHarnessFiles)', ';$1'))</_DssHarnessNamedIn>
+              <_DssHarnessBase Condition="'$(_DssHarnessStarted)' == 'true'">$([MSBuild]::NormalizePath('$(MSBuildStartupDirectory)', '$(RunWorkingDirectory)'))</_DssHarnessBase>
+              <_DssHarnessBase Condition="'$(_DssHarnessStarted)' != 'true' and '$(_DssHarnessOnPlatform)' == 'true'">$(MSBuildProjectDirectory)</_DssHarnessBase>
+            </PropertyGroup>
+            <ItemGroup>
+              <_DssHarnessNamedPart Include="$([MSBuild]::Unescape($(_DssHarnessNamedIn)))" />
+              <_DssHarnessNamed Include="$([MSBuild]::NormalizePath('$(_DssHarnessBase)', '%(_DssHarnessNamedPart.Identity)'))" Condition="'%(_DssHarnessNamedPart.Identity)' != ''" />
+              <_DssHarnessNamedThere Include="@(_DssHarnessNamed)" Condition="$([System.IO.File]::Exists('%(_DssHarnessNamed.Identity)'))" />
+            </ItemGroup>
+            <GetFileHash Files="$([MSBuild]::Escape($(_DssHarnessSettingsPath)))" Condition="'$(_DssHarnessSettingsPath)' != '' and $([System.IO.File]::Exists('$(_DssHarnessSettingsPath)'))" ContinueOnError="true">
+              <Output TaskParameter="Hash" PropertyName="_DssHarnessSettingsHash" />
+            </GetFileHash>
+            <GetFileHash Files="$([MSBuild]::Escape($(_DssHarnessConfig)))" Condition="'$(_DssHarnessConfig)' != '' and $([System.IO.File]::Exists('$(_DssHarnessConfig)'))" ContinueOnError="true">
+              <Output TaskParameter="Hash" PropertyName="_DssHarnessConfigHash" />
+            </GetFileHash>
+            <GetFileHash Files="@(_DssHarnessNamedThere)" Condition="'@(_DssHarnessNamedThere)' != ''" ContinueOnError="true">
+              <Output TaskParameter="Items" ItemName="_DssHarnessNamedHashed" />
+            </GetFileHash>
+            <PropertyGroup>
+              <_DssHarnessNamedSaid>@(_DssHarnessNamedHashed->'%(FileHash)%(Identity)', '|')</_DssHarnessNamedSaid>
             </PropertyGroup>
             <ItemGroup Condition="'$(_DssHarnessStarted)' == 'true'">
               <_DssHarnessSets Include="StartArguments"
                                Condition="'$(StartArguments)' != '' and '$(StartArguments)' != '$(_DssHarnessStartArgumentsGiven)' and $(RunArguments.Contains('$(StartArguments)'))" />
               <_DssHarnessSets Include="RunArguments"
-                               Condition="'$(_DssHarnessArgumentsChoose)' == 'true' and '$(_DssHarnessRunArgumentsGiven)' == ''" />
+                               Condition="'$(_DssHarnessArguments.Trim())' != '' and '$(_DssHarnessRunArgumentsGiven)' == ''" />
             </ItemGroup>
-            <ItemGroup Condition="'$(_DssHarnessOnPlatform)' == 'true' and '$(_DssHarnessPlatformArgumentsChoose)' == 'true'">
+            <ItemGroup Condition="'$(_DssHarnessOnPlatform)' == 'true' and '$(TestingPlatformCommandLineArguments.Trim())' != ''">
               <_DssHarnessSets Include="TestingPlatformCommandLineArguments" Condition="'$(TestingPlatformCommandLineArguments)' != '$(_DssHarnessPlatformArgumentsGiven)'" />
               <_DssHarnessGives Include="TestingPlatformCommandLineArguments" Condition="'$(TestingPlatformCommandLineArguments)' == '$(_DssHarnessPlatformArgumentsGiven)'" />
             </ItemGroup>
@@ -197,9 +372,37 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessSets Include="VSTestTestCaseFilter" Condition="'$(VSTestTestCaseFilter)' != '$(_DssHarnessFilterGiven)'" />
               <_DssHarnessGives Include="VSTestTestCaseFilter" Condition="'$(VSTestTestCaseFilter)' == '$(_DssHarnessFilterGiven)'" />
             </ItemGroup>
-            <ItemGroup Condition="'$(_DssHarnessStarted)' != 'true' and '$(_DssHarnessSettingsChoose)' == 'true'">
+            <ItemGroup Condition="'$(_DssHarnessStarted)' != 'true' and '$(VSTestCLIRunSettings.Trim())' != ''">
               <_DssHarnessSets Include="VSTestCLIRunSettings" Condition="'$(VSTestCLIRunSettings)' != '$(_DssHarnessSettingsGiven)'" />
               <_DssHarnessGives Include="VSTestCLIRunSettings" Condition="'$(VSTestCLIRunSettings)' == '$(_DssHarnessSettingsGiven)'" />
+            </ItemGroup>
+            <ItemGroup Condition="'$(_DssHarnessOnPlatform)' != 'true' and '$(VSTestSetting)' != ''">
+              <_DssHarnessSets Include="VSTestSetting" Condition="'$(VSTestSetting)' != '$(_DssHarnessSettingFileGiven)'" />
+              <_DssHarnessGives Include="VSTestSetting" Condition="'$(VSTestSetting)' == '$(_DssHarnessSettingFileGiven)'" />
+            </ItemGroup>
+            <ItemGroup Condition="'$(_DssHarnessOnPlatform)' != 'true' and '$(VSTestSetting)' == '' and '$(RunSettingsFilePath)' != ''">
+              <_DssHarnessSets Include="RunSettingsFilePath" Condition="'$(RunSettingsFilePath)' != '$(_DssHarnessRunSettingsFileGiven)'" />
+              <_DssHarnessGives Include="RunSettingsFilePath" Condition="'$(RunSettingsFilePath)' == '$(_DssHarnessRunSettingsFileGiven)'" />
+            </ItemGroup>
+            <ItemGroup Condition="'$(_DssHarnessConsole)' != '' and '$(_DssHarnessConsole)' != '$(_DssHarnessOwnConsole)'">
+              <_DssHarnessSets Include="VSTestConsolePath" Condition="'$(VSTestConsolePath)' != '$(_DssHarnessConsoleGiven)'" />
+              <_DssHarnessGives Include="VSTestConsolePath" Condition="'$(VSTestConsolePath)' == '$(_DssHarnessConsoleGiven)'" />
+            </ItemGroup>
+            <ItemGroup Condition="'$(_DssHarnessTaskAssembly)' != '' and '$(_DssHarnessTaskAssembly)' != '$(_DssHarnessOwnTaskAssembly)'">
+              <_DssHarnessSets Include="VSTestTaskAssemblyFile" Condition="'$(VSTestTaskAssemblyFile)' != '$(_DssHarnessTaskAssemblyGiven)'" />
+              <_DssHarnessGives Include="VSTestTaskAssemblyFile" Condition="'$(VSTestTaskAssemblyFile)' == '$(_DssHarnessTaskAssemblyGiven)'" />
+            </ItemGroup>
+            <ItemGroup Condition="'$(_DssHarnessTestTargets)' != '' and '$(_DssHarnessTestTargets)' != '$(_DssHarnessOwnTestTargets)'">
+              <_DssHarnessSets Include="VSTestTargets" Condition="'$(VSTestTargets)' != '$(_DssHarnessTestTargetsGiven)'" />
+              <_DssHarnessGives Include="VSTestTargets" Condition="'$(VSTestTargets)' == '$(_DssHarnessTestTargetsGiven)'" />
+            </ItemGroup>
+            <ItemGroup Condition="'$(_DssHarnessOnPlatform)' != 'true' and '$(_DssHarnessListsTests)' == 'true'">
+              <_DssHarnessSets Include="VSTestListTests" Condition="'$(VSTestListTests)' != '$(_DssHarnessListGiven)'" />
+              <_DssHarnessGives Include="VSTestListTests" Condition="'$(VSTestListTests)' == '$(_DssHarnessListGiven)'" />
+            </ItemGroup>
+            <ItemGroup Condition="'$(_DssHarnessOnPlatform)' == 'true' and '$(_DssHarnessStarted)' != 'true' and '$(TestingPlatformExecutablePath)' != ''">
+              <_DssHarnessSets Include="TestingPlatformExecutablePath" Condition="'$(TestingPlatformExecutablePath)' != '$(_DssHarnessExecutableGiven)'" />
+              <_DssHarnessGives Include="TestingPlatformExecutablePath" Condition="'$(TestingPlatformExecutablePath)' == '$(_DssHarnessExecutableGiven)'" />
             </ItemGroup>
           </Target>
 
@@ -225,6 +428,17 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessSaid Include="designer $([MSBuild]::Escape($(AppDesignerFolder)))" />
               <_DssHarnessSaid Include="sets $(_DssHarnessSetting)" />
               <_DssHarnessSaid Include="gives $(_DssHarnessGiving)" />
+              <_DssHarnessSaid Include="platform $(_DssHarnessOnPlatform)" />
+              <_DssHarnessSaid Include="settings $([MSBuild]::Escape($(_DssHarnessSettingsFile)))" />
+              <_DssHarnessSaid Include="hash $(_DssHarnessSettingsHash)" />
+              <_DssHarnessSaid Include="config $(_DssHarnessConfigHash)" />
+              <_DssHarnessSaid Include="variables $([MSBuild]::Escape($(_DssHarnessVariables)))" />
+              <_DssHarnessSaid Include="options $([MSBuild]::Escape($(_DssHarnessOptions)))" />
+              <_DssHarnessSaid Include="starts $([MSBuild]::Escape($(_DssHarnessStarts)))" />
+              <_DssHarnessSaid Include="runs $([MSBuild]::Escape($(_DssHarnessRunsWith)))" />
+              <_DssHarnessSaid Include="base $([MSBuild]::Escape($(_DssHarnessBase)))" />
+              <_DssHarnessSaid Include="named $([MSBuild]::Escape($(_DssHarnessNamedSaid)))" />
+              <_DssHarnessSaid Include="cli $([MSBuild]::Escape($(_DssHarnessCliSettings)$(_DssHarnessCliOptions)))" />
             </ItemGroup>
             <WriteLinesToFile File="$(_DssHarnessIn)$(_DssHarnessId).xml" Lines="$([MSBuild]::Escape($(CurrentSolutionConfigurationContents)))"
                               Condition="'$(_DssHarnessLists)' == 'true'" />
@@ -237,11 +451,22 @@ internal sealed partial class MSBuildWitness
 
         """;
 
+    /// <summary>
+    /// The targets file (<see cref="TargetsText"/>), made once, the first time it is asked for: it is made of the tables of
+    /// what can leave tests out, which are this class's own, so it is not made while they are still being set.
+    /// </summary>
+    private static readonly Lazy<string> Written = new(TargetsText);
+
+    /// <summary>The targets file, as <see cref="TargetsText"/> writes it.</summary>
+    internal static string Targets => Written.Value;
+
     private readonly IFileSystem _fileSystem;
     private readonly string _treeRoot;
     private readonly string _project;
     private readonly string _directory;
     private readonly string _buildDirectory;
+    private string? _startedIn;
+    private IReadOnlyList<MSBuildResponseFiles.Response>? _read;
 
     /// <summary>What MSBuild says of one project or solution built in one build directory.</summary>
     /// <param name="fileSystem">Holds what it says, never through a link: a leg's isolated work writes there too.</param>
@@ -311,8 +536,40 @@ internal sealed partial class MSBuildWitness
     public void BeginTests(string phase) => Ready(Path.Combine(_directory, TestedBelow(_project, phase)));
 
     /// <summary>
-    /// <paramref name="environment"/> with what has MSBuild import the targets file: beside what the variable that names it
-    /// named before, unless that was another leg's file of this one, whose words are none of this build's.
+    /// Reads, before the process is started, every response file MSBuild will read for <paramref name="arguments"/> started in
+    /// <paramref name="startedIn"/> (<see cref="MSBuildResponseFiles.Files"/>): what each held then is what <see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?})"/>
+    /// judges, for the tests are the work's own code and can rewrite them. Once for each process of a leg, before it starts;
+    /// where it was not, a response file that is there afterwards proves nothing.
+    /// </summary>
+    /// <param name="arguments">What the process is started with: an argument that starts with <c>@</c>, before any <c>--</c>, names a response file.</param>
+    /// <param name="startedIn">The directory it is started in, whole: where each file a response file or the arguments name is looked for.</param>
+    /// <param name="environment">The variables it is started with, over this process's own, for each <c>%NAME%</c> a response file says.</param>
+    public void Reading(IReadOnlyList<string> arguments, string startedIn, IReadOnlyDictionary<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentException.ThrowIfNullOrWhiteSpace(startedIn);
+        ArgumentNullException.ThrowIfNull(environment);
+
+        var read = MSBuildResponseFiles.Files(_fileSystem, _project, startedIn, arguments, Variable(ProcessRunner.Sees(environment)));
+
+        lock (_gate)
+        {
+            _startedIn = startedIn;
+            _read = read;
+
+            // And in the record its arguments were begun as (BeginTests), for the leg's processes each with a record of its own.
+            Readied(arguments, startedIn, read);
+        }
+    }
+
+    /// <summary>How a reader of response files is told a variable's value: by its name in any case, or <see langword="null"/> where it has none.</summary>
+    private static Func<string, string?> Variable(IDictionary<string, string?> environment)
+        => name => environment.TryGetValue(name, out var value) ? value : null;
+
+    /// <summary>
+    /// <paramref name="environment"/> with what has MSBuild import the targets file, and the note of the test targets the
+    /// SDK imports (<see cref="TestTargetsNote"/>): each beside what the variable that names it named before, unless that
+    /// was another leg's file of this one, whose words are none of this build's.
     /// </summary>
     /// <param name="environment">The environment a process starts with, over this one's own.</param>
     /// <param name="legsBuilds">Every directory a leg of the tree is built in, for a build to leave out; none for tests, which compile nothing.</param>
@@ -323,15 +580,18 @@ internal sealed partial class MSBuildWitness
 
         var saying = new Dictionary<string, string?>(environment, StringComparer.OrdinalIgnoreCase);
 
-        // In any case, as MSBuild reads a variable as a property.
-        var named = ProcessRunner.Sees(environment).FirstOrDefault(pair => string.Equals(pair.Key, Imports, StringComparison.OrdinalIgnoreCase)).Value;
-
-        if (named is { Length: > 0 } && !IsTargets(named))
+        foreach (var hook in Hooks)
         {
-            saying[ImportsToo] = named;
-        }
+            // In any case, as MSBuild reads a variable as a property.
+            var named = ProcessRunner.Sees(environment).FirstOrDefault(pair => string.Equals(pair.Key, hook.Variable, StringComparison.OrdinalIgnoreCase)).Value;
 
-        saying[Imports] = Path.Combine(_directory, TargetsName);
+            if (named is { Length: > 0 } && !IsTargets(named, hook.Name))
+            {
+                saying[hook.Before] = named;
+            }
+
+            saying[hook.Variable] = Path.Combine(_directory, hook.Name);
+        }
 
         // Each directory whole, by its full path, as a leg's holds nothing of the repository's own. A path with a wildcard
         // within it leaves nothing out of what a project takes by itself.
@@ -374,16 +634,21 @@ internal sealed partial class MSBuildWitness
     /// - it ran something else, or not all of it, or nothing says either, or what that build made is not the leg's alone -
     /// as a sentence that follows another; or <see langword="null"/> where it ran every test project that build made and
     /// nothing else. One run of the leg's tests; the leg's processes each with a record of its own are
-    /// <see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyList{string}, bool)"/>.
+    /// <see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>.
     /// </summary>
     /// <param name="phase">The test phase.</param>
     /// <param name="arguments">What <c>dotnet test</c> was started with, whose <c>--framework</c> leaves the rest out.</param>
-    public string? Unproved(string phase, IReadOnlyList<string> arguments)
+    /// <param name="environment">
+    /// The environment <c>dotnet test</c> was started with, over this process's own, before the variable that names the
+    /// targets file joined it: a variable there can leave tests out too.
+    /// </param>
+    public string? Unproved(string phase, IReadOnlyList<string> arguments, IReadOnlyDictionary<string, string?> environment)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(phase);
         ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(environment);
 
-        return Unproved([new Started(TestedBelow(_project, phase), [arguments])], arguments, new HashSet<string>(StringComparer.Ordinal), everyShardRan: true);
+        return Unproved([new Started(TestedBelow(_project, phase), [new Begun(arguments, _startedIn, _read)])], arguments, environment, new HashSet<string>(StringComparer.Ordinal), everyShardRan: true);
     }
 
     private static string Unread(Exception why) => $"what MSBuild said of its build and its tests could not be read: {why.Message.TrimEnd('.')}";
@@ -662,29 +927,41 @@ internal sealed partial class MSBuildWitness
             .Where(_fileSystem.FileExists);
 
     /// <summary>
-    /// Whether <paramref name="arguments"/> can be what gives MSBuild <paramref name="property"/> on its command line: by its
-    /// name, by a response file they name, or by what <c>dotnet test</c> gives it as that property - its filter, or what
-    /// stands after <c>--</c>, where nothing else says one. What else is on that command line is what a response file says
-    /// that MSBuild reads by itself, and nothing in the leg's args says that.
+    /// Whether <paramref name="arguments"/> can be what gives MSBuild <paramref name="property"/> on its command line, or a
+    /// test application the variable of that name: by its name, or by what <c>dotnet test</c> gives it as that property - its
+    /// filter, its settings file, or what stands after <c>--</c>, where nothing else says one. A response file is no
+    /// argument of itself: what one says is read as MSBuild reads it (<see cref="MSBuildResponseFiles.Files"/>), and a
+    /// property one gives is the leg's only where the arguments typed give it too, which win over a response file's.
     /// </summary>
     private static bool CanGive(IReadOnlyList<string> arguments, string property)
     {
         var own = arguments.TakeWhile(argument => argument != "--").ToList();
+        var typed = own.Where(argument => !argument.StartsWith('@')).ToList();
 
-        return (property == "VSTestCLIRunSettings" && own.Count < arguments.Count)
-            || own.Any(argument => argument.StartsWith('@')
-                || argument.Contains(property, StringComparison.OrdinalIgnoreCase)
-                || (property == "VSTestTestCaseFilter" && (argument == FilterOption || HoldsValueOf(FilterOption, argument))));
+        return (property == CommandLineSettingsProperty && own.Count < arguments.Count)
+            || typed.Any(argument => argument.Contains(property, StringComparison.OrdinalIgnoreCase)
+                || (property == "VSTestTestCaseFilter" && (argument == FilterOption || HoldsValueOf(FilterOption, argument)))
+                || (property == SettingsProperty && SettingsOptions.Any(option => argument == option || HoldsValueOf(option, argument)))
+                || (property == ListProperty && ListOptions.Contains(argument, StringComparer.Ordinal)));
     }
+
+    /// <summary>The options of <c>dotnet test</c> that name the run settings file, which it gives VSTest as <see cref="SettingsProperty"/>.</summary>
+    private static readonly string[] SettingsOptions = ["--settings", "-s"];
+
+    /// <summary>The property that has VSTest list the tests in place of running them, which <see cref="ListOptions"/> set.</summary>
+    private const string ListProperty = "VSTestListTests";
+
+    /// <summary>The options of <c>dotnet test</c> that list the tests in place of running them, on VSTest.</summary>
+    private static readonly string[] ListOptions = ["--list-tests", "-t"];
 
     /// <summary>The option of <c>dotnet test</c> that gives its tests a filter, on VSTest.</summary>
     private const string FilterOption = "--filter";
 
     private static bool IsHeard(string project) => Heard.Contains(Path.GetExtension(project), StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Whether <paramref name="path"/> is a targets file of this one's, wherever it is.</summary>
-    private static bool IsTargets(string path)
-        => Path.GetFileName(path) == TargetsName && Path.GetFileName(Path.GetDirectoryName(path)) == DirectoryName;
+    /// <summary>Whether <paramref name="path"/> is a file of this one's that is called <paramref name="name"/>, wherever it is.</summary>
+    private static bool IsTargets(string path, string name)
+        => Path.GetFileName(path) == name && Path.GetFileName(Path.GetDirectoryName(path)) == DirectoryName;
 
     /// <summary>
     /// Where a build of <paramref name="project"/> says what it made, below <see cref="DirectoryName"/>: each project's
@@ -698,24 +975,27 @@ internal sealed partial class MSBuildWitness
 
     private static string Key(string project) => FileContentHash.Of(Encoding.UTF8.GetBytes(project))[..16];
 
-    /// <summary>Has <paramref name="directory"/> there and empty, and the targets file beside it as it is now.</summary>
+    /// <summary>Has <paramref name="directory"/> there and empty, and each file of this one's beside it as it is now.</summary>
     private void Ready(string directory)
     {
         UnfollowedFiles.DeleteDirectory(_fileSystem, _treeRoot, directory);
         UnfollowedFiles.CreateDirectory(_fileSystem, _treeRoot, directory);
 
-        var targets = Path.Combine(_directory, TargetsName);
-
-        if (!Holds())
+        foreach (var (_, _, name, text) in Hooks)
         {
-            UnfollowedFiles.Write(_fileSystem, _treeRoot, targets, stream => stream.Write(Encoding.UTF8.GetBytes(Targets)));
+            var file = Path.Combine(_directory, name);
+
+            if (!Holds(file, text))
+            {
+                UnfollowedFiles.Write(_fileSystem, _treeRoot, file, stream => stream.Write(Encoding.UTF8.GetBytes(text)));
+            }
         }
 
-        bool Holds()
+        bool Holds(string file, string text)
         {
             try
             {
-                return TextOf(targets) == Targets;
+                return TextOf(file) == text;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -733,6 +1013,13 @@ internal sealed partial class MSBuildWitness
     }
 
     private IReadOnlyList<Said> Read(string directory) => [.. FilesIn(directory, ".txt").Select(file => Said.Parse(TextOf(file), _buildDirectory))];
+
+    /// <summary>Each project and framework whose test target <c>dotnet test</c> entered, as <paramref name="directory"/> says.</summary>
+    private IReadOnlyList<(string Project, string Framework)> Entered(string directory)
+        => [.. FilesIn(directory, ".entered").Select(file => Said.ParseEntered(TextOf(file), _buildDirectory))];
+
+    /// <summary>How many characters the SHA-256 hash MSBuild writes of a file is, in hexadecimal.</summary>
+    private const int HashLength = 64;
 
     private IReadOnlyList<string> FilesIn(string directory, string extension)
         => _fileSystem.DirectoryExists(directory)
@@ -752,6 +1039,29 @@ internal sealed partial class MSBuildWitness
     /// <param name="Designer">The directory it keeps its settings in, as its project says it; empty where it says none.</param>
     /// <param name="Sets">The properties that can leave some of its tests out, and that MSBuild's command line does not give.</param>
     /// <param name="Gives">The properties that can, and that it does.</param>
+    /// <param name="OnPlatform">Whether its tests run on Microsoft.Testing.Platform, rather than on VSTest.</param>
+    /// <param name="Settings">The run settings file VSTest is given, as it is given it; empty where it is given none.</param>
+    /// <param name="SettingsHash">What that file held as <c>dotnet test</c> was about to run it, hashed; empty where it was not there.</param>
+    /// <param name="ConfigurationHash">
+    /// What its test application's configuration file held then, hashed; empty where it was not there, or the tests do not run
+    /// on Microsoft.Testing.Platform.
+    /// </param>
+    /// <param name="Variables">The names of the variables a project gives its test application; never what one holds.</param>
+    /// <param name="Options">
+    /// What a project gives its test application of Microsoft.Testing.Platform in TestingPlatformCommandLineArguments: each
+    /// option by its name, each file one names by its path, and each other value as <c>_</c>; <c>!</c> where it cannot be
+    /// told so (<see cref="PlainArguments"/>).
+    /// </param>
+    /// <param name="Starting">What it gives it in StartArguments, so.</param>
+    /// <param name="Runs">What else <c>dotnet test</c> starts it with, of RunArguments, so.</param>
+    /// <param name="Base">The directory a file those name by a path that is not whole is read from; empty where that is not known.</param>
+    /// <param name="Hashed">Each file those name that was there, whole, with what it held as the tests were about to run, hashed.</param>
+    /// <param name="CommandLineSettings">
+    /// What VSTest is given on its command line as run settings, each setting by what it names and its value as <c>_</c> or
+    /// as the form of it that says whether it leaves tests out, a <c>;</c> between two, and one that names nothing as
+    /// <c>_</c>; and, where the platform's own task starts the test application, what it gives it of the same property, said
+    /// as the arguments a test application is started with are; <c>!</c> where they cannot be told apart.
+    /// </param>
     private sealed record Said(
         bool Tests,
         string Framework,
@@ -762,7 +1072,18 @@ internal sealed partial class MSBuildWitness
         bool Named,
         string Designer,
         IReadOnlyList<string> Sets,
-        IReadOnlyList<string> Gives)
+        IReadOnlyList<string> Gives,
+        bool OnPlatform,
+        string Settings,
+        string SettingsHash,
+        string ConfigurationHash,
+        IReadOnlyList<string> Variables,
+        string Options,
+        string Starting,
+        string Runs,
+        string Base,
+        IReadOnlyList<(string Hash, string File)> Hashed,
+        string CommandLineSettings)
     {
         /// <summary>What it makes, whole: what its build comes to, and its compiler's own files.</summary>
         public IEnumerable<string> Made => new[] { Path, Objects }.Where(place => place.Length > 0);
@@ -788,7 +1109,13 @@ internal sealed partial class MSBuildWitness
         /// </exception>
         public static Said Parse(string text, string buildDirectory)
         {
-            var (said, whole) = Lines(text, buildDirectory, ["tests", "framework", "project", "path", "objects", "command", "names", "designer", "sets", "gives"]);
+            var (said, whole) = Lines(
+                text,
+                buildDirectory,
+                [
+                    "tests", "framework", "project", "path", "objects", "command", "names", "designer", "sets", "gives", "platform",
+                    "settings", "hash", "config", "variables", "options", "starts", "runs", "base", "named", "cli",
+                ]);
 
             return new Said(
                 said["tests"] == "true",
@@ -802,7 +1129,38 @@ internal sealed partial class MSBuildWitness
                 string.Equals(said["names"], "true", StringComparison.OrdinalIgnoreCase),
                 said["designer"].Replace('\\', '/'),
                 said["sets"].Split(' ', StringSplitOptions.RemoveEmptyEntries),
-                said["gives"].Split(' ', StringSplitOptions.RemoveEmptyEntries));
+                said["gives"].Split(' ', StringSplitOptions.RemoveEmptyEntries),
+                said["platform"] == "true",
+
+                // As VSTest is given it, which reads a name that is not whole from the project's directory.
+                said["settings"],
+                said["hash"],
+                said["config"],
+                said["variables"].Split(' ', StringSplitOptions.RemoveEmptyEntries),
+                said["options"],
+                said["starts"],
+                said["runs"],
+                said["base"],
+
+                // A hash and then a path, MSBuild's own, which no path that a property can name holds.
+                [.. said["named"].Split('|', StringSplitOptions.RemoveEmptyEntries)
+                    .Where(entry => entry.Length > HashLength)
+                    .Select(entry => (entry[..HashLength], entry[HashLength..]))],
+                said["cli"]);
+        }
+
+        /// <summary>
+        /// The project and the framework <paramref name="text"/> says <c>dotnet test</c> entered the target of, which runs its
+        /// tests by the SDK's test task, or by the platform's, where it is their own.
+        /// </summary>
+        /// <param name="text">What it says, which a leg's isolated work can have written.</param>
+        /// <param name="buildDirectory">The leg's build directory, whole.</param>
+        /// <exception cref="IOException">It does not say all of it, or says what names nothing.</exception>
+        public static (string Project, string Framework) ParseEntered(string text, string buildDirectory)
+        {
+            var (said, whole) = Lines(text, buildDirectory, ["project", "framework"]);
+
+            return (whole("project"), said["framework"]);
         }
 
         /// <summary>What <paramref name="text"/> says, as a project's build began: which project it is, and what it makes.</summary>
@@ -813,7 +1171,9 @@ internal sealed partial class MSBuildWitness
         {
             var (_, whole) = Lines(text, buildDirectory, ["project", "path", "objects"]);
 
-            return new Said(false, string.Empty, whole("project"), whole("path"), whole("objects"), string.Empty, false, string.Empty, [], []);
+            return new Said(
+                false, string.Empty, whole("project"), whole("path"), whole("objects"), string.Empty, false, string.Empty, [], [], false, string.Empty,
+                string.Empty, string.Empty, [], string.Empty, string.Empty, string.Empty, string.Empty, [], string.Empty);
         }
 
         /// <summary>

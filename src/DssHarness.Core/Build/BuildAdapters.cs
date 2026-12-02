@@ -876,7 +876,8 @@ public sealed class DotnetAdapter : IBuildAdapter
 
     /// <inheritdoc/>
     /// <remarks>
-    /// The arguments that choose the build, the environment, and the response files MSBuild reads unasked. MSBuild compares
+    /// The arguments that choose the build, the environment, and the response files MSBuild reads - those it reads unasked
+    /// and those the command line names, by one walk (<see cref="MSBuildResponseFiles.Files"/>). MSBuild compares
     /// the times of files and little else: a property it was given before leaves what it made as it is. Not which project
     /// is built, nor where: projects that share a directory and are built alike go on from each other's builds.
     /// </remarks>
@@ -894,17 +895,35 @@ public sealed class DotnetAdapter : IBuildAdapter
 
         var overlay = request.Variant.Overlay(config, request.Project);
         var given = BuildAdapters.EnvironmentGiven(overlay, request, sees, Variables, named);
+        var command = CommandLine(config, request, request.BuildDirectory, overlay);
 
         given[BuildAdapters.ArgumentsGiven] = string.Join('\n', Choosing(config, request.Variant, overlay));
 
         foreach (var (file, says) in MSBuildResponseFiles.Given(
-            fileSystem, Built(request.TreeRoot, request.Project), request.TreeRoot, name => sees.TryGetValue(name, out var value) ? value : null))
+            fileSystem, Built(request.TreeRoot, request.Project), request.TreeRoot, command, name => sees.TryGetValue(name, out var value) ? value : null))
         {
             given[file] = says;
         }
 
         return given;
     }
+
+    /// <summary>
+    /// The arguments the build is given, in their order: what it builds, where each variant keeps its own output, and what
+    /// chooses the variant (<see cref="Choosing(HarnessConfig, VariantKey, VariantOverlay)"/>). The one owner of them, for
+    /// the process and for what a build's record keeps; the response files it names are read by the same walk as the two
+    /// MSBuild reads unasked.
+    /// </summary>
+    private string[] CommandLine(HarnessConfig config, BuildRequest request, string buildDirectory, VariantOverlay overlay)
+        => [
+            "build",
+            Built(request.TreeRoot, request.Project),
+
+            // Each variant keeps its own output, so two legs never overwrite one another's
+            // assemblies while both are being tested.
+            BuiltIn(buildDirectory),
+            .. Choosing(config, request.Variant, overlay),
+        ];
 
     /// <inheritdoc/>
     /// <remarks>
@@ -1008,16 +1027,7 @@ public sealed class DotnetAdapter : IBuildAdapter
             Leg = request.Leg,
             Phase = BuildAdapters.BuildPhase,
             FileName = Program,
-            Arguments =
-            [
-                "build",
-                Built(request.TreeRoot, request.Project),
-
-                // Each variant keeps its own output, so two legs never overwrite one another's
-                // assemblies while both are being tested.
-                BuiltIn(buildDirectory),
-                .. Choosing(config, request.Variant, overlay),
-            ],
+            Arguments = CommandLine(config, request, buildDirectory, overlay),
             WorkingDirectory = request.TreeRoot,
             Environment = environment,
             LogFile = BuildAdapters.LogFor(request, BuildAdapters.BuildPhase),

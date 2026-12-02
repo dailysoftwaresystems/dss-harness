@@ -1671,6 +1671,55 @@ public sealed partial class TestServiceTests
         Assert.Equal(named && !hung, result.Verdict.Detail!.Contains($"dotnet test ran nothing of {Output(temp, "U.dll")}, which the leg's build made", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// What MSBuild said dotnet test ran is held to the environment it was started in too, the leg's build's or the
+    /// invocation's: a variable there that can have tests of Microsoft.Testing.Platform pass that failed leaves them
+    /// unwitnessed, naming it and never what it holds.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AVariableTheTestsStartWith_IsHeldToo(bool ofTheBuild)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        temp.WriteFile(Fixture, "fixture");
+
+        var tested = Says(temp, factory, made: ["T.dll"]);
+        var runner = new ScriptedRunner(
+            () =>
+            {
+                MSBuildWords.Say(tested, Path.GetFullPath("/tree/App.csproj"), Output(temp, "T.dll"), platform: "true");
+
+                return Task.CompletedTask;
+            },
+            0,
+            "tests passed");
+        var ignoring = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["TESTINGPLATFORM_EXITCODE_IGNORE"] = "2" };
+        var invocation = new TestInvocation
+        {
+            Runner = "dotnet",
+            Args = ["test", "{buildProject}", "--no-build", "{buildArgs}"],
+            Env = ofTheBuild ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : ignoring,
+            SuccessPattern = "tests passed",
+        };
+
+        var result = await Service(factory, runner).RunAsync(
+            Config(),
+            Request(temp, invocation) with { Build = ofTheBuild ? Built with { Environment = ignoring } : Built },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (
+                LegVerdict.Unwitnessed,
+                "its tests passed, and prove nothing of this leg: dotnet test gives its tests the value of "
+                    + "TESTINGPLATFORM_EXITCODE_IGNORE, which can leave tests out or pass tests that failed, and the leg's args "
+                    + "do not say it: a project, a file it imports or that stands beside the tests, a variable or a response "
+                    + "file does; remove it there, and say it with the leg's args"),
+            (result.Verdict.Verdict, result.Verdict.Detail));
+    }
+
     /// <summary>What the leg's build is given, where it has one its tests are to run on.</summary>
     private static Core.Execution.LegBuild Built { get; } = new(
         "/tree/App.slnx",

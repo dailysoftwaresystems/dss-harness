@@ -1,5 +1,3 @@
-using System.Text;
-
 namespace DssHarness.Core.FileSystem;
 
 /// <summary>
@@ -52,10 +50,12 @@ public sealed record FileStanding(long Length, DateTime? Written, DateTime? Crea
 
         if (info.Exists ? LeadsElsewhere(info) : IsLinkToAnything(info))
         {
-            // As long as what it says, as the system has it: the runtime gives no length of one that leads to a directory.
-            var length = IsLinkToAnything(info) ? Encoding.UTF8.GetByteCount(info.LinkTarget!) : info.Length;
+            // On Linux and macOS as long as what it says, byte for byte as the system has it: the runtime gives no length of
+            // one that leads to a directory, and reads what one says as UTF-8, which on Linux it need not be. Gone since it
+            // was looked at, it is no file there.
+            long? length = OperatingSystem.IsWindows() ? info.Length : UnixFiles.LinkBytesOf(info.FullName)?.LongLength;
 
-            return new FileStanding(length, info.LastWriteTimeUtc, info.CreationTimeUtc) { Link = true };
+            return length is { } said ? new FileStanding(said, info.LastWriteTimeUtc, info.CreationTimeUtc) { Link = true } : null;
         }
 
         return info.Exists ? new FileStanding(info.Length, info.LastWriteTimeUtc, info.CreationTimeUtc) : null;

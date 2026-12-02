@@ -1,6 +1,8 @@
 using System.Runtime.Versioning;
 using DssHarness.Core.Agents.Isolation;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Processes;
+using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
 
@@ -119,6 +121,27 @@ public sealed class HiddenPlacesTests
     }
 
     /// <summary>
+    /// A link whose target this process may not read leads where nothing can be told, though the system can still follow it:
+    /// what is through it is hidden, from the link on as it is spelt, and the link itself is there as itself. The system's
+    /// refusal is stood in for by the double, as no link on disk can be made that this process may not read where it may read
+    /// all beside it.
+    /// </summary>
+    [Fact]
+    public void ALinkThatCannotBeRead_LeadsWhereNothingIsTold()
+    {
+        using var temp = new TempDirectory();
+        var way = temp.Combine("way");
+
+        temp.WriteFile(Path.Combine("secrets", "key.env"), "key");
+        TestLinks.DirectoryLink(way, temp.Combine("secrets"));
+
+        var places = new HiddenPlaces(new Named(path => path, unreadable: way), [new IsolatedPath(temp.Combine("secrets"), Directory: true)]);
+
+        Assert.Equal((temp.Combine("way", "key.env"), true), Led(places, temp.Combine("way", "key.env")));
+        Assert.Equal((way, false), Led(places, way, itself: true));
+    }
+
+    /// <summary>
     /// Where a path leads is worked out a name at a time, through each link on the way but not at its end where it is asked
     /// about itself; and from a hidden place on as it is spelt, whatever is there: a link in it is never followed.
     /// </summary>
@@ -136,7 +159,7 @@ public sealed class HiddenPlacesTests
         TestLinks.DirectoryLink(temp.Combine("aside"), temp.Combine("plain"));
 
         (string Path, bool Hidden) Of(bool itself, params string[] names)
-            => hidden.Of(temp.Combine(names), itself, new object()) is var place ? (place.Path, place.Hidden) : default;
+            => hidden.Of(temp.Combine(names), itself) is var place ? (place.Path, place.Hidden) : default;
 
         Assert.Equal((temp.Combine("secrets", "key.env"), true), Of(false, "secrets", "key.env"));
         Assert.Equal((temp.Combine("secrets", "key.env"), true), Of(false, "way", "key.env"));
@@ -150,46 +173,40 @@ public sealed class HiddenPlacesTests
     }
 
     /// <summary>
-    /// Where a link leads is worked out once for as long as nothing on the way can have changed, and again after that; and
-    /// links that lead round to each other are told, and never followed for ever.
+    /// Where a link leads is worked out again each time a path is asked about, though nothing has run since: what isolated
+    /// work leaves running, and another leg's work, put a link on the way whenever they like. Links that lead round to each
+    /// other are told, and never followed for ever.
     /// </summary>
     [Fact]
-    public void WhereALinkLeads_IsWorkedOutOnce_UntilItCanHaveChanged()
+    public void WhereALinkLeads_IsWorkedOutAgain_EachTimeAPathIsAskedAbout()
     {
         using var temp = new TempDirectory();
         var hidden = new HiddenPlaces(new HarnessFactory().FileSystem, [new IsolatedPath(temp.Combine("secrets"), Directory: true)]);
-        var since = new object();
 
         Directory.CreateDirectory(temp.Combine("secrets"));
         Directory.CreateDirectory(temp.Combine("way"));
-        Assert.False(hidden.Of(temp.Combine("way", "key.env"), itself: false, since).Hidden);
+        Assert.Equal((temp.Combine("way", "key.env"), false), Led(hidden, temp.Combine("way", "key.env")));
 
         Directory.Delete(temp.Combine("way"));
         TestLinks.DirectoryLink(temp.Combine("way"), temp.Combine("secrets"));
-        Assert.False(hidden.Of(temp.Combine("way", "key.env"), itself: false, since).Hidden);
-        Assert.True(hidden.Of(temp.Combine("way", "key.env"), itself: false, new object()).Hidden);
+        Assert.Equal((temp.Combine("secrets", "key.env"), true), Led(hidden, temp.Combine("way", "key.env")));
 
         // As where a link that was followed leads is.
-        since = new object();
         Directory.CreateDirectory(temp.Combine("plain"));
         TestLinks.DirectoryLink(temp.Combine("aside"), temp.Combine("plain"));
-        Assert.Equal(temp.Combine("plain", "x"), hidden.Of(temp.Combine("aside", "x"), itself: false, since).Path);
+        Assert.Equal((temp.Combine("plain", "x"), false), Led(hidden, temp.Combine("aside", "x")));
 
         TestLinks.RemoveDirectoryLink(temp.Combine("aside"));
         TestLinks.DirectoryLink(temp.Combine("aside"), temp.Combine("secrets"));
-
-        var kept = hidden.Of(temp.Combine("aside", "x"), itself: false, since);
-
-        Assert.Equal((temp.Combine("plain", "x"), false), (kept.Path, kept.Hidden));
-        Assert.True(hidden.Of(temp.Combine("aside", "x"), itself: false, new object()).Hidden);
+        Assert.Equal((temp.Combine("secrets", "x"), true), Led(hidden, temp.Combine("aside", "x")));
 
         TestLinks.OrSkip(() =>
         {
             Directory.CreateSymbolicLink(temp.Combine("a"), temp.Combine("b"));
             Directory.CreateSymbolicLink(temp.Combine("b"), temp.Combine("a"));
         });
-        Assert.Contains("form a cycle", Assert.Throws<IOException>(() => hidden.Of(temp.Combine("a", "x"), itself: false, new object())).Message, StringComparison.Ordinal);
-        Assert.False(hidden.Of(temp.Combine("a"), itself: true, new object()).Hidden);
+        Assert.Contains("form a cycle", Assert.Throws<IOException>(() => hidden.Of(temp.Combine("a", "x"), itself: false)).Message, StringComparison.Ordinal);
+        Assert.False(hidden.Of(temp.Combine("a"), itself: true).Hidden);
     }
 
     /// <summary>
@@ -235,24 +252,138 @@ public sealed class HiddenPlacesTests
     }
 
     /// <summary>
-    /// What a path ends at is asked about each time, as many are and few twice, and each directory on the way once, for as
-    /// long as nothing can have changed.
+    /// What a path ends at, and each directory on the way to it, is asked about each time the path is: nothing that was
+    /// asked before stands for what is there now.
     /// </summary>
     [Fact]
-    public void WhatAPathEndsAt_IsAskedAboutEachTime_AndADirectoryOnTheWayOnce()
+    public void WhatAPathEndsAt_AndEachDirectoryOnTheWay_AreAskedAboutEachTime()
     {
         using var temp = new TempDirectory();
         var named = new Named(path => path);
         var places = new HiddenPlaces(named, [new IsolatedPath(temp.Combine("secrets"), Directory: true)]);
-        var since = new object();
         var file = temp.WriteFile(Path.Combine("src", "app.cpp"), "app");
 
         foreach (var _ in new[] { 1, 2 })
         {
-            Assert.False(places.Of(file, itself: false, since).Hidden);
+            Assert.False(places.Of(file, itself: false).Hidden);
         }
 
-        Assert.Equal((2, 1), (named.Asked.Count(path => path == file), named.Asked.Count(path => path == temp.Combine("src"))));
+        Assert.Equal((2, 2), (named.Asked.Count(path => path == file), named.Asked.Count(path => path == temp.Combine("src"))));
+    }
+
+    /// <summary>
+    /// A path is walked once for each question, each name of it opened once, in the directory held before it: what it costs
+    /// grows as the path does, however deep it is.
+    /// </summary>
+    [Fact]
+    public void EachNameOfAPath_IsOpenedOnce_ForEachQuestion()
+    {
+        using var temp = new TempDirectory();
+        var named = new Named(path => path);
+        var places = new HiddenPlaces(named, [new IsolatedPath(temp.Combine("secrets"), Directory: true)]);
+        string[] names = [.. Enumerable.Range(0, 40).Select(one => "d" + one)];
+        var file = temp.WriteFile(Path.Combine([.. names, "file.txt"]), "file");
+
+        Assert.False(places.Of(file, itself: false).Hidden);
+
+        var below = named.Asked.Where(path => path.StartsWith(temp.Path + Path.DirectorySeparatorChar, StringComparison.Ordinal)).ToList();
+
+        Assert.Equal(names.Length + 1, below.Count);
+        Assert.Equal(below.Count, below.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    /// <summary>
+    /// A link met again in one walk, through others that lead through it, is followed once: links that each lead through the
+    /// one before twice are read once each, where following each again would read the first as many times as they double.
+    /// Windows takes a <c>..</c> out of what a link says before it follows it, so no walk there meets one link twice
+    /// (<see cref="EachNameOfAPath_IsOpenedOnce_ForEachQuestion"/>).
+    /// </summary>
+    [Fact]
+    public void ALinkMetAgainInOneWalk_IsFollowedOnce()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows takes a .. out of what a link says, so no walk meets a link twice; see the test of names opened once.");
+
+        using var temp = new TempDirectory();
+        var named = new Named(path => path);
+        var places = new HiddenPlaces(named, [new IsolatedPath(temp.Combine("secrets"), Directory: true)]);
+        const int Links = 12;
+
+        Directory.CreateDirectory(temp.Combine("d"));
+        Directory.CreateSymbolicLink(temp.Combine("l0"), "d");
+
+        for (var link = 1; link <= Links; link++)
+        {
+            Directory.CreateSymbolicLink(temp.Combine("l" + link), $"l{link - 1}/../l{link - 1}");
+        }
+
+        Assert.Equal((temp.Combine("d", "x"), false), Led(places, temp.Combine("l" + Links, "x")));
+        Assert.Equal(Links + 1, named.Links.Count);
+    }
+
+    /// <summary>
+    /// A name that Windows keeps before another and takes for another where it ends a path - one ending in a space - is
+    /// hidden, and nothing is asked of what is there: asked by itself, Windows takes the space off and opens the link of the
+    /// name without it, which leads where nothing judged, to another machine or a device. A name that Windows changes before
+    /// another too is followed as the name it makes of it. On Linux and macOS every name is as it is spelt
+    /// (<see cref="AFileByItsNumber_IsHidden_AndAColonIsNoStream_OnLinuxAndMacOs"/>).
+    /// </summary>
+    [Fact]
+    public void ANameTheSystemTakesForAnother_IsHidden_AndNothingIsAskedOfIt()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows takes a dot or a space off the end of a name; see the test of names on Linux and macOS.");
+
+        using var temp = new TempDirectory();
+        var opened = new List<string>();
+        var named = new Named(path =>
+        {
+            opened.Add(path);
+            return path;
+        });
+        var places = new HiddenPlaces(named, [new IsolatedPath(temp.Combine("secrets"), Directory: true)]);
+
+        Directory.CreateDirectory(temp.Combine("plain"));
+        TestLinks.Junction(temp.Combine("a"), temp.Combine("plain"));
+
+        Assert.Equal((temp.Combine("a ", "key.env"), true), Led(places, temp.Combine("a ", "key.env")));
+
+        foreach (var spelt in new[] { "a. ", "a..", "a.", "a", "a  " })
+        {
+            // As Windows itself makes the path whole: a name it leaves before another as it is spelt is hidden, and one it
+            // makes the link's own name is followed.
+            var whole = Path.GetFullPath(temp.Combine(spelt, "key.env"));
+            var kept = Path.GetFileName(Path.GetDirectoryName(whole))!;
+
+            Assert.Equal(kept == "a" ? (temp.Combine("plain", "key.env"), false) : (whole, true), Led(places, temp.Combine(spelt, "key.env")));
+        }
+
+        Assert.DoesNotContain(named.Asked.Concat(named.Files).Concat(opened), path => path.EndsWith(' ') || path.EndsWith('.'));
+    }
+
+    /// <summary>
+    /// On macOS a place on the data volume is below that volume's own name and what holds it - <c>/System/Volumes/Data</c>,
+    /// <c>/System/Volumes</c> and <c>/System</c> - as it is below its own name's parents: a directory that a link leads to
+    /// there keeps the places in it out of every list, and nothing else does. Windows names no such volume
+    /// (<see cref="APlace_IsTheSame_HoweverItIsSpelt"/>).
+    /// </summary>
+    [Fact]
+    public void TheDataVolume_AndWhatHoldsIt_HoldEachPlaceOnIt()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows names no data volume of macOS's; see the test of spellings on every system.");
+
+        using var temp = new TempDirectory();
+        var places = new HiddenPlaces(new HarnessFactory().FileSystem, [new IsolatedPath(temp.Combine("secrets"), Directory: true)]);
+
+        foreach (var holder in new[] { "/System/Volumes/Data", "/System/Volumes/Data/", "/System/Volumes", "/System", "/" })
+        {
+            Assert.True(places.AnyBelow(holder), holder);
+        }
+
+        foreach (var other in new[] { "/System/Volumes/Database", "/System/Library", "/Systems", temp.Combine("secrets") })
+        {
+            Assert.False(places.AnyBelow(other), other);
+        }
+
+        Assert.Null(places.Holding("/System/Volumes/Data"));
     }
 
     /// <summary>
@@ -317,23 +448,27 @@ public sealed class HiddenPlacesTests
     }
 
     /// <summary>
-    /// What is further down than the system looks up at once is hidden, as it can be a link that the system follows by a
-    /// shorter path: one to a hidden place is never told from one to another.
+    /// What is further down than the system looks up at once is walked a name at a time as any path is, each name in the
+    /// directory held before it: a link there to a hidden place is told from one to any other, and what it leads to is
+    /// the system's own path to it. Windows bounds no path it walks so (<see cref="WhereAPathLeads_IsToldAsFarAsAHiddenPlace"/>).
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
-    public void WhatIsTooFarDownToLookUp_IsHidden()
+    public void WhatIsTooFarDownToLookUpAtOnce_IsWalkedANameAtATime()
     {
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "Only Linux and macOS bound the path they look up at once.");
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Only Linux and macOS bound the path they look up at once; see the test of where a path leads.");
 
         using var temp = new TempDirectory();
         using var deep = new DeepLink(temp, temp.WriteFile(Path.Combine("secrets", "key.env"), "key"));
+        using var other = new TempDirectory();
+        using var plain = new DeepLink(other, other.WriteFile("plain.txt", "plain"));
         var places = new HiddenPlaces(new HarnessFactory().FileSystem, [new IsolatedPath(temp.Combine("secrets"), Directory: true)]);
 
         Assert.Equal("key", File.ReadAllText(deep.Link));
-        Assert.True(Led(places, deep.Link).Hidden);
+        Assert.Equal((temp.Combine("secrets", "key.env"), true), Led(places, deep.Link));
         Assert.True(Led(places, temp.Combine("near")).Hidden);
         Assert.False(Led(places, temp.Combine("half")).Hidden);
+        Assert.Equal((other.Combine("plain.txt"), false), Led(places, plain.Link));
     }
 
     /// <summary>
@@ -354,6 +489,31 @@ public sealed class HiddenPlacesTests
         var places = new HiddenPlaces(new HarnessFactory().FileSystem, [new IsolatedPath(temp.Combine("secrets"), Directory: true)]);
 
         Assert.Equal((temp.Combine("secrets", shortName), true), Led(places, temp.Combine("way", shortName)));
+    }
+
+    /// <summary>
+    /// A short name of a hidden directory is hidden: the directory a walk opens by it is told by the name the system gives
+    /// it, which is the hidden one's. macOS takes other spellings for a name too
+    /// (<see cref="IsolatedFilesTests.OnMacOs_WhatIsHidden_IsHiddenByEachNameThatTheSystemTakesForIt"/>).
+    /// </summary>
+    [Fact]
+    public void AShortNameOfAHiddenDirectory_IsHiddenByWhatTheSystemNamesIt()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows gives what is there a short name; see the test of macOS's spellings.");
+
+        using var temp = new TempDirectory();
+        var secrets = temp.Combine("secrets-named-long");
+
+        temp.WriteFile(Path.Combine("secrets-named-long", "key.env"), "key");
+
+        var shortName = Path.GetFileName(TestLinks.ShortOf(secrets) ?? string.Empty);
+
+        Assert.SkipUnless(shortName.Contains('~', StringComparison.Ordinal), "This volume makes no short names.");
+
+        var places = new HiddenPlaces(new HarnessFactory().FileSystem, [new IsolatedPath(secrets, Directory: true)]);
+
+        Assert.Equal((temp.Combine(shortName, "key.env"), true), Led(places, temp.Combine(shortName, "key.env")));
+        Assert.True(Led(places, temp.Combine(shortName)).Hidden);
     }
 
     /// <summary>
@@ -382,14 +542,90 @@ public sealed class HiddenPlacesTests
         using var temp = new TempDirectory();
         var fileSystem = new Answering();
 
-        Assert.Equal(held, new HiddenPlaces(fileSystem, []).Of(path, itself: true, new object()).Hidden);
+        Assert.Equal(held, new HiddenPlaces(fileSystem, []).Of(path, itself: true).Hidden);
         Assert.DoesNotContain(fileSystem.Asked, asked => asked.Contains("machine", StringComparison.Ordinal));
 
         // Nor one that the isolation's own places are on, where its name says so.
-        Assert.False(new HiddenPlaces(fileSystem, [], [@"\\machine.invalid\SHARE\tree"]).Of(@"\\machine.invalid\share", itself: true, new object()).Hidden);
-        Assert.True(new HiddenPlaces(fileSystem, [], [@"\\machine.invalid\SHARE\tree"]).Of(@"\\machine.invalid\other", itself: true, new object()).Hidden);
-        Assert.False(new HiddenPlaces(fileSystem, [], [@"\\machine.invalid\SHARE\tree"]).Of(@"\\?\UNC\machine.invalid\share", itself: true, new object()).Hidden);
-        Assert.False(new HiddenPlaces(fileSystem, [], [@"\\?\UNC\machine.invalid\SHARE\tree"]).Of(@"\\machine.invalid\share", itself: true, new object()).Hidden);
+        Assert.False(new HiddenPlaces(fileSystem, [], [@"\\machine.invalid\SHARE\tree"]).Of(@"\\machine.invalid\share", itself: true).Hidden);
+        Assert.True(new HiddenPlaces(fileSystem, [], [@"\\machine.invalid\SHARE\tree"]).Of(@"\\machine.invalid\other", itself: true).Hidden);
+        Assert.False(new HiddenPlaces(fileSystem, [], [@"\\machine.invalid\SHARE\tree"]).Of(@"\\?\UNC\machine.invalid\share", itself: true).Hidden);
+        Assert.False(new HiddenPlaces(fileSystem, [], [@"\\?\UNC\machine.invalid\SHARE\tree"]).Of(@"\\machine.invalid\share", itself: true).Hidden);
+    }
+
+    /// <summary>
+    /// On Windows a drive letter is another machine's unless its device is a disk's as Windows names one: a letter the user
+    /// mapped to a share, one behind a device the tool cannot tell, and one with no device. A path by it is hidden as it is
+    /// spelt, and its root is never held. The share a mapped one names is the machine's as its own name is, so the isolation's
+    /// own places on it are not beyond it by either spelling, and the letter's root is then asked for as any path's is. A
+    /// letter of a volume of this machine is no machine's. What the device is linked to is asked of a double, and a root but
+    /// the test's own volume is refused before anything is asked of it: no drive is mapped by a test, and no share is reached.
+    /// </summary>
+    [Fact]
+    public void ADriveLetter_IsAnotherMachines_UnlessItsDeviceIsADisks()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows links a drive letter to a device; see SpeltPathTests.ADriveLetter_IsAnotherMachines_UnlessItsDeviceIsADisks.");
+
+        using var temp = new TempDirectory();
+        var fileSystem = new Answering(home: Path.GetPathRoot(temp.Path)!);
+        string? Device(string letter)
+            => letter.Equals("Z:", StringComparison.OrdinalIgnoreCase) ? @"\Device\LanmanRedirector\;Z:0\machine.invalid\share"
+                : letter.Equals("Y:", StringComparison.OrdinalIgnoreCase) ? @"\Device\HarddiskVolume9"
+                : letter.Equals("W:", StringComparison.OrdinalIgnoreCase) ? @"\Device\VendorDisk\Volume0"
+                : null;
+
+        Assert.True(new HiddenPlaces(fileSystem, [], dosDevice: Device).Of(@"Z:\Users\me\notes.txt", itself: true).Hidden);
+        Assert.True(new HiddenPlaces(fileSystem, [], dosDevice: Device).Of("Z:notes.txt", itself: true).Hidden);
+
+        // A device the tool cannot tell, and a letter with none: another machine's too, by what each is called.
+        Assert.True(new HiddenPlaces(fileSystem, [], dosDevice: Device).Of(@"W:\a.txt", itself: true).Hidden);
+        Assert.True(new HiddenPlaces(fileSystem, [], dosDevice: Device).Of(@"Q:\a.txt", itself: true).Hidden);
+        Assert.Empty(fileSystem.Asked);
+
+        // The isolation's own share, by the letter or by the share's own name: not beyond it, and the letter's root asked for as any path's is.
+        Assert.False(new HiddenPlaces(fileSystem, [], [@"Z:\tree"], dosDevice: Device).Of(@"Z:\tree\a.txt", itself: true).Hidden);
+        Assert.Equal([@"Z:\"], fileSystem.Asked);
+        fileSystem.Asked.Clear();
+
+        Assert.False(new HiddenPlaces(fileSystem, [], [@"\\machine.invalid\SHARE\tree"], dosDevice: Device).Of(@"Z:\tree\a.txt", itself: true).Hidden);
+        Assert.Equal([@"Z:\"], fileSystem.Asked);
+        fileSystem.Asked.Clear();
+
+        // The share's root itself, as the runtime spells it, is the same share.
+        Assert.False(new HiddenPlaces(fileSystem, [], [@"\\machine.invalid\share\"], dosDevice: Device).Of(@"Z:\tree\a.txt", itself: true).Hidden);
+        Assert.Equal([@"Z:\"], fileSystem.Asked);
+        fileSystem.Asked.Clear();
+
+        // Another share of that machine is beyond it, and its root never held.
+        Assert.True(new HiddenPlaces(fileSystem, [], [@"Z:\tree"], dosDevice: Device).Of(@"\\machine.invalid\other\a.txt", itself: true).Hidden);
+        Assert.Empty(fileSystem.Asked);
+
+        // A letter of a volume of this machine is no machine's: followed, its root asked for.
+        Assert.False(new HiddenPlaces(fileSystem, [], [@"Z:\tree"], dosDevice: Device).Of(@"Y:\a.txt", itself: true).Hidden);
+        Assert.Equal([@"Y:\"], fileSystem.Asked);
+    }
+
+    /// <summary>
+    /// On Linux a path under <c>/proc</c> or <c>/sys</c> is a device's, as a share of another machine is on Windows: hidden
+    /// as it is spelt, and no root held for it - not this process's own environment, nor another's, is ever reached by a name
+    /// the work wrote. <c>/dev</c> is not: its <c>null</c> is followed as any path is. No root is held by the test: one asked
+    /// for is refused and recorded.
+    /// </summary>
+    [Fact]
+    public void OnLinux_APathUnderProcOrSys_IsADevices_AndIsFollowedNowhere()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux mounts /proc and /sys; see SpeltPathTests.OnLinux_TheKernelFileSystems_AreADevices.");
+
+        var fileSystem = new Refusing();
+
+        Assert.True(new HiddenPlaces(fileSystem, []).Of("/proc/1/environ", itself: true).Hidden);
+        Assert.True(new HiddenPlaces(fileSystem, []).Of("/proc/self/fd/0", itself: true).Hidden);
+        Assert.True(new HiddenPlaces(fileSystem, []).Of("/proc", itself: true).Hidden);
+        Assert.True(new HiddenPlaces(fileSystem, []).Of("/sys/kernel/vmcoreinfo", itself: true).Hidden);
+        Assert.Empty(fileSystem.Asked);
+
+        Assert.False(new HiddenPlaces(fileSystem, []).Of("/dev/null", itself: true).Hidden);
+        Assert.False(new HiddenPlaces(fileSystem, []).Of("/procraft/x", itself: true).Hidden);
+        Assert.Equal(["/", "/"], fileSystem.Asked);
     }
 
     /// <summary>
@@ -415,14 +651,15 @@ public sealed class HiddenPlacesTests
             {
                 var places = new HiddenPlaces(fileSystem, [new IsolatedPath(temp.Combine(hidden), Directory: true)]);
 
-                Assert.Equal(held, places.Of(temp.Combine("way", "key.env"), itself: false, new object()).Hidden);
-                Assert.Equal(held, places.Of(temp.Combine("way"), itself: true, new object()).Hidden);
+                Assert.Equal(held, places.Of(temp.Combine("way", "key.env"), itself: false).Hidden);
+                Assert.Equal(held, places.Of(temp.Combine("way"), itself: true).Hidden);
             }
 
             // A place in it that is not there is told by what the system names what it is in.
             Assert.True(Led(new HiddenPlaces(fileSystem, [new IsolatedPath(temp.Combine("secrets", "gone"), Directory: true)]), temp.Combine("way", "gone", "x")).Hidden);
 
-            var unnamed = new Named(path => path == temp.Combine("way") ? throw new IOException(path) : fileSystem.FinalPathAt(path));
+            // Held by its number, a volume the system does not name.
+            var unnamed = new Named(path => path.StartsWith(@"\\?\Volume", StringComparison.OrdinalIgnoreCase) ? throw new IOException(path) : fileSystem.FinalPathAt(path));
 
             Assert.Equal((temp.Combine("way", "key.env"), true), Led(new HiddenPlaces(unnamed, [new IsolatedPath(temp.Combine("others"), Directory: true)]), temp.Combine("way", "key.env")));
 
@@ -441,53 +678,118 @@ public sealed class HiddenPlacesTests
 
     /// <summary>Where <paramref name="path"/> leads, and whether that is hidden, as of now.</summary>
     private static (string Path, bool Hidden) Led(HiddenPlaces places, string path, bool itself = false)
-        => places.Of(path, itself, new object()) is var place ? (place.Path, place.Hidden) : default;
+        => places.Of(path, itself) is var place ? (place.Path, place.Hidden) : default;
 
-    /// <summary>A file system that names what is at a path as the test says, and which paths were asked about.</summary>
-    private sealed class Named(Func<string, string> name) : PassThroughFileSystem(new HarnessFactory().FileSystem)
+    /// <summary>
+    /// A file system that names what is at a path as the test says - what a walk holds, by the path it reached it by, and a
+    /// place by its path - and which paths a walk passed through, or named as files; and whose link at one path of the
+    /// test's choice is one this process may not read the target of.
+    /// </summary>
+    private sealed class Named : HeldThrough
     {
-        /// <summary>Each path that was asked about, for a directory or a file.</summary>
-        public List<string> Asked { get; } = [];
+        private readonly Func<string, string> _name;
+        private readonly Naming _native;
 
-        /// <summary>Each that was asked about for a file.</summary>
-        public List<string> Files { get; } = [];
+        /// <summary>Makes one that names each path as <paramref name="name"/> says, with one link whose target cannot be read.</summary>
+        /// <param name="name">How each is named, by the path it was reached by.</param>
+        /// <param name="unreadable">The link whose target cannot be read; none where null.</param>
+        public Named(Func<string, string> name, string? unreadable = null)
+            : this(name, new Naming(name, unreadable))
+        {
+        }
+
+        private Named(Func<string, string> name, Naming native)
+            : base(new HarnessFactory().FileSystem, native)
+        {
+            _name = name;
+            _native = native;
+        }
+
+        /// <summary>Each path a walk opened to pass through, a directory or what stood there instead.</summary>
+        public List<string> Asked => _native.Asked;
+
+        /// <summary>Each a walk named as a file.</summary>
+        public List<string> Files => _native.Files;
+
+        /// <summary>Each link a walk read.</summary>
+        public List<string> Links => _native.Links;
 
         /// <summary>A path whose links cannot be followed.</summary>
         public string? Unfollowed { get; set; }
 
-        public override bool DirectoryExists(string path)
-        {
-            Asked.Add(path);
-
-            return base.DirectoryExists(path);
-        }
-
-        public override bool FileExists(string path)
-        {
-            Files.Add(path);
-
-            return base.FileExists(path);
-        }
-
-        public override string FinalPathAt(string path) => name(path);
+        public override string FinalPathAt(string path) => _name(path);
 
         public override string ResolveLinks(string path) => path == Unfollowed ? throw new IOException(path) : base.ResolveLinks(path);
     }
 
-    /// <summary>A file system that says nothing of another machine, and which paths it was asked of.</summary>
-    private sealed class Answering() : PassThroughFileSystem(new HarnessFactory().FileSystem)
+    /// <summary>
+    /// This system's way of acting on held directories, but that it names what it holds as the test says, by the path it reached
+    /// it by; and that the link at <paramref name="unreadable"/> is one whose target this process may not read.
+    /// </summary>
+    /// <param name="name">How each is named, by the path it was reached by.</param>
+    /// <param name="unreadable">The link whose target cannot be read; none where null.</param>
+    private sealed class Naming(Func<string, string> name, string? unreadable = null) : PassThroughNative
     {
         public List<string> Asked { get; } = [];
 
-        public override bool DirectoryExists(string path) => Told(path) && base.DirectoryExists(path);
+        public List<string> Files { get; } = [];
 
-        public override bool FileExists(string path) => Told(path) && base.FileExists(path);
+        public List<string> Links { get; } = [];
 
-        private bool Told(string path)
+        public override LinkTarget? LinkAt(SafeFileHandle parent, string entry, string path)
+        {
+            Links.Add(path);
+
+            return path == unreadable ? throw new UnauthorizedAccessException(path) : base.LinkAt(parent, entry, path);
+        }
+
+        public override HeldOpen OpenToPass(SafeFileHandle parent, string entry, string path)
         {
             Asked.Add(path);
 
-            return !path.StartsWith(@"\\", StringComparison.Ordinal);
+            return base.OpenToPass(parent, entry, path);
+        }
+
+        public override string NameAt(SafeFileHandle parent, string entry, string path)
+        {
+            Files.Add(path);
+
+            return name(path);
+        }
+
+        public override string FinalPathOf(SafeFileHandle handle, string path) => name(path);
+    }
+
+    /// <summary>A file system that holds no root - so that none of what a test names is ever reached - and says which it was asked to hold.</summary>
+    private sealed class Refusing() : PassThroughFileSystem(new HarnessFactory().FileSystem)
+    {
+        public List<string> Asked { get; } = [];
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            Asked.Add(anchor);
+
+            throw new IOException(anchor);
+        }
+    }
+
+    /// <summary>
+    /// A file system that asks nothing of another machine, and which places it was asked to hold: a share's root by its
+    /// name, and - where <paramref name="home"/> is given - every root but that one, a letter's among them, which no test
+    /// maps and none may reach.
+    /// </summary>
+    /// <param name="home">The one root to hold, the test's own volume; null to hold each but a share's.</param>
+    private sealed class Answering(string? home = null) : PassThroughFileSystem(new HarnessFactory().FileSystem)
+    {
+        public List<string> Asked { get; } = [];
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            Asked.Add(anchor);
+
+            return anchor.StartsWith(@"\\", StringComparison.Ordinal) || (home is not null && !string.Equals(anchor, home, StringComparison.OrdinalIgnoreCase))
+                ? throw new IOException(anchor)
+                : base.Hold(anchor, directory, make, asked);
         }
     }
 }

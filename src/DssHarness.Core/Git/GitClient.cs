@@ -29,6 +29,10 @@ namespace DssHarness.Core.Git;
 /// The git directories of each tree an isolated agent works over, as git named them before its launch, which every git of
 /// this tool's in that tree's root is given; none where left out.
 /// </param>
+/// <param name="mirrors">
+/// The mirrors of the pinned trees, over which a question is asked instead of the tree (<see cref="GitMirrors"/>); the
+/// tool's own where left out.
+/// </param>
 public sealed partial class GitClient(
     IProcessRunner processRunner,
     IHarnessOutput output,
@@ -36,7 +40,8 @@ public sealed partial class GitClient(
     GitLocalVariables? localVariables = null,
     IFileSystem? fileSystem = null,
     IHostPlatform? platform = null,
-    GitDirectoryPins? pins = null) : IGitClient
+    GitDirectoryPins? pins = null,
+    GitMirrors? mirrors = null) : IGitClient
 {
     private const string GitExecutable = "git";
 
@@ -58,6 +63,7 @@ public sealed partial class GitClient(
     private readonly GitLocalVariables _localVariables = localVariables ?? new GitLocalVariables(processRunner);
     private readonly IFileSystem _fileSystem = fileSystem ?? new PhysicalFileSystem(filePermissions ?? FilePermissionsFactory.Create());
     private readonly PlatformId _system = (platform ?? new HostPlatform()).Current;
+    private readonly GitMirrors _mirrors = mirrors ?? new GitMirrors(fileSystem ?? new PhysicalFileSystem(filePermissions ?? FilePermissionsFactory.Create()));
 
     /// <summary>The version the git this client runs names itself by, once read (<see cref="InstalledVersionAsync"/>).</summary>
     private string? _installed;
@@ -2125,6 +2131,20 @@ public sealed partial class GitClient(
         arguments = GitOwnSettings.Arguments(arguments);
         GitOwnSettings.Apply(environment, _system, arguments, hooksRun: hooks is not null, directory, pins);
 
+        // A question over the tree of an isolated agent is asked over the mirror of it, never over the tree (GitMirrors): the
+        // mirror synced now, the copy of the index it keeps named for git, the tree's pinned git directories given wherever
+        // the question was asked in the tree, nothing of the tree's opened by git.
+        if (hooks is null && nested is null && GitMirrors.IsQuestion(arguments)
+            && await _mirrors.OverAsync(pins, directory, cancellationToken, (workTree, index) => RefreshAsync(workTree, index, cancellationToken)).ConfigureAwait(false) is { } over)
+        {
+            directory = over.Directory;
+            environment["GIT_DIR"] = over.GitDirectory;
+            environment["GIT_COMMON_DIR"] = over.CommonDirectory;
+            environment["GIT_WORK_TREE"] = over.WorkTree;
+            indexFile ??= over.IndexPath;
+            arguments = arguments.Contains("--no-optional-locks", StringComparer.Ordinal) ? arguments : ["--no-optional-locks", .. arguments];
+        }
+
         // An index of the tool's own is never one git leaves files unexamined in: under core.ignoreStat git marks each entry
         // it writes as unchanged, and every comparison made with it would then read an edited file as its entry's blob.
         if (indexFile is not null)
@@ -2182,6 +2202,26 @@ public sealed partial class GitClient(
             result.StandardOutput,
             result.StandardError,
             result.TimedOut);
+    }
+
+    /// <summary>
+    /// Refreshes the mirror's copy of the tree's index once, in place (<see cref="GitMirrors"/>): git's own refresh, over the
+    /// mirror's work tree, with the copy named - so each entry records how its file stands now that the link moved its
+    /// change time, and a question over the copy costs what one over the tree's own index did (measured: 14 ms a status).
+    /// git answers 1 where files stand modified, a tree's ordinary state; any other answer is said, and the question is asked
+    /// over the copy as it is, which costs the reading of every file again and changes no answer.
+    /// </summary>
+    /// <param name="workTree">The mirror's work tree, where git runs.</param>
+    /// <param name="index">The mirror's copy of the tree's index.</param>
+    /// <param name="cancellationToken">Ends the refresh.</param>
+    private async Task RefreshAsync(string workTree, string index, CancellationToken cancellationToken)
+    {
+        var refreshed = await RunCoreAsync(workTree, ["update-index", "-q", "--refresh"], echoOutput: false, indexFile: index, standardInput: null, cancellationToken).ConfigureAwait(false);
+
+        if (refreshed.ExitCode is not (0 or 1))
+        {
+            _output.Warn(GitExecutable, $"the mirror's copy of the index was not refreshed (git answered {refreshed.ExitCode}): {refreshed.StandardError.Split('\n')[0].Trim()}; the question is asked over it as it is");
+        }
     }
 
     /// <summary>Parses <c>git worktree list --porcelain</c>, whose first entry is the main worktree.</summary>

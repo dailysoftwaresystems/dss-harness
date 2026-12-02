@@ -411,11 +411,20 @@ public sealed class TestService(
             ? new MSBuildWitness(_fileSystem, request.TreeRoot, request.BuildDirectory, build.Project)
             : null;
 
+        // The leg's environment, whole: what the witness judges of, never a shard's, which sets the codes the tests pass over.
+        IReadOnlyDictionary<string, string?> environment = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, command.Environment);
+
         // One phase of the tests, started as every other is, with what has MSBuild say what dotnet test runs - into a record of
-        // this process's own, readied here before anything is started into it, so nothing an earlier run said is read.
+        // this process's own, readied here before anything is started into it, so nothing an earlier run said is read - and
+        // with the response files MSBuild will read for it read before it starts.
         PhaseRequest Starts(string named, TestCommand starting)
         {
             witness?.BeginTests(starting.Arguments);
+
+            var startedWith = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, starting.Environment);
+
+            // Per process, before it starts: what the response files MSBuild will read hold now is what the witness judges after.
+            witness?.Reading(starting.Arguments, working, startedWith);
 
             return new PhaseRequest
             {
@@ -431,7 +440,7 @@ public sealed class TestService(
                 LogFile = records.PhaseLog(named),
                 ProgramDirectories = request.ProgramDirectories,
                 WorkingDirectory = working,
-                Environment = Saying(TestInvocationResolver.EnvironmentFor(request.HostEnvironment, starting.Environment)),
+                Environment = Saying(startedWith),
                 SuccessPattern = invocation.SuccessPattern,
                 StallSeconds = config.Defaults.StallSeconds,
                 TimingPatterns = TimingPatterns(config, request),
@@ -507,10 +516,11 @@ public sealed class TestService(
             request.Unproved,
             witness is null ? null
                 : split is null
-                    ? witness.Unproved(request.PhaseName, command.Arguments)
+                    ? witness.Unproved(request.PhaseName, command.Arguments, environment)
                     : witness.Unproved(
                         request.PhaseName,
                         command.Arguments,
+                        environment,
                         shards: [.. shards.SelectMany(shard => shard.Processes).Select(process => ShardedTests.PhaseOf(request.PhaseName, process.Results)).Distinct(StringComparer.Ordinal)],
                         everyShardRan: split.Shard is null),
         ];

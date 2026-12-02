@@ -22,21 +22,41 @@ public static class PhaseIsolation
     /// <summary>The isolation the phases started here run inside; null where none is held.</summary>
     public static ProcessIsolation? Current => Ambient.Value?.Isolation;
 
-    /// <summary>The same, with what is to be forgotten once something has run inside it; null where none is held.</summary>
+    /// <summary>The same, as it was entered; null where none is held.</summary>
     internal static HeldIsolation? Held => Ambient.Value;
 
-    /// <summary>Holds <paramref name="isolation"/> for every phase started in this flow until the answer is disposed.</summary>
+    /// <summary>
+    /// Holds <paramref name="isolation"/> for every phase started in this flow until the answer is disposed. Not held where
+    /// a place of the isolation's own stands by a drive letter whose device this tool cannot tell: refused by name, before
+    /// any work is held over it (<see cref="IsolationNotHeldException"/>).
+    /// </summary>
     /// <param name="isolation">The isolation.</param>
+    /// <param name="dosDevice">What a drive letter's device is linked to (<see cref="SpeltPath.DosDeviceOf"/>); the system's own where left out, or what a test stands in for it.</param>
     /// <returns>What puts back the isolation held before.</returns>
-    public static IDisposable Enter(ProcessIsolation isolation)
+    /// <exception cref="IsolationNotHeldException">A place of the isolation's own is on a device that is neither a disk of this machine's nor a share's.</exception>
+    public static IDisposable Enter(ProcessIsolation isolation, Func<string, string?>? dosDevice = null)
     {
         ArgumentNullException.ThrowIfNull(isolation);
+
+        // A place of the isolation's own behind a drive letter whose device this tool cannot tell would be hidden as another
+        // machine's the whole while, and every path of the tool's own there would name nothing: refused here, by name.
+        if (SpeltPath.UntoldDrive(Own(isolation.Profile), dosDevice ?? SpeltPath.DosDeviceOf) is { } untold)
+        {
+            throw new IsolationNotHeldException(untold.Path, untold.Drive.Letter, untold.Drive.Device);
+        }
 
         return Set(new HeldIsolation(isolation));
     }
 
     /// <summary>
-    /// Holds <paramref name="held"/> as <see cref="Enter(ProcessIsolation)"/> holds one, or none where it is null: for what
+    /// The places the isolation calls its own: those whose writes it decides, those the child reads as they stand wherever the
+    /// mechanism gives it a place of its own in their stead, and its own temporary directory where it has one.
+    /// </summary>
+    private static IEnumerable<string?> Own(IsolationProfile profile)
+        => [.. profile.Writes.Select(write => (string?)write.Path), .. profile.Reads.Select(read => (string?)read), profile.Temp];
+
+    /// <summary>
+    /// Holds <paramref name="held"/> as <see cref="Enter(ProcessIsolation, Func{string, string?})"/> holds one, or none where it is null: for what
     /// is asked for a leg's work in another flow than the one that holds it, as of a watch that began there.
     /// </summary>
     /// <param name="held">What was held there.</param>
@@ -58,17 +78,8 @@ public static class PhaseIsolation
     /// <param name="runner">Runs it.</param>
     /// <param name="request">The program, where it names no isolation of its own.</param>
     /// <param name="cancellationToken">Ends it.</param>
-    internal static async Task<ProcessResult> RunAsync(IProcessRunner runner, ProcessRequest request, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await runner.RunAsync(request with { Isolation = request.Isolation ?? Current }, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            Held?.Ran();
-        }
-    }
+    internal static Task<ProcessResult> RunAsync(IProcessRunner runner, ProcessRequest request, CancellationToken cancellationToken)
+        => runner.RunAsync(request with { Isolation = request.Isolation ?? Current }, cancellationToken);
 
     private static Left Set(HeldIsolation? isolation)
     {
@@ -84,18 +95,13 @@ public static class PhaseIsolation
     }
 }
 
-/// <summary>An isolation that is held (<see cref="PhaseIsolation"/>), and since when what it lets its work write stands.</summary>
+/// <summary>
+/// An isolation that is held (<see cref="PhaseIsolation"/>): what the tool works out of its work's files is worked out anew
+/// each time it is asked, as what it lets that work write can change at any moment (<see cref="Agents.Isolation.HiddenPlaces.Of"/>).
+/// </summary>
 /// <param name="isolation">The isolation.</param>
 internal sealed class HeldIsolation(ProcessIsolation isolation)
 {
-    private object _since = new();
-
     /// <summary>The isolation.</summary>
     public ProcessIsolation Isolation { get; } = isolation;
-
-    /// <summary>The same for as long as nothing has run inside it: what was read of its work's files under another can be otherwise.</summary>
-    public object Since => Volatile.Read(ref _since);
-
-    /// <summary>Says that something ran inside it.</summary>
-    public void Ran() => Volatile.Write(ref _since, new object());
 }

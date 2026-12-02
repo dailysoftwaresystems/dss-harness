@@ -431,8 +431,8 @@ public sealed class InputWatch : IDisposable, IWatchSink
         ReportsEarlierWrites = reportsEarlierWrites;
         _fileSystem = fileSystem;
 
-        // Its own, as it says by itself when what it looked up can be otherwise: the work can write whenever it is asked.
-        _isolation = PhaseIsolation.Current is { } isolation ? new HeldIsolation(isolation) : null;
+        // The one it began under, which each look is asked under again, on whichever thread hears it.
+        _isolation = PhaseIsolation.Held;
         _heardElsewhere = heardElsewhere;
         _found = (found ?? [])
             .GroupBy(file => file.Path, comparer)
@@ -624,8 +624,6 @@ public sealed class InputWatch : IDisposable, IWatchSink
     /// </summary>
     private T Looked<T>(Func<T> look)
     {
-        _isolation?.Ran();
-
         using (PhaseIsolation.Enter(_isolation))
         {
             return look();

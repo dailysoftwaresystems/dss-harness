@@ -4,7 +4,8 @@ namespace DssHarness.Core.FileSystem;
 /// The one walk of the links along a path, a name at a time: each link replaced by where it leads, worked out once and
 /// kept, so one met again, through another that leads through it, is never followed twice. A link met while where it leads
 /// is still being worked out leads back to itself: the cycle the walk ends at. <see cref="LinkPaths.Resolve"/> is the walk
-/// as it is, and what hides places walks the same way, saying which it hides.
+/// as it is, by paths; what hides places walks by handles (<see cref="HeldLinkWalk"/>), taking what a path and a link say
+/// the same way (<see cref="Put"/>, <see cref="Cycle"/>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -23,8 +24,8 @@ namespace DssHarness.Core.FileSystem;
 /// </para>
 /// </remarks>
 /// <param name="known">
-/// Where each link and each directory met leads, by its path, kept for as long as none of them changes. With each one in it
-/// are the directories above where that leads.
+/// Where each link and each directory met leads, by its path, for one walk: so one met again on the way, through another link,
+/// is not asked about twice. With each one in it are the directories above where that leads.
 /// </param>
 internal class LinkWalk(IDictionary<string, LinkWalk.Place> known)
 {
@@ -95,7 +96,7 @@ internal class LinkWalk(IDictionary<string, LinkWalk.Place> known)
                 }
                 else if (!following.Add(step))
                 {
-                    throw new IOException($"The links along '{path}' lead back to '{step}', which is still being followed: they form a cycle.");
+                    throw Cycle(path, step);
                 }
                 else
                 {
@@ -161,7 +162,9 @@ internal class LinkWalk(IDictionary<string, LinkWalk.Place> known)
         {
             try
             {
-                var volume = OpenedFiles.FinalPathAt(step);
+                // Opened by the name its link was read by: asked for by a path that ends at it, Windows takes a dot or a space
+                // off the end of that name, and opens another entry, which can be a link that leads anywhere.
+                var volume = OpenedFiles.FinalPathAt(OperatingSystem.IsWindows() ? Win32Files.Extended(step) : step);
 
                 return new Place(volume, volume, Hidden: false);
             }
@@ -231,14 +234,32 @@ internal class LinkWalk(IDictionary<string, LinkWalk.Place> known)
         return place;
     }
 
-    private static void Put(string names, Stack<(string Name, string? Followed)> rest)
+    /// <summary>
+    /// Puts the names of <paramref name="names"/> before the rest of a walk, the first on top, each <c>.</c> left out: the one
+    /// way a walk of links takes what a path or a link says (<see cref="HeldLinkWalk"/> too).
+    /// </summary>
+    /// <param name="names">A path, or what a link says, without its root.</param>
+    /// <param name="rest">What is still to be walked.</param>
+    /// <returns>How many names were put.</returns>
+    internal static int Put(string names, Stack<(string Name, string? Followed)> rest)
     {
+        var put = 0;
+
         foreach (var name in names.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries).Reverse())
         {
             if (name != Here)
             {
                 rest.Push((name, null));
+                put++;
             }
         }
+
+        return put;
     }
+
+    /// <summary>What a walk of the links along <paramref name="path"/> raises where they lead back to <paramref name="step"/>, a link still being followed.</summary>
+    /// <param name="path">The path walked.</param>
+    /// <param name="step">The link met again.</param>
+    internal static IOException Cycle(string path, string step)
+        => new($"The links along '{path}' lead back to '{step}', which is still being followed: they form a cycle.");
 }

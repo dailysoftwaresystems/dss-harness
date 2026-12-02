@@ -330,8 +330,9 @@ public sealed class BuildServiceTests
     }
 
     /// <summary>
-    /// Where ninja says a leftover is an output no target of this build produces any more - the object of a
-    /// target renamed away - it is left out of the reserve's check, which a new worktree's build, starting from
+    /// Where ninja says a leftover is an output no target of this build produces any more, as one a configure run
+    /// outside this tool left behind after a target was renamed away - one of this tool's own has the build start
+    /// from clean instead - it is left out of the reserve's check, which a new worktree's build, starting from
     /// clean, never holds it for; noted rather than warned about, naming what removes it, and only where it is
     /// deeper than the reserve. A consumer's incremental builds warned about one such object every time.
     /// </summary>
@@ -395,6 +396,69 @@ public sealed class BuildServiceTests
         Assert.Equal(LegVerdict.Passed, (await service.BuildAsync(config, request, token)).Verdict.Verdict);
 
         return (factory.StandardError.ToString(), factory.StandardOutput.ToString());
+    }
+
+    /// <summary>
+    /// A CMake build goes on from an output that no rule of its manifest makes and was there as the build began, as one a
+    /// configure run outside this tool left behind: nothing says a rule ever made it, so what no rule makes any more after
+    /// a phase is not it (<see cref="WhatNoRuleMakesAnyMore_IsNotBuiltOn"/>), and it is neither started from clean for nor
+    /// removed, object or not. It stands, and the reserve's check leaves it out and notes it where ninja says it is dead.
+    /// So the note is reached by what was dead as the build began, and by nothing a phase of this tool leaves, which is
+    /// gone by then.
+    /// </summary>
+    [Theory]
+    [InlineData("obj/a-target-that-no-longer-exists/with-a-very-long-name-indeed-left-behind.cpp.obj")]
+    [InlineData("CMakeFiles/a-target-that-no-longer-exists/with-a-very-long-name-indeed-left-behind.cpp.o")]
+    public async Task AnOutputNoRuleOfTheManifestMakes_ACMakeBuildGoesOnFromIt_AndNotesItWhereNinjaSaysItIsDead(string dead)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var leftover = Path.GetFullPath(dead, request.BuildDirectory);
+        var phases = new ConfiguringRunner("GNU", "13.2.0") { Reads = [], Configuring = () => LeaveCache(request) };
+        var config = new HarnessConfig
+        {
+            Defaults = new HarnessDefaults { StallSeconds = 0 },
+            Worktrees = new WorktreeSettings { PathBudgetReserve = 70 },
+        };
+
+        var service = Service(
+            factory,
+            exitCode: 0,
+            phases: phases,
+            dependencies: new RecordingRunner(Compiled(request, "app.o", "src/app.cpp")),
+            deadOutputs: new RecordingRunner($"Cleaning...\nRemove {dead}\n1 files.\n"));
+
+        Assert.Equal(LegVerdict.Passed, (await service.BuildAsync(config, request, token)).Verdict.Verdict);
+        LeaveCache(request);
+        LeaveRules(request, "Ninja", ["gen/now.h"]);
+
+        // As a configure run outside this tool leaves it: there, and in no rule of the manifest as the next build begins.
+        Directory.CreateDirectory(Path.GetDirectoryName(leftover)!);
+        await File.WriteAllTextAsync(leftover, "stale\n", token);
+        File.SetLastWriteTimeUtc(leftover, DateTime.UtcNow.AddHours(-6));
+
+        factory.StandardError.GetStringBuilder().Clear();
+        factory.StandardOutput.GetStringBuilder().Clear();
+
+        var second = await service.BuildAsync(config, request, token);
+        var said = factory.StandardOutput.ToString() + factory.StandardError;
+
+        Assert.Equal((LegVerdict.Passed, (string?)null), (second.Verdict.Verdict, second.RebuiltFromClean));
+        Assert.Equal("stale\n", await File.ReadAllTextAsync(leftover, token));
+        Assert.DoesNotContain("rebuilding from clean", said, StringComparison.Ordinal);
+
+        // The reserve's warning is not given, which is looked for by its own words: the note names the reserve too.
+        Assert.DoesNotContain("the deepest path below this build directory is", said, StringComparison.Ordinal);
+        Assert.Contains(
+            $"{Leg}: 1 output(s) below this build directory are ones no target of this build produces any more, the deepest {dead.Length} characters long ('",
+            said,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"{Path.GetFileName(dead)}'), past the 70 worktrees.pathBudgetReserve declares; they were left out of that check, since a new "
+            + "worktree's build never holds them, and 'ninja -t cleandead' in this build directory removes them.",
+            said,
+            StringComparison.Ordinal);
     }
 
     [Fact]
@@ -2992,6 +3056,95 @@ public sealed class BuildServiceTests
     }
 
     /// <summary>
+    /// What a build below reads in the build directory, and that a phase changes, has it run again though none of what the step
+    /// that reads it made is there: a build below that has not run since the phase began is run again whatever it left, as
+    /// nothing else would have its tool look at the file, and its tool makes what is not there as it runs. Only where it ran in
+    /// that phase too is what it made of the file in doubt, and that only where it still stands. What is not there, with nothing
+    /// changed, has nothing run it.
+    /// </summary>
+    [Theory]
+    [InlineData("Unix Makefiles", "configure", 2)]
+    [InlineData("Ninja", "configure", 2)]
+    [InlineData("Unix Makefiles", "build", 3)]
+    [InlineData("Ninja", "build", 3)]
+    public async Task ABuildBelowThatHasNotRun_IsRunAgainWhereWhatItReadsHereChanged_ThoughWhatItMadeIsNotThere(string generator, string phase, int phasesRun)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var stamp = Path.GetFullPath("one-prefix/src/one-stamp/one-build", request.BuildDirectory);
+        var file = Path.GetFullPath("gen/config.h", request.BuildDirectory);
+        var made = Path.GetFullPath("one-prefix/src/one-build/out", request.BuildDirectory);
+        var dated = HoursFromNow(-9);
+        string? content = null;
+
+        void Write(string path, string text)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text);
+            File.SetLastWriteTimeUtc(path, dated = dated.AddSeconds(3));
+        }
+
+        void Running(string running)
+        {
+            if (running == phase && content is not null)
+            {
+                Write(file, content);
+            }
+
+            if (running == "build")
+            {
+                // As a build tool leaves what it has no more to make.
+                File.SetLastWriteTimeUtc(Path.Combine(request.BuildDirectory, "bin", "app"), HoursFromNow(-9).Date);
+
+                // It runs only where the harness has it, its stamp gone: as its tool then makes what is not there.
+                if (File.Exists(Path.Combine(request.BuildDirectory, "CMakeCache.txt")) && !File.Exists(stamp))
+                {
+                    Write(stamp, "built again");
+
+                    if (!File.Exists(made))
+                    {
+                        Write(made, "made again");
+                    }
+                }
+            }
+        }
+
+        var phases = new ConfiguringRunner("GNU", "13.2.0", building: () => Running("build")) { Reads = [], Configuring = () => Running("configure") };
+
+        async Task<(string? Clean, int Phases, bool Ran, bool Made)> BuildAsync()
+        {
+            var before = phases.Started.Count;
+
+            Write(stamp, "built");
+
+            var result = await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases));
+
+            return (result.RebuiltFromClean, phases.Started.Count - before, File.Exists(stamp) && File.ReadAllText(stamp) == "built again", File.Exists(made));
+        }
+
+        await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: phases));
+        LeaveCache(request, "Unix Makefiles");
+        LeaveProject(request, string.Empty, "one");
+        LeaveBuild(request, "one-prefix/src/one-build", generator, file, temp.Combine("none.txt"));
+        File.SetLastWriteTimeUtc(made, HoursFromNow(-99));
+        Write(file, "first");
+        Assert.Equal((null, 2, false, true), await BuildAsync());
+
+        // What the step made is gone, as a clean of part of the build directory leaves it, and nothing changed: nothing runs it.
+        File.Delete(made);
+        Assert.Equal((null, 2, false, false), await BuildAsync());
+
+        content = "second";
+        Assert.Equal((null, phasesRun, true, true), await BuildAsync());
+        Assert.Equal("made again", await File.ReadAllTextAsync(made, token));
+
+        // Made of the file now, and nothing changed: it is not run again.
+        content = null;
+        Assert.Equal((null, 2, false, true), await BuildAsync());
+    }
+
+    /// <summary>
     /// A file that a step of a build below writes as it runs, and that none of its rules makes, as a script writes a version
     /// header where it is to say otherwise, its tool looked at before it ran anything: what it made of that before, and that
     /// still stands, goes, and it runs again, though it is dated earlier, so no build passes on what it was; and once that is
@@ -3499,6 +3652,98 @@ public sealed class BuildServiceTests
         configuring = () => { };
         content = "third";
         Assert.Equal((null, 3, true), await BuildAsync());
+    }
+
+    /// <summary>
+    /// A file that no rule makes, as a header that is installed, written back as it was with the date it had by the build after
+    /// one that did not finish: what was made of it is made again. The one that did not finish can have made of what it wrote in
+    /// between, at that same date, so what the build before it said the file was says nothing here: only a build that ran all
+    /// its phases says what a file written again is.
+    /// </summary>
+    [Fact]
+    public async Task AFileWrittenBackAsItWas_AfterABuildThatDidNotFinish_HasWhatIsMadeOfItMadeAgain()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+        var installed = Path.Combine(request.BuildDirectory, "inst", "x.h");
+        var output = Path.Combine(request.BuildDirectory, "obj", "app.o");
+        var dated = HoursFromNow(-9);
+
+        // The header is written at one date whatever it holds, as a tool that keeps a file's date writes it: then only what it
+        // holds tells one writing of it from another.
+        var installedAt = HoursFromNow(-12);
+        string? content = null;
+        var compiles = false;
+        var exitCode = 0;
+
+        void Write(string path, string text, DateTime at)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text);
+            File.SetLastWriteTimeUtc(path, at);
+        }
+
+        void Configuring() => LeaveCache(request);
+
+        void Building()
+        {
+            if (content is not null)
+            {
+                Write(installed, content, installedAt);
+            }
+
+            if (compiles || (File.Exists(installed) && !File.Exists(output)))
+            {
+                Write(output, "made again", dated = dated.AddMinutes(1));
+            }
+        }
+
+        var phases = new ConfiguringRunner("GNU", "13.2.0", building: Building) { Reads = [], Configuring = Configuring };
+
+        async Task<(string? Clean, int Phases, bool Again)> BuildAsync()
+        {
+            var before = phases.Started.Count;
+
+            if (File.Exists(output))
+            {
+                Write(output, "made", dated = dated.AddMinutes(1));
+            }
+
+            var result = await BuildOnceAsync(
+                factory,
+                request,
+                token,
+                Service(
+                    factory,
+                    exitCode: 0,
+                    phases: exitCode == 0 ? phases : new ScriptedPhases(Configuring, Building, exitCode),
+                    dependencies: new RecordingRunner(Compiled(request, "app.o", "src/app.cpp") + $"    {installed.Replace('\\', '/')}\n")));
+
+            return (result.RebuiltFromClean, phases.Started.Count - before, File.Exists(output) && File.ReadAllText(output) == "made again");
+        }
+
+        await BuildAsync();
+        LeaveCache(request);
+        LeaveCompile(request, "Ninja", "app.o", "src/app.cpp", string.Empty, reads: installed);
+
+        Write(installed, "first", installedAt);
+        Assert.Equal((null, 2, false), await BuildAsync());
+
+        content = "second";
+        Assert.Equal((null, 3, true), await BuildAsync());
+        Assert.Contains(
+            $"{Leg}: making 1 output(s) again that a build tool can miss, 'obj/app.o' among them: "
+            + $"'build/{request.Variant.DirectoryName}/inst/x.h' is not as it was, which it may be made otherwise by",
+            factory.StandardOutput.ToString(),
+            StringComparison.Ordinal);
+
+        // What the one that did not finish made of what it wrote is not what the build before it said the file was.
+        (content, compiles, exitCode) = ("fourth", true, 1);
+        await BuildAsync();
+        (content, compiles, exitCode) = ("second", false, 0);
+        Assert.Equal((null, 3, true), await BuildAsync());
+        Assert.Equal((null, 2, false), await BuildAsync());
     }
 
     /// <summary>
@@ -5351,14 +5596,9 @@ public sealed class BuildServiceTests
         Assert.Equal(to is "outside" or "hidden" or "nothing" or "file", BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Links.ContainsKey("src/chosen"));
         Assert.Null(await RebuiltAsync());
 
-        if (to == "file")
-        {
-            File.Delete(link);
-        }
-        else
-        {
-            Directory.Delete(link);
-        }
+        // As a link, wherever it leads: asked of the file system, which on Unix answers "link" of one to nothing as well, where
+        // Directory.Delete looks the path up through the link and finds no directory behind it.
+        UnfollowedFiles.DeleteDirectory(factory.FileSystem, request.TreeRoot, link);
 
         Assert.Equal(expected, await RebuiltAsync());
         Assert.Null(await RebuiltAsync());
@@ -5732,7 +5972,7 @@ public sealed class BuildServiceTests
         var tool = tracked with { Project = new ProjectConfig { Name = "tool", Type = "dotnet", Path = "Tool.slnx", BuildOutputs = tracked.Project.BuildOutputs, RebuildableFormats = [".cpp"] } };
 
         string? UnprovedOf(BuildRequest of)
-            => new MSBuildWitness(factory.FileSystem, temp.Path, of.BuildDirectory, temp.Combine(of.Project.Path)).Unproved("test", []);
+            => new MSBuildWitness(factory.FileSystem, temp.Path, of.BuildDirectory, temp.Combine(of.Project.Path)).Unproved("test", [], new Dictionary<string, string?>());
 
         foreach (var request in new[] { app, tool, app, tool })
         {

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -64,6 +65,24 @@ internal static class TestLinks
     }
 
     /// <summary>
+    /// Renames <paramref name="from"/> to <paramref name="to"/> as Win32 does, each taken as it is spelt: a
+    /// <paramref name="to"/> in Windows' own form (under <c>\\?\</c>) keeps a name the runtime's own move refuses, as one
+    /// ending in a space or a dot, which it reads as a root apart. Windows only, as such a name is.
+    /// </summary>
+    /// <param name="from">What is renamed, by its whole path.</param>
+    /// <param name="to">Its new name, by its whole path.</param>
+    public static void Renamed(string from, string to)
+    {
+        ArgumentNullException.ThrowIfNull(from);
+        ArgumentNullException.ThrowIfNull(to);
+
+        if (!MoveFileW(from, to))
+        {
+            throw new IOException($"'{from}' could not be renamed to '{to}': {new Win32Exception(Marshal.GetLastPInvokeError()).Message}");
+        }
+    }
+
+    /// <summary>
     /// <paramref name="path"/> by the number of the volume it is on, as Windows mounts one on a directory, for
     /// <see cref="Junction"/>: Windows only.
     /// </summary>
@@ -105,10 +124,165 @@ internal static class TestLinks
         return process.ExitCode == 0 && text.Length > 0 ? text : null;
     }
 
+    /// <summary>
+    /// Makes a symbolic link at <paramref name="link"/> that says <paramref name="target"/>, each by the bytes of a path,
+    /// which need not be UTF-8: Linux and macOS only, where a name is bytes. Whether it was made: a file system can refuse a
+    /// name that is no UTF-8, as macOS's does.
+    /// </summary>
+    /// <param name="target">What the link says.</param>
+    /// <param name="link">Where it goes.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static bool ByBytes(byte[] target, byte[] link)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(link);
+
+        return SymbolicLink([.. target, 0], [.. link, 0]) == 0;
+    }
+
+    /// <summary>Removes the link that <see cref="ByBytes"/> made at <paramref name="link"/>, by the bytes of its path.</summary>
+    /// <param name="link">Where it is.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static void RemoveByBytes(byte[] link)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+
+        Assert.True(Unlink([.. link, 0]) == 0, $"unlink failed: {Marshal.GetLastPInvokeError()}");
+    }
+
+    /// <summary>Removes the empty directory at <paramref name="path"/>, by the bytes of a path, which need not be UTF-8: Linux and macOS only, where a name is bytes.</summary>
+    /// <param name="path">Where it is.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static void RemoveDirectoryByBytes(byte[] path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        Assert.True(RemoveEmptyDirectory([.. path, 0]) == 0, $"rmdir failed: {Marshal.GetLastPInvokeError()}");
+    }
+
+    /// <summary>
+    /// Makes a file at <paramref name="path"/>, by the bytes of a path, which need not be UTF-8, holding
+    /// <paramref name="contents"/> where any is given and nothing where none is: Linux and macOS only, where a name is
+    /// bytes. Whether it was made: a file system can refuse a name that is no UTF-8, as macOS's does.
+    /// </summary>
+    /// <param name="path">Where it goes.</param>
+    /// <param name="contents">What it holds; nothing where left out.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static bool FileByBytes(byte[] path, byte[]? contents = null)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        // open for writing, made anew and only where nothing stands there: O_WRONLY, O_CREAT and O_EXCL as each system numbers them.
+        var made = OperatingSystem.IsMacOS() ? 0x01 | 0x200 | 0x800 : 0x01 | 0x40 | 0x80;
+        var opened = Open([.. path, 0], made, 0x1A4);
+
+        if (opened < 0)
+        {
+            return false;
+        }
+
+        if (contents is { } bytes)
+        {
+            Assert.True(WriteBytes(opened, bytes, (nuint)bytes.Length) == bytes.Length, $"write failed: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
+        }
+
+        _ = Close(opened);
+        return true;
+    }
+
+    /// <summary>
+    /// Makes a directory at <paramref name="path"/>, by the bytes of a path, which need not be UTF-8: Linux and macOS
+    /// only, where a name is bytes. Whether it was made: a file system can refuse a name that is no UTF-8, as macOS's does.
+    /// </summary>
+    /// <param name="path">Where it goes.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static bool DirectoryByBytes(byte[] path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return MakeDirectory([.. path, 0], 0x1FF) == 0;
+    }
+
+    /// <summary>
+    /// Whether something stands at <paramref name="path"/>, asked by the bytes of the path, which need not be UTF-8: Linux
+    /// and macOS only, where a name is bytes. Nothing of it is read: opened to read without waiting, as a pipe with no
+    /// writer would otherwise wait for ever, and closed at once.
+    /// </summary>
+    /// <param name="path">Where to look.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static bool ThereByBytes(byte[] path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        // O_RDONLY, with O_NONBLOCK as each system numbers it.
+        var opened = Open([.. path, 0], OperatingSystem.IsMacOS() ? 0x4 : 0x800, 0);
+
+        if (opened < 0)
+        {
+            return false;
+        }
+
+        _ = Close(opened);
+        return true;
+    }
+
+    /// <summary>
+    /// Makes a pipe at <paramref name="path"/>, as the work can by <c>mkfifo</c>: Linux and macOS only, where an open of one
+    /// with no writer waits for ever.
+    /// </summary>
+    /// <param name="path">Where it is made.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static void Fifo(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        if (MkFifo(path, 0x180) != 0)
+        {
+            throw new IOException($"mkfifo failed for '{path}': {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
+        }
+    }
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetVolumeNameForVolumeMountPointW(string mountPoint, StringBuilder volume, uint length);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool MoveFileW(string existing, string newName);
+
+    [DllImport("libc", EntryPoint = "symlink", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int SymbolicLink(byte[] target, byte[] link);
+
+    [DllImport("libc", EntryPoint = "unlink", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int Unlink(byte[] path);
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int Open(byte[] path, int flags, uint mode);
+
+    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int Close(int descriptor);
+
+    [DllImport("libc", EntryPoint = "write", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern nint WriteBytes(int descriptor, byte[] buffer, nuint count);
+
+    [DllImport("libc", EntryPoint = "mkdir", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int MakeDirectory(byte[] path, uint mode);
+
+    [DllImport("libc", EntryPoint = "rmdir", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int RemoveEmptyDirectory(byte[] path);
+
+    [DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int MkFifo([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint mode);
 
     /// <summary>
     /// Makes the links <paramref name="make"/> makes, or skips the test where this machine does not let this user make a

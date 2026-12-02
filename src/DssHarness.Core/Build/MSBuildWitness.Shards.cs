@@ -1,6 +1,7 @@
 using System.Xml;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
 
 namespace DssHarness.Core.Build;
 
@@ -11,8 +12,8 @@ namespace DssHarness.Core.Build;
 /// </summary>
 internal sealed partial class MSBuildWitness
 {
-    /// <summary>Each record of the leg's tests, by where it is below the witness's directory, with every argument list a process was started with into it, in the order they were.</summary>
-    private readonly Dictionary<string, List<IReadOnlyList<string>>> _started = new(StringComparer.Ordinal);
+    /// <summary>Each record of the leg's tests, by where it is below the witness's directory, with every process started into it, in the order they were.</summary>
+    private readonly Dictionary<string, List<Begun>> _started = new(StringComparer.Ordinal);
 
     private readonly Lock _gate = new();
 
@@ -22,8 +23,9 @@ internal sealed partial class MSBuildWitness
     /// <summary>
     /// Readies the record <paramref name="arguments"/> name with <see cref="TestedArgument(string, string)"/> - whatever an
     /// earlier run left in it is gone, so one that does not finish says nothing - before the first process started with them,
-    /// and keeps them as a list started into it (<see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyList{string}, bool)"/>).
-    /// Only where they name one of this project's records, and once for each: nothing else is ever removed.
+    /// and keeps them as a process begun into it (<see cref="Begun"/>, with what <see cref="Reading"/> then read for it:
+    /// <see cref="Readied"/>). Only where they name one of this project's records, and once for each: nothing else is ever
+    /// removed.
     /// </summary>
     /// <param name="arguments">What a process of the leg's tests is started with: the leg's args, which name the record.</param>
     public void BeginTests(IReadOnlyList<string> arguments)
@@ -37,14 +39,39 @@ internal sealed partial class MSBuildWitness
 
         lock (_gate)
         {
-            if (!_started.TryGetValue(record, out var lists))
+            if (!_started.TryGetValue(record, out var begun))
             {
                 Ready(Path.Combine(_directory, record));
 
-                _started[record] = lists = [];
+                _started[record] = begun = [];
             }
 
-            lists.Add(arguments);
+            begun.Add(new Begun(arguments, null, null));
+        }
+    }
+
+    /// <summary>
+    /// Keeps what <see cref="Reading"/> read before a process starts - where it starts, and its response files as they were
+    /// then - with the process its <paramref name="arguments"/> were begun as (<see cref="BeginTests(IReadOnlyList{string})"/>):
+    /// the same list, by reference, so two processes started beside each other are never confused. Under <see cref="_gate"/>,
+    /// as <paramref name="read"/> was found: called from <see cref="Reading"/> inside its lock. Where the arguments name none
+    /// of this project's records, nothing is kept: no record will be judged of them.
+    /// </summary>
+    /// <param name="arguments">What the process is started with, the very list <see cref="BeginTests(IReadOnlyList{string})"/> was given.</param>
+    /// <param name="startedIn">Where it is started, whole.</param>
+    /// <param name="read">Its response files, as they were before it started.</param>
+    private void Readied(IReadOnlyList<string> arguments, string startedIn, IReadOnlyList<MSBuildResponseFiles.Response> read)
+    {
+        if (RecordOf(arguments) is not { } record || !_started.TryGetValue(record, out var begun))
+        {
+            return;
+        }
+
+        var at = begun.FindLastIndex(one => ReferenceEquals(one.Arguments, arguments) && one.Read is null);
+
+        if (at >= 0)
+        {
+            begun[at] = begun[at] with { StartedIn = startedIn, Read = read };
         }
     }
 
@@ -65,20 +92,23 @@ internal sealed partial class MSBuildWitness
 
     /// <summary>
     /// Why what the processes of the leg's tests ran proves nothing of what the last build of the project made, each with its
-    /// own record (<see cref="BeginTests(IReadOnlyList{string})"/>): all that <see cref="Unproved(string, IReadOnlyList{string})"/>
+    /// own record (<see cref="BeginTests(IReadOnlyList{string})"/>): all that <see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?})"/>
     /// says of one run, of each of them; and over them together, that each of the listing, the whole command, and the shards
     /// together where every shard ran here (<paramref name="everyShardRan"/>: one shard of a <c>--shard</c> matrix covers
     /// nothing) ran every test project that build made and nothing else. What a shard's command line gives is the harness's
     /// own selection of its tests, and is never a property the leg's args do not say; what a project sets is, as of any run.
+    /// The witness judges the leg's <paramref name="environment"/>, never a shard's: a shard's sets the codes its tests pass over.
     /// </summary>
     /// <param name="phase">The leg's test phase, whose records are named after it.</param>
     /// <param name="arguments">The leg's own args, whose <c>--framework</c> leaves the rest out.</param>
+    /// <param name="environment">The environment the leg's tests are started with, over this process's own - the leg's, not a shard's.</param>
     /// <param name="shards">The records of the shards' processes, each by its phase (<see cref="Testing.Shards.ShardedTests.PhaseOf"/>).</param>
     /// <param name="everyShardRan">Whether every shard ran here.</param>
-    public string? Unproved(string phase, IReadOnlyList<string> arguments, IReadOnlyList<string> shards, bool everyShardRan)
+    public string? Unproved(string phase, IReadOnlyList<string> arguments, IReadOnlyDictionary<string, string?> environment, IReadOnlyList<string> shards, bool everyShardRan)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(phase);
         ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(environment);
         ArgumentNullException.ThrowIfNull(shards);
 
         List<Started> started;
@@ -90,8 +120,8 @@ internal sealed partial class MSBuildWitness
 
         // Where no process was started through this witness, the leg's tests are one run of its own phase.
         return started.Count == 0
-            ? Unproved(phase, arguments)
-            : Unproved(started, arguments, shards.Select(name => TestedBelow(_project, name)).ToHashSet(StringComparer.Ordinal), everyShardRan);
+            ? Unproved(phase, arguments, environment)
+            : Unproved(started, arguments, environment, shards.Select(name => TestedBelow(_project, name)).ToHashSet(StringComparer.Ordinal), everyShardRan);
     }
 
     /// <summary>
@@ -100,17 +130,18 @@ internal sealed partial class MSBuildWitness
     /// project the build made - the records that are no shard's each alone, and those that are shards' together where
     /// <paramref name="everyShardRan"/>.
     /// </summary>
-    /// <param name="runs">Each record of the leg's tests with every argument list a process was started with into it, in the order they were.</param>
+    /// <param name="runs">Each record of the leg's tests with every process started into it, in the order they were.</param>
     /// <param name="arguments">The leg's own args, whose <c>--framework</c> leaves the rest out.</param>
+    /// <param name="environment">The environment the leg's tests are started with, over this process's own - the leg's, not a shard's.</param>
     /// <param name="shards">The records of the shards' processes, by where they are below the witness's directory.</param>
     /// <param name="everyShardRan">Whether every shard ran here; one alone covers nothing.</param>
-    private string? Unproved(IReadOnlyList<Started> runs, IReadOnlyList<string> arguments, IReadOnlySet<string> shards, bool everyShardRan)
+    private string? Unproved(IReadOnlyList<Started> runs, IReadOnlyList<string> arguments, IReadOnlyDictionary<string, string?> environment, IReadOnlySet<string> shards, bool everyShardRan)
     {
         IReadOnlyList<Said> made;
         IReadOnlyList<(string Place, string Project)> makings;
         Func<string, bool> asked;
         IReadOnlyList<string> unheard;
-        List<(string Record, IReadOnlyList<Said> Said, IReadOnlyList<string> Profiles)> said;
+        List<(string Record, IReadOnlyList<Begun> Begun, IReadOnlyList<Said> Said, IReadOnlyList<(string Project, string Framework)> Entered, IReadOnlyList<string> Profiles)> said;
         var paths = PathCase.In(_fileSystem, _buildDirectory);
 
         try
@@ -128,12 +159,13 @@ internal sealed partial class MSBuildWitness
                 .. runs.Select(run =>
                 {
                     var told = Read(Path.Combine(_directory, run.Record));
+                    var entered = Entered(Path.Combine(_directory, run.Record));
 
-                    // A launch profile is not even looked for where every list started into the record refuses it: what is
+                    // A launch profile is not even looked for where every process started into the record refuses it: what is
                     // named from another machine is then asked nothing.
-                    var profiles = RunReadsProfiles(run.Lists) ? LaunchFilesOf(told).Distinct(paths).Order(paths).ToList() : [];
+                    var profiles = RunReadsProfiles(run.Begun) ? LaunchFilesOf(told).Distinct(paths).Order(paths).ToList() : [];
 
-                    return (run.Record, Said: told, Profiles: (IReadOnlyList<string>)profiles);
+                    return (run.Record, run.Begun, Said: told, Entered: entered, Profiles: (IReadOnlyList<string>)profiles);
                 }),
             ];
         }
@@ -155,7 +187,7 @@ internal sealed partial class MSBuildWitness
 
         for (var at = 0; at < runs.Count; at++)
         {
-            if (RanOtherwise(runs[at].Lists, said[at].Said, said[at].Profiles, shards.Contains(runs[at].Record), made, paths) is { } otherwise)
+            if (RanOtherwise(said[at].Begun, said[at].Said, said[at].Entered, said[at].Profiles, shards.Contains(runs[at].Record), made, paths, environment) is { } otherwise)
             {
                 return otherwise;
             }
@@ -178,28 +210,56 @@ internal sealed partial class MSBuildWitness
     }
 
     /// <summary>
-    /// Whether a run of the leg's tests reads a launch profile: one of its processes does where any list started into its
+    /// Whether a run of the leg's tests reads a launch profile: one of its processes does where any started into its
     /// record does not refuse it (<see cref="NoLaunchProfile"/>, before any <c>--</c>).
     /// </summary>
-    /// <param name="lists">Every argument list a process was started with into the record.</param>
-    private static bool RunReadsProfiles(IReadOnlyList<IReadOnlyList<string>> lists)
-        => lists.Any(list => !list.TakeWhile(argument => argument != "--").Contains(NoLaunchProfile, StringComparer.Ordinal));
+    /// <param name="begun">Every process started into the record.</param>
+    private static bool RunReadsProfiles(IReadOnlyList<Begun> begun)
+        => begun.Any(one => !one.Arguments.TakeWhile(argument => argument != "--").Contains(NoLaunchProfile, StringComparer.Ordinal));
 
     /// <summary>
     /// Why what <paramref name="tested"/> says of one run of the leg's tests proves nothing of <paramref name="made"/>: it
-    /// ran something the build did not make, started a program that is not the test project's own, was given a launch
-    /// profile's arguments, or a property that can leave tests out which the leg's args do not give - unless
-    /// <paramref name="shard"/> says the command line is a shard's, which gives the harness's own selection of its tests.
-    /// <see langword="null"/> where none of these.
+    /// entered a target that is no test task of the SDK's or of the platform's, ran something the build did not make, started a
+    /// program that is not the test project's own, was given a launch profile's arguments, or a property, an element or a
+    /// variable that can leave tests out or pass tests that failed, which the leg's args do not give - unless <paramref name="shard"/>
+    /// says the record is a shard's, whose command line gives the harness's own selection of its tests: its <c>Gives</c> is
+    /// never counted, and what the project <c>Sets</c> is its own, as of any run. What could not be read as it was when the
+    /// process began is said so too. <see langword="null"/> where none of these.
     /// </summary>
-    /// <param name="lists">Every argument list a process was started with into the record.</param>
+    /// <param name="begun">Every process started into the record, with what <see cref="Reading"/> read for it.</param>
     /// <param name="tested">What the record says each project ran as <c>dotnet test</c> was about to run it.</param>
+    /// <param name="entered">What the record says <c>dotnet test</c> entered the target of, which runs its tests by the SDK's test task, or the platform's, where it is their own.</param>
     /// <param name="profiles">The files that hold launch profiles of the projects <paramref name="tested"/> says were started, looked for only where the run reads them (<see cref="RunReadsProfiles"/>).</param>
     /// <param name="shard">Whether the record is a shard's.</param>
     /// <param name="made">What the build says it made.</param>
     /// <param name="paths">How paths compare where the build directory is.</param>
-    private static string? RanOtherwise(IReadOnlyList<IReadOnlyList<string>> lists, IReadOnlyList<Said> tested, IReadOnlyList<string> profiles, bool shard, IReadOnlyList<Said> made, StringComparer paths)
+    /// <param name="environment">The environment the leg's tests are started with, over this process's own - the leg's, not a shard's.</param>
+    private string? RanOtherwise(
+        IReadOnlyList<Begun> begun,
+        IReadOnlyList<Said> tested,
+        IReadOnlyList<(string Project, string Framework)> entered,
+        IReadOnlyList<string> profiles,
+        bool shard,
+        IReadOnlyList<Said> made,
+        StringComparer paths,
+        IReadOnlyDictionary<string, string?> environment)
     {
+        // Each says what it runs just before the SDK's test task starts, or the platform's, in their own targets; one that
+        // entered its tests and said nothing ran a target of its own in their place.
+        var own = entered
+            .Where(one => !tested.Any(said => paths.Equals(said.Project, one.Project) && string.Equals(said.Framework, one.Framework, StringComparison.OrdinalIgnoreCase)))
+            .Select(one => one.Project)
+            .Distinct(paths)
+            .Order(paths)
+            .ToList();
+
+        if (own.Count > 0)
+        {
+            return $"dotnet test ran a target of {Names.All(own)} that is no test task of the SDK's or of Microsoft.Testing.Platform's: "
+                + "a project or a file it imports defines VSTest or InvokeTestingPlatform, or names another in InnerVSTestTargets, so "
+                + "nothing says which tests it ran; remove it there";
+        }
+
         // One that only builds others, as some project kinds do, makes nothing of its own.
         var ran = tested.Select(said => said.Path).Where(path => path.Length > 0).ToHashSet(paths);
         var elsewhere = ran.Except(made.Select(said => said.Path), paths).Order(paths).ToList();
@@ -225,16 +285,32 @@ internal sealed partial class MSBuildWitness
         }
 
         // What a shard's command line gives is the harness's own selection of its tests: what the project sets is its own.
-        var choosing = tested
-            .SelectMany(said => said.Sets.Concat(shard ? Enumerable.Empty<string>() : said.Gives.Where(property => !lists.Any(list => CanGive(list, property)))))
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
-            .ToList();
+        var said = shard ? [.. tested.Select(one => one with { Gives = [] })] : tested;
 
-        return choosing.Count > 0
-            ? $"dotnet test gives its tests the value of {Names.All(choosing)}, which can leave tests out, and the leg's "
-                + "args do not say it: a project, a file it imports, a variable or a response file does; remove it there, and "
-                + "give a filter with the leg's args"
+        // Once for each process the record was started with, of what each was started with and what was read for it: a property
+        // counts where none of their command lines gives it, and a file none can show as it was is refused by any.
+        var whole = ProcessRunner.Sees(environment);
+        IReadOnlyList<string>? choosing = null;
+        var unread = new SortedSet<string>(StringComparer.Ordinal);
+
+        foreach (var one in begun)
+        {
+            var (leaving, couldNotRead) = Choosing(said, one.Arguments, one.StartedIn, one.Read, whole, PathCase.ComparisonOf(paths));
+
+            choosing = choosing is null ? leaving : [.. choosing.Intersect(leaving, StringComparer.Ordinal)];
+            unread.UnionWith(couldNotRead);
+        }
+
+        if (choosing is { Count: > 0 })
+        {
+            return $"dotnet test gives its tests the value of {Names.All(choosing)}, which can leave tests out or pass tests "
+                + "that failed, and the leg's args do not say it: a project, a file it imports or that stands beside the "
+                + "tests, a variable or a response file does; remove it there, and say it with the leg's args";
+        }
+
+        return unread.Count > 0
+            ? $"what {Names.All([.. unread])} gives its tests could not be read through no link as it was when dotnet test "
+                + "began, so nothing says it leaves no test out; remove it there, or give it with the leg's args"
             : null;
     }
 
@@ -270,9 +346,17 @@ internal sealed partial class MSBuildWitness
     }
 
     /// <summary>
-    /// One record of the leg's tests with every argument list a process was started with into it.
+    /// One record of the leg's tests with every process started into it.
     /// </summary>
     /// <param name="Record">Where it is below the witness's directory.</param>
-    /// <param name="Lists">The argument lists, in the order they were started.</param>
-    private sealed record Started(string Record, IReadOnlyList<IReadOnlyList<string>> Lists);
+    /// <param name="Begun">The processes, in the order they were started.</param>
+    private sealed record Started(string Record, IReadOnlyList<Begun> Begun);
+
+    /// <summary>
+    /// One process of the leg's tests: what it was started with, and what <see cref="Reading"/> read for it before it started.
+    /// </summary>
+    /// <param name="Arguments">What it was started with.</param>
+    /// <param name="StartedIn">Where it was started, whole; <see langword="null"/> where it was not read for.</param>
+    /// <param name="Read">Its response files as they were before it started; <see langword="null"/> where it was not read for.</param>
+    private sealed record Begun(IReadOnlyList<string> Arguments, string? StartedIn, IReadOnlyList<MSBuildResponseFiles.Response>? Read);
 }

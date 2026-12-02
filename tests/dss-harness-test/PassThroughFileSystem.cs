@@ -26,8 +26,13 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual string CopyToTemporaryFile(string path) => inner.CopyToTemporaryFile(path);
 
+    public virtual string CopyToTemporaryFile(Stream opened) => inner.CopyToTemporaryFile(opened);
+
     public virtual void CopyFile(string source, string destination, bool overwrite = false)
         => inner.CopyFile(source, destination, overwrite);
+
+    public virtual void CopyFile(Stream opened, string destination, bool overwrite = false)
+        => inner.CopyFile(opened, destination, overwrite);
 
     public virtual void ReplaceFile(string source, string destination) => inner.ReplaceFile(source, destination);
 

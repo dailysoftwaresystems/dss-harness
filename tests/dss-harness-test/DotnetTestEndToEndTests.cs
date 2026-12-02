@@ -10,8 +10,9 @@ namespace DssHarness.Tests;
 /// <summary>
 /// The built CLI's <c>test</c> over a .NET project, end to end through a real <c>dotnet build</c> and a real
 /// <c>dotnet test</c> by the SDK on this machine, with no package and so no network: on VSTest, the project's own target
-/// of that name, which <c>dotnet test</c> runs, says which build it was given; on Microsoft.Testing.Platform, the
-/// application <c>dotnet test</c> starts says which it is.
+/// of that name, which <c>dotnet test</c> runs, says which build it was given, having called the SDK's own target that the
+/// SDK's VSTest calls just before its task starts the tests; on Microsoft.Testing.Platform, the application
+/// <c>dotnet test</c> starts says which it is.
 /// </summary>
 public sealed class DotnetTestEndToEndTests
 {
@@ -22,7 +23,10 @@ public sealed class DotnetTestEndToEndTests
     /// builds can; and where WITHIN names one that was restored before, they build it with the task that does so in their
     /// own MSBuild, where that project itself says. It stands at the tree's root, over what every leg builds. The SDK's
     /// targets are imported by hand, ahead of its own VSTest target, which then stands in the SDK's place, building first
-    /// unless it is told not to, as that one does.
+    /// unless it is told not to, as that one does, and calling the SDK's own target that the SDK's VSTest calls just before
+    /// its task starts the tests: no task of the SDK's can run tests here, as none runs without a test adapter, which only a
+    /// package brings. Where the variable STANDSIN says to, it calls none, as a target of a project's own in the SDK's place
+    /// would not.
     /// </summary>
     private const string Project = """
         <Project>
@@ -44,6 +48,7 @@ public sealed class DotnetTestEndToEndTests
             <Error Condition="!Exists('$(TargetPath)')" Text="nothing is built at $(TargetPath)" />
             <Exec Condition="'$(OWN)' != ''" Command="dotnet build &quot;$(OWN)&quot;" />
             <MSBuild Condition="'$(WITHIN)' != ''" Projects="$(WITHIN)" Targets="Rebuild" RemoveProperties="ArtifactsPath;Configuration" />
+            <CallTarget Condition="'$(STANDSIN)' != 'true'" Targets="ShowCallOfVSTestTaskWithParameter" />
             <Message Importance="high" Text="Passed! Total: 1 of $(Configuration) marked '$(Marked)' in '$(Flavor)' at $(TargetPath)" />
           </Target>
         </Project>
@@ -68,7 +73,8 @@ public sealed class DotnetTestEndToEndTests
 
     /// <summary>
     /// A test project that names its frameworks as a list, of one: dotnet test runs each by the target that version 1
-    /// of Microsoft.Testing.Platform has VSTest's outer build run in place of VSTest's own.
+    /// of Microsoft.Testing.Platform has VSTest's outer build run in place of VSTest's own, which calls the SDK's own target
+    /// that marks the start of the tests, as that one does.
     /// </summary>
     private const string Outer = """
         <Project Sdk="Microsoft.NET.Sdk">
@@ -86,6 +92,7 @@ public sealed class DotnetTestEndToEndTests
           </Target>
           <Target Name="InvokeTestingPlatform">
             <Error Condition="!Exists('$(TargetPath)')" Text="nothing is built at $(TargetPath)" />
+            <CallTarget Targets="_TestRunStart" />
             <Message Importance="high" Text="Passed! Total: 1 at $(TargetPath)" />
           </Target>
         </Project>
@@ -239,6 +246,8 @@ public sealed class DotnetTestEndToEndTests
     /// Tests whose args send dotnet test to another leg's build pass, and come out unwitnessed, naming what they ran; ones
     /// that would have it compile or clean their leg's own build fail before it does either, and say so. What a test
     /// builds for itself is none of it, though it starts with everything its leg's tests do, or builds in their own MSBuild.
+    /// Tests that a target of their project's own runs in place of the SDK's test task pass, and come out unwitnessed,
+    /// naming the project.
     /// </summary>
     [Fact]
     public async Task TestsThatDoNotRunTheirLegsOwnBuild_NeverPass_AndOnesThatBuildForThemselvesDo()
@@ -296,6 +305,7 @@ public sealed class DotnetTestEndToEndTests
         Leg("builds", "shipped", [], ("OWN", own));
         Leg("within", "shipped", [], ("WITHIN", own));
         Leg("rebuilds", "shipped", ["-target:Rebuild"]);
+        Leg("standing", "shipped", [], ("STANDSIN", "true"));
         Leg("moved", "shipped", [$"-p:ArtifactsPath={Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(Made("debug", "debug")))))}", "-p:Configuration=Debug"]);
 
         await harness.InitializeHarnessAsync(temp.Path, token, config);
@@ -337,6 +347,15 @@ public sealed class DotnetTestEndToEndTests
                 moved.GetProperty("detail").GetString(),
                 StringComparison.Ordinal);
 
+            var (standing, stood) = await TestedAsync("standing", LegExit.Unwitnessed);
+
+            Assert.Contains($"Passed! Total: 1 of Release marked '' in '' at {Made("standing", "release")}", stood, StringComparison.Ordinal);
+            Assert.Equal(
+                $"its tests passed, and prove nothing of this leg: dotnet test ran a target of {temp.Combine("App.csproj")} that is no "
+                + "test task of the SDK's or of Microsoft.Testing.Platform's: a project or a file it imports defines VSTest or "
+                + "InvokeTestingPlatform, or names another in InnerVSTestTargets, so nothing says which tests it ran; remove it there",
+                standing.GetProperty("detail").GetString());
+
             var made = Made("rebuilds", "release");
 
             // As the leg's build left it, which anything that cleaned or compiled it again would not leave.
@@ -359,7 +378,8 @@ public sealed class DotnetTestEndToEndTests
     /// each, whichever target runs them, though one of them uses another that the solution does not hold, which none is
     /// asked to test; ones that leave one out are unwitnessed, naming what they did not run. A file that
     /// CustomAfterDirectoryBuildTargets names already is imported all the same, as the solution is built and as its tests
-    /// run. A project that puts what it makes outside its leg's directory leaves its tests unwitnessed, and its build says so.
+    /// run, and so is one that CustomAfterMicrosoftCommonTargets names. A project that puts what it makes outside its leg's
+    /// directory leaves its tests unwitnessed, and its build says so.
     /// </summary>
     [Fact]
     public async Task ASolutionsTests_AreHeldToEachTestProjectItsBuildMade_InItsOwnDirectory()
@@ -377,7 +397,7 @@ public sealed class DotnetTestEndToEndTests
             Name = name,
             Type = "dotnet",
             Path = built,
-            Env = { [MSBuildWitness.Imports] = temp.Combine("mine.targets") },
+            Env = { [MSBuildWitness.Imports] = temp.Combine("mine.targets"), [MSBuildWitness.CommonImports] = temp.Combine("mine.common.targets") },
             BuildOutputs = [.. outputs.Select(output => (BuildOutput)output)],
         };
 
@@ -410,6 +430,13 @@ public sealed class DotnetTestEndToEndTests
             <Project>
               <Target Name="SayMine" BeforeTargets="Build;VSTest">
                 <Message Importance="high" Text="mine reaches $(MSBuildProjectName)" />
+              </Target>
+            </Project>
+            """);
+        temp.WriteFile("mine.common.targets", """
+            <Project>
+              <Target Name="SayMineToo" BeforeTargets="Build;VSTest">
+                <Message Importance="high" Text="mine too reaches $(MSBuildProjectName)" />
               </Target>
             </Project>
             """);
@@ -468,8 +495,13 @@ public sealed class DotnetTestEndToEndTests
 
             Assert.All(new[] { "A", "B" }, name => Assert.Contains($"at {Path.Combine(bin, name, "release", name + ".dll")}", all.Test, StringComparison.Ordinal));
             Assert.Contains($"at {Path.Combine(bin, "Each", "release_net")}", all.Test, StringComparison.Ordinal);
-            Assert.All(new[] { "A", "B", "Lib", "Used" }, name => Assert.Contains($"mine reaches {name}", all.Build, StringComparison.Ordinal));
-            Assert.Contains("mine reaches A", all.Test, StringComparison.Ordinal);
+            Assert.All(
+                new[] { "mine reaches", "mine too reaches" },
+                mine =>
+                {
+                    Assert.All(new[] { "A", "B", "Lib", "Used" }, name => Assert.Contains($"{mine} {name}", all.Build, StringComparison.Ordinal));
+                    Assert.Contains($"{mine} A", all.Test, StringComparison.Ordinal);
+                });
             Assert.DoesNotContain("outside the leg's build directory", all.Said, StringComparison.Ordinal);
 
             Assert.StartsWith(
@@ -591,10 +623,19 @@ public sealed class DotnetTestEndToEndTests
     /// <summary>
     /// Tests that a property can leave some of out are unwitnessed, or fail as they would, and each such property is named,
     /// and never what it says: one that a file the project imports sets, before the SDK's own targets or as a target runs,
-    /// where it is one that the platform it runs on is given. One that the leg's args give outranks that file and is
-    /// theirs, as a part of what the tests are started with too, but for what a target adds to that; arguments and settings
-    /// that hold no filter leave nothing out. On VSTest, what a response file gives that MSBuild reads by itself is named
-    /// too, unless the args give it.
+    /// where it is one that the platform it runs on is given, whatever it holds. One that the leg's args give outranks that
+    /// file and is theirs, as a part of what the tests are started with too, but for what a target adds to that. On VSTest,
+    /// a run settings file a project names is named by each element of it that leaves tests out, and leaves nothing out
+    /// where none does, a console program or a task of another path is named, as is a listing of the tests in place of a
+    /// run, and what a response file gives that MSBuild reads by itself is named too, unless the args give it; the run
+    /// settings file the args give is theirs. The run settings VSTest is given on its command line are named by each that
+    /// leaves tests out, test targets by those the SDK imported, which a value set after that changes nothing of, and a
+    /// listing only where it lists. On Microsoft.Testing.Platform, what a test application is started with is named by each
+    /// option of it that can leave tests out, and leaves nothing out where none does, with what a response file and a
+    /// configuration file it names hold; a variable the project gives its tests, or the leg's environment does, is named
+    /// where it can leave tests out or pass tests that failed, and the configuration file beside the test application by
+    /// what it holds, unless what the application is started with names another. A response file MSBuild reads by itself
+    /// is named with the property it gives, and one among the args excuses nothing by itself.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -619,7 +660,25 @@ public sealed class DotnetTestEndToEndTests
             ? ["-p:StartArguments=--filter one", "-p:TestingPlatformCommandLineArguments=--filter two"]
             : ["--filter", "Name=two", "--", "RunConfiguration.MaxCpuCount=2"];
 
-        foreach (var (name, chooses, more) in new[] { ("set", "set", Array.Empty<string>()), ("plain", "plain", []), ("given", "set", giving), ("theirs", "plain", giving) })
+        var legs = new List<(string Name, string Chooses, string[] More, (string Name, string Value)[] Variables)>
+        {
+            ("set", "set", [], []),
+            ("plain", "plain", [], []),
+            ("given", "set", giving, []),
+            ("theirs", "plain", giving, []),
+            // A response file among the args, which by itself excuses nothing.
+            ("typed", "plain", ["@cli.rsp"], []),
+            // Exit codes no run of these exits with, so the variable alone tells the leg apart.
+            ("ignoring", "plain", giving, [("TESTINGPLATFORM_EXITCODE_IGNORE", "98;99")]),
+        };
+
+        // The run settings file dotnet test is given is VSTest's alone.
+        if (!testingPlatform)
+        {
+            legs.Add(("settled", "set", ["--settings", "given.runsettings", .. giving], []));
+        }
+
+        foreach (var (name, chooses, more, variables) in legs)
         {
             config.Legs[name] = new LegConfig
             {
@@ -627,7 +686,7 @@ public sealed class DotnetTestEndToEndTests
                 Processor = harness.Platform.Processor,
                 Project = "main",
                 Config = "shipped",
-                Test = Testing(["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform), .. more], ("CHOOSES", chooses)),
+                Test = Testing(["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform), .. more], [("CHOOSES", chooses), .. variables]),
             };
         }
 
@@ -640,6 +699,26 @@ public sealed class DotnetTestEndToEndTests
 
         temp.WriteFile("App.csproj", testingPlatform ? Application : Project);
         temp.WriteFile("App.cs", "public static class App { public static void Main() { } }\n");
+        temp.WriteFile("chosen.runsettings", "<RunSettings><NUnit><Where>cat == s3cret</Where></NUnit><RunConfiguration><MaxCpuCount>1</MaxCpuCount></RunConfiguration></RunSettings>\n");
+        temp.WriteFile("plain.runsettings", "<RunSettings><RunConfiguration><MaxCpuCount>1</MaxCpuCount><ResultsDirectory>s3cret</ResultsDirectory></RunConfiguration></RunSettings>\n");
+        temp.WriteFile("given.runsettings", "<RunSettings><RunConfiguration><TestCaseFilter>Name=s3cret</TestCaseFilter></RunConfiguration></RunSettings>\n");
+
+        // Read from where dotnet test starts the application: the tree's root, where the leg runs it.
+        temp.WriteFile("plain.rsp", "--no-progress\n--timeout 1h\n");
+        temp.WriteFile("plain.testconfig.json", """{ "commandLineOptions": { "no-progress": true } }""");
+
+        // Read by dotnet itself from where it starts, for the leg whose args name it.
+        temp.WriteFile("cli.rsp", "--no-restore\n");
+
+        // Test targets of a project's own, set before the SDK imports them, which import the SDK's.
+        temp.WriteFile("wrapped.targets", """<Project><Import Project="$(MSBuildExtensionsPath)/Microsoft.TestPlatform.targets" /></Project>""");
+        temp.WriteFile("Directory.Build.props", """
+            <Project>
+              <PropertyGroup Condition="'$(CHOOSES)' == 'set'">
+                <VSTestTargets>$(MSBuildThisFileDirectory)wrapped.targets</VSTestTargets>
+              </PropertyGroup>
+            </Project>
+            """);
         temp.WriteFile("Directory.Build.targets", """
             <Project>
               <PropertyGroup Condition="'$(CHOOSES)' == 'set'">
@@ -647,10 +726,20 @@ public sealed class DotnetTestEndToEndTests
                 <TestingPlatformCommandLineArguments>--filter s3cret</TestingPlatformCommandLineArguments>
                 <VSTestTestCaseFilter>Name=s3cret</VSTestTestCaseFilter>
                 <VSTestCLIRunSettings>RunConfiguration.TestCaseFilter=Name=s3cret</VSTestCLIRunSettings>
+                <RunSettingsFilePath>$(MSBuildThisFileDirectory)chosen.runsettings</RunSettingsFilePath>
+                <VSTestConsolePath>$(MSBuildThisFileDirectory)other/vstest.console.dll</VSTestConsolePath>
+                <VSTestTaskAssemblyFile>$(MSBuildThisFileDirectory)other/Tasks.dll</VSTestTaskAssemblyFile>
+                <VSTestListTests>true</VSTestListTests>
               </PropertyGroup>
+              <ItemGroup Condition="'$(CHOOSES)' == 'set'">
+                <RuntimeEnvironmentVariable Include="xUnit__explicit" Value="only" />
+              </ItemGroup>
               <PropertyGroup Condition="'$(CHOOSES)' == 'plain'">
-                <TestingPlatformCommandLineArguments>--report s3cret</TestingPlatformCommandLineArguments>
+                <TestingPlatformCommandLineArguments>--results-directory s3cret --report-trx @plain.rsp --config-file plain.testconfig.json</TestingPlatformCommandLineArguments>
                 <VSTestCLIRunSettings>RunConfiguration.MaxCpuCount=1</VSTestCLIRunSettings>
+                <RunSettingsFilePath>plain.runsettings</RunSettingsFilePath>
+                <VSTestTargets>$(MSBuildThisFileDirectory)nothing.targets</VSTestTargets>
+                <VSTestListTests>false</VSTestListTests>
               </PropertyGroup>
               <Target Name="AddArguments" BeforeTargets="ComputeRunArguments">
                 <PropertyGroup>
@@ -664,40 +753,82 @@ public sealed class DotnetTestEndToEndTests
         File.AppendAllText(temp.Combine(".gitignore"), "build/\n");
         await harness.CommitAllAsync(temp.Path, "tests that a property can leave out", token);
 
-        async Task ExpectAsync(string leg, string? named, params string[] args)
+        // Why the leg's tests prove nothing: after its verdict on a run that passed, and after why it failed on one that did not.
+        async Task ExpectAsync(string leg, string? why, params string[] args)
         {
+            const string Passed = "its tests passed, and prove nothing of this leg: ";
+            const string Failed = "; and ";
+
             var tested = await CliRunner.RunAsync(["test", "--legs", leg, .. args, "--json", "-C", temp.Path], token);
 
             Assert.True(
-                tested.ExitCode == (testingPlatform ? HarnessExit.CommandFailed : named is null ? HarnessExit.Success : LegExit.Unwitnessed),
+                tested.ExitCode == (testingPlatform ? HarnessExit.CommandFailed : why is null ? HarnessExit.Success : LegExit.Unwitnessed),
                 tested.StandardError + tested.StandardOutput);
 
             using var document = JsonDocument.Parse(tested.StandardOutput);
 
             var detail = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("detail").GetString() ?? string.Empty;
-            var at = detail.IndexOf("dotnet test gives its tests", StringComparison.Ordinal);
+            var at = testingPlatform ? detail.IndexOf(Failed, StringComparison.Ordinal) : detail.StartsWith(Passed, StringComparison.Ordinal) ? 0 : -1;
 
-            Assert.Equal(
-                named is null
-                    ? null
-                    : $"dotnet test gives its tests the value of {named}, which can leave tests out, and the leg's args do not say "
-                        + "it: a project, a file it imports, a variable or a response file does; remove it there, and give a "
-                        + "filter with the leg's args",
-                at < 0 ? null : detail[at..]);
+            var got = at < 0 ? null : detail[(at + (testingPlatform ? Failed.Length : Passed.Length))..];
+
+            // Whole, as xunit cuts a long text in what Assert.Equal says.
+            Assert.True(string.Equals(why, got, StringComparison.Ordinal), $"expected: {why}\nactual: {got}\nthe whole detail: {detail}");
         }
+
+        static string Leaving(string named)
+            => $"dotnet test gives its tests the value of {named}, which can leave tests out or pass tests that failed, and the "
+                + "leg's args do not say it: a project, a file it imports or that stands beside the tests, a variable or a response "
+                + "file does; remove it there, and say it with the leg's args";
 
         try
         {
-            await ExpectAsync("set", testingPlatform ? "RunArguments, StartArguments, TestingPlatformCommandLineArguments" : "VSTestCLIRunSettings, VSTestTestCaseFilter");
+            await ExpectAsync(
+                "set",
+                Leaving(
+                    testingPlatform
+                        ? "RunArguments (--filter-class), StartArguments (--one), TestingPlatformCommandLineArguments (--filter), xUnit__explicit"
+                        : "RunSettingsFilePath (NUnit/Where), VSTestCLIRunSettings (RunConfiguration/TestCaseFilter), VSTestConsolePath, VSTestListTests, VSTestTargets, VSTestTaskAssemblyFile, VSTestTestCaseFilter"));
             await ExpectAsync("plain", null, "--no-build");
-            await ExpectAsync("given", testingPlatform ? "RunArguments" : null, "--no-build");
+            await ExpectAsync(
+                "given",
+                Leaving(testingPlatform ? "RunArguments (--filter-class), xUnit__explicit" : "RunSettingsFilePath (NUnit/Where), VSTestConsolePath, VSTestListTests, VSTestTargets, VSTestTaskAssemblyFile"),
+                "--no-build");
             await ExpectAsync("theirs", null, "--no-build");
+            await ExpectAsync("ignoring", testingPlatform ? Leaving("TESTINGPLATFORM_EXITCODE_IGNORE") : null, "--no-build");
 
             if (!testingPlatform)
             {
+                await ExpectAsync("settled", Leaving("VSTestConsolePath, VSTestListTests, VSTestTargets, VSTestTaskAssemblyFile"), "--no-build");
+
                 temp.WriteFile(MSBuildResponseFiles.AboveName, "-p:VSTestTestCaseFilter=Name=s3cret");
-                await ExpectAsync("plain", "VSTestTestCaseFilter");
-                await ExpectAsync("given", null, "--no-build");
+                var above = Path.Combine(temp.Path, MSBuildResponseFiles.AboveName);
+
+                await ExpectAsync("plain", Leaving($"VSTestTestCaseFilter in '{above}'"));
+
+                // A response file among the args excuses nothing by itself: the file MSBuild read by itself is named.
+                await ExpectAsync("typed", Leaving($"VSTestTestCaseFilter in '{above}'"), "--no-build");
+                await ExpectAsync("given", Leaving("RunSettingsFilePath (NUnit/Where), VSTestConsolePath, VSTestListTests, VSTestTargets, VSTestTaskAssemblyFile"), "--no-build");
+            }
+            else
+            {
+                // What the SDK copies beside the application from a project's testconfig.json, written there by hand.
+                var beside = Path.Combine(VariantKey.For(config, config.Legs["theirs"], harness.Platform.PlatformKey).DirectoryUnder(temp.Path), "bin", "App", "release", "App.testconfig.json");
+
+                // A response file among the args that names nothing is the leg's own.
+                await ExpectAsync("typed", null, "--no-build");
+
+                File.WriteAllText(beside, """{ "commandLineOptions": { "filter-uid": ["s3cret"] } }""");
+                await ExpectAsync("theirs", Leaving($"commandLineOptions/filter-uid in '{beside}'"), "--no-build");
+
+                File.WriteAllText(beside, """{ "commandLineOptions": { "results-directory": "s3cret" } }""");
+                await ExpectAsync("theirs", null, "--no-build");
+
+                // Read in place of the one beside it, which what the application is started with names.
+                File.WriteAllText(
+                    Path.Combine(VariantKey.For(config, config.Legs["plain"], harness.Platform.PlatformKey).DirectoryUnder(temp.Path), "bin", "App", "release", "App.testconfig.json"),
+                    """{ "commandLineOptions": { "filter-uid": ["s3cret"] } }""");
+                await ExpectAsync("plain", null, "--no-build");
             }
 
             var words = Directory.GetFiles(

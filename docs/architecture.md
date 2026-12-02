@@ -185,10 +185,11 @@ of tries ending it; any other refusal is tried once more and raised where it mee
 again, and a directory standing at the destination, which no wait moves, is
 refused at once. Every path's links are followed by one walk (`LinkWalk`), realpath's,
 each link once and no count of links: a chain however long is followed to its end, and only links
-leading back to one still being followed end it, as a cycle. `LinkPaths.Resolve` follows them for
-whoever asks, and `HiddenPlaces` for a path that isolated work wrote. On Linux and macOS what a link
-says is taken a name at a time, as the system takes it, so a `..` in it goes up from where the walk
-then is, whatever the link is called; Windows takes a `..` out before it follows anything. On Windows
+leading back to one still being followed end it, as a cycle. `LinkPaths.Resolve` follows them by
+paths for whoever asks; `HiddenPlaces` walks a path that isolated work wrote the same way, by
+handles (`HeldLinkWalk`). On Linux and macOS what a link says is taken a name at a time, as the
+system takes it, so a `..` in it goes up from where the walk then is, whatever the link is called;
+Windows takes a `..` out before it follows anything. On Windows
 one reader says what a link says, of the link itself, and whether it is from where the link is
 (`WindowsLinks`), where .NET's own takes a junction's for a path whatever it is: a junction's never is,
 and one that says no drive, no share and no mounted volume, as another device, leads to no place, so
@@ -916,11 +917,18 @@ and - where a leg builds on this machine - `build/<variant>` for the longest var
 and is not counted. Every build measures the deepest path it left below its build directory against the
 reserve, and warns where it went deeper. A Ninja build leaves out of that the outputs ninja says no
 target of the current build produces any more - asked as a dry run of `ninja -t cleandead`, which
-names them and removes nothing - since a new worktree's build directory, starting from clean, never
-holds them; it notes them instead, where one is deeper than the reserve, naming the command that
-removes them. A consumer's incremental builds warned every time about the object of a test renamed
-away. `ninja -t query` would not have told it apart - ninja's dependency log still knows the path -
-and what CMake's configure writes is no output of the manifest at all. A leftover ninja does not
+names them and removes nothing (`NinjaDeadOutputCheck`) - since a new worktree's build directory,
+starting from clean, never holds them; it notes them instead, where one is deeper than the reserve,
+naming the command that removes them. Such an output is there as a build ends only where it was there
+as the build began, as a configure run outside this tool left it, the user's own in that directory: a
+phase of a build of this tool that leaves no rule making an output starts the build from clean in the
+same run, or has its object removed alone (`BuildService.SettleAsync`), a build that failed or was
+stopped leaves what its rules made for the next one to judge by (`FilesFound.Made`), and a record
+that says nothing of what the build was given starts from clean
+(`BuildService.DecideCleanRebuildAsync`). A consumer's incremental builds warned every time about the
+object of a test renamed away; that build starts from clean now. `ninja -t query` would not have told
+it apart - ninja's dependency log still knows the path - and what CMake's configure writes is no
+output of the manifest at all. A leftover ninja does not
 name is still measured, as a target this build had no reason to rebuild, or a file something other
 than a target wrote; another generator, or a ninja too old to know the tool, is measured as before. A root spelled with a `.` segment or a doubled separator inside it -
 `.harness-config/./worktrees` - is refused with the one spelling to write, and so is a
@@ -1188,8 +1196,16 @@ worktree, names everything it found on one line, each with its remedy, and exits
   submodule's: asked there, git tells the changes of the other and none of the copy's. Measured with
   git 2.56, a file changed in the copy alone was in no status. Which work tree git tells of is asked
   of it only where its repository is trusted, and the two are compared with their links followed.
-  What submodules each one has in turn is read from its index by the worktree's own git, and from
-  none where a link is in that index's place.
+  No git is run in one never looked into, nor handed a file of its: where its repository is, is
+  read from its own `.git` by the tool, and git is asked where only of one whose `.git` names a
+  repository that is among the modules where its links lead, never by what it says alone - a link
+  among them that leads to a repository of the work tree's own is not among them; its modules,
+  commits and stash are never asked about. What
+  submodules each one has in turn is read from its index by the worktree's own git - a trusted
+  one's as it is, and one never looked into's from a copy the tool read of it, through no link and
+  never waiting on what is no regular file (`NestedRepositoryFiles`): whatever writes the tree can
+  put a pipe in the place of any file of it, which git waits on for ever. Where there is none to
+  read, it has none.
   Status never compares a file
   marked assume-unchanged or skip-worktree, so those present on disk are compared on a copy of
   the index with the marks cleared, which applies git's own line-ending rules and never touches
@@ -9253,7 +9269,8 @@ it. So:
   the generator, the build type or configuration, and each cache variable or property - every
   variable the configuration sets, which developer environment it starts in, and each other
   variable that chooses what is built, wherever it is set (`BuildVariables`); for .NET also
-  the response files MSBuild reads unasked. Not which project it builds, nor where: projects
+  the response files MSBuild reads, those it reads unasked and each one its command line names
+  (`MSBuildResponseFiles.Files`). Not which project it builds, nor where: projects
   built alike in one directory go on from each other's builds. The record holds each by its name
   and its hash, never its value, which can be a secret. Where the system finds a variable by any
   spelling, as Windows does, that name is in capitals (`ProcessRunner.NameOf`): PowerShell and Git
@@ -9587,8 +9604,9 @@ it. So:
     `uploadpack` names, and listed whichever directory its `core.worktree` named. Nor is git named a
     file of its git directory, which can be a link to any other: it is handed copies of the index
     and of the files that say what that repository ignores, which the tool reads as it reads any
-    file, the index through no link, and keeps only while git lists, where nothing isolated writes
-    (`NestedRepositoryFiles`). Where there is no index to hand over, or git cannot list by it, the
+    file, the index through no link and never waiting on what is no regular file, and keeps only
+    while git lists, where nothing isolated writes (`NestedRepositoryFiles`). Where there is no
+    index to hand over, or git cannot list by it, the
     files are listed as of none: each one it tracks is then one it would add, but for those of a
     directory it is told to ignore. So it is where none is there, or a link or a hidden place is in
     its place, and nothing listed says whether that leads to something; where it is damaged, or
@@ -9612,20 +9630,58 @@ it. So:
     has one file system (`IsolatedFiles`), which shows a place the isolation hides as the work is
     shown it for as long as that is held (`PhaseIsolation`): nothing is there, whichever way a path
     leads into or through one (`HiddenPlaces`). Each step of a path is asked whether it is in such a
-    place before the system is asked anything of it; a link is followed by what it says, and one
+    place by its name before the system is asked anything of it, and again by the name the system
+    gives what was opened there; a link is followed by what it says, and one
     that leads into one, or to no place that can be told, says where and leads to nothing; a volume
     mounted on a directory is told by the name the system gives it, and hidden where it gives none;
     what is there is told by the name it has, as macOS itself says it, which takes other spellings of
-    it for that one; and what is opened is asked again, by what was opened, before a
-    byte of it is read. What is worked out stands until something has run inside, as that can have
-    changed it. A path on another machine or device, by a name that says which, is nowhere either,
-    unless a place of the isolation's own is there: asking a machine for a file hands it who asks.
+    it for that one, and a place on macOS's data volume is below that volume's own name and what
+    holds it, `/System/Volumes` and `/System`, as it is below its own name's parents. A name the
+    system takes for another where it ends a path - Windows takes a dot or a space off the end of one,
+    and a device's name for that device, though it keeps them on a name before another - is hidden,
+    and nothing is asked of what is there: the step would be judged by one entry and asked of by
+    another. A link that says bytes that are no UTF-8, which Linux keeps, leads to no place: read as
+    the runtime reads them, each such byte as U+FFFD, they spell a name the system does not follow.
+    A name that is no UTF-8, which Linux keeps too, a listing holds as the bytes the system gave it
+    (`HeldName.Bytes`), and the name it reads as stands for no name the system takes: a directory so
+    named is entered by its bytes, a tree holding one is emptied and removed by them, how such a file
+    stands is asked by them, and nothing is asked of the system by what it reads as. A listing that
+    hands names on as text says it by its bytes escaped, `caf\xE9.txt` (`HeldName.Said`), as does the
+    manifest of a run's zip for such an entry, which it leaves out, named and with why: nothing is
+    passed over, and nothing is renamed.
+    Nothing worked out is kept from one question to the next: what the work leaves running, and
+    another leg's work, can put a link on the way between any two, and no moment says none can. And
+    what hands on a file, or where one is, is told again by what the system reached as it was asked:
+    what is opened, before a byte of it is read or copied - a copy is of what was opened - and the
+    name the system gives what is at a path, or the path its links lead to, none of them told where
+    that is a hidden place. A path is walked by handles for each question (`HeldLinkWalk`): each
+    directory on the way held, each name opened in the one before it as itself - a directory to pass
+    through, never a file, a device or a pipe, of which how it stands is asked instead - and each link
+    read as itself; and what is asked - whether a file is there, what kind it is, how it stands and
+    when it was written, what a directory lists, a file opened - is asked of what the walk holds,
+    never of the path again. So nothing put on the way between the judgement and the use reaches a
+    hidden place, nor another machine: a link swapped in is never followed. One walk for each
+    question, each name opened once - on Windows once more from the root for each link followed, as
+    the system follows a whole one - so what it costs grows as the path does and with the links in
+    it; a link met again in one walk is followed once. A list is walked as a held tree is
+    (`HeldDirectory.Walk`); what a link in it is for is what the system says of the link itself on
+    Windows, and on Linux and macOS, where it says nothing, where the link leads, walked - one that
+    leads to a hidden place is in no list, so nothing tells whether a file or a directory is there.
+    A path on another machine or device, by a name that says which, is nowhere either, unless a
+    place of the isolation's own is there: asking a machine for a file hands it who asks.
     One type tells such a path, in each way Windows spells one and with either separator, and makes
     whole, compares and shortens every path that work can have spelt (`SpeltPath`). It does so by
     what the path says alone, for Windows asks for a short name's long one where a path is made
     whole any other way, and follows every link to it, to that machine too: so a short name stays as
     it is spelt until the system names what is there, and where two spellings are only compared,
-    they are two. A drive a person has mapped is none of it. Nor does a link say what is in a hidden
+    they are two. A drive letter is this machine's only where its device is a disk's as Windows names one, or a
+    directory of such a one's that another letter stands for; every other device is another machine's - a
+    redirector's of any name, by the share it names, and a device this tool cannot tell, by what it is called -
+    asked of the object namespace alone, which opens nothing. What that costs: a tree, or a place of the
+    isolation's own, on a volume whose device is not so named - a third party's virtual disk - is not this
+    machine's while isolation is held, so the isolation refuses to be held over it, naming the device and the
+    place (`IsolationNotHeldException`), instead of following it. On Linux a path under `/proc` or `/sys` is a
+    device's too. Nor does a link say what is in a hidden
     place by how it stands or when it was made, which are its own whatever it leads to. What the tool writes,
     moves or removes is what its own rules name and passes through, and so does what it reads by
     itself to hand on masked, as a runner's values and secrets are (`PhaseIsolation.Leave`); and it
@@ -10758,24 +10814,104 @@ Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
   find it not written yet, never by each, and never by one chosen first, which a filter can leave out.
 - On Microsoft.Testing.Platform, `dotnet test` starts what `RunCommand` says, whatever `TargetPath` is, so each project
   says that as well, once `ComputeRunArguments` has run. It is to be a program beside what was built, or `dotnet` or
-  `mono` given that. Its arguments are never written or said, as they can hold a secret: only whether they name what was
-  built is.
+  `mono` given that. Its arguments are never written or said whole, as they can hold a secret: only whether they name
+  what was built is, and each option of them by its name (below).
 - There `dotnet test` also gives the tests the arguments and variables of the first launch profile of their project, and
   one made to debug a test had every other left out, and the leg pass. So it is to be told `--no-launch-profile`, where
   a project it starts has a file of them: beside it, or in the directory that its `AppDesignerFolder` names, which it
   says too.
+- A target of a project's own can run its tests in place of the SDK's test task: a `VSTest` that a file it imports, or
+  a package, defines after the SDK's, an `InvokeTestingPlatform` in place of the platform's, or another that
+  `InnerVSTestTargets` names. So each project says what it runs in the targets of the SDK and of the platform's package
+  that start the tests, just before their task does - `ShowCallOfVSTestTaskWithParameter`, which the SDK's `VSTest`
+  calls before `VSTestTask`, and `_TestRunStart`, which its other way and the platform's `InvokeTestingPlatform` call -
+  and that it entered `VSTest` or `InvokeTestingPlatform`, as it enters it. One that entered it and said nothing ran a
+  target of its own, and the leg is `unwitnessed`, naming the project; one that says nothing at all is a test project
+  the tests left out. Which targets start the tests is read from the SDKs' targets and the platform's package, not
+  measured. Build logic of a project's own that does what the SDK's does is not told from the SDK's, as nothing MSBuild
+  says by these files tells which file a target or a task comes from: a target of its own that calls
+  `ShowCallOfVSTestTaskWithParameter` or `_TestRunStart` and then runs something else; a `UsingTask` of its own for
+  `VSTestTask`, which runs in place of the SDK's where it comes ahead of it, as MSBuild runs the first one a task name
+  has, or says `Override`; and a test adapter of its own, as a package gives or `VSTestTestAdapterPath` names, which is
+  the project's code as its tests are, and runs and reports what it likes.
 - A property can leave tests out too. On Microsoft.Testing.Platform those are any `StartArguments` that the SDK puts in
-  `RunArguments`, a filter in the rest of `RunArguments`, where a target adds to it, and one in
-  `TestingPlatformCommandLineArguments`, which the platform's own target adds there. On VSTest they are
-  `VSTestTestCaseFilter`, and a filter in `VSTestCLIRunSettings`, which hands what stands after `--` to VSTest and,
-  where the platform stands in for it, to its applications. Each project says which of them do so, and never what one
-  says, which can be a secret: an option of that name, as the frameworks have them, tells a filter. What MSBuild's
-  command line gives, nothing a project sets as it is read changes. So the targets file clears
-  each, reads it again, and puts its value back: what is left is what the command line gives. The SDK reads some of its
+  `RunArguments`, the rest of `RunArguments`, where a target adds to it, but for what the SDK puts there itself,
+  `TestingPlatformCommandLineArguments`, which the platform's own target adds there, and
+  `TestingPlatformExecutablePath`, which has the platform's task start another program than what was built. On VSTest
+  they are `VSTestTestCaseFilter`, `VSTestCLIRunSettings`, which hands what stands after `--` to VSTest and, where the
+  platform stands in for it, to its applications, `VSTestListTests`, which lists the tests in place of running them
+  where `VSTestTask` reads it as true - `true`, `on`, `yes`, or `false`, `off` or `no` after `!`, in any case - and
+  `VSTestConsolePath`, `VSTestTaskAssemblyFile` and `VSTestTargets` where one names another console program, task or
+  targets than the SDK's own, which then runs the tests. The SDK imports the test targets that `VSTestTargets` names
+  as its own `ImportAfter` file runs, and a value set later changes nothing, so a second file of this one's, which
+  `CustomAfterMicrosoftCommonTargets` names, notes the value just before - having imported what that variable, or else
+  MSBuild itself, named - and that is what counts; a project that sets that property itself has nothing noted, and
+  `VSTestTargets` is told by what it holds last. Each counts whatever it holds, but for the run settings that
+  `VSTestCLIRunSettings` hands VSTest and the arguments a test application is started with. MSBuild says the first
+  setting by setting, as VSTest splits them - at each line's end and each `;`, each by what comes before its first `=`
+  and its value as `_`, but the value of one whose leaving tests out depends on it (MSTest's legacy mode and its base
+  classes of other assemblies, xUnit's explicit tests) as the form that says so: `true` or `false`, or xUnit's own names,
+  a number or a list of them, and `_` where it is none of them; one with no `=` as `_`. Nothing is left to tell apart: a
+  property function sees the value unescaped, as VSTest's task does (measured with the .NET SDK 11.0.100). Each is
+  counted by the element of a run settings file that it names below the root alone - one named deeper makes a node
+  nothing reads back - by the one rule a file's elements are (below), the last value given for a key being what VSTest
+  holds, and all of them where one names nothing. Where the platform's own task starts the application, each item of
+  `VSTestCLIRunSettings` is one the application is started with, after `TestingPlatformCommandLineArguments`, and is read
+  as those are; where `dotnet test` starts the application itself, the property counts nowhere. MSBuild says the arguments
+  option
+  by option where each word is one argument however a command line, MSBuild or a response file reads it - an option
+  being, as the platform reads one, a word of one dash or two before any other character, named up to the first `:` or
+  `=`, and any other word a value of the option before it - each option by its name, each other value as `_`, and each
+  file that `--config-file`, `--settings` or an `@` names by its path, with a hash of what it held - and as `!` where
+  not. Each option is then counted by the one rule a `testconfig.json`'s options are, the files read as a run settings
+  file is, from where the application starts: where `dotnet test` starts it (RunWorkingDirectory, or where it was
+  started), or the project's directory where the platform's own task does, as MSBuild starts each task there, which is
+  read from MSBuild's source and not measured; and a response file for the arguments it holds, read by its lines as the
+  platform reads it, each trimmed and one that is blank or starts with `#` skipped, which names no file that is read; a
+  value given to no option, words that cannot be told apart, and a file that cannot be read count.
+  The others count as a response file, a settings file or any option an extension adds can leave tests out, or pass
+  tests that failed, behind words that say no filter. Each project says which of them it is given, and never what one
+  says, which can be a secret. What MSBuild's command line gives, nothing a project sets as it is read changes. So the
+  targets file clears each, reads it again, and puts its value back: what is left is what the command line gives. The
+  SDK reads some of its
   targets after that file, and a target can set any of them later, so the two are compared only as the tests are about
   to run. One that differs, a project, a file it imports or a variable set: the leg is `unwitnessed`, and the reason
-  names it. One that does not is the leg's where its `args` can give it - by its name, by a response file they name, or
-  as `--filter` or what stands after `--` - and otherwise comes from a response file that MSBuild reads by itself.
+  names it. One that does not is the leg's only where its `args` give it by name, or as `--filter`, `--settings` or what
+  stands after `--`: a response file excuses nothing. Every response file MSBuild reads as `dotnet test` begins - the
+  nearest `Directory.Build.rsp` above the project, the `MSBuild.rsp` beside it, and each one the args name, with the files
+  those name, read as MSBuild reads them (`MSBuildResponseFiles.Files`, the build's reader too) - is read before the
+  process starts and judged after it by what it names, never what it holds: a property it gives that can leave tests out,
+  which the args typed do not give, is named with its file; a variable it gives the test application with `-e`, and on
+  Microsoft.Testing.Platform what stands after `--`, which the targets never see, count; and one that no longer holds what
+  it held then, or could not be read then, proves nothing, naming the file. Nothing tells a property a response file
+  gives from one typed - both are global properties - and a typed one wins, so the typed arguments alone excuse (measured
+  with the .NET SDKs 10.0.115 and 11.0.100, with `dotnet test` on VSTest and on Microsoft.Testing.Platform).
+- VSTest reads the run settings file that `VSTestSetting`, which `--settings` sets, names, or else
+  `RunSettingsFilePath`, which a project sets: one that is not the `args`' is counted by its elements, as VSTest and
+  each adapter read them - VSTest's own filter, xUnit's explicit tests alone, NUnit's filter, and MSTest's legacy mode
+  and its base classes of other assemblies left out - each named below its section, and never what it holds. A file of
+  the old kinds VSTest never reads, and has MSTest run in its legacy mode. The file is hashed as the tests are about to
+  run, and read after them only where it holds that still, through no link: from the tree's root below it, and from its
+  volume's anywhere else. One that cannot be shown so - changed, gone, there only now, no XML, read through a link -
+  leaves the leg `unwitnessed`, naming the property. A change made and undone between that hash and the moment VSTest
+  reads the file is not seen.
+- A test application of Microsoft.Testing.Platform reads `<its name>.testconfig.json` beside it, unless `--config-file`
+  names another - in the `args`, or in the arguments it is started with, whoever gives it those, which read that file
+  in its place (above); the one beside it is read where those cannot be told apart - and its variables as
+  configuration too, each `__` read as `:`: an option its `commandLineOptions` turn
+  on, xUnit's explicit tests alone, MSTest's base classes of other assemblies left out, and a variable that the file
+  sets or the application is started with that does so - `TESTINGPLATFORM_EXITCODE_IGNORE`, which has the application,
+  and SDK 11's `dotnet test` after it, pass over the exit codes of failed tests or of none, among them. The options that
+  leave no test out are named (results, output, reports, coverage, diagnostics, dumps, timeouts); any other, of an open
+  set that each extension adds to, counts. The file is hashed and read as a run settings file is, named by its path and
+  each entry; a variable that a project gives the application, by `RuntimeEnvironmentVariable` or
+  `TestingPlatformEnvironmentVariable`, is said by its name alone, and counts where one of that name can, whatever the
+  `args` say; and one of the leg's environment counts unless the `args` name it.
+- A test framework's own configuration file beside the test assembly - xunit's `xunit.runner.json` or
+  `<assembly>.xunit.runner.json`, or the one its `--xunit-config-filename` names - is not read, so let none take it
+  for covered: read in the installed xunit v3 (3.2.2, 4.0.1 and 4.0.2), none of its settings filters a test or passes
+  one that failed (xunit's explicit option comes from the run settings file, from `testconfig.json`, from a variable or
+  from `--explicit`, each judged above), and another framework's own file is not known either way.
 - It is said in the build directory, which the leg's isolated work can write, and never among the run's records, which
   it cannot: what is written, read or removed there goes through no link (`UnfollowedFiles`).
 

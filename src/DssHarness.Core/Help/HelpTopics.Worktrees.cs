@@ -68,10 +68,13 @@ public static partial class HelpTopics
         builder.AppendLine("                                every tool in the build handles long paths");
         builder.AppendLine();
         builder.AppendLine("A Ninja build leaves out of that warning the outputs ninja says no target of it");
-        builder.AppendLine("produces any more - those of a target renamed or removed - since a new worktree's");
-        builder.AppendLine("build, starting from clean, never holds them: it notes them instead, where one is");
-        builder.AppendLine("deeper than the reserve, naming 'ninja -t cleandead', which removes them. The");
-        builder.AppendLine("harness removes nothing. Another generator, or a ninja before 1.10, is measured as");
+        builder.AppendLine("produces any more, where any are there as the build ends. What a phase of a");
+        builder.AppendLine("build of this tool leaves no rule making starts the build from clean, or has");
+        builder.AppendLine("the object removed alone, so these are ones dead as the build began, which a");
+        builder.AppendLine("configure run outside this tool leaves. A new worktree's build, starting from");
+        builder.AppendLine("clean, never holds them. They are noted instead, where one is deeper than the");
+        builder.AppendLine("reserve, naming 'ninja -t cleandead', which removes them; of them the harness");
+        builder.AppendLine("removes nothing. Another generator, or a ninja before 1.10, is measured as");
         builder.AppendLine("before.");
         builder.AppendLine();
         AppendWrapped(
@@ -127,7 +130,9 @@ public static partial class HelpTopics
         builder.AppendLine("repository is anywhere else - a .git of its own in the work tree - is named a");
         builder.AppendLine("change never looked into, and so is each below it. So is one whose repository");
         builder.AppendLine("is of another work tree, as that of a copy of a submodule's directory is: git");
-        builder.AppendLine("tells the other's changes there, and none of the copy's.");
+        builder.AppendLine("tells the other's changes there, and none of the copy's. No git is run in one");
+        builder.AppendLine("never looked into, nor handed a file of it: whatever writes the tree can put a");
+        builder.AppendLine("pipe in the place of any, which git would wait on for ever.");
         builder.AppendLine();
         AppendWrapped(
             builder,

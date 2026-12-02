@@ -1294,6 +1294,87 @@ public sealed class PhysicalFileSystemTests
     }
 
     /// <summary>
+    /// A copy opens what it copies as a read does, so a pipe is refused before anything waits on it, and nothing is
+    /// written of it: its open would wait for a writer past any stop.
+    /// </summary>
+    [Fact]
+    public async Task ACopy_RefusesAPipe_BeforeWaitingOnIt()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows holds no pipe among a directory's files.");
+
+        using var temp = new TempDirectory();
+        var fileSystem = Create();
+        var pipe = temp.Combine("pipe");
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        using (var made = System.Diagnostics.Process.Start("mkfifo", [pipe]))
+        {
+            await made.WaitForExitAsync(cancellationToken);
+            Assert.Equal(0, made.ExitCode);
+        }
+
+        // Copied beside the test, so a copy that waits fails the test rather than holding it.
+        var copied = await Record.ExceptionAsync(() => Task.Run(() => fileSystem.CopyFile(pipe, temp.Combine("copy")), cancellationToken).WaitAsync(TimeSpan.FromSeconds(10), cancellationToken));
+        var kept = await Record.ExceptionAsync(() => Task.Run(() => fileSystem.CopyToTemporaryFile(pipe), cancellationToken).WaitAsync(TimeSpan.FromSeconds(10), cancellationToken));
+
+        Assert.Equal($"'{pipe}' is a pipe, which is no file to read", Assert.IsType<IOException>(copied).Message);
+        Assert.Equal($"'{pipe}' is a pipe, which is no file to read", Assert.IsType<IOException>(kept).Message);
+        Assert.False(File.Exists(temp.Combine("copy")));
+    }
+
+    /// <summary>
+    /// A copy is of what was opened, and keeps what the system's own copy keeps of it: its date, and on Linux and macOS its
+    /// mode. One is never made over another that is there unless asked, nor ever over the file it copies, which is left as
+    /// it is.
+    /// </summary>
+    [Fact]
+    public void ACopy_KeepsItsDateAndMode_AndIsNeverMadeOverWhatItCopies()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = Create();
+        var source = temp.WriteFile("source.txt", "source");
+        var copy = temp.Combine("copy.txt");
+        var written = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+
+        File.SetLastWriteTimeUtc(source, written);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(source, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        fileSystem.CopyFile(source, copy);
+
+        var copied = fileSystem.CopyToTemporaryFile(source);
+
+        try
+        {
+            foreach (var made in new[] { copy, copied })
+            {
+                Assert.Equal(("source", written), (File.ReadAllText(made), File.GetLastWriteTimeUtc(made)));
+
+                if (!OperatingSystem.IsWindows())
+                {
+                    Assert.Equal(File.GetUnixFileMode(source), File.GetUnixFileMode(made));
+                }
+            }
+        }
+        finally
+        {
+            File.Delete(copied);
+        }
+
+        File.WriteAllText(copy, "other, and longer than the source");
+        Assert.ThrowsAny<IOException>(() => fileSystem.CopyFile(source, copy));
+        Assert.Equal("other, and longer than the source", File.ReadAllText(copy));
+        fileSystem.CopyFile(source, copy, overwrite: true);
+        Assert.Equal("source", File.ReadAllText(copy));
+
+        Assert.ThrowsAny<IOException>(() => fileSystem.CopyFile(source, source, overwrite: true));
+        Assert.Equal("source", File.ReadAllText(source));
+    }
+
+    /// <summary>
     /// A walk that passes by what it cannot read gives every file it reaches - never through a directory link - and tells
     /// of a directory beneath it it could not read, where a whole walk would stop at it; the directory walked itself
     /// unread fails it.
@@ -1981,68 +2062,36 @@ public sealed class PhysicalFileSystemTests
     /// This system's way of acting on held directories, but that it says a volume is mounted on <paramref name="mounted"/>, an
     /// ordinary directory: what a removal would destroy, going into it, is a test's own scratch files.
     /// </summary>
-    private sealed class MountedOn(IHeldNative system, string mounted) : IHeldNative
+    private sealed class MountedOn(IHeldNative system, string mounted) : PassThroughNative(system)
     {
-        public SafeFileHandle OpenAnchor(string path) => system.OpenAnchor(path);
-
-        public HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path) => system.OpenDirectory(parent, name, path);
-
-        public SafeFileHandle MakeDirectory(SafeFileHandle parent, string name, string path)
-            => system.MakeDirectory(parent, name, path);
-
-        public PathKind KindOf(SafeFileHandle parent, string name, string path) => system.KindOf(parent, name, path);
-
-        public IReadOnlyList<HeldName> Entries(SafeFileHandle directory, string path) => system.Entries(directory, path);
-
-        public SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path)
-            => system.OpenFile(parent, name, path);
-
-        public SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path)
-            => system.CreateFile(parent, name, path);
-
-        public void KeepMode(SafeFileHandle parent, string name, SafeFileHandle written)
-            => system.KeepMode(parent, name, written);
-
-        public void Replace(SafeFileHandle parent, string temporary, SafeFileHandle written, string name, string path)
-            => system.Replace(parent, temporary, written, name, path);
-
-        public void Rename(
-            SafeFileHandle fromParent,
-            string fromName,
-            SafeFileHandle toParent,
-            string toName,
-            bool replace,
-            string from,
-            string to)
-            => system.Rename(fromParent, fromName, toParent, toName, replace, from, to);
-
-        public void Remove(SafeFileHandle parent, string name, bool directory, string path) => system.Remove(parent, name, directory, path);
-
-        public bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path)
-            => string.Equals(path, mounted, StringComparison.Ordinal) || system.IsMountedOn(parent, child, path);
-
-        public byte[]? IdentityOf(SafeFileHandle directory, string path) => system.IdentityOf(directory, path);
-
-        public SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, string path) => system.OpenAbove(child, identity, path);
+        public override bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path)
+            => string.Equals(path, mounted, StringComparison.Ordinal) || base.IsMountedOn(parent, child, path);
     }
 
     /// <summary>
     /// This system's way of acting on held directories, counting the directory handles it gives that are open at once: the
     /// most seen, each time it gives one.
     /// </summary>
-    private sealed class CountingHandles(IHeldNative system) : IHeldNative
+    private sealed class CountingHandles(IHeldNative system) : PassThroughNative(system)
     {
         private readonly List<SafeFileHandle> _given = [];
 
         /// <summary>The most directory handles open at once, as each was given.</summary>
         public int Most { get; set; }
 
-        public SafeFileHandle OpenAnchor(string path) => Counted(system.OpenAnchor(path));
+        public override SafeFileHandle OpenAnchor(string path) => Counted(base.OpenAnchor(path));
 
-        public HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path)
+        public override HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path) => Counted(base.OpenDirectory(parent, name, path));
+
+        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, string path) => Counted(base.OpenToPass(parent, name, path));
+
+        public override SafeFileHandle MakeDirectory(SafeFileHandle parent, string name, string path) => Counted(base.MakeDirectory(parent, name, path));
+
+        public override SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, string path) => Counted(base.OpenAbove(child, identity, path));
+
+        /// <summary><paramref name="opened"/>, its handle counted where it holds one.</summary>
+        private HeldOpen Counted(HeldOpen opened)
         {
-            var opened = system.OpenDirectory(parent, name, path);
-
             if (opened.Handle is { } handle)
             {
                 Counted(handle);
@@ -2050,32 +2099,6 @@ public sealed class PhysicalFileSystemTests
 
             return opened;
         }
-
-        public SafeFileHandle MakeDirectory(SafeFileHandle parent, string name, string path) => Counted(system.MakeDirectory(parent, name, path));
-
-        public PathKind KindOf(SafeFileHandle parent, string name, string path) => system.KindOf(parent, name, path);
-
-        public IReadOnlyList<HeldName> Entries(SafeFileHandle directory, string path) => system.Entries(directory, path);
-
-        public SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path) => system.OpenFile(parent, name, path);
-
-        public SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path) => system.CreateFile(parent, name, path);
-
-        public void KeepMode(SafeFileHandle parent, string name, SafeFileHandle written) => system.KeepMode(parent, name, written);
-
-        public void Replace(SafeFileHandle parent, string temporary, SafeFileHandle written, string name, string path)
-            => system.Replace(parent, temporary, written, name, path);
-
-        public void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to)
-            => system.Rename(fromParent, fromName, toParent, toName, replace, from, to);
-
-        public void Remove(SafeFileHandle parent, string name, bool directory, string path) => system.Remove(parent, name, directory, path);
-
-        public bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path) => system.IsMountedOn(parent, child, path);
-
-        public byte[]? IdentityOf(SafeFileHandle directory, string path) => system.IdentityOf(directory, path);
-
-        public SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, string path) => Counted(system.OpenAbove(child, identity, path));
 
         /// <summary><paramref name="handle"/>, counted among those open, with the most open at once taken again.</summary>
         private SafeFileHandle Counted(SafeFileHandle handle)

@@ -38,14 +38,43 @@ public interface IFileSystem
     /// <summary>Deletes a file, one git or anyone else marked read only included. No-op when it is already absent.</summary>
     void DeleteFile(string path);
 
-    /// <summary>Copies a file to a new file in the temporary directory, and returns the copy's path.</summary>
+    /// <summary>
+    /// Copies a file to a new file in the temporary directory, and returns the copy's path: the file opened as
+    /// <see cref="OpenRead"/> opens one, so a pipe put at its path is never waited on, then copied from what was opened
+    /// (<see cref="CopyToTemporaryFile(Stream)"/>).
+    /// </summary>
+    /// <param name="path">The file to copy.</param>
     string CopyToTemporaryFile(string path);
 
-    /// <summary>Copies <paramref name="source"/> to <paramref name="destination"/>.</summary>
+    /// <summary>
+    /// Copies what <paramref name="opened"/> is open on to a new file in the temporary directory, as
+    /// <see cref="CopyFile(Stream, string, bool)"/> copies it, and returns the copy's path; nothing of a copy that failed part
+    /// way is left behind.
+    /// </summary>
+    /// <param name="opened">A file this file system opened to read (<see cref="OpenRead"/>), copied from where it is read.</param>
+    string CopyToTemporaryFile(Stream opened);
+
+    /// <summary>
+    /// Copies <paramref name="source"/> to <paramref name="destination"/>: the file opened as <see cref="OpenRead"/> opens one,
+    /// so a pipe put at its path is never waited on, then copied from what was opened
+    /// (<see cref="CopyFile(Stream, string, bool)"/>).
+    /// </summary>
     /// <param name="source">The file to copy.</param>
     /// <param name="destination">Where the copy goes. Its directory must exist.</param>
     /// <param name="overwrite">Whether an existing file there is replaced.</param>
     void CopyFile(string source, string destination, bool overwrite = false);
+
+    /// <summary>
+    /// Copies what <paramref name="opened"/> is open on to <paramref name="destination"/>, from what was opened and never by a
+    /// path looked up again, and keeps on the copy what the system's own copy keeps: its mode on Linux and macOS - a program
+    /// stays one - its attributes on Windows - a file marked read only stays so - and when it was last written.
+    /// </summary>
+    /// <param name="opened">A file this file system opened to read (<see cref="OpenRead"/>), copied from where it is read.</param>
+    /// <param name="destination">Where the copy goes. Its directory must exist.</param>
+    /// <param name="overwrite">Whether an existing file there is replaced; never the file being copied, which is refused.</param>
+    /// <exception cref="IOException">A file is there and is not to be replaced, or is the one being copied.</exception>
+    /// <exception cref="NotSupportedException">The stream is open on no file this file system opened.</exception>
+    void CopyFile(Stream opened, string destination, bool overwrite = false);
 
     /// <summary>
     /// Puts the file at <paramref name="source"/> in place of <paramref name="destination"/> in one step - a rename over

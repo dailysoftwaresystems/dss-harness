@@ -688,11 +688,16 @@ public sealed class DotnetShardsTests : IDisposable
             (none.ExitCode, none.Message));
     }
 
-    /// <summary>Where nothing names an application's configuration file, it is the one beside it that is named for it.</summary>
+    /// <summary>
+    /// Where nothing names an application's configuration file, it is the one beside it that is named for it - as the platform
+    /// names it: the application's name with its last extension taken off, whatever that is, so <c>Suite.Tests</c> with no
+    /// extension loses <c>.Tests</c> (<c>JsonConfigurationSource</c>).
+    /// </summary>
     [Theory]
     [InlineData("T.dll", "T.testconfig.json")]
+    [InlineData("T", "T.testconfig.json")]
     [InlineData("Suite.Tests.exe", "Suite.Tests.testconfig.json")]
-    [InlineData("Suite.Tests", "Suite.Tests.testconfig.json")]
+    [InlineData("Suite.Tests", "Suite.testconfig.json")]
     public async Task An_applications_configuration_file_is_the_one_named_for_it(string application, string config)
     {
         var file = _temp.WriteFile(config, "{");

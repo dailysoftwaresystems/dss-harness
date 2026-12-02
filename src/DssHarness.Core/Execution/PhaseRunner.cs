@@ -349,27 +349,17 @@ public sealed class PhaseRunner(
 
         var startedUtc = _wallClock.GetUtcNow();
 
-        ProcessResult result;
-        PhaseStop stopped;
-
         // What the child's end could not reach or end - a contained child's container, a process of its tree that refuses
         // its end at a stop - is said as the run is read, for it may still run: from its result, and from the stop its
         // caller's own (an interrupt, a stop of the run, the engine's end) throws in place of one, which then goes on.
-        try
-        {
-            (result, stopped) = await RunBoundedAsync(
-                    processRequest,
-                    request.StallSeconds,
-                    clock,
-                    request.Leg,
-                    line => _output.Warn(request.Phase, line),
-                    cancellationToken)
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            PhaseIsolation.Held?.Ran();
-        }
+        var (result, stopped) = await RunBoundedAsync(
+                processRequest,
+                request.StallSeconds,
+                clock,
+                request.Leg,
+                line => _output.Warn(request.Phase, line),
+                cancellationToken)
+            .ConfigureAwait(false);
 
         var wall = _wallClock.GetUtcNow() - startedUtc;
 

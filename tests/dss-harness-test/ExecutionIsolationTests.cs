@@ -12,7 +12,6 @@ using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Testing;
 using NSubstitute;
-using NSubstitute.ExceptionExtensions;
 
 namespace DssHarness.Tests;
 
@@ -406,12 +405,13 @@ public sealed class ExecutionIsolationTests
 
     /// <summary>
     /// What is asked about a leg's work - a compiler its version, ctest its tests - runs inside the isolation the work
-    /// holds, as its own files say what runs then, and as it is where none is held. What the tool worked out of those files
-    /// stands until something has run since: a phase, or what is asked about the work, however that ends, and not what
-    /// runs where another isolation is held, or none. What names an isolation of its own runs inside that one.
+    /// holds, as its own files say what runs then, and as it is where none is held: inside another where that one is held
+    /// instead, and inside none where it is left. What names an isolation of its own runs inside that one. Nothing the tool
+    /// worked out of those files is kept for the next question (<see cref="HiddenPlacesTests"/>), so nothing that runs has
+    /// to end it.
     /// </summary>
     [Fact]
-    public async Task WhatIsAskedAboutALegsWork_RunsInsideTheIsolationItHolds_AndEachThatRanEndsWhatWasWorkedOut()
+    public async Task WhatIsAskedAboutALegsWork_RunsInsideTheIsolationItHolds()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -438,20 +438,6 @@ public sealed class ExecutionIsolationTests
             CtestDescriptionTests.Question(new TestConfig { All = new TestInvocation { Runner = "ctest" } }),
             Token);
 
-        var child = TestHost.ChildRequest("echo-args", "a");
-
-        Task PhaseAsync(IProcessRunner runner) => new PhaseRunner(runner, harness.FileSystem, harness.Output).RunAsync(
-            new PhaseRequest
-            {
-                Leg = "native",
-                Phase = "build",
-                FileName = child.FileName,
-                Arguments = child.Arguments,
-                Environment = child.Environment,
-                LogFile = temp.Combine("build.log"),
-            },
-            Token);
-
         await AskAsync();
         await ListAsync();
         Assert.Equal([null, null], asked);
@@ -464,35 +450,19 @@ public sealed class ExecutionIsolationTests
         await PhaseIsolation.RunAsync(processes, new ProcessRequest { FileName = "named", Isolation = other }, Token);
         Assert.Equal([isolation, isolation, other], asked);
 
-        async Task<bool> StandsAfterAsync(Func<Task> runs)
+        asked.Clear();
+
+        using (PhaseIsolation.Enter(other))
         {
-            var since = PhaseIsolation.Held!.Since;
-
-            Assert.Same(since, PhaseIsolation.Held!.Since);
-            await runs();
-
-            return ReferenceEquals(since, PhaseIsolation.Held!.Since);
+            await AskAsync();
         }
 
-        Assert.False(await StandsAfterAsync(AskAsync));
-        Assert.False(await StandsAfterAsync(ListAsync));
-        Assert.False(await StandsAfterAsync(() => PhaseAsync(harness.ProcessRunner)));
-        Assert.True(await StandsAfterAsync(async () =>
+        using (PhaseIsolation.Leave())
         {
-            using (PhaseIsolation.Enter(other))
-            {
-                await AskAsync();
-            }
+            await ListAsync();
+        }
 
-            using (PhaseIsolation.Leave())
-            {
-                await AskAsync();
-            }
-        }));
-
-        processes.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>()).ThrowsAsync(new OperationCanceledException());
-        Assert.False(await StandsAfterAsync(() => Assert.ThrowsAnyAsync<OperationCanceledException>(AskAsync)));
-        Assert.False(await StandsAfterAsync(() => Assert.ThrowsAnyAsync<OperationCanceledException>(() => PhaseAsync(processes))));
+        Assert.Equal([other, null], asked);
     }
 
     /// <summary>

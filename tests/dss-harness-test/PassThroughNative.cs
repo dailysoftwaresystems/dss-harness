@@ -1,0 +1,176 @@
+using DssHarness.Core.FileSystem;
+using Microsoft.Win32.SafeHandles;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// A way of acting on held directories that passes every call on - to this system's own where none is given: what a test's
+/// own way overrides only where it stands in for an answer of the system's, or keeps what it was asked.
+/// </summary>
+/// <param name="system">The way every call is passed on to; this system's own where left out.</param>
+internal class PassThroughNative(IHeldNative? system = null) : IHeldNative
+{
+    private readonly IHeldNative _system = system ?? HeldDirectory.SystemNative;
+
+    public virtual bool TellsHolds => _system.TellsHolds;
+
+    public virtual SafeFileHandle OpenAnchor(string path) => _system.OpenAnchor(path);
+
+    public virtual HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path) => _system.OpenDirectory(parent, name, path);
+
+    public virtual SafeFileHandle MakeDirectory(SafeFileHandle parent, string name, string path) => _system.MakeDirectory(parent, name, path);
+
+    public virtual PathKind KindOf(SafeFileHandle parent, string name, string path) => _system.KindOf(parent, name, path);
+
+    public virtual IReadOnlyList<HeldName> Entries(SafeFileHandle directory, string path) => _system.Entries(directory, path);
+
+    public virtual SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path) => _system.OpenFile(parent, name, path);
+
+    public virtual SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path) => _system.CreateFile(parent, name, path);
+
+    public virtual void KeepMode(SafeFileHandle parent, string name, SafeFileHandle written) => _system.KeepMode(parent, name, written);
+
+    public virtual void Replace(SafeFileHandle parent, string temporary, SafeFileHandle written, string name, string path)
+        => _system.Replace(parent, temporary, written, name, path);
+
+    public virtual void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to)
+        => _system.Rename(fromParent, fromName, toParent, toName, replace, from, to);
+
+    public virtual void Remove(SafeFileHandle parent, string name, bool directory, string path) => _system.Remove(parent, name, directory, path);
+
+    public virtual HeldOpen OpenDirectory(SafeFileHandle parent, byte[] name, string path) => _system.OpenDirectory(parent, name, path);
+
+    public virtual void Remove(SafeFileHandle parent, byte[] name, bool directory, string path) => _system.Remove(parent, name, directory, path);
+
+    public virtual HeldStanding? StandingAt(SafeFileHandle parent, byte[] name, string path) => _system.StandingAt(parent, name, path);
+
+    public virtual bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path) => _system.IsMountedOn(parent, child, path);
+
+    public virtual byte[]? IdentityOf(SafeFileHandle directory, string path) => _system.IdentityOf(directory, path);
+
+    public virtual SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, string path) => _system.OpenAbove(child, identity, path);
+
+    public virtual HeldOpen OpenToPass(SafeFileHandle parent, string name, string path) => _system.OpenToPass(parent, name, path);
+
+    public virtual LinkTarget? LinkAt(SafeFileHandle parent, string name, string path) => _system.LinkAt(parent, name, path);
+
+    public virtual HeldStanding? StandingAt(SafeFileHandle parent, string name, string path) => _system.StandingAt(parent, name, path);
+
+    public virtual HeldStanding StandingOf(SafeFileHandle handle, string path) => _system.StandingOf(handle, path);
+
+    public virtual string NameAt(SafeFileHandle parent, string name, string path) => _system.NameAt(parent, name, path);
+
+    public virtual string FinalPathOf(SafeFileHandle handle, string path) => _system.FinalPathOf(handle, path);
+
+    public virtual HeldEntry? HeldAt(SafeFileHandle parent, string name, bool isDirectory, string path) => _system.HeldAt(parent, name, isDirectory, path);
+
+    public virtual bool WaitsOnOpens => _system.WaitsOnOpens;
+
+    public virtual void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path) => _system.Link(parent, name, into, newName, path);
+
+    public virtual void MakeLink(SafeFileHandle parent, string target, string name, string path) => _system.MakeLink(parent, target, name, path);
+
+    public virtual void CopyLink(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path) => _system.CopyLink(parent, name, into, newName, path);
+
+    public virtual byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path) => _system.EntryIdentityOf(parent, name, path);
+}
+
+/// <summary>
+/// A file system whose held directories are acted on through <paramref name="native"/>: what holds the root of every path
+/// isolated work's view walks (<see cref="Core.Agents.Isolation.HiddenPlaces"/>), so a test stands its answers in there.
+/// </summary>
+/// <param name="inner">The file system every other call is passed on to.</param>
+/// <param name="native">How its held directories are acted on.</param>
+internal class HeldThrough(IFileSystem inner, IHeldNative native) : PassThroughFileSystem(inner)
+{
+    public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        => HeldDirectory.Hold(native, anchor, directory, make, asked);
+}
+
+/// <summary>
+/// This system's way of acting on held directories, keeping each name it was asked of, with what was asked of it: by its
+/// letters (<see cref="ByName"/>) and by the bytes a listing gave (<see cref="ByBytes"/>), so that a test proves a name the
+/// system takes for no name - what a name that is no UTF-8 reads as - was asked of nothing.
+/// </summary>
+internal sealed class Asking : PassThroughNative
+{
+    /// <summary>Each name this was asked of by its letters, in order, with what was asked of it: open, make, kind, open file, make file, keep mode, replace, rename, remove file, remove directory, pass through, read link, look up, name, held, link, make link, copy link, identify.</summary>
+    public List<(string Asked, string Name)> ByName { get; } = [];
+
+    /// <summary>Each name this was asked of by the bytes a listing gave it, as a path says it (<see cref="HeldName.Escaped"/>), in order, with what was asked of it: open, remove file, remove directory, look up.</summary>
+    public List<(string Asked, string Name)> ByBytes { get; } = [];
+
+    public override HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path) => Asked("open", name, () => base.OpenDirectory(parent, name, path));
+
+    public override HeldOpen OpenDirectory(SafeFileHandle parent, byte[] name, string path) => Asked("open", name, () => base.OpenDirectory(parent, name, path));
+
+    public override SafeFileHandle MakeDirectory(SafeFileHandle parent, string name, string path) => Asked("make", name, () => base.MakeDirectory(parent, name, path));
+
+    public override PathKind KindOf(SafeFileHandle parent, string name, string path) => Asked("kind", name, () => base.KindOf(parent, name, path));
+
+    public override SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path) => Asked("open file", name, () => base.OpenFile(parent, name, path));
+
+    public override SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path) => Asked("make file", name, () => base.CreateFile(parent, name, path));
+
+    public override void KeepMode(SafeFileHandle parent, string name, SafeFileHandle written) => Asked("keep mode", name, () => base.KeepMode(parent, name, written));
+
+    public override void Replace(SafeFileHandle parent, string temporary, SafeFileHandle written, string name, string path)
+        => Asked("replace", name, () => base.Replace(parent, temporary, written, name, path));
+
+    public override void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to)
+    {
+        ByName.Add(("rename", fromName));
+        ByName.Add(("rename to", toName));
+        base.Rename(fromParent, fromName, toParent, toName, replace, from, to);
+    }
+
+    public override void Remove(SafeFileHandle parent, string name, bool directory, string path) => Asked(directory ? "remove directory" : "remove file", name, () => base.Remove(parent, name, directory, path));
+
+    public override void Remove(SafeFileHandle parent, byte[] name, bool directory, string path) => Asked(directory ? "remove directory" : "remove file", name, () => base.Remove(parent, name, directory, path));
+
+    public override HeldOpen OpenToPass(SafeFileHandle parent, string name, string path) => Asked("pass through", name, () => base.OpenToPass(parent, name, path));
+
+    public override LinkTarget? LinkAt(SafeFileHandle parent, string name, string path) => Asked("read link", name, () => base.LinkAt(parent, name, path));
+
+    public override HeldStanding? StandingAt(SafeFileHandle parent, string name, string path) => Asked("look up", name, () => base.StandingAt(parent, name, path));
+
+    public override HeldStanding? StandingAt(SafeFileHandle parent, byte[] name, string path) => Asked("look up", name, () => base.StandingAt(parent, name, path));
+
+    public override string NameAt(SafeFileHandle parent, string name, string path) => Asked("name", name, () => base.NameAt(parent, name, path));
+
+    public override HeldEntry? HeldAt(SafeFileHandle parent, string name, bool isDirectory, string path) => Asked("held", name, () => base.HeldAt(parent, name, isDirectory, path));
+
+    public override void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path) => Asked("link", name, () => base.Link(parent, name, into, newName, path));
+
+    public override void MakeLink(SafeFileHandle parent, string target, string name, string path) => Asked("make link", name, () => base.MakeLink(parent, target, name, path));
+
+    public override void CopyLink(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path) => Asked("copy link", name, () => base.CopyLink(parent, name, into, newName, path));
+
+    public override byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path) => Asked("identify", name, () => base.EntryIdentityOf(parent, name, path));
+
+    private T Asked<T>(string asked, string name, Func<T> call)
+    {
+        ByName.Add((asked, name));
+
+        return call();
+    }
+
+    private T Asked<T>(string asked, byte[] name, Func<T> call)
+    {
+        ByBytes.Add((asked, HeldName.Escaped(name)));
+
+        return call();
+    }
+
+    private void Asked(string asked, string name, Action call)
+    {
+        ByName.Add((asked, name));
+        call();
+    }
+
+    private void Asked(string asked, byte[] name, Action call)
+    {
+        ByBytes.Add((asked, HeldName.Escaped(name)));
+        call();
+    }
+}

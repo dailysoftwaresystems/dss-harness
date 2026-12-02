@@ -40,8 +40,19 @@ internal static class GitFile
             line = await FileLines.FirstLineWholeAsync(opened, cancellationToken).ConfigureAwait(false);
         }
 
-        return line is not null && line.StartsWith(Prefix, StringComparison.Ordinal) && line[Prefix.Length..].Trim() is { Length: > 0 } named
+        return Named(line, directory);
+    }
+
+    /// <summary>
+    /// The full path that <paramref name="line"/>, the first line of a <c>.git</c> file in <paramref name="directory"/>, names,
+    /// or <see langword="null"/> where it names no git directory: read as git reads it. The one reading, for the file read
+    /// by path (<see cref="NamedAsync"/>) and for one read by its handle (<see cref="TreeMirror"/>).
+    /// </summary>
+    /// <param name="line">The first line of the file, or <see langword="null"/> where it has none.</param>
+    /// <param name="directory">The work tree the file is in, whole.</param>
+    /// <exception cref="IOException">It names nothing.</exception>
+    internal static string? Named(string? line, string directory)
+        => line is not null && line.StartsWith(Prefix, StringComparison.Ordinal) && line[Prefix.Length..].Trim() is { Length: > 0 } named
             ? SpeltPath.WholeOrThrow(named, SpeltPath.ByName(directory))
             : null;
-    }
 }

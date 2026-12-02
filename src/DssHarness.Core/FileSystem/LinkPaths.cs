@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace DssHarness.Core.FileSystem;
 
 /// <summary>
@@ -30,6 +32,12 @@ public static class LinkPaths
     public static string Resolve(string path) => new LinkWalk(new Dictionary<string, LinkWalk.Place>(StringComparer.Ordinal)).To(path).Path;
 
     /// <summary>What the link at <paramref name="path"/> says it leads to: the one reader of it. Null where no link is there.</summary>
+    /// <remarks>
+    /// Read exactly as the system follows it: on Windows as the characters it keeps, and on Linux and macOS as its bytes. What
+    /// those cannot spell as a name - bytes that form no UTF-8, which Linux keeps - leads to no place: read as the runtime
+    /// reads them, each such byte as U+FFFD, they spell a name the system does not follow, and nothing there would be told
+    /// of what it does follow.
+    /// </remarks>
     /// <param name="path">A whole path, with no link on the way to what is at it.</param>
     /// <exception cref="PathTooLongException">
     /// It is longer than the system looks up at once, though what is there can still be reached by a shorter path, through
@@ -46,12 +54,28 @@ public static class LinkPaths
             return WindowsLinks.TargetOf(path);
         }
 
-        // The runtime says none is there where the system would not look it up, too.
-        if (new FileInfo(path).LinkTarget is not { } target)
+        // None is said where the system would not look it up, too.
+        if (UnixFiles.LinkBytesOf(path) is not { } said)
         {
             return UnixFiles.IsTooLong(path)
                 ? throw new PathTooLongException($"'{path}' is longer than the system looks up at once, so whether a link is there cannot be told.")
                 : null;
+        }
+
+        return TargetFrom(said);
+    }
+
+    /// <summary>
+    /// What a link on Linux or macOS that says <paramref name="said"/>, byte for byte, leads to: the one reading of those
+    /// bytes, whichever way they were read (<see cref="TargetOf"/>, <see cref="IHeldNative.LinkAt"/>). Bytes that form no
+    /// UTF-8 lead to no place, and so does a link that says nothing.
+    /// </summary>
+    /// <param name="said">What the link says.</param>
+    internal static LinkTarget TargetFrom(byte[] said)
+    {
+        if (!Utf8Text.TryDecode(said, out var target, out _))
+        {
+            return new LinkTarget(Encoding.UTF8.GetString(said), LinkTargetKind.NoPlace);
         }
 
         return new LinkTarget(target, target.Length == 0 ? LinkTargetKind.NoPlace : Path.IsPathRooted(target) ? LinkTargetKind.Whole : LinkTargetKind.Relative);

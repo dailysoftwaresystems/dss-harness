@@ -6,8 +6,8 @@ using DssHarness.Core.FileSystem;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// What the response files MSBuild reads unasked give a build: each case is as MSBuild's own source reads them, and
-/// <see cref="DotnetTestEndToEndTests"/> builds with one.
+/// What the response files MSBuild reads give a build: the two it reads unasked, and each one its command line names. Each
+/// case is as MSBuild's own source reads them, and <see cref="DotnetTestEndToEndTests"/> builds and tests with one.
 /// </summary>
 public sealed class MSBuildResponseFilesTests : IDisposable
 {
@@ -96,9 +96,94 @@ public sealed class MSBuildResponseFilesTests : IDisposable
     }
 
     /// <summary>
+    /// A response file the command line names is read after the two MSBuild reads unasked, by its name as typed, with the
+    /// files its lines name: looked for where the build starts, as those are, whichever names them, and not beside the file
+    /// that names them. Nothing after a <c>--</c> names one. One that is not there cannot be told.
+    /// </summary>
+    [Fact]
+    public void AFileTheCommandLineNames_IsReadWithThem()
+    {
+        var built = _temp.WriteFile(Path.Combine("src", "app", "App.csproj"));
+        var startedIn = _temp.Path;
+
+        _temp.WriteFile(MSBuildResponseFiles.AboveName, "-p:Above=1");
+        _temp.WriteFile(Path.Combine("src", "app", MSBuildResponseFiles.BesideName), "-p:Beside=1");
+        _temp.WriteFile(Path.Combine("more", "args.rsp"), "-p:Configuration=Release\n@nested.rsp");
+        _temp.WriteFile("nested.rsp", "-p:ArtifactsPath=%CHOSEN%");
+        _temp.WriteFile(Path.Combine("src", "app", "nested.rsp"), "-p:ArtifactsPath=beside");
+        _temp.WriteFile("never.rsp", "-p:Never=1");
+
+        string[] arguments = ["-p:Typed=1", "@more/args.rsp", "@missing.rsp", "--", "@never.rsp"];
+
+        Assert.Equal(
+            [
+                ("its Directory.Build.rsp", "-p:Above=1\n"),
+                ("its MSBuild.rsp", "-p:Beside=1\n"),
+                ("its missing.rsp", null),
+                ("its more/args.rsp", "-p:Configuration=Release\n@nested.rsp\n-p:ArtifactsPath=pro\n"),
+            ],
+            Pairs(built, arguments, ("CHOSEN", "pro")));
+
+        var files = MSBuildResponseFiles.Files(
+            new HarnessFactory().FileSystem, built, startedIn, arguments, name => name == "CHOSEN" ? "pro" : null);
+
+        Assert.Equal(
+            [(_temp.Combine(MSBuildResponseFiles.AboveName), "-p:Above=1\n"), (_temp.Combine("src", "app", MSBuildResponseFiles.BesideName), "-p:Beside=1\n"), (_temp.Combine("more", "args.rsp"), "-p:Configuration=Release\n@nested.rsp\n-p:ArtifactsPath=pro\n"), (_temp.Combine("missing.rsp"), null)],
+            files.Select(file => (file.File, file.Said)));
+        Assert.Equal(_temp.Combine("nested.rsp"), Assert.Single(files[2].Names[1]).File);
+    }
+
+    /// <summary>
+    /// A file named again is told as the file system of what is built tells names apart: on one that finds a name in
+    /// another case, the name in another case is the same file and cannot be told, as MSBuild reads it once; on one that
+    /// tells names apart, it is another file and is read.
+    /// </summary>
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, "@More.rsp @more.rsp\n-p:A=1\n-p:A=1\n-p:Last=1\n")]
+    public void AFileNamedAgain_IsToldApart_AsTheFileSystemOfTheTreeDoes(bool folds, string? said)
+    {
+        var built = _temp.WriteFile(Path.Combine("src", "app", "App.csproj"));
+        var root = Path.GetDirectoryName(built)!;
+
+        _temp.WriteFile("Directory.Build.rsp", "@More.rsp @more.rsp\n-p:Last=1");
+
+        // On a file system that folds case the second name is the first file; where it does not, another with the same text.
+        _temp.WriteFile("More.rsp", "-p:A=1");
+        _temp.WriteFile("more.rsp", "-p:A=1");
+
+        var given = MSBuildResponseFiles.Given(new CaseOf(_fileSystem, root, folds), built, _temp.Path, [], _ => null);
+
+        Assert.Equal([("its Directory.Build.rsp", said)], given.Select(pair => (pair.Key, pair.Value)).Order());
+    }
+
+    /// <summary>
+    /// What a response file the command line names says is told alike by every walk while it holds what it holds, and
+    /// otherwise once it changes: so that a build's record goes on from the last one's there, starts from clean once, and
+    /// never loops.
+    /// </summary>
+    [Fact]
+    public void AFileTheCommandLineNames_IsToldAlikeEachTime_AndOtherwiseOnceItChanges()
+    {
+        var built = _temp.WriteFile(Path.Combine("src", "app", "App.csproj"));
+        var typed = _temp.WriteFile(Path.Combine("more", "args.rsp"), "-p:Configuration=Release");
+
+        string?[] Said() => new[] { 1, 2 }.Select(_ => MSBuildResponseFiles.Given(_fileSystem, built, _temp.Path, ["@more/args.rsp"], _ => null).GetValueOrDefault("its more/args.rsp")).ToArray();
+
+        string?[] release = ["-p:Configuration=Release\n", "-p:Configuration=Release\n"], debug = ["-p:Configuration=Debug\n", "-p:Configuration=Debug\n"];
+
+        Assert.Equal(release, Said());
+
+        File.WriteAllText(typed, "-p:Configuration=Debug");
+
+        Assert.Equal(debug, Said());
+    }
+
+    /// <summary>
     /// What cannot all be told is said as that, and never as a file that holds nothing: one that is not there, though a
-    /// variable chose it, one that cannot be read, one named again, in any letter case, which ends the build, or a name
-    /// that can be no file's. What the other says is told.
+    /// variable chose it, one that cannot be read, one named again, which ends the build, or a name that can be no file's.
+    /// A name in another case is that file again where the file system finds it so, and otherwise another, which is not
+    /// there. What the other says is told.
     /// </summary>
     [Theory]
     [InlineData("@missing.rsp")]
@@ -119,6 +204,7 @@ public sealed class MSBuildResponseFilesTests : IDisposable
             new Unreadable(_fileSystem, _temp.Combine("unreadable.rsp")),
             _temp.Combine("App.csproj"),
             _temp.Path,
+            [],
             name => name == "CHOSEN" ? "pro" : null);
 
         Assert.Equal([("its Directory.Build.rsp", null), ("its MSBuild.rsp", "-p:D=1\n")], given.Select(pair => (pair.Key, pair.Value)).Order());
@@ -165,7 +251,7 @@ public sealed class MSBuildResponseFilesTests : IDisposable
     {
         _temp.WriteFile("Directory.Build.rsp", "@1.rsp\n-p:Last=1");
 
-        var given = MSBuildResponseFiles.Given(new Chain(_fileSystem, 100_000), _temp.Combine("App.csproj"), _temp.Path, _ => null);
+        var given = MSBuildResponseFiles.Given(new Chain(_fileSystem, 100_000), _temp.Combine("App.csproj"), _temp.Path, [], _ => null);
         var lines = given["its Directory.Build.rsp"]!.Split('\n');
 
         Assert.Equal(("@1.rsp", "@2.rsp", "@100000.rsp", "-p:End=1", "-p:Last=1", ""), (lines[0], lines[1], lines[^4], lines[^3], lines[^2], lines[^1]));
@@ -175,15 +261,18 @@ public sealed class MSBuildResponseFilesTests : IDisposable
     /// <inheritdoc/>
     public void Dispose() => _temp.Dispose();
 
-    private IReadOnlyDictionary<string, string?> Given(string built, params (string Name, string Value)[] variables)
+    private IReadOnlyDictionary<string, string?> Given(string built, string[]? arguments = null, params (string Name, string Value)[] variables)
         => MSBuildResponseFiles.Given(
             _fileSystem,
             built,
             _temp.Path,
+            arguments ?? [],
             name => variables.Where(variable => string.Equals(variable.Name, name, StringComparison.OrdinalIgnoreCase)).Select(variable => variable.Value).FirstOrDefault());
 
-    private IEnumerable<(string, string?)> Pairs(string built, params (string Name, string Value)[] variables)
-        => Given(built, variables).Select(pair => (pair.Key, pair.Value)).Order();
+    private IEnumerable<(string, string?)> Pairs(string built, params (string Name, string Value)[] variables) => Pairs(built, [], variables);
+
+    private IEnumerable<(string, string?)> Pairs(string built, string[] arguments, params (string Name, string Value)[] variables)
+        => Given(built, arguments, variables).Select(pair => (pair.Key, pair.Value)).Order();
 
     /// <summary>The real file system, with one response file for each number up to <paramref name="last"/>: each names the next, and the last none.</summary>
     private sealed class Chain(IFileSystem inner, int last) : PassThroughFileSystem(inner)

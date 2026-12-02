@@ -229,7 +229,7 @@ public static partial class HelpTopics
         builder.AppendLine("    PATH, and where temporary files go, only where the configuration sets them;");
         builder.AppendLine("    for .NET also the");
         builder.AppendLine($"    {MSBuildResponseFiles.AboveName} or {MSBuildResponseFiles.BesideName} it reads, with the files and the");
-        builder.AppendLine("    variables those name");
+        builder.AppendLine("    variables those name, and any response file its command line names;");
         builder.AppendLine("  - an input that changed since that build began is dated no later than the newest");
         builder.AppendLine("    file it left, which a build system ordering dates would miss; the line names");
         builder.AppendLine("    the input, that file and both dates");
@@ -258,10 +258,11 @@ public static partial class HelpTopics
         builder.AppendLine("    found below one");
         AppendWrapped(
             builder,
-            "for CMake, what an earlier build made is there and no rule of ninja's or make's makes it any more, as after a "
-            + "target or an output of a custom command is renamed: no build tool removes it, and what reads, runs or looks "
-            + "for it would take it. An object no target has any more is only removed. What a configure itself no longer "
-            + "makes is in no rule, and stands",
+            "for CMake, what the rules made as this build began, or as one that did not run all its phases did, is there and "
+            + "no rule of ninja's or make's makes it any more after a phase, as after a target or an output of a custom "
+            + "command is renamed: no build tool removes it, and what reads, runs or looks for it would take it. An object "
+            + "no target has any more is only removed. What a configure itself no longer makes is in no rule, and stands; "
+            + "so does what a configure run outside this tool left no rule making, which nothing tells from that",
             "  - ");
         AppendWrapped(
             builder,
@@ -588,11 +589,26 @@ public static partial class HelpTopics
             + "response file differently, and dotnet test then runs what another build left, or passes a test project over, "
             + "and passes. Such a leg is unwitnessed, naming the files. While dotnet test runs, anything that would compile or "
             + "clean a project the leg's build made fails it before it does. A leg is unwitnessed too where dotnet test starts "
-            + "something other than what was built, as RunCommand can say; where a property that its args do not give can "
-            + "leave tests out, which it names, never saying what it holds: VSTestTestCaseFilter, or a filter in "
-            + "VSTestCLIRunSettings, or on Microsoft.Testing.Platform StartArguments, or a filter in RunArguments or "
-            + "TestingPlatformCommandLineArguments, each of which a project, a file it imports, a variable or a response file "
-            + "can set, and is to leave to the leg's args; and where its build makes something outside the "
+            + "something other than what was built, as RunCommand can say; where a target of a project's own runs its tests "
+            + "in place of the SDK's test task or Microsoft.Testing.Platform's, as one named VSTest or InvokeTestingPlatform "
+            + "can, which it names; where what its args do not give can leave tests "
+            + "out or pass tests that failed, which it names, never saying what it holds: VSTestTestCaseFilter, "
+            + "VSTestCLIRunSettings by each setting of it that leaves tests out, as an element of a run settings file does, "
+            + "or whole where they cannot be told apart, VSTestListTests where it lists them in place of a run, and "
+            + "VSTestConsolePath, VSTestTaskAssemblyFile and VSTestTargets, which have another program, task or targets run "
+            + "them - the targets as the SDK imported them, which a value set after that changes nothing of - or on "
+            + "Microsoft.Testing.Platform TestingPlatformExecutablePath, which has another program started, and each option "
+            + "of StartArguments, RunArguments, TestingPlatformCommandLineArguments or, where the platform's own task starts "
+            + "the application, VSTestCLIRunSettings that can leave tests out, as any but "
+            + "those of results, output, reports, coverage, diagnostics, dumps and timeouts can, or all of them where they "
+            + "cannot be told apart word by word, with what a response file, a run settings file or a configuration file "
+            + "they name holds; each element that leaves tests out of the run settings file that VSTestSetting, which --settings sets, "
+            + "or RunSettingsFilePath names, and the file itself where it cannot be read through no link as it was when the "
+            + "tests began; and on Microsoft.Testing.Platform a variable such as TESTINGPLATFORM_EXITCODE_IGNORE, and each "
+            + "option or setting that leaves tests out of the testconfig.json beside the test application, which it does not "
+            + "read where what it is started with names another - each of which a "
+            + "project, a file it imports or that stands beside the tests, a variable or a response file can set, and is to "
+            + "leave to the leg's args; and where its build makes something outside the "
             + "leg's directory, which a build from clean leaves and another leg's makes again - as the program or library of "
             + "a CMake target, or what a CMake build it runs makes, is where CMAKE_RUNTIME_OUTPUT_DIRECTORY names the tree, "
             + "and as where ExternalProject builds, installs or records a project, where its PREFIX is outside, or its sources "
@@ -604,7 +620,16 @@ public static partial class HelpTopics
             + "one framework by --framework, or those of a solution filter or a project where the leg builds that. A "
             + "test project that is only used by another is tested by neither. MSBuild says it by a targets file in the build "
             + $"directory, which the variable {MSBuildWitness.Imports} names for the build and its tests: a file that "
-            + "variable named before is imported too, and a project that sets that property itself is not heard, which is said.");
+            + "variable named before is imported too, and a project that sets that property itself is not heard, which is said. "
+            + $"The test targets the SDK imports are noted just before by a file that {MSBuildWitness.CommonImports} names, "
+            + "which imports what that variable named before too; where a project sets that property itself, they are told by "
+            + "what VSTestTargets holds last. "
+            + "Build logic of a project's own that does what the SDK's does is not told from the SDK's, as nothing says which "
+            + "file a target or a task comes from: a target of its own that calls ShowCallOfVSTestTaskWithParameter or "
+            + "_TestRunStart, which the targets of the SDK and of the platform call just before their task starts the tests, "
+            + "and then runs something else; a UsingTask of its own for VSTestTask, which runs in place of the SDK's where it "
+            + "comes ahead of it or says Override; or a test adapter of its own, as VSTestTestAdapterPath can name, which runs "
+            + "and reports what it likes.");
         builder.AppendLine();
         AppendWrapped(
             builder,

@@ -27,12 +27,6 @@ public sealed record NestedRepository(string WorkTree, string GitDirectory)
     /// </summary>
     public IReadOnlyList<string> Excludes { get; init; } = [];
 
-    /// <summary>
-    /// The same, as of no index: each file it tracks is then one it would add, but for those of a directory it is told to
-    /// ignore.
-    /// </summary>
-    public NestedRepository WithoutIndex() => this with { Index = Path.Combine(Path.GetTempPath(), $"dssharness-no-index-{Guid.NewGuid():N}") };
-
     /// <summary>The setting that says how a repository names its objects, in its own configuration alone.</summary>
     private static readonly Regex NamesObjects = LinearRegex.Compile(@"(?m)^[ \t]*objectformat[ \t]*=[ \t]*""?(?<format>\w+)", RegexOptions.IgnoreCase);
 

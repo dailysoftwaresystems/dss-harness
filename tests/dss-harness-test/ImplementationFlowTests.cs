@@ -1099,7 +1099,13 @@ public sealed class ImplementationFlowTests
         public string CopyToTemporaryFile(string path) => inner.CopyToTemporaryFile(path);
 
         /// <inheritdoc/>
+        public string CopyToTemporaryFile(Stream opened) => inner.CopyToTemporaryFile(opened);
+
+        /// <inheritdoc/>
         public void CopyFile(string source, string destination, bool overwrite = false) => inner.CopyFile(source, destination, overwrite);
+
+        /// <inheritdoc/>
+        public void CopyFile(Stream opened, string destination, bool overwrite = false) => inner.CopyFile(opened, destination, overwrite);
 
         /// <inheritdoc/>
         public void DeleteDirectory(string path) => inner.DeleteDirectory(path);

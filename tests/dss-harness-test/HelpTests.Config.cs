@@ -304,7 +304,8 @@ public sealed partial class HelpTests
 
     /// <summary>
     /// Each property that the witness of a leg's tests holds them to is named in the config topic and in the architecture,
-    /// and the topic says what each can come from, and that none is said.
+    /// and the topic says what each can come from, that none is said, and what of a project's own the witness does not tell
+    /// from the SDK's.
     /// </summary>
     [Fact]
     public void ConfigTopic_NamesEachPropertyThatCanLeaveTestsOut()
@@ -315,18 +316,27 @@ public sealed partial class HelpTests
             .Select(element => (string)element.Attribute("Include")!)
             .ToHashSet(StringComparer.Ordinal);
 
-        Assert.Equal(5, properties.Count);
+        Assert.Equal(12, properties.Count);
         Assert.All(properties, property =>
         {
             Assert.Contains(property, topic, StringComparison.Ordinal);
             Assert.Contains($"`{property}`", Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);
         });
         Assert.Contains(
-            "where a property that its args do not give can leave tests out, which it names, never saying what it holds: ",
+            "where what its args do not give can leave tests out or pass tests that failed, which it names, never saying what it holds: ",
             topic,
             StringComparison.Ordinal);
         Assert.Contains(
-            ", each of which a project, a file it imports, a variable or a response file can set, and is to leave to the leg's args;",
+            " - each of which a project, a file it imports or that stands beside the tests, a variable or a response file can set, and is to leave to the leg's args;",
+            topic,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Build logic of a project's own that does what the SDK's does is not told from the SDK's, as nothing says which "
+            + "file a target or a task comes from: a target of its own that calls ShowCallOfVSTestTaskWithParameter or "
+            + "_TestRunStart, which the targets of the SDK and of the platform call just before their task starts the tests, "
+            + "and then runs something else; a UsingTask of its own for VSTestTask, which runs in place of the SDK's where it "
+            + "comes ahead of it or says Override; or a test adapter of its own, as VSTestTestAdapterPath can name, which runs "
+            + "and reports what it likes.",
             topic,
             StringComparison.Ordinal);
     }
@@ -361,7 +371,7 @@ public sealed partial class HelpTests
             "    what its compiles read is not told: it is neither ninja nor make that built there,",
             "    again all that is in doubt, as where that is outside the build directory, or reached",
             "  - for CMake, a link of the tree to a directory came, or is gone, or one in the",
-            "  - for CMake, what an earlier build made is there and no rule of ninja's or make's",
+            "  - for CMake, what the rules made as this build began, or as one that did not",
             "    again, as it does where only the configure of that one read a file of the tree",
             "    that changed; or neither ninja nor make builds it, or one in it, and so",
             "  - for CMake, a file that the build phase changed, and that no rule makes, changed",

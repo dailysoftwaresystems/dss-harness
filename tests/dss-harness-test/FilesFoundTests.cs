@@ -67,7 +67,9 @@ public sealed class FilesFoundTests
 
     /// <summary>
     /// A file is as it was only where it is there in both, with the same date and the same length, and with what it held the
-    /// same where both say: one written again with the date it had is not, where it is another length, or held other.
+    /// same where both say: one of another date, earlier or later, is not; nor is one written again with the date it had,
+    /// where it is another length, or held other. Of one dated earlier the date says so by itself only where what it held is
+    /// not known, as what differs and is held is told apart by the hash, whatever the date.
     /// </summary>
     [Fact]
     public void AFile_IsAsItWas_OnlyWhereItsDateItsLengthAndWhatItHeldAreTheSame()
@@ -77,13 +79,15 @@ public sealed class FilesFoundTests
         var then = Of(date, 7, "abc");
 
         Assert.Equal(
-            (true, true, true, false, false, false, false, false),
+            (true, true, true, false, false, false, false, false, false, false),
             (Of(date, 7, "abc").IsAsIn(then, Name),
                 Of(date, 7, null).IsAsIn(then, Name),
                 then.IsAsIn(Of(date, 7, null), Name),
                 Of(date, 7, "abd").IsAsIn(then, Name),
                 Of(date, 8, "abc").IsAsIn(then, Name),
                 Of(date.AddTicks(1), 7, "abc").IsAsIn(then, Name),
+                Of(date.AddTicks(-1), 7, "abc").IsAsIn(then, Name),
+                Of(date.AddTicks(-1), 7, null).IsAsIn(then, Name),
                 FilesFound.Nothing.IsAsIn(then, Name),
                 then.IsAsIn(FilesFound.Nothing, Name)));
 

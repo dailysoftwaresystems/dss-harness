@@ -25,6 +25,17 @@ internal static class MSBuildWords
     /// <param name="designer">The directory it keeps its settings in, as its project says it.</param>
     /// <param name="sets">The properties that can leave its tests out and that no command line gives, a space between two.</param>
     /// <param name="gives">The properties that can, and that one gives, a space between two.</param>
+    /// <param name="platform">Whether its tests run on Microsoft.Testing.Platform: <c>true</c>, or empty.</param>
+    /// <param name="settings">The run settings file VSTest is given, as it is given it; empty where none is.</param>
+    /// <param name="hash">What that file held as the tests were about to run, hashed; empty where it was not there.</param>
+    /// <param name="config">What its test application's configuration file held then, hashed; empty where it was not there.</param>
+    /// <param name="variables">The names of the variables a project gives its test application, a space between two.</param>
+    /// <param name="options">What TestingPlatformCommandLineArguments gives it, option by option, as MSBuild says it.</param>
+    /// <param name="starts">What StartArguments gives it, so.</param>
+    /// <param name="runs">What else of RunArguments it is started with, so.</param>
+    /// <param name="base">Where a file those name by a path that is not whole is read from; empty where that is not known.</param>
+    /// <param name="named">Each file those name that was there, as a hash and then its path, a <c>|</c> between two.</param>
+    /// <param name="cli">The run settings VSTest is given on its command line, setting by setting, as MSBuild says them.</param>
     public static void Say(
         string directory,
         string project,
@@ -36,12 +47,35 @@ internal static class MSBuildWords
         string names = "",
         string designer = "",
         string sets = "",
-        string gives = "")
+        string gives = "",
+        string platform = "",
+        string settings = "",
+        string hash = "",
+        string config = "",
+        string variables = "",
+        string options = "",
+        string starts = "",
+        string runs = "",
+        string @base = "",
+        string named = "",
+        string cli = "")
     {
         Directory.CreateDirectory(directory);
         File.WriteAllText(
             Path.Combine(directory, $"{Interlocked.Increment(ref _said)}.txt"),
             $"tests {(tests ? "true" : "false")}\r\nframework {framework}\r\nproject {project}\r\npath {output}\r\n"
-            + $"objects {objects}\r\ncommand {command}\r\nnames {names}\r\ndesigner {designer}\r\nsets {sets}\r\ngives {gives}\r\n");
+            + $"objects {objects}\r\ncommand {command}\r\nnames {names}\r\ndesigner {designer}\r\nsets {sets}\r\ngives {gives}\r\n"
+            + $"platform {platform}\r\nsettings {settings}\r\nhash {hash}\r\nconfig {config}\r\nvariables {variables}\r\n"
+            + $"options {options}\r\nstarts {starts}\r\nruns {runs}\r\nbase {@base}\r\nnamed {named}\r\ncli {cli}\r\n");
+    }
+
+    /// <summary>Says <c>dotnet test</c> entered the target that runs a project's tests, as the targets file has it say so.</summary>
+    /// <param name="directory">Where it is said (<see cref="In"/>).</param>
+    /// <param name="project">The project's file, whole.</param>
+    /// <param name="framework">The framework it is tested for.</param>
+    public static void Enter(string directory, string project, string framework)
+    {
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, $"{Interlocked.Increment(ref _said)}.entered"), $"project {project}\r\nframework {framework}\r\n");
     }
 }

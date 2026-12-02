@@ -74,11 +74,18 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     public string CopyToTemporaryFile(string path)
     {
+        using var opened = OpenRead(path);
+
+        return CopyToTemporaryFile(opened);
+    }
+
+    public string CopyToTemporaryFile(Stream opened)
+    {
         var copy = Path.Combine(Path.GetTempPath(), "dssharness-" + Guid.NewGuid().ToString("N"));
 
         try
         {
-            File.Copy(path, copy);
+            CopyFile(opened, copy);
         }
         catch
         {
@@ -91,7 +98,49 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     }
 
     public void CopyFile(string source, string destination, bool overwrite = false)
-        => File.Copy(source, destination, overwrite);
+    {
+        using var opened = OpenRead(source);
+
+        CopyFile(opened, destination, overwrite);
+    }
+
+    public void CopyFile(Stream opened, string destination, bool overwrite = false)
+    {
+        ArgumentNullException.ThrowIfNull(opened);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+
+        var source = opened is FileStream { SafeFileHandle: var handle }
+            ? handle
+            : throw new NotSupportedException($"a {opened.GetType().Name} is open on no file this file system opened, so what the copy keeps of it cannot be read");
+
+        // Opened without cutting it first, so the file being copied - the same file by another name - is told before any of
+        // it is lost; Windows refuses it itself, as what holds it open shares no deletion with this.
+        using var copy = new FileStream(destination, overwrite ? FileMode.OpenOrCreate : FileMode.CreateNew, FileAccess.Write, FileShare.None);
+
+        if (overwrite && !OperatingSystem.IsWindows() && UnixFiles.IdentityOf(copy.SafeFileHandle, destination) == UnixFiles.IdentityOf(source, destination))
+        {
+            throw new IOException($"'{destination}' is the file it is to be a copy of, which is left as it is.");
+        }
+
+        copy.SetLength(0);
+        opened.CopyTo(copy);
+        copy.Flush();
+
+        // Kept as the system's own copy keeps them: dated last, after the last byte is written.
+        if (OperatingSystem.IsWindows())
+        {
+            File.SetLastWriteTimeUtc(copy.SafeFileHandle, File.GetLastWriteTimeUtc(source));
+            File.SetAttributes(copy.SafeFileHandle, File.GetAttributes(source) & Copied);
+        }
+        else
+        {
+            File.SetUnixFileMode(copy.SafeFileHandle, File.GetUnixFileMode(source));
+            File.SetLastWriteTimeUtc(copy.SafeFileHandle, File.GetLastWriteTimeUtc(source));
+        }
+    }
+
+    /// <summary>The attributes a copy keeps on Windows, as Windows' own copy keeps them: those a file can be given.</summary>
+    private const FileAttributes Copied = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System | FileAttributes.Archive | FileAttributes.NotContentIndexed;
 
     public void DeleteDirectory(string path)
     {

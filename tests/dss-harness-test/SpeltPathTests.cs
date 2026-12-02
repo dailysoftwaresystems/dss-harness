@@ -40,7 +40,7 @@ public sealed class SpeltPathTests
     /// <summary>
     /// What another machine's share or a device is spelt by is told with either separator, and each way Windows takes to
     /// spell a share is that share. Any other device is what it is called, though a share can be reached through it. A
-    /// drive, and what is from where it is said, are none of them.
+    /// drive of this machine, and what is from where it is said, are none of them.
     /// </summary>
     [Theory]
     [InlineData(@"\\machine.invalid\share\a", @"\\machine.invalid\share")]
@@ -68,6 +68,85 @@ public sealed class SpeltPathTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows spells another machine in a path.");
 
         Assert.Equal(machine, SpeltPath.Machine(path));
+    }
+
+    /// <summary>
+    /// A drive letter is this machine's only where its device is a disk's as Windows names one; every other device is
+    /// another machine's - a redirector's of any name, by the share it names where it names one, so a place is the same
+    /// machine's however it is spelt; one that names no share, and a device this tool cannot tell, by what it is called; and a
+    /// letter with no device by its root. What a letter's device is linked to is asked of a lookup that opens nothing; here of
+    /// a double, as no test maps a drive.
+    /// </summary>
+    [Theory]
+    [InlineData(@"Z:\Users\me\notes.txt", @"\Device\LanmanRedirector\;Z:0\machine.invalid\share", @"\\machine.invalid\share")]
+    [InlineData("z:/notes.txt", @"\Device\LanmanRedirector\;Z:0\machine.invalid\share", @"\\machine.invalid\share")]
+    [InlineData("Z:notes.txt", @"\Device\LanmanRedirector\;Z:0\machine.invalid\share", @"\\machine.invalid\share")]
+    [InlineData(@"Z:\a", @"\device\lanmanredirector\;Z:0\machine.invalid\share\folder", @"\\machine.invalid\share")]
+    [InlineData(@"Z:\a", @"\Device\Mup\;Z:0\machine.invalid\share", @"\\machine.invalid\share")]
+    [InlineData(@"Z:\a", @"\Device\Mup\machine.invalid\share", @"\\machine.invalid\share")]
+    [InlineData(@"Z:\a", @"\Device\WebDavRedirector\;Z:0\dav.invalid@SSL\files", @"\\dav.invalid@SSL\files")]
+    [InlineData(@"Z:\a", @"\Device\AnotherVendorsRedirector\machine.invalid\share", @"\\machine.invalid\share")]
+    [InlineData(@"Z:\a", @"\Device\LanmanRedirector\;Z:0", @"\Device\LanmanRedirector\;Z:0")]
+    [InlineData(@"Z:\a", @"\Device\VendorDisk\Volume0", @"\Device\VendorDisk\Volume0")]
+    [InlineData(@"Q:\a", null, @"Q:\")]
+    [InlineData(@"C:\a", @"\Device\HarddiskVolume3", null)]
+    [InlineData(@"C:\a", @"\Device\Harddisk0\DP(1)0-0+2", null)]
+    [InlineData(@"C:\a", @"\Device\CdRom0", null)]
+    [InlineData(@"C:\a", @"\Device\Ramdisk", null)]
+    [InlineData(@"C:\a", @"\Device\Floppy0", null)]
+    public void ADriveLetter_IsAnotherMachines_UnlessItsDeviceIsADisks(string path, string? linked, string? machine)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows links a drive letter to a device.");
+
+        Assert.Equal(machine, SpeltPath.Machine(path, letter => letter.Equals(path[..2], StringComparison.OrdinalIgnoreCase) ? linked : null));
+    }
+
+    /// <summary>
+    /// A letter another letter stands for by <c>subst</c> is judged again by the same rule: a directory of a disk's is the
+    /// disk's, a directory of a mapped drive is that share's, and two that stand for each other are neither's - a device the
+    /// tool cannot tell, by what each is called. No test substitutes a drive: the devices are a double's.
+    /// </summary>
+    [Fact]
+    public void ALetterAnotherStandsForBySubst_IsJudgedAgainByTheSameRule()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows has a letter stand for a directory.");
+
+        var devices = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["C:"] = @"\Device\HarddiskVolume3",
+            ["Z:"] = @"\Device\LanmanRedirector\;Z:0\machine.invalid\share",
+            ["X:"] = @"\??\C:\temp",
+            ["Y:"] = @"\??\Z:\net",
+            ["P:"] = @"\??\Q:\loop",
+            ["Q:"] = @"\??\P:\loop",
+        };
+
+        string? Device(string letter) => devices.GetValueOrDefault(letter);
+
+        Assert.Null(SpeltPath.Machine(@"X:\a", Device));
+        Assert.Equal(@"\\machine.invalid\share", SpeltPath.Machine(@"Y:\a", Device));
+        Assert.Equal(@"\??\Q:\loop", SpeltPath.Machine(@"P:\a", Device));
+        Assert.Equal(@"\??\P:\loop", SpeltPath.Machine(@"Q:\a", Device));
+    }
+
+    /// <summary>
+    /// On Linux the kernel's own file systems are a device's, by their names alone: a path under <c>/proc</c> or <c>/sys</c>
+    /// is another machine's as a device path is, so it is never followed while isolation is held - not to this process's own
+    /// environment, nor to another's. <c>/dev</c> is not: <c>/dev/null</c> is a name work writes in earnest. A name that
+    /// merely starts like one is no device's.
+    /// </summary>
+    [Fact]
+    public void OnLinux_TheKernelFileSystems_AreADevices()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux mounts /proc and /sys; no other system has the names to judge.");
+
+        Assert.Equal("/proc", SpeltPath.Machine("/proc/self/environ"));
+        Assert.Equal("/proc", SpeltPath.Machine("/proc"));
+        Assert.Equal("/proc", SpeltPath.Machine("/proc/1/fd/0"));
+        Assert.Equal("/sys", SpeltPath.Machine("/sys/kernel/vmcoreinfo"));
+        Assert.Null(SpeltPath.Machine("/dev/null"));
+        Assert.Null(SpeltPath.Machine("/procraft/x"));
+        Assert.Null(SpeltPath.Machine("/home/me/a"));
     }
 
     /// <summary>
