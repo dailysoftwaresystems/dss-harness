@@ -9139,7 +9139,7 @@ from the report.
 | `inputs-moved` | Files the tests read changed while they ran; or, for a leg on a copy of its tree - a host's, or its own in the tree's `.legs` - a file was written, appeared or went while the tree was read, a file to carry changed after it was read, another command synced the copy between this run's sync and the leg taking it, or under `--use-staged` the copy is part made, absent or not this tool's; and nothing of the leg ran | **yes** |
 | `unmeasured` | Whether those files held still could not be established - where they could not be watched at all, with none of the leg's work run; or what a phase printed could not be read back from its log where a verdict was to be read from it; or ninja's log could not be read around a mutation arm's build, so nothing witnessed what it rebuilt; or the report a mutation arm's run wrote, or its binary's unmutated run, could not be read from its file | **yes** |
 | `contended` | Another process used the leg's build directory while it ran | **yes** |
-| `skipped-not-selected` | Filtered out by `--legs`; or a mutation arm `--arms`, or its S row, leaves out of the leg, or `--pending` leaves out because its `passed` holds, and a leg whose sweep drives no arm | no |
+| `skipped-not-selected` | Filtered out by `--legs`; or a mutation arm `--arms`, or its S row, leaves out of the leg, or `--pending` leaves out because its `passed` holds, and a leg whose sweep drives no arm; or a leg given a work item's ask whose changes chose none of its tests, or none its runner runs | no |
 | `skipped-unavailable` | No host can take the leg; its host or its tree could not be reached; whether a program it starts is there, or whether any copy of a declared tool meets its `minVersion`, could not be established; git could not answer in its tree; or no worker of its sweep fits the room left or the path limit, and every arm of the leg with it | warning |
 | `skipped-tool-missing` | A required tool is not installed, or every copy of it is older than its `minVersion`, or the one that meets it is behind an older one a directory raised for another tool holds | warning |
 | `refused-locked` | Another run holds the lock for this leg, or its host's tree | **yes** |
@@ -12457,7 +12457,7 @@ all it did reach (`AffectedUntested`), which the flow's checks judge; and each p
 flattened into a record that travels to a machine with no graph (`AffectedTest`), with the names its runner prints before
 its own: the one list of a record that keeps a null item, where code makes the name (`AffectedNamesConverter`). A run with
 no graph asks with one doubt no project bounds (`AffectedAsk.NoGraph`). The units named for an item - by its plan, its
-builder, a check - never come from the graph, and run as they are written (`AffectedNamed`).
+builder, a check - never come from the graph (`AffectedNamed`): the leg's runner says which of its units each names (below).
 
 **Which unit holds a test.** Each strategy says which of its listing's units hold a test (`ITestShardStrategy.Holding`), by
 what its runner prints and what the graph says of the test: for the .NET runners the class that runs it, by its namespace
@@ -12479,6 +12479,19 @@ names its frameworks and none of them is one the runner runs; otherwise the leg 
 a doubt no project bounds, one whose units run programs where the changes reach a program (`program`), one no single
 strategy serves (`runner`), and every leg of a run with no graph (`noGraph`). A whole leg says what made it so and is
 given no choice. Nothing is capped.
+
+**How a leg runs its choice.** A test run given an item's ask (`TestRequest.Affected`; for a leg on a host, the hidden
+`test --affected`, the ask's bytes carried as `check-mutations --held` carries a sweep's record) lists the leg's tests on its
+own build before any runs (`ShardedTests.ListAsync`, which says where in the tree they start): whole, its excludes and
+labels left aside, so a test only they leave out is never taken for one no unit holds; each unit named for the item
+alone, given as the step's filter is, so a name its runner lists nothing for is known (`AffectedLeg.Unlisted`); and, where
+its settings leave anything out, as they give it, so a chosen unit they leave out stays out (`Excluded`). The units chosen
+and those named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one process, or as many as its runner
+needs, or to the step's shards, whose listing's fingerprint is of every unit listed. A leg its changes leave whole runs
+its command as written; one no single strategy serves, or whose runner cannot be given a choice or could not list its
+tests, runs whole, saying why (`runner`). A leg whose changes choose none of its units, or none its runner runs, runs no
+test and is `skipped-not-selected`, saying so. The choice is on the leg's line, in the ledger and `--json`
+(`LegEntry.Affected`).
 
 ## Mutation testing
 

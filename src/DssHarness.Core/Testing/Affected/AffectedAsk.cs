@@ -1,5 +1,8 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Testing.Affected;
 
@@ -68,6 +71,12 @@ public sealed record AffectedAsk(string Item, string Name, IReadOnlyList<Affecte
     /// <summary>The record's schema this build writes.</summary>
     public const int CurrentSchema = 1;
 
+    /// <summary>
+    /// The hidden option of <c>test</c> that carries it, as the bytes it is kept as read as their base64 text, to the host that
+    /// runs a leg for the machine that asked (<see cref="Carried"/>): typed by nobody.
+    /// </summary>
+    public const string Option = "--affected";
+
     /// <summary>The record's schema.</summary>
     public int Schema { get; init; } = CurrentSchema;
 
@@ -84,6 +93,38 @@ public sealed record AffectedAsk(string Item, string Name, IReadOnlyList<Affecte
     /// <param name="why">Why there is no graph, as a clause.</param>
     public static AffectedAsk NoGraph(string item, string name, IReadOnlyList<AffectedNamed> named, string why)
         => new(item, name, named, AffectedAnswer.None with { Doubts = [new AffectedDoubt(AffectedDoubtKinds.NoGraph, string.Empty, why) { Unbounded = true }] });
+
+    /// <summary>
+    /// It as the bytes a dispatch carries to a host that runs one of the step's legs (<see cref="Option"/>): its record's own
+    /// shape on one line, so the host reads exactly what was kept, and chooses its leg's units after its own build.
+    /// </summary>
+    public byte[] Carried() => JsonSerializer.SerializeToUtf8Bytes(this, JsonStateFile.LineOptions);
+
+    /// <summary>The ask <paramref name="carried"/> holds, as a host reads what the machine that asked gave it as <see cref="Option"/>.</summary>
+    /// <param name="carried">The base64 text of the bytes <see cref="Carried"/> made.</param>
+    /// <exception cref="HarnessException">It is no ask this build reads, saying why: nothing was run.</exception>
+    public static AffectedAsk OfCarried(string carried)
+    {
+        ArgumentNullException.ThrowIfNull(carried);
+
+        AffectedAsk? ask;
+
+        try
+        {
+            ask = JsonSerializer.Deserialize<AffectedAsk>(Convert.FromBase64String(carried), JsonStateFile.Options);
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException)
+        {
+            throw Refused(ex.Message, ex);
+        }
+
+        return ask is null ? throw Refused("it holds nothing", null)
+            : ask.Problem() is { } problem ? throw Refused(problem, null)
+            : ask;
+
+        static HarnessException Refused(string why, Exception? inner)
+            => new(HarnessExit.UsageError, $"{Option} carries no work item's ask this build reads, so no test was run: {why}.", inner);
+    }
 
     /// <summary>What is wrong with it; <see langword="null"/> where nothing is.</summary>
     public string? Problem()

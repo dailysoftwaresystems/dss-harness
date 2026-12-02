@@ -21,7 +21,8 @@ namespace DssHarness.Core.Testing.Affected;
 /// </para>
 /// <para>
 /// The units named for an item - by its plan, its builder, a check - never come from the graph: they are the ask's
-/// (<see cref="AffectedAsk.Named"/>), run as they are written, apart from the units chosen here.
+/// (<see cref="AffectedAsk.Named"/>), and the leg's runner, given each alone as its filter, says which of its units it
+/// names. They join the units chosen here, so a test is run once; a name the runner lists nothing for is said on the leg.
 /// </para>
 /// </remarks>
 public static class AffectedTests
@@ -73,12 +74,23 @@ public static class AffectedTests
     /// <param name="ask">The item's ask.</param>
     /// <param name="strategy">The strategy that serves the leg's runner.</param>
     /// <param name="listing">What it listed of the leg's own build, whole: every unit the leg's command chooses.</param>
-    public static AffectedLeg Units(string leg, AffectedAsk ask, ITestShardStrategy strategy, TestListing listing)
+    /// <param name="named">
+    /// What it listed for each unit named for the item, given that name alone as its filter, in the order they were named;
+    /// <see langword="null"/> where it was not asked - nothing was named, or the caller lists them once it knows the leg is
+    /// not whole.
+    /// </param>
+    /// <exception cref="ArgumentException"><paramref name="named"/> holds a listing for more or fewer names than were named.</exception>
+    public static AffectedLeg Units(string leg, AffectedAsk ask, ITestShardStrategy strategy, TestListing listing, IReadOnlyList<TestListing>? named = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leg);
         ArgumentNullException.ThrowIfNull(ask);
         ArgumentNullException.ThrowIfNull(strategy);
         ArgumentNullException.ThrowIfNull(listing);
+
+        if (named is not null && named.Count != ask.Named.Count)
+        {
+            throw new ArgumentException($"{named.Count} listings were given for the {ask.Named.Count} units named for the item.", nameof(named));
+        }
 
         // Only a unit of the listing is ever chosen, by itself: a strategy's answer is held to it.
         var listed = new Dictionary<TestUnit, int>(ReferenceEqualityComparer.Instance);
@@ -138,6 +150,37 @@ public static class AffectedTests
                 new AffectedDoubt(AffectedDoubtKinds.Program, string.Empty, $"the changes reach the program '{program.Id}', and nothing says which unit {strategy.Runner} listed runs it") { Id = program.Id, Unbounded = true }));
         }
 
+        // The units its runner lists for each name given for the item, each of the leg's own listing by its name, with the
+        // units it must run in one process with. A name it lists nothing for is said; a unit it lists that the leg's own
+        // listing does not hold leaves the leg in doubt, as a test no unit holds does.
+        var unlisted = new List<string>();
+        var byName = listing.Units.ToLookup(unit => unit.Name, StringComparer.Ordinal);
+
+        for (var at = 0; at < (named?.Count ?? 0); at++)
+        {
+            if (named![at].Units.Count == 0)
+            {
+                unlisted.Add(ask.Named[at].Unit);
+                continue;
+            }
+
+            var groups = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var unit in named[at].Units)
+            {
+                if (!byName.Contains(unit.Name))
+                {
+                    doubts.Add(new AffectedDoubt(AffectedDoubtKinds.Match, unit.Source ?? string.Empty, $"{strategy.Runner} lists the unit '{unit.Name}' for the name '{ask.Named[at].Unit}', and not among every unit of the leg") { Unbounded = true });
+                    continue;
+                }
+
+                foreach (var one in byName[unit.Name].SelectMany(own => own.Together is not { } key ? Enumerable.Repeat(own, 1) : groups.Add(key) ? together[key] : Enumerable.Empty<TestUnit>()))
+                {
+                    chosen[listed[one]] ??= new Choosing(one, AffectedSources.Named, []);
+                }
+            }
+        }
+
         var whole = doubts.FirstOrDefault(doubt => doubt.Unbounded);
 
         return new AffectedLeg(
@@ -151,6 +194,7 @@ public static class AffectedTests
         {
             WholeBecause = whole?.Said,
             Elsewhere = [.. elsewhere.Distinct(StringComparer.Ordinal)],
+            Unlisted = [.. unlisted],
         };
     }
 

@@ -437,12 +437,76 @@ public sealed class AffectedTestsTests
         Assert.Equal("leg 'unit' says it runs whole and not why, or why and not that it does", new AffectedLeg("unit", 1, [], [], true, [], []).Problem());
         Assert.Equal("leg 'unit' chooses the unit 'A' twice", new AffectedLeg("unit", 1, [a, a], [], false, [], []).Problem());
         Assert.Equal("leg 'unit' leaves out 'B', a unit it did not choose", new AffectedLeg("unit", 1, [a], [], false, [], ["B"]).Problem());
-        Assert.Equal("the unit 'A' comes from 'plan', which is none of changes, doubt", (a with { Source = "plan" }).Problem());
+        Assert.Equal("the unit 'A' comes from 'plan', which is none of changes, doubt, named", (a with { Source = "plan" }).Problem());
+        Assert.Equal("leg 'unit' says its runner lists nothing for 'A', which was not named for the item", new AffectedLeg("unit", 1, [], [], false, [], []) { Unlisted = ["A"] }.Problem(Ask()));
         Assert.Equal("it names the unit 'A' twice", (Ask() with { Named = [new("A", AffectedNamers.Plan), new("A", AffectedNamers.Check)] }).Problem());
         Assert.Equal("its schema is 2, and this build reads 1", (Ask() with { Schema = 2 }).Problem());
         Assert.Equal(
             "it holds the test 'One' twice",
             Ask(tests: [Reached(Test("One"), "src/One.cs")], doubtTests: [Reached(Test("One"))]).Problem());
+    }
+
+    /// <summary>
+    /// An ask crosses to a host as the bytes it is kept as, and is read back whole there; what is no ask this build reads is
+    /// refused, saying why, so a host runs nothing of a leg it cannot choose for.
+    /// </summary>
+    [Fact]
+    public void AnAsk_CrossesToAHost_AsTheBytesItIsKeptAs()
+    {
+        var ask = Ask(tests: [Reached(Test("One", CodeTestFrameworks.Catch2) with { Groups = ["Shop", null] }, "src/One.cs")]) with
+        {
+            Named = [new AffectedNamed("Shop.CartTests", AffectedNamers.Plan)],
+        };
+
+        Assert.Equivalent(ask, AffectedAsk.OfCarried(Convert.ToBase64String(ask.Carried())), strict: true);
+
+        var unread = Assert.Throws<HarnessException>(() => AffectedAsk.OfCarried("not base64!"));
+        var wrong = Assert.Throws<HarnessException>(() => AffectedAsk.OfCarried(Convert.ToBase64String((ask with { Schema = 2 }).Carried())));
+
+        Assert.Equal((HarnessExit.UsageError, HarnessExit.UsageError), (unread.ExitCode, wrong.ExitCode));
+        Assert.StartsWith("--affected carries no work item's ask this build reads, so no test was run: ", unread.Message, StringComparison.Ordinal);
+        Assert.Equal("--affected carries no work item's ask this build reads, so no test was run: its schema is 2, and this build reads 1.", wrong.Message);
+    }
+
+    /// <summary>
+    /// The units its runner lists for each unit named for the item join the choice, each with the units it must run in one
+    /// process with; a name it lists nothing for is said, and a unit it lists that the leg's own listing does not hold
+    /// leaves the leg in doubt.
+    /// </summary>
+    [Fact]
+    public void TheUnitsListedForANamedUnit_JoinTheChoice_AndANameListingNothingIsSaid()
+    {
+        var a = new TestUnit("A", []);
+        var b = new TestUnit("B", []) { Together = "fixture" };
+        var c = new TestUnit("C", []) { Together = "fixture" };
+        var listing = new TestListing([a, b, c]);
+        var ask = Ask(tests: [Reached(Test("A"), "src/A.cs")]) with
+        {
+            Named = [new AffectedNamed("B", AffectedNamers.Check), new AffectedNamed("Gone", AffectedNamers.Plan), new AffectedNamed("Stray", AffectedNamers.Plan)],
+        };
+
+        var strategy = Holds((Test("A"), [a]));
+        var leg = AffectedTests.Units("unit", ask, strategy, listing, [new TestListing([b]), new TestListing([]), new TestListing([new TestUnit("Z", [])])]);
+
+        Assert.Equal([("A", AffectedSources.Changes), ("B", AffectedSources.Named), ("C", AffectedSources.Named)], leg.Units.Select(unit => (unit.Name, unit.Source)));
+        Assert.Equal(["Gone"], leg.Unlisted);
+        Assert.Equal((true, "match: a runner of the test's own lists the unit 'Z' for the name 'Stray', and not among every unit of the leg"), (leg.Whole, leg.WholeBecause));
+        Assert.Throws<ArgumentException>(() => AffectedTests.Units("unit", ask, strategy, listing, []));
+    }
+
+    /// <summary>
+    /// A listing says where in its tree a leg's tests start - its root, a folder below it with <c>/</c> between, or none
+    /// where they start outside it - so a unit's file is held to the graph's path of a test's by one rule.
+    /// </summary>
+    [Fact]
+    public void ALegsListing_SaysTheFolderOfItsTreeItsTestsStartIn()
+    {
+        using var temp = new TempDirectory();
+        var tree = temp.Combine("tree");
+
+        Assert.Equal(string.Empty, ShardedTests.StartsIn(tree, tree));
+        Assert.Equal("web/app", ShardedTests.StartsIn(tree, Path.Combine(tree, "web", "app")));
+        Assert.Null(ShardedTests.StartsIn(tree, temp.Combine("elsewhere")));
     }
 
     // ---- The kit ----

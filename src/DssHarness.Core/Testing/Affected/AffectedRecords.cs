@@ -12,8 +12,14 @@ public static class AffectedSources
     /// <summary>It holds a test a doubt adds: where what a change affects could not be told, the tests of its projects.</summary>
     public const string Doubt = "doubt";
 
+    /// <summary>
+    /// Its runner lists it for a unit named for the item (<see cref="AffectedAsk.Named"/>): given that name as its filter, as
+    /// the step's own filter is given to it, the runner says which of its units the name chooses.
+    /// </summary>
+    public const string Named = "named";
+
     /// <summary>Every source, in the order a record counts them.</summary>
-    public static IReadOnlyList<string> All { get; } = [Changes, Doubt];
+    public static IReadOnlyList<string> All { get; } = [Changes, Doubt, Named];
 }
 
 /// <summary>Who named a unit for a work item (<see cref="AffectedNamed.By"/>): never the graph.</summary>
