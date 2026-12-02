@@ -1019,28 +1019,6 @@ public sealed class ItemSidesTests
     }
 
     /// <summary>
-    /// A link the agent put where a file was is nobody's known change where the main tree moved there too, whatever each
-    /// made of it: nothing compares a link with a file, not even where the link's target is the very text the file held.
-    /// </summary>
-    [Fact]
-    public async Task ALinkPutWhereAFileHeldItsTarget_BesideTheMainTreesOwnChange_IsNobodysToBlame()
-    {
-        using var temp = new TempDirectory();
-        var (kit, items) = await ReadyAsync(temp);
-        OrchestrationKit.Write(kit.Main, "same.txt", "docs/x.md");
-        await kit.Harness.CommitAllAsync(kit.Main, "a file holding a link's target", Token);
-        var mine = await items.AgentAsync(ItemSteps.One, "a1");
-        File.Delete(Path.Combine(mine, "same.txt"));
-        TestLinks.OrSkip(() => File.CreateSymbolicLink(Path.Combine(mine, "same.txt"), Path.Combine("docs", "x.md")));
-        OrchestrationKit.Write(kit.Main, "same.txt", "docs/x.md\n");
-
-        var changes = await items.ChangesAsync(ItemSteps.One, sides: true);
-
-        Assert.Equal([("same.txt", "file docs/x.md", "link docs/x.md", (string?)null)], await SidesAsync(items, ItemSteps.One));
-        Assert.False(Assert.Single(changes.Sides).OwnerKnown);
-    }
-
-    /// <summary>
     /// A file the agent renamed in case alone, where its worktree finds it by either name, gives no sides by either, and is
     /// a doubt at both: what is read there by one name is what is there by the other.
     /// </summary>

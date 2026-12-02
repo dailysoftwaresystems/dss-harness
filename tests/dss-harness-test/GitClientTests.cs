@@ -2160,13 +2160,13 @@ public sealed class GitClientTests
 
     /// <summary>
     /// The name of the log a filter writes each file it ended well on is written into the filter's command with a percent
-    /// sign and a quote as themselves: under a directory whose name holds either - which git reads as its own, and a shell
-    /// does - each file a required filter fails on is still said, and every other is checked out through it. The scratch is
-    /// gone once the question is answered.
+    /// sign and a quote as themselves: under a directory whose name holds the one sequence git expands, or a quote - which
+    /// a shell reads as its own - each file a required filter fails on is still said, and every other is checked out
+    /// through it. The scratch is gone once the question is answered.
     /// </summary>
     /// <param name="held">What the directory's name holds.</param>
     [Theory]
-    [InlineData("100% here")]
+    [InlineData("100%f here")]
     [InlineData("it's here")]
     public async Task FilesCheckedOutTogetherThatARequiredFilterFailsOn_AreToldApart_UnderAScratchNamedWithWhatGitAndAShellReadAsTheirOwn(string held)
     {
