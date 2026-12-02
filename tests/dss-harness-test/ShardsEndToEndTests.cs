@@ -123,17 +123,27 @@ public sealed partial class ShardsEndToEndTests
 
     /// <summary>
     /// A solution's projects, which the harness built and <c>dotnet test</c> runs as init seeds it, run in three shards every
-    /// test of the run that was not split, by name and as often, and so do two shards run alone, one after the other: on
-    /// VSTest, and on Microsoft.Testing.Platform with xUnit v3's report or the platform's own. A shard of nothing but a
-    /// skipped test passes, as the run that was not split does.
+    /// test of the run that was not split - by name, as often and by count - and so do two shards run alone, one after the
+    /// other: on VSTest, and on Microsoft.Testing.Platform with xUnit v3's report. A shard of nothing but a skipped test
+    /// passes, as the run that was not split does. The count is the whole run's in each: VSTest says a total of each
+    /// assembly, and none at all of one a shard's filter matches no test of (measured with the .NET SDKs 10.0.115 and
+    /// 11.0.100), and the count pattern init seeds adds them, in a run that is not split and in each shard's process alike.
     /// </summary>
     /// <param name="report">The report asked of the platform's applications; <see langword="null"/> for VSTest, whose logger init seeds.</param>
     /// <param name="listed">How many tests are listed: VSTest names a theory once, and an application each row.</param>
     [Theory]
     [InlineData(null, 9)]
     [InlineData("--report-xunit-trx", 10)]
-    [InlineData("--report-trx", 10)]
-    public async Task DotnetTestsShards_AreItsRunThatWasNotSplit_ByNameAndCount(string? report, int listed)
+    public Task DotnetTestsShards_AreItsRunThatWasNotSplit_ByNameAndCount(string? report, int listed) => DotnetTestsShardsAsync(report, listed);
+
+    /// <summary>
+    /// The same with the platform's own TRX report (<c>--report-trx</c>, Microsoft.Testing.Platform's TRX extension): a row
+    /// apart from the theory, since the extension's package is not on every machine.
+    /// </summary>
+    [Fact]
+    public Task DotnetTestsShards_WithThePlatformsTrxReport_AreItsRunThatWasNotSplit_ByNameAndCount() => DotnetTestsShardsAsync("--report-trx", 10);
+
+    private static async Task DotnetTestsShardsAsync(string? report, int listed)
     {
         using var temp = new TempDirectory();
 
@@ -183,11 +193,9 @@ public sealed partial class ShardsEndToEndTests
             Assert.Equal(wholeFew.Reported, splitFew.Reported);
             Assert.Equal((2, 2, 2), Shards(splitFew));
 
-            // VSTest says a total of each assembly, and a line's count is the first that its run says: never all of them.
-            if (report is not null)
-            {
-                Assert.Equal(((int?)10, (int?)10, (int?)2, (int?)2), (whole.Count, split.Count, wholeFew.Count, splitFew.Count));
-            }
+            // The whole of it, in a run that is not split and in the shards' processes alike: VSTest says a total of each
+            // assembly, and none of one a shard's filter matches no test of; the count pattern init seeds adds them.
+            Assert.Equal(((int?)10, (int?)10, (int?)2, (int?)2), (whole.Count, split.Count, wholeFew.Count, splitFew.Count));
         }
         catch (Exception ex) when (clock.Explains(ex))
         {

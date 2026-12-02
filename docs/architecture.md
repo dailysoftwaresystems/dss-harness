@@ -11487,11 +11487,15 @@ showed that the leg's tests run: never under `--shard`, whose others run elsewhe
 count where it says none. The leg's verdict is its worst shard's, of those one a bound stopped first -
 but of shards some of which are red and others not admitted, a red one's, whose line says the others' too
 (`ShardRan.Together`): a refusal says nothing of the code, so it never hides a finding about it, while a guard's
-verdict outranks both. Its count is its shards' together, its phase as long as at least one of their processes ran,
+verdict outranks both. Its count is its shards' together - each process's read by the leg's `countPattern` as a run that is
+not split is, a `part` added up within it - and never the whole command's, which ran what they did; its phase as long as at
+least one of their processes ran,
 each moment counted once, and its digest one of every red shard's (`PhaseDigest.OfAll`), each failure naming its shard.
 The ledger's line, `--json` and a step's measure keep each shard (`LegShards`), and the first two the whole command
 they were held to; every red one's log comes back
-from the host that ran its leg (`LedgerLine.FailingLogs`).
+from the host that ran its leg (`LedgerLine.FailingLogs`), and so does why a pass there proved nothing: said by that host's
+own witness of the build it made and of what each of the leg's processes ran, on the leg's line as it wrote it
+(`RemoteLegRunner`) - the checks are made where the tests run, and only their result crosses.
 
 **How many run at once.** `shards` bounds one leg. A run bounds its own: a `test` step of a workflow, and a `shard-form`
 step, takes its shards' worth of `maxParallelProcesses`, and as many turns are all that its legs' shards take (`ShardShares`, `ShardTurns`), so

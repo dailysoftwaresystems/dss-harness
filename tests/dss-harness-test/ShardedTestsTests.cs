@@ -415,6 +415,29 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A leg's count is the sum of its processes', and each process's the sum of its parts: a runner that says a total for
+    /// each of several projects - as VSTest does, two of which can end at once and print theirs on one line - is counted
+    /// whole, in a shard's process and so in the leg, as a run that is not split is.
+    /// </summary>
+    /// <param name="shards">How many shards the units are dealt to: one process, or two.</param>
+    /// <param name="count">What the leg counts.</param>
+    [Theory]
+    [InlineData(1, 10)]
+    [InlineData(2, 20)]
+    public async Task EachProcessesCount_IsTheSumOfItsParts_AndTheLegs_OfItsProcesses(int shards, int count)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.CountPattern = @"ran (?<part>\d+) tests";
+        kit.Counts = _ => false;
+        kit.Lines = process => process == "s1of2"
+            ? new[] { "ran 2 tests", "ran 3 tests", "ran 1 tests and ran 4 tests" }
+            : new[] { "ran 4 tests", "ran 6 tests" };
+
+        Assert.Equal(count, (await kit.RunAsync(new ShardSplit(shards))).Entry.TestCount);
+    }
+
+    /// <summary>
     /// A shard that crashed part-way says both how it ended and every unit it never reported, and one that wrote no report,
     /// or one that cannot be read, is red for that too: what it ran cannot be told.
     /// </summary>
@@ -1506,6 +1529,9 @@ public sealed class ShardedTestsTests
         /// <summary>Which processes say how many tests they ran.</summary>
         public Func<string, bool> Counts { get; set; } = _ => true;
 
+        /// <summary>What says how many tests a process ran: the leg's count pattern, by default the line its runner prints.</summary>
+        public string CountPattern { get; set; } = @"ran (\d+) tests";
+
         /// <summary>Which processes print what the success pattern matches.</summary>
         public Func<string, bool> Says { get; set; } = _ => true;
 
@@ -1760,7 +1786,7 @@ public sealed class ShardedTestsTests
                         CoresEnv = ["CORES"],
                         Env = new Dictionary<string, string> { ["FROM"] = "the leg" },
                         SuccessPattern = "suite output",
-                        CountPattern = @"ran (\d+) tests",
+                        CountPattern = CountPattern,
                     },
                 },
             },

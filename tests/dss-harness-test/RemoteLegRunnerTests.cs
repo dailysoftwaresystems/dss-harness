@@ -1257,6 +1257,40 @@ public sealed class RemoteLegRunnerTests
         Assert.Equal("2 inputs changed", entry.Detail);
     }
 
+    /// <summary>
+    /// Why a pass of a leg's tests proved nothing of its tree is said where the tests ran, by the host's own witness of its
+    /// build and of what dotnet test ran in each of its shards' processes: it travels on the leg's line as the host wrote
+    /// it, with the shards and the count it made there, and is this run's verdict - never a pass here, where nothing of
+    /// that host's build can be seen.
+    /// </summary>
+    [Fact]
+    public async Task WhyAHostsTestsProvedNothing_IsCarriedOnTheLegsLine_WithItsShards_AndIsThisRunsVerdict()
+    {
+        const string detail =
+            "its tests passed, and prove nothing of this leg: dotnet test ran nothing of /home/dev/repo/build/T.dll, which the leg's build made "
+            + "as a test project: one of its options, or a variable or a response file that only one of the two reads, leaves it out; to run "
+            + "fewer tests, filter them, name one --framework, or have the leg build a solution filter or a project that holds no others";
+        var shards = new LegShards(3, null, 6, [new(1, 3, 2, 2, 4, "passed"), new(2, 3, 2, 2, 9, "passed"), new(3, 3, 2, 6, 4, "passed")], "94631fb7167375ad");
+
+        var written = LedgerReport
+            .From([new LegEntry { Leg = "wsl-debug", Verdict = LegVerdict.Unwitnessed, Detail = detail, TestCount = 10, Shards = shards }], durationWarningFactor: 0)
+            .ToJson(cancelled: false, unfinished: []);
+
+        var hosts = new ScriptedHostCommands((_, command) =>
+        {
+            Answer(command, written);
+
+            return HostResults.Finished(command, LegExit.Unwitnessed);
+        });
+
+        var entry = await Runner(hosts).RunAsync("test", Leg(), [], cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Unwitnessed, entry.Verdict);
+        Assert.Equal(detail, entry.Detail);
+        Assert.Equal(10, entry.TestCount);
+        Assert.Equal(shards, entry.Shards);
+    }
+
     [Fact]
     public async Task AHostThatNeverSaidHowItFinished_IsNeverReportedAsAFailedLeg()
     {
