@@ -349,13 +349,16 @@ public sealed class ItemSidesTests
     /// <summary>
     /// A commit's entry that can be run is one that can be run only where the platform keeps the bit with a file: on
     /// Windows, which keeps none, the base's side of it is a file as any other, and no change of mode is told of the
-    /// agent's edit of it, though git names the entry one that runs.
+    /// agent's edit of it, though git names the entry one that runs. Where the bit is kept, the tree's file is made one
+    /// that runs before the commit names it so, as it is for a file committed runnable: the index bit alone would leave
+    /// the main tree's file an uncommitted change of mode, handed to the agent as what both trees hold.
     /// </summary>
     [Fact]
     public async Task ACommitThatNamesAFileRunnable_IsToldSo_OnlyWhereThePlatformKeepsTheBit()
     {
         using var temp = new TempDirectory();
         var (kit, items) = await ReadyAsync(temp);
+        _ = MakeRunnable(Path.Combine(kit.Main, "run.sh"));
         await kit.GitAsync(kit.Main, "update-index", "--chmod=+x", "run.sh");
         await kit.GitAsync(kit.Main, "commit", "--quiet", "-m", "one that runs");
         OrchestrationKit.Write(await items.AgentAsync(ItemSteps.One, "a1"), "run.sh", "echo two\n");
