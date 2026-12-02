@@ -1766,6 +1766,7 @@ public static class CodeGraphLinker
 
             foreach (var length in everywhere ? _suffixes : _suffixesByFile.GetValueOrDefault(file) ?? [])
             {
+                Work.Step();
                 // What a suffix is written onto writes a character of the name at least.
                 if (length >= name.Length)
                 {
@@ -1779,6 +1780,7 @@ public static class CodeGraphLinker
 
                 foreach (var candidate in named.Where(candidate => candidate.Node.SuffixOf is not null))
                 {
+                    Work.Step();
                     if (exported ? Enumerable.Range(0, _mostExports).Any(form => Writes(candidate, name, form)) : Writes(candidate, name, form: -1))
                     {
                         found.Add(candidate);
@@ -1807,6 +1809,7 @@ public static class CodeGraphLinker
 
             while (pending.TryPop(out var at))
             {
+                Work.Step();
                 var node = at.Node.Node;
                 var own = form < 0 ? node.Name : node.Exports is { Count: > 0 } exports ? exports[Math.Min(form, exports.Count - 1)] : null;
 
@@ -3456,6 +3459,7 @@ public static class CodeGraphLinker
 
                 while (pending.TryPop(out var next))
                 {
+                    Work.Step();
                     if (!seen.Add(next))
                     {
                         continue;
@@ -3520,6 +3524,7 @@ public static class CodeGraphLinker
 
             while (pending.TryPop(out var next))
             {
+                Work.Step();
                 if (!seen.Add(next.Path))
                 {
                     continue;
@@ -3737,6 +3742,7 @@ public static class CodeGraphLinker
 
             for (var start = 0; ;)
             {
+                Work.Step();
                 if (folder.Find(parts) is { } file)
                 {
                     found.Add(file);

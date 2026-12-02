@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
 
@@ -201,8 +200,23 @@ public sealed class CodeGraphLinkerTests
     {
         static ExtractImport Above(string target, string from, int line) => Import(CodeImportForms.Relative, target) with { From = from, Line = line };
 
+        // Each directory walked down the tree, each file walked through an import and each name matched at a place is a step.
+        static int Linked(int depth)
+            => Link(
+                File("base.t", []),
+                File("set/only.t", []),
+                File("a/base.t", []),
+                File("a/b/base.t", []),
+                File("a/b/deep.t", []),
+                File("a/b/use.t", [], imports:
+                [
+                    Above("base.t", ".", 1), Above("base.t", "..", 2), Above("base.t", "../..", 3), Above("set/only.t", ".", 4), Above("none.t", ".", 5), Above("base.t", "../../..", 6),
+                    .. Enumerable.Range(7, 20).Select(line => Above("deep.t", string.Concat(Enumerable.Repeat("x/", depth)), line)),
+                ])).Edges.Count;
+
+        LinearWork.Holds(Linked, 500, "an import looked for upwards from deep");
+
         var deep = string.Concat(Enumerable.Repeat("x/", 100_000));
-        var watch = System.Diagnostics.Stopwatch.StartNew();
         var linked = Link(
             File("base.t", []),
             File("set/only.t", []),
@@ -224,7 +238,6 @@ public sealed class CodeGraphLinkerTests
             ],
             linked.Edges.Where(edge => edge.From == "file:a/b/use.t" && edge.Line < 7).OrderBy(edge => edge.Line));
         Assert.Equal(["file:a/b/deep.t"], linked.Edges.Where(edge => edge.From == "file:a/b/use.t" && edge.Line >= 7).Select(edge => edge.To).Distinct());
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"it took {watch.Elapsed}");
     }
 
     /// <summary>
@@ -3732,28 +3745,50 @@ public sealed class CodeGraphLinkerTests
     /// <summary>
     /// A node standing for a suffix written onto others' (<see cref="ExtractNode.SuffixOf"/>) is matched to a name each
     /// node at each place in the name once, however many others reach it: forty levels of two nodes, each written onto
-    /// both below it - a trillion ways down - match a name they write at once, and one they do not write to nothing.
+    /// both below it - a trillion ways down - match a name they write at once, in work linear in the levels (each node
+    /// walked in the match a counted step, <see cref="LinearWork.Holds"/>), and one they do not write to nothing.
     /// </summary>
     [Fact]
     public void ANodeWrittenOntoOthers_IsMatchedOnceAtEachPlaceOfTheName_HoweverManyReachIt()
     {
-        const int Levels = 40;
         static ExtractNode Rule(string id, string name) => new($"css:a.css#{id}", CodeNodeKinds.Member, name, name, 1, 1, name) { SubKind = CodeSubKinds.Rule };
 
-        var nodes = new List<ExtractNode> { Rule(".a", ".a"), Rule(".b", ".a") with { Id = "css:a.css#.a~2" } };
-
-        for (var level = 0; level < Levels; level++)
+        static (List<ExtractNode> Nodes, ExtractNode Page, string Written) Sheets(int levels)
         {
-            QualifiedName[] below = [.. (level == 0 ? (string[])["css:a.css#.a", "css:a.css#.a~2"] : [$"css:a.css#l{level - 1}a", $"css:a.css#l{level - 1}b"]).Select(QualifiedName.Of)];
-            nodes.Add(Rule($"l{level}a", "&-s") with { SuffixOf = below });
-            nodes.Add(Rule($"l{level}b", "&-s") with { SuffixOf = below });
+            var nodes = new List<ExtractNode> { Rule(".a", ".a"), Rule(".b", ".a") with { Id = "css:a.css#.a~2" } };
+
+            for (var level = 0; level < levels; level++)
+            {
+                QualifiedName[] below = [.. (level == 0 ? (string[])["css:a.css#.a", "css:a.css#.a~2"] : [$"css:a.css#l{level - 1}a", $"css:a.css#l{level - 1}b"]).Select(QualifiedName.Of)];
+                nodes.Add(Rule($"l{level}a", "&-s") with { SuffixOf = below });
+                nodes.Add(Rule($"l{level}b", "&-s") with { SuffixOf = below });
+            }
+
+            return (nodes, new ExtractNode("html:p.html#body", CodeNodeKinds.Section, "body", "p.html#body", 1, 2, "body"), ".a" + string.Concat(Enumerable.Repeat("-s", levels)));
         }
 
-        var page = new ExtractNode("html:p.html#body", CodeNodeKinds.Section, "body", "p.html#body", 1, 2, "body");
-        var written = ".a" + string.Concat(Enumerable.Repeat("-s", Levels));
-        var watch = Stopwatch.StartNew();
+        static int Matched(int levels)
+        {
+            var (nodes, page, written) = Sheets(levels);
+
+            return Link(
+                new CodeGraphFile("a.css", "css", Extract(nodes)),
+                new CodeGraphFile("p.html", "html", Extract([page]) with
+                {
+                    References =
+                    [
+                        new ExtractReference(page.Id, CodeEdgeKinds.Uses, written, 1) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Selector) },
+                        new ExtractReference(page.Id, CodeEdgeKinds.Uses, written + "-t", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Selector) },
+                    ],
+                })).Edges.Count(edge => edge.Kind == CodeEdgeKinds.Uses);
+        }
+
+        LinearWork.Holds(Matched, 4, "a suffix written onto others at each level");
+
+        const int Levels = 40;
+        var (sheet, page, written) = Sheets(Levels);
         var linked = Link(
-            new CodeGraphFile("a.css", "css", Extract(nodes)),
+            new CodeGraphFile("a.css", "css", Extract(sheet)),
             new CodeGraphFile("p.html", "html", Extract([page]) with
             {
                 References =
@@ -3762,29 +3797,45 @@ public sealed class CodeGraphLinkerTests
                     new ExtractReference(page.Id, CodeEdgeKinds.Uses, written + "-t", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Selector) },
                 ],
             }));
-        watch.Stop();
 
         Assert.Equal(
             [new CodeEdge(page.Id.Whole(), $"css:a.css#l{Levels - 1}a", CodeEdgeKinds.Uses, 1, CodeConfidences.Candidates), new CodeEdge(page.Id.Whole(), $"css:a.css#l{Levels - 1}b", CodeEdgeKinds.Uses, 1, CodeConfidences.Candidates)],
             linked.Edges.Where(edge => edge.From == page.Id));
-        // The slowest runner of the matrix, under the suite's own load, matches these levels in six seconds; a wrong
-        // matching - each level matched through every one below it - is the square of them, far past any bound here.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"matching {Levels} levels took {watch.Elapsed}");
     }
 
     /// <summary>
     /// A style sheet's selector is looked for through each of its file's imports in turn as one walk: a file a walk before
     /// reached - here the one hub every import forwards, and each file the hub forwards - is not walked again for the next
-    /// import, so a sheet of many imports that share what they forward is linked in time that grows with the files, not
-    /// with the imports times what they share.
+    /// import, so a sheet of many imports that share what they forward is linked in work that grows with the files - each
+    /// file walked a counted step (<see cref="LinearWork.Holds"/>) - not with the imports times what they share.
     /// </summary>
     [Fact]
     public void AStyleSheetsImports_AreWalkedAsOne_AFileAWalkReachedNeverWalkedAgain()
     {
-        const int Imports = 3_000;
-        const int Shared = 3_000;
         static ExtractNode Rule(string path, string name) => new($"css:{path}#{name}", CodeNodeKinds.Member, name, name, 1, 1, name) { SubKind = CodeSubKinds.Rule };
         static ExtractImport Forward(string target) => new(CodeImportForms.Relative, target, 1) { Export = true };
+
+        static int Linked(int imports, int shared)
+        {
+            var main = Extract([Rule("main.css", ".m")]) with
+            {
+                Imports = [.. Enumerable.Range(0, imports).Select(at => new ExtractImport(CodeImportForms.Relative, $"i{at}.css", 1))],
+                References = [new ExtractReference("css:main.css#.m", CodeEdgeKinds.Uses, ".found", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Selector) }],
+            };
+
+            var files = new List<CodeGraphFile> { new("main.css", "css", main) };
+            files.AddRange(Enumerable.Range(0, imports).Select(at => new CodeGraphFile($"i{at}.css", "css", Extract([Rule($"i{at}.css", $".i{at}")]) with { Imports = [Forward("hub.css")] })));
+            files.Add(new CodeGraphFile("hub.css", "css", Extract([Rule("hub.css", ".hub")]) with { Imports = [.. Enumerable.Range(0, shared).Select(at => Forward($"s{at}.css"))] }));
+            files.AddRange(Enumerable.Range(0, shared).Select(at => new CodeGraphFile($"s{at}.css", "css", Extract([Rule($"s{at}.css", $".s{at}")]))));
+            files.Add(new CodeGraphFile("elsewhere.css", "css", Extract([Rule("elsewhere.css", ".found")])));
+
+            return Link([.. files]).Edges.Count(edge => edge.Kind == CodeEdgeKinds.Uses);
+        }
+
+        LinearWork.Holds(count => () => Linked(count, count), 50, "a style sheet's imports walked as one");
+
+        const int Imports = 3_000;
+        const int Shared = 3_000;
 
         var main = Extract([Rule("main.css", ".m")]) with
         {
@@ -3798,16 +3849,11 @@ public sealed class CodeGraphLinkerTests
         files.AddRange(Enumerable.Range(0, Shared).Select(at => new CodeGraphFile($"s{at}.css", "css", Extract([Rule($"s{at}.css", $".s{at}")]))));
         files.Add(new CodeGraphFile("elsewhere.css", "css", Extract([Rule("elsewhere.css", ".found")])));
 
-        var watch = Stopwatch.StartNew();
         var linked = Link([.. files]);
-        watch.Stop();
 
         Assert.Equal(
             [new CodeEdge("css:main.css#.m", "css:elsewhere.css#.found", CodeEdgeKinds.Uses, 2, CodeConfidences.Unique)],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses));
-        // As above: the slowest runner of the matrix links these in six seconds; a walk made for each import is the
-        // imports times what they share, far past any bound here.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"linking {Imports} imports of one hub forwarding {Shared} files took {watch.Elapsed}");
     }
 
     /// <summary>
@@ -3949,33 +3995,36 @@ public sealed class CodeGraphLinkerTests
     /// A chain of ten thousand names written as links, none a value - a type's whole qualified name, a name before each -
     /// is looked for a link at a time, the chain before each name carried as that one's and never written out: the call on
     /// its end is the type's method, exact, and what the link keeps of the keys it read grows with the names, not with the
-    /// square of them, in bounded time. A link whose chain was looked for by its names written out keeps each of the ten
+    /// square of them, in work linear in the links (each frame of the chain's walk a counted step,
+    /// <see cref="LinearWork.Holds"/>). A link whose chain was looked for by its names written out keeps each of the ten
     /// thousand chains' text.
     /// </summary>
     [Fact]
     public void ANamedChainOfTenThousandLinks_IsLookedForALinkAtATime_ItsNamesNeverWrittenOut()
     {
-        const int Links = 10_000;
-        var names = Enumerable.Range(0, Links + 1).Select(at => $"N{at}").ToList();
-        var deepest = string.Join('.', names);
-        var references = new List<ExtractReference> { new("t:Go", CodeEdgeKinds.Uses, names[1], 1) { Qualifier = Named(names[0]) } };
-
-        for (var at = 2; at <= Links; at++)
+        static (CodeGraphLinked Linked, string Deepest) Chained(int links)
         {
-            references.Add(new ExtractReference("t:Go", CodeEdgeKinds.Uses, names[at], 1) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Named) { Link = at - 2 } });
+            var names = Enumerable.Range(0, links + 1).Select(at => $"N{at}").ToList();
+            var deepest = string.Join('.', names);
+            var references = new List<ExtractReference> { new("t:Go", CodeEdgeKinds.Uses, names[1], 1) { Qualifier = Named(names[0]) } };
+
+            for (var at = 2; at <= links; at++)
+            {
+                references.Add(new ExtractReference("t:Go", CodeEdgeKinds.Uses, names[at], 1) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Named) { Link = at - 2 } });
+            }
+
+            references.Add(Call("Go", "Run", 0, new ExtractQualifier(CodeQualifierKinds.Named) { Link = links - 1 }));
+
+            return (Link(File("deep.t", [Type(deepest), Member($"{deepest}.Run", 0)]), File("use.t", [Member("Go", 0)], references)), deepest);
         }
 
-        references.Add(Call("Go", "Run", 0, new ExtractQualifier(CodeQualifierKinds.Named) { Link = Links - 1 }));
+        LinearWork.Holds(links => () => Chained(links).Linked.Edges.Count(edge => edge.Kind == CodeEdgeKinds.Calls), 500, "a named chain of links");
 
-        var watch = Stopwatch.StartNew();
-        var linked = Link(File("deep.t", [Type(deepest), Member($"{deepest}.Run", 0)]), File("use.t", [Member("Go", 0)], references));
-        watch.Stop();
+        const int Links = 10_000;
+        var (linked, deepest) = Chained(Links);
 
         Assert.Equal([new CodeEdge("t:Go", $"t:{deepest}.Run", CodeEdgeKinds.Calls, 1, CodeConfidences.Exact)], linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls));
         Assert.InRange(linked.Memory!.Keys.Characters, deepest.Length, 20L * deepest.Length);
-        // As above: the slowest runner of the matrix links a chain of this many names in eight seconds; the chains'
-        // names written out is the square of them, far past any bound here.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"linking a chain of {Links} names took {watch.Elapsed}");
     }
 
     /// <summary>
