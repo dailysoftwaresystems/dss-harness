@@ -604,7 +604,7 @@ public sealed class CodebaseWorkingSetTests
     /// <summary>
     /// A read of a line of a file is told of the declarations whose own lines it meets at the cost of the file's
     /// declarations once, however many it declares: what is inside what is read once for the file, by the one rule a change
-    /// is told by (<see cref="CodebaseGraphChanges.OwnLines"/>), so a declaration is never asked of the file's each - a
+    /// is told by (<see cref="CodeHeldLines"/>), so a declaration is never asked of the file's each - a
     /// declaration a counted step (<see cref="LinearWork.HoldsAsync"/>), never a clock.
     /// </summary>
     [Fact]

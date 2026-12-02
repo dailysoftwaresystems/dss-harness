@@ -36,7 +36,8 @@ public sealed record CodebaseGraphChanges(string? Base, IReadOnlyList<string> Fi
     /// The declarations of one file that differ between <paramref name="before"/> and <paramref name="after"/>, each of
     /// <see cref="CodeNodeKinds.Declarations"/>' kinds: one the base did not declare, added; one whose digest moved and whose
     /// own lines - its span, less the spans of what is declared inside it, which for what stands for the file's top
-    /// (<see cref="ExtractNode.Top"/>) is all that is declared beside it - a hunk meets, changed: its new lines among the
+    /// (<see cref="ExtractNode.Top"/>) is all that is declared beside it, by the one rule of who holds a line
+    /// (<see cref="CodeHeldLines"/>) - a hunk meets, changed: its new lines among the
     /// node's own lines now, or the base's lines it took among the node's own lines at the base, so lines taken out at a
     /// node's first or last line are its; one the base declared and the file no longer does, taken out, each with what it
     /// was declared inside, so a reader tells what went with its container. Its lines are where it differs among its own
@@ -66,8 +67,8 @@ public sealed record CodebaseGraphChanges(string? Base, IReadOnlyList<string> Fi
         var then = Declared(before);
         var now = Declared(after);
         var was = then.ToLookup(node => node.Id);
-        var ownThen = OwnLines(then);
-        var ownNow = OwnLines(now);
+        var ownThen = new CodeHeldLines(then);
+        var ownNow = new CodeHeldLines(now);
         var nowIds = now.Select(node => node.Id).ToHashSet();
         var changed = new List<CodeChangedNode>();
 
@@ -86,7 +87,7 @@ public sealed record CodebaseGraphChanges(string? Base, IReadOnlyList<string> Fi
                 continue;
             }
 
-            var own = Own(node, ownNow(node), old, ownThen(old), hunks);
+            var own = Own(node, ownNow.Of(node), old, ownThen.Of(old), hunks);
 
             if (own.Count > 0)
             {
@@ -102,34 +103,6 @@ public sealed record CodebaseGraphChanges(string? Base, IReadOnlyList<string> Fi
     /// <summary>The declarations of <paramref name="extract"/> a change is told by; none where there is none.</summary>
     internal static List<ExtractNode> Declared(FileExtract? extract)
         => [.. (extract?.Nodes ?? []).Where(node => CodeNodeKinds.Declarations.Contains(node.Kind, StringComparer.Ordinal))];
-
-    /// <summary>
-    /// The own lines of each of <paramref name="nodes"/>. A declaration is inside the one its file nests it in, else the
-    /// type whose scope it is declared in, as what a Vue component's script declares is; a namespace, which is none of
-    /// them, holds none. All that is declared beside what stands for the file's top is inside that. The one rule of what
-    /// is inside what - <see cref="Compared"/> tells a change by it, and the working set a step's read or write
-    /// (<c>CodebaseWorkingSet.Met</c>) - made once for the nodes given.
-    /// </summary>
-    internal static Func<ExtractNode, CodeOwnLines> OwnLines(List<ExtractNode> nodes)
-    {
-        var declared = nodes.Select(node => node.Id).ToHashSet();
-        var types = nodes.Where(node => node.Kind == CodeNodeKinds.Type).ToLookup(node => node.Qualified, node => node.Id);
-        var held = nodes.ToLookup(Holder);
-        var made = new Dictionary<(QualifiedName? In, bool Top), CodeOwnLines>();
-
-        return node =>
-        {
-            (QualifiedName? In, bool Top) inside = node.Top ? (Holder(node), true) : (node.Id, false);
-
-            return made.TryGetValue(inside, out var own) ? own
-                : made[inside] = new CodeOwnLines(held[inside.In].Where(one => !(inside.Top && one.Top)).Select(one => (one.Start, one.End)));
-        };
-
-        QualifiedName? Holder(ExtractNode node)
-            => node.Parent is { } parent ? declared.Contains(parent) ? parent : null
-                : node.Scope is { } scope ? types[scope].FirstOrDefault(type => type != node.Id)
-                : null;
-    }
 
     private static CodeChangedNode Changed(string path, ExtractNode node, string change, IReadOnlyList<CodeLineHunk> lines)
         => new(node.Id.Whole(), node.Kind, node.Qualified.Whole(), path, node.Start, node.End, change, lines, node.Parent?.Whole());

@@ -431,6 +431,35 @@ public sealed class CodebaseGraphChangesTests
     }
 
     /// <summary>
+    /// A line of what a file's top does outside its declarations is held by the declaration that stands for that top, in
+    /// each language that has one, by the one rule a change is told by: so a change of it is told by that declaration and
+    /// never also as lines of the file no declaration holds - nor is a change of a declaration beside it, or of a
+    /// component's template. Where nothing stands for the top, as in C++, such a line is the file's own.
+    /// </summary>
+    [Theory]
+    [InlineData("src/Program.cs", "Run(1);\nRun(2);\nclass A { }\nclass B { }\n", "Run(2)", "Run(3)", "changed csharp:src/Program.cs:Program.<Main>$(string[]), no more")]
+    [InlineData("src/Program.cs", "Run(1);\nRun(2);\nclass A { }\nclass B { }\n", "class B", "sealed class B", "changed csharp:B, no more")]
+    [InlineData("app.js", "start(1);\nfunction start() {}\nstart(2);\n", "start(2)", "start(3)", "changed javascript:app.js.(module), no more")]
+    [InlineData("app.py", "start(1)\ndef start(): pass\nstart(2)\n", "start(2)", "start(3)", "changed python:app.py.(module), no more")]
+    [InlineData("app.py", "start(1)\ndef start(): pass\nstart(2)\n", "pass", "return", "changed python:app.start, no more")]
+    [InlineData("Cart.vue", Component, "track(2)", "track(3)", "changed vue:Cart.vue.(module), no more")]
+    [InlineData("Cart.vue", Component, "add() {", "add(it) {", "changed vue:Cart.vue.add, no more")]
+    [InlineData("Cart.vue", Component, "one", "two", "changed vue:Cart.vue, no more")]
+    [InlineData("src/size.cpp", "#include <vector>\n\nint size() { return 1; }\n", "<vector>", "<list>", "changed file: outside")]
+    public async Task ALineOfAFilesTop_IsToldByWhatStandsForTheTop_AndIsTheFilesOwnWhereNothingDoes(string path, string text, string written, string instead, string told)
+    {
+        using var kept = new TempDirectory();
+        using var tree = await SidesTreeAsync();
+
+        Assert.Contains(written, text, StringComparison.Ordinal);
+
+        var file = Assert.Single((await tree.Service.CompareAsync(tree.Request(), [new CodeFileSides(path, Held(kept, text), Held(kept, text.Replace(written, instead, StringComparison.Ordinal)))], reach: false, _token)).Files);
+
+        Assert.Null(file.Uncompared);
+        Assert.Equal(told, string.Join(", ", file.Nodes.Select(node => $"{node.Change} {node.Id}").Append(file.Own is { } own ? $"{own.Change} file: {own.Kind}" : "no more")));
+    }
+
+    /// <summary>
     /// A file no graph of the run lists is named as changed by whether each side holds a file, and the same bytes: none is
     /// read. Its text is read only where another changed it too, neither as it was nor alike, and only to tell whose the
     /// change is: nobody's known where a side is no text, is not there, or cannot be told apart from the other's.

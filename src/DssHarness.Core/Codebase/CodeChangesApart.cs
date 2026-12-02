@@ -36,7 +36,7 @@ internal static class CodeChangesApart
             }
 
             var declares = others.Select(node => node.Id.Whole()).ToHashSet(StringComparer.Ordinal);
-            var (wasHeld, madeHeld, othersHeld) = (CodeHeldLines.Own(was, before.Lines), CodeHeldLines.Own(made, after.Lines), CodeHeldLines.Own(others, other.Lines));
+            var (wasHeld, madeHeld, othersHeld) = (new CodeHeldLines(was), new CodeHeldLines(made), new CodeHeldLines(others));
 
             return
             [
@@ -45,7 +45,11 @@ internal static class CodeChangesApart
                     {
                         CodeChanges.Added => !declares.Contains(node.Id),
                         CodeChanges.Removed => declares.Contains(node.Id),
-                        _ => SequenceApart.Of([.. wasHeld[node.Id]], [.. madeHeld[node.Id]], [.. othersHeld[node.Id]], piece => piece.Inner is not null).Any,
+                        _ => SequenceApart.Of(
+                            [.. wasHeld.Pieces(node.Id, before.Lines)],
+                            [.. madeHeld.Pieces(node.Id, after.Lines)],
+                            [.. othersHeld.Pieces(node.Id, other.Lines)],
+                            piece => piece.Inner is not null).Any,
                     })
                     .Select(node => node.Id),
             ];

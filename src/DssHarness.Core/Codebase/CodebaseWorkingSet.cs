@@ -369,8 +369,8 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
         /// <summary>
         /// Each declaration of the file at <paramref name="path"/> whose own lines one of <paramref name="places"/> meets,
         /// touched once as <paramref name="use"/>: their ids. What is inside what is the one rule a change is told by
-        /// (<see cref="CodebaseGraphChanges.OwnLines"/>), made once for the file, so a declaration costs those inside its
-        /// holder once and never the file's each - a declaration a counted step.
+        /// (<see cref="CodeHeldLines"/>), made once for the file, so a declaration costs those inside its holder once and
+        /// never the file's each - a declaration a counted step.
         /// </summary>
         private List<string> Met(string path, IReadOnlyList<(int First, int Last)> places, string use)
         {
@@ -385,14 +385,14 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
                 .Select(card => (card.Id, Node: view.PartsOf(card.Id).FirstOrDefault(part => part.Path == path)?.Node))
                 .Where(one => one.Node is not null)
                 .Select(one => (one.Id, one.Node!))];
-            var own = CodebaseGraphChanges.OwnLines([.. declared.Select(one => one.Node)]);
+            var own = new CodeHeldLines([.. declared.Select(one => one.Node)]);
             var met = new List<string>();
 
             foreach (var (id, node) in declared)
             {
                 Work.Step();
 
-                if (places.Any(place => own(node).Meet(place.First, place.Last, node.Start, node.End)))
+                if (places.Any(place => own.Of(node).Meet(place.First, place.Last, node.Start, node.End)))
                 {
                     Touched([id], use, path);
                     met.Add(id);

@@ -5433,7 +5433,8 @@ one declaration, are told apart by what each changed. The same sides are told be
 (`AgentPlanned.DifferenceFrom`), so what is recorded is what was folded. `ICodebaseGraphService.CompareAsync` tells
 each file's change by its sides, each read as a sync reads a file and proved to be the bytes weighed: its declarations
 as `CodebaseGraphChanges.Compared` tells them, what of the file no declaration holds (`CodeFileChanges`: the file
-whole, lines outside every declaration or in one that only moved - `CodeUntoldLines` -, a file that declares nothing,
+whole, lines outside every declaration or in one that only moved - `CodeUntoldLines`, by the one rule of who holds a
+line, `CodeHeldLines` -, a file that declares nothing,
 is no text or no graph lists, or its layout alone; `FlowOwnFile` adds whether it can be run and the registry the
 agent's rows change), and which of it is not proved to stand apart from what the main tree made of the file, and so may
 be either's. What reached anything it took
@@ -7915,8 +7916,8 @@ gave stand once in the file as the step left it, else by the first and the last 
 `replace_in_file`, `insert_in_file`) where its new text stands once there - every place, with `replace_all` - else by
 the lines it names, else counted unplaced with a deletion, which writes no lines, and a whole file's write (`Write`,
 `create_file`) by every line, counted unplaced where its file does not read as the step left it; text is found line by line, each line's trailing blanks aside, as a client may strip
-them where it writes - each matched to the declarations whose own lines it meets (`CodeOwnLines`, the one owner of them, so a member's
-lines are never its type's; what is inside what is read once for the file, by the one rule a change is told by, `CodebaseGraphChanges.OwnLines`, never the file's declarations each), as the view at the step's end holds them. The coordinator names in each reason step's
+them where it writes - each matched to the declarations whose own lines it meets (`CodeOwnLines`, so a member's
+lines are never its type's; what is inside what is read once for the file, by the one rule of who holds a line a change is told by, `CodeHeldLines`, never the file's declarations each), as the view at the step's end holds them. The coordinator names in each reason step's
 `FlowStepRun.WorkedFrom` the instances whose sets seed its pack: the step it goes on with (`resume`), each step it
 depends on directly - its own `dependsOn` and `on` and each enclosing group's, a group by each reason step in it -
 then its own earlier visits of the same work item (`FlowInstanceId.SameStep`: the same id but for the visits and
