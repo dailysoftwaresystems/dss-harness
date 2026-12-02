@@ -497,12 +497,7 @@ public sealed class DotnetShardsTests : IDisposable
     [Fact]
     public async Task A_response_file_before_the_end_of_dotnets_own_gives_the_applications_what_dotnet_hands_on()
     {
-        File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), "# dotnet's own and theirs
--v
-q
---filter-trait
-a=b
-");
+        File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), "# dotnet's own and theirs\n-v\nq\n--filter-trait\na=b\n");
 
         var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
         var tests = PlatformTests(answers, ["--no-build", "@a.rsp", "--", "--filter-not-class", "X"]);
