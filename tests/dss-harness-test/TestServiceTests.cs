@@ -1983,9 +1983,11 @@ public sealed partial class TestServiceTests
     /// A report the leg's tests name one file for, in the results directory every test application its build made is given
     /// - xUnit v3's or the TRX extension's on Microsoft.Testing.Platform, in any spelling the platform reads, a logger's
     /// LogFileName on VSTest, wherever it is asked - which each application writes over the one before it: refused before any test runs where the run's results
-    /// are read from that file, naming the option, for they would say one application's tests alone; and said on the leg's
-    /// line where nothing of the harness reads it. Nothing is said where one application runs, or where they are given no
-    /// results directory to share, as each then writes beside its own.
+    /// are read from that file, naming the option, for they would say one application's tests alone - every report judged,
+    /// a read one after one that is not; the results directory the applications read wherever they read it, after -- and in
+    /// any spelling; a file named in another case where the file system finds names so, asked before the results directory
+    /// is made - and said on the leg's line where nothing of the harness reads it. Nothing is said where one application
+    /// runs, or where they are given no results directory to share, as each then writes beside its own.
     /// </summary>
     /// <param name="platform">Whether global.json puts dotnet test on Microsoft.Testing.Platform.</param>
     /// <param name="args">What the invocation's args give after what names the leg's build.</param>
@@ -2001,6 +2003,10 @@ public sealed partial class TestServiceTests
     [InlineData(false, new[] { "--logger", "trx;LogFileName=r.trx" }, "{resultsDir}/*.trx", new[] { "T.dll", "U.dll" }, "")]
     [InlineData(true, new[] { "--results-directory", "{resultsDir}", "--", "--report-xunit-trx", "--report-xunit-trx-filename", "r.trx" }, "{resultsDir}/*.trx", new[] { "T.dll" }, "")]
     [InlineData(true, new[] { "--results-directory", "{resultsDir}", "--", "--report-xunit-trx", "-Report-Xunit-Trx-Filename", "r.trx" }, "{resultsDir}/*.trx", new[] { "T.dll", "U.dll" }, "'-Report-Xunit-Trx-Filename'")]
+    [InlineData(true, new[] { "--results-directory", "{resultsDir}", "--", "--report-xunit-trx", "--report-xunit-trx-filename", "x.trx", "--report-trx", "--report-trx-filename", "r.trx" }, "{resultsDir}/r.trx", new[] { "T.dll", "U.dll" }, "'--report-trx-filename'")]
+    [InlineData(true, new[] { "--", "--results-directory", "{resultsDir}", "--report-trx", "--report-trx-filename", "r.trx" }, "{resultsDir}/r.trx", new[] { "T.dll", "U.dll" }, "'--report-trx-filename'")]
+    [InlineData(true, new[] { "--", "-Results-Directory:{resultsDir}", "--report-trx", "--report-trx-filename", "r.trx" }, "{resultsDir}/*.trx", new[] { "T.dll", "U.dll" }, "'--report-trx-filename'")]
+    [InlineData(true, new[] { "--results-directory", "{resultsDir}", "--", "--report-trx", "--report-trx-filename", "r.trx" }, "{resultsDir}/R.trx", new[] { "T.dll", "U.dll" }, "'--report-trx-filename'")]
     public async Task AReportOfOneFileEachApplicationWritesOver_IsRefusedWhereTheResultsReadIt_AndSaidOnTheLegsLineElsewhere(
         bool platform, string[] args, string? results, string[] made, string said)
     {
@@ -2023,7 +2029,10 @@ public sealed partial class TestServiceTests
         };
 
         var refused = await Record.ExceptionAsync(() => Service(factory, runner).RunAsync(Config(), request, TestContext.Current.CancellationToken));
-        var read = said.Length > 0 && results is not null && results != "{resultsDir}/other.xml";
+        // Read where the results name it - in another case, where the file system it is made on finds names in any case,
+        // asked before the results directory is made.
+        var read = said.Length > 0 && results is not null && results != "{resultsDir}/other.xml"
+            && (results != "{resultsDir}/R.trx" || PathCase.In(factory.FileSystem, temp.Path).Equals("a", "A"));
         var written = $"2 test applications each write their report to '{file}', as {said} names it, over the one before it";
 
         Assert.Equal(
@@ -2391,6 +2400,24 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// What dotnet test hands its applications of its command line leaves out each option it keeps, in every spelling it
+    /// takes one and its value given after it or joined to it - its property option and its variable option among them,
+    /// each from the one list of its spellings - and hands on each other option with what follows it.
+    /// </summary>
+    [Fact]
+    public void WhatDotnetTestHandsItsApplications_LeavesOutEveryOptionItKeeps_InEverySpelling()
+    {
+        using var temp = new TempDirectory();
+
+        Assert.Equal(
+            ["--report-trx", "--filter-class", "Y", "--timeout-x", "1"],
+            DotnetTest.HandedOn(
+                ["test", "--p:A=B", "--report-trx", "/property:C=D", "--filter-class", "Y", "-e:X=1", "--environment", "Z=2", "-property:E=F", "--timeout-x", "1", "--no-build"],
+                new HarnessFactory().FileSystem,
+                temp.Path));
+    }
+
+    /// <summary>
     /// A digest is SHA-256 of the witness's key and the form a path is asked by, as UTF-8, in lower-case hexadecimal - as
     /// MSBuild's StableStringHash makes it - and a value said as one is read only as one: a mark, its kind, the digest of the
     /// form as it is and of it in upper case.
@@ -2451,6 +2478,7 @@ public sealed partial class TestServiceTests
         // Two files, one read: nothing; alike and read by nothing: said without its name.
         Assert.Equal((null, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/q.trx"))], [read], StringComparer.Ordinal));
         Assert.Equal((null, left), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [], StringComparer.Ordinal));
+        Assert.Equal((null, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/q.trx"))], [], StringComparer.Ordinal));
 
         // In any case where the file system compares names so, and in its own case where it does not.
         var other = Path.Combine(results, "Sub", "R.trx");

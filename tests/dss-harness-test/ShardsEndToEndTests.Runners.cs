@@ -327,7 +327,10 @@ public sealed partial class ShardsEndToEndTests
         var npm = Found(harness, OperatingSystem.IsWindows() ? "npm.cmd" : "npm");
         var own = caches.Npm(await ToolCaches.NpmCacheAsync(harness.ProcessRunner, npm, temp.Path));
 
-        Assert.Equal(Path.GetFullPath(caches.NpmCache), await ToolCaches.NpmCacheAsync(harness.ProcessRunner, npm, temp.Path, own) is { } read ? Path.GetFullPath(read) : null);
+        // Started as the install is, npm says the cache it reads is the test's own.
+        Assert.Equal(
+            Path.GetFullPath(caches.NpmCache),
+            Path.GetFullPath((await RanAsync(harness, temp, own, npm, "config", "get", "cache", "--no-update-notifier", "--logs-max=0")).Trim()));
 
         await RanAsync(harness, temp, own, npm, [.. NpmInstall]);
     }
@@ -368,9 +371,10 @@ public sealed partial class ShardsEndToEndTests
 
     /// <summary>
     /// Runs a program that finds what a project needs, with <paramref name="environment"/> - the caches of the test's own it
-    /// writes into - in its own process's; the test ends where it could not (<see cref="BuildTools.LacksRunner(string)"/>).
+    /// writes into - in its own process's, given no time to finish in; the test ends where it could not
+    /// (<see cref="BuildTools.LacksRunner(string)"/>). What it printed.
     /// </summary>
-    private static async Task RanAsync(HarnessFactory harness, TempDirectory temp, IReadOnlyDictionary<string, string?> environment, string program, params string[] arguments)
+    private static async Task<string> RanAsync(HarnessFactory harness, TempDirectory temp, IReadOnlyDictionary<string, string?> environment, string program, params string[] arguments)
     {
         var ran = await harness.ProcessRunner.RunAsync(
             new ProcessRequest
@@ -388,6 +392,7 @@ public sealed partial class ShardsEndToEndTests
                 $"This machine lacks what the tests need: '{Path.GetFileName(program)} {string.Join(' ', arguments)}' exited {ran.ExitCode}: "
                 + $"{ran.StandardOutput.Trim()} {ran.StandardError.Trim()}");
         }
-    }
 
+        return ran.StandardOutput;
+    }
 }
