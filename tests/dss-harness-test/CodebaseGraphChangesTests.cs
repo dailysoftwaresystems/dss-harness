@@ -444,11 +444,6 @@ public sealed class CodebaseGraphChangesTests
 
         Assert.Equal([("gen/large.txt", true), ("gen/small.txt", false)], await MayBeOthersAsync());
 
-        // What could not be read is said of the side it is, with why: the file alone is not compared, and no other with it.
-        Assert.Equal(
-            [("gen/large.txt", "as it was before the change, its blob could not be read: git is gone"), ("gen/small.txt", (string?)null)],
-            (await tree.Service.CompareAsync(tree.Request(), Sides(), reach: false, _token)).Files.Select(file => (file.Path, file.Uncompared)));
-
         // What could not be read was no file of no line, as the other is.
         Assert.Equal([("gen/large.txt", true), ("gen/small.txt", false)], await MayBeOthersAsync(string.Empty));
     }

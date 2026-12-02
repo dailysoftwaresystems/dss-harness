@@ -652,7 +652,7 @@ public sealed class FlowItemsTests
             new("phase"), new("phase.items"), new("phase.items[0]"), new("phase.items+2") { InPlaceOf = "phase.items" }, new("phase.items+3") { InPlaceOf = "phase.items+3" },
             new("phase+2") { InPlaceOf = "phase" }));
 
-        Assert.Equal(["phase.items+2", "phase.items+3"], ownPlace.ItemsBefore("phase+2.items").Ids);
+        Assert.Equal(["phase.items+2", "phase.items+3"], ownPlace.VisitsBefore("phase+2.items").Ids);
     }
 
     /// <summary>
