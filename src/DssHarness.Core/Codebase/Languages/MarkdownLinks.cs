@@ -141,7 +141,7 @@ internal sealed class MarkdownLinks
 
         if (!Opened(within, interrupts: whole && _block == Block.Paragraph))
         {
-            Text(within);
+            Text();
         }
     }
 
@@ -300,12 +300,16 @@ internal sealed class MarkdownLinks
         return true;
     }
 
-    /// <summary>Adds what is left of the line to the paragraph open - of a container the line may not go on in by its marks - or to one it begins.</summary>
-    private void Text(int within)
+    /// <summary>
+    /// Adds what is left of the line to the paragraph open, or to one it begins in the innermost container open: one the line
+    /// opened among them (<see cref="Opened"/>), which what is left of it stands in - never one it closed before opening, for
+    /// every container the line does not go on in is closed by then (<see cref="Close"/>).
+    /// </summary>
+    private void Text()
     {
         if (_block != Block.Paragraph)
         {
-            Begin(within, Block.Paragraph);
+            Begin(_containers.Count, Block.Paragraph);
             _textLine = _number;
         }
 

@@ -1864,7 +1864,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
         const string Inside = "<?php\nclass Outer {\n    public int $z = 1;\n    public function make() {\n        return new class { public int $z { get => $this->z; } };\n    }\n}\n";
 
         Assert.Equal(
-            [(CodeEdgeKinds.Uses, "$z", CodeQualifierKinds.Anonymous, 4)],
+            [(CodeEdgeKinds.Uses, "$z", CodeQualifierKinds.Anonymous, 5)],
             Read("src/inside.php", Inside).References.Select(reference => (reference.Kind, reference.Name, reference.Qualifier?.Kind, reference.Line)));
         Assert.DoesNotContain(Link(("src/inside.php", Inside)).Edges, edge => edge.Kind == CodeEdgeKinds.Uses);
 
