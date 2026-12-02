@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Codebase.Languages.Scanning;
@@ -283,13 +282,17 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
     [Fact]
     public void BlocksSelectorsAndInterpolationsNestedToAnyDepth_AreReadWhole_AndTheSheetGoesOnPastThem()
     {
+        static (FileExtract Blocks, FileExtract Selectors, FileExtract Interpolations) Sheets(int depth)
+            => (
+                Read("a.scss", string.Concat(Enumerable.Range(0, depth).Select(at => $".n{at} {{ $v{at}: 1; a: $v0 $v{at} $out;\n")) + new string('}', depth) + "\n.after {}\n"),
+                Read("a.css", string.Concat(Enumerable.Repeat(":is(", depth)) + "a" + new string(')', depth) + " {}\n.b {}\n"),
+                Read("a.scss", ".a { b: \"" + string.Concat(Enumerable.Repeat("#{\"", depth)) + "#{$deep}" + string.Concat(Enumerable.Repeat("\"}", depth)) + "\"; }\n.c {}\n"));
+
+        // Each block walked, each token scanned and each reference read is a step: linear in the depth, whatever a stack would cost.
+        LinearWork.Holds(depth => () => Sheets(depth), 500, "sheets nested deep");
+
         const int Depth = 50_000;
-        var nested = string.Concat(Enumerable.Range(0, Depth).Select(depth => $".n{depth} {{ $v{depth}: 1; a: $v0 $v{depth} $out;\n")) + new string('}', Depth) + "\n.after {}\n";
-        var watch = Stopwatch.StartNew();
-        var blocks = Read("a.scss", nested);
-        var selectors = Read("a.css", string.Concat(Enumerable.Repeat(":is(", Depth)) + "a" + new string(')', Depth) + " {}\n.b {}\n");
-        var interpolations = Read("a.scss", ".a { b: \"" + string.Concat(Enumerable.Repeat("#{\"", Depth)) + "#{$deep}" + string.Concat(Enumerable.Repeat("\"}", Depth)) + "\"; }\n.c {}\n");
-        watch.Stop();
+        var (blocks, selectors, interpolations) = Sheets(Depth);
 
         Assert.Equal([.. Enumerable.Range(0, Depth).Select(depth => $".n{depth}"), ".after"], blocks.Nodes.Select(node => node.Name));
         Assert.Equal([.. Enumerable.Range(0, Depth).Select(depth => ($"css:a.scss#.n{depth}", "$out"))], blocks.References.Select(reference => (reference.From.Whole(), reference.Name)));
@@ -297,10 +300,6 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         Assert.Equal([".a", ".c"], interpolations.Nodes.Select(node => node.Name));
         Assert.Equal([("css:a.scss#.a", "$deep", 1)], interpolations.References.Select(reference => (reference.From.Whole(), reference.Name, reference.Line)));
         Assert.Empty(blocks.Dynamic.Concat(selectors.Dynamic).Concat(interpolations.Dynamic));
-
-        // The slowest runner of the matrix - a shared two-core macOS under the suite's own load - read these three
-        // sheets in twenty seconds; a wrong read, one that walks its stack for every depth, is minutes past any bound here.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"reading nesting {Depth} deep took {watch.Elapsed}");
     }
 
     /// <summary>A selector written over several lines counts each line once: the rules after it keep their own lines.</summary>
@@ -625,20 +624,30 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
 
     /// <summary>
     /// Lists nested in lists are as many nodes as the sheet writes, never the product of every list: twenty levels of a
-    /// two-way list - a million names - are forty-two nodes, read and linked at once, each a suffix written onto the
+    /// two-way list - a million names - are forty-two nodes, read and linked in work linear in the levels (each a counted
+    /// step, <see cref="LinearWork.Holds"/>), each a suffix written onto the
     /// level's above; a name they write links to the deepest that writes it, nothing is said dynamic, and a list that
     /// writes one selector twice is one.
     /// </summary>
     [Fact]
     public void ListsNestedInLists_AreAsManyNodesAsTheSheetWrites_EachNameTheyWriteLinked()
     {
+        static (string Sheet, string Deepest) Nested(int levels)
+            => (".a, .b {" + string.Concat(Enumerable.Range(0, levels).Select(level => $" &-x{level}, &-y{level} {{")) + " c: d;" + new string('}', levels + 1) + "\n",
+                ".b" + string.Concat(Enumerable.Range(0, levels).Select(level => level % 2 == 0 ? $"-x{level}" : $"-y{level}")));
+
+        static void ReadAndLinked(int levels)
+        {
+            var (written, deepest) = Nested(levels);
+            Linked(("a.scss", Read("a.scss", written)), ("b.scss", Read("b.scss", $".z {{ @extend {deepest}; @extend {deepest}-x; @extend .c-x0; }}\n")));
+        }
+
+        LinearWork.Holds(ReadAndLinked, 4, "lists nested in lists, read and linked");
+
         const int Levels = 20;
-        var sheet = ".a, .b {" + string.Concat(Enumerable.Range(0, Levels).Select(level => $" &-x{level}, &-y{level} {{")) + " c: d;" + new string('}', Levels + 1) + "\n";
-        var deepest = ".b" + string.Concat(Enumerable.Range(0, Levels).Select(level => level % 2 == 0 ? $"-x{level}" : $"-y{level}"));
-        var watch = Stopwatch.StartNew();
+        var (sheet, deepest) = Nested(Levels);
         var extract = Read("a.scss", sheet);
         var linked = Linked(("a.scss", extract), ("b.scss", Read("b.scss", $".z {{ @extend {deepest}; @extend {deepest}-x; @extend .c-x0; }}\n")));
-        watch.Stop();
 
         Assert.Equal(2 + (2 * Levels), extract.Nodes.Count);
         Assert.Equal(["css:a.scss#.a&-x0&-x1", "css:a.scss#.a&-x0&-y1"], extract.Nodes.Where(node => node.Name is "&-x1" or "&-y1").Select(node => node.Id.Whole()));
@@ -647,7 +656,6 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
         Assert.Equal(
             [new CodeEdge("css:b.scss#.z", Assert.Single(extract.Nodes, node => node.Name == $"&-y{Levels - 1}").Id.Whole(), CodeEdgeKinds.Inherits, 1, CodeConfidences.Unique)],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Inherits));
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"reading and linking {Levels} levels took {watch.Elapsed}");
 
         Assert.Equal([".a", ".a-x"], Read("a.scss", ".a, .a { &-x, &-x { c: d; } }\n").Nodes.Select(node => node.Name));
     }
@@ -939,20 +947,20 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses));
     }
 
-    /// <summary>A sheet of many rules is read in time that grows with its rules alone: one node a name, found by its name.</summary>
+    /// <summary>
+    /// A sheet of many rules is read in work that grows with its rules alone - each block, token and reference a counted
+    /// step (<see cref="LinearWork.Holds"/>): one node a name, found by its name.
+    /// </summary>
     [Fact]
-    public void ASheetOfManyRules_IsReadInTimeThatGrowsWithItsRules()
+    public void ASheetOfManyRules_IsReadInWorkThatGrowsWithItsRules()
     {
-        var sheet = string.Concat(Enumerable.Range(0, 40_000).Select(at => $".r{at} {{ color: red; }}\n"));
-        var watch = Stopwatch.StartNew();
-        var extract = Read("big.css", sheet);
-        watch.Stop();
+        static string Sheet(int rules) => string.Concat(Enumerable.Range(0, rules).Select(at => $".r{at} {{ color: red; }}\n"));
+
+        LinearWork.Holds(rules => () => Read("big.css", Sheet(rules)), 2_000, "a sheet of many rules");
+
+        var extract = Read("big.css", Sheet(40_000));
 
         Assert.Equal(40_000, extract.Nodes.Count);
-
-        // As above: the bound holds on the matrix's slowest runner, and a wrong read - one that walks its rules for
-        // each rule - is far past it.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"reading 40,000 rules took {watch.Elapsed}");
     }
 
     private static string Dir(string target) => target[..(target.LastIndexOf('/') + 1)];

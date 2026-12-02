@@ -165,6 +165,7 @@ internal sealed class CssReading
 
         foreach (var (from, kind, name, line, qualifier) in _references)
         {
+            Work.Step();
             _extract.Reference(from ?? Top(), kind, OneLine(name), line, qualifier: qualifier);
         }
 
@@ -263,6 +264,8 @@ internal sealed class CssReading
 
         while (_blocks.TryPeek(out var block))
         {
+            Work.Step();
+
             if (block.At >= block.To)
             {
                 _blocks.Pop();
