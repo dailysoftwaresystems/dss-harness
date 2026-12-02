@@ -562,10 +562,68 @@ public sealed partial class ShardsEndToEndTests
         }
     }
 
+    /// <summary>nuget.org's index, the one source a machine that says packages may be fetched restores from.</summary>
+    private const string NuGetOrg = "https://api.nuget.org/v3/index.json";
+
+    /// <summary>
+    /// The NuGet configuration the .NET fixture restores under (<see cref="DotnetRepositoryAsync"/>): the machine's own
+    /// sources cleared, whatever its settings add, disable or map, and then none - so a package is taken only from what the
+    /// machine keeps of it, and one it keeps not fails the restore, nothing being ever fetched - or nuget.org alone, where
+    /// the machine says the packages of the projects a test runs over may be fetched (<see cref="BuildTools.RunnersVariable"/>),
+    /// as the runners' own tests are offline unless it says so.
+    /// </summary>
+    /// <param name="mayFetch">Whether the machine says packages may be fetched.</param>
+    private static string NuGetConfig(bool mayFetch) => $"""
+        <configuration>
+          <packageSources>
+            <clear />
+        {(mayFetch ? $"            <add key=\"nuget.org\" value=\"{NuGetOrg}\" />" : string.Empty)}
+          </packageSources>
+          <disabledPackageSources>
+            <clear />
+          </disabledPackageSources>
+          <packageSourceMapping>
+            <clear />
+          </packageSourceMapping>
+        </configuration>
+
+        """;
+
+    /// <summary>
+    /// The .NET fixture's NuGet configuration clears the machine's own sources and then names none, unless the machine says
+    /// the packages of the projects a test runs over may be fetched: a package is restored only from what the machine keeps
+    /// of it, and one it keeps not fails the restore, so nothing is ever fetched here, whatever the machine's settings add,
+    /// disable or map.
+    /// </summary>
+    /// <param name="mayFetch">Whether the machine says packages may be fetched.</param>
+    /// <param name="sources">What the configuration ends by naming, after clearing the machine's own.</param>
+    [Theory]
+    [InlineData(false, "")]
+    [InlineData(true, "            <add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" />")]
+    public void TheDotnetFixturesNuGetConfig_NamesNoSource_UnlessTheMachineSaysPackagesMayBeFetched(bool mayFetch, string sources)
+        => Assert.Equal(
+            $"""
+            <configuration>
+              <packageSources>
+                <clear />
+            {sources}
+              </packageSources>
+              <disabledPackageSources>
+                <clear />
+              </disabledPackageSources>
+              <packageSourceMapping>
+                <clear />
+              </packageSourceMapping>
+            </configuration>
+
+            """,
+            NuGetConfig(mayFetch));
+
     /// <summary>
     /// A repository of two .NET test projects in a solution, with one leg, tested as <paramref name="tests"/> makes of what
-    /// init seeds. Their packages are restored here first, from what this machine keeps of them where it holds them: one
-    /// that can restore none lacks what the test needs, as one without dotnet does.
+    /// init seeds. Their packages are restored here first, and only from what this machine keeps of them (<see cref="NuGetConfig"/>):
+    /// one that can restore none lacks what the test needs, as one without dotnet does, and nothing is ever fetched, save
+    /// where the machine says packages may be fetched.
     /// </summary>
     /// <param name="temp">Where it is made.</param>
     /// <param name="testingPlatform">
@@ -645,24 +703,9 @@ public sealed partial class ShardsEndToEndTests
 
         temp.WriteFile(Solution, "<Solution>\n  <Project Path=\"First/First.csproj\" />\n  <Project Path=\"Second/Second.csproj\" />\n</Solution>\n");
 
-        // The one source, whatever this user's own settings add, disable or map. A package this machine holds is asked of none.
-        temp.WriteFile(
-            "nuget.config",
-            """
-            <configuration>
-              <packageSources>
-                <clear />
-                <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
-              </packageSources>
-              <disabledPackageSources>
-                <clear />
-              </disabledPackageSources>
-              <packageSourceMapping>
-                <clear />
-              </packageSourceMapping>
-            </configuration>
-
-            """);
+        // No source unless the machine says packages may be fetched: one this machine keeps is asked of none, and one it
+        // keeps not fails the restore, as the runners' own tests are offline unless it says so.
+        temp.WriteFile("nuget.config", NuGetConfig(BuildTools.HoldsRunners));
 
         if (testingPlatform)
         {
