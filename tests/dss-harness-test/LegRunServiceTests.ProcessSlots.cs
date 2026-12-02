@@ -328,7 +328,8 @@ public sealed partial class LegRunServiceTests
     /// <summary>
     /// A set-up's down line whose program builds or runs tests never waits for a process slot, nor is refused one: it takes
     /// one free at once, or - every one held - runs without, its leg's line saying so; and once its run is stopping it asks
-    /// for none, for what it would ask may have gone with the run (a WSL leg's dispatcher), and runs without one all the same.
+    /// for none, for what it would ask may have gone with the run (a WSL leg's dispatcher), and runs without one all the same
+    /// - to its end, the run's stop never ending it, so the set-up comes down.
     /// </summary>
     [Theory]
     [InlineData("free")]
@@ -372,6 +373,7 @@ public sealed partial class LegRunServiceTests
 
         Assert.Equal(slots == "stopping" ? HarnessExit.Cancelled : HarnessExit.Success, outcome.ExitCode);
         Assert.Equal(0, waits);
+        Assert.DoesNotContain("did not come down", said, StringComparison.Ordinal);
         Assert.Equal(
             [("dotnet --info", slots == "held" ? "other/s1of1" : string.Empty), ("dotnet build", slots switch { "free" => "native/set-up a down", "held" => "other/s1of1", _ => string.Empty })],
             seen.Seen);
@@ -468,7 +470,10 @@ public sealed partial class LegRunServiceTests
                 _seen.Add(($"{CommandAnalysis.Name(request.FileName)} {string.Join(' ', request.Arguments)}", holders()));
             }
 
-            return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
+            // As a real runner ends it: a program whose stop has come is stopped at once.
+            return cancellationToken.IsCancellationRequested
+                ? Task.FromCanceled<ProcessResult>(cancellationToken)
+                : Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));
         }
 
         public string? FindExecutable(string command) => command;

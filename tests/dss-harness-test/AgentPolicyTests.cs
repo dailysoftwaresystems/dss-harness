@@ -3292,6 +3292,7 @@ public sealed partial class AgentPolicyTests
                 ("USERPROFILE=/tmp/evil git st", "USERPROFILE=/tmp/evil git st"),
                 ("HOMEDRIVE=D: HOMEPATH=/evil git st", "HOMEDRIVE=D: HOMEPATH=/evil git st"),
                 ("env HOME=/tmp/evil git st", "HOME=/tmp/evil git st"),
+                ("cmake -E env HOME=/tmp/evil git st", "HOME=/tmp/evil git st"),
                 ("export HOME=/tmp/evil", "export HOME=/tmp/evil"),
                 ("GIT_CONFIG_NOSYSTEM=1 git st", "GIT_CONFIG_NOSYSTEM=1 git st"),
             })
