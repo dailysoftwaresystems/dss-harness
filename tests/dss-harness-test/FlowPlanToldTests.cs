@@ -2242,13 +2242,14 @@ public sealed class FlowPlanToldTests
         }
 
         var runner = AddingThree([]).On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Doing(Interlocked.Increment(ref planned) == 1 ? first : second!)));
+        using var counting = new SessionSteps(runner, Token);
 
         using (records)
         {
-            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
+            var coordinator = TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
-            // The round runs and ends, and the audit after it asks: each amendment is given there.
-            _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            // The round runs and ends, and the audit after it asks: each amendment is given there. The first pause asks the runner for nothing.
+            _ = await counting.EndedAsync(coordinator, 0);
             Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
             var audit = await UntilAskedAsync(coordinator, "anything else?");
 
@@ -2295,19 +2296,22 @@ public sealed class FlowPlanToldTests
         }
 
         var runner = AddingThree([]).On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Doing()));
+        using var counting = new SessionSteps(runner, Token);
 
         using (records)
         {
-            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: crashing, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
+            var coordinator = TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: crashing, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
-            // The round runs and ends, and the audit after it asks: the amendment is given there.
-            _ = await coordinator.RunAsync(Token);
+            // The round runs and ends, and the audit after it asks: the amendment is given there. The first pause asks the runner for nothing.
+            _ = await counting.EndedAsync(coordinator, 0);
             Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
             var audit = await UntilAskedAsync(coordinator, "anything else?");
 
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("the one item is changed", "amend-orchestrator-request", out var problem), problem ?? "taken");
             Assert.True(coordinator.TryAnswer(audit.Id, "go", null, out _));
-            _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+
+            // Past the end the disk came to, the run goes on in memory: the update, the check, the round's check, and the item made for the piece.
+            _ = await counting.EndedAsync(coordinator, 5);
             Assert.True(crashing.Ended);
         }
 

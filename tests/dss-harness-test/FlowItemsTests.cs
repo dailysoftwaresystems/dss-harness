@@ -15,8 +15,6 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class FlowItemsTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
-
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary>
@@ -93,9 +91,10 @@ public sealed class FlowItemsTests
             .On(how == "redirect" ? "verify" : "check", _ => Task.FromResult(Green))
             .Before("verify", async run => asked.Add(await new ItemSteps(kit).ChangesAsync(run.Instance, sides: true)));
         var place = new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, definition) { StartTree = TreeDirectories.Of("start", []) };
+        using var counting = new SessionSteps(runner, Token);
 
         FlowCoordinator Over(IFlowRecords records, bool resumes)
-            => TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, place: place, resume: resumes ? ResumeOf(kit.Harness, kit.Layout, definition) : null);
+            => TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: records, place: place, resume: resumes ? ResumeOf(kit.Harness, kit.Layout, definition) : null);
 
         FlowRunRecords Records() => new(kit.Harness.FileSystem, kit.Harness.OrchestrationStore, kit.Layout, FlowRunContext.Of(OrchestrationKit.Orchestrator, definition));
 
@@ -104,13 +103,25 @@ public sealed class FlowItemsTests
         using (var records = Records())
         {
             var first = Over(records, resumes: false);
-            end = await first.RunAsync(Token).WaitAsync(Bound, Token);
+
+            // A redirect closes the item's agent before the check fails once and sends the run back, and checks again once it is back.
+            string[] sentBack =
+            [
+                "plan",
+                "items[0].make", "items[0].fold", "items[0].verify", "items[0].close",
+                "check", "back",
+                "items+2[0].make", "items+2[0].fold", "items+2[0].verify", "items+2[0].close",
+            ];
+
+            end = how == "redirect"
+                ? await counting.EndedAsync(first, sentBack)
+                : await counting.EndedAsync(first, "plan", "items[0].make", "items[0].fold", "items[0].verify");
 
             if (how == "retry")
             {
                 Assert.Equal(FlowRunStatus.Paused, end.Status);
                 Assert.True(first.TryAnswer(Assert.Single(first.OpenQuestions).Id, "retry", out _));
-                end = await first.RunAsync(Token).WaitAsync(Bound, Token);
+                end = await counting.EndedAsync(first, "items+2[0].make", "items+2[0].fold", "items+2[0].verify", "check");
             }
         }
 
@@ -119,13 +130,14 @@ public sealed class FlowItemsTests
             Assert.Equal(FlowRunStatus.Failed, end.Status);
             var settling = false;
 
-            // The retry the resume makes is written, and the process ends there: the visit it opens is never drawn.
+            // The retry the resume makes is written, and the process ends there: the visit it opens is never drawn, so no step is asked.
             using (var cut = Records())
             {
                 var cutting = new CrashingRecords(cut, _ => false, picksStep: (instance, _) => settling && instance == "items");
-                var second = TestAdvice.Coordinator(definition, new Runner(), new RunnerFacts(), new JumpingClock(), records: cutting, place: place, resume: ResumeOf(kit.Harness, kit.Layout, definition));
+                using var none = new SessionSteps(new Runner(), Token);
+                var second = TestAdvice.Coordinator(definition, none, new RunnerFacts(), new JumpingClock(), records: cutting, place: place, resume: ResumeOf(kit.Harness, kit.Layout, definition));
                 settling = true;
-                _ = await second.RunAsync(Token).WaitAsync(Bound, Token);
+                _ = await none.EndedAsync(second);
                 Assert.True(cutting.Ended);
             }
 
@@ -135,7 +147,7 @@ public sealed class FlowItemsTests
         if (how is "resume" or "crash")
         {
             using var records = Records();
-            end = await Over(records, resumes: true).RunAsync(Token).WaitAsync(Bound, Token);
+            end = await counting.EndedAsync(Over(records, resumes: true), "items+2[0].make", "items+2[0].fold", "items+2[0].verify", "check");
         }
 
         Assert.True(FlowRunStatus.Done == end.Status, $"{end.Summary}: {string.Join("; ", end.OpenQuestions.Select(question => question.Problem))}");
@@ -175,7 +187,7 @@ public sealed class FlowItemsTests
                 steps:
                   - name: work
                     type: orient
-            """);
+            """, works: 13);
         var items = FlowItems.Of(flow);
 
         Assert.Equal(
@@ -214,7 +226,7 @@ public sealed class FlowItemsTests
                 steps:
                   - name: work
                     type: orient
-            """);
+            """, works: 6);
         var items = FlowItems.Of(alike);
 
         Assert.Equal(
@@ -228,7 +240,7 @@ public sealed class FlowItemsTests
                   - name: work
                     type: orient
                     when: item.value != '1' && item.value != '2'
-            """);
+            """, works: 2);
         items = FlowItems.Of(never);
 
         Assert.Equal(
@@ -254,6 +266,7 @@ public sealed class FlowItemsTests
                   - name: work
                     type: orient
             """,
+            works: 2,
             around);
         var (group, inner) = around ? ("phase", ".items") : ("items", string.Empty);
 
@@ -276,7 +289,7 @@ public sealed class FlowItemsTests
                 steps:
                   - name: work
                     type: orient
-            """, around: true);
+            """, around: true, works: 4);
 
         Assert.Equal(
             [("phase+2.items[0]", "phase.items[1]"), ("phase+2.items[1]", "phase.items[0]")],
@@ -297,7 +310,8 @@ public sealed class FlowItemsTests
                     steps:
                       - name: work
                         type: orient
-            """);
+            """,
+            works: 12);
         var items = FlowItems.Of(nested);
 
         Assert.Equal(
@@ -324,7 +338,8 @@ public sealed class FlowItemsTests
                     type: orient
             """,
             around: true,
-            repeat: 2);
+            repeat: 2,
+            works: 8);
         items = FlowItems.Of(rounds);
 
         // Each round made two items, and the rounds of the first visit hold the same two values each.
@@ -403,20 +418,24 @@ public sealed class FlowItemsTests
             .On("build", _ => Task.FromResult(++builds < 3 ? Red : Green))
             .On("fixed", _ => Task.FromResult(++fixes == 1 ? Red : Green));
         var (harness, layout) = RunIn(temp.Path);
+        using var counting = new SessionSteps(runner, Token);
+
+        // The retry's visit with the build it mends, then the visit a new failure raises with the build that passes.
+        string[] again = [$"{group}+2.remedies[0].work", $"{group}+2.fixed", "build", $"{group}+3.remedies[0].work", $"{group}+3.fixed", "build"];
         FlowRunRecords Records() => new(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition));
         FlowSessionEnd end;
 
         using (var records = Records())
         {
-            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
-            end = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            var coordinator = TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: records);
+            end = await counting.EndedAsync(coordinator, "plan", "build", $"{group}.remedies[0].work", $"{group}.fixed");
 
             Assert.Equal(resumed ? FlowRunStatus.Failed : FlowRunStatus.Paused, end.Status);
 
             if (!resumed)
             {
                 Assert.True(coordinator.TryAnswer(Assert.Single(coordinator.OpenQuestions).Id, "retry", out _));
-                end = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+                end = await counting.EndedAsync(coordinator, again);
             }
         }
 
@@ -424,8 +443,7 @@ public sealed class FlowItemsTests
         {
             // The failure stopped the run: the retry is made by a session that resumes it from the records alone.
             using var records = Records();
-            end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, resume: ResumeOf(harness, layout, definition))
-                .RunAsync(Token).WaitAsync(Bound, Token);
+            end = await counting.EndedAsync(TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: records, resume: ResumeOf(harness, layout, definition)), again);
         }
 
         Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
@@ -848,11 +866,21 @@ public sealed class FlowItemsTests
             .On("closing", run => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Checked(run.Instance == "items[0].closing" ? "c-first" : "c-again"))))
             .On("check", _ => Task.FromResult(++checks == 1 ? Red : Green));
         var (harness, layout) = RunIn(temp.Path);
+        using var counting = new SessionSteps(runner, Token);
 
         using (var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
         {
-            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
-            var end = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            var coordinator = TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: records);
+
+            // The check is asked once before the run is sent back, and once after it is.
+            string[] sentBack =
+            [
+                "plan",
+                "items[0].make", "items[0].closing", "items[0].close",
+                "check", "back",
+                "items+2[0].make", "items+2[0].closing", "items+2[0].close", "check",
+            ];
+            var end = await counting.EndedAsync(coordinator, sentBack);
 
             Assert.Equal(FlowRunStatus.Paused, end.Status);
             Assert.Equal(
@@ -882,7 +910,7 @@ public sealed class FlowItemsTests
         ];
 
         // The process ends right after the plan answered the second list: the visit it opens is drawn by the next session.
-        var flow = await AgainAcrossACrashAsync(lists, (instance, to) => instance == "plan+2" && to == nameof(FlowInstanceState.Done));
+        var flow = await AgainAcrossACrashAsync(lists, (instance, to) => instance == "plan+2" && to == nameof(FlowInstanceState.Done), works: 8, resumed: 5);
         var items = FlowItems.Of(flow);
 
         Assert.Equal(
@@ -904,7 +932,7 @@ public sealed class FlowItemsTests
         JsonObject[]?[] lists = [[Item("one", "1")], null, [Item("one", "1")]];
 
         // The process ends right after the plan answered the third list: the visit it opens is drawn by the next session.
-        var flow = await AgainAcrossACrashAsync(lists, (instance, to) => instance == "plan+3" && to == nameof(FlowInstanceState.Done));
+        var flow = await AgainAcrossACrashAsync(lists, (instance, to) => instance == "plan+3" && to == nameof(FlowInstanceState.Done), works: 2, resumed: 2);
         var items = FlowItems.Of(flow);
 
         Assert.Equal(("items", "items+2"), (Step(flow, "items+2").InPlaceOf, Step(flow, "items+3").InPlaceOf));
@@ -944,18 +972,21 @@ public sealed class FlowItemsTests
             """);
         var runner = new Runner().On("plan", _ => Task.FromResult(Planned(Item("one", "1"), Item("two", "2"))));
         var (harness, layout) = RunIn(temp.Path);
+        using var counting = new SessionSteps(runner, Token);
 
         using (var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
         {
-            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
-            var end = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            var coordinator = TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: records);
+
+            // The pause asks for itself: the plan, then the always notes of this session, are all the runner is asked for.
+            var end = await counting.EndedAsync(coordinator, "plan", "report[0].note", "report[1].note");
 
             Assert.Equal(FlowRunStatus.Paused, end.Status);
             string[] notes = [.. coordinator.Instances.Keys.Where(id => id.EndsWith(".note", StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
             Assert.Equal(["report[0].note", "report[1].note"], notes);
             Assert.True(coordinator.TryAnswer(Assert.Single(coordinator.OpenQuestions).Id, "go", out _));
 
-            end = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            end = await counting.EndedAsync(coordinator, "after", "report+2[0].note", "report+2[1].note");
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
         }
 
@@ -1005,8 +1036,12 @@ public sealed class FlowItemsTests
             var work = runner.Hold("work");
             var broke = runner.Hold("broke");
             var slow = runner.Hold("slow");
-            var first = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
-            var session = first.RunAsync(Token);
+            using var counting = new SessionSteps(runner, Token);
+            var first = TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: records);
+
+            // The plan and the three held steps: the retry the session draws as it ends never runs, so it asks for nothing more.
+            counting.WorkIs(4);
+            var session = first.RunAsync(counting.Token);
 
             // The item's failure pauses the run on its question; while that stands open, another failure ends the run.
             await runner.StartedAsync("items[0].work");
@@ -1022,7 +1057,7 @@ public sealed class FlowItemsTests
             // once the session is over, for it is drawn in the pass after the answer - and never ran in this session.
             Assert.True(first.TryAnswer(asked.Id, "retry", out var problem), problem ?? "taken");
             slow.Done();
-            Assert.Equal(FlowRunStatus.Failed, (await session.WaitAsync(Bound, Token)).Status);
+            Assert.Equal(FlowRunStatus.Failed, (await counting.Ended(session)).Status);
             var placeholder = first.Instances["items+2"];
 
             Assert.Equal((FlowInstanceState.NotRun, "items", "the run ended before it"), (placeholder.State, placeholder.InPlaceOf, placeholder.NotRunBecause));
@@ -1030,8 +1065,11 @@ public sealed class FlowItemsTests
 
         using (var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
         {
-            var second = TestAdvice.Coordinator(definition, new Runner().On("plan", _ => Task.FromResult(Planned(Item("one", "1")))), new RunnerFacts(), new JumpingClock(), records: records, resume: ResumeOf(harness, layout, definition));
-            var end = await second.RunAsync(Token).WaitAsync(Bound, Token);
+            using var resumed = new SessionSteps(new Runner().On("plan", _ => Task.FromResult(Planned(Item("one", "1")))), Token);
+            var second = TestAdvice.Coordinator(definition, resumed, new RunnerFacts(), new JumpingClock(), records: records, resume: ResumeOf(harness, layout, definition));
+
+            // The failure that ended the run is given a new attempt, beside the group's visit drawn in place of the failed one.
+            var end = await resumed.EndedAsync(second, "broke", "items+2[0].work");
 
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
             Assert.Equal(("items", 2, FlowInstanceState.Done), (second.Instances["items+2"].InPlaceOf, second.Instances["items+2"].Visit, second.Instances["items+2"].State));
@@ -1083,11 +1121,13 @@ public sealed class FlowItemsTests
             .On("build", _ => Task.FromResult(++builds < 3 ? Red : Green))
             .On("fixed", _ => Task.FromResult(++fixes == 1 ? Red : Green));
         var (harness, layout) = RunIn(temp.Path);
+        var runner = Runs();
+        using var counting = new SessionSteps(runner, Token);
 
         // The recovery's visit fails, and its failure ends the run.
         using (var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
         {
-            var end = await TestAdvice.Coordinator(definition, Runs(), new RunnerFacts(), new JumpingClock(), records: records).RunAsync(Token).WaitAsync(Bound, Token);
+            var end = await counting.EndedAsync(TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: records), "plan", "build", "recover.remedies[0].work", "recover.fixed");
 
             Assert.Equal(FlowRunStatus.Failed, end.Status);
         }
@@ -1100,8 +1140,10 @@ public sealed class FlowItemsTests
 
         using (var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
         {
-            var end = await TestAdvice.Coordinator(definition, Runs(), new RunnerFacts(), new JumpingClock(), records: records, resume: ResumeOf(harness, layout, definition))
-                .RunAsync(Token).WaitAsync(Bound, Token);
+            // The visit taken again and the build it mends, then the visit a new failure raises with the build that passes.
+            var end = await counting.EndedAsync(
+                TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: records, resume: ResumeOf(harness, layout, definition)),
+                "recover+2.remedies[0].work", "recover+2.fixed", "build", "recover+3.remedies[0].work", "recover+3.fixed", "build");
 
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
         }
@@ -1120,16 +1162,26 @@ public sealed class FlowItemsTests
     /// A run whose group <c>items</c> - in a block, or a repeat, named <c>phase</c> where <paramref name="around"/> says so -
     /// expands each of <paramref name="lists"/> in turn, sent back by <paramref name="then"/> until the last: what its
     /// records hold. A null list is one that cannot be expanded: the group fails, the run goes on, and is sent back as of any other.
+    /// Its one session asks its runner for the plan and for the check once per list, for the sending back once per list but
+    /// the last, and for <paramref name="works"/> steps inside the items - and for nothing else.
     /// </summary>
-    private static async Task<FlowFile> AgainAsync(JsonObject[]?[] lists, string then, string steps, bool around = false, int repeat = 0)
+    /// <param name="lists">The lists the plan answers, one per visit; null for one that cannot be expanded.</param>
+    /// <param name="then">Where the run is sent back to.</param>
+    /// <param name="steps">The items' own steps, as the definition's text.</param>
+    /// <param name="works">The steps the items' own steps ask for over every list and every round: none for a list that cannot be expanded.</param>
+    /// <param name="around">Whether the group sits in a block named <c>phase</c>.</param>
+    /// <param name="repeat">How many rounds the block repeats, where it does.</param>
+    /// <returns>What the run's records hold at its end.</returns>
+    private static async Task<FlowFile> AgainAsync(JsonObject[]?[] lists, string then, string steps, int works, bool around = false, int repeat = 0)
     {
         using var temp = new TempDirectory();
         var definition = AgainDefinition(then, steps, around, repeat);
         var (harness, layout) = RunIn(temp.Path);
+        using var counting = new SessionSteps(AgainRunner(lists), Token);
 
         using (var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
         {
-            var end = await TestAdvice.Coordinator(definition, AgainRunner(lists), new RunnerFacts(), new JumpingClock(), records: records).RunAsync(Token).WaitAsync(Bound, Token);
+            var end = await counting.EndedAsync(TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: records), (lists.Length * 3) - 1 + works);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
         }
 
@@ -1139,9 +1191,16 @@ public sealed class FlowItemsTests
     /// <summary>
     /// The run of <see cref="AgainAsync"/> over <paramref name="lists"/>, sent back to <c>plan</c> each time, in two sessions:
     /// the process ends where <paramref name="crash"/> says - after the step's change that names it reached the disk - and
-    /// a session that takes the run up from the records goes on to its end. What its records hold then.
+    /// a session that takes the run up from the records goes on to its end. What its records hold then. In memory the first
+    /// session goes on to the run's end, asking for every step it would have (<paramref name="works"/> inside the items);
+    /// the second asks for the <paramref name="resumed"/> steps the records left undone.
     /// </summary>
-    private static async Task<FlowFile> AgainAcrossACrashAsync(JsonObject[]?[] lists, Func<string?, string?, bool> crash)
+    /// <param name="lists">The lists the plan answers, one per visit; null for one that cannot be expanded.</param>
+    /// <param name="crash">The step and the state it goes to that end the process, by instance.</param>
+    /// <param name="works">The steps the items' own steps ask for over every list, as the one session of <see cref="AgainAsync"/> asks for them.</param>
+    /// <param name="resumed">The steps the session that takes the run up asks for.</param>
+    /// <returns>What the run's records hold at the second session's end.</returns>
+    private static async Task<FlowFile> AgainAcrossACrashAsync(JsonObject[]?[] lists, Func<string?, string?, bool> crash, int works, int resumed)
     {
         using var temp = new TempDirectory();
         var definition = AgainDefinition(
@@ -1158,13 +1217,14 @@ public sealed class FlowItemsTests
         using (var held = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
         {
             var cutting = new CrashingRecords(held, _ => false, picksStep: crash);
-            _ = await TestAdvice.Coordinator(definition, AgainRunner(lists), new RunnerFacts(), new JumpingClock(), records: cutting).RunAsync(Token).WaitAsync(Bound, Token);
+            using var counting = new SessionSteps(AgainRunner(lists), Token);
+            _ = await counting.EndedAsync(TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: cutting), (lists.Length * 3) - 1 + works);
             Assert.True(cutting.Ended, "the process ended where the test put its end");
         }
 
         using var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition));
-        var end = await TestAdvice.Coordinator(definition, AgainRunner([]), new RunnerFacts(), new JumpingClock(), records: records, resume: ResumeOf(harness, layout, definition))
-            .RunAsync(Token).WaitAsync(Bound, Token);
+        using var again = new SessionSteps(AgainRunner([]), Token);
+        var end = await again.EndedAsync(TestAdvice.Coordinator(definition, again, new RunnerFacts(), new JumpingClock(), records: records, resume: ResumeOf(harness, layout, definition)), resumed);
 
         Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
 
@@ -1302,10 +1362,10 @@ public sealed class FlowItemsTests
             return new Held(gate);
         }
 
-        /// <summary>Waits until the coordinator has asked for <paramref name="instance"/>, bounded as a session is.</summary>
+        /// <summary>Waits until the coordinator has asked for <paramref name="instance"/>, ended by the test's own token and by nothing else.</summary>
         /// <param name="instance">The instance's id.</param>
         public Task StartedAsync(string instance)
-            => StartOf(instance).Task.WaitAsync(Bound, Token);
+            => StartOf(instance).Task.WaitAsync(Token);
 
         private TaskCompletionSource StartOf(string instance)
         {

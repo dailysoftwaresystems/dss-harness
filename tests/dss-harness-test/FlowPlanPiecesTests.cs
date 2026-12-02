@@ -3086,18 +3086,32 @@ public sealed class FlowPlanPiecesTests
         }
     }
 
-    /// <summary>Answers what <paramref name="instance"/> asks with go, and runs until the run ends or only asks.</summary>
-    private static async Task<FlowSessionEnd> GoAsync(FlowCoordinator coordinator, string instance)
+    /// <summary>
+    /// Answers what <paramref name="instance"/> asks with go, and runs the session to its end by what the run did, never by a
+    /// clock: it is held to the <paramref name="steps"/> it asks for (<see cref="SessionSteps.EndedAsync(FlowCoordinator, int)"/>).
+    /// </summary>
+    /// <param name="coordinator">The coordinator whose session runs.</param>
+    /// <param name="counting">The run's steps, counting.</param>
+    /// <param name="instance">The instance whose question is answered.</param>
+    /// <param name="steps">How many steps the session asks for.</param>
+    private static async Task<FlowSessionEnd> GoAsync(FlowCoordinator coordinator, SessionSteps counting, string instance, int steps)
     {
         Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(asked => asked.Instance == instance).Id, "go", null, out var refused), refused);
-        return await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+        return await counting.EndedAsync(coordinator, steps);
     }
 
-    /// <summary>Hands the run a change to what it was asked, and runs until it only asks.</summary>
-    private static async Task AmendAsync(FlowCoordinator coordinator, string request)
+    /// <summary>
+    /// Hands the run a change to what it was asked, and runs the session to its end by the <paramref name="steps"/> it asks
+    /// for, never by a clock.
+    /// </summary>
+    /// <param name="coordinator">The coordinator whose session runs.</param>
+    /// <param name="counting">The run's steps, counting.</param>
+    /// <param name="request">The change handed to the run.</param>
+    /// <param name="steps">How many steps the session asks for.</param>
+    private static async Task AmendAsync(FlowCoordinator coordinator, SessionSteps counting, string request, int steps)
     {
         Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver(request, "amend-orchestrator-request", out var problem), problem ?? "taken");
-        _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+        _ = await counting.EndedAsync(coordinator, steps);
     }
 
     /// <summary>What <paramref name="instance"/> asks.</summary>
@@ -3133,22 +3147,25 @@ public sealed class FlowPlanPiecesTests
                 1 => Concluded(new JsonArray(Piece("added", Item("one"), "another item is named one")), Item("one"), Item("two")),
                 2 => Concluded(new JsonArray(Piece("changed", again.DeepClone(), "the added item is done differently")), again.DeepClone(), Item("two")),
                 _ => Concluded(new JsonArray(Piece("removed", again.DeepClone(), "the added item is taken back"), Piece("removed", Item("two"), "the two item is taken back"))),
-            }));
+            }]);
+        using var counting = new SessionSteps(runner, Token);
 
         using (records)
         {
-            var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
 
             // The first item ends, and the second waits at its probe, so the round goes on throughout.
-            _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
-            _ = await GoAsync(coordinator, "ask");
-            _ = await GoAsync(coordinator, "rounds.items[0].probe");
+            _ = await GoAsync(coordinator, counting, "ask", 7);
+            _ = await GoAsync(coordinator, counting, "rounds.items[0].probe", 1);
 
-            await AmendAsync(coordinator, "build another one");
+            await AmendAsync(coordinator, counting, "build another one", 4);
             Assert.Equal("added|another item is named one|", AskedBy(coordinator, "rounds.items[2].probe"));
-            _ = await GoAsync(coordinator, "rounds.items[2].probe");
+            _ = await GoAsync(coordinator, counting, "rounds.items[2].probe", 1);
 
-            await AmendAsync(coordinator, "do that one differently");
+            await AmendAsync(coordinator, counting, "do that one differently", 4);
             Assert.StartsWith("changed|the added item is done differently|the work item was carried by 'rounds.items[2]'; ", AskedBy(coordinator, "rounds.items[3].probe"), StringComparison.Ordinal);
         }
 
@@ -3156,16 +3173,16 @@ public sealed class FlowPlanPiecesTests
 
         using (resumedRecords)
         {
-            var resumed = CoordinatorOf(definition, runner, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+            var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
 
             // The session that takes the run up ends the redo, which writes its record again, and then takes back both
             // items: each is visited again, in the order they were made.
-            _ = await GoAsync(resumed, "rounds.items[3].probe");
-            await AmendAsync(resumed, "leave both out");
+            _ = await GoAsync(resumed, counting, "rounds.items[3].probe", 1);
+            await AmendAsync(resumed, counting, "leave both out", 6);
             Assert.StartsWith("removed|the two item is taken back|the work item was carried by 'rounds.items[1]'; ", AskedBy(resumed, "rounds.items[4].probe"), StringComparison.Ordinal);
             Assert.StartsWith("removed|the added item is taken back|the work item was carried by 'rounds.items[3]'; ", AskedBy(resumed, "rounds.items[5].probe"), StringComparison.Ordinal);
-            _ = await GoAsync(resumed, "rounds.items[4].probe");
-            var end = await GoAsync(resumed, "rounds.items[5].probe");
+            _ = await GoAsync(resumed, counting, "rounds.items[4].probe", 1);
+            var end = await GoAsync(resumed, counting, "rounds.items[5].probe", 1);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
         }
 
@@ -3254,21 +3271,25 @@ public sealed class FlowPlanPiecesTests
             .On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Interlocked.Increment(ref updates) == 1 && withdrawn
                 ? Concluded(new JsonArray(Piece("removed", Item(name), "it is left out")), Item("one"))
                 : Concluded(new JsonArray(Piece(kind, Item(name), "it is built")), Item("one"), Item("two"))));
+        using var counting = new SessionSteps(runner, Token);
 
         using (records)
         {
-            var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
 
             // The first item is at its probe with the run's one open agent, so the second waits.
-            _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
-            _ = await GoAsync(coordinator, "ask");
+            _ = await GoAsync(coordinator, counting, "ask", 5);
 
             if (withdrawn)
             {
-                await AmendAsync(coordinator, "leave it out");
+                await AmendAsync(coordinator, counting, "leave it out", 2);
             }
 
-            await AmendAsync(coordinator, "build it");
+            // A visit again with its agent asks for its build alone, and makes none; an added or a changed piece that waits for the agent asks for the update and the check alone.
+            await AmendAsync(coordinator, counting, "build it", againOf is not null ? 3 : 2);
         }
 
         var flow = harness.OrchestrationStore.ReadFlow(layout)!;
@@ -3309,22 +3330,25 @@ public sealed class FlowPlanPiecesTests
             .On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Interlocked.Increment(ref updates) == 1
                 ? Concluded(new JsonArray(Piece("added", Item("one"), "another item is named one")), Item("one"), Item("two"))
                 : Concluded(new JsonArray(Piece("changed", again.DeepClone(), "the added item is done differently")), again.DeepClone(), Item("two"))));
+        using var counting = new SessionSteps(runner, Token);
 
         using (records)
         {
-            var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
 
             // The first item ends, and the second holds the run's one open agent at its probe: the added one waits.
-            _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
-            _ = await GoAsync(coordinator, "ask");
-            _ = await GoAsync(coordinator, "rounds.items[0].probe");
-            await AmendAsync(coordinator, "build another one");
-            await AmendAsync(coordinator, "do that one differently");
+            _ = await GoAsync(coordinator, counting, "ask", 5);
+            _ = await GoAsync(coordinator, counting, "rounds.items[0].probe", 3);
+            await AmendAsync(coordinator, counting, "build another one", 2);
+            await AmendAsync(coordinator, counting, "do that one differently", 2);
             Assert.Equal("rounds.items[1].probe", coordinator.OpenQuestions.Single().Instance);
-            _ = await GoAsync(coordinator, "rounds.items[1].probe");
+            _ = await GoAsync(coordinator, counting, "rounds.items[1].probe", 3);
 
             Assert.Equal("changed|the added item is done differently|", AskedBy(coordinator, "rounds.items[2].probe"));
-            var end = await GoAsync(coordinator, "rounds.items[2].probe");
+            var end = await GoAsync(coordinator, counting, "rounds.items[2].probe", 1);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
         }
 
@@ -3361,21 +3385,26 @@ public sealed class FlowPlanPiecesTests
             .On("rebuild", _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "it did not build"))
             .On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output:
                 Concluded(new JsonArray(Piece("changed", again.DeepClone(), "the one item is done differently")), again.DeepClone(), Item("two"))));
+        using var counting = new SessionSteps(runner, Token);
 
         using (records)
         {
-            var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
 
             // The first item is done differently, and fails at that; the other ends, and so the group fails and asks.
-            _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
-            _ = await GoAsync(coordinator, "ask");
-            await AmendAsync(coordinator, "do the one item differently");
-            _ = await GoAsync(coordinator, "rounds.items[1].probe");
+            _ = await GoAsync(coordinator, counting, "ask", 7);
+            await AmendAsync(coordinator, counting, "do the one item differently", 3);
+            _ = await GoAsync(coordinator, counting, "rounds.items[1].probe", 1);
 
             Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(asked => asked.Instance == "rounds.items").Id, "retry", null, out var refused), refused);
-            _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
-            _ = await GoAsync(coordinator, "rounds.items+2[0].probe");
-            var end = await GoAsync(coordinator, "rounds.items+2[1].probe");
+
+            // The retry's visit makes an agent for each of its two items, and builds each.
+            _ = await counting.EndedAsync(coordinator, 4);
+            _ = await GoAsync(coordinator, counting, "rounds.items+2[0].probe", 1);
+            var end = await GoAsync(coordinator, counting, "rounds.items+2[1].probe", 1);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
         }
 
