@@ -2164,6 +2164,47 @@ public sealed class ItemChangesTests
     }
 
     /// <summary>
+    /// A registry an item's rows change whose sides cannot be compared - the main tree's file moved on once the rows were
+    /// weighed against it - is a doubt at its path, with why, as any file of the agent's is: what it changed is not known,
+    /// so none of its sections is told, and it is never passed over. Red where a registry not compared is left untold.
+    /// </summary>
+    [Fact]
+    public async Task ARegistryWhoseSidesCannotBeCompared_IsADoubtAtItsPath_WithWhy()
+    {
+        const string Registry = AnchorSettings.DefaultPendingAnchorsPath;
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        _ = await items.AgentAsync(ItemSteps.One, "a1");
+        FileRow(kit, "a1");
+        var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+        var held = OwnContents.In(context.Layout.MainCheckoutRoot, Registry);
+        var weighedAs = new List<string>();
+
+        // Each weighing reads the registry as it stands, and the main tree moves it on once it is weighed.
+        var agents = Substitute.For<IAgentService>();
+        _ = agents.FoldAsync(Arg.Any<FoldAgentRequest>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            weighedAs.Add(FileContentHash.Of(File.ReadAllBytes(held)));
+            var answered = await kit.Harness.AgentService.FoldAsync(call.Arg<FoldAgentRequest>(), call.Arg<CancellationToken>());
+            OrchestrationKit.Write(kit.Main, Registry, $"<!-- moved on -->\n{OrchestrationKit.Read(kit.Main, Registry)}");
+            return answered;
+        });
+
+        var changes = await items.ChangesAsync(ItemSteps.One, agents: agents);
+        var now = FileContentHash.Of(File.ReadAllBytes(held));
+
+        Assert.Empty(changes.Declarations);
+        Assert.Equal(
+            [
+                new ItemDoubt(
+                    Registry,
+                    $"as it was before the change, it could not be read as it was weighed: '{held}' holds other content now than when it was measured - SHA-256 {now}, where it was {weighedAs[^1]} - so it was not copied",
+                    null),
+            ],
+            changes.Doubts);
+    }
+
+    /// <summary>
     /// What no record could keep is one doubt of all the agent changed, so its fold's record is one that reads and its fold
     /// goes on; and so is a plan that does not say what it weighed as the agent's own, which is never nothing.
     /// </summary>
