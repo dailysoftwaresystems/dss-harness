@@ -8,6 +8,7 @@ using DssHarness.Core.Processes;
 using DssHarness.Core.Projects;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Tests;
@@ -17,7 +18,7 @@ namespace DssHarness.Tests;
 /// run: a zero exit code with no witness, a tree edited underneath the run, and a snapshot nobody
 /// could take being read as "nothing moved".
 /// </summary>
-public sealed class TestServiceTests
+public sealed partial class TestServiceTests
 {
     private const string Leg = "win-msvc-release";
     private const string Fixture = "corpus/sample.txt";
@@ -1743,7 +1744,8 @@ public sealed class TestServiceTests
         IProcessRunner? phaseRunner = null,
         IProcessTable? processTable = null,
         IWatchKind? watch = null,
-        IFileSystem? fileSystem = null)
+        IFileSystem? fileSystem = null,
+        IReadOnlyList<ITestShardStrategy>? strategies = null)
         => new(
             new PhaseRunner(phaseRunner ?? factory.ProcessRunner, fileSystem ?? factory.FileSystem, factory.Output),
 
@@ -1759,7 +1761,8 @@ public sealed class TestServiceTests
             new ProcessSampler(processTable ?? new QuietProcessTable(), factory.Platform, factory.Output),
             fileSystem ?? factory.FileSystem,
             factory.GitClient,
-            factory.Output);
+            factory.Output,
+            strategies);
 
     private static HarnessConfig Config() => new()
     {
