@@ -81,7 +81,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var listing = DotnetOptions.Added(TestApplications.Listing(tests.Command.Arguments), "--list-tests");
+        var listing = DotnetTest.Added(TestApplications.Listing(tests.Command.Arguments), tests.Files, tests.Start, DotnetTest.ListTests);
         var answer = await tests.Ask(DotnetOptions.InEnglish(tests.Command with { Arguments = listing }), cancellationToken).ConfigureAwait(false);
         var applications = LineEnds.Lines(answer.Output)
             .Select(line => ApplicationLine.Match(line))
@@ -121,10 +121,12 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
         if (DotnetOptions.Values(arguments, DotnetOptions.ResultsDirectory).Count == 0)
         {
-            arguments = DotnetOptions.Added(arguments, DotnetOptions.ResultsDirectory, run.Results);
+            arguments = DotnetTest.Added(arguments, tests.Files, tests.Start, DotnetOptions.ResultsDirectory, run.Results);
         }
 
-        IReadOnlyList<string> ends = arguments.Contains(DotnetOptions.Ends, StringComparer.Ordinal) ? [] : [DotnetOptions.Ends];
+        // What the applications are given follows where dotnet's own arguments end: at a '--' of the command's, or of a
+        // response file it names, as dotnet reads them (DotnetTest.Given).
+        IReadOnlyList<string> ends = DotnetTest.Given(arguments, tests.Files, tests.Start).All(word => word.Own) ? [DotnetOptions.Ends] : [];
 
         return [TestApplications.Given(tests, listing, units, run, [.. arguments, .. ends])];
     }

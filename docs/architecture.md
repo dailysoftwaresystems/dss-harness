@@ -11432,7 +11432,8 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   hold its exact `FullyQualifiedName=` filters, escaped for VSTest and then for MSBuild.
 - **`dotnet test` on Microsoft.Testing.Platform** (`TestingPlatformShards`) names the applications, with how many tests
   it shows of each, and each is asked itself (`TestApplications`), given what of the command's arguments `dotnet test`
-  hands on - a response file before its `--` read as `dotnet` reads one, its lines in its place (`DotnetTest.Given`) -
+  hands on - a response file before its `--` read as `dotnet` reads one, its lines in its place, a file a line
+  names in turn, a `--` among them ending what `dotnet` keeps (`DotnetTest.Given`) -
   by `--list-tests json`, which says each test's class,
   or where its platform has no JSON by xUnit v3's own runner, with none of the run's report options, which the
   platform's TRX extension refuses beside a listing. An application that lists another number than `dotnet test` shows
@@ -12690,19 +12691,32 @@ test`; one at a time, the second read the clock after the first's run had finish
 with 10.0.115 and 11.0.100. So a `dotnet test` on Microsoft.Testing.Platform whose applications write
 it - asked for by the leg's args, by a shard form's, or by the harness for a shard - is started to run
 them one at a time, `--max-parallel-test-modules 1` last of its own arguments, in a run as in each
-shard; another value of that option, or none, is refused naming it, before the build where the leg's
-args ask for the report and after the listing where a shard's does (`DotnetTest.OneApplicationAtATime`,
+shard - before the `--` that ends them, or the response file whose lines hold it, as `dotnet` reads
+them (`DotnetTest.Added`, the one placement of all the harness adds to `dotnet test`'s own - a
+listing's `--list-tests`, a shard's results directory, VSTest's filter and logger); another value of
+that option, or none, is refused naming it, before the build where the leg's args ask for the report and after the listing where a shard's does (`DotnetTest.OneApplicationAtATime`,
 the one owner, which `TestService` asks of every command of a leg's tests and `ShardedTests` of each
 shard's, and of the whole command they are held to, whatever strategy gave it - a shard form's among
-them). What asks for it is read wherever it is (`DotnetTest.Asked`): the command's arguments; in the
-place of one that names a response file after `@`, the lines that file holds, read as `dotnet`'s own
-command line reads one (the SDK's `Parser.TokenPerLine`, read of 10.0.115) and each application does -
-by the one reader of them, `TestingPlatformConfiguration.ResponseFileLines`, which the witness reads a
-response file a project gives its application by too - from where the command starts, one that is not
-there giving nothing, as `dotnet` refuses it before any test runs; what a property they give MSBuild
+them). What asks for it is read wherever it is (`DotnetTest.Asked`), an option by its name as the
+platform reads one - one dash or two, never three, in any case, up to a `:` or `=` (2.5.1's
+`CommandLineParser`, read; `DotnetTest.OptionName`, which the targets file's pattern is made to agree
+with): the command's arguments (`DotnetTest.Given`); in the place of one that names a response file
+after `@`, until `dotnet`'s own arguments end, the lines that file holds, read as `dotnet`'s own command
+line reads one (the SDK's `Parser.TokenPerLine`, read of 10.0.115) by
+`TestingPlatformConfiguration.ResponseFileLines` - a line that names another file read in turn, and a
+`--` among them ending its own there, as System.CommandLine reads what a file gives it in its place -
+and after them the words each application reads of one: each line trimmed, none that is blank or
+starts with a `#`, parted at white space but where a double quote holds it, each quote left out, a word
+that names another file read in turn (2.5.1's `ResponseFileHelper`, read) by
+`TestingPlatformConfiguration.ResponseFileWords`, which the witness reads a response file a project
+gives its application by too, a file that one names being unread there, as nothing kept what it held;
+each from where the command starts, one that is not there, cannot be read, holds a quote it does not
+close or names one it is read of standing as it is, as each refuses it before any test runs; what a property they give MSBuild
 hands the applications, word by word (`DotnetTest.Handed`, below); each option a variable the
-applications start with turns on - of the leg's environment, its host's and its invocation's, as the
-witness judges them, and over it each one the arguments give with `-e` - as the platform reads every
+applications start with turns on - all of them: its host's and its invocation's over what the
+harness's own process gives every program it starts, the shell's or the CI job's, here or on the host
+whose own harness runs the leg (`IProcessRunner.Sees`, of `ProcessRunner.Sees`), and over them each one
+the arguments give with `-e` - as the platform reads every
 variable it is started with as its configuration,
 by its name in any case, each `__` a `:`, after its command line and before its file (2.5.1's
 `EnvironmentVariablesConfigurationProvider`, read), by the one reader of that reading,
@@ -12726,29 +12740,42 @@ wherever what it reads asks - or a listing is nothing; otherwise refused where t
 read, its `results` or a shard's reports, and said where not), and the targets file is told the verdict,
 never what it is made of, as a variable of that process alone (`MSBuildWitness.RefusesReports`, given by
 `MSBuildWitness.Saying`). It reads each of those properties' final value for an option of xUnit v3's own
-reports (`MSBuildWitness.XunitAsked`: one that starts the value or follows white space or a quote, in its
-case alone), says which ask in its record (`reports`), and where it is told to refuse raises an MSBuild
+reports (`MSBuildWitness.XunitAsked`: one that starts the value or follows white space or a quote, by
+one dash or two and in any case, as `DotnetTest.OptionBegins` reads one), says which ask in its record (`reports`), and where it is told to refuse raises an MSBuild
 error naming the project and the properties, after its record is written and before any test starts
 (`_DssHarnessReportsAtOnce`), in the rule's own words (`DotnetTest.ReportsLost`, `DotnetTest.OneAtATime`).
 After the run, what asked is read of each record a process was started into side by side
 (`MSBuildWitness.AskedAtOnce`): the properties the targets file named, and what it cannot read - an option
 a response file one of them names holds, or that a configuration file one names turns on, by the one
 readers of those, of what they held then, and a variable the project gives the application, by
-`TestingPlatformConfiguration.OptionOf` - each with the strictest way its processes were to meet it, and
-whether the targets file read it (`DotnetTest.Lost`). Refused, what it read is why the leg failed - MSBuild
+`TestingPlatformConfiguration.OptionOf` - each record with the strictest way its processes were to meet
+it, and each ask with whether the targets file read it (`DotnetTest.Lost`). Refused, what it read is why the leg failed - MSBuild
 refused it before any test started - which the leg's line says on every SDK, as the .NET SDK 10.0.115's
 `dotnet test` says only that a project's ComputeRunArguments failed and never MSBuild's error (measured;
-11.0.100 prints it); what it could not read is why the tests prove nothing; said, a note on the leg's line.
+11.0.100 prints it); what it could not read, of a record nothing of which MSBuild refused, is why the tests
+prove nothing - of one it refused, it is said of none, as that process ran no test; said, a note on the leg's line.
 What `dotnet test`'s own arguments give before the build is read with them, by the rule's own reading,
-first: one of those properties after any spelling of `-p` or `--property`, word by word
+first: one of those properties after any spelling the SDK gives that option - `--property`,
+`-property`, `/property`, `/p`, `-p`, `--p` (its `CommonOptions.PropertyOption`) - word by word
 (`DotnetTest.Handed`), and a variable after `-e` or `--environment`, over the leg's own; so the
 applications already run one at a time when the targets file looks, and it refuses nothing.
 
+All that MSBuild says is heard by the witness alone, which there is where the args name `{buildArgs}`
+and the leg built its project (`TestService`). Elsewhere none of it is judged, before the tests or
+after them: what a project hands its applications - a property, a file one names, a variable it gives
+them - since no targets file is imported to read it; the configuration file beside each application,
+since nothing says which applications the build made; and in a run whole a report the args name one
+file for, since nothing says how many applications write it - in shards the listing says it, and it is
+refused over several (`DotnetOptions.RefuseOneReportOf`). Only the args are read then - their response files, a
+property after `-p`, the variables the applications start with and the configuration file
+`--config-file` names - and a report they ask for runs the applications one at a time all the same.
+
 A report the leg's tests name one file for - on Microsoft.Testing.Platform an option that begins
-`--report-` and ends `-filename`, xUnit v3's for each format and the TRX extension's, and on VSTest a
-logger's `LogFileName` - wherever it is asked (`DotnetTest.OneFileReports`, over what
-`DotnetTest.Asked` reads; in shards over what `DotnetTest.Given` reads of the args and their response
-files, a configuration file that names it being refused there for any number of applications), is
+`--report-` and ends `-filename`, by one dash or two and in any case, xUnit v3's for each format and
+the TRX extension's, and on VSTest a logger's `LogFileName` - wherever it is asked
+(`DotnetTest.OneFileReports`, over what `DotnetTest.Asked` reads; in shards over what
+`DotnetTest.ApplicationGiven` reads of what each application is given and the response files it names,
+a configuration file that names it being refused there for any number of applications), is
 written by each test application over the one before it where they
 share a results directory: VSTest's TRX logger writes over whatever is there, with a warning nothing
 reads (read of its `AcquireTrxFileNamePath` in the SDK's 10.0.115 and 11.0.100). In
@@ -12757,7 +12784,8 @@ option (`DotnetOptions.RefuseOneReportOf`); in a run whole it is refused before 
 the run's `results` are read from that file, which would then say one application's tests alone, and
 said on the leg's line where they are not (`DotnetTest.OneReportFile`, over the test applications the
 witness says the build made, and `DeclaredFiles.Names`, which tells what `results` would read the
-way `DeclaredFiles.Find` finds it). Nothing is said where one application runs, or where no
+way `DeclaredFiles.Find` finds it: a plain entry, or a directory, compared as the directory's file
+system compares names, by which `Find` finds it there). Nothing is said where one application runs, or where no
 `--results-directory` is given them to share. Given no name, VSTest's TRX logger loses nothing: it
 names its file by the user, the machine and the second, and makes it new, taking the next name -
 `[1]` after it, and so on - where another process made that one first, as `LogFilePrefix` takes the

@@ -2088,8 +2088,9 @@ public sealed class MSBuildWitnessTests
 
     /// <summary>
     /// What the targets file reads for an option of xUnit v3's own reports, as MSBuild's own pattern reads it: one that starts
-    /// the value or follows white space or a quote, as each word of the application's command line does, in its case alone,
-    /// as the rule the leg's own arguments are held to reads one; never another report's, nor one inside another word.
+    /// the value or follows white space or a quote, as each word of the application's command line does, by one dash or two
+    /// and in any case, as the platform reads an option and the rule the leg's own arguments are held to reads one
+    /// (<see cref="DotnetTest.OptionBegins"/>); never three dashes, another report's, nor one inside another word.
     /// </summary>
     /// <param name="value">A property's final value.</param>
     /// <param name="asks">Whether it asks for the report.</param>
@@ -2100,10 +2101,17 @@ public sealed class MSBuildWitnessTests
     [InlineData("--results-directory x\t--report-xunit-trx", true)]
     [InlineData("--report-trx --report-trx-filename r.trx", false)]
     [InlineData("--no--report-xunit-trx", false)]
-    [InlineData("--Report-Xunit-Trx", false)]
+    [InlineData("--Report-Xunit-Trx", true)]
+    [InlineData("-report-xunit-trx", true)]
+    [InlineData("x -REPORT-XUNIT-HTML-FILENAME r.html", true)]
+    [InlineData("---report-xunit-trx", false)]
+    [InlineData("-report-trx", false)]
     [InlineData("", false)]
     public void WhatTheTargetsReadForXunitsReport_IsAnOptionOfItsOwn(string value, bool asks)
-        => Assert.Equal(asks, Regex.IsMatch(value, MSBuildWitness.XunitAsked));
+    {
+        Assert.Equal(asks, Regex.IsMatch(value, MSBuildWitness.XunitAsked));
+        Assert.Equal(asks, value.Split([' ', '\t', '"'], StringSplitOptions.RemoveEmptyEntries).Any(word => DotnetTest.OptionBegins(word, DotnetTest.XunitReportsName)));
+    }
 
     /// <summary>
     /// The targets file is told to refuse such a project only of a process the rule refuses it of; of any other, and of a
@@ -2125,17 +2133,17 @@ public sealed class MSBuildWitnessTests
     /// <summary>
     /// What asked side-by-side test applications for xUnit v3's own report where nothing read it before they started is
     /// said of each record a process was started into so, with the strictest way its processes were to meet it: each
-    /// property the targets file found asking, an option a response file one of them names holds - not a line that starts
-    /// with a #, as the platform skips it - one a configuration file one names turns on, in any case, and a variable a
-    /// project gives the application - each with whether the targets file read it. Of a record no process was started into
-    /// so, nothing.
+    /// property the targets file found asking, an option a response file one of them names holds - a word of its lines, in
+    /// any spelling, as the platform reads one, and not a line that starts with a #, which it skips - one a configuration
+    /// file one names turns on, in any case, and a variable a project gives the application - each with whether the targets
+    /// file read it. Of a record no process was started into so, nothing.
     /// </summary>
     [Fact]
     public void WhatAskedForXunitsReportAtOnce_IsSaidOfEachRecord_WithTheStrictestWayItsProcessesMetIt()
     {
         using var leg = new Leg();
         var run = leg.Whole("run");
-        var response = leg.Write("run/a.rsp", "# --report-xunit-trx\n--no-progress --report-xunit-html\n");
+        var response = leg.Write("run/a.rsp", "# --report-xunit-trx\n--no-progress \"-Report-Xunit-Html\"\n");
         var config = leg.Write("run/cfg/x.json", """{ "commandLineOptions": { "Report-Xunit-Trx": true, "report-xunit-html": false } }""");
         string[] arguments = ["test", MSBuildWitness.TestedArgument(leg.Project("App.slnx"), "test")];
         var (t, u) = (leg.Project("T"), leg.Project("U"));
@@ -2162,12 +2170,17 @@ public sealed class MSBuildWitnessTests
                 @base: run,
                 named: string.Join('|', Hashed(response) + response, Hashed(config) + config));
 
-            return [.. witness.AskedAtOnce().OrderBy(one => one.Asked, StringComparer.Ordinal).Select(one => (one.Meets, one.Asked, one.TargetsRead))];
+            var records = witness.AskedAtOnce();
+
+            // One record, of the one process: what it asked is said of it together.
+            Assert.True(records.Count <= 1);
+
+            return [.. records.SelectMany(record => record.Asked.Select(one => (record.Meets, one.Asked, one.TargetsRead))).OrderBy(one => one.Asked, StringComparer.Ordinal)];
         }
 
         (string Asked, bool TargetsRead)[] said =
         [
-            ($"'--report-xunit-html' in '{response}', which the TestingPlatformCommandLineArguments of '{u}' names", false),
+            ($"'-Report-Xunit-Html' in '{response}', which the TestingPlatformCommandLineArguments of '{u}' names", false),
             ($"commandLineOptions/Report-Xunit-Trx in '{config}', which the TestingPlatformCommandLineArguments of '{u}' names", false),
             ($"the RunArguments of '{t}'", true),
             ($"the TestingPlatformCommandLineArguments of '{t}'", true),

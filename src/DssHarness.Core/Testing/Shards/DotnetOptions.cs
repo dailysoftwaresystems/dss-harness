@@ -35,16 +35,6 @@ internal static class DotnetOptions
         return (own, [.. arguments.Skip(own.Count + 1)]);
     }
 
-    /// <summary><paramref name="arguments"/> with <paramref name="added"/> last of those before any <c>--</c>.</summary>
-    /// <param name="arguments">The arguments.</param>
-    /// <param name="added">What is added.</param>
-    public static IReadOnlyList<string> Added(IReadOnlyList<string> arguments, params IReadOnlyList<string> added)
-    {
-        var (own, _) = Parts(arguments);
-
-        return [.. own, .. added, .. arguments.Skip(own.Count)];
-    }
-
     /// <summary>
     /// <paramref name="command"/> saying what it says in English, whatever the machine's language: for what is read of a
     /// command, which the .NET SDK, VSTest and the testing platform each translate. Never for a run of tests, whose

@@ -174,16 +174,19 @@ internal sealed record DeclaredFiles(
 
     /// <summary>
     /// Whether <paramref name="declared"/> name <paramref name="file"/>, as <see cref="Find"/> would find it under
-    /// <paramref name="directory"/> were it there: a plain entry that is it, or a directory that holds it, or a pattern it
-    /// matches. Nothing is listed or read: for what is to be written there, before it is.
+    /// <paramref name="directory"/> were it there: a plain entry that is it, or a directory that holds it, compared as the
+    /// directory's file system finds one - by which <see cref="Find"/> finds it - or a pattern it matches. Nothing is listed
+    /// or read: for what is to be written there, before it is.
     /// </summary>
+    /// <param name="fileSystem">The file system the directory is on, which says how it compares names.</param>
     /// <param name="declared">The entries, as the invocation declares them.</param>
     /// <param name="paths">The leg's directories, which fill the names an entry may use.</param>
     /// <param name="directory">The directory every entry is relative to.</param>
     /// <param name="file">The file, whole.</param>
     /// <param name="setting">What to call the setting where an entry's name is filled in.</param>
-    public static bool Names(IReadOnlyList<string> declared, LegPaths paths, string directory, string file, string setting)
+    public static bool Names(IFileSystem fileSystem, IReadOnlyList<string> declared, LegPaths paths, string directory, string file, string setting)
     {
+        ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(declared);
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
@@ -195,6 +198,8 @@ internal sealed record DeclaredFiles(
         {
             return false;
         }
+
+        var comparison = PathCase.ComparisonOf(PathCase.In(fileSystem, directory));
 
         foreach (var entry in declared)
         {
@@ -212,7 +217,7 @@ internal sealed record DeclaredFiles(
             if (Within(directory, expanded, out var named)
                 && (GlobPattern.IsPattern(named)
                     ? GlobPattern.Parse(named).Matches(relative)
-                    : relative == named || relative.StartsWith(named + "/", StringComparison.Ordinal)))
+                    : relative.Equals(named, comparison) || relative.StartsWith(named + "/", comparison)))
             {
                 return true;
             }

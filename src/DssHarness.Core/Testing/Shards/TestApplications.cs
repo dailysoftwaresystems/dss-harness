@@ -92,13 +92,21 @@ internal static class TestApplications
             : arguments.Any(argument => DotnetOptions.Is(argument, DotnetOptions.MinimumExpected))
                 ? $"its args give '{DotnetOptions.MinimumExpected}', a count of all the tests, of which each shard runs some"
                 : directories.Select(directory => ShardReports.Apart(tests, directory))
-                    .Concat(DotnetOptions.Values(arguments, ReportNames).Select(name => ShardReports.Apart(tests, name, directories.LastOrDefault() ?? tests.Results)))
+                    .Concat(ReportNamesIn(arguments).Select(name => ShardReports.Apart(tests, name, directories.LastOrDefault() ?? tests.Results)))
                     .FirstOrDefault(problem => problem is not null);
     }
 
     /// <summary>
+    /// What <paramref name="arguments"/> name a report's file by, of either of <see cref="ReportNames"/>, in every spelling
+    /// the platform reads an option by (<see cref="DotnetTest.OptionValues"/>).
+    /// </summary>
+    private static IEnumerable<string> ReportNamesIn(IReadOnlyList<string> arguments)
+        => ReportNames.SelectMany(name => DotnetTest.OptionValues(arguments, name.TrimStart('-')));
+
+    /// <summary>
     /// <paramref name="arguments"/> as a listing is given them: without the options that have an application write a report,
-    /// and their values. A listing has nothing to report, and the platform's TRX extension refuses the two together.
+    /// in every spelling the platform reads one by (<see cref="DotnetTest.OptionName"/>), and their values. A listing has
+    /// nothing to report, and the platform's TRX extension refuses the two together.
     /// </summary>
     /// <param name="arguments">A run's arguments.</param>
     public static IReadOnlyList<string> Listing(IReadOnlyList<string> arguments)
@@ -112,7 +120,7 @@ internal static class TestApplications
         {
             if (argument.StartsWith('-'))
             {
-                reports = argument.StartsWith("--report-", StringComparison.Ordinal);
+                reports = DotnetTest.OptionName(argument) is { } name && name.StartsWith(DotnetTest.ReportOptionsName, StringComparison.OrdinalIgnoreCase);
             }
 
             if (!reports)
@@ -141,11 +149,11 @@ internal static class TestApplications
         ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(applications);
 
-        // Wherever its name is asked: by the arguments, or a response file they name. A configuration file that names it is
-        // refused for any number of applications (RefuseConfigured).
+        // Wherever its name is asked: by the arguments, or a response file they name, as each application reads it. A
+        // configuration file that names it is refused for any number of applications (RefuseConfigured).
         DotnetOptions.RefuseOneReportOf(
-            DotnetTest.OneFileReports(DotnetTest.Given(arguments, tests.Files, tests.Start))
-                .Where(report => ReportNames.Contains(report.Option.Text, StringComparer.Ordinal))
+            DotnetTest.OneFileReports(DotnetTest.ApplicationGiven(arguments, tests.Files, tests.Start))
+                .Where(report => ReportNames.Any(name => DotnetTest.IsOption(report.Option.Text, name.TrimStart('-'))))
                 .Select(report => ((string Name, string Said)?)(report.Name, report.Said))
                 .LastOrDefault(),
             applications.Count);
@@ -272,7 +280,7 @@ internal static class TestApplications
     /// </summary>
     private static void RefuseConfigured(SplitTests tests, TestApplication application, IReadOnlyList<string> arguments)
     {
-        var named = DotnetOptions.Values(arguments, TestingPlatformConfiguration.Option).LastOrDefault() ?? TestingPlatformConfiguration.Beside(application.Path);
+        var named = DotnetTest.OptionValues(arguments, TestingPlatformConfiguration.Option.TrimStart('-')).LastOrDefault() ?? TestingPlatformConfiguration.Beside(application.Path);
         var file = Path.GetFullPath(named, tests.Start);
 
         if (!tests.Files.FileExists(file))
@@ -405,10 +413,10 @@ internal static class TestApplications
 
     /// <summary>
     /// The first report every application can write of each test, by the options each says it takes - <see langword="null"/>
-    /// where <paramref name="arguments"/> ask for one already.
+    /// where <paramref name="arguments"/> ask for one already, in any spelling the platform reads (<see cref="DotnetTest.IsOption"/>).
     /// </summary>
     private static string? ReportOf(IReadOnlyList<string> arguments, IReadOnlyList<IReadOnlySet<string>> offered)
-        => arguments.Any(argument => Reports.Contains(argument, StringComparer.Ordinal))
+        => arguments.Any(argument => Reports.Any(report => DotnetTest.IsOption(argument, report.TrimStart('-'))))
             ? null
             : Reports.FirstOrDefault(report => offered.All(options => options.Contains(report)))
                 ?? throw new HarnessException(

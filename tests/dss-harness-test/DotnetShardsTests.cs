@@ -530,6 +530,88 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
+    /// The options that have a run write its report are known in every spelling the platform reads one by - one dash or
+    /// two, in any case: no listing is given them, and a report the args ask already is the one each shard writes.
+    /// </summary>
+    [Fact]
+    public async Task A_listing_asks_for_no_report_in_any_spelling()
+    {
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
+        var tests = PlatformTests(answers, ["--no-build", "--", "-Report-Xunit-Trx", "--REPORT-JUNIT", "--filter-not-class", "X"]);
+        var listing = (await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken))!;
+
+        Assert.Equal(["--filter-not-class", "X", "--list-tests", "json"], answers.Asked[1].Arguments.Skip(1));
+        Assert.Equal(["--filter-uid"], listing.About);
+    }
+
+    /// <summary>
+    /// A report's one name over several applications is refused whatever spelling of its option the platform reads, and
+    /// wherever each application reads it: a word of a line of a response file after the command's --.
+    /// </summary>
+    /// <param name="given">What the args give after --.</param>
+    /// <param name="held">What a.rsp holds.</param>
+    /// <param name="said">How the option is named.</param>
+    [Theory]
+    [InlineData(new[] { "-Report-Xunit-Trx", "-Report-Xunit-Trx-Filename", "r.trx" }, "", "'-Report-Xunit-Trx-Filename'")]
+    [InlineData(new[] { "@a.rsp" }, "--report-xunit-trx --report-xunit-trx-filename r.trx
+", "'--report-xunit-trx-filename' in 'a.rsp'")]
+    public async Task A_report_of_one_name_is_refused_over_several_applications_however_the_platform_reads_it(string[] given, string held, string said)
+    {
+        File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), held);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => new TestingPlatformShards().ListAsync(
+            PlatformTests(Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt")), ["--no-build", "--", .. given]),
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                $"The leg's tests are in 2 assemblies, and its args have each write its TRX to 'r.trx', as {said} names it, over the one "
+                    + "before it, so nothing would say which tests a shard ran. No test was run. Leave the file's name out, and each writes "
+                    + "one of its own."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
+    /// What the harness adds to dotnet test's own arguments - a listing's --list-tests, a shard's results directory - lands
+    /// last of them as dotnet reads them: before a response file whose lines end them at a --, after which no -- is added
+    /// to a shard's; what follows it in the file is each application's.
+    /// </summary>
+    [Fact]
+    public async Task What_the_harness_adds_to_dotnets_own_lands_before_a_response_file_that_ends_them()
+    {
+        File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), "--
+--filter-not-class
+X
+");
+
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
+        var tests = PlatformTests(answers, ["--no-build", "@a.rsp"]);
+        var listing = (await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken))!;
+        var run = Assert.Single(new TestingPlatformShards().Give(tests, listing, [listing.Units[0]], Shards.Next(tests)));
+        var arguments = run.Command.Arguments.ToList();
+
+        Assert.Equal(["test", "--no-build", "--list-tests", "@a.rsp"], answers.Asked[0].Arguments);
+        Assert.Equal(["--filter-not-class", "X", "--list-tests", "json"], answers.Asked[1].Arguments.Skip(1));
+        Assert.Equal(["test", "--no-build", DotnetOptions.ResultsDirectory, run.Results, "@a.rsp"], arguments.Take(5));
+        Assert.DoesNotContain(DotnetOptions.Ends, arguments);
+    }
+
+    /// <summary>VSTest's shards are given their filter, their logger and their results directory last of dotnet's own arguments, before a response file whose lines end them.</summary>
+    [Fact]
+    public void Vstest_is_given_its_own_before_a_response_file_that_ends_them()
+    {
+        File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), "--
+xUnit.MaxParallelThreads=2
+");
+
+        var run = Assert.Single(Give(new VstestShards(), Tests(Unasked, ["@a.rsp"]), Unit("A.B", "A.B.C")));
+
+        Assert.Equal(
+            ["test", "S2.slnx", "--no-build", "--filter", "FullyQualifiedName=A.B.C", "--logger", "trx", "--results-directory", run.Results, "@a.rsp"],
+            run.Command.Arguments);
+    }
+
+    /// <summary>
     /// The applications are given their tests by class, else by method, where each of them takes that, and else by id: never
     /// by an option the command gives, beside which it would have them run more, nor beside a filter that goes with neither.
     /// By a name, nothing depends on a theory's data, so nothing is listed again.

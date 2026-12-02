@@ -146,11 +146,12 @@ internal sealed partial class MSBuildWitness
     /// <summary>
     /// What asked the test applications of the leg's tests for xUnit v3's own report where nothing read it before they started,
     /// of each record a process was started into with its applications side by side (<see cref="BeginTests(IReadOnlyList{string}, Nullable{ReportsAtOnce}, TestReports)"/>):
-    /// what each project said asks for it (<see cref="ReportsAsked"/>) - each as a message names it, with how the record's
-    /// processes were to meet it, the strictest of them, and whether the targets file read it. None where nothing did, or what
-    /// MSBuild said cannot be read, which what the leg's tests are judged by says (<see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>).
+    /// what each project said asks for it (<see cref="ReportsAsked"/>) - each as a message names it, and whether the targets
+    /// file read it - with how the record's processes were to meet it, the strictest of them: one entry of each record of
+    /// which anything asked. None where nothing did, or what MSBuild said cannot be read, which what the leg's tests are
+    /// judged by says (<see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>).
     /// </summary>
-    public IReadOnlyList<(ReportsAtOnce Meets, string Asked, bool TargetsRead)> AskedAtOnce()
+    public IReadOnlyList<(ReportsAtOnce Meets, IReadOnlyList<(string Asked, bool TargetsRead)> Asked)> AskedAtOnce()
     {
         List<Started> started;
 
@@ -160,7 +161,7 @@ internal sealed partial class MSBuildWitness
         }
 
         var comparison = PathCase.ComparisonOf(PathCase.In(_fileSystem, _buildDirectory));
-        var asked = new List<(ReportsAtOnce, string, bool)>();
+        var asked = new List<(ReportsAtOnce, IReadOnlyList<(string, bool)>)>();
 
         try
         {
@@ -171,9 +172,11 @@ internal sealed partial class MSBuildWitness
                     continue;
                 }
 
-                foreach (var said in Read(Path.Combine(_directory, run.Record)))
+                IReadOnlyList<(string, bool)> record = [.. Read(Path.Combine(_directory, run.Record)).SelectMany(said => ReportsAsked(said, comparison)).Distinct()];
+
+                if (record.Count > 0)
                 {
-                    asked.AddRange(ReportsAsked(said, comparison).Select(what => (meets, what.Asked, what.TargetsRead)));
+                    asked.Add((meets, record));
                 }
             }
         }
@@ -182,7 +185,7 @@ internal sealed partial class MSBuildWitness
             return [];
         }
 
-        return [.. asked.Distinct()];
+        return asked;
     }
 
     /// <summary>

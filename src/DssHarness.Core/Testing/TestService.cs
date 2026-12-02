@@ -424,14 +424,14 @@ public sealed class TestService(
         // Whether the leg's results are read from a file, whole: what its results name, and in shards each report a shard's
         // strategy reads below the leg's results directory.
         bool Reads(string file)
-            => DeclaredFiles.Names(invocation.Results ?? [], paths, paths.ResultsDirectory!, file, "test.results")
+            => DeclaredFiles.Names(_fileSystem, invocation.Results ?? [], paths, paths.ResultsDirectory!, file, "test.results")
                 || (shardReports is { } reports
                     && PathContainment.IsInsideOrSame(paths.ResultsDirectory!, file, PathCase.ComparisonOf(PathCase.In(_fileSystem, paths.ResultsDirectory!)))
                     && FileSystemName.MatchesSimpleExpression(reports, Path.GetFileName(file)));
 
         if (sharded is null)
         {
-            command = DotnetTest.Started(command, invocation, _fileSystem, working, request.TreeRoot, applications, request.HostEnvironment, HarnessExit.CommandFailed);
+            command = DotnetTest.Started(command, invocation, _fileSystem, working, request.TreeRoot, applications, Variables(request.HostEnvironment), HarnessExit.CommandFailed);
 
             // A report each application would write over the one before it: refused where the results are read from it, said
             // on the leg's line where nothing of the harness reads it.
@@ -442,7 +442,7 @@ public sealed class TestService(
                     working,
                     request.TreeRoot,
                     applications,
-                    request.HostEnvironment,
+                    Variables(request.HostEnvironment),
                     Reads,
                     HarnessExit.CommandFailed) is { } writtenOver)
             {
@@ -515,7 +515,7 @@ public sealed class TestService(
                         Strategy = strategy,
                         Tests = tests,
                         Applications = applications,
-                        HostEnvironment = request.HostEnvironment,
+                        Variables = Variables(request.HostEnvironment),
                         Results = paths.ResultsDirectory!,
                         Command = resultsIn,
                         Cores = cores.Value,
@@ -559,7 +559,7 @@ public sealed class TestService(
         // or prove nothing; said on its line where nothing reads them.
         var atOnce = witness?.AskedAtOnce() ?? [];
 
-        IReadOnlyList<(string, bool)> Met(ReportsAtOnce meets) => [.. atOnce.Where(one => one.Meets == meets).Select(one => (one.Asked, one.TargetsRead))];
+        IReadOnlyList<IReadOnlyList<(string, bool)>> Met(ReportsAtOnce meets) => [.. atOnce.Where(one => one.Meets == meets).Select(one => one.Asked)];
 
         if (DotnetTest.Lost(Met(ReportsAtOnce.Said), ReportsAtOnce.Said) is { } lost)
         {
@@ -800,7 +800,7 @@ public sealed class TestService(
                 TestInvocationResolver.StartDirectory(made.WorkingDirectory, request.TreeRoot),
                 request.TreeRoot,
                 [],
-                request.HostEnvironment,
+                Variables(request.HostEnvironment),
                 HarnessExit.UsageError);
         }
 
@@ -905,6 +905,16 @@ public sealed class TestService(
             return false;
         }
     }
+
+    /// <summary>
+    /// The variables a command of the leg's tests starts its applications with, all of them: <paramref name="host"/>'s and
+    /// the command's own over what the runner gives every program it starts - this process's, the shell's or the CI job's,
+    /// here or on the host whose own harness runs the leg (<see cref="PhaseRunner.Sees"/>). The one reading of them, for an
+    /// option a variable turns on (<see cref="DotnetTest.Started"/>).
+    /// </summary>
+    /// <param name="host">What the leg's host gives it.</param>
+    private Func<TestCommand, IReadOnlyDictionary<string, string?>> Variables(IReadOnlyDictionary<string, string> host)
+        => command => _phaseRunner.Sees(TestInvocationResolver.EnvironmentFor(host, command.Environment));
 
     /// <summary>The patterns the suite's own timings are read by, where the run was asked for them.</summary>
     private static IReadOnlyList<string> TimingPatterns(HarnessConfig config, TestRequest request)

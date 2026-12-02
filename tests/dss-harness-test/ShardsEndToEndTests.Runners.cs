@@ -8,11 +8,13 @@ namespace DssHarness.Tests;
 /// The same over the runners that are started by no .NET: each runs its project (<see cref="ShardProjects"/>) whole and in
 /// shards. Few machines that test this repository hold them, so a test is skipped where its runner, or a package of its
 /// project's, is not on this machine already: nothing is fetched, nothing is sent, and nothing is written into a cache of
-/// the machine's user's - npm looks for no newer npm, which it does even offline, and writes no log of its run, which it
-/// keeps in the cache it reads the packages from (<see cref="NpmInstall"/>); Flutter looks for no newer Flutter, which it
-/// does every third day by fetching its own repository (<see cref="FlutterQuiet"/>); and Dart and Flutter send no
-/// analytics, which they do where the machine's user lets them - each told so for its own run, no setting of the machine's
-/// changed. What Flutter writes into its own installation as it runs - its lock and the stamps of what it holds - is its
+/// the machine's user's. Each package manager - pub, npm - and jest are given caches of the test's own, made anew for each
+/// test in a directory of its own and removed with it, which read the packages the user's cache holds through links to
+/// them and hold a copy of what each manager rewrites as it reads, so whatever they write lands there (<see cref="ToolCaches"/>,
+/// named to each in its own process's environment, never this one's); npm looks for no newer npm, which it does even
+/// offline, and writes no log of its run (<see cref="NpmInstall"/>); Flutter looks for no newer Flutter, which it does
+/// every third day by fetching its own repository (<see cref="FlutterQuiet"/>); and Dart and Flutter send no analytics,
+/// which they do where the machine's user lets them - each told so for its own run, no setting of the machine's changed. What Flutter writes into its own installation as it runs - its lock and the stamps of what it holds - is its
 /// own; one whose installation lacks a part fetches it, as any install does, and such a machine lacks the runner. A machine
 /// that says it is meant to hold them all, as one of the continuous integration runners does, fails the test instead, and
 /// there a project's packages are fetched (<see cref="BuildTools.RunnersVariable"/>).
@@ -28,8 +30,8 @@ public sealed partial class ShardsEndToEndTests
         => AreTheWholeRunAsync(
             ShardProjects.GoogleTest,
             "gtest.xml",
-            BuiltAsync,
-            _ => new TestInvocation
+            (_, temp, _) => BuiltAsync(temp),
+            (_, _) => new TestInvocation
             {
                 Runner = OfTheBuild(Program),
                 WorkingDirectory = "{buildDir}",
@@ -43,8 +45,8 @@ public sealed partial class ShardsEndToEndTests
         => AreTheWholeRunAsync(
             ShardProjects.Catch2,
             "catch2.xml",
-            BuiltAsync,
-            _ => new TestInvocation
+            (_, temp, _) => BuiltAsync(temp),
+            (_, _) => new TestInvocation
             {
                 Runner = OfTheBuild(Program),
                 WorkingDirectory = "{buildDir}",
@@ -52,14 +54,15 @@ public sealed partial class ShardsEndToEndTests
                 SuccessPattern = "passed",
             });
 
-    /// <summary>jest runs, in four shards, every file of its whole run, whatever it is named.</summary>
+    /// <summary>jest runs, in four shards, every file of its whole run, whatever it is named, keeping its own cache in the test's (<see cref="ToolCaches.Jest"/>).</summary>
     [Fact]
     public Task JestsShards_AreItsRunThatWasNotSplit()
         => AreTheWholeRunAsync(
             ShardProjects.Jest,
             "jest.json",
             InstalledAsync,
-            harness => Node(harness, "jest/bin/jest.js", "--json", "--outputFile={resultsDir}/jest.json"));
+            (harness, caches) => Node(harness, "jest/bin/jest.js", "--json", "--outputFile={resultsDir}/jest.json", $"--cacheDirectory={caches.Jest}"),
+            keeps: caches => caches.Jest);
 
     /// <summary>vitest runs, in four shards, every file of its whole run, two that one path chooses in one of them.</summary>
     [Fact]
@@ -68,7 +71,7 @@ public sealed partial class ShardsEndToEndTests
             ShardProjects.Vitest,
             "vitest.json",
             InstalledAsync,
-            harness => Node(harness, "vitest/vitest.mjs", "run", "--reporter=default", "--reporter=json", "--outputFile.json={resultsDir}/vitest.json"));
+            (harness, _) => Node(harness, "vitest/vitest.mjs", "run", "--reporter=default", "--reporter=json", "--outputFile.json={resultsDir}/vitest.json"));
 
     /// <summary>Playwright runs, in four shards, every file of each project of its whole run, and a project another needs in each shard that needs it.</summary>
     [Fact]
@@ -77,7 +80,7 @@ public sealed partial class ShardsEndToEndTests
             ShardProjects.Playwright,
             "playwright-shard.json",
             InstalledAsync,
-            harness => Node(harness, "@playwright/test/cli.js", "test"),
+            (harness, _) => Node(harness, "@playwright/test/cli.js", "test"),
             whole: "whole.json",
             again: ShardProjects.NeededByOthers);
 
@@ -87,11 +90,12 @@ public sealed partial class ShardsEndToEndTests
         => AreTheWholeRunAsync(
             ShardProjects.Dart,
             "dart.jsonl",
-            (harness, temp) => RanAsync(harness, temp, Found(harness, "dart"), [Unreported, "pub", "get", .. Offline]),
-            harness => new TestInvocation
+            (harness, temp, caches) => ResolvedAsync(harness, temp, caches, Found(harness, "dart"), [Unreported, "pub", "get", .. Offline]),
+            (harness, caches) => new TestInvocation
             {
                 Runner = Found(harness, "dart"),
                 Args = [Unreported, "test", "--file-reporter=json:{resultsDir}/dart.jsonl"],
+                Env = new() { [ToolCaches.PubVariable] = caches.PubCache },
                 SuccessPattern = "All tests",
             });
 
@@ -101,11 +105,12 @@ public sealed partial class ShardsEndToEndTests
         => AreTheWholeRunAsync(
             ShardProjects.Flutter,
             "flutter.jsonl",
-            (harness, temp) => RanAsync(harness, temp, Found(harness, "flutter", "flutter.bat"), [.. FlutterQuiet, "pub", "get", .. Offline]),
-            harness => new TestInvocation
+            (harness, temp, caches) => ResolvedAsync(harness, temp, caches, Found(harness, "flutter", "flutter.bat"), [.. FlutterQuiet, "pub", "get", .. Offline]),
+            (harness, caches) => new TestInvocation
             {
                 Runner = Found(harness, "flutter", "flutter.bat"),
                 Args = [.. FlutterQuiet, "test", "--no-pub", "--file-reporter=json:{resultsDir}/flutter.jsonl"],
+                Env = new() { [ToolCaches.PubVariable] = caches.PubCache },
                 SuccessPattern = "All tests",
             });
 
@@ -115,8 +120,8 @@ public sealed partial class ShardsEndToEndTests
         => AreTheWholeRunAsync(
             ShardProjects.PhpUnit,
             "junit.xml",
-            (harness, temp) => RanAsync(harness, temp, Found(harness, "php"), PhpUnit(harness), "--atleast-version", "11.5"),
-            harness => new TestInvocation { Runner = Found(harness, "php"), Args = [PhpUnit(harness), "--log-junit", "{resultsDir}/junit.xml"], SuccessPattern = "OK" });
+            (harness, temp, _) => RanAsync(harness, temp, NoCache, Found(harness, "php"), PhpUnit(harness), "--atleast-version", "11.5"),
+            (harness, _) => new TestInvocation { Runner = Found(harness, "php"), Args = [PhpUnit(harness), "--log-junit", "{resultsDir}/junit.xml"], SuccessPattern = "OK" });
 
     /// <summary>
     /// Runs <paramref name="project"/> whole, in four shards, and in two run alone, one after the other: each runs every
@@ -124,19 +129,23 @@ public sealed partial class ShardsEndToEndTests
     /// </summary>
     /// <param name="project">The project.</param>
     /// <param name="report">What each run's report is called, below its results.</param>
-    /// <param name="prepare">Makes it ready to be tested, or skips the test.</param>
-    /// <param name="invocation">How its tests are run.</param>
+    /// <param name="prepare">Makes it ready to be tested, or skips the test, with the test's own caches.</param>
+    /// <param name="invocation">How its tests are run, with the test's own caches.</param>
     /// <param name="whole">What the whole run's is called, in the project's directory, where it is there.</param>
     /// <param name="again">The one test each shard that needs it runs, and the whole run once; none where left out.</param>
+    /// <param name="keeps">The directory of the test's own caches the runner keeps its own cache in, which its runs fill; none where left out.</param>
     private static async Task AreTheWholeRunAsync(
         ShardProject project,
         string report,
-        Func<HarnessFactory, TempDirectory, Task> prepare,
-        Func<HarnessFactory, TestInvocation> invocation,
+        Func<HarnessFactory, TempDirectory, ToolCaches, Task> prepare,
+        Func<HarnessFactory, ToolCaches, TestInvocation> invocation,
         string? whole = null,
-        string? again = null)
+        string? again = null,
+        Func<ToolCaches, string>? keeps = null)
     {
         using var temp = new TempDirectory();
+        using var own = new TempDirectory();
+        var caches = new ToolCaches(own.Path);
         var harness = new HarnessFactory();
 
         BuildTools.Need(harness.ProcessRunner, "a build of the leg", "cmake");
@@ -147,11 +156,11 @@ public sealed partial class ShardsEndToEndTests
         var cmake = project.Files.Any(file => file.Path == "CMakeLists.txt");
         IReadOnlyList<BuildOutput>? outputs = cmake ? new[] { BuildOutput.Keyed([new("windows", Program + ".exe"), new("all", Program)]) } : null;
 
-        await RepositoryAsync(temp, invocation(harness), cmake ? null : string.Empty, outputs: outputs);
+        await RepositoryAsync(temp, invocation(harness, caches), cmake ? null : string.Empty, outputs: outputs);
         project.WriteTo(temp);
         File.AppendAllText(temp.Combine(".gitignore"), ShardProject.Ignored);
         await harness.CommitAllAsync(temp.Path, "a project of tests", TestContext.Current.CancellationToken);
-        await prepare(harness, temp);
+        await prepare(harness, temp, caches);
 
         var ran = await TestedAsync(temp, HarnessExit.Success, report);
         var reported = whole is null ? ran.Reported : ReportedIn([temp.Combine(whole)]);
@@ -168,6 +177,11 @@ public sealed partial class ShardsEndToEndTests
         Assert.NotEmpty(Once(second.Reported));
         Assert.Equal(Once(project.Reports), Once([.. first.Reported, .. second.Reported]));
         Assert.Equal(first.Leg.GetProperty("shards").GetProperty("listing").GetString(), dealt.GetProperty("listing").GetString());
+
+        if (keeps is not null)
+        {
+            Assert.NotEmpty(Directory.EnumerateFileSystemEntries(keeps(caches)));
+        }
 
         // What each shard may run again is left out.
         IEnumerable<string> Once(IEnumerable<string> names) => names.Where(test => test != again).Order(StringComparer.Ordinal);
@@ -213,6 +227,55 @@ public sealed partial class ShardsEndToEndTests
         Assert.Equal(!BuildTools.MayFetch(aRunnerInstalls: true), NpmInstall.Contains("--offline"));
     }
 
+    /// <summary>
+    /// A package manager's cache of the test's own, named to it by its variable, reads each package of the user's as the
+    /// user's holds it and writes none of it: what the manager writes there - a package or a content file new to it, the
+    /// hashes, the lists of versions and the index it rewrites, the projects pub marks - never reaches the user's, whose
+    /// every file stays as it was; and removing the test's own removes nothing of the user's.
+    /// </summary>
+    [Fact]
+    public void APackageManagersCacheOfTheTestsOwn_ReadsTheUsersAndWritesNoneOfIt()
+    {
+        using var user = new TempDirectory();
+        using var own = new TempDirectory();
+        var caches = new ToolCaches(own.Path);
+        string[] held =
+        [
+            user.WriteFile("pub/hosted/pub.dev/test-1.0.0/pubspec.yaml", "name: test"),
+            user.WriteFile("pub/hosted/pub.dev/.cache/test-versions.json", "{}"),
+            user.WriteFile("pub/hosted-hashes/pub.dev/test-1.0.0.sha256", "abc"),
+            user.WriteFile("npm/_cacache/index-v5/aa/bb/key", "entry\n"),
+            user.WriteFile("npm/_cacache/content-v2/sha512/aa/bb/rest", "tarball"),
+        ];
+        var before = Listed(user.Path);
+
+        var pub = Assert.Single(caches.Pub(user.Combine("pub")));
+        var npm = Assert.Single(caches.Npm(user.Combine("npm")));
+
+        Assert.Equal((ToolCaches.PubVariable, CliRunner.NpmCacheVariable), (pub.Key, npm.Key));
+        Assert.Equal((caches.PubCache, caches.NpmCache), (pub.Value!, npm.Value!));
+        Assert.Equal(
+            ("name: test", "tarball"),
+            (File.ReadAllText(Path.Combine(caches.PubCache, "hosted", "pub.dev", "test-1.0.0", "pubspec.yaml")),
+                File.ReadAllText(Path.Combine(caches.NpmCache, "_cacache", "content-v2", "sha512", "aa", "bb", "rest"))));
+
+        Directory.CreateDirectory(Path.Combine(caches.PubCache, "hosted", "pub.dev", "test-2.0.0"));
+        Directory.CreateDirectory(Path.Combine(caches.PubCache, "active_roots"));
+        File.AppendAllText(Path.Combine(caches.PubCache, "hosted", "pub.dev", ".cache", "test-versions.json"), "[]");
+        File.AppendAllText(Path.Combine(caches.PubCache, "hosted-hashes", "pub.dev", "test-1.0.0.sha256"), "def");
+        File.AppendAllText(Path.Combine(caches.NpmCache, "_cacache", "index-v5", "aa", "bb", "key"), "more\n");
+        File.WriteAllText(Path.Combine(caches.NpmCache, "_cacache", "content-v2", "sha512", "aa", "bb", "new"), "fetched");
+        Assert.Equal(before, Listed(user.Path));
+
+        own.Dispose();
+        Assert.Equal(before, Listed(user.Path));
+        Assert.All(held, file => Assert.True(File.Exists(file), file));
+
+        // Every file below the directory, by its path from it, with what it holds.
+        static IReadOnlyList<(string, string)> Listed(string directory)
+            => [.. Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).Select(file => (Path.GetRelativePath(directory, file), File.ReadAllText(file)))];
+    }
+
     /// <summary>The first of <paramref name="names"/> this machine has, whole; the test ends where it has none (<see cref="BuildTools.LacksRunner(string)"/>).</summary>
     private static string Found(HarnessFactory harness, params string[] names)
     {
@@ -233,16 +296,43 @@ public sealed partial class ShardsEndToEndTests
     private static TestInvocation Node(HarnessFactory harness, string module, params string[] arguments)
         => new() { Runner = Found(harness, "node"), Args = [$"node_modules/{module}", .. arguments], SuccessPattern = "passed" };
 
-    /// <summary>Installs the packages of a project for Node.js (<see cref="NpmInstall"/>).</summary>
-    private static Task InstalledAsync(HarnessFactory harness, TempDirectory temp)
-        => RanAsync(harness, temp, Found(harness, OperatingSystem.IsWindows() ? "npm.cmd" : "npm"), [.. NpmInstall]);
+    /// <summary>No cache of the test's own: what a program is started with where it writes into none.</summary>
+    private static readonly IReadOnlyDictionary<string, string?> NoCache = new Dictionary<string, string?>();
+
+    /// <summary>
+    /// Installs the packages of a project for Node.js (<see cref="NpmInstall"/>), through npm's cache of the test's own,
+    /// made of the one the machine's user's npm reads (<see cref="ToolCaches.Npm"/>).
+    /// </summary>
+    private static async Task InstalledAsync(HarnessFactory harness, TempDirectory temp, ToolCaches caches)
+    {
+        var npm = Found(harness, OperatingSystem.IsWindows() ? "npm.cmd" : "npm");
+
+        await RanAsync(harness, temp, caches.Npm(await ToolCaches.UserNpmAsync(harness.ProcessRunner, npm, temp.Path)), npm, [.. NpmInstall]);
+    }
+
+    /// <summary>
+    /// Resolves the packages of a project of Dart's or Flutter's through pub's cache of the test's own, made of the one
+    /// <paramref name="program"/> reads (<see cref="ToolCaches.Pub"/>): every package the project was resolved to is read
+    /// there, and none from the user's own.
+    /// </summary>
+    private static async Task ResolvedAsync(HarnessFactory harness, TempDirectory temp, ToolCaches caches, string program, params string[] arguments)
+    {
+        var user = ToolCaches.UserPub(program);
+
+        await RanAsync(harness, temp, caches.Pub(user), program, arguments);
+
+        var resolved = File.ReadAllText(temp.Combine(".dart_tool", "package_config.json"));
+
+        Assert.Contains(new Uri(caches.PubCache + Path.DirectorySeparatorChar).AbsoluteUri, resolved, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(new Uri(user + Path.DirectorySeparatorChar).AbsoluteUri, resolved, StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>
     /// Builds a project of C++ as its leg does, through the harness, so that its tests run on the build it made: the test
     /// ends where its leg could not build it, for want of its framework or a compiler (<see
     /// cref="BuildTools.LacksRunner(string)"/>), and fails where the machine is meant to hold every runner.
     /// </summary>
-    private static async Task BuiltAsync(HarnessFactory harness, TempDirectory temp)
+    private static async Task BuiltAsync(TempDirectory temp)
     {
         var built = await CliRunner.RunAsync(["build", "-C", temp.Path], TestContext.Current.CancellationToken);
 
@@ -254,10 +344,22 @@ public sealed partial class ShardsEndToEndTests
         }
     }
 
-    /// <summary>Runs a program that finds what a project needs; the test ends where it could not (<see cref="BuildTools.LacksRunner(string)"/>).</summary>
-    private static async Task RanAsync(HarnessFactory harness, TempDirectory temp, string program, params string[] arguments)
+    /// <summary>
+    /// Runs a program that finds what a project needs, with <paramref name="environment"/> - the caches of the test's own it
+    /// writes into - in its own process's; the test ends where it could not (<see cref="BuildTools.LacksRunner(string)"/>).
+    /// </summary>
+    private static async Task RanAsync(HarnessFactory harness, TempDirectory temp, IReadOnlyDictionary<string, string?> environment, string program, params string[] arguments)
     {
-        var ran = await StartedAsync(harness, temp, program, arguments);
+        var ran = await harness.ProcessRunner.RunAsync(
+            new ProcessRequest
+            {
+                FileName = program,
+                Arguments = arguments,
+                WorkingDirectory = temp.Path,
+                Environment = environment,
+                Timeout = TimeSpan.FromMinutes(5),
+            },
+            TestContext.Current.CancellationToken);
 
         if (ran.ExitCode != 0)
         {
@@ -267,8 +369,4 @@ public sealed partial class ShardsEndToEndTests
         }
     }
 
-    private static Task<ProcessResult> StartedAsync(HarnessFactory harness, TempDirectory temp, string program, params string[] arguments)
-        => harness.ProcessRunner.RunAsync(
-            new ProcessRequest { FileName = program, Arguments = arguments, WorkingDirectory = temp.Path, Timeout = TimeSpan.FromMinutes(5) },
-            TestContext.Current.CancellationToken);
 }

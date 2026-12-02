@@ -99,10 +99,11 @@ internal sealed partial class MSBuildWitness
     /// <summary>
     /// What the targets file matches in the value of each property that hands a test application its arguments, for an option
     /// of xUnit v3's own reports among them: one that starts the value, or follows white space or a quote, as each word of
-    /// the command line the application is started with does. No character of <see cref="DotnetTest.XunitReports"/> is one
-    /// a pattern reads as its own.
+    /// the command line the application is started with does - by one dash or two, never three, and in any case, as the
+    /// platform reads an option (<see cref="DotnetTest.OptionBegins"/>). No character of <see cref="DotnetTest.XunitReportsName"/>
+    /// is one a pattern reads as its own.
     /// </summary>
-    internal const string XunitAsked = @"(?:^|[\s\x22])" + DotnetTest.XunitReports;
+    internal const string XunitAsked = @"(?i)(?:^|[\s\x22])--?" + DotnetTest.XunitReportsName;
 
     /// <summary>
     /// The options of a test application whose values the targets file says as they are, never as <c>_</c>, as a pattern of

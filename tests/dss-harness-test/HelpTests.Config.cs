@@ -142,16 +142,20 @@ public sealed partial class HelpTests
         var option = DotnetTest.ParallelApplicationsOption;
 
         Assert.Contains(
-            $"Where they write xUnit v3's own report (--report-xunit-trx, or any option that begins {DotnetTest.XunitReports}) - asked "
-                + "by the args, by a response file they name after @, read by its lines as dotnet and each application read it, by a "
-                + $"variable they start with, which the platform reads as its configuration ({TestingPlatformConfiguration.OptionsSection}__ "
-                + "and the option's name, in any case), or by "
+            $"Where they write xUnit v3's own report (--report-xunit-trx, or any option that begins {DotnetTest.XunitReports}, by one "
+                + "dash or two and in any case, as the platform reads an option) - asked by the args, by a response file they name "
+                + "after @, read as dotnet reads one until its own arguments end at a -- (each line an argument, a file a line names "
+                + "read in turn) and as each application reads one after it (the words of each line, a double quote holding white "
+                + "space in one, a file a word names read in turn), by a variable they start with - the leg's, its host's, or one the "
+                + "harness was itself started with - which the platform reads as its configuration "
+                + $"({TestingPlatformConfiguration.OptionsSection}__ and the option's name, in any case), or by "
                 + $"an application's configuration file, the one {TestingPlatformConfiguration.Option} names or else the one beside each "
                 + "application the leg's build made - which "
                 + "xUnit v3 names by the user, the machine and the microsecond each application started in - never by the "
                 + "application - in the one results directory they all write to, dotnet test there is started to run them one "
-                + $"at a time - {option} 1, last of its own arguments, in a run as in each of its shards - so two never write "
-                + "one file and lose a report; another value of that option, or none, is refused, naming it.",
+                + $"at a time - {option} 1, last of its own arguments, before the -- or the response file that ends them, in a run "
+                + "as in each of its shards - so two never write one file and lose a report; another value of that option, or none, "
+                + "is refused, naming it.",
             Prose.Words(HelpText.Of("config").StandardOutput),
             StringComparison.Ordinal);
         Assert.Contains(
@@ -160,7 +164,10 @@ public sealed partial class HelpTests
             Prose.Words(HelpText.Of("shards").StandardOutput),
             StringComparison.Ordinal);
         Assert.Contains(
-            "- asked by the args, by a response file they name (`@file`), by a variable they start with, which the platform reads "
+            "- asked by the args, by a response file they name (`@file`, read as `dotnet` reads one until its own arguments end at "
+                + "a `--`, and after it as each application reads one: the words of each line, a double quote holding white space in "
+                + "one; a file a file names read in turn), by a variable they start with (the leg's, its host's, or one the harness "
+                + "was itself started with), which the platform reads "
                 + $"as its configuration (`{TestingPlatformConfiguration.OptionsSection}__` and the option's name), or by an application's "
                 + "configuration file (the one "
                 + $"`{TestingPlatformConfiguration.Option}` names, or else its `<application>.testconfig.json`) - which xUnit v3 names "
@@ -170,7 +177,10 @@ public sealed partial class HelpTests
             Prose.Document("README.md"),
             StringComparison.Ordinal);
         Assert.Contains(
-            $"is started to run them one at a time, `{option} 1` last of its own arguments, in a run as in each shard; another "
+            $"is started to run them one at a time, `{option} 1` last of its own arguments, in a run as in each shard - before the "
+                + "`--` that ends them, or the response file whose lines hold it, as `dotnet` reads them "
+                + $"(`{nameof(DotnetTest)}.{nameof(DotnetTest.Added)}`, the one placement of all the harness adds to `dotnet test`'s own "
+                + "- a listing's `--list-tests`, a shard's results directory, VSTest's filter and logger); another "
                 + "value of that option, or none, is refused naming it, before the build where the leg's args ask for the report "
                 + $"and after the listing where a shard's does (`{nameof(DotnetTest)}.{nameof(DotnetTest.OneApplicationAtATime)}`, "
                 + $"the one owner, which `{nameof(TestService)}` asks of every command of a leg's tests and "
@@ -179,15 +189,27 @@ public sealed partial class HelpTests
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
         Assert.Contains(
-            $"What asks for it is read wherever it is (`{nameof(DotnetTest)}.{nameof(DotnetTest.Asked)}`): the command's arguments; in "
-                + "the place of one that names a response file after `@`, the lines that file holds, read as `dotnet`'s own command line "
-                + "reads one (the SDK's `Parser.TokenPerLine`, read of 10.0.115) and each application does - by the one reader of them, "
-                + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.ResponseFileLines)}`, which the witness "
-                + "reads a response file a project gives its application by too - from where the command starts, one that is not there "
-                + "giving nothing, as `dotnet` refuses it before any test runs; what a property they give MSBuild hands the "
+            $"What asks for it is read wherever it is (`{nameof(DotnetTest)}.{nameof(DotnetTest.Asked)}`), an option by its name as "
+                + "the platform reads one - one dash or two, never three, in any case, up to a `:` or `=` (2.5.1's `CommandLineParser`, "
+                + $"read; `{nameof(DotnetTest)}.{nameof(DotnetTest.OptionName)}`, which the targets file's pattern is made to agree "
+                + $"with): the command's arguments (`{nameof(DotnetTest)}.{nameof(DotnetTest.Given)}`); in the place of one that names a "
+                + "response file after `@`, until `dotnet`'s own arguments end, the lines that file holds, read as `dotnet`'s own "
+                + "command line reads one (the SDK's `Parser.TokenPerLine`, read of 10.0.115) by "
+                + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.ResponseFileLines)}` - a line that names "
+                + "another file read in turn, and a `--` among them ending its own there, as System.CommandLine reads what a file gives "
+                + "it in its place - and after them the words each application reads of one: each line trimmed, none that is blank or "
+                + "starts with a `#`, parted at white space but where a double quote holds it, each quote left out, a word that names "
+                + "another file read in turn (2.5.1's `ResponseFileHelper`, read) by "
+                + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.ResponseFileWords)}`, which the witness "
+                + "reads a response file a project gives its application by too, a file that one names being unread there, as nothing "
+                + "kept what it held; each from where the command starts, one that is not there, cannot be read, holds a quote it does "
+                + "not close or names one it is read of standing as it is, as each refuses it before any test runs; what a property "
+                + "they give MSBuild hands the "
                 + $"applications, word by word (`{nameof(DotnetTest)}.{nameof(DotnetTest.Handed)}`, below); each option a variable the "
-                + "applications start with turns on - of the leg's environment, its host's and its invocation's, as the witness judges "
-                + "them, and over it each one the arguments give with `-e` - as the platform reads every variable it is started with as "
+                + "applications start with turns on - all of them: its host's and its invocation's over what the harness's own process "
+                + "gives every program it starts, the shell's or the CI job's, here or on the host whose own harness runs the leg "
+                + $"(`{nameof(IProcessRunner)}.{nameof(IProcessRunner.Sees)}`, of `{nameof(ProcessRunner)}.{nameof(ProcessRunner.Sees)}`), "
+                + "and over them each one the arguments give with `-e` - as the platform reads every variable it is started with as "
                 + "its configuration, by its name in any case, each `__` a `:`, after its command line and before its file (2.5.1's "
                 + "`EnvironmentVariablesConfigurationProvider`, read), by the one reader of that reading, "
                 + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.OptionOf)}`, which the witness reads a "
@@ -203,6 +225,36 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The config topic, the README and the architecture each say what is judged only where the witness hears MSBuild - where
+    /// the args name {buildArgs} and the leg built its project - and what alone is read elsewhere.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysWhatIsNotJudgedWithoutTheWitness()
+    {
+        const string Said = "elsewhere none of it is judged, before the tests or after them - what a project hands its applications, the "
+            + "configuration file beside each application, and in a run whole a report the args name one file for, of which nothing "
+            + "then says how many applications write it, as a listing does in shards - and only the args are read: their response "
+            + "files, a property after -p:, the variables the applications start with and the configuration file "
+            + TestingPlatformConfiguration.Option + " names.";
+
+        Assert.Contains(
+            $"All that MSBuild says is heard where the args name {{{LegPathNames.BuildArgs}}} and the leg built its project; {Said}",
+            Prose.Words(HelpText.Of("config").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"All that MSBuild says is heard where the args name `{{{LegPathNames.BuildArgs}}}` and the leg built its project; "
+                + Said.Replace("-p:", "`-p:`", StringComparison.Ordinal)
+                    .Replace(TestingPlatformConfiguration.Option, $"`{TestingPlatformConfiguration.Option}`", StringComparison.Ordinal),
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"All that MSBuild says is heard by the witness alone, which there is where the args name `{{{LegPathNames.BuildArgs}}}` and "
+                + $"the leg built its project (`{nameof(TestService)}`). Elsewhere none of it is judged, before the tests or after them",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The config topic, the README and the architecture each say that a report given one file's name - an option that ends
     /// -filename, a VSTest logger's LogFileName - is written over by each application: refused where the results read it,
     /// said on the leg's line where they do not; and the architecture says why VSTest's TRX logger, given no name, loses none.
@@ -212,8 +264,9 @@ public sealed partial class HelpTests
     [Fact]
     public void EveryDocument_SaysAReportOfOneFileIsWrittenOverByEachApplication()
     {
-        const string Rule = "A report they are given one file's name for - an option that begins --report- and ends -filename, or a "
-            + "VSTest logger's LogFileName - each application writes over the one before it, where they share a results directory: "
+        const string Rule = "A report they are given one file's name for - an option that begins --report- and ends -filename, in any "
+            + "spelling the platform reads, or a VSTest logger's LogFileName - each application writes over the one before it, where "
+            + "they share a results directory: "
             + "refused before the tests run where the run's results are read from that file, and said on the leg's line where they "
             + "are not.";
 
@@ -648,8 +701,8 @@ public sealed partial class HelpTests
                 + "StartArguments or RunArguments, a file one of those names, or a variable the project gives it - which nothing reads "
                 + "before the tests start, and its applications run side by side, MSBuild refuses that project as its tests are about "
                 + "to start where the run's results are read, so no test runs, and the leg fails naming it and the property - what a "
-                + "file or a variable asks, which MSBuild does not read, leaves the tests unwitnessed - and it is said on the leg's line "
-                + "where they are not. "
+                + "file or a variable asks, which MSBuild does not read, leaves the tests unwitnessed, unless MSBuild refused that "
+                + "project - and it is said on the leg's line where they are not. "
                 + "What the args give before the build - one of those properties after -p:, or a variable after -e - is read with them, "
                 + "and has the applications run one at a time first.",
             Prose.Words(HelpText.Of("config").StandardOutput),
@@ -667,7 +720,8 @@ public sealed partial class HelpTests
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
         Assert.Contains(
-            $"by the rule's own reading, first: one of those properties after any spelling of `-p` or `--property`, word by word (`{nameof(DotnetTest)}."
+            "by the rule's own reading, first: one of those properties after any spelling the SDK gives that option - `--property`, "
+                + $"`-property`, `/property`, `/p`, `-p`, `--p` (its `CommonOptions.PropertyOption`) - word by word (`{nameof(DotnetTest)}."
                 + $"{nameof(DotnetTest.Handed)}`)",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
