@@ -602,7 +602,7 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("""{ "commandLineOptions": { "ignore-exit-code": "2" } }""", "", "3", null)]
     [InlineData("""{ "commandLineOptions": { "timeout": "1m", "filter-trait": "a=b" }, "platformOptions": {} }""", "", "", null)]
     [InlineData("""{ "commandLineOptionDefaults": { "ignore-exit-code": "2" } }""", "", "", null)]
-    [InlineData("""{ "environmentVariables": { "TESTINGPLATFORM_EXITCODE_IGNORE": "2" } }""", "", "", null)]
+    [InlineData("""{ "environmentVariables": {}, /* why */ }""", "", "", null)]
     public async Task What_decides_how_a_shard_runs_is_refused_in_an_applications_configuration(string config, string option, string variable, string? refuses)
     {
         var file = _temp.WriteFile("my.json", config);
@@ -621,6 +621,36 @@ public sealed class DotnetShardsTests : IDisposable
             (HarnessExit.CommandFailed,
                 $"'{Path.GetFullPath(file)}' gives '{Work}\\T\\release\\T.dll' its {refuses}, which decides how its tests can run in shards and is read "
                 + "of the leg's command alone. Give it in the invocation instead. No test was run."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
+    /// A configuration file's <c>environmentVariables</c> is refused whatever it names and in any case of its name, and
+    /// though the leg's environment gives the same variable: the platform reads the section from 2.3.3 on, every variable in
+    /// it reaches the process that runs the tests, and no list of names is kept. The invocation's <c>env</c> is the remedy
+    /// the refusal names; and it says that on 1.9.1, which read no such section, the setting did nothing - refused there
+    /// all the same.
+    /// </summary>
+    /// <param name="config">The configuration file.</param>
+    [Theory]
+    [InlineData("""{ "environmentVariables": { "TESTINGPLATFORM_EXITCODE_IGNORE": "2" } }""")]
+    [InlineData("""{ "environmentVariables": { "MY_OWN": "x" } }""")]
+    [InlineData("""{ "EnvironmentVariables": { "A": "1" }, /* why */ }""")]
+    [InlineData("""{ "commandLineOptions": { "filter": "Category=x" }, "environmentVariables": { "A": "1" } }""")]
+    public async Task A_configuration_that_sets_environment_variables_is_refused_whatever_it_names(string config)
+    {
+        var file = _temp.WriteFile("my.json", config);
+        var tests = PlatformTests(Platform(Discovered(1), json: $$"""{"tests":[{{Test("1", "A", "M")}}]}"""), ["--no-build", "--config-file", "my.json"])
+            with { Variable = name => name == "TESTINGPLATFORM_EXITCODE_IGNORE" ? "2" : null };
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => new TestingPlatformShards().ListAsync(tests, TestContext.CurrentCancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                $"'{Path.GetFullPath(file)}' gives '{Work}\\T\\release\\T.dll' environment variables in its 'environmentVariables', a section the platform "
+                + "reads from 2.3.3 on: every variable in it reaches the process that runs the tests, where it may decide how they run in shards, "
+                + "which is read of the leg's command alone. Give them in the invocation's env instead; on 1.9.1 the section did nothing, and it is "
+                + "refused there all the same, since no version is kept. No test was run."),
             (refused.ExitCode, refused.Message));
     }
 

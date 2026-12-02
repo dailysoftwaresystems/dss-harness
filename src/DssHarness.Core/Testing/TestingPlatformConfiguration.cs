@@ -14,8 +14,11 @@ namespace DssHarness.Core.Testing;
 /// The platform reads it as JSON with comments and trailing commas, an object whose sections and names it reads in any case;
 /// a section that is no object gives nothing. Measured with Microsoft.Testing.Platform 2.5.1: what an application's
 /// <see cref="OptionsSection"/> gives it, it takes as it takes an option of its command line, and one the command line gives
-/// too is read there alone; nothing that <c>commandLineOptionDefaults</c> or <c>environmentVariables</c> held changed what
-/// an application did. Platform 1.9.1 read none of the three.
+/// too is read there alone; nothing that <c>commandLineOptionDefaults</c> held changed what an application did (read of
+/// 2.5.1's code: one reader alone consults that section, the terminal's <c>--show-test-results</c>). <see cref="VariablesSection"/>
+/// is another matter. Read of the code of 2.3.3, 2.4.0 and 2.5.1: the platform sets each of its variables on the process that
+/// runs the tests, whichever of them it is - and on 2.3.3 the exit codes passed over are that process's own to say. Platform
+/// 1.9.1 read none of the three.
 /// </remarks>
 internal static class TestingPlatformConfiguration
 {
@@ -24,6 +27,9 @@ internal static class TestingPlatformConfiguration
 
     /// <summary>The section whose options are an application's as its command line's are, each named without its dashes.</summary>
     public const string OptionsSection = "commandLineOptions";
+
+    /// <summary>The section whose entries are environment variables, each set on the process that runs the application's tests.</summary>
+    public const string VariablesSection = "environmentVariables";
 
     /// <summary>What the configuration file beside an application ends with, in place of the application's own ending.</summary>
     private const string Kind = ".testconfig.json";

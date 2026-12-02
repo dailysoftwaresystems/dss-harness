@@ -11370,7 +11370,10 @@ An application given none of its tests, or only skipped ones, may exit 8 over it
 `TESTINGPLATFORM_EXITCODE_IGNORE`, beside the codes the leg's run ignores. An application's configuration file
 (`testconfig.json`) may give it any option the command line does not: one it turns on that decides how its tests run in
 shards - the codes it passes over, a least count of tests, a filter that goes with none of a shard's, a report's name -
-is refused, and is told of the command's own arguments alone. The file has one reader (`TestingPlatformConfiguration`),
+is refused, and is told of the command's own arguments alone. Its `environmentVariables` section is refused whatever it
+names and in any case of its name: the platform reads it from 2.3.3 on, and every variable in it reaches the process that
+runs the tests, which the leg's command alone is read of - a variable goes in the invocation's `env`. On 1.9.1 the section
+did nothing, and no version is kept, so it is refused there too, and the refusal says so. The file has one reader (`TestingPlatformConfiguration`),
 which reads it through no link, as the platform reads it; one that cannot be read so, or is no JSON object, is refused.
 
 Why a pass would prove nothing of the leg's tree - the build is one an earlier run left, or what MSBuild said of the

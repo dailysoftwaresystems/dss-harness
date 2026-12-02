@@ -245,11 +245,13 @@ internal static class TestApplications
     }
 
     /// <summary>
-    /// Refuses an application whose configuration file (<see cref="TestingPlatformConfiguration"/>) turns on an option that
-    /// decides how a shard is run (<see cref="Deciding"/>), as it would be refused, or allowed for, were it in the command:
-    /// the exit codes it passes over among them, in whose place <see cref="IgnoredVariable"/> is read, which a shard needs.
-    /// One the arguments give too, or the variable, is not read there. A file that cannot be read through no link is
-    /// refused too, as one that is no JSON object is.
+    /// Refuses an application whose configuration file (<see cref="TestingPlatformConfiguration"/>) decides how a shard is
+    /// run, as the command would be refused for the same. An option it turns on (<see cref="Deciding"/>): as it would be
+    /// refused, or allowed for, were it in the command - the exit codes it passes over among them, in whose place
+    /// <see cref="IgnoredVariable"/> is read, which a shard needs; one the arguments give too, or the variable, is not read
+    /// there. A variable it sets (<see cref="TestingPlatformConfiguration.VariablesSection"/>), whatever its name: the
+    /// platform sets each on the process that runs the tests, and no list of names is kept; the invocation's <c>env</c> is
+    /// where a variable goes. A file that cannot be read through no link is refused too, as one that is no JSON object is.
     /// </summary>
     private static void RefuseConfigured(SplitTests tests, TestApplication application, IReadOnlyList<string> arguments)
     {
@@ -264,7 +266,20 @@ internal static class TestApplications
         try
         {
             var held = TestingPlatformConfiguration.Read(tests.Files, tests.Tree, file, PathCase.ComparisonOf(PathCase.In(tests.Files, tests.Tree)));
-            var configured = TestingPlatformConfiguration.Entries(held)
+            var entries = TestingPlatformConfiguration.Entries(held);
+
+            if (entries.Any(entry => string.Equals(entry.Section, TestingPlatformConfiguration.VariablesSection, StringComparison.OrdinalIgnoreCase)))
+            {
+                // No list of variable names is kept: any of them reaches the process that runs the tests, and on 2.3.3 the exit
+                // codes passed over are that process's own to say. On 1.9.1 the section did nothing; no version is kept.
+                throw Unlisted(
+                    $"'{file}' gives '{application.Path}' environment variables in its '{TestingPlatformConfiguration.VariablesSection}', a section "
+                    + "the platform reads from 2.3.3 on: every variable in it reaches the process that runs the tests, where it may decide "
+                    + "how they run in shards, which is read of the leg's command alone. Give them in the invocation's env instead; on 1.9.1 "
+                    + "the section did nothing, and it is refused there all the same, since no version is kept");
+            }
+
+            var configured = entries
                 .Where(entry => entry.On && string.Equals(entry.Section, TestingPlatformConfiguration.OptionsSection, StringComparison.OrdinalIgnoreCase))
                 .Select(entry => $"--{entry.Name}")
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
