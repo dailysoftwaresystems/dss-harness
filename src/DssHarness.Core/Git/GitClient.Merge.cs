@@ -801,7 +801,8 @@ public sealed partial class GitClient
                     ids[at] = blob.Id;
                     break;
                 case GitContent.File file:
-                    files.Add((at, Path.GetFullPath(file.Path)));
+                    await CopiedAsync(file.Path, held, what, cancellationToken).ConfigureAwait(false);
+                    files.Add((at, held));
                     break;
                 case GitContent.Bytes bytes:
                     await File.WriteAllBytesAsync(held, bytes.Content, cancellationToken).ConfigureAwait(false);
@@ -832,6 +833,33 @@ public sealed partial class GitClient
         }
 
         return [.. ids.Select(id => id!)];
+    }
+
+    /// <summary>
+    /// Copies the file <paramref name="from"/> to <paramref name="into"/>, a file of the question's scratch, by the tool's own
+    /// reading: opened as itself (<see cref="HeldDirectory.OpenRead"/>) - a link refused, and anything but a regular file
+    /// refused before a byte is read, a pipe never waited on - and streamed, never held whole. git is handed the copy, never
+    /// a path of the file's own: one in a tree an isolated agent works over is the work's, which git would open as it stands,
+    /// waiting for ever on a pipe put there.
+    /// </summary>
+    /// <exception cref="HarnessException">It is no regular file, or could not be read.</exception>
+    private async Task CopiedAsync(string from, string into, string what, CancellationToken cancellationToken)
+    {
+        var whole = Path.GetFullPath(from);
+        var parent = Path.GetDirectoryName(whole) ?? whole;
+
+        try
+        {
+            using var directory = _fileSystem.Hold(parent, parent, make: false);
+            await using var read = directory.OpenRead(Path.GetFileName(whole));
+            await using var write = new FileStream(into, FileMode.CreateNew, FileAccess.Write);
+
+            await read.CopyToAsync(write, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: '{whole}' could not be read as a regular file - {ex.Message}");
+        }
     }
 
     /// <summary>

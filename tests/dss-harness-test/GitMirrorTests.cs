@@ -668,6 +668,54 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// A merge of a file of a pinned tree never hands git the file's own path, over the real git: the tool reads it into the
+    /// question's scratch as itself, so a pipe the work put there is refused before a byte is read - the merge answered as one
+    /// git could not store - opened by the tool alone, never waiting; the file a regular one again, it merges.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task AMergeOfAFileOfAPinnedTree_ReadsItAsItself_NeverOpeningAPipeThere_OverTheRealGit()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var git = Path.Combine(tree, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git);
+        var client = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+        var names = new GitMergeNames("ours", "both", "theirs");
+        var file = Path.Combine(tree, "m.txt");
+        var witness = TestLinks.Witnessed(file);
+        GitTextMerge merged;
+        int opened;
+
+        try
+        {
+            merged = await client.MergeAsync(tree, "m.txt", [new GitContent.Bytes("a\n"u8.ToArray()), new GitContent.File(file), new GitContent.Bytes("a\nb\n"u8.ToArray())], names, token);
+        }
+        finally
+        {
+            opened = witness.Release();
+        }
+
+        // The tool's own open, which never waits, and nothing else's: git, handed the pipe's path, would have opened it too.
+        Assert.Equal(1, opened);
+        Assert.False(merged.IsClean);
+        Assert.StartsWith($"Could not read 'm.txt' as git would store it: '{file}' could not be read as a regular file - ", merged.NotStored, StringComparison.Ordinal);
+
+        File.Delete(file);
+        File.WriteAllText(file, "a\n");
+
+        var clean = await client.MergeAsync(tree, "m.txt", [new GitContent.Bytes("a\n"u8.ToArray()), new GitContent.File(file), new GitContent.Bytes("a\nb\n"u8.ToArray())], names, token);
+
+        Assert.True(clean.IsClean);
+        Assert.Equal("a\nb\n", Encoding.UTF8.GetString(Assert.Single(await client.ReadBlobsAsync(tree, [clean.Blob!], token))!));
+    }
+
+    /// <summary>
     /// A nested repository's index listed by the tree's git over the mirror lists an entry the mirror leaves out as that
     /// index holds it, over the real git - a listing reads the index's entries, never the work tree for them - and the
     /// index, the repository's own (a submodule's is read so), is never written: nothing is marked in it.

@@ -1853,7 +1853,10 @@ Nothing is staged, so no index is written and no mark on an entry stands for a f
 write of its own is written with `core.ignoreStat` off, in one place (`GitClient.RunCoreAsync`), so no comparison made
 with it reads an edited file as its entry's blob. `GitClient.HashAsync` is the one caller of `hash-object`, told what
 differs - written or not, filtered or not, as which path, what git is told first, into which directory.
-The three are brought to the form git stores, unpacked by git into files (`UnpackedAsync`) and
+The three are brought to the form git stores - a file of a work tree copied by the tool into the question's scratch
+first, opened as itself, a link refused and anything but a regular file refused before a byte is read, never waited on
+(`GitClient.CopiedAsync`), so git is never handed a path of a tree an isolated agent works over, which it would open as
+the work left it - unpacked by git into files (`UnpackedAsync`) and
 merged there by `git merge-file -p --diff3` (`MergeAsync`), outside any repository, so a file of
 any size merges as a small one does and never passes through memory; the merged text is kept as a
 blob in the repository's objects and reaches each tree only as a checkout of it writes it
