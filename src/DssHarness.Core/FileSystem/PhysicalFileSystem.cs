@@ -72,9 +72,13 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
             : PathKind.File;
     }
 
+    /// <inheritdoc/>
+    public string TemporaryDirectory => Path.GetTempPath();
+
+    /// <inheritdoc/>
     public string CopyToTemporaryFile(string path)
     {
-        var copy = Path.Combine(Path.GetTempPath(), "dssharness-" + Guid.NewGuid().ToString("N"));
+        var copy = Path.Combine(TemporaryDirectory, "dssharness-" + Guid.NewGuid().ToString("N"));
 
         try
         {

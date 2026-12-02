@@ -751,7 +751,7 @@ public sealed partial class GitClient
     /// <paramref name="use"/> has answered. What <paramref name="use"/> raises is its own, and reaches the caller as it was
     /// raised: never taken for a scratch that could not be written.
     /// </summary>
-    private static async Task<T> HandedAsync<T>(string what, Func<string, Task<string>> make, Func<string, Task<T>> use)
+    private async Task<T> HandedAsync<T>(string what, Func<string, Task<string>> make, Func<string, Task<T>> use)
     {
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? failed = null;
 
@@ -1256,30 +1256,27 @@ public sealed partial class GitClient
     }
 
     /// <summary>
-    /// Answers a question that hands git files of its own, in a directory of its own under the system's temporary
-    /// directory, discarded once it is answered: one that cannot be is left for the system to clear, as an index of a
-    /// question's own is, and nothing is raised for it.
+    /// Answers a question that hands git files of its own, in a directory of its own (<see cref="ScratchDirectory"/>) under
+    /// the temporary directory the file system names, discarded once it is answered: one that cannot be is left for the
+    /// system to clear, as an index of a question's own is, and nothing is raised for it.
     /// </summary>
     /// <param name="what">What was being done, for the failure where the directory cannot be written.</param>
     /// <param name="ask">Asks, given the directory.</param>
     /// <exception cref="HarnessException">The directory, or a file in it, could not be written.</exception>
-    private static async Task<T> InScratchAsync<T>(string what, Func<string, Task<T>> ask)
+    private async Task<T> InScratchAsync<T>(string what, Func<string, Task<T>> ask)
     {
-        var scratch = Path.Combine(Path.GetTempPath(), $"dssharness-git-{Guid.NewGuid():N}");
+        using var scratch = new ScratchDirectory(_fileSystem, "git", static _ => { });
+        var path = scratch.Path;
 
         try
         {
-            Directory.CreateDirectory(scratch);
+            Directory.CreateDirectory(path);
 
-            return await ask(scratch).ConfigureAwait(false);
+            return await ask(path).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: what git was to be handed could not be written under '{scratch}' - {ex.Message}");
-        }
-        finally
-        {
-            _ = DiscardDirectory(scratch);
+            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: what git was to be handed could not be written under '{path}' - {ex.Message}");
         }
     }
 

@@ -24,6 +24,10 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual void DeleteFile(string path) => inner.DeleteFile(path);
 
+    /// <inheritdoc/>
+    public virtual string TemporaryDirectory => inner.TemporaryDirectory;
+
+    /// <inheritdoc/>
     public virtual string CopyToTemporaryFile(string path) => inner.CopyToTemporaryFile(path);
 
     public virtual void CopyFile(string source, string destination, bool overwrite = false)

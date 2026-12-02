@@ -2159,6 +2159,62 @@ public sealed class GitClientTests
     }
 
     /// <summary>
+    /// The name of the log a filter writes each file it ended well on is written into the filter's command with a percent
+    /// sign and a quote as themselves: under a directory whose name holds either - which git reads as its own, and a shell
+    /// does - each file a required filter fails on is still said, and every other is checked out through it. The scratch is
+    /// gone once the question is answered.
+    /// </summary>
+    /// <param name="held">What the directory's name holds.</param>
+    [Theory]
+    [InlineData("100% here")]
+    [InlineData("it's here")]
+    public async Task FilesCheckedOutTogetherThatARequiredFilterFailsOn_AreToldApart_UnderAScratchNamedWithWhatGitAndAShellReadAsTheirOwn(string held)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        File.AppendAllText(temp.Combine(".gitattributes"), "*.upper filter=cap\n");
+        await harness.RunGitAsync(temp.Path, ["config", "filter.cap.smudge", "case %f in *bad*) exit 1 ;; esac; tr a-z A-Z # in capitals"], cancellationToken);
+        await harness.RunGitAsync(temp.Path, ["config", "filter.cap.required", "yes"], cancellationToken);
+        var under = Directory.CreateDirectory(temp.Combine(held)).FullName;
+        var git = new GitClient(harness.ProcessRunner, harness.Output, fileSystem: new ScratchUnder(harness.FileSystem, under), localVariables: harness.LocalVariables);
+        (string, string)[] files = [("deep/0 bad.upper", blob), ("a.txt", blob), ("a.upper", blob)];
+
+        var (handed, why) = await CheckedOutTogetherAsync(git, temp.Path, files, cancellationToken);
+
+        Assert.Equal(["a.txt: one\r\ntwo\r\n", "a.upper: ONE\nTWO\n"], handed);
+        Assert.Equal(["deep/0 bad.upper: its filter 'cap' failed on it"], why);
+        Assert.Empty(Directory.EnumerateDirectories(under));
+    }
+
+    /// <summary>
+    /// Where the run that requires no filter ends badly, git may have stopped part way through a file it wrote: what it
+    /// wrote is written again, alone and whole, and each file that ended well is handed over as the work tree would hold
+    /// it, the others said.
+    /// </summary>
+    [Fact]
+    public async Task FilesCheckedOutTogetherThatARunEndingBadlyCutPartWay_AreWrittenAgainWhole()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        File.AppendAllText(temp.Combine(".gitattributes"), "*.upper filter=cap\n");
+        await harness.RunGitAsync(temp.Path, ["config", "filter.cap.smudge", "case %f in *bad*) exit 1 ;; esac; tr a-z A-Z # in capitals"], cancellationToken);
+        await harness.RunGitAsync(temp.Path, ["config", "filter.cap.required", "yes"], cancellationToken);
+        var cutting = new CutPartWay(harness.ProcessRunner, checkout: 2, "a.txt");
+        var git = new GitClient(cutting, harness.Output, localVariables: harness.LocalVariables);
+        (string, string)[] files = [("deep/0 bad.upper", blob), ("a.txt", blob), ("a.upper", blob)];
+
+        var (held, why) = await CheckedOutTogetherAsync(git, temp.Path, files, cancellationToken);
+
+        Assert.Equal(["a.txt: one\r\ntwo\r\n", "a.upper: ONE\nTWO\n"], held);
+        Assert.Equal(["deep/0 bad.upper: its filter 'cap' failed on it"], why);
+        Assert.Equal(3, cutting.CheckOuts);
+    }
+
+    /// <summary>
     /// Where a filter git requires serves every file by one process, as a large file store's does, each file it fails on is
     /// told by what git writes without it: it is said, as is one the filter leaves as git stores it, which looks the same,
     /// and every other is checked out through the filter. Where none fails, none is told apart, and each is checked out.
@@ -2261,6 +2317,54 @@ public sealed class GitClientTests
             }
 
             return ended;
+        }
+
+        public string? FindExecutable(string command) => inner.FindExecutable(command);
+    }
+
+    /// <summary>A file system whose temporary directory is <paramref name="under"/>, a directory of the test's own.</summary>
+    private sealed class ScratchUnder(DssHarness.Core.FileSystem.IFileSystem inner, string under) : PassThroughFileSystem(inner)
+    {
+        public override string TemporaryDirectory => under;
+    }
+
+    /// <summary>
+    /// Runs every program through <paramref name="inner"/>. The <paramref name="checkout"/>th checkout of files, once it
+    /// has run, is answered as one that ended badly, with the file <paramref name="cut"/> left as a write cut part way
+    /// would leave it.
+    /// </summary>
+    private sealed class CutPartWay(IProcessRunner inner, int checkout, string cut) : IProcessRunner
+    {
+        private int _checkouts;
+
+        /// <summary>How many checkouts of files were started.</summary>
+        public int CheckOuts => _checkouts;
+
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            var ended = await inner.RunAsync(request, cancellationToken);
+
+            if (!request.Arguments.Contains("checkout-index", StringComparer.Ordinal))
+            {
+                return ended;
+            }
+
+            _checkouts++;
+
+            if (_checkouts != checkout)
+            {
+                return ended;
+            }
+
+            const string Prefix = "--prefix=";
+            var written = Path.Combine(request.Arguments.First(argument => argument.StartsWith(Prefix, StringComparison.Ordinal))[Prefix.Length..], cut);
+
+            using (var file = new FileStream(written, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                file.SetLength(1);
+            }
+
+            return ended with { ExitCode = 1, StandardError = "the disk is full" };
         }
 
         public string? FindExecutable(string command) => inner.FindExecutable(command);

@@ -1069,6 +1069,9 @@ public sealed class ImplementationFlowTests
         public void CreateDirectory(string path) => inner.CreateDirectory(path);
 
         /// <inheritdoc/>
+        public string TemporaryDirectory => inner.TemporaryDirectory;
+
+        /// <inheritdoc/>
         public string CopyToTemporaryFile(string path) => inner.CopyToTemporaryFile(path);
 
         /// <inheritdoc/>

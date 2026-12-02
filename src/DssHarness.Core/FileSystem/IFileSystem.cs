@@ -38,6 +38,13 @@ public interface IFileSystem
     /// <summary>Deletes a file, one git or anyone else marked read only included. No-op when it is already absent.</summary>
     void DeleteFile(string path);
 
+    /// <summary>
+    /// The directory this user's temporary files go to, as the system names it: where a copy of a moment's own is made
+    /// (<see cref="CopyToTemporaryFile"/>) and a scratch of one use's own (<see cref="ScratchDirectory"/>), where its user
+    /// names no other directory for it.
+    /// </summary>
+    string TemporaryDirectory { get; }
+
     /// <summary>Copies a file to a new file in the temporary directory, and returns the copy's path.</summary>
     string CopyToTemporaryFile(string path);
 
