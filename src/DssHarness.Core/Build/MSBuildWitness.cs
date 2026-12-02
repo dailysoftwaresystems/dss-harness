@@ -105,11 +105,15 @@ internal sealed partial class MSBuildWitness
     internal const string DigestKey = "DssHarnessDigestKey";
 
     /// <summary>
-    /// The first MSBuild whose <c>StableStringHash</c> takes the algorithm the digests are made by; an older one says such a
-    /// value as <c>_</c>, as every other, which is then not known (read of MSBuild's property functions, not measured on one
-    /// older than 18.0).
+    /// The oldest MSBuild known to take the algorithm the digests are made by in its <c>StableStringHash</c>; an older one
+    /// says such a value as <c>_</c>, as every other, which is then not known, and a leg that needs it proves nothing.
     /// </summary>
-    internal const string DigestsSince = "17.10";
+    /// <remarks>
+    /// Read of every MSBuild on the machine the rule was made on: 18.0.37 (the .NET SDK 10.0.115), 18.12.2 (11.0.100) and
+    /// 18.12.3 (Visual Studio 18) hold the algorithms' type, and 17.0.0 and 15.9.20 do not; no MSBuild between 17.0 and 18.0
+    /// was there to read, so one of them that has it still says <c>_</c>.
+    /// </remarks>
+    internal const string DigestsSince = "18.0";
 
     /// <summary>
     /// What the targets file matches in the value of each property that hands a test application its arguments, for an option
@@ -135,6 +139,60 @@ internal sealed partial class MSBuildWitness
     internal const string DirectoryName = ".harness-witness";
 
     private const string TargetsName = "witness.targets";
+
+    /// <summary>The project beside the targets file that hashes a response file and each it names in turn (<see cref="ResponsesText"/>).</summary>
+    private const string ResponsesName = "witness.responses.proj";
+
+    /// <summary>
+    /// <see cref="LegacySettings"/> as the targets file matches a run settings file's path by them: in any case, at its end.
+    /// No character of them is one a pattern reads as its own but the dot, which is escaped.
+    /// </summary>
+    private static string LegacySettingsPattern => $@"(?i)(?:{string.Join('|', LegacySettings.Select(extension => extension.Replace(".", @"\.", StringComparison.Ordinal)))})$";
+
+    /// <summary>
+    /// The project that hashes a response file a test application reads (<c>File</c>, whole), as the tests are about to
+    /// start, and each response file a word of one of its lines names in turn - a line that starts with a <c>#</c> skipped,
+    /// as the platform reads one - read from where the application starts (<c>Base</c>), as the platform reads one: it
+    /// calls itself for each, so MSBuild, which builds a project once for the same properties, hashes each file once,
+    /// however many name it. Which ones are being read is marked by a directory each, named by its path's digest, below
+    /// <c>Marks</c>: one a file names that is being read is a cycle, which the platform refuses, and is not read again.
+    /// What it returns is each file's hash, with the file: never said but by a digest (<see cref="ReportDigest"/>).
+    /// </summary>
+    private static string ResponsesText => $"""
+        <Project>
+
+          <!--
+            Written by dssharness. It hashes a response file a test application reads, and each one it names in turn, each
+            once, for the targets file beside it to say what they held as the tests began. It does nothing else.
+          -->
+
+          <Target Name="Held" Returns="@(_DssHarnessHeld)">
+            <PropertyGroup>
+              <_DssHarnessMark>$(Marks)$([MSBuild]::StableStringHash('$({DigestKey})$(File)', 'Sha256'))</_DssHarnessMark>
+            </PropertyGroup>
+            <GetFileHash Files="$([MSBuild]::Escape($(File)))" Condition="Exists('$(File)')" ContinueOnError="true">
+              <Output TaskParameter="Items" ItemName="_DssHarnessHeld" />
+            </GetFileHash>
+            <ReadLinesFromFile File="$(File)" Condition="Exists('$(File)')" ContinueOnError="true">
+              <Output TaskParameter="Lines" ItemName="_DssHarnessLine" />
+            </ReadLinesFromFile>
+            <ItemGroup>
+              <_DssHarnessName Include="$([System.Text.RegularExpressions.Regex]::Replace('%(_DssHarnessLine.Identity)', '^\s*#.*$|(?:^|\s)@(\S+)|(?:^|\s)\S+', ';$1'))" />
+              <_DssHarnessNamed Include="$([MSBuild]::NormalizePath('$(Base)', '%(_DssHarnessName.Identity)'))" Condition="'%(_DssHarnessName.Identity)' != ''" />
+              <_DssHarnessNext Include="@(_DssHarnessNamed)"
+                               Condition="Exists('%(_DssHarnessNamed.Identity)') and !Exists('$(Marks)$([MSBuild]::StableStringHash('$({DigestKey})%(_DssHarnessNamed.Identity)', 'Sha256'))')" />
+            </ItemGroup>
+            <MakeDir Directories="$(_DssHarnessMark)" Condition="'@(_DssHarnessNext)' != ''" />
+            <MSBuild Projects="$(MSBuildThisFileFullPath)" Targets="Held" Properties="File=%(_DssHarnessNext.Identity);Base=$(Base);Marks=$(Marks)"
+                     Condition="'@(_DssHarnessNext)' != ''" ContinueOnError="true">
+              <Output TaskParameter="TargetOutputs" ItemName="_DssHarnessHeld" />
+            </MSBuild>
+            <RemoveDir Directories="$(_DssHarnessMark)" Condition="'@(_DssHarnessNext)' != ''" ContinueOnError="true" />
+          </Target>
+
+        </Project>
+
+        """;
 
     private const string NoteName = "witness.common.targets";
 
@@ -389,7 +447,9 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessReports Condition="'$(_DssHarnessStarted)' == 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(StartArguments)', '$(_DssHarnessXunitAsked)'))">$(_DssHarnessReports) StartArguments</_DssHarnessReports>
               <_DssHarnessReports Condition="'$(_DssHarnessStarted)' == 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(_DssHarnessArguments)', '$(_DssHarnessXunitAsked)'))">$(_DssHarnessReports) RunArguments</_DssHarnessReports>
               <_DssHarnessReports>$(_DssHarnessReports.Trim())</_DssHarnessReports>
-              <_DssHarnessKept>(?i)^--?(?!-)(?:{KeptValues})[=:]</_DssHarnessKept>
+              <_DssHarnessKept>(?i)^(?:--?(?!-)(?:config-file|settings|{KeptValues})[=:]|@)</_DssHarnessKept>
+              <_DssHarnessFileOption>(?i)^(?:--?(?:config-file|settings)[=:]|@)$</_DssHarnessFileOption>
+              <_DssHarnessResponsesIn>$([System.Text.RegularExpressions.Regex]::Replace('$(_DssHarnessOptions) $(_DssHarnessStarts) $(_DssHarnessRunsWith) $(_DssHarnessCliOptions)', '(?:^|\s)@(\S+)|(?:^|\s)\S+', ';$1'))</_DssHarnessResponsesIn>
               <_DssHarnessResultsOption>(?i)^--?{Testing.Shards.DotnetOptions.ResultsDirectoryName}[=:]$</_DssHarnessResultsOption>
               <_DssHarnessDigests>false</_DssHarnessDigests>
               <_DssHarnessDigests Condition="'$({DigestKey})' != '' and $([MSBuild]::VersionGreaterThanOrEquals('$(MSBuildVersion)', '{DigestsSince}'))">true</_DssHarnessDigests>
@@ -404,15 +464,16 @@ internal sealed partial class MSBuildWitness
                 <Said>%(Identity)</Said>
               </_DssHarnessWord>
               <_DssHarnessWord Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Identity)', '$(_DssHarnessKept)'))">
-                <Option>$([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^([^=:]*[=:]).*$', '$1'))</Option>
-                <Value>$([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^[^=:]*[=:]', ''))</Value>
+                <Option>$([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^(@|[^=:]*[=:]).*$', '$1'))</Option>
+                <Value>$([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^(@|[^=:]*[=:])', ''))</Value>
               </_DssHarnessWord>
               <_DssHarnessWord Condition="'%(_DssHarnessWord.Option)' != ''">
                 <Said>%(Option)_</Said>
               </_DssHarnessWord>
               <_DssHarnessWord Condition="'%(_DssHarnessWord.Option)' != '' and '%(_DssHarnessWord.Value)' != '' and '$(_DssHarnessDigests)' == 'true'">
                 <Form Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)'))">$([MSBuild]::NormalizeDirectory('$(_DssHarnessBase)', '%(Value)'))</Form>
-                <Form Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)'))">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '%(Value)'))</Form>
+                <Form Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessFileOption)'))">$([MSBuild]::NormalizePath('$(_DssHarnessBase)', '%(Value)'))</Form>
+                <Form Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)')) and !$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessFileOption)'))">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '%(Value)'))</Form>
                 <Kind Condition="$([System.IO.Path]::IsPathFullyQualified('%(Value)'))">{ReportDigest.WholeKind}</Kind>
                 <Kind Condition="!$([System.IO.Path]::IsPathFullyQualified('%(Value)'))">{ReportDigest.PartKind}</Kind>
               </_DssHarnessWord>
@@ -425,6 +486,10 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessStarts Condition="'$(_DssHarnessStarts)' != '!'">@(_DssHarnessWord->WithMetadataValue('Of', 'starts')->'%(Said)', ' ')</_DssHarnessStarts>
               <_DssHarnessRunsWith Condition="'$(_DssHarnessRunsWith)' != '!'">@(_DssHarnessWord->WithMetadataValue('Of', 'runs')->'%(Said)', ' ')</_DssHarnessRunsWith>
               <_DssHarnessCliOptions Condition="'$(_DssHarnessCliOptions)' != '!'">@(_DssHarnessWord->WithMetadataValue('Of', 'cli')->'%(Said)', ' ')</_DssHarnessCliOptions>
+              <_DssHarnessSettingsKind>{ReportDigest.WholeKind}</_DssHarnessSettingsKind>
+              <_DssHarnessSettingsKind Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(_DssHarnessSettingsPath)', '{LegacySettingsPattern}'))">{ReportDigest.LegacyKind}</_DssHarnessSettingsKind>
+              <_DssHarnessSettingsSaid Condition="'$(_DssHarnessSettingsPath)' != ''">_</_DssHarnessSettingsSaid>
+              <_DssHarnessSettingsSaid Condition="'$(_DssHarnessSettingsPath)' != '' and '$(_DssHarnessDigests)' == 'true'">{ReportDigest.Mark}$(_DssHarnessSettingsKind)$([MSBuild]::StableStringHash('$({DigestKey})$(_DssHarnessSettingsPath)', 'Sha256')){ReportDigest.Apart}$([MSBuild]::StableStringHash('$({DigestKey})$(_DssHarnessSettingsPath.ToUpperInvariant())', 'Sha256'))</_DssHarnessSettingsSaid>
             </PropertyGroup>
             <ItemGroup>
               <_DssHarnessNamedPart Include="$([MSBuild]::Unescape($(_DssHarnessNamedIn)))" />
@@ -440,8 +505,21 @@ internal sealed partial class MSBuildWitness
             <GetFileHash Files="@(_DssHarnessNamedThere)" Condition="'@(_DssHarnessNamedThere)' != ''" ContinueOnError="true">
               <Output TaskParameter="Items" ItemName="_DssHarnessNamedHashed" />
             </GetFileHash>
+            <ItemGroup>
+              <_DssHarnessResponsePart Include="$([MSBuild]::Unescape($(_DssHarnessResponsesIn)))" />
+              <_DssHarnessResponse Include="$([MSBuild]::NormalizePath('$(_DssHarnessBase)', '%(_DssHarnessResponsePart.Identity)'))" Condition="'%(_DssHarnessResponsePart.Identity)' != ''" />
+            </ItemGroup>
+            <MSBuild Projects="$(MSBuildThisFileDirectory){ResponsesName}" Targets="Held" Properties="File=%(_DssHarnessResponse.Identity);Base=$(_DssHarnessBase);Marks=$(MSBuildThisFileDirectory)$(DssHarnessTested)/$(_DssHarnessProject)-$(TargetFramework).visiting/"
+                     Condition="'@(_DssHarnessResponse)' != '' and '$(_DssHarnessDigests)' == 'true' and Exists('%(_DssHarnessResponse.Identity)')" ContinueOnError="true">
+              <Output TaskParameter="TargetOutputs" ItemName="_DssHarnessNamedHashed" />
+            </MSBuild>
+            <ItemGroup Condition="'$(_DssHarnessDigests)' == 'true'">
+              <_DssHarnessNamedHashed>
+                <Said>{ReportDigest.Mark}{ReportDigest.WholeKind}$([MSBuild]::StableStringHash('$({DigestKey})%(Identity)', 'Sha256')){ReportDigest.Apart}$([MSBuild]::StableStringHash('$({DigestKey})$([System.String]::Copy('%(Identity)').ToUpperInvariant())', 'Sha256'))</Said>
+              </_DssHarnessNamedHashed>
+            </ItemGroup>
             <PropertyGroup>
-              <_DssHarnessNamedSaid>@(_DssHarnessNamedHashed->'%(FileHash)%(Identity)', '|')</_DssHarnessNamedSaid>
+              <_DssHarnessNamedSaid Condition="'$(_DssHarnessDigests)' == 'true'">@(_DssHarnessNamedHashed->'%(FileHash)%(Said)', '|')</_DssHarnessNamedSaid>
             </PropertyGroup>
             <ItemGroup Condition="'$(_DssHarnessStarted)' == 'true'">
               <_DssHarnessSets Include="StartArguments"
@@ -514,7 +592,7 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessSaid Include="sets $(_DssHarnessSetting)" />
               <_DssHarnessSaid Include="gives $(_DssHarnessGiving)" />
               <_DssHarnessSaid Include="platform $(_DssHarnessOnPlatform)" />
-              <_DssHarnessSaid Include="settings $([MSBuild]::Escape($(_DssHarnessSettingsFile)))" />
+              <_DssHarnessSaid Include="settings $(_DssHarnessSettingsSaid)" />
               <_DssHarnessSaid Include="hash $(_DssHarnessSettingsHash)" />
               <_DssHarnessSaid Include="config $(_DssHarnessConfigHash)" />
               <_DssHarnessSaid Include="variables $([MSBuild]::Escape($(_DssHarnessVariables)))" />
@@ -561,6 +639,9 @@ internal sealed partial class MSBuildWitness
 
     /// <summary>The key of this witness's digests (<see cref="DigestKey"/>): random, and in no file.</summary>
     private readonly string _key = RandomNumberGenerator.GetHexString(64, lowercase: true);
+
+    /// <summary>Each file of the tree by the digest of its path (<see cref="FileOf"/>); none until one is asked. Under <see cref="_gate"/>.</summary>
+    private Dictionary<(bool AnyCase, string Digest), string>? _files;
 
     /// <summary>What MSBuild says of one project or solution built in one build directory.</summary>
     /// <param name="fileSystem">Holds what it says, never through a link: a leg's isolated work writes there too.</param>
@@ -1138,7 +1219,7 @@ internal sealed partial class MSBuildWitness
         UnfollowedFiles.DeleteDirectory(_fileSystem, _treeRoot, directory);
         UnfollowedFiles.CreateDirectory(_fileSystem, _treeRoot, directory);
 
-        foreach (var (_, _, name, text) in Hooks)
+        foreach (var (name, text) in Hooks.Select(hook => (hook.Name, hook.Text)).Append((ResponsesName, ResponsesText)))
         {
             var file = Path.Combine(_directory, name);
 
@@ -1213,7 +1294,10 @@ internal sealed partial class MSBuildWitness
     /// <param name="Starting">What it gives it in StartArguments, so.</param>
     /// <param name="Runs">What else <c>dotnet test</c> starts it with, of RunArguments, so.</param>
     /// <param name="Base">The directory a file those name by a path that is not whole is read from; empty where that is not known.</param>
-    /// <param name="Hashed">Each file those name that was there, whole, with what it held as the tests were about to run, hashed.</param>
+    /// <param name="Hashed">
+    /// Each file those name that was there, and each response file one of them names in turn, by the digest of its path
+    /// (<see cref="ReportDigest"/>), with what it held as the tests were about to run, hashed.
+    /// </param>
     /// <param name="CommandLineSettings">
     /// What VSTest is given on its command line as run settings, each setting by what it names and its value as <c>_</c> or
     /// as the form of it that says whether it leaves tests out, a <c>;</c> between two, and one that names nothing as
@@ -1306,7 +1390,7 @@ internal sealed partial class MSBuildWitness
                 said["runs"],
                 said["base"],
 
-                // A hash and then a path, MSBuild's own, which no path that a property can name holds.
+                // A hash and then the digest of a path (ReportDigest), or a path a record of a test's own writes.
                 [.. said["named"].Split('|', StringSplitOptions.RemoveEmptyEntries)
                     .Where(entry => entry.Length > HashLength)
                     .Select(entry => (entry[..HashLength], entry[HashLength..]))],

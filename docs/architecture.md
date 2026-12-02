@@ -11556,15 +11556,24 @@ Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
   option
   by option where each word is one argument however a command line, MSBuild or a response file reads it - an option
   being, as the platform reads one, a word of one dash or two before any other character, named up to the first `:` or
-  `=`, and any other word a value of the option before it - each option by its name, where a report is written as it
-  is (`--results-directory`, and an option that begins `--report-` and ends `-filename`), each other value as `_`, and each
-  file that `--config-file`, `--settings` or an `@` names by its path, with a hash of what it held - and as `!` where
-  not. Each option is then counted by the one rule a `testconfig.json`'s options are, the files read as a run settings
+  `=`, and any other word a value of the option before it - each option by its name, and no value of any as it is: where
+  a report is written (`--results-directory`, and an option that begins `--report-` and ends `-filename`) and each file
+  that `--config-file`, `--settings` or an `@` names as a keyed digest of the path it names (`ReportDigest`), each other
+  value as `_`, and each file named, and each response file one of those names in turn, by the digest of its path with a
+  hash of what it held - and as `!` where not. The run settings file VSTest is given is said so too, with whether it is
+  of the old kinds by its extension. A small project beside the targets file (`witness.responses.proj`) hashes each
+  response file and each one it names in turn - a line that starts with `#` skipped, each read from where the application
+  starts - calling itself for each, so MSBuild, which builds a project once for the same properties, hashes each file
+  once however many name it; one being read already, marked by a directory named by its digest, is a cycle, which the
+  platform refuses, and is not read again. The harness finds each file by its digest among the files of the tree, which
+  it walks once, through no link, the first time one is asked (`MSBuildWitness.FileOf`); a file outside the tree is not
+  read. Each option is then counted by the one rule a `testconfig.json`'s options are, the files read as a run settings
   file is, from where the application starts: where `dotnet test` starts it (RunWorkingDirectory, or where it was
   started), or the project's directory where the platform's own task does, as MSBuild starts each task there, which is
   read from MSBuild's source and not measured; and a response file for the arguments it holds, read by its lines as the
-  platform reads it, each trimmed and one that is blank or starts with `#` skipped, which names no file that is read; a
-  value given to no option, words that cannot be told apart, and a file that cannot be read count.
+  platform reads it, each trimmed and one that is blank or starts with `#` skipped, and a response file one names in
+  turn read so too, a cycle not again; a value given to no option, words that cannot be told apart, and a file that
+  cannot be read count.
   The others count as a response file, a settings file or any option an extension adds can leave tests out, or pass
   tests that failed, behind words that say no filter. Each project says which of them it is given, and never what one
   says, which can be a secret. What MSBuild's command line gives, nothing a project sets as it is read changes. So the
@@ -13580,7 +13589,8 @@ each report a shard's strategy reads below the leg's results directory, naming e
 property and the file; and it is said on the leg's line where they are not, naming the file where
 a file the results read is it and else the options alone. Every property is held to it after the
 run, whoever gave it, and a file a note before the run named is not said again. An MSBuild older
-than 17.10 makes no digest and says such a value as `_`: where several applications' projects give
+than 18.0 makes no digest and says such a value as `_` (the algorithm's type read in MSBuild 18.0 and
+18.12 and not in 17.0; none between them was there to read, so those say `_` too): where several applications' projects give
 one, nothing says whether they wrote one file, and the tests prove nothing where the leg's results
 are read.
 

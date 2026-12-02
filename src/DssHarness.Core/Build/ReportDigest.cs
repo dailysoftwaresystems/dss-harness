@@ -4,21 +4,28 @@ using System.Text;
 namespace DssHarness.Core.Build;
 
 /// <summary>
-/// Where a test application writes a report, as the targets file says it: never the value it is given - a value may be a
-/// secret, and a record lies in the build directory - but, in its place, a digest of the path the value names, keyed by a
-/// key of the witness's own that no file holds (<see cref="MSBuildWitness.DigestKey"/>). The harness never reads a digest
+/// A path an option names - where a test application writes a report, and a file it reads, a configuration, run settings
+/// or response file - as the targets file says it: never the value it is given - a value may be a secret, and a record
+/// lies in the build directory - but, in its place, a digest of the path the value names, keyed by a key of the witness's
+/// own that no file holds (<see cref="MSBuildWitness.DigestKey"/>). The harness never reads a digest
 /// back: it only asks whether a path it knows - a file the leg's results read after the run, a directory a process was
 /// given - is the one a digest was made of (<see cref="Names(string, string, bool)"/>), and whether two digests name one
-/// path. The form a digest is made of: of a results directory, the directory whole from where the application starts,
+/// path. The form a digest is made of: of a file the application reads, the file whole from where it starts (MSBuild's
+/// <c>NormalizePath</c>), which the harness finds by the digest of each file of the tree it walks; of a results
+/// directory, the directory whole from where the application starts,
 /// with a separator after it (MSBuild's <c>NormalizeDirectory</c>); of a file's name, that name whole from the witness's
 /// directory, which stands in for the directory the report is written under, so the names two projects give compare
 /// whatever directory each starts in (MSBuild's <c>NormalizePath</c>); each by SHA-256 of the key and the form as UTF-8,
 /// in lower-case hexadecimal, as MSBuild's <c>StableStringHash</c> makes it, of the form as it is and of it in upper case.
 /// </summary>
-/// <param name="Whole">Whether the value was a whole path, which names its file wherever the report would be written.</param>
+/// <param name="Kind">
+/// What the value was: a whole path (<see cref="WholeKind"/>), which names its file wherever the report would be written;
+/// one that is not (<see cref="PartKind"/>); or a run settings file of the old kinds, which VSTest never reads as one
+/// (<see cref="LegacyKind"/>).
+/// </param>
 /// <param name="Exact">The digest of the form as it is.</param>
 /// <param name="Upper">The digest of the form in upper case: what a file system that compares names in any case is asked by.</param>
-internal sealed record ReportDigest(bool Whole, string Exact, string Upper)
+internal sealed record ReportDigest(string Kind, string Exact, string Upper)
 {
     /// <summary>What a value said as a digest begins with, which no path or option the platform reads begins with.</summary>
     public const string Mark = "#";
@@ -28,6 +35,15 @@ internal sealed record ReportDigest(bool Whole, string Exact, string Upper)
 
     /// <summary>The kind of a value that was not.</summary>
     public const string PartKind = "r";
+
+    /// <summary>The kind of a run settings file of the old kinds, by its extension, which is all of it that is said.</summary>
+    public const string LegacyKind = "l";
+
+    /// <summary>Whether the value was a whole path: every kind but <see cref="PartKind"/>.</summary>
+    public bool Whole => Kind != PartKind;
+
+    /// <summary>Whether it is a run settings file of the old kinds (<see cref="LegacyKind"/>).</summary>
+    public bool Legacy => Kind == LegacyKind;
 
     /// <summary>What stands between the two digests.</summary>
     public const string Apart = ".";
@@ -43,7 +59,7 @@ internal sealed record ReportDigest(bool Whole, string Exact, string Upper)
 
         if (value.Length != Mark.Length + 1 + Length + Apart.Length + Length
             || !value.StartsWith(Mark, StringComparison.Ordinal)
-            || value[Mark.Length].ToString() is not (WholeKind or PartKind)
+            || value[Mark.Length].ToString() is not (WholeKind or PartKind or LegacyKind)
             || value.Substring(Mark.Length + 1 + Length, Apart.Length) != Apart)
         {
             return null;
@@ -53,7 +69,7 @@ internal sealed record ReportDigest(bool Whole, string Exact, string Upper)
         var upper = value[^Length..];
 
         return exact.Concat(upper).All(char.IsAsciiHexDigitLower)
-            ? new ReportDigest(value[Mark.Length].ToString() == WholeKind, exact, upper)
+            ? new ReportDigest(value[Mark.Length].ToString(), exact, upper)
             : null;
     }
 

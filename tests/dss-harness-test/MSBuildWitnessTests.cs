@@ -1550,17 +1550,67 @@ public sealed class MSBuildWitnessTests
         Assert.Equal(said, words);
         Assert.Equal(named, Regex.Replace(words, Of("_DssHarnessFiles"), ";$1").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 
-        // The words a digest is made of in place of their values: each option of where a report goes with its value joined.
+        // The words a digest is made of in place of their values: each option of where a report goes, or of a file the
+        // application reads, with its value joined, and each response file.
         foreach (var word in words.Split(' ', StringSplitOptions.RemoveEmptyEntries))
         {
             var name = DotnetTest.OptionName(word);
-            var kept = name is not null
-                && word.IndexOf(name, StringComparison.Ordinal) + name.Length < word.Length
-                && (name.Equals("results-directory", StringComparison.OrdinalIgnoreCase)
-                    || (name.StartsWith("report-", StringComparison.OrdinalIgnoreCase) && name.EndsWith("-filename", StringComparison.OrdinalIgnoreCase)));
+            var kept = word.StartsWith('@')
+                || (name is not null
+                    && word.IndexOf(name, StringComparison.Ordinal) + name.Length < word.Length
+                    && (name.Equals("results-directory", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("config-file", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("settings", StringComparison.OrdinalIgnoreCase)
+                        || (name.StartsWith("report-", StringComparison.OrdinalIgnoreCase) && name.EndsWith("-filename", StringComparison.OrdinalIgnoreCase))));
 
             Assert.True(kept == Regex.IsMatch(word, Of("_DssHarnessKept")), word);
         }
+    }
+
+    /// <summary>
+    /// A file what a test application is started with names - a response file, one that names in turn, a configuration
+    /// file - is said by the targets file by a digest of its path beside what it held, never by its path: the witness finds
+    /// it among the tree's files by that digest and reads it as it was, a response file one names in turn read from where
+    /// the application starts, and a cycle read once and no more. What asks for xUnit v3's report two files deep is said,
+    /// naming the file it is in.
+    /// </summary>
+    [Fact]
+    public void AFileTheArgumentsName_IsFoundByTheDigestOfItsPath_AndOneItNamesInTurnIsRead()
+    {
+        using var leg = new Leg();
+        var run = leg.Whole("run");
+        var outer = leg.Write("run/a.rsp", "--x\n@b.rsp\n");
+        var inner = leg.Write("run/b.rsp", "# @c.rsp\n--report-xunit-html\n");
+        var cycle = leg.Write("run/c.rsp", "@c.rsp\n--report-xunit-trx\n");
+        var config = leg.Write("run/cfg/x.json", """{ "commandLineOptions": { "report-xunit-trx": true } }""");
+        string[] arguments = ["test", MSBuildWitness.TestedArgument(leg.Project("App.slnx"), "test")];
+        var witness = leg.Beside("App.slnx");
+        var key = witness.Saying(new Dictionary<string, string?>(), [])[MSBuildWitness.DigestKey]!;
+        var (t, u) = (leg.Project("T"), leg.Project("U"));
+
+        string Digest(string file)
+            => $"{ReportDigest.Mark}{ReportDigest.WholeKind}{ReportDigest.Hash(key, file)}{ReportDigest.Apart}{ReportDigest.Hash(key, file.ToUpperInvariant())}";
+
+        leg.Lists(("T", true), ("U", true));
+        leg.Built(("T", "T.dll", true), ("U", "U.dll", true));
+        witness.BeginTests(arguments, ReportsAtOnce.Said, null);
+        leg.Says(
+            "T",
+            "T.dll",
+            leg.TestedIn,
+            platform: "true",
+            options: $"@{Digest(outer)} --config-file={Digest(config)}",
+            @base: run,
+            named: string.Join('|', Hashed(outer) + Digest(outer), Hashed(inner) + Digest(inner), Hashed(config) + Digest(config)));
+        leg.Says("U", "U.dll", leg.TestedIn, platform: "true", options: $"@{Digest(cycle)}", @base: run, named: Hashed(cycle) + Digest(cycle));
+
+        Assert.Equal(
+            [
+                ($"'--report-xunit-html' in '{inner}', which the TestingPlatformCommandLineArguments of '{t}' names", false),
+                ($"'--report-xunit-trx' in '{cycle}', which the TestingPlatformCommandLineArguments of '{u}' names", false),
+                ($"commandLineOptions/report-xunit-trx in '{config}', which the TestingPlatformCommandLineArguments of '{t}' names", false),
+            ],
+            witness.AskedAtOnce().SelectMany(record => record.Asked).OrderBy(one => one.Asked, StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -1584,13 +1634,14 @@ public sealed class MSBuildWitnessTests
                 ((string?)null, "Said  = %(Identity)"),
                 (
                     "$([System.Text.RegularExpressions.Regex]::IsMatch('%(Identity)', '$(_DssHarnessKept)'))",
-                    "Option  = $([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^([^=:]*[=:]).*$', '$1')) | "
-                        + "Value  = $([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^[^=:]*[=:]', ''))"),
+                    "Option  = $([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^(@|[^=:]*[=:]).*$', '$1')) | "
+                        + "Value  = $([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^(@|[^=:]*[=:])', ''))"),
                 ("'%(_DssHarnessWord.Option)' != ''", "Said  = %(Option)_"),
                 (
                     "'%(_DssHarnessWord.Option)' != '' and '%(_DssHarnessWord.Value)' != '' and '$(_DssHarnessDigests)' == 'true'",
                     "Form $([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)')) = $([MSBuild]::NormalizeDirectory('$(_DssHarnessBase)', '%(Value)')) | "
-                        + "Form !$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)')) = $([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '%(Value)')) | "
+                        + "Form $([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessFileOption)')) = $([MSBuild]::NormalizePath('$(_DssHarnessBase)', '%(Value)')) | "
+                        + "Form !$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)')) and !$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessFileOption)')) = $([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '%(Value)')) | "
                         + "Kind $([System.IO.Path]::IsPathFullyQualified('%(Value)')) = w | "
                         + "Kind !$([System.IO.Path]::IsPathFullyQualified('%(Value)')) = r"),
                 (

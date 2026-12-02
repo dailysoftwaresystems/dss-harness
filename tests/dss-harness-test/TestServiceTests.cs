@@ -2430,8 +2430,11 @@ public sealed partial class TestServiceTests
 
         Assert.Equal("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", exact);
         Assert.Equal(ReportDigest.Hash("", "kABC"), upper);
-        Assert.Equal(new ReportDigest(true, exact, upper), ReportDigest.Of($"#w{exact}.{upper}"));
-        Assert.Equal(new ReportDigest(false, exact, upper), ReportDigest.Of($"#r{exact}.{upper}"));
+        Assert.Equal((true, false), (ReportDigest.Of($"#w{exact}.{upper}")!.Whole, ReportDigest.Of($"#w{exact}.{upper}")!.Legacy));
+        Assert.Equal(new ReportDigest(ReportDigest.WholeKind, exact, upper), ReportDigest.Of($"#w{exact}.{upper}"));
+        Assert.Equal(new ReportDigest(ReportDigest.PartKind, exact, upper), ReportDigest.Of($"#r{exact}.{upper}"));
+        Assert.Equal(new ReportDigest(ReportDigest.LegacyKind, exact, upper), ReportDigest.Of($"#l{exact}.{upper}"));
+        Assert.Equal((true, true), (ReportDigest.Of($"#l{exact}.{upper}")!.Whole, ReportDigest.Of($"#l{exact}.{upper}")!.Legacy));
         Assert.Null(ReportDigest.Of($"#x{exact}.{upper}"));
         Assert.Null(ReportDigest.Of($"#r{exact}.{upper.ToUpperInvariant()}"));
         Assert.Null(ReportDigest.Of($"#r{exact}{upper}"));
