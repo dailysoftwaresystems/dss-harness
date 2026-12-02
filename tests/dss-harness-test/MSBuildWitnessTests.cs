@@ -1581,7 +1581,7 @@ public sealed class MSBuildWitnessTests
 
         Assert.Equal(
             [
-                (null, "Said  = %(Identity)"),
+                ((string?)null, "Said  = %(Identity)"),
                 (
                     "$([System.Text.RegularExpressions.Regex]::IsMatch('%(Identity)', '$(_DssHarnessKept)'))",
                     "Option  = $([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^([^=:]*[=:]).*$', '$1')) | "

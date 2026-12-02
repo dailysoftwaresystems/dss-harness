@@ -2464,6 +2464,8 @@ public sealed partial class TestServiceTests
         HandedApplication Application(string application, string? directory, params string[] words)
             => new(application, directory, temp.Path, [($"the TestingPlatformCommandLineArguments of '{Path.GetFileName(application)}'", [.. words.Select(word => new AskedArgument(word, null, Own: false))])], digests);
 
+        static (string?, string?) Verdict(string? unproved, string? note) => (unproved, note);
+
         (string?, string?) Judged(IReadOnlyList<HandedApplication> run, IReadOnlyList<string> found, StringComparer paths, params string[] said)
             => DotnetTest.OneReportFileHanded([run], file => found.Contains(file, paths), found, said, paths);
 
@@ -2472,36 +2474,36 @@ public sealed partial class TestServiceTests
         var left = $"its 2 test applications each wrote their report to one file, as {by} name it, over the one before it: one of them is left there. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}";
 
         // Under the directory the process gave them, and under the one their projects give, said as a digest.
-        Assert.Equal((lost, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/./r.trx"))], [read], StringComparer.Ordinal));
-        Assert.Equal((lost, null), Judged([Application(a, null, Under("results"), Name("sub/r.trx")), Application(b, null, Under("./results/"), Name("sub/r.trx"))], [read], StringComparer.Ordinal));
+        Assert.Equal(Verdict(lost, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/./r.trx"))], [read], StringComparer.Ordinal));
+        Assert.Equal(Verdict(lost, null), Judged([Application(a, null, Under("results"), Name("sub/r.trx")), Application(b, null, Under("./results/"), Name("sub/r.trx"))], [read], StringComparer.Ordinal));
 
         // Two files, one read: nothing; alike and read by nothing: said without its name.
-        Assert.Equal((null, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/q.trx"))], [read], StringComparer.Ordinal));
-        Assert.Equal((null, left), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [], StringComparer.Ordinal));
-        Assert.Equal((null, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/q.trx"))], [], StringComparer.Ordinal));
+        Assert.Equal(Verdict(null, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/q.trx"))], [read], StringComparer.Ordinal));
+        Assert.Equal(Verdict(null, left), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [], StringComparer.Ordinal));
+        Assert.Equal(Verdict(null, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/q.trx"))], [], StringComparer.Ordinal));
 
         // In any case where the file system compares names so, and in its own case where it does not.
         var other = Path.Combine(results, "Sub", "R.trx");
 
         Assert.Equal(
-            (lost.Replace(read, other, StringComparison.Ordinal), null),
+            Verdict(lost.Replace(read, other, StringComparison.Ordinal), null),
             Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [other], StringComparer.OrdinalIgnoreCase));
-        Assert.Equal((null, left), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [other], StringComparer.Ordinal));
+        Assert.Equal(Verdict(null, left), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [other], StringComparer.Ordinal));
 
         // A value the targets file did not say.
         var unknown = $"2 test applications were each given one file for a report by {by}, whose value the targets file did not say, as an "
             + $"MSBuild older than {MSBuildWitness.DigestsSince} makes no digest of one, so nothing says whether they wrote one file";
 
         Assert.Equal(
-            ($"{unknown}, and the leg's results may hold one application's report of it alone; {DotnetTest.OwnReportFiles}", null),
+            Verdict($"{unknown}, and the leg's results may hold one application's report of it alone; {DotnetTest.OwnReportFiles}", null),
             Judged([Application(a, results, "--report-trx-filename=_"), Application(b, results, "--report-trx-filename", "_")], [read], StringComparer.Ordinal));
         Assert.Equal(
-            (null, $"its {unknown}. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"),
+            Verdict(null, $"its {unknown}. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"),
             Judged([Application(a, results, "--report-trx-filename=_"), Application(b, results, "--report-trx-filename", "_")], [], StringComparer.Ordinal));
 
         // A file a note before the run named.
         Assert.Equal(
-            (null, null),
+            Verdict(null, null),
             Judged([Application(a, results, "--report-trx-filename", "sub/r.trx"), Application(b, results, "--report-trx-filename=sub/r.trx")], [], StringComparer.Ordinal, read));
     }
 
