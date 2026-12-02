@@ -5198,8 +5198,10 @@ session's start. A visit an update ended waits on
 nothing and is counted ended by the engine and the status alike, by the engine's own rule of what is left
 (`FlowInstance.IsLeft`, over `FlowInstance.IsStoppedForAnUpdate`; read by `Unended` and by `FlowStatus.IsLeft`), where one
 a pause or a stop stopped is left, to run again at the resume. Every instance of the group is of one kind, and the step
-its kind names runs in the place of the one `whenAddScope` names - under its name, with its dependencies and its `when` (`FlowCoordinator.DrawWorkItemPlace`) - the
-other two alternatives skipped in its instance, saying why; a read of the add step (`{add.latest}`) or a resume of it
+its kind names runs in the place of the one `whenAddScope` names - under its name, with its dependencies and its `when` (`FlowCoordinator.DrawWorkItemPlace`) - every
+other alternative but the add step skipped in its instance, saying why. The place is drawn once: a resume that reads the
+carrier's record back under the add step's name holds the place drawn and runs nothing of it again
+(`FlowCoordinator.Create`). A read of the add step (`{add.latest}`) or a resume of it
 follows whichever ran (`FlowCoordinator.EndedDoneLastOf`, which `<step>.latest` reads for every step that goes on with
 another's work: the newest answer among the step and every visit whose `resume`, resolved in its own scope or one
 around it as its conversation is, reaches it, directly or through another step that does - wherever that step is

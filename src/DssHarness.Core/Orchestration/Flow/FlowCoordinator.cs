@@ -7138,14 +7138,10 @@ public sealed class FlowCoordinator
         }
 
         // The place is drawn: the carrier runs in the add step's name - the add step's own visit, by the graph's
-        // reckoning, whatever declaration carries it - and the two alternatives beside it are Skipped under their own
-        // names, saying why. The add step itself, where another carries the instance, is said by the one that runs in
-        // its place, and no record of its own is made.
-        foreach (var name in three.All.Select(step => step.Name))
-        {
-            _ = scope.Instantiated.Add(name);
-        }
-
+        // reckoning, whatever declaration carries it - and every alternative beside it but the add step is Skipped under
+        // its own name, saying why. The add step itself, where another carries the instance, is said by the one that runs
+        // in its place, and no record of its own is made: the carrier marks both names drawn (Create), so the place is
+        // drawn once.
         var drawn = Draw(carrier, FlowInstanceState.NotStarted);
         MarkCarriedBy(scope, drawn);
 
@@ -14844,8 +14840,12 @@ public sealed class FlowCoordinator
 
         if (member)
         {
+            // A member that runs in another step's place - a work item's carrier, under the add step's name - stands for
+            // its own declaration too, whether the schedule draws it or a resume reads its record back: the place it
+            // holds is drawn once, and a resume never runs its carrier again for want of a record under its own name.
             scope.Members[name] = instance;
             scope.Instantiated.Add(name);
+            scope.Instantiated.Add(declaration.Name);
         }
         else
         {

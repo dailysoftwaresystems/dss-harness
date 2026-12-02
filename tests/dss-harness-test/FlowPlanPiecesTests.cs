@@ -12,8 +12,8 @@ namespace DssHarness.Tests;
 /// one more work item of the round, a waiting instance given the piece's item in the place of its own or withdrawn
 /// before it began, one under way brought to rest with the handoff turn's bound and record and visited again in its
 /// place with its agent, one that has ended made again with new agents - the three alternatives at one place of the
-/// work-item group, the one that carries the instance running under the add step's name and the other two skipped
-/// with the reason, and the pieces a round that has not opened waits for joining at the check that opens it, over that
+/// work-item group, the one that carries the instance running under the add step's name and every other but the add
+/// step skipped with the reason, the place drawn once though a resume comes between, and the pieces a round that has not opened waits for joining at the check that opens it, over that
 /// round's own items and the owed ones as one list. All over fake step runners and the run's real records in a
 /// directory of their own.
 /// </summary>
@@ -3176,9 +3176,13 @@ public sealed class FlowPlanPiecesTests
             var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
 
             // The session that takes the run up ends the redo, which writes its record again, and then takes back both
-            // items: each is visited again, in the order they were made.
+            // items: each is visited again, in the order they were made. The redo's build, which its rebuild carried under
+            // the build's name, is never run again for the resume: answering its probe asks for its drop alone.
             _ = await GoAsync(resumed, counting, "rounds.items[3].probe", 1);
-            await AmendAsync(resumed, counting, "leave both out", 6);
+
+            // The update and its check; the two takes-back, each in its add step's name: the one of the item at its probe
+            // works in that item's agent, which passes to it with no step asked, and the one of the item over makes its own.
+            await AmendAsync(resumed, counting, "leave both out", 5);
             Assert.StartsWith("removed|the two item is taken back|the work item was carried by 'rounds.items[1]'; ", AskedBy(resumed, "rounds.items[4].probe"), StringComparison.Ordinal);
             Assert.StartsWith("removed|the added item is taken back|the work item was carried by 'rounds.items[3]'; ", AskedBy(resumed, "rounds.items[5].probe"), StringComparison.Ordinal);
             _ = await GoAsync(resumed, counting, "rounds.items[4].probe", 1);
@@ -3206,6 +3210,21 @@ public sealed class FlowPlanPiecesTests
         Assert.NotEqual(MadeIn("rounds.items[0]"), MadeIn("rounds.items[2]"));
         Assert.Equal(("rounds.items[0]", "rounds.items[2]"), (counted.OwnerOf(MadeIn("rounds.items[0]")!), counted.OwnerOf(MadeIn("rounds.items[2]")!)));
 
+        // The redo's place was drawn once, though a resume came between: its rebuild ran in the build's name, once, and
+        // the withdraw beside it was skipped once.
+        Assert.Equal(
+            [
+                ("rounds.items[3].build", "rounds.items.rebuild", 1),
+                ("rounds.items[3].drop", "rounds.items.drop", 1),
+                ("rounds.items[3].make", "rounds.items.make", 1),
+                ("rounds.items[3].probe", "rounds.items.probe", 1),
+                ("rounds.items[3].withdraw", "rounds.items.withdraw", 1),
+            ],
+            flow.Steps
+                .Where(step => step.Instance.StartsWith("rounds.items[3].", StringComparison.Ordinal))
+                .OrderBy(step => step.Instance, StringComparer.Ordinal)
+                .Select(step => (step.Instance, step.Step, step.Visit)));
+
         // The help and the architecture say it where they say how the pieces are placed.
         Assert.Contains(
             "an added piece makes one more work item of the work-item group, though one whose work is over is named alike - named as one that waits or is at "
@@ -3227,6 +3246,15 @@ public sealed class FlowPlanPiecesTests
             "What its name never says is which work item an instance carries: a flow need not check its pieces, so work a piece adds may be named as an item "
                 + "whose work is over. Its record says it (`FlowStepRecord.CarriesOn`), settled once and changed by none after. The first piece it is given "
                 + "settles it (`FlowCoordinator.Give`, the one owner of what a piece makes of an instance):",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "under its name, every other alternative but the add step skipped saying why, and that place is drawn once, a resume running nothing of it again;",
+            Prose.Words(DssHarness.Core.Help.HelpTopics.Render("orchestrators")),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "every other alternative but the add step skipped in its instance, saying why. The place is drawn once: a resume that reads the carrier's record back "
+                + "under the add step's name holds the place drawn and runs nothing of it again (`FlowCoordinator.Create`).",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
@@ -3394,10 +3422,11 @@ public sealed class FlowPlanPiecesTests
             // The pause asks the runner for nothing: nothing runs before it is answered.
             _ = await counting.EndedAsync(coordinator, 0);
 
-            // The first item is done differently, and fails at that; the other ends, and so the group fails and asks.
+            // The first item is done differently, and fails at that; the other ends, and so the group fails and asks. The
+            // other's drop is never asked: once a member failed and the group took it, nothing more of the group starts.
             _ = await GoAsync(coordinator, counting, "ask", 7);
             await AmendAsync(coordinator, counting, "do the one item differently", 3);
-            _ = await GoAsync(coordinator, counting, "rounds.items[1].probe", 1);
+            _ = await GoAsync(coordinator, counting, "rounds.items[1].probe", 0);
 
             Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(asked => asked.Instance == "rounds.items").Id, "retry", null, out var refused), refused);
 
