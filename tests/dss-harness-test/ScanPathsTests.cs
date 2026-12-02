@@ -182,7 +182,8 @@ public sealed class ScanPathsTests
     /// newest name: however many of its names could end a value, and however long the runs of names before them that a
     /// value may stand behind - a C++ separator behind a namespace written again and again, a JavaScript chain that goes on
     /// past a name of <c>path</c> through its <c>posix</c> again and again, a Dart one past <c>package:path</c>'s through
-    /// its <c>context</c>, and a Python one whose every name ends the dotted name of a value. The whole file is read so, its
+    /// its <c>context</c>, and a Python one whose every name ends the dotted name of a value. Each chain is joined to a text,
+    /// as a path is read only from one, so its every name that could end a value is asked. The whole file is read so, its
     /// calls and references too: each C++ name of the chain qualified by the scopes before it, and a Dart chain's members
     /// never asked for a declaration's type.
     /// </summary>
@@ -194,8 +195,8 @@ public sealed class ScanPathsTests
     /// <param name="tail">What it ends with.</param>
     [Theory]
     [InlineData("src/a.cpp", "use(std::string(\"a\") + std::experimental::filesystem", "::v1", "::path", "", "::preferred_separator + \"b.json\");")]
-    [InlineData("src/a.mjs", "return path", ".posix", ".join", ".posix.sep", ";")]
-    [InlineData("src/a.dart", "final made = p", ".context", ".join", ".context.separator", ";")]
+    [InlineData("src/a.mjs", "return 'a' + path", ".posix", ".join", ".posix.sep", " + 'b.json';")]
+    [InlineData("src/a.dart", "final made = 'a' + p", ".context", ".join", ".context.separator", " + 'b.json';")]
     [InlineData("src/a.py", "return 'a' + os", "", "", ".path", "")]
     public void AChainOfNames_IsReadInStepsLinearInItsLength(string path, string head, string before, string middle, string after, string tail)
         => LinearWork.Holds(count => () => Read(path, head + Times(before, count) + middle + Times(after, count) + tail), 200, path);
