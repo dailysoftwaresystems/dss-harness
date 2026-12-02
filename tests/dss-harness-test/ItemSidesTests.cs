@@ -347,6 +347,27 @@ public sealed class ItemSidesTests
     }
 
     /// <summary>
+    /// A commit's entry that can be run is one that can be run only where the platform keeps the bit with a file: on
+    /// Windows, which keeps none, the base's side of it is a file as any other, and no change of mode is told of the
+    /// agent's edit of it, though git names the entry one that runs.
+    /// </summary>
+    [Fact]
+    public async Task ACommitThatNamesAFileRunnable_IsToldSo_OnlyWhereThePlatformKeepsTheBit()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        await kit.GitAsync(kit.Main, "update-index", "--chmod=+x", "run.sh");
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-m", "one that runs");
+        OrchestrationKit.Write(await items.AgentAsync(ItemSteps.One, "a1"), "run.sh", "echo two\n");
+
+        var changes = await items.ChangesAsync(ItemSteps.One, sides: true);
+        var said = kit.Harness.FilePermissions.KeepsExecutable ? "run" : "file";
+
+        Assert.Equal([("run.sh", $"{said} echo one\n", $"{said} echo two\n", (string?)null)], await SidesAsync(items, ItemSteps.One));
+        Assert.DoesNotContain(changes.Files, file => file.Kind == FlowOwnFile.Mode);
+    }
+
+    /// <summary>
     /// However many files both trees changed, telling an agent's change of them and asking for its sides start the same git
     /// processes as for one, none of them a merge, and add no object to the repository - the same where git cannot check
     /// one of them out, which costs none of the others its sides.
@@ -968,6 +989,55 @@ public sealed class ItemSidesTests
             "it is reached through a symbolic link or junction in the agent's worktree",
             Assert.Single(changes.Doubts, doubt => doubt.Path == "docs/x.md").Why,
             StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A link the agent's worktree reaches through a link above it is no side either: nothing of it is read, not even that
+    /// it is a link, and it is a doubt at the link above, as a file there is.
+    /// </summary>
+    [Fact]
+    public async Task ALinkReachedThroughALinkAboveIt_GivesNoSides_AndIsADoubt()
+    {
+        using var temp = new TempDirectory();
+        var (_, items) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        Directory.Move(Path.Combine(mine, "docs"), Path.Combine(mine, "moved"));
+        TestLinks.OrSkip(() =>
+        {
+            File.Delete(Path.Combine(mine, "moved", "x.md"));
+            File.CreateSymbolicLink(Path.Combine(mine, "moved", "x.md"), Path.Combine("..", "a.txt"));
+            Directory.CreateSymbolicLink(Path.Combine(mine, "docs"), "moved");
+        });
+
+        var changes = await items.ChangesAsync(ItemSteps.One, sides: true);
+
+        Assert.DoesNotContain(changes.Sides, sides => sides.Path == "docs/x.md");
+        Assert.StartsWith(
+            "it is reached through a symbolic link or junction in the agent's worktree",
+            Assert.Single(changes.Doubts, doubt => doubt.Path == "docs/x.md").Why,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A link the agent put where a file was is nobody's known change where the main tree moved there too, whatever each
+    /// made of it: nothing compares a link with a file, not even where the link's target is the very text the file held.
+    /// </summary>
+    [Fact]
+    public async Task ALinkPutWhereAFileHeldItsTarget_BesideTheMainTreesOwnChange_IsNobodysToBlame()
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        OrchestrationKit.Write(kit.Main, "same.txt", "docs/x.md");
+        await kit.Harness.CommitAllAsync(kit.Main, "a file holding a link's target", Token);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        File.Delete(Path.Combine(mine, "same.txt"));
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(Path.Combine(mine, "same.txt"), Path.Combine("docs", "x.md")));
+        OrchestrationKit.Write(kit.Main, "same.txt", "docs/x.md\n");
+
+        var changes = await items.ChangesAsync(ItemSteps.One, sides: true);
+
+        Assert.Equal([("same.txt", "file docs/x.md", "link docs/x.md", (string?)null)], await SidesAsync(items, ItemSteps.One));
+        Assert.False(Assert.Single(changes.Sides).OwnerKnown);
     }
 
     /// <summary>

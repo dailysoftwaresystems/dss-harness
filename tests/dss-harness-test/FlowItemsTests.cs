@@ -624,6 +624,46 @@ public sealed class FlowItemsTests
             new("phase+2") { InPlaceOf = "phase" }, new("phase+2.items")));
 
         Assert.Equal((true, "phase.items+2[0]"), (places.ItemsBefore("phase+2.items").Told, Assert.Single(places.ItemsBefore("phase+2.items").Ids)));
+
+        // A visit the engine says took no place stands as any other does: its own place is no place taken, so what opens after
+        // it is told to take the place of it and of the one that stood before it alike.
+        var ownPlace = new FlowPlaces(Found(
+            new("phase"), new("phase.items"), new("phase.items[0]"), new("phase.items+2") { InPlaceOf = "phase.items" }, new("phase.items+3") { InPlaceOf = "phase.items+3" },
+            new("phase+2") { InPlaceOf = "phase" }));
+
+        Assert.Equal(["phase.items+2", "phase.items+3"], ownPlace.ItemsBefore("phase+2.items").Ids);
+    }
+
+    /// <summary>
+    /// Where the items of one visit carry on those of the visit whose place it took, and an item of a visit after that may
+    /// be any of them, every instance is the item that first carried it: the second visit's instances are joined under the
+    /// first's, which are joined anew under the one made before them all, and a chain two joins long is followed to its end.
+    /// </summary>
+    [Fact]
+    public void AnItemCarriedOnThroughTwoVisits_IsOfTheItemThatFirstCarriedIt()
+    {
+        var items = FlowItems.Of(Flow(
+        [
+            Loop("phase"),
+            Loop("phase.items"),
+            Of("phase.items[0]", Item("one", "1")),
+            Worked("phase.items[0]"),
+            Of("phase.items[1]", Item("two", "2")),
+            Worked("phase.items[1]"),
+            Loop("phase.items+2") with { InPlaceOf = "phase.items" },
+            Of("phase.items+2[0]", Item("two", "2")) with { CarriesOn = "phase.items[1]" },
+            Worked("phase.items+2[0]"),
+            Of("phase.items+2[1]", Item("one", "1")) with { CarriesOn = "phase.items[0]" },
+            Worked("phase.items+2[1]"),
+            Loop("phase+2") with { InPlaceOf = "phase" },
+            Loop("phase+2.items"),
+            Of("phase+2.items[0]", Item("three", "3")),
+            Worked("phase+2.items[0]"),
+        ]));
+        string[] carried = ["phase.items+2[0]", "phase.items+2[1]", "phase+2.items[0]"];
+
+        Assert.Equal(["phase.items[0]", "phase.items[0]", "phase.items[0]"], carried.Select(instance => items.ItemOf(instance)));
+        Assert.All(carried, instance => Assert.Null(items.OwnerNamed(instance)));
     }
 
     /// <summary>

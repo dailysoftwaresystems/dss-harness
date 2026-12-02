@@ -426,15 +426,15 @@ public sealed class CodebaseGraphChangesTests
             },
         });
 
+        CodeFileSides[] Sides(string other = "one\ntwo\nTHREE\n")
+            =>
+            [
+                new CodeFileSides("gen/large.txt", new CodeFileSide.Blob(large), Held(kept, "ONE\ntwo\nthree\n")) { Other = Held(kept, other) },
+                new CodeFileSides("gen/small.txt", new CodeFileSide.Blob(small), Held(kept, "UN\ndeux\ntrois\n")) { Other = Held(kept, "un\ndeux\nTROIS\n") },
+            ];
+
         async Task<IEnumerable<(string, bool)>> MayBeOthersAsync(string other = "one\ntwo\nTHREE\n")
-            => (await tree.Service.CompareAsync(
-                tree.Request(),
-                [
-                    new CodeFileSides("gen/large.txt", new CodeFileSide.Blob(large), Held(kept, "ONE\ntwo\nthree\n")) { Other = Held(kept, other) },
-                    new CodeFileSides("gen/small.txt", new CodeFileSide.Blob(small), Held(kept, "UN\ndeux\ntrois\n")) { Other = Held(kept, "un\ndeux\nTROIS\n") },
-                ],
-                reach: false,
-                _token)).Files.Select(file => (file.Path, file.OwnMayBeOthers));
+            => (await tree.Service.CompareAsync(tree.Request(), Sides(other), reach: false, _token)).Files.Select(file => (file.Path, file.OwnMayBeOthers));
 
         Assert.Equal([("gen/large.txt", false), ("gen/small.txt", false)], await MayBeOthersAsync());
         Assert.Equal([small], together);
@@ -443,6 +443,11 @@ public sealed class CodebaseGraphChangesTests
         fails = true;
 
         Assert.Equal([("gen/large.txt", true), ("gen/small.txt", false)], await MayBeOthersAsync());
+
+        // What could not be read is said of the side it is, with why: the file alone is not compared, and no other with it.
+        Assert.Equal(
+            [("gen/large.txt", "as it was before the change, its blob could not be read: git is gone"), ("gen/small.txt", (string?)null)],
+            (await tree.Service.CompareAsync(tree.Request(), Sides(), reach: false, _token)).Files.Select(file => (file.Path, file.Uncompared)));
 
         // What could not be read was no file of no line, as the other is.
         Assert.Equal([("gen/large.txt", true), ("gen/small.txt", false)], await MayBeOthersAsync(string.Empty));

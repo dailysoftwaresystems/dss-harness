@@ -3841,10 +3841,9 @@ public sealed class FlowCoordinator
 
     /// <summary>
     /// The instance of the work-item group that carries the work item named <paramref name="name"/>: the newest item
-    /// scope of the work-item group, over every round, whose item has that name - never <paramref name="but"/>; null where
-    /// none does.
+    /// scope of the work-item group, over every round, whose item has that name; null where none does.
     /// </summary>
-    private Scope? ItemInstanceNamed(string name, Scope? but = null)
+    private Scope? ItemInstanceNamed(string name)
     {
         if (_definition.Amend is not { } amend)
         {
@@ -3855,7 +3854,7 @@ public sealed class FlowCoordinator
 
         foreach (var round in _created.Where(group => group.Step.IsGroup && group.Path == groupPath).Reverse())
         {
-            if (round.Children.LastOrDefault(item => !ReferenceEquals(item, but) && string.Equals(ItemNameOf(item), name, StringComparison.Ordinal)) is { } found)
+            if (round.Children.LastOrDefault(item => string.Equals(ItemNameOf(item), name, StringComparison.Ordinal)) is { } found)
             {
                 return found;
             }
@@ -7317,7 +7316,7 @@ public sealed class FlowCoordinator
                     // piece's kind from its first record, which names the update, and the entry says where the piece
                     // was placed - it is owed no longer.
                     _ = joined.Add(owed.Piece.ItemName()!);
-                    Give(item, owed.Id, owed.Piece, owed.Piece.Kind, WorkTakenFrom([.. owing.Select(held => held.Piece)], ItemInstanceNamed(owed.Piece.ItemName()!, item)), made: true);
+                    Give(item, owed.Id, owed.Piece, owed.Piece.Kind, WorkTakenFrom([.. owing.Select(held => held.Piece)], ItemInstanceNamed(owed.Piece.ItemName()!)), made: true);
                 }
 
                 joining.Add((item, owing));

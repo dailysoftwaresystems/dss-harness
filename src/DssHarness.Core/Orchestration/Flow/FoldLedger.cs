@@ -314,7 +314,8 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
 
     /// <summary>
     /// Each commit <paramref name="ledger"/> holds that was made and took a fold of a step <paramref name="by"/> holds for,
-    /// oldest first - a staged set, or one git refused, names none.
+    /// oldest first. A staged set, or one git refused, names none: a commit entry names its commit exactly where it is
+    /// committed (<see cref="FlowCommitEntry.Problem"/>), which is all that is read here.
     /// </summary>
     /// <param name="ledger">The run's ledger; null where it holds none.</param>
     /// <param name="by">Whether a fold of that step's instance counts.</param>
@@ -324,7 +325,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
 
         var folds = (ledger?.Folds ?? []).Where(fold => by(fold.Instance)).Select(fold => fold.Id).ToHashSet(StringComparer.Ordinal);
 
-        return [.. (ledger?.Commits ?? []).Where(commit => commit.State == FlowCommitEntry.Committed && commit.Folds.Any(folds.Contains)).Select(commit => commit.Sha).OfType<string>()];
+        return [.. (ledger?.Commits ?? []).Where(commit => commit.Folds.Any(folds.Contains)).Select(commit => commit.Sha).OfType<string>()];
     }
 
     /// <summary>
