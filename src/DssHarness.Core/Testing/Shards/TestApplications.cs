@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
@@ -20,8 +21,10 @@ namespace DssHarness.Core.Testing.Shards;
 /// each test's id and class; a platform that takes no value there exits 5. xUnit v3 hands its own runner the command line
 /// that holds <c>-automated</c>, which lists as JSON too, by the same ids as long as it lists a theory's rows as the
 /// platform does (<c>-preEnumerateTheories</c>); it reads none of the platform's filters, so what they choose is told by
-/// the names the platform's plain listing shows. A file of arguments, named after <c>@</c>, takes any number of them, a
-/// line each.
+/// the names the platform's plain listing shows. xUnit v3's own listing ends on Linux (Ubuntu 24.04, .NET SDK 10.0.115)
+/// with the terminal's reset, <c>ESC [ 0 m</c>, on a line of its own - on Windows it goes through the console and reaches
+/// no pipe - so a listing is read as the one JSON value it begins with (<see cref="Read"/>). A file of arguments, named
+/// after <c>@</c>, takes any number of them, a line each.
 /// </para>
 /// <para>
 /// xUnit v3 takes the classes to run, or the methods, by name. Several of either run the tests of any, and beside any other
@@ -465,8 +468,12 @@ internal static class TestApplications
             : tests;
 
     /// <summary>
-    /// What <paramref name="json"/> lists, or null where it is no listing of the form <paramref name="tests"/> reads, and
-    /// then why (<see cref="Unread"/>): a listing is refused for what it is, never in silence.
+    /// What <paramref name="json"/> lists - the one JSON value it begins with, wherever that ends - or null where it is no
+    /// listing of the form <paramref name="tests"/> reads, and then why (<see cref="Unread"/>): a listing is refused for
+    /// what it is, never in silence. What the runner wrote after its listing may be nothing but whitespace and the sequences
+    /// that set a terminal back (<see cref="Beyond"/>): xUnit v3's own runner ends its listing on Linux with one,
+    /// <c>ESC [ 0 m</c>, which on Windows goes through the console and reaches the pipe as nothing. Anything else after a
+    /// listing is refused, and said.
     /// </summary>
     /// <param name="json">What a runner wrote, whole.</param>
     /// <param name="tests">The form its listing has.</param>
@@ -474,7 +481,20 @@ internal static class TestApplications
     {
         try
         {
-            using var document = JsonDocument.Parse(json, JsonDepth.Document);
+            var bytes = Encoding.UTF8.GetBytes(json);
+            var reader = new Utf8JsonReader(bytes, JsonDepth.Reader);
+
+            if (!reader.Read())
+            {
+                return (null, "is no JSON the reader takes: it said nothing");
+            }
+
+            using var document = JsonDocument.ParseValue(ref reader);
+
+            if (Beyond(bytes[(int)reader.BytesConsumed..]) is { } said)
+            {
+                return (null, $"is no JSON whole: after its listing it also says '{said}'");
+            }
 
             return tests(document.RootElement) is { } listed ? ([.. listed], null) : (null, "is no array of tests");
         }
@@ -482,6 +502,51 @@ internal static class TestApplications
         {
             return (null, Unread(json, ex));
         }
+    }
+
+    /// <summary>Where a terminal's control sequences begin.</summary>
+    private const byte Esc = 0x1b;
+
+    /// <summary>
+    /// What stands in <paramref name="rest"/> once its whitespace and its terminal control sequences are passed - those
+    /// that begin with <c>ESC [</c> and end in their one final byte, <c>@</c> to <c>~</c> - or null where nothing does.
+    /// </summary>
+    /// <param name="rest">What a runner wrote after its listing.</param>
+    private static string? Beyond(ReadOnlySpan<byte> rest)
+    {
+        var at = 0;
+
+        while (at < rest.Length)
+        {
+            if (rest[at] == Esc && at + 1 < rest.Length && rest[at + 1] == (byte)'[')
+            {
+                at += 2;
+
+                while (at < rest.Length && rest[at] is not (>= (byte)'@' and <= (byte)'~'))
+                {
+                    at++;
+                }
+
+                at++;
+            }
+            else if (char.IsWhiteSpace((char)rest[at]))
+            {
+                at++;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        if (at >= rest.Length)
+        {
+            return null;
+        }
+
+        var standing = Encoding.UTF8.GetString(rest[at..]).Trim();
+
+        return standing[..Math.Min(80, standing.Length)];
     }
 
     /// <summary>

@@ -880,10 +880,44 @@ public sealed class DotnetShardsTests : IDisposable
         var (more, added) = TestApplications.ReadXunit("[{\"ID\":\"1\",\"Class\":\"A\",\"Method\":\"B\",\"DisplayName\":\"A.B\"}]\nTotal: 1\n", "T.dll", null);
 
         Assert.Null(more);
-        Assert.Equal(
-            "is no JSON whole: its line 2 begins 'Total: 1', where the reader stopped ('T' is invalid after a single JSON value. Expected end of data. "
-            + "LineNumber: 1 | BytePositionInLine: 0)",
-            added);
+        Assert.Equal("is no JSON whole: after its listing it also says 'Total: 1'", added);
+    }
+
+    /// <summary>
+    /// xUnit v3's own runner ends its listing on Linux with a reset of the terminal, <c>ESC [ 0 m</c> on a line of its own,
+    /// which on Windows goes through the console and reaches the pipe as nothing. A listing is the one JSON value the runner
+    /// wrote: what follows may be whitespace and such sequences, and is none of it; anything else after a listing is refused,
+    /// and said. The capture is of the real listing on Linux (Ubuntu 24.04, .NET SDK 10.0.115, xUnit v3 4.0.2); without the
+    /// reader's rule it is refused on every system alike.
+    /// </summary>
+    [Fact]
+    public void A_listing_that_resets_the_terminal_after_itself_is_read_whole()
+    {
+        var capture = ShardFixtures.Text("xunit-v3", "list-4.0.2-linux.json");
+        string[] shown = ["First.Outer.Shallow", "First.Outer+Inner.Deep", "First.Quiet.Skipped", "First.Rows.Each", "Shared.Both.One", "Shared.Both.Two"];
+
+        // The capture is what it claims: the listing, then the reset on a line of its own.
+        Assert.EndsWith("]\n\u001b[0m\n", capture, StringComparison.Ordinal);
+
+        var (listed, unread) = TestApplications.ReadXunit(capture, "First.dll", null);
+
+        Assert.Null(unread);
+        Assert.Equal(shown, listed!.Select(test => test.Shown).ToArray());
+
+        var (sequences, none) = TestApplications.ReadXunit(capture.TrimEnd('\n') + "\u001b[K\u001b[1;31m  \n\n", "First.dll", null);
+
+        Assert.Null(none);
+        Assert.Equal(shown, sequences!.Select(test => test.Shown).ToArray());
+
+        var (still, said) = TestApplications.ReadXunit(capture + "Total: 6\n", "First.dll", null);
+
+        Assert.Null(still);
+        Assert.Equal("is no JSON whole: after its listing it also says 'Total: 6'", said);
+
+        var (halfway, then) = TestApplications.ReadXunit(capture.TrimEnd('\n') + "\u001b[0mTotal: 6\n", "First.dll", null);
+
+        Assert.Null(halfway);
+        Assert.Equal("is no JSON whole: after its listing it also says 'Total: 6'", then);
     }
 
     /// <summary>
