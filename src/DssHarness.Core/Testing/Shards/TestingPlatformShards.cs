@@ -52,6 +52,15 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     public string Reports => "*.trx";
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Read of the .NET SDK 11.0.100's own code (<c>ArtifactPostProcessingManager</c>) and of Microsoft.Testing.Extensions.TrxReport
+    /// 2.5.1's (<c>TrxArtifactPostProcessor</c>): where two or more applications left a report under the results directory,
+    /// <c>dotnet test</c> ends by merging them into <c>merged/merged-&lt;id&gt;.trx</c> there, unless it is given
+    /// <c>--no-artifact-post-processing</c>, and the applications' own stay. The 10.0.115 SDK has no such step.
+    /// </remarks>
+    public string? MergedReports => "merged";
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

@@ -44,7 +44,12 @@ internal static class ShardReports
     /// </param>
     /// <param name="sources">Names the source file of each test.</param>
     /// <param name="each">Told each test.</param>
-    public static string? Read(IFileSystem files, ShardRun run, string pattern, SourceFiles sources, Action<ReportedTest> each)
+    /// <param name="merged">
+    /// The folder under the run's results directory that holds a merge of its reports
+    /// (<see cref="ITestShardStrategy.MergedReports"/>), which repeats them and is read of none; <see langword="null"/>
+    /// where there is none.
+    /// </param>
+    public static string? Read(IFileSystem files, ShardRun run, string pattern, SourceFiles sources, Action<ReportedTest> each, string? merged = null)
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(run);
@@ -54,6 +59,9 @@ internal static class ShardReports
         string? unread = null;
         var read = 0;
 
+        // What its runner merged the reports into repeats every test among them: no report of a process's own.
+        string? merge = merged is null ? null : Path.GetFullPath(Path.Combine(run.Results, merged));
+
         void Named(ReportedTest test) => each(test.Source is { } source ? test with { Source = sources.Name(source) } : test);
 
         try
@@ -62,6 +70,7 @@ internal static class ShardReports
                 ? new[] { only }.Where(files.FileExists)
                 : files.EnumerateFiles(run.Results, recursive: true)
                     .Where(file => System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern, Path.GetFileName(file)))
+                    .Where(file => merge is null || !PathContainment.IsInsideOrSame(merge, file, StringComparison.Ordinal))
                     .Order(StringComparer.Ordinal);
 
             foreach (var report in reports)

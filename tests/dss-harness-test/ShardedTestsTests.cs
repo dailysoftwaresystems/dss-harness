@@ -882,6 +882,28 @@ public sealed class ShardedTestsTests
         Assert.True(File.Exists(Path.Combine(kit.Records, Leg, "results", "test", "whole", "report.json")));
     }
 
+    /// <summary>
+    /// What its runner merges a process's reports into repeats every test among them. Where the strategy names that
+    /// folder, no test is told twice, in a shard or in the whole command the shards are held to; where it names none, the
+    /// reader cannot tell a merge from the reports it repeats, and is told twice alike.
+    /// </summary>
+    /// <param name="named">Whether the strategy names the folder its runner merges into.</param>
+    /// <param name="told">How many tests the whole command's reports then tell, over three it ran.</param>
+    [Theory]
+    [InlineData(true, 3)]
+    [InlineData(false, 6)]
+    public async Task AMergeItsRunnerMakesOfItsReports_IsNoTestTwice(bool named, int told)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1))) { Merges = true };
+
+        kit.Strategy.MergedReports = named ? "merged" : null;
+
+        var result = await kit.RunAsync(new ShardSplit(3, null, Proves: true));
+
+        Assert.Equal((LegVerdict.Passed, new LegWhole(told, 4, "passed")), (result.Entry.Verdict, result.Entry.Shards!.Whole));
+        Assert.True(File.Exists(Path.Combine(kit.Records, Leg, "results", "test", "whole", "merged", "merged-report.xml")));
+    }
+
     /// <summary>What a red shard ran shows nothing of what they all do: the whole command is not run after one.</summary>
     [Fact]
     public async Task AfterARedShard_TheWholeCommandIsNotRun()
@@ -1543,6 +1565,12 @@ public sealed class ShardedTestsTests
         /// </summary>
         public string? JestSource { get; set; }
 
+        /// <summary>
+        /// Whether its runner also merges each process's report into <c>merged</c> under its results directory, as
+        /// <c>dotnet test</c> does where two or more applications left one (the 11.0.100 SDK): the merge repeats them.
+        /// </summary>
+        public bool Merges { get; set; }
+
         /// <summary>Why a pass of the leg's tests would prove nothing of its tree, as its build says; none where it would.</summary>
         public string? Unproved { get; set; }
 
@@ -1731,7 +1759,15 @@ public sealed class ShardedTestsTests
 
                 if (Written(written) is { } report)
                 {
-                    await File.WriteAllTextAsync(Path.Combine(results, JestSource is null ? "report.xml" : "report.json"), report, cancellationToken);
+                    var name = JestSource is null ? "report.xml" : "report.json";
+
+                    await File.WriteAllTextAsync(Path.Combine(results, name), report, cancellationToken);
+
+                    if (Merges)
+                    {
+                        Directory.CreateDirectory(Path.Combine(results, "merged"));
+                        await File.WriteAllTextAsync(Path.Combine(results, "merged", $"merged-{name}"), report, cancellationToken);
+                    }
                 }
 
                 return new ProcessResult(TimesOut(process) ? -1 : Exits(process), string.Empty, string.Empty, Takes(process), TimesOut(process));
@@ -1811,6 +1847,9 @@ public sealed class ShardedTestsTests
         public string Runner => "a runner of the test's own";
 
         public string Reports { get; set; } = "*.xml";
+
+        /// <summary>The folder under a run's results directory that holds its runner's merge of its reports; none where it makes none.</summary>
+        public string? MergedReports { get; set; }
 
         public string? Cannot { get; set; }
 

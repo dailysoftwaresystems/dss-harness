@@ -556,7 +556,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
         var process = await ProcessAsync(leg, run, start, cancellationToken).ConfigureAwait(false);
         var whole = new Dictionary<Told, int>();
-        var unread = ShardReports.Read(_fileSystem, run, leg.Strategy.Reports, new SourceFiles(_fileSystem, leg.Tests.Start), test => Add(whole, leg, listing, test));
+        var unread = ShardReports.Read(_fileSystem, run, leg.Strategy.Reports, new SourceFiles(_fileSystem, leg.Tests.Start), test => Add(whole, leg, listing, test), leg.Strategy.MergedReports);
         var missed = More(whole, shards);
         var added = More(shards, whole);
         var tests = listing.Units.Sum(unit => unit.Tests.Count);
@@ -778,7 +778,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                     // units being what its list says - it was dealt nothing and holds nothing to be dealt.
                     undealt[test.Full] = null;
                 }
-            });
+            }, leg.Strategy.MergedReports);
 
             if (problem is null && named && !ran)
             {

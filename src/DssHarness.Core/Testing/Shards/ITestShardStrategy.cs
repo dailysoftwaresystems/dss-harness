@@ -65,9 +65,18 @@ public interface ITestShardStrategy
 
     /// <summary>
     /// The files of a run's results directory its report is in, by pattern - every one of them, where it says none: each
-    /// holds tests it reported. Not asked of a run that says which one file its report is (<see cref="ShardRun.Report"/>).
+    /// holds tests it reported, save what <see cref="MergedReports"/> names. Not asked of a run that says which one file
+    /// its report is (<see cref="ShardRun.Report"/>).
     /// </summary>
     string Reports => "*";
+
+    /// <summary>
+    /// The folder under a run's results directory that holds a merge of its reports, which its runner made of what its
+    /// applications each wrote and which repeats every test among them: no report of a process's own, of which none is
+    /// read, so each test is told once. Read against the results directory; <see langword="null"/> where its runner makes
+    /// none.
+    /// </summary>
+    string? MergedReports => null;
 
     /// <summary>
     /// The code its runner ends with where it found no test to run and nothing else went wrong, whatever it is given;

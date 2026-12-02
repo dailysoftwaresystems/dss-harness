@@ -11477,7 +11477,11 @@ cannot go on - a program that does not start, the run stopped - stops the others
 **What it comes to.** A shard passes where its processes do and its reports hold every test it was dealt, as often as
 it was listed, and no other: one that crashed, ended early or chose fewer is red whatever it exited, every unit it did
 not report whole named, and so is one that reports a test another shard was dealt, or that was never listed
-(`UndealtTest`), however often the listing named those it was. Only what its machine took of it is held to its reports.
+(`UndealtTest`), however often the listing named those it was. Its reports are the files of its results directory its
+strategy names (`ITestShardStrategy.Reports`), and what its runner merged them into is none (`MergedReports`): `dotnet test`
+on the 11.0.100 SDK merges two or more applications' reports into `merged/` under the results directory, which repeats every
+test among them, so each is read once, of the file its own process wrote. Only what its machine took of it is held to its
+reports.
 One whose reports say none of its tests ran (`ReportedTest.Ran`) is asked for no match of the success pattern, where
 another process of the leg matched it or `--shard` runs it alone: VSTest prints no `Passed!` over a class whose tests
 are all skipped, and ctest counts a disabled test as none - so each ctest is given `--no-tests=ignore` last, and a test

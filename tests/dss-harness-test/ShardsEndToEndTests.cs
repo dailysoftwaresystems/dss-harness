@@ -6,6 +6,7 @@ using DssHarness.Core.Projects;
 using DssHarness.Core.Results;
 using DssHarness.Core.SetUps;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
@@ -470,9 +471,34 @@ public sealed partial class ShardsEndToEndTests
 
         return (
             leg,
-            ReportedIn(Directory.EnumerateFiles(results, reports, SearchOption.AllDirectories)),
+            ReportedUnder(temp.Path, results, reports),
             leg.TryGetProperty("testCount", out var count) ? count.GetInt32() : null,
             tested.StandardError);
+    }
+
+    /// <summary>
+    /// Every test the <paramref name="reports"/> under <paramref name="results"/> hold, each as often as they do, in order,
+    /// read as the harness reads a shard's (<see cref="ShardReports.Read"/>): what <c>dotnet test</c> merges the
+    /// applications' reports into repeats them and is read of none - no other runner of these rows makes one. That a file
+    /// was loaded is none.
+    /// </summary>
+    private static IReadOnlyList<string> ReportedUnder(string start, string results, string reports)
+    {
+        var files = new HarnessFactory().FileSystem;
+        var reported = new List<ReportedTest>();
+
+        var problem = ShardReports.Read(
+            files,
+            new ShardRun(new TestCommand("dotnet", [], new Dictionary<string, string>()), results),
+            reports,
+            new SourceFiles(files, start),
+            reported.Add,
+            new TestingPlatformShards().MergedReports);
+
+        // Where no shard ran no report was written, so none names a test; a report that could not be read whole is not passed over.
+        Assert.True(problem is null or "it wrote no report of the tests it ran", problem);
+
+        return [.. reported.Where(test => !test.Loaded).Select(test => test.Full).Order(StringComparer.Ordinal)];
     }
 
     /// <summary>Every test <paramref name="reports"/> hold, each as often as they do, in order; that a file was loaded is none.</summary>

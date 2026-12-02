@@ -25,6 +25,34 @@ public sealed class ShardReportsTests : IDisposable
         Assert.Equal(["first", "second"], tests);
     }
 
+    /// <summary>
+    /// What its runner merged the reports into repeats every test among them: named by the strategy, the folder is read of
+    /// none, and a folder of a like name is read all the same; named by none, the reader cannot tell a merge from the
+    /// reports it repeats.
+    /// </summary>
+    [Fact]
+    public void AMergeOfTheReports_IsReadOfNone()
+    {
+        Write("results/b.xml", "second");
+        Write("results/a/z.xml", "first");
+        Write("results/merged/merged-1.xml", "first");
+        Write("results/merged/merged-2.xml", "second");
+        Write("results/mergedly/c.xml", "near");
+
+        var merged = new List<string>();
+
+        Assert.Null(ShardReports.Read(
+            _harness.FileSystem,
+            Run(),
+            "*.xml",
+            new SourceFiles(_harness.FileSystem, _temp.Path),
+            test => merged.Add(test.Name),
+            "merged"));
+        Assert.Equal(["first", "second", "near"], merged);
+
+        Assert.Equal(["first", "second", "first", "second", "near"], Read(_harness.FileSystem).Tests);
+    }
+
     /// <summary>A report that is a link is never read, nor one a link stands on the way to: what is read is what the run wrote.</summary>
     [Fact]
     public void AReportThatIsALink_IsNeverRead()

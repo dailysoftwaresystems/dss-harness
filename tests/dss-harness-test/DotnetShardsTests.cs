@@ -851,6 +851,21 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
+    /// Where two or more applications left a report, <c>dotnet test</c> ends by merging them into <c>merged</c> under the
+    /// results directory, which repeats every test the applications' own hold: the platform's strategy names that folder,
+    /// and no other <c>dotnet</c> strategy names one, so each test is read once, of the file its own process wrote.
+    /// </summary>
+    [Fact]
+    public void The_platforms_reports_are_merged_by_dotnet_test_under_merged()
+    {
+        ITestShardStrategy platform = new TestingPlatformShards(), vstest = new VstestShards(), xunit = new XunitShards();
+
+        Assert.Equal("merged", platform.MergedReports);
+        Assert.Null(vstest.MergedReports);
+        Assert.Null(xunit.MergedReports);
+    }
+
+    /// <summary>
     /// The platform is given its tests in a file after <c>--</c>, where <c>dotnet test</c> hands it on as it is - before it,
     /// it writes the file's lines on each application's command line - so one run holds them all, beside whatever else
     /// chooses tests: here by their ids. A project given none of them ends 8, which is no failure of the shard's.
