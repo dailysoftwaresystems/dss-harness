@@ -135,12 +135,15 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
 
     /// <inheritdoc/>
     /// <remarks>unittest discovers the fixture's tests as its capture shows (<c>list-discover.txt</c>), wherever the project is.</remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
         => _strategy.ListAsync(Tests("python|-B|-m|unittest|discover|-s|tests|-t|.", Saying([], 0, ShardFixtures.Text("unittest", "list-discover.txt"))), cancellationToken);
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(UnittestShards));
 
     /// <summary>A graph test of unittest's at <paramref name="path"/>, run by the last of <paramref name="types"/>, which <paramref name="files"/> declare.</summary>
     private static AffectedTest Graph(string path, IReadOnlyList<string> types, string name, IReadOnlyList<string> files)
-        => new($"{path}:{name}", name, path, 1, 2, ["unittest"], null, name, null, false, false, null, types.LastOrDefault(), types, null, files);
+        => new($"{path}:{name}", name, path, 1, 2, ["unittest"]) { Name = name, RunBy = types.LastOrDefault(), Types = types, Files = files };
 
     private static TestUnit Unit(string id) => new(id, [new ListedTest(id, id)]) { Given = id };
 

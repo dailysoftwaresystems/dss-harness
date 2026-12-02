@@ -147,6 +147,9 @@ public sealed record LedgerLine(
     /// <summary>The shards the leg's tests were split into, as <see cref="LegEntry.Shards"/> says.</summary>
     public Testing.Shards.LegShards? Shards { get; init; }
 
+    /// <summary>What a work item's changes chose of the leg's tests, as <see cref="LegEntry.Affected"/> says.</summary>
+    public Testing.Affected.AffectedLeg? Affected { get; init; }
+
     /// <summary>What the leg's failing phase digested to, as <see cref="LegEntry.Digest"/> says: the typed errors, whole.</summary>
     public ResultDigest? Digest { get; init; }
 
@@ -468,6 +471,7 @@ public sealed class LedgerReport
                     KeptOnFailure = entry.KeptOnFailure,
                     FailedUnits = entry.FailedUnits,
                     Shards = entry.Shards,
+                    Affected = entry.Affected,
                     Digest = entry.Digest,
                     Arms = entry.Arms,
                     Tree = entry.Tree,
@@ -548,7 +552,7 @@ public sealed class LedgerReport
             line.Leg,
             Verdicts.Display(line.Verdict),
             FormatDuration(line.Duration),
-            Marked(line.Detail, line.Tree, line.TimingNotes, line.Compilers, line.DeveloperEnvironment, line.SetUps, line.Admission, line.TestCountNote, line.FailedUnits, line.Retried, line.Shards),
+            Marked(line.Detail, line.Tree, line.TimingNotes, line.Compilers, line.DeveloperEnvironment, line.SetUps, line.Admission, line.TestCountNote, line.FailedUnits, line.Retried, line.Shards, line.Affected),
             leg,
             verdict,
             duration)));
@@ -1047,6 +1051,7 @@ public sealed class LedgerReport
                         shards.Asked,
                         shards.Shard,
                         shards.Units,
+                        shards.Chosen,
                         shards.Listing,
                         shards.OneAtATime,
                         Ran = shards.Ran.Select(shard => new
@@ -1078,6 +1083,11 @@ public sealed class LedgerReport
                             : null,
                     }
                     : null,
+
+                // Only where the leg was given a work item's ask: what its changes chose of its tests - each unit, why and by
+                // which changes, the doubts, each name its runner lists nothing for - or that it ran whole and why, its texts
+                // shown as every other's are.
+                Affected = line.Affected?.Through(show),
 
                 // Where the leg worked: its path alone for a leg in its tree, and for a copy the tree it is a copy of and the
                 // reading it holds, where that is known - this run's, or what a run on what is staged found there.
@@ -1345,6 +1355,7 @@ public sealed class LedgerReport
     /// <param name="failedUnits">The units its build failed to build, where its build's own tool failed it.</param>
     /// <param name="retried">What each start of its command on its host that failed before anything ran said, if any did.</param>
     /// <param name="shards">The shards its tests were split into, if they were.</param>
+    /// <param name="affected">What a work item's changes chose of its tests, if it was given their ask.</param>
     /// <remarks>
     /// Composed here, from fields that travel beside the detail rather than inside it, so a ledger a
     /// host reported and this machine reports again names each once.
@@ -1360,7 +1371,8 @@ public sealed class LedgerReport
         string? testCountNote,
         Build.FailedUnits? failedUnits = null,
         IReadOnlyList<string>? retried = null,
-        Testing.Shards.LegShards? shards = null)
+        Testing.Shards.LegShards? shards = null,
+        Testing.Affected.AffectedLeg? affected = null)
     {
         var parts = new List<string>();
 
@@ -1373,6 +1385,12 @@ public sealed class LedgerReport
         if (failedUnits is not null)
         {
             parts.Add(failedUnits.Describe());
+        }
+
+        // What a work item's changes chose of its tests, where it was given their ask: how many units, or that it ran whole.
+        if (affected is not null)
+        {
+            parts.Add(affected.Describe());
         }
 
         // What the leg's tests ran as, where they were split: fewer shards than were asked for among it.

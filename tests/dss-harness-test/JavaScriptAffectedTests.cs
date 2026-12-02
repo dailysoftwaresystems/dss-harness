@@ -530,6 +530,22 @@ public sealed class JavaScriptAffectedTests
                 """)).Select(row => (row.Name!, row.Frameworks)));
 
     /// <summary>
+    /// A test of a file that imports nothing - a script, as jest, vitest and mocha run one - is its file's, as a module's
+    /// is: two files' tests of one description are two, each in its own file, and a change of one reaches it alone.
+    /// </summary>
+    [Fact]
+    public void AScriptsTest_IsItsFiles_AsAModulesIs()
+    {
+        var tree = AffectedTree.Of(("a.test.js", "test('adds', () => {});\n"), ("sub/a.test.js", "test('adds', () => {});\n"));
+
+        var sub = Assert.Single(tree.Affected(new GraphAffecting("sub/a.test.js")).Tests);
+        var top = Assert.Single(tree.Affected(new GraphAffecting("a.test.js")).Tests);
+
+        Assert.Equal(("javascript:sub/a.test.js.'adds'", "sub/a.test.js"), (sub.Id, sub.Path));
+        Assert.Equal(("javascript:a.test.js.'adds'", "a.test.js"), (top.Id, top.Path));
+    }
+
+    /// <summary>
     /// A file is one a runner takes, whose frameworks' globals make its tests, by its own name, as any of them tells one,
     /// or by a directory of tests around it, and by neither where a name only holds such a word.
     /// </summary>

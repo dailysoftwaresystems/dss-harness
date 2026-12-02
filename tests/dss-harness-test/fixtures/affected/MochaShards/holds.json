@@ -1,0 +1,22 @@
+{
+  "units": [
+    { "unit": "cart adds", "file": "test/cart.spec.js", "line": 11 },
+    { "unit": "cart removes", "file": "test/cart.spec.js", "line": 13 },
+    { "unit": "cart when empty counts nothing", "file": "test/cart.spec.js", "line": 16 },
+    { "unit": "cart when empty deeply counts nothing", "file": "test/cart.spec.js", "line": 19 },
+    { "unit": "cart waits", "file": "test/cart.spec.js", "line": 23 },
+    { "unit": "cart fails", "file": "test/cart.spec.js", "line": 25 },
+    { "unit": "order adds", "file": "test/cart.spec.js", "line": 30 },
+    { "unit": "special (chars) [here] + * ? ^ $ | \\ / a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m", "file": "test/cart.spec.js", "line": 35 },
+    { "unit": "special (chars) [here] + * ? ^ $ | \\ / adds", "file": "test/cart.spec.js", "line": 36 },
+    { "unit": "special (chars) [here] + * ? ^ $ | \\ / adds more", "file": "test/cart.spec.js", "line": 37 },
+    { "unit": "special (chars) [here] + * ? ^ $ | \\ / café ✓", "file": "test/cart.spec.js", "line": 38 },
+    { "unit": "pending is pending by name", "file": "test/sub/b.spec.js", "line": 5 },
+    { "unit": "pending is pending by xit", "file": "test/sub/b.spec.js", "line": 10 },
+    { "unit": "pending skips itself", "file": "test/sub/b.spec.js", "line": 12 },
+    { "unit": "pending multiplies", "file": "test/sub/b.spec.js", "line": 14 },
+    { "unit": "a pending group never runs", "file": "test/sub/b.spec.js", "line": 18 },
+    { "unit": "rows holds a|b", "file": "test/sub/b.spec.js", "line": 23, "byFile": true },
+    { "unit": "rows holds c & d", "file": "test/sub/b.spec.js", "line": 23, "byFile": true }
+  ]
+}

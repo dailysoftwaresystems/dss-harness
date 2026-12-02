@@ -6,6 +6,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Projects;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -54,6 +55,13 @@ public sealed class VstestShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => "dotnet test on VSTest";
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => DotnetClasses.Frameworks;
+
+    /// <inheritdoc/>
+    /// <remarks>The class that runs it, by the name its listing gives a class (<see cref="DotnetClasses.Holding"/>).</remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => DotnetClasses.Holding(listing, test);
 
     /// <inheritdoc/>
     public string Reports => "*.trx";

@@ -76,4 +76,10 @@ public sealed record TestUnit(string Name, IReadOnlyList<ListedTest> Tests)
 
     /// <summary>The names its tests are reported by, each once; its own where the runner lists none of them.</summary>
     public IEnumerable<string> Names => Tests.Count == 0 ? [Name] : Tests.Select(test => test.Name).Distinct(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether its listing says that its runner runs none of its tests: each is skipped or disabled, or runs only where that
+    /// is asked for (<see cref="ListedTest.Off"/>). Never where its runner lists no more than the unit.
+    /// </summary>
+    public bool RunsNone => Tests.Count > 0 && Tests.All(test => test.Off);
 }

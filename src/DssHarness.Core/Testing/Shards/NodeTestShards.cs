@@ -86,6 +86,9 @@ public sealed class NodeTestShards : ITestShardStrategy
     public string Runner => "node --test";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Node];
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -187,12 +190,7 @@ public sealed class NodeTestShards : ITestShardStrategy
     public IEnumerable<string> ListedAs(ReportedTest test) => SourceFiles.ListedAs(test);
 
     /// <inheritdoc/>
-    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
-    {
-        ArgumentNullException.ThrowIfNull(test);
-
-        return Holding(listing, test.Path);
-    }
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 
     /// <summary>The units that hold a test the graph places in the file at <paramref name="path"/>: the unit of that file, whatever its tests.</summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
@@ -202,7 +200,7 @@ public sealed class NodeTestShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(path);
 
-        return listing.Units.Where(unit => SourceFiles.Holds(unit.Source, path));
+        return ListingIndex.OfFile(listing, path);
     }
 
     /// <summary>

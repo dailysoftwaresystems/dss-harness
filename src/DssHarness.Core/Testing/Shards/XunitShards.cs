@@ -4,6 +4,7 @@ using DssHarness.Core.Build;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -53,6 +54,13 @@ public sealed class XunitShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => "xUnit v3's own executable";
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.XUnit];
+
+    /// <inheritdoc/>
+    /// <remarks>The class that runs it, by the name its listing gives a class (<see cref="DotnetClasses.Holding"/>).</remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => DotnetClasses.Holding(listing, test);
 
     /// <inheritdoc/>
     public string Reports => "*.trx";

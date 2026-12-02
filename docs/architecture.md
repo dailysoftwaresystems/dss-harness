@@ -9174,7 +9174,7 @@ from the report.
 | `inputs-moved` | Files the tests read changed while they ran; or, for a leg on a copy of its tree - a host's, or its own in the tree's `.legs` - a file was written, appeared or went while the tree was read, a file to carry changed after it was read, another command synced the copy between this run's sync and the leg taking it, or under `--use-staged` the copy is part made, absent or not this tool's; and nothing of the leg ran | **yes** |
 | `unmeasured` | Whether those files held still could not be established - where they could not be watched at all, with none of the leg's work run; or what a phase printed could not be read back from its log where a verdict was to be read from it; or ninja's log could not be read around a mutation arm's build, so nothing witnessed what it rebuilt; or the report a mutation arm's run wrote, or its binary's unmutated run, could not be read from its file | **yes** |
 | `contended` | Another process used the leg's build directory while it ran | **yes** |
-| `skipped-not-selected` | Filtered out by `--legs`; or a mutation arm `--arms`, or its S row, leaves out of the leg, or `--pending` leaves out because its `passed` holds, and a leg whose sweep drives no arm | no |
+| `skipped-not-selected` | Filtered out by `--legs`; or a mutation arm `--arms`, or its S row, leaves out of the leg, or `--pending` leaves out because its `passed` holds, and a leg whose sweep drives no arm; or a leg given a work item's ask whose changes chose none of its tests, or none its runner runs | no |
 | `skipped-unavailable` | No host can take the leg; its host or its tree could not be reached; whether a program it starts is there, or whether any copy of a declared tool meets its `minVersion`, could not be established; git could not answer in its tree; or no worker of its sweep fits the room left or the path limit, and every arm of the leg with it | warning |
 | `skipped-tool-missing` | A required tool is not installed, or every copy of it is older than its `minVersion`, or the one that meets it is behind an older one a directory raised for another tool holds | warning |
 | `refused-locked` | Another run holds the lock for this leg, or its host's tree | **yes** |
@@ -12486,6 +12486,57 @@ an earlier one, or for another of its own:
   other commands' holders leave one free without it, and no other command's leg is served first; asked at each look,
   and no longer so, the leg is `not-admitted` then. The memory and the room are decided as they are first read, after
   room was made where the machine says so - which waits for nobody, another leg making it being an answer too.
+
+## Affected tests
+
+A work item's own changes choose the tests each leg runs (`Testing/Affected`, `AffectedTests`): what the codebase graph
+says they reach, asked once for a test step before any leg runs (`AffectedAsk`, leg by leg the same and kept), and then,
+on each leg once it is built and listed, which units of its own listing hold each test (`AffectedLeg`). No model is asked
+which tests to run: the choice spends no tokens and starts no process.
+
+**The ask.** `AffectedTests.Of` tells the graph's answer (`CodebaseAffected`, above) in the choice's own words: each test a
+change reaches, with the changes that reach it and the best path to it; each test a doubt adds - where what a change
+affects cannot be told, the tests of its projects; each doubt with why, the projects it names and the tests it adds, one
+no project's tests answer said to be so (`AffectedDoubt.Unbounded`); each change read in full that reaches no test, with
+all it did reach (`AffectedUntested`), which the flow's checks judge; and each program the changes reach. A test is
+flattened into a record that travels to a machine with no graph (`AffectedTest`), with the names its runner prints before
+its own: the one list of a record that keeps a null item, where code makes the name (`AffectedNamesConverter`). A run with
+no graph asks with one doubt no project bounds (`AffectedAsk.NoGraph`). The units named for an item - by its plan, its
+builder, a check - never come from the graph (`AffectedNamed`): the leg's runner says which of its units each names (below).
+
+**Which unit holds a test.** Each strategy says which of its listing's units hold a test (`ITestShardStrategy.Holding`), by
+what its runner prints and what the graph says of the test: for the .NET runners the class that runs it, by its namespace
+and its name after the names of the types around it, each after a `+`, and none for a generic type, whose arguments the
+runner prints and the graph does not; for GoogleTest and Catch2 the test, and each case the runner makes of it; for
+PHPUnit the class, by its name and its file where the listing names one; for the others the test's source file, held
+from the folder of the tree the leg's tests start in (`TestListing.StartsIn`, `SourceFiles.Holders`), and, where that is
+not known, every file whose path ends as the unit's does. ctest's entries hold a test where the program each starts is
+one another strategy lists and holds the test by its own rule (`TestListing.Programs`), and a form's units the tests of
+the files its list names; where neither can say, no unit holds it. The interface answers none; a strategy that leaves it so is red in the registry test
+over every strategy's fixture (`fixtures/affected`), which holds each to its runner's real listing and the graph's
+reading of the same project. A strategy also names the frameworks its runner runs (`Frameworks`) and whether its units
+run programs (`RunsPrograms`). A listing's units are found by name, by file and by a strategy's own key through one index
+made once a listing (`ListingIndex`), so the match is linear in the tests and the units.
+
+**More, never fewer.** Each unit a test is held by is chosen once, in the listing's order, with every unit it must run in
+one process with; only a unit of the listing is ever chosen. A test no unit holds is another leg's only where the graph
+names its frameworks and none of them is one the runner runs; otherwise the leg runs whole (`match`). So does a leg under
+a doubt no project bounds, one whose units run programs where the changes reach a program (`program`), one no single
+strategy serves (`runner`), and every leg of a run with no graph (`noGraph`). A whole leg says what made it so and is
+given no choice. Nothing is capped.
+
+**How a leg runs its choice.** A test run given an item's ask (`TestRequest.Affected`; for a leg on a host, the hidden
+`test --affected`, the ask's bytes carried as `check-mutations --held` carries a sweep's record) lists the leg's tests on its
+own build before any runs (`ShardedTests.ListAsync`, which says where in the tree they start): whole, its excludes and
+labels left aside, so a test only they leave out is never taken for one no unit holds; each unit named for the item
+alone, given as the step's filter is, so a name its runner lists nothing for is known (`AffectedLeg.Unlisted`); and, where
+its settings leave anything out, as they give it, so a chosen unit they leave out stays out (`Excluded`). The units chosen
+and those named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one process, or as many as its runner
+needs, or to the step's shards, whose listing's fingerprint is of every unit listed. A leg its changes leave whole runs
+its command as written; one no single strategy serves, or whose runner cannot be given a choice or could not list its
+tests, runs whole, saying why (`runner`). A leg whose changes choose none of its units, or none its runner runs, runs no
+test and is `skipped-not-selected`, saying so. The choice is on the leg's line, in the ledger and `--json`
+(`LegEntry.Affected`).
 
 ## Mutation testing
 

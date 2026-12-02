@@ -7,6 +7,7 @@ using DssHarness.Core.Mutations;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -113,6 +114,33 @@ public sealed class PhpUnitShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => "PHPUnit";
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.PhpUnit];
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The class that runs it: a unit of its name, after the namespace it is in, whose file - where the listing names one,
+    /// as PHPUnit 11.5 and later do - is one that declares that class. Where the listing names no file, every class of the
+    /// name runs it: more, never fewer.
+    /// </remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(test);
+
+        if (test.Types is not [.., { Length: > 0 } type])
+        {
+            return [];
+        }
+
+        IReadOnlyList<string> files = test.Files.Count > 0 ? test.Files : [test.Path];
+
+        var held = files.SelectMany(file => ListingIndex.OfFile(listing, file)).ToHashSet<TestUnit>(ReferenceEqualityComparer.Instance);
+
+        return ListingIndex.Keyed(listing, nameof(PhpUnitShards), unit => [unit.Name[(unit.Name.LastIndexOf('\\') + 1)..]], type)
+            .Where(unit => unit.Sources.Count == 0 || held.Contains(unit));
+    }
 
     /// <inheritdoc/>
     public bool Matches(SplitTests tests)

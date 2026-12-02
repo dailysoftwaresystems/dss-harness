@@ -232,12 +232,15 @@ public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
 
     /// <inheritdoc/>
     /// <remarks>Pest lists the fixture's project, below its own root as where it was measured, as its capture shows.</remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
     {
-        AffectedProjects.CopyTo(project, _temp);
+        AffectedProjects.CopyTo(AffectedProjects.Folder(nameof(PestShards)), _temp);
 
         return _strategy.ListAsync(Tests("php|vendor/bin/pest|--test-directory=shop/tests|-c|shop/phpunit.xml", Writing([])), cancellationToken);
     }
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(PestShards));
 
     private static TestUnit Unit(string name, string given, string? source = null) => new(name, []) { Given = given, Source = source };
 

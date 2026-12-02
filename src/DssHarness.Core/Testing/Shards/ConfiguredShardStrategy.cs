@@ -212,12 +212,7 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
     /// By the file a test is in, which the graph and the form's list both know: the units any of whose lines name the test's
     /// file. A form whose list names no file holds no test, a doubt the selection runs the whole leg for, never a wrong pass.
     /// </remarks>
-    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
-    {
-        ArgumentNullException.ThrowIfNull(test);
-
-        return Holding(listing, test.Path);
-    }
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 
     /// <summary>The units that hold a test the graph places in the file at <paramref name="path"/>: each a line of which names that file.</summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
@@ -227,7 +222,7 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(path);
 
-        return listing.Units.Where(unit => unit.Sources.Any(source => SourceFiles.Holds(source, path)));
+        return ListingIndex.OfFile(listing, path);
     }
 
     /// <summary>

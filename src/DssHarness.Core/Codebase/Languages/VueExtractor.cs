@@ -45,7 +45,7 @@ public sealed class VueExtractor : ICodeGraphExtractor
     public string Language => "vue";
 
     /// <inheritdoc/>
-    public int Version => 4;
+    public int Version => 5;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".vue");

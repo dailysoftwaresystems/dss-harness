@@ -229,17 +229,20 @@ public sealed class VitestShardsTests : IDisposable, IListsItsFixture<VitestShar
     /// vitest lists the fixture's Vue project as its capture shows (<c>vue-list.json</c>, of where the project stood), below
     /// where the project is.
     /// </remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
     {
         const string Stood = "D:/a/app/app/";
 
-        AffectedProjects.CopyTo(project, _temp);
+        AffectedProjects.CopyTo(AffectedProjects.Folder(nameof(VitestShards)), _temp);
 
         using var listed = JsonDepth.ParseDocument(ShardFixtures.Text("vitest", "vue-list.json"));
         var files = listed.RootElement.EnumerateArray().Select(file => file.GetProperty("file").GetString()![Stood.Length..]).ToList();
 
         return _strategy.ListAsync(Tests("npx|vitest|run", Answering([], _ => files)), cancellationToken);
     }
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(VitestShards));
 
     private static TestUnit Unit(string path) => new(path, []) { Source = path, Given = path };
 

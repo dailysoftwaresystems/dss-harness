@@ -1,0 +1,29 @@
+{
+  "units": [
+    {
+      "unit": "adds",
+      "file": "units.cpp",
+      "line": 4
+    },
+    {
+      "unit": "Adds",
+      "file": "units.cpp",
+      "line": 9
+    },
+    {
+      "unit": "a \"quoted\", [tagged] ~name\\with *stars* in it",
+      "file": "units.cpp",
+      "line": 11
+    },
+    {
+      "unit": "asserts nothing",
+      "file": "units.cpp",
+      "line": 16
+    },
+    {
+      "unit": "skips",
+      "file": "units.cpp",
+      "line": 17
+    }
+  ]
+}
