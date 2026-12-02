@@ -361,8 +361,10 @@ public sealed class JsonExtractorTests : CodeGraphExtractorContractTests<JsonExt
 
     /// <summary>
     /// The address the top of a file gives as its own (<c>$id</c>) is one file's, however it is written, and what a
-    /// relative reference of it is read from besides the file's folder: a file beside this one first, else the file whose
-    /// own address that makes - which is all a rooted one's and a folder's makes - and never this file itself.
+    /// relative reference of it is read from: a file beside this one first, else the file whose own address that makes -
+    /// which is all a rooted one's and a folder's makes - and never this file itself. The reference is kept as written, its
+    /// fragment left out (<see cref="CodeImportForms.RelativeAddress"/>), equal ones sharing one text, and the linker reads
+    /// it from the address, which is held once.
     /// </summary>
     [Fact]
     public void AFilesOwnAddress_IsWhatItsReferencesAreReadFrom_AndWhatItIsImportedBy()
@@ -375,7 +377,8 @@ public sealed class JsonExtractorTests : CodeGraphExtractorContractTests<JsonExt
               "c": { "$ref": "https://example.com/v1/tax.json#/rate" },
               "d": { "$ref": "https://EXAMPLE.com/v1/order.json#/a" },
               "e": { "$ref": "parts/" },
-              "f": { "$ref": "order.json#/b" }
+              "f": { "$ref": "order.json#/b" },
+              "g": { "$ref": "with space.json" }
             }
             """);
 
@@ -383,10 +386,13 @@ public sealed class JsonExtractorTests : CodeGraphExtractorContractTests<JsonExt
         Assert.Equal(
             [
                 (CodeImportForms.Relative, "item.json", 3, false),
-                (CodeImportForms.Address, "https://example.com/v1/item.json", 3, true),
-                (CodeImportForms.Address, "https://example.com/common/money.json", 4, false),
+                (CodeImportForms.RelativeAddress, "item.json", 3, true),
+                (CodeImportForms.RelativeAddress, "/common/money.json", 4, false),
                 (CodeImportForms.Address, "https://example.com/v1/tax.json", 5, false),
-                (CodeImportForms.Address, "https://example.com/v1/parts/", 7, false),
+                (CodeImportForms.RelativeAddress, "parts/", 7, false),
+                (CodeImportForms.RelativeAddress, "order.json", 8, false),
+                (CodeImportForms.Relative, "with space.json", 9, false),
+                (CodeImportForms.RelativeAddress, "with space.json", 9, true),
             ],
             order.Imports.Select(import => (import.Form, import.Target, import.Line, import.Fallback)));
         Assert.Equal([new ExtractPath("common/money.json", 4)], order.Paths);
@@ -398,9 +404,9 @@ public sealed class JsonExtractorTests : CodeGraphExtractorContractTests<JsonExt
 
         // The same reference is read from the file's address once, whatever its fragment: its imports share one text.
         var same = Read("a/order.json", """{ "$id": "https://example.com/v1/order.json", "a": { "$ref": "item.json#/x" }, "b": { "$ref": " item.json#/y" } }""")
-            .Imports.Where(import => import.Form == CodeImportForms.Address).Select(import => import.Target).ToList();
+            .Imports.Where(import => import.Form == CodeImportForms.RelativeAddress).Select(import => import.Target).ToList();
 
-        Assert.Equal(["https://example.com/v1/item.json", "https://example.com/v1/item.json"], same);
+        Assert.Equal(["item.json", "item.json"], same);
         Assert.Same(same[0], same[1]);
 
         var linked = CodeGraphLinker.Link(
@@ -409,20 +415,52 @@ public sealed class JsonExtractorTests : CodeGraphExtractorContractTests<JsonExt
             {
                 ("schemas/order.json", order),
                 ("schemas/parts.json", Read("schemas/parts.json", """{ "$id": "https://example.com/v1/parts.json", "$ref": "item.json" }""")),
+                ("schemas/parts-dir.json", Read("schemas/parts-dir.json", """{ "$id": "https://example.com/v1/parts/" }""")),
                 ("shared/thing.json", Read("shared/thing.json", """{ "$id": "https://example.com/v1/item.json" }""")),
                 ("shared/rate.json", Read("shared/rate.json", """{ "$id": "https://example.com/v1/tax.json", "$ref": "thing.json" }""")),
+                ("shared/with space.json", Read("shared/with space.json", """{ "$id": "https://example.com/v1/with%20space.json" }""")),
                 ("other/item.json", Read("other/item.json", """{ "$id": "https://example.com/v2/item.json", "$ref": "item.json#/x" }""")),
+                ("other/tax.json", Read("other/tax.json", """{ "$id": "https://example.com/v2/tax.json", "$ref": "../v1/thing.json" }""")),
             }.Select(file => new CodeGraphFile(file.Item1, "json", file.Item2)),
         ]);
 
         Assert.Equal(
             [
+                ("file:other/tax.json", "file:shared/thing.json", 1),
                 ("file:schemas/order.json", "file:shared/thing.json", 3),
                 ("file:schemas/order.json", "file:shared/rate.json", 5),
+                ("file:schemas/order.json", "file:schemas/parts-dir.json", 7),
+                ("file:schemas/order.json", "file:shared/with space.json", 9),
                 ("file:schemas/parts.json", "file:shared/thing.json", 1),
                 ("file:shared/rate.json", "file:shared/thing.json", 1),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).OrderBy(edge => edge.From, StringComparer.Ordinal).ThenBy(edge => edge.Line).Select(edge => (edge.From, edge.To, edge.Line)));
+    }
+
+    /// <summary>
+    /// References read from a file's own address cost their own names, never the address's length: a document whose address
+    /// grows with its references, each to another file at that address, is linked in steps that grow as evenly from a
+    /// hundred to two hundred as from two hundred to three hundred (<see cref="LinearWork.Holds"/>) - every address split
+    /// once, each reference walked by its own segments alone.
+    /// </summary>
+    [Fact]
+    public void ReferencesReadFromALongOwnAddress_CostTheirOwnNames_NeverTheAddress()
+    {
+        static string Address(int many, string last) => "https://example.com/" + string.Concat(Enumerable.Repeat("a/long/directory/", many)) + last;
+
+        static string Reference(int at) => $"\"r{at}\": {{ \"$ref\": \"r{at}.json\" }}";
+
+        static CodeGraphFile[] Tree(int many)
+            =>
+            [
+                new("all/refs.json", "json", Read("all/refs.json", $$"""{ "$id": "{{Address(many, "refs.json")}}", {{string.Join(", ", Enumerable.Range(0, many).Select(Reference))}} }""")),
+                .. Enumerable.Range(0, many).Select(at => new CodeGraphFile($"all/r{at}.json", "json", Read($"all/r{at}.json", $$"""{ "$id": "{{Address(many, $"r{at}.json")}}" }"""))),
+            ];
+
+        LinearWork.Holds(many => () => CodeGraphLinker.Link(Tree(many)), 100);
+
+        // And each reference reaches the file of its address.
+        Assert.Equal(100, CodeGraphLinker.Link(Tree(100)).Edges.Count(edge => edge.Kind == CodeEdgeKinds.Imports && edge.From == "file:all/refs.json"));
     }
 
     /// <summary>

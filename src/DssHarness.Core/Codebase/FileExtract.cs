@@ -1042,7 +1042,7 @@ public sealed record ExtractScope(QualifiedName Name, bool Open)
 
 /// <summary>What a file imports: how the linker finds what it makes visible.</summary>
 /// <param name="Form">How <paramref name="Target"/> is read: one of <see cref="CodeImportForms"/>.</param>
-/// <param name="Target">A scope's qualified name, a path relative to the file, an address, or a path's ending.</param>
+/// <param name="Target">A scope's qualified name, a path relative to the file, an address, an address relative to the file's own, or a path's ending.</param>
 /// <param name="Line">The line it is written on.</param>
 public sealed record ExtractImport(string Form, string Target, int Line)
 {
@@ -1207,6 +1207,13 @@ public static class CodeImportForms
     /// <summary>A file, by an address an address root gives a meaning (<see cref="ExtractAddressRoot"/>): a directory its prefix stands for, or the one file a whole address is.</summary>
     public const string Address = "address";
 
+    /// <summary>
+    /// A file, by an address read from the importing file's own, which its address roots say whole (<see cref="ExtractAddressRoot.Whole"/>):
+    /// a document's <c>$id</c>, as JSON Schema reads a <c>$ref</c> from it. Kept as written, its fragment left out, and read by the
+    /// linker from that address - so the address is held once and each reference costs its own characters alone.
+    /// </summary>
+    public const string RelativeAddress = "relativeAddress";
+
     /// <summary>A file, by the ending of its path: every file of the tree whose path ends so.</summary>
     public const string Ending = "ending";
 
@@ -1226,7 +1233,7 @@ public static class CodeImportForms
     public const string Rooted = "rooted";
 
     /// <summary>Every form.</summary>
-    public static IReadOnlyList<string> All { get; } = [Scope, Relative, Address, Ending, Directory, Rooted];
+    public static IReadOnlyList<string> All { get; } = [Scope, Relative, Address, RelativeAddress, Ending, Directory, Rooted];
 }
 
 /// <summary>

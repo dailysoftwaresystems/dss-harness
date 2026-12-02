@@ -40,11 +40,14 @@ public sealed record CodeGraphManifest(
     string Digest)
 {
     /// <summary>
-    /// The schema this build reads and writes. Schema 2 writes each text and each list of texts of an extract's record once,
-    /// a text or a list met again as its place (<see cref="StoredTexts"/>); schema 1 wrote every text whole, and a build that
-    /// reads 1 refuses a record of 2 by this before any record of it is opened, and builds the graph again.
+    /// The schema this build reads and writes. Schema 3 writes a reference read from a file's own address as written
+    /// (<see cref="CodeImportForms.RelativeAddress"/>) - schema 2 wrote it resolved against the address; schema 2 also writes
+    /// each text and each list of texts of an extract's record once, a text or a list met again as its place
+    /// (<see cref="StoredTexts"/>); schema 1 wrote every text whole. A build that reads an older schema refuses a record of a
+    /// newer one by this before any record of it is opened, and builds the graph again - for a form it does not know would be
+    /// refused import by import.
     /// </summary>
-    public const int CurrentSchema = 2;
+    public const int CurrentSchema = 3;
 
     /// <summary>
     /// The implementations the workflow's <c>codebaseGraph.languages</c> named when it was synced; <see langword="null"/>

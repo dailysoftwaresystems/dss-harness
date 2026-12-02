@@ -29,11 +29,12 @@ internal enum DataReferencePlace
 /// <c>mapping</c> names by its name alone - names nothing the tree holds.
 /// </summary>
 /// <remarks>
-/// A file is found by its whole address, so an import of one holds it whole. Where the document says a web address of its
-/// own, that costs each relative reference in it as many characters as that address has up to its last separator, besides
-/// the reference's own: in memory once for each different reference, its fragment left out, since equal ones are read once
-/// and share one text, and in a stored extract once for each reference, however many are equal. Addresses that differ
-/// share nothing, however alike they begin. A reference in any other document costs its own characters alone.
+/// A file is found by its whole address. Where the document says a web address of its own, a relative reference in it is kept
+/// as written, its fragment left out - one text for equal references (<see cref="CodeImportForms.RelativeAddress"/>) - and the
+/// linker reads it from that address, which the extract holds once (<see cref="Roots"/>): the address's characters are paid
+/// once a document, and each reference costs its own, in memory and in a stored extract alike. A reference written whole is
+/// an import of that whole address (<see cref="CodeImportForms.Address"/>); in a document that says no web address of its
+/// own, a relative reference is a path beside the file alone.
 /// </remarks>
 internal sealed class DataReferences
 {
@@ -57,11 +58,11 @@ internal sealed class DataReferences
     /// <summary>The address the file says is its own; <see langword="null"/> where it says none.</summary>
     private readonly string? _id;
 
-    /// <summary>That address, where a relative one is read from it.</summary>
-    private readonly Uri? _from;
+    /// <summary>Whether the file says a web address of its own, which a relative reference is read from.</summary>
+    private readonly bool _fromId;
 
-    /// <summary>The address each relative reference read so far is there, by its text with no fragment; <see langword="null"/> where it is none, or the file's own.</summary>
-    private readonly Dictionary<string, string?> _resolved = new(StringComparer.Ordinal);
+    /// <summary>Each relative reference's text, with no fragment, by that text: the references equal in it share one instance.</summary>
+    private readonly Dictionary<string, string> _texts = new(StringComparer.Ordinal);
 
     /// <summary>Reads the references of one file.</summary>
     /// <param name="file">The file's path, relative to the tree's root with forward separators.</param>
@@ -71,7 +72,7 @@ internal sealed class DataReferences
     {
         _links = links;
         _id = id is null ? null : Address(id);
-        _from = _id is not null && IsWeb(_id, out var from) ? from : null;
+        _fromId = _id is not null && IsWeb(_id, out _);
         Roots = _id is null ? [] : [new ExtractAddressRoot(_id, CodeGraphIds.FileName(file)) { Whole = true }];
     }
 
@@ -111,35 +112,17 @@ internal sealed class DataReferences
             _links.Import(new ExtractImport(CodeImportForms.Relative, address.Names + ending, line) { Fallback = true });
         }
 
-        if (Resolved(written) is { } resolved)
+        // Read from the file's own address by the linker, which holds that address once: the reference as written, its fragment
+        // left out - as Uri reads a relative one, which alone says whether it is one.
+        if (_fromId && written.Trim().Split('#', 2)[0] is var reference && Uri.TryCreate(reference, UriKind.Relative, out _))
         {
-            _links.Import(new ExtractImport(CodeImportForms.Address, resolved, line) { Fallback = beside });
+            _links.Import(new ExtractImport(CodeImportForms.RelativeAddress, Text(reference), line) { Fallback = beside });
         }
     }
 
-    /// <summary>
-    /// The address the relative reference <paramref name="written"/> is from the file's own, each different one read once;
-    /// <see langword="null"/> where no reference is read from that, or it is the file's own.
-    /// </summary>
-    private string? Resolved(string written)
-    {
-        if (_from is null)
-        {
-            return null;
-        }
-
-        var reference = written.Trim().Split('#', 2)[0];
-
-        if (!_resolved.TryGetValue(reference, out var resolved))
-        {
-            // Read as relative alone: where a path of the machine begins with a separator, one that does could otherwise
-            // be read as that path, an address of its own, and not from the file's.
-            resolved = Uri.TryCreate(reference, UriKind.Relative, out var relative) && Uri.TryCreate(_from, relative, out var to) ? Address(to.AbsoluteUri) : null;
-            _resolved[reference] = resolved = resolved == _id ? null : resolved;
-        }
-
-        return resolved;
-    }
+    /// <summary><paramref name="reference"/>'s text, the one instance of it: kept for every reference equal in it.</summary>
+    /// <param name="reference">The reference's text, with no fragment.</param>
+    private string Text(string reference) => _texts.TryGetValue(reference, out var text) ? text : _texts[reference] = reference;
 
     /// <summary>
     /// <paramref name="written"/> as the address of a file, one way however it is written, with no fragment;

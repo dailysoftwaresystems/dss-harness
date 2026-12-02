@@ -6195,7 +6195,10 @@ each member that holds others a section over its lines. JSON is read on a stack 
 nests (`JsonOutline`), stops where its reader does, nothing of the file read, and reads each reference
 to another file its formats make - `$ref`, `$dynamicRef`, `$schema`, `$include`, `extends`, `externalValue`,
 `operationRef`, a discriminator's mapping (`DataReferences`, YAML's too) - by a relative path, its `#` pointer left out,
-as an import of it. YAML reads what it repeats by reference
+as an import of it. Where the document says a web address of its own (`$id`), the reference is also an import read from that
+address, kept as written (`CodeImportForms.RelativeAddress`): the linker splits every file's own address into its segments once
+and walks each such reference from that address by its own segments alone - one place up per `..`, one down per name - so the
+address is held once and each reference costs its own characters, never the address's length again. YAML reads what it repeats by reference
 once, where it is written (`YamlReading.Written` keeps an alias as the node its anchor names, never that node again): an
 alias is a key whose value is the alias, with a reference to the node its anchor names (`CodeQualifierKinds.Own`, a
 node of the file's own by its id, which the linker makes a `uses` edge of `exact`); a merge key is no key of its own,

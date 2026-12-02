@@ -522,12 +522,14 @@ public sealed class CodebaseGraphRecordsTests
     }
 
     /// <summary>
-    /// The schema of the graph's records is 2 since each text of an extract's record is written once (<see cref="StoredTexts"/>): a
-    /// build of schema 1 would read a place where it looks for a text, so it refuses the manifest by its schema before any record
-    /// of it is opened, and this build refuses a manifest of schema 1 the same way and builds the graph again.
+    /// The schema of the graph's records is 3 since a reference read from a file's own address is written as written
+    /// (<see cref="CodeImportForms.RelativeAddress"/>): a build of schema 2 would refuse such an import by its form, and one
+    /// of 1 would read a place where it looks for a text (<see cref="StoredTexts"/>), so each refuses the manifest by its
+    /// schema before any record of it is opened, and this build refuses a manifest of either the same way and builds the
+    /// graph again.
     /// </summary>
     [Fact]
-    public void TheSchemaOfTheRecords_IsRaisedWithTheTextsWrittenOnce() => Assert.Equal(2, CodeGraphManifest.CurrentSchema);
+    public void TheSchemaOfTheRecords_IsRaisedWithTheReferenceReadFromTheFilesOwnAddress() => Assert.Equal(3, CodeGraphManifest.CurrentSchema);
 
     /// <summary>
     /// An extract whose nodes nest a hundred thousand deep is checked in time to its nodes: each node's holders are walked

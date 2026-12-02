@@ -221,6 +221,49 @@ public static class CodeGraphLinker
         public bool Reaches(string path) => Under is not { } under || under.Length == 0 || path.StartsWith(under + "/", StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// One place in the tree of every whole address (<c>Linking._addresses</c>): the segment it ends with, the place
+    /// above it, the places below it by their segments, and the whole roots whose address ends here. Each address is split
+    /// into the tree once, when the link is made, and two addresses are the same where they come to one place - so a place is
+    /// reached from another by one step a segment, never by a whole address made again.
+    /// </summary>
+    /// <param name="Name">Its segment: the scheme, the empty one after <c>//</c>, the host, then the path's names - the last empty where the address is a directory's.</param>
+    /// <param name="Parent">The place above it; <see langword="null"/> for the tree's root.</param>
+    private sealed class AddressNode(string Name, AddressNode? Parent)
+    {
+        /// <summary>How deep the host is: the scheme, the empty one, the host. A climb stops there, as <see cref="Uri"/> stops at the root of a path.</summary>
+        public const int Host = 3;
+
+        public string Name { get; } = Name;
+
+        public AddressNode? Parent { get; } = Parent;
+
+        /// <summary>How many segments it is from the tree's root.</summary>
+        public int Depth { get; } = Parent is { } parent ? parent.Depth + 1 : 0;
+
+        private Dictionary<string, AddressNode>? _below;
+
+        /// <summary>The whole roots whose address ends here, in their order (<see cref="AddressRoot.Order"/>).</summary>
+        public List<AddressRoot>? Whole { get; private set; }
+
+        /// <summary>The place the segment <paramref name="name"/> below this goes to, made where it is not yet.</summary>
+        /// <param name="name">The segment.</param>
+        public AddressNode Of(string name)
+        {
+            _below ??= new(StringComparer.Ordinal);
+
+            return _below.TryGetValue(name, out var below) ? below : _below[name] = new(name, this);
+        }
+
+        /// <summary>The place the segment <paramref name="name"/> below this goes to, where it has one.</summary>
+        /// <param name="name">The segment.</param>
+        public AddressNode? Down(string name) => _below?.GetValueOrDefault(name);
+
+        /// <summary>Holds the whole root <paramref name="root"/>, whose address ends here, after every one held before it.</summary>
+        /// <param name="root">The root.</param>
+        public void Holds(AddressRoot root) => (Whole ??= []).Add(root);
+    }
+
     /// <summary>What a finding may read, each kind of key in a table of its own.</summary>
     private enum Read
     {
@@ -634,6 +677,27 @@ public static class CodeGraphLinker
         /// <summary>The roots that are prefixes, in their order.</summary>
         private readonly List<AddressRoot> _prefixRoots = [];
 
+        /// <summary>
+        /// Every whole root's address as a tree of its segments (<see cref="AddressNode"/>), each address split into it once. A
+        /// reference read from a file's own address (<see cref="CodeImportForms.RelativeAddress"/>) is walked from that
+        /// address's place by its own segments alone - one place up per <c>..</c>, one down per name - so no whole address is
+        /// made for a reference, and the file's address is not walked again however many it reads (<see cref="FromOwn"/>).
+        /// </summary>
+        private readonly AddressNode _addresses = new(string.Empty, null);
+
+        /// <summary>Each whole root's place in <see cref="_addresses"/>.</summary>
+        private readonly Dictionary<AddressRoot, AddressNode> _places = [];
+
+        /// <summary>The whole roots by the file whose own address each is, in their order: what a reference of that file is read from.</summary>
+        private readonly Dictionary<string, List<AddressRoot>> _ownRoots = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// The prefix roots whose prefix could begin an address read from a web one - one that begins with <c>http</c>, as a
+        /// project file's path mapping alone might say. Where there are any, every such reference is read by <see cref="Uri"/>
+        /// from the whole address (<see cref="Whole(AddressRoot, string, string)"/>), today's way, that the prefix roots may be tried.
+        /// </summary>
+        private readonly List<AddressRoot> _webPrefixRoots = [];
+
         /// <summary>Each file's declarations at its top - in no node and no scope - by name: what a file imported by path makes visible of its own.</summary>
         private readonly Dictionary<CodeGraphFile, Dictionary<string, List<Declaration>>> _topByFile = new(ReferenceEqualityComparer.Instance);
 
@@ -967,10 +1031,26 @@ public static class CodeGraphLinker
                 if (root.Whole)
                 {
                     Add(_wholeRoots, root.Prefix, root);
+                    Add(_ownRoots, root.Directory, root);
+
+                    // Its address into the tree, once: the place every reference read from it is walked from.
+                    var at = _addresses;
+
+                    foreach (var segment in root.Prefix.Split('/'))
+                    {
+                        at = at.Of(segment);
+                    }
+
+                    _places[root] = at;
                 }
                 else
                 {
                     _prefixRoots.Add(root);
+
+                    if (BeginsWeb(root.Prefix))
+                    {
+                        _webPrefixRoots.Add(root);
+                    }
                 }
             }
 
@@ -3547,20 +3627,13 @@ public static class CodeGraphLinker
 
                     return IsFile(relative) ? [relative] : [];
 
+                case CodeImportForms.RelativeAddress:
+                    return FromOwn(file.Path, import.Target);
+
                 case CodeImportForms.Address:
                     // The first root that matches and names a file of the tree: a prefix every address it begins, a whole address
                     // its own alone - several roots may share one, as a path mapping lists places.
-                    foreach (var root in RootsOf(file.Path, import.Target))
-                    {
-                        var addressed = CodeGraphIds.Normalize(root.Whole ? root.Directory : $"{root.Directory}/{import.Target[root.Prefix.Length..]}");
-
-                        if (addressed is not null && IsFile(addressed))
-                        {
-                            return [addressed];
-                        }
-                    }
-
-                    return [];
+                    return Addressed(file.Path, import.Target) is { } addressed ? [addressed] : [];
 
                 case CodeImportForms.Rooted:
                     // Every root of the layout that holds the path, in the roots' order: one is the place, several each a candidate.
@@ -4679,13 +4752,256 @@ public static class CodeGraphLinker
         {
             Touch(Read.Roots, string.Empty);
 
-            return (_wholeRoots.TryGetValue(address, out var whole) ? whole : [])
+            return Ordered((_wholeRoots.TryGetValue(address, out var whole) ? whole : [])
                 .Concat(_prefixRoots.Where(root => address.StartsWith(root.Prefix, StringComparison.Ordinal)))
-                .Where(root => root.Reaches(path))
-                .OrderBy(root => root.Under is null)
-                .ThenByDescending(root => root.Under?.Length ?? 0)
-                .ThenBy(root => root.Order);
+                .Where(root => root.Reaches(path)));
         }
+
+        /// <summary>The roots in the order <see cref="RootsOf"/> tries them: every file's before one directory's alone, the nearest directory's first, then by <see cref="AddressRoot.Order"/>.</summary>
+        private static IEnumerable<AddressRoot> Ordered(IEnumerable<AddressRoot> roots)
+            => roots.OrderBy(root => root.Under is null).ThenByDescending(root => root.Under?.Length ?? 0).ThenBy(root => root.Order);
+
+        /// <summary>
+        /// The file the address <paramref name="address"/> names as the file at <paramref name="path"/> imports it (<see cref="CodeImportForms.Address"/>):
+        /// the first root that matches it (<see cref="RootsOf"/>) whose directory, or what follows its prefix in the address, is a file of the tree.
+        /// </summary>
+        private string? Addressed(string path, string address)
+            => RootsOf(path, address).Select(root => CodeGraphIds.Normalize(root.Whole ? root.Directory : $"{root.Directory}/{address[root.Prefix.Length..]}")).FirstOrDefault(IsFile);
+
+        /// <summary>
+        /// The files a reference <paramref name="target"/> of the file at <paramref name="path"/>, read from the file's own
+        /// address, names (<see cref="CodeImportForms.RelativeAddress"/>): one, the first of the file's whole roots the
+        /// reference comes to a file by. The reference is walked from the place of that root (<see cref="_places"/>) by its own
+        /// segments alone (<see cref="Relative"/>, <see cref="Reached"/>): the file's address is split once, with every other,
+        /// and never walked again for a reference, nor is a whole address made for one. The file's own address names nothing,
+        /// as a file's own name does. Where a prefix root could begin a web address (<see cref="_webPrefixRoots"/>), or a
+        /// reference cannot be read by segments alone, <see cref="Uri"/> reads it from the whole address (<see cref="Whole"/>).
+        /// </summary>
+        /// <param name="path">The importing file's path, from the tree's root.</param>
+        /// <param name="target">The reference as written, its fragment left out.</param>
+        private List<string> FromOwn(string path, string target)
+        {
+            Touch(Read.Roots, string.Empty);
+
+            if (!_ownRoots.TryGetValue(path, out var own))
+            {
+                return [];
+            }
+
+            // A prefix root that could begin a web address is tried against the whole address, as every address import is.
+            if (_webPrefixRoots.Count > 0)
+            {
+                foreach (var root in own)
+                {
+                    if (Whole(root, path, target) is { } file && file != root.Directory)
+                    {
+                        return [file];
+                    }
+                }
+
+                return [];
+            }
+
+            if (Relative(target) is not { } relative)
+            {
+                return [];
+            }
+
+            foreach (var root in own)
+            {
+                // The file's own address names nothing else, whatever else is said to stand there.
+                if (Reached(root, relative) is { } reached && reached != _places[root] && FileAt(reached, path) is { } file)
+                {
+                    return [file];
+                }
+            }
+
+            return [];
+        }
+
+        /// <summary>
+        /// The place a reference read from the file's own address <paramref name="root"/> comes to: from the directory that
+        /// address names - the place above a file's, the place itself where the address is a directory's or a bare host's -
+        /// one place up per directory the reference climbs, stopping under the host as a path's root stops a climb; then one
+        /// place down per name it goes on with, and through the empty name where it names a directory. A reference to another
+        /// authority goes from the tree's root down its whole path. <see langword="null"/> where no address comes so far.
+        /// </summary>
+        /// <param name="root">The file's own whole root: the address the reference is read from.</param>
+        /// <param name="relative">The reference by its own segments (<see cref="Relative"/>).</param>
+        private AddressNode? Reached(AddressRoot root, (int Climbs, string[] Names, bool Directory, bool FromRoot) relative)
+        {
+            AddressNode? at;
+
+            if (relative.FromRoot)
+            {
+                at = _addresses.Down(root.Prefix[..root.Prefix.IndexOf(':', StringComparison.Ordinal)]);
+            }
+            else
+            {
+                var leaf = _places[root];
+
+                at = leaf.Depth <= AddressNode.Host || leaf.Name.Length == 0 ? leaf : leaf.Parent;
+
+                for (var climb = 0; climb < relative.Climbs && at is { Depth: > AddressNode.Host }; climb++)
+                {
+                    Work.Step();
+                    at = at.Parent;
+                }
+            }
+
+            foreach (var name in relative.Names)
+            {
+                Work.Step();
+
+                if ((at = at?.Down(name)) is null)
+                {
+                    return null;
+                }
+            }
+
+            if (relative.Directory)
+            {
+                Work.Step();
+                at = at?.Down(string.Empty);
+            }
+
+            return at;
+        }
+
+        /// <summary>
+        /// The first whole root whose address is the place <paramref name="node"/>, in the order of <see cref="RootsOf"/>, that
+        /// names a file of the tree.
+        /// </summary>
+        /// <param name="node">The place a reference came to.</param>
+        /// <param name="path">The importing file's path, from the tree's root.</param>
+        private string? FileAt(AddressNode node, string path)
+            => node.Whole is { } roots ? Ordered(roots).Where(root => root.Reaches(path)).Select(root => root.Directory).FirstOrDefault(IsFile) : null;
+
+        /// <summary>
+        /// The file a reference <paramref name="target"/> read from the address <paramref name="root"/> names as <see cref="Uri"/>
+        /// reads it from the whole address: the way every address import is read (<see cref="Addressed"/>), and the way the
+        /// extract once read this one. For a reference read where a prefix root could begin a web address, and one that cannot be
+        /// read by segments alone (<see cref="Relative"/>).
+        /// </summary>
+        /// <param name="root">The address the reference is read from.</param>
+        /// <param name="path">The importing file's path, from the tree's root.</param>
+        /// <param name="target">The reference as written, its fragment left out.</param>
+        private string? Whole(AddressRoot root, string path, string target)
+            => Uri.TryCreate(new Uri(root.Prefix), target, out var to) ? Addressed(path, to.AbsoluteUri) : null;
+
+        /// <summary>
+        /// What the reference <paramref name="target"/>, read from a file's own address, is by its own segments: how many
+        /// directories it climbs, the names it goes on with, whether it names a directory, and whether it begins at another
+        /// authority (<c>//host/..</c>). Each name is read by <see cref="Uri"/> as a path's name alone (<see cref="Escaped"/>),
+        /// escaped as the whole address's path is. <see langword="null"/> where it cannot be read by segments alone - a name
+        /// percent-encoded dots could make a <c>.</c> or a <c>..</c> of, a backslash in one, a query inside one, an empty one
+        /// before the last, a scheme in the first - which <see cref="Uri"/> reads from the whole address instead (<see cref="Whole"/>).
+        /// </summary>
+        /// <param name="target">The reference as written, its fragment left out.</param>
+        private static (int Climbs, string[] Names, bool Directory, bool FromRoot)? Relative(string target)
+        {
+            if (target.StartsWith("//", StringComparison.Ordinal))
+            {
+                // Another authority: its whole path, read by Uri alone, from a scheme like the file's own.
+                if (!Uri.TryCreate(new Uri("http://x/"), target, out var whole) || !whole.AbsoluteUri.StartsWith("http://", StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                return (0, whole.AbsoluteUri["http:".Length..].Split('/'), false, true);
+            }
+
+            var written = target.Split('/');
+            var names = new List<string>(written.Length);
+            var climbs = 0;
+            var directory = false;
+
+            for (var at = 0; at < written.Length; at++)
+            {
+                Work.Step();
+
+                var name = written[at];
+
+                if (name == ".")
+                {
+                    directory |= at == written.Length - 1;
+                    continue;
+                }
+
+                if (name == "..")
+                {
+                    if (names.Count > 0)
+                    {
+                        names.RemoveAt(names.Count - 1);
+                    }
+                    else
+                    {
+                        climbs++;
+                    }
+
+                    directory |= at == written.Length - 1;
+                    continue;
+                }
+
+                if (name.Length == 0)
+                {
+                    if (at == written.Length - 1)
+                    {
+                        directory = true;
+                        continue;
+                    }
+
+                    return null;
+                }
+
+                if (name.Contains('\\') || (at == 0 && name.Contains(':')) || (at < written.Length - 1 && name.Contains('?')) || Dots(name) || Escaped(name) is not { } escaped)
+                {
+                    return null;
+                }
+
+                names.Add(escaped);
+            }
+
+            return (clims, [.. names], directory, false);
+        }
+
+        /// <summary>Whether <paramref name="name"/> is dots alone, some of them percent-encoded: what <see cref="Uri"/> may read as <c>.</c> or <c>..</c>, which by segments it is not.</summary>
+        /// <param name="name">A name of the reference as written.</param>
+        private static bool Dots(string name)
+        {
+            var encoded = false;
+
+            for (var at = 0; at < name.Length; at++)
+            {
+                if (name[at] == '.')
+                {
+                    continue;
+                }
+
+                if (name.AsSpan(at).StartsWith("%2e", StringComparison.OrdinalIgnoreCase))
+                {
+                    encoded = true;
+                    at += 2;
+                    continue;
+                }
+
+                return false;
+            }
+
+            return encoded;
+        }
+
+        /// <summary><paramref name="name"/> as <see cref="Uri"/> writes a path's name, escaped as it escapes a whole address's path; <see langword="null"/> where Uri reads no name in it.</summary>
+        /// <param name="name">A name of the reference as written.</param>
+        private static string? Escaped(string name)
+            => Uri.TryCreate("http://x/" + name, UriKind.Absolute, out var uri) && uri.AbsoluteUri.StartsWith("http://x/", StringComparison.Ordinal)
+                ? uri.AbsoluteUri["http://x/".Length..]
+                : null;
+
+        /// <summary>Whether an address read from a web one could begin <paramref name="prefix"/>: <c>http://</c> or <c>https://</c> begins with it.</summary>
+        /// <param name="prefix">A prefix root's prefix.</param>
+        private static bool BeginsWeb(string prefix)
+            => "http://".StartsWith(prefix, StringComparison.Ordinal) || "https://".StartsWith(prefix, StringComparison.Ordinal);
 
         /// <summary>The paths of the files named <paramref name="fileName"/>.</summary>
         private IReadOnlyList<string> PathsNamed(string fileName)
