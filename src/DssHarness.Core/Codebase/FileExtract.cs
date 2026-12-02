@@ -608,7 +608,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     private IEnumerable<string> Texts()
         => (Nodes ?? []).SelectMany(node => (string?[])[node.Id.ToString(), node.Kind, node.Name, node.Qualified.ToString(), .. HeaderOf(node), node.SubKind, node.Scope?.ToString(), node.Parent?.ToString(), node.Summary, node.ValueType, node.Extends, node.SeenIn?.ToString(), .. node.Modifiers ?? [], .. node.Exports ?? [], .. (node.SuffixOf ?? []).Select(id => id.ToString()), .. node.Selectors ?? [], .. node.Templates ?? []])
             .Concat((Scopes ?? []).SelectMany(scope => (string?[])[scope.Name.ToString(), scope.Parent?.ToString()]))
-            .Concat((Imports ?? []).SelectMany(import => (string?[])[import.Form, import.Target, import.From, import.Prefix, import.Serves, .. import.Show ?? [], .. import.Hide ?? []]))
+            .Concat((Imports ?? []).SelectMany(import => (string?[])[import.Form, import.Target, import.From, import.Under, import.Prefix, import.Serves, .. import.Show ?? [], .. import.Hide ?? []]))
             .Concat((AddressRoots ?? []).SelectMany(root => (string?[])[root.Prefix, root.Directory]))
             .Concat(Published ?? [])
             .Concat(LayoutRoots ?? [])
@@ -1054,6 +1054,14 @@ public sealed record ExtractImport(string Form, string Target, int Line)
     public string? From { get; init; }
 
     /// <summary>
+    /// The folder, relative to the file's own, that <see cref="Target"/> stands under: a Compose service's Dockerfile, under
+    /// the context its build names - which the extract holds once as a folder (<see cref="FileExtract.Paths"/>), whatever
+    /// services name a file under it. Only an import by a relative path says it, and it names one file.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Under { get; init; }
+
+    /// <summary>
     /// Whether <see cref="Target"/> is looked for in the file's own directory and in each above it up to the tree's root,
     /// and every one that holds it is imported, as tools that read each level's settings find them: one import, whose text
     /// is one name however deep the file stands. Only an import by a path relative to the file says it, of no nearest one
@@ -1176,6 +1184,9 @@ public sealed record ExtractImport(string Form, string Target, int Line)
             : From is { } from && string.IsNullOrWhiteSpace(from) ? "the directory it is looked for from is empty"
             : From is not null && (Form != CodeImportForms.Relative || Layout) ? "it is looked for in the directories above one, which only a path relative to the file, and no place of a layout, is"
             : EveryLevel && (Form != CodeImportForms.Relative || Layout || From is not null || Fallback) ? "it is looked for at every level above the file, which only a path relative to the file is, of no nearest one, no place of a layout, and standing in for no other"
+            : Under is not null && Form != CodeImportForms.Relative ? "it stands under a folder, which only an import by a relative path does"
+            : Under is { Length: 0 } ? "the folder it stands under is empty"
+            : Under is { } under && under != CodeGraphIds.Clean(under) ? "the folder it stands under is not cleaned"
             : Prefix is { } prefix && string.IsNullOrWhiteSpace(prefix) ? "its prefix is empty"
             : Fallback && Form is CodeImportForms.Scope or CodeImportForms.Directory ? "it is of a scope, and stands in for another import: only an import of a file does"
             : Export && Form is CodeImportForms.Scope or CodeImportForms.Directory ? "it is of a scope, and is an export: only an import of a file is exported"

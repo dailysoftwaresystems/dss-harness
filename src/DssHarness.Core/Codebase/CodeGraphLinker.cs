@@ -618,6 +618,9 @@ public static class CodeGraphLinker
         /// <summary>The tree's directories from its root, each with those it holds and its files, by their names: where a name looked for in a directory and in those above it is found by one walk down to it.</summary>
         private readonly TreeFolder _tree = new();
 
+        /// <summary>Each folder a file's imports name a file under (<see cref="ExtractImport.Under"/>), by the file and the folder's names beside it: its place in <see cref="_tree"/>, found once.</summary>
+        private readonly Dictionary<(string Path, string Under), TreeFolder?> _foldersUnder = [];
+
         /// <summary>The directories a file of the tree says are a unit of their language's layout (<see cref="FileExtract.FolderUnit"/>): what an import of a layout's place in one is passed over by (<see cref="IsUnit"/>).</summary>
         private readonly HashSet<string> _units = new(StringComparer.Ordinal);
 
@@ -3604,6 +3607,9 @@ public static class CodeGraphLinker
         {
             switch (import.Form)
             {
+                case CodeImportForms.Relative when import.Under is { } under:
+                    return Under(file.Path, under, import.Target);
+
                 case CodeImportForms.Relative when import.From is { } from:
                     return Nearest(file.Path, from, import.Target) is { } nearest ? [nearest] : [];
 
@@ -3651,6 +3657,54 @@ public static class CodeGraphLinker
 
                     return [.. PathsNamed(CodeGraphIds.FileName(ending)).Where(path => path == ending || path.EndsWith("/" + ending, StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
             }
+        }
+
+        /// <summary>
+        /// The file named <paramref name="target"/> under the folder <paramref name="under"/> of the file at <paramref name="path"/>
+        /// (<see cref="ExtractImport.Under"/>): a Compose service's Dockerfile under its build's context. The folder's place in
+        /// the tree (<see cref="TreeFolder"/>) is found once for each folder a file names - its path beside the file's, then one
+        /// step down the tree per name of it - and the file by its name there, so each file under one folder costs its own name.
+        /// </summary>
+        /// <param name="path">The importing file's path, from the tree's root.</param>
+        /// <param name="under">The folder, relative to the importing file's own, cleaned.</param>
+        /// <param name="target">The file's name, relative to the folder, cleaned.</param>
+        private List<string> Under(string path, string under, string target)
+        {
+            Touch(Read.FileName, target);
+
+            if (!_foldersUnder.TryGetValue((path, under), out var folder))
+            {
+                folder = _foldersUnder[(path, under)] = Folder(CodeGraphIds.Beside(path, under));
+            }
+
+            if (folder is { Files: { } files } && files.TryGetValue(target, out var file) && IsFile(file))
+            {
+                return [file];
+            }
+
+            return [];
+        }
+
+        /// <summary>
+        /// The tree's place of the directory <paramref name="directory"/> - a path from the tree's root - by one step down the
+        /// tree per name of it; <see langword="null"/> where there is none or the tree holds it not.
+        /// </summary>
+        /// <param name="directory">The directory's path from the tree's root, cleaned, or none.</param>
+        private TreeFolder? Folder(string? directory)
+        {
+            var at = _tree;
+
+            foreach (var name in directory?.Split('/', StringSplitOptions.RemoveEmptyEntries) ?? [])
+            {
+                if (!at.Folders.TryGetValue(name, out var below))
+                {
+                    return null;
+                }
+
+                at = below;
+            }
+
+            return directory is null ? null : at;
         }
 
         /// <summary>

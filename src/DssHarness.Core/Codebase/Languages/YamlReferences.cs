@@ -12,9 +12,9 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <remarks>
 /// Each node written - a mapping, a list or a text - is read once by a walk with a stack of its own, and once more for each
 /// meaning a format gives it, where it is written, however many aliases and merges reach it there (<see cref="_read"/>). A
-/// key a mapping writes over one it merges is read beside it. A Compose service's Dockerfile alone is named by two texts,
-/// its context's and its own, and each different two are one path, which shares nothing with another: services that reach
-/// one of the two by an alias, and differ in the other, cost the length of the one they share each.
+/// key a mapping writes over one it merges is read beside it. A Compose service's Dockerfile is named under its context
+/// (<see cref="ExtractImport.Under"/>, <see cref="Build"/>): the context's names are said once, by the folder, whatever
+/// services name a Dockerfile under them, and each Dockerfile costs its own name.
 /// </remarks>
 internal sealed class YamlReferences
 {
@@ -348,9 +348,9 @@ internal sealed class YamlReferences
 
     /// <summary>
     /// What a Compose service's <c>build</c> names: the folder it is built from, every file in it - but this file's own and
-    /// those above it, of which the file it is built by says what it takes - and that file, from that folder: its
-    /// <c>dockerfile</c>, or the one called <c>Dockerfile</c>, where it writes none in place. The folder is read once for
-    /// each text that says it, and the file once for each two that do.
+    /// those above it, of which the file it is built by says what it takes - and that file under the folder: its
+    /// <c>dockerfile</c>, or the one called <c>Dockerfile</c>, where it writes none in place (<see cref="ExtractImport.Under"/>).
+    /// The folder is read once for each text that says it, and the file once for each two that do.
     /// </summary>
     private void Build(YamlWritten build)
     {
@@ -384,9 +384,23 @@ internal sealed class YamlReferences
 
         if (_built.Add((folder, name))
             && (context is null ? "." : Text(context)) is { } from
-            && (dockerfile is null ? "Dockerfile" : Text(dockerfile)) is { } file)
+            && (dockerfile is null ? "Dockerfile" : Text(dockerfile)) is { } file
+            && FileAddress.OfPath($"{from}/{file}") is { } addressed)
         {
-            Name($"{from}/{file}", _lineOf(name));
+            // One the machine's root names is none of the tree's, and a pattern is read as one.
+            if (addressed.Rooted)
+            {
+                return;
+            }
+
+            if (GlobPattern.IsPattern(addressed.Names))
+            {
+                _links.Pattern(addressed.Names, _lineOf(name));
+                return;
+            }
+
+            // Under its context: the context's names once, by the folder, whatever services name a file under them.
+            _links.Under(FileAddress.OfPath($"{from}/")?.Names ?? ".", FileAddress.OfPath(file)?.Names ?? file, _lineOf(name));
         }
     }
 

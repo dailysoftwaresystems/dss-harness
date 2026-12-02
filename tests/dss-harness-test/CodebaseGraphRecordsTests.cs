@@ -275,7 +275,8 @@ public sealed class CodebaseGraphRecordsTests
     /// the names it parametrizes the tests of the types built on it by, whether it is the own member of the type it extends; an import's prefix
     /// standing for the name it shows, whether its names are its importers' too, whether it takes a file's published names, whether it
     /// names a place of a layout, whether it is one of two places, whether it is under a root of the layout and the qualifier it
-    /// serves, and whether it is looked for at every level above the file; a reference that is a probe, and one made around its node; the names a file publishes, whether what its imports take
+    /// serves, whether it is looked for at every level above the file, the folder it stands under, and whether it is an address read
+    /// from the file's own; a reference that is a probe, and one made around its node; the names a file publishes, whether what its imports take
     /// is among them, whether its names are bound within it, whether it keeps its names' kinds apart, whether it writes its type names whole,
     /// whether its directory is a unit of its layout and the roots it declares; a dynamic mark's kind, and whether it finds declarations or is
     /// code nothing reads; what a runner lists each test by, each group once, however many tests are in it, one code names among them; what
@@ -299,6 +300,8 @@ public sealed class CodebaseGraphRecordsTests
                 new ExtractImport(CodeImportForms.Directory, "tests", 1) { Serves = CodeQualifierKinds.Fixture },
                 new ExtractImport(CodeImportForms.Relative, "a.props", 1) { From = ".." },
                 new ExtractImport(CodeImportForms.Relative, "global.json", 1) { EveryLevel = true },
+                new ExtractImport(CodeImportForms.Relative, "Dockerfile", 1) { Under = "web" },
+                new ExtractImport(CodeImportForms.RelativeAddress, "item.json", 1) { Fallback = true },
             ],
             References =
             [
@@ -523,10 +526,11 @@ public sealed class CodebaseGraphRecordsTests
 
     /// <summary>
     /// The schema of the graph's records is 3 since a reference read from a file's own address is written as written
-    /// (<see cref="CodeImportForms.RelativeAddress"/>): a build of schema 2 would refuse such an import by its form, and one
-    /// of 1 would read a place where it looks for a text (<see cref="StoredTexts"/>), so each refuses the manifest by its
-    /// schema before any record of it is opened, and this build refuses a manifest of either the same way and builds the
-    /// graph again.
+    /// (<see cref="CodeImportForms.RelativeAddress"/>) and a Compose service's Dockerfile under its context by the context's
+    /// names (<see cref="ExtractImport.Under"/>): a build of schema 2 would refuse such an import by its form, and read the
+    /// other as an import beside the file; one of 1 would read a place where it looks for a text (<see cref="StoredTexts"/>);
+    /// so each refuses the manifest by its schema before any record of it is opened, and this build refuses a manifest of
+    /// either the same way and builds the graph again.
     /// </summary>
     [Fact]
     public void TheSchemaOfTheRecords_IsRaisedWithTheReferenceReadFromTheFilesOwnAddress() => Assert.Equal(3, CodeGraphManifest.CurrentSchema);

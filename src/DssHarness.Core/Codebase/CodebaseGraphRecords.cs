@@ -41,11 +41,12 @@ public sealed record CodeGraphManifest(
 {
     /// <summary>
     /// The schema this build reads and writes. Schema 3 writes a reference read from a file's own address as written
-    /// (<see cref="CodeImportForms.RelativeAddress"/>) - schema 2 wrote it resolved against the address; schema 2 also writes
-    /// each text and each list of texts of an extract's record once, a text or a list met again as its place
-    /// (<see cref="StoredTexts"/>); schema 1 wrote every text whole. A build that reads an older schema refuses a record of a
-    /// newer one by this before any record of it is opened, and builds the graph again - for a form it does not know would be
-    /// refused import by import.
+    /// (<see cref="CodeImportForms.RelativeAddress"/>) and a Compose service's Dockerfile under its context by the context's
+    /// names (<see cref="ExtractImport.Under"/>) - schema 2 wrote the one resolved against the address and the other as one
+    /// path; schema 2 also writes each text and each list of texts of an extract's record once, a text or a list met again as
+    /// its place (<see cref="StoredTexts"/>); schema 1 wrote every text whole. A build that reads an older schema refuses a
+    /// record of a newer one by this before any record of it is opened, and builds the graph again - for a form it does not
+    /// know would be refused import by import, and a field it does not know skipped, read as an import beside the file.
     /// </summary>
     public const int CurrentSchema = 3;
 

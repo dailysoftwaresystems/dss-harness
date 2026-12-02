@@ -332,24 +332,45 @@ public sealed class YamlReferencesTests
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), $"took {clock.Elapsed}");
     }
 
-    /// <summary>A service's Dockerfile is named by its context and its own text together: two services that share one of them, and differ in the other, are built by two files, and two that share both by one. A context anchored where a service first writes it is written in the block style, where the reader reads an anchored scalar (<see cref="YamlExtractorTests.AnAnchoredScalarAsAValueOfAFlowMapping_BeforeAnotherEntry_StopsTheReading"/>).</summary>
+    /// <summary>
+    /// A service's Dockerfile is named under its context, by its own name: two services that share one of the two and differ
+    /// in the other are built by two files, and two that share both by one. The context's names are one text whatever services
+    /// name a Dockerfile under them (<see cref="ExtractImport.Under"/>), and the linker finds each file in the tree's place of
+    /// the folder. A context anchored where a service first writes it is written in the block style, where the reader reads
+    /// an anchored scalar (<see cref="YamlExtractorTests.AnAnchoredScalarAsAValueOfAFlowMapping_BeforeAnotherEntry_StopsTheReading"/>).
+    /// </summary>
     [Fact]
     public void ADockerfile_IsReadOnceForEachContextAndNameOfIt()
-        => Assert.Equal(
-            [("web/one", 2, false), ("api/one", 2, false), ("web/two", 10, false), ("api/Dockerfile", 8, false)],
-            Files(Read("compose.yaml", """
-                web: &web web
-                one: &one one
-                services:
-                  a: { build: { context: *web, dockerfile: *one } }
-                  b: { build: { context: *web, dockerfile: *one } }
-                  c:
-                    build:
-                      context: &api api
-                      dockerfile: *one
-                  d: { build: { context: *web, dockerfile: two } }
-                  e: { build: *api }
-                """)));
+    {
+        const string Compose = """
+            web: &web web
+            one: &one one
+            services:
+              a: { build: { context: *web, dockerfile: *one } }
+              b: { build: { context: *web, dockerfile: *one } }
+              c:
+                build:
+                  context: &api api
+                  dockerfile: *one
+              d: { build: { context: *web, dockerfile: two } }
+              e: { build: *api }
+            """;
+        var dockerfiles = Read("compose.yaml", Compose).Imports.ToList();
+
+        Assert.Equal(
+            [("one", 2, false, "web"), ("one", 2, false, "api"), ("two", 10, false, "web"), ("Dockerfile", 8, false, "api")],
+            dockerfiles.Select(import => (import.Target, import.Line, import.Fallback, import.Under)));
+        Assert.Same(dockerfiles[0].Under, dockerfiles[2].Under);
+
+        // Each is the file under its context's place in the tree.
+        Assert.Equal(
+            [("file:compose.yaml", "file:web/one", 2), ("file:compose.yaml", "file:api/one", 2), ("file:compose.yaml", "file:api/Dockerfile", 8), ("file:compose.yaml", "file:web/two", 10)],
+            CodeGraphLinker.Link(
+            [
+                new("compose.yaml", "yaml", Read("compose.yaml", Compose)),
+                .. new[] { "web/one", "api/one", "web/two", "api/Dockerfile" }.Select(path => new CodeGraphFile(path, "dockerfile", Read(path, ""))),
+            ]).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).OrderBy(edge => edge.Line).Select(edge => (edge.From, edge.To, edge.Line)));
+    }
 
     /// <summary>
     /// A Compose file names the files it includes, with their variables', and of each service the file it extends, its
@@ -399,11 +420,14 @@ public sealed class YamlReferencesTests
         Assert.Equal(
             [
                 ("one.yaml", 2, false), ("two.yaml", 2, false), ("shared.env", 3, false), ("base.yaml", 6, false), ("web.env", 7, false), ("more.env", 7, false),
-                ("web.labels", 8, false), ("../web/docker/Dockerfile.dev", 11, false), ("config", 13, false), ("../certs", 16, false), ("../api/Dockerfile", 20, false),
+                ("web.labels", 8, false), ("docker/Dockerfile.dev", 11, false), ("config", 13, false), ("../certs", 16, false), ("Dockerfile", 20, false),
                 ("Dockerfile", 26, false), ("nginx.conf", 30, false), ("token.txt", 32, false),
             ],
             Files(extract));
         Assert.Equal([("../web", "**", 10), ("config", "**", 13), ("../certs", "**", 16), ("../api", "**", 20)], Folders(extract));
+
+        // Each Dockerfile is named under its context, by the context's names beside the file.
+        Assert.Equal([("../web", 11), ("../api", 20), (".", 26)], extract.Imports.Where(import => import.Under is not null).Select(import => (import.Under, import.Line)));
 
         // What services merge is read once, where it is written, and what one writes itself beside it.
         Assert.Equal(

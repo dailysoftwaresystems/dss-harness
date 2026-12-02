@@ -81,6 +81,17 @@ internal sealed class FileLinks(string file, int lineCount, bool treeRoot = fals
     }
 
     /// <summary>
+    /// Adds one file under a folder the referring file's reader names apart (<see cref="ExtractImport.Under"/>): <paramref name="file"/>
+    /// relative to <paramref name="folder"/>, which is relative to the referring file's own. The folder's names are said once by
+    /// the file that names the folder, whatever files stand under it.
+    /// </summary>
+    /// <param name="folder">The folder, relative to the referring file's folder, cleaned.</param>
+    /// <param name="file">The file's name, relative to the folder, cleaned.</param>
+    /// <param name="line">The line the file is named on.</param>
+    public void Under(string folder, string file, int line)
+        => Import(new ExtractImport(CodeImportForms.Relative, file, line) { Under = folder });
+
+    /// <summary>
     /// Adds <paramref name="import"/>, of one file, its target made whole (<see cref="ExtractText.Whole"/>), whatever the
     /// file holds; nothing where that is blank, which names no file. Whether it was added.
     /// </summary>
