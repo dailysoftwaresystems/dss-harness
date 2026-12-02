@@ -4597,7 +4597,10 @@ What the writer did to the mirror's work tree and to the mirror of the git direc
 to its git directory (`TreeMirror.SyncBack`): the mirror
 listed by handles before the command (the baseline) and after it, O(entries), each difference a step - a removal, the
 deepest first, then a directory made and a file git wrote anew put in the tree as the very inode git wrote, hard-linked
-under a name of its own and renamed over the entry (its bytes copied where the system refuses the link), a link made
+under a name of the step's own (`TreeMirror.Temporary`: the entry's name and a token of what the step does, its path and
+git's inode, the same each time it is applied, so a crash between the link and the rename leaves a name the finish
+finds - made again and renamed where the step applies, removed where it does not, `TemporariesSwept`) and renamed over
+the entry (its bytes copied where the system refuses the link), a link made
 again, each name by its bytes where git made one that is no UTF-8 (`HeldName.Bytes`) - applied through handle-held
 directories, never through a link, and only where the tree still holds what it held
 at the baseline: an entry the work changed meanwhile, or one the mirror leaves out, is left as the tree holds it and

@@ -1867,6 +1867,68 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// A crash between a step's link into the tree and its rename over the entry leaves nothing in the tree for ever: the
+    /// file the step made under its own name beside the entry is found by that name when the mirror is next held - made
+    /// again and renamed over the entry where the step applies, removed where it does not, the work having changed the entry
+    /// since - and the steps after it finished.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ACrashBetweenAStepsLinkAndItsRename_LeavesNothingInTheTree_OnceTheMirrorIsNextHeld()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "a.txt", "a");
+        Write(temp, "b.txt", "b");
+        var crashing = new RenameCrashing { Crashes = name => name.StartsWith("a.txt.dssharness-", StringComparison.Ordinal) };
+        using var mirror = Hold(tree, place, native: crashing);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+
+        // As git writes a file: a new inode under the name.
+        foreach (var (name, text) in new[] { ("a.txt", "A"), ("b.txt", "B") })
+        {
+            File.Delete(Path.Combine(mirror.Path, name));
+            File.WriteAllText(Path.Combine(mirror.Path, name), text);
+        }
+
+        crashing.Armed = true;
+
+        Assert.Throws<CrashedException>(() => mirror.SyncBack(baseline));
+        Assert.Equal("a", File.ReadAllText(Path.Combine(tree, "a.txt")));
+        Assert.Equal("A", File.ReadAllText(Assert.Single(Directory.GetFileSystemEntries(tree, "a.txt.dssharness-*"))));
+
+        // Made again and renamed over the entry where the step applies.
+        using (var again = Hold(tree, place))
+        {
+            Assert.Empty(again.Finished);
+            Assert.Equal(("A", "B"), (File.ReadAllText(Path.Combine(tree, "a.txt")), File.ReadAllText(Path.Combine(tree, "b.txt"))));
+            Assert.Equal([".git", "a.txt", "b.txt"], Directory.GetFileSystemEntries(tree).Select(entry => Path.GetFileName(entry)).Order(StringComparer.Ordinal).ToArray());
+        }
+
+        // Removed where it does not: the work changed the entry since.
+        using var third = Hold(tree, place, native: crashing);
+        third.Sync(Token);
+        var listed = third.Listed(Token);
+        File.Delete(Path.Combine(third.Path, "a.txt"));
+        File.WriteAllText(Path.Combine(third.Path, "a.txt"), "git");
+        crashing.Armed = true;
+
+        Assert.Throws<CrashedException>(() => third.SyncBack(listed));
+
+        File.Delete(Path.Combine(tree, "a.txt"));
+        File.WriteAllText(Path.Combine(tree, "a.txt"), "work");
+
+        using var fourth = Hold(tree, place);
+
+        Assert.Equal([new LeftOutOf("a.txt", "the tree's entry is not what the mirror held before git was asked: the work changed it since, or the mirror leaves it out")], fourth.Finished);
+        Assert.Equal("work", File.ReadAllText(Path.Combine(tree, "a.txt")));
+        Assert.Equal([".git", "a.txt", "b.txt"], Directory.GetFileSystemEntries(tree).Select(entry => Path.GetFileName(entry)).Order(StringComparer.Ordinal).ToArray());
+    }
+
+    /// <summary>
     /// What the finish of a sync back a crash left did not carry is never dropped when the hold fails after it: the
     /// journal is gone once finished, so the failure says it - why the hold failed, and each step not carried - and the next
     /// hold, which finds no journal, has nothing to finish.
@@ -2170,9 +2232,12 @@ public sealed class TreeMirrorTests
         /// <summary>Whether the next rename of a lock crashes.</summary>
         public bool Armed { get; set; }
 
+        /// <summary>Which renames crash, by the name renamed: a lock's where not given.</summary>
+        public Func<string, bool> Crashes { get; init; } = name => name.EndsWith(".lock", StringComparison.Ordinal);
+
         public override void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to)
         {
-            if (Armed && fromName.EndsWith(".lock", StringComparison.Ordinal))
+            if (Armed && Crashes(fromName))
             {
                 Armed = false;
                 throw new CrashedException();

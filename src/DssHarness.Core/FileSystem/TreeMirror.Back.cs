@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using DssHarness.Core.Git;
 
@@ -890,7 +891,13 @@ internal sealed partial class TreeMirror
             return NotApplied(step, ChangedMeanwhile);
         }
 
-        var temporary = $"{(entry.Told ? entry.Name : "untold")}.dssharness-{Guid.NewGuid().ToString("N")[..8]}";
+        var temporary = Temporary(entry, step);
+
+        // What a crash between this step's link and its rename left under the step's own name: the step's, made again below.
+        if (into.KindOf(temporary) is PathKind.File or PathKind.Link)
+        {
+            into.DeleteFile(temporary);
+        }
 
         try
         {
@@ -920,6 +927,52 @@ internal sealed partial class TreeMirror
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The name a step that puts a file or a link in the tree (<see cref="Placed"/>) makes it under first, beside the entry,
+    /// before renaming it over the entry: the entry's name and a token of the step's own - what it does, its path's bytes
+    /// and the identity of git's entry in the mirror - the same each time the step is applied, so the finish of a sync back
+    /// a crash stopped between a step's link and its rename finds what it left by its name (<see cref="FinishPending"/>).
+    /// </summary>
+    private static string Temporary(HeldName entry, BackStep step)
+    {
+        var token = SHA256.HashData([.. Encoding.UTF8.GetBytes(step.Act.ToString()), 0, .. step.Bytes, 0, .. step.MirrorIdentity ?? []]);
+
+        return $"{(entry.Told ? entry.Name : "untold")}.dssharness-{Convert.ToHexString(token, 0, 8).ToLowerInvariant()}";
+    }
+
+    /// <summary>
+    /// Removes what a crash between the link and the rename of a step of <paramref name="steps"/> that puts a file or a link
+    /// in the tree left under the step's own name (<see cref="Temporary"/>) - a file or a link alone, never a directory - where
+    /// the step, applied again, did not rename it: it found its entry done already, changed since or gone from the mirror.
+    /// </summary>
+    private static void TemporariesSwept(IHeldNative native, BackRoots roots, IReadOnlyList<BackStep> steps)
+    {
+        foreach (var step in steps.Where(step => step.Act is BackAct.Put or BackAct.Relink))
+        {
+            var names = Named(step.Bytes);
+            HeldDirectory? into = null;
+
+            try
+            {
+                into = Along(native, roots.Tree, names);
+                var temporary = Temporary(names[^1], step);
+
+                if (into.KindOf(temporary) is PathKind.File or PathKind.Link)
+                {
+                    into.DeleteFile(temporary);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The step's directory is gone or no longer one: nothing of the step's is left in it.
+            }
+            finally
+            {
+                into?.Dispose();
+            }
+        }
     }
 
     /// <summary>Whether the links named <paramref name="entry"/> of <paramref name="from"/> and <paramref name="into"/> say the same: as they lead, for a told name; byte for byte, for one that is no UTF-8.</summary>
@@ -1025,7 +1078,8 @@ internal sealed partial class TreeMirror
     /// <summary>
     /// Finishes the sync back a crash left part way in the mirror at <paramref name="place"/>, where its journal is there:
     /// each step applied again (<see cref="Applied"/>) to <paramref name="roots"/>, which repeats nothing done, from the mirror
-    /// the crash left - kept until now - and the journal removed. Where the mirror's files are gone, each step that needed
+    /// the crash left - kept until now - what a step left under its own name between its link and its rename removed
+    /// (<see cref="TemporariesSwept"/>), and the journal removed. Where the mirror's files are gone, each step that needed
     /// one is said not applied; where the journal cannot be read, that is said. Never dropped silently.
     /// </summary>
     /// <returns>What was not applied; empty where nothing was pending.</returns>
@@ -1061,7 +1115,9 @@ internal sealed partial class TreeMirror
 
             try
             {
-                left = AppliedAll(native, roots, Read(own));
+                var steps = Read(own);
+                left = AppliedAll(native, roots, steps);
+                TemporariesSwept(native, roots, steps);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
             {
