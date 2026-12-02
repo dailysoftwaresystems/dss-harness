@@ -23,32 +23,41 @@ internal enum WatchDepth
 /// </summary>
 internal sealed record WatchTarget
 {
-    private WatchTarget(string directory, WatchDepth depth)
+    private WatchTarget(string directory, string? root, WatchDepth depth)
     {
         Directory = directory;
+        Root = root ?? directory;
         Depth = depth;
     }
 
     /// <summary>The directory, by its full path.</summary>
     public string Directory { get; }
 
+    /// <summary>
+    /// The directory it is reached from, itself or one above it, which is taken as it is: a link below that one, as the
+    /// work that runs can put there, is never followed.
+    /// </summary>
+    public string Root { get; }
+
     /// <summary>How it is watched.</summary>
     public WatchDepth Depth { get; }
 
     /// <summary>A directory watched for every entry in it.</summary>
     /// <param name="directory">The directory, by its full path.</param>
+    /// <param name="root">The directory it is reached from (<see cref="Root"/>); null for itself.</param>
     /// <returns>The target.</returns>
-    public static WatchTarget Entries(string directory) => new(directory, WatchDepth.Entries);
+    public static WatchTarget Entries(string directory, string? root = null) => new(directory, root, WatchDepth.Entries);
 
     /// <summary>A directory watched for the names of the directories in it alone.</summary>
     /// <param name="directory">The directory, by its full path.</param>
+    /// <param name="root">The directory it is reached from (<see cref="Root"/>); null for itself.</param>
     /// <returns>The target.</returns>
-    public static WatchTarget NamesOnly(string directory) => new(directory, WatchDepth.NamesOnly);
+    public static WatchTarget NamesOnly(string directory, string? root = null) => new(directory, root, WatchDepth.NamesOnly);
 
     /// <summary>A directory watched for every entry in it and below it.</summary>
     /// <param name="directory">The directory, by its full path.</param>
     /// <returns>The target.</returns>
-    public static WatchTarget AllTheWayDown(string directory) => new(directory, WatchDepth.AllTheWayDown);
+    public static WatchTarget AllTheWayDown(string directory) => new(directory, null, WatchDepth.AllTheWayDown);
 }
 
 /// <summary>

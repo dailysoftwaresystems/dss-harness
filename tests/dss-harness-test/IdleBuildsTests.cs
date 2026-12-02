@@ -390,6 +390,62 @@ public sealed class IdleBuildsTests
         Assert.Equal(Path.Combine(temp.Combine("gone", "build"), "." + Variant + ".reclaimed"), ReclaimedBuildNote.PathOf(gone));
     }
 
+    /// <summary>A link in a note's place is removed, and what it leads to is neither said nor touched.</summary>
+    [Fact]
+    public void ALinkInANotesPlace_IsRemovedUnsaid_AndNotWhatItLeadsTo()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var users = temp.WriteFile("users.txt", "the user's own");
+        var gone = temp.Combine("build", Variant);
+        var note = ReclaimedBuildNote.PathOf(gone);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(note)!);
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(note, users));
+
+        Assert.Null(ReclaimedBuildNote.Take(fileSystem, gone));
+        Assert.False(Path.Exists(note));
+        Assert.Equal("the user's own", File.ReadAllText(users));
+    }
+
+    /// <summary>A link that takes a note's place once that has been looked at is not followed as it is read: what it leads to is not said.</summary>
+    [Fact]
+    public void ALinkThatTakesANotesPlaceAsItIsRead_IsNotFollowed()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var users = temp.WriteFile("users.txt", "the user's own");
+        var gone = temp.Combine("build", Variant);
+
+        // Whether this machine lets one be made, before the double needs to make it.
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(temp.Combine("made"), users));
+        Directory.CreateDirectory(temp.Combine("build"));
+        ReclaimedBuildNote.Write(fileSystem, gone, "its build directory was removed");
+
+        Assert.Null(ReclaimedBuildNote.Take(new LinkedOnceLookedAt(fileSystem, ReclaimedBuildNote.PathOf(gone), users), gone));
+        Assert.Equal("the user's own", File.ReadAllText(users));
+    }
+
+    /// <summary>The real file system, where a link to <paramref name="leads"/> takes the place of <paramref name="file"/> once it is asked whether that is one.</summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    /// <param name="file">The file.</param>
+    /// <param name="leads">What the link leads to.</param>
+    private sealed class LinkedOnceLookedAt(IFileSystem inner, string file, string leads) : PassThroughFileSystem(inner)
+    {
+        public override bool IsLink(string path)
+        {
+            var link = base.IsLink(path);
+
+            if (path == file)
+            {
+                File.Delete(file);
+                File.CreateSymbolicLink(file, leads);
+            }
+
+            return link;
+        }
+    }
+
     /// <summary>The run the room is made for.</summary>
     private static readonly string Run = RunId.New().Value;
 

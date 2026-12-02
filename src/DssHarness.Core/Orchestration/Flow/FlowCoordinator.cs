@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -149,6 +150,11 @@ public sealed class FlowInstance(string id, WorkflowStep step, string path)
 
     /// <summary>Which attempt of this visit has run: 1 for the first, one more for each retry.</summary>
     public int Attempt { get; internal set; } = 1;
+
+    /// <summary>
+    /// How many parallel processes it counts for while it runs, decided as it is let start (<see cref="FlowStepRun.Processes"/>).
+    /// </summary>
+    internal int Processes { get; set; } = 1;
 
     /// <summary>When this instance's work last began; null until it has.</summary>
     public DateTimeOffset? StartedAt { get; internal set; }
@@ -9005,11 +9011,15 @@ public sealed class FlowCoordinator
                 continue;
             }
 
-            if (CounterFull(instance, running) is { } counter)
+            if (CounterFull(instance, running, out var left) is { } counter)
             {
                 decisions.Add(new(instance, [], [counter], Ready: true));
                 continue;
             }
+
+            // Every process it may take, decided as it starts and held until it ends: never one more taken as it runs, so
+            // no step that holds some waits for another.
+            instance.Processes = Math.Min(ProcessesAskedBy(instance), left);
 
             running.Add(instance);
             held.AddRange(claims);
@@ -14196,24 +14206,47 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
+    /// How many parallel processes <paramref name="instance"/> would take where its limit has room for them: as many as the
+    /// shards it runs its legs' tests in - those a <c>test</c> step says, or those a <c>shard-form</c> step's expression
+    /// yields as the run stands, where it yields a count its runner will take (<see cref="FlowShards.CountOf"/>) - and one
+    /// of every other step.
+    /// </summary>
+    private int ProcessesAskedBy(FlowInstance instance) => instance.Step switch
+    {
+        { Type: "test", Shards: > 1 and var shards } => shards,
+        { Type: WorkflowStepTypes.ShardForm, ShardsYielded: { } yields } => FlowShards.CountOf(Evaluate(yields, instance.DeclaredScope!, out _, reader: instance)) ?? 1,
+        _ => 1,
+    };
+
+    /// <summary>
     /// The limit of the run that leaves no room for <paramref name="instance"/> beside <paramref name="running"/>, as its
     /// record names it - reasoning agents, parallel processes, open agents - or null where every limit it counts against
     /// leaves room: all-or-nothing, so a step short of one of its resources starts with none of them. Each limit is a
     /// pool of its own, by the rule every key of a use that governs itself follows (<see cref="FlowUse.Governing"/>): a
     /// step counts against the pool of the nearest use around it that declares that limit, across every instance of the
     /// use, and against the run's own where none does - so a use that declares no limit of a kind takes the run's pool of
-    /// it, never a fresh one beside it.
+    /// it, never a fresh one beside it. A step counts for as many parallel processes as it took as it started
+    /// (<see cref="FlowInstance.Processes"/>), and for one of every other limit.
     /// </summary>
-    private string? CounterFull(FlowInstance instance, IReadOnlyList<FlowInstance> running)
+    /// <param name="instance">The step.</param>
+    /// <param name="running">The steps that run, and those let start before it.</param>
+    /// <param name="left">How much of the limit it counts against is left, where it counts against one.</param>
+    private string? CounterFull(FlowInstance instance, IReadOnlyList<FlowInstance> running, out int left)
     {
-        return instance.Step.Type switch
+        var room = int.MaxValue;
+        var full = instance.Step.Type switch
         {
             "reason" when Full(FlowUseKey.MaxReasoningAgents, step => step.Step.Type == "reason", Limit().MaxReasoningAgents, own => own.MaxReasoningAgents) => FlowWaits.ReasoningAgents,
-            "build" or "test" or "run" or "check-mutations"
-                when Full(FlowUseKey.MaxParallelProcesses, step => step.Step.Type is "build" or "test" or "run" or "check-mutations", Limit().MaxParallelProcesses, own => own.MaxParallelProcesses) => FlowWaits.ParallelProcesses,
+            { } type when RunsLegs(type)
+                && Full(FlowUseKey.MaxParallelProcesses, step => RunsLegs(step.Step.Type), Limit().MaxParallelProcesses, own => own.MaxParallelProcesses) => FlowWaits.ParallelProcesses,
             "create-agent" when Full(FlowUseKey.MaxOpenAgents, step => step.Step.Type == "create-agent", Limit().MaxOpenAgents, own => own.MaxOpenAgents, open: true) => FlowWaits.OpenAgents,
             _ => null,
         };
+
+        left = room;
+        return full;
+
+        static bool RunsLegs(string? type) => type is not null && WorkflowStepTypes.LegSteps.Contains(type);
 
         // Whether the pool the step counts against for the key is full: the steps of that pool running, and - for open
         // agents - the agents the pool's steps hold open, against the governing use's limit or the run's.
@@ -14221,10 +14254,14 @@ public sealed class FlowCoordinator
         {
             var governing = GoverningOf(instance, key);
             var pool = governing?.Path;
-            var taken = running.Count(other => counts(other) && string.Equals(GoverningOf(other, key)?.Path, pool, StringComparison.Ordinal))
+            var taken = running
+                    .Where(other => counts(other) && string.Equals(GoverningOf(other, key)?.Path, pool, StringComparison.Ordinal))
+                    .Sum(other => key == FlowUseKey.MaxParallelProcesses ? other.Processes : 1)
                 + (open ? _agentsOpen.Values.Count(held => string.Equals(GoverningOf(held, key)?.Path, pool, StringComparison.Ordinal)) : 0);
 
-            return taken >= (governing is null ? runs : declared(governing.Own)!.Value);
+            room = (governing is null ? runs : declared(governing.Own)!.Value) - taken;
+
+            return room <= 0;
         }
     }
 
@@ -16379,7 +16416,7 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>What an expression a step reads where it starts yields, as its runner is handed it.</summary>
-    private enum StartRead
+    internal enum StartRead
     {
         /// <summary>The value as it reads.</summary>
         Value,
@@ -16392,16 +16429,25 @@ public sealed class FlowCoordinator
     /// Each expression <paramref name="step"/> reads where it starts, under the key its runner reads it by: whether it may
     /// read nothing (which reads as none), and what it yields - a list of names is read as one, so the runner is handed
     /// names. The one table of them, read where the step starts (<see cref="ReadAtStart"/>) and where a reason step whose
-    /// answer it judges starts (<see cref="AnswerChecksOf"/>).
+    /// answer it judges starts (<see cref="AnswerChecksOf"/>). Each key is one its type declares read so - a value under
+    /// <see cref="DssHarness.Core.Configuration.KeyReading.Expression"/>, names under
+    /// <see cref="DssHarness.Core.Configuration.KeyReading.ListOrExpression"/> - which the file's reader
+    /// reads it by (<see cref="WorkflowStepTypes.ExpressionKeys"/>).
     /// </summary>
     /// <param name="step">The step's declaration.</param>
-    private static IEnumerable<(string Key, string? Expression, bool MayReadNothing, StartRead Yields)> StartReadsOf(WorkflowStep step)
+    internal static IEnumerable<(string Key, string? Expression, bool MayReadNothing, StartRead Yields)> StartReadsOf(WorkflowStep step)
         => step.Type switch
         {
             "validate-plan" => [("items", step.Items, false, StartRead.Value), ("scope", step.Scope, true, StartRead.Value)],
             "reason" => [("writes", step.Writes?.Expression, false, StartRead.Names)],
             "anchor-balance" => [("rows", step.Rows?.Expression, true, StartRead.Names)],
             "check-mutations" => [("arms", step.Arms?.Expression, true, StartRead.Names)],
+            WorkflowStepTypes.ShardForm =>
+            [
+                (ShardFormStepRunner.LegKey, step.Leg, false, StartRead.Value),
+                (ShardSplit.ShardsKey, step.ShardsYielded, false, StartRead.Value),
+                (ShardFormStepRunner.FormKey, step.Form, false, StartRead.Value),
+            ],
             "anchor-citations" => [("paths", step.AnchorPaths?.Expression, true, StartRead.Names)],
             "class-closure" => [("classes", step.Classes, false, StartRead.Value), ("record", step.Record, true, StartRead.Value), ("arms", step.Arms?.Expression, true, StartRead.Names)],
             "route-findings" => [("findings", step.Findings, false, StartRead.Value), ("classes", step.Classes, false, StartRead.Value), ("record", step.Record, true, StartRead.Value)],
@@ -16597,7 +16643,7 @@ public sealed class FlowCoordinator
     /// The checks that will read the answer of the reason step <paramref name="instance"/> and judge it, for its agent to be
     /// handed what they find in its own conversation (<see cref="FlowStepRun.AnswerChecks"/>): each step declared beside it
     /// of a type that judges an answer (<see cref="WorkflowStepTypes.StepType.JudgesAnswer"/>) - a plan check, a class
-    /// closure - whose judged key reads its output: by its own name, through <c>latest</c> as the newest output of work it
+    /// closure, a shard form - whose judged key reads its output: by its own name, through <c>latest</c> as the newest output of work it
     /// goes on with (<see cref="ResumeChain.PathsOf"/>), or through <c>previous</c> in the iteration after. Each is run as
     /// the engine would hand it the run as it stands now, save what it reads of the answer: every key it reads where it
     /// starts (<see cref="StartReadsOf"/>) that reads this answer is filled from the answer's output, and every other is read
@@ -17028,7 +17074,7 @@ public sealed class FlowCoordinator
     private (int MaxReasoningAgents, int MaxParallelProcesses, int MaxOpenAgents, int MaxInstances) Limit()
         => (
             _definition.MaxReasoningAgents ?? 2,
-            _definition.MaxParallelProcesses ?? 1,
+            _definition.MaxParallelProcesses ?? WorkflowDefinition.DefaultParallelProcesses,
             _definition.MaxOpenAgents ?? _definition.MaxReasoningAgents ?? 2,
             _definition.MaxInstances ?? WorkflowDefinition.DefaultMaxInstances);
 
@@ -17685,6 +17731,7 @@ public sealed class FlowCoordinator
             Path: instance.Path)
         {
             GoesOnWith = GoesOnWithOf(instance),
+            Processes = instance.Processes,
         };
 
     /// <summary>

@@ -22,13 +22,14 @@ public sealed class WorkflowStepTypesTests
 
         Assert.Equal(
             [
-                ("orient", "OrientRunner: FlowCheckout over IGitClient and GitRemotes, LegSelection.Resolve, TestInvocationResolver, AnchorCitationService.RootsOf, CiSettings.Unset, MutationService.Declares, OrchestrationRules.OpenAgents, TreeHolders"),
+                ("orient", "OrientRunner: FlowCheckout over IGitClient and GitRemotes, LegSelection.Resolve, TestInvocationResolver, UnshardedLegs, AnchorCitationService.RootsOf, CiSettings.Unset, MutationService.Declares, OrchestrationRules.OpenAgents, TreeHolders"),
                 ("graphify-codebase", "GraphifyCodebaseRunner: ICodebaseGraphService.SyncAsync over IGitClient, CodeGraphExtractors and CodeGraphLinker, through OrchestrationStore"),
                 ("reason", "IAgentClient; a read-only one that begins work first makes its agent (IAgentService.CreateAsync, a tree of its own), and each brings that tree to the main checkout's HEAD, or to the commit it names (IAgentService.ReadyAsync)"),
                 ("build", "BuildStepRunner: IBuildLegs over LegRunService, IAgentIsolation.ForExecutionAsync"),
                 ("test", "TestStepRunner: ITestLegs over LegRunService, IAgentIsolation.ForExecutionAsync"),
                 ("run", "RunStepRunner: IRunnerLegs over LegRunService, HarnessConfig.WritingRunners, IAgentIsolation.ForExecutionAsync"),
                 ("check-mutations", "SweepStepRunner: IMutationLegs through MutationService, over LegRunService, IAgentIsolation.ForExecutionAsync"),
+                ("shard-form", "ShardFormStepRunner: ITestLegs over LegRunService, FlowShards, ShardForms, IConfigStore, IAgentIsolation.ForExecutionAsync"),
                 ("create-agent", "CreateAgentRunner: IAgentService.CreateAsync, SeedAsync and DeleteAsync"),
                 ("fold", "FoldStepRunner: IAgentService.FoldAsync held to its dry run, FoldLedger, FoldWithin, ItemChanges"),
                 ("delete-agent", "DeleteAgentStepRunner: IAgentService.DeleteAsync held to its dry run, FoldLedger, FoldWithin, ItemChanges"),
@@ -64,6 +65,7 @@ public sealed class WorkflowStepTypesTests
                 ("test", "run(tree)"),
                 ("run", "run(tree), write(tree) where its runner says writesTree"),
                 ("check-mutations", "run(tree) where base names no commit"),
+                ("shard-form", "write the agent's tree"),
                 ("create-agent", "write main"),
                 ("fold", "write main, write the agent's tree"),
                 ("delete-agent", "write main, write the agent's tree"),
@@ -85,9 +87,9 @@ public sealed class WorkflowStepTypesTests
     }
 
     /// <summary>
-    /// The limits: reasoning counts against the reasoning agents, the four leg runners against the parallel
+    /// The limits: reasoning counts against the reasoning agents, the five leg runners against the parallel
     /// processes, an agent's making takes a slot and its deletion gives the slot back, and every other kind counts
-    /// against nothing.
+    /// against nothing. The leg runners are those the one list of them says.
     /// </summary>
     [Fact]
     public void WhatEachKindCountsAgainst()
@@ -103,6 +105,7 @@ public sealed class WorkflowStepTypesTests
                 ("test", "maxParallelProcesses"),
                 ("run", "maxParallelProcesses"),
                 ("check-mutations", "maxParallelProcesses"),
+                ("shard-form", "maxParallelProcesses"),
                 ("create-agent", "an open-agent slot"),
                 ("fold", null),
                 ("delete-agent", "releases the open-agent slot"),
@@ -121,6 +124,9 @@ public sealed class WorkflowStepTypesTests
                 ("pause", null),
             ],
             against);
+        Assert.Equal(
+            against.Where(type => type.CountsAgainst == "maxParallelProcesses").Select(type => type.Type).Order(StringComparer.Ordinal),
+            WorkflowStepTypes.LegSteps.Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -163,13 +169,14 @@ public sealed class WorkflowStepTypesTests
 
         Assert.Equal(
             [
-                ("orient", "branch, baseBranch, startCommit, hasRemote, onForge, hasLegs, legCount, anchors, ciConfigured, hasMutations, tests, dirtyPaths, openAgents, inFlight"),
+                ("orient", "branch, baseBranch, startCommit, hasRemote, onForge, hasLegs, legCount, anchors, ciConfigured, hasMutations, tests, unsharded, dirtyPaths, openAgents, inFlight"),
                 ("graphify-codebase", "graph, view, commit, dirty, files, extracted, reused, removed, nodes, edges, languages, skipped, seconds"),
                 ("reason", null),
                 ("build", "passed, exitCode, verdicts, red, runDirectory, isolation"),
                 ("test", "passed, exitCode, verdicts, red, runDirectory, isolation"),
                 ("run", "passed, exitCode, verdicts, red, runDirectory, isolation"),
                 ("check-mutations", "passed, exitCode, verdicts, red, runDirectory, isolation, swept, copy"),
+                ("shard-form", "passed, exitCode, verdicts, red, runDirectory, isolation"),
                 ("create-agent", null),
                 ("fold", "written, deleted, registries, rows"),
                 ("delete-agent", "written, deleted, registries, rows"),
@@ -209,16 +216,17 @@ public sealed class WorkflowStepTypesTests
 
     /// <summary>
     /// The keys of a step that hold an expression, and those that take a list or an expression yielding one, are each
-    /// one list - read by the grammar, never filled as a template - and every one is a key a step takes.
+    /// one list - read by the grammar, never filled as a template - drawn from what each key's declaration says, in the
+    /// order help lists them, and every one is a key a step takes.
     /// </summary>
     [Fact]
     public void TheKeysHoldingAnExpression_AreOneListEach_AndEachIsAStepsKey()
     {
         Assert.Equal(
-            ["when", "filterWhen", "forEach", "repeat.until", "repeat.blocking", "repeat.leftover", "items", "scope", "questions", "preAnswer.when", "preAnswer.quote.text"],
+            ["when", "forEach", "repeat.until", "repeat.blocking", "repeat.leftover", "filterWhen", "shards", "leg", "form", "items", "scope", "classes", "record", "findings", "questions", "preAnswer.when", "preAnswer.quote.text"],
             WorkflowStepTypes.ExpressionKeys);
         Assert.Equal(
-            ["writes", "filter", "within", "paths", "except", "stale", "merge", "rows", "allow.new", "allow.merge"],
+            ["writes", "filter", "arms", "allow.new", "allow.merge", "within", "paths", "except", "stale", "merge", "rows"],
             WorkflowStepTypes.ListOrExpressionKeys);
 
         var keys = new HashSet<string>(
@@ -234,6 +242,54 @@ public sealed class WorkflowStepTypesTests
             StringComparer.Ordinal);
 
         Assert.All(WorkflowStepTypes.ExpressionKeys.Concat(WorkflowStepTypes.ListOrExpressionKeys), key => Assert.Contains(key, keys));
+    }
+
+    /// <summary>
+    /// Every expression a step's runner reads where it starts stands under a key its type declares read so - a value
+    /// under one read as an expression, names under one read as a list or an expression - so the file's reader reads the
+    /// key as the engine does, never as text it refuses a placeholder in; and a key is read one way wherever a type
+    /// declares it, as the file's reader, which reads a key by its path alone, takes it.
+    /// </summary>
+    [Fact]
+    public void EveryKeyAStepReadsAsItStarts_IsDeclaredReadSoByItsType_AndAKeyIsReadOneWayEverywhere()
+    {
+        var everywhere = new Dictionary<string, KeyReading>(StringComparer.Ordinal);
+
+        foreach (var type in WorkflowStepTypes.All)
+        {
+            var declared = Readings(type.Keys);
+
+            foreach (var (key, _, _, yields) in FlowCoordinator.StartReadsOf(new WorkflowStep { Name = "step", Type = type.Type }))
+            {
+                var expected = yields == FlowCoordinator.StartRead.Names ? KeyReading.ListOrExpression : KeyReading.Expression;
+
+                Assert.Equal((type.Type, key, expected), (type.Type, key, declared.GetValueOrDefault(key)));
+            }
+
+            foreach (var (path, reading) in declared)
+            {
+                Assert.Equal((path, reading), (path, everywhere.TryAdd(path, reading) ? reading : everywhere[path]));
+            }
+        }
+
+        // Every key under a type's, by its path in the step, with how it is read.
+        static Dictionary<string, KeyReading> Readings(IReadOnlyList<KeyDescription> keys)
+        {
+            var readings = new Dictionary<string, KeyReading>(StringComparer.Ordinal);
+            var waiting = new Stack<(string Path, KeyDescription Key)>(keys.Select(key => (key.Name, key)));
+
+            while (waiting.TryPop(out var next))
+            {
+                readings[next.Path] = next.Key.Reading;
+
+                foreach (var nested in next.Key.Keys)
+                {
+                    waiting.Push(($"{next.Path}.{nested.Name}", nested));
+                }
+            }
+
+            return readings;
+        }
     }
 
     /// <summary>

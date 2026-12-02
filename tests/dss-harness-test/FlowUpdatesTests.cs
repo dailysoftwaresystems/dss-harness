@@ -462,6 +462,7 @@ public sealed class FlowUpdatesTests
         Assert.Equal("rounds.items", FlowUpdateGates.RoundOpenedBy(shipped, "rounds", rounds, rounds.Steps.Single(step => step.Name == "item-check")));
         Assert.Null(FlowUpdateGates.RoundOpenedBy(shipped, "planning", planning, planning.Steps.Single(step => step.Name == "check")));
         Assert.Null(FlowUpdateGates.RoundOpenedBy(shipped, FlowScope.Recovery, recovery, recovery.Steps.Single(step => step.Name == "remedy-check")));
+        Assert.Equal(["rounds.item-check"], Checks(shipped).Where(check => FlowUpdateGates.RoundOpenedBy(shipped, check.Scope, check.Group, check.Step) is not null).Select(check => check.Path));
 
         var once = Definition("""
             name: flow
@@ -553,6 +554,10 @@ public sealed class FlowUpdatesTests
         Assert.True(FlowUpdateGates.ChecksTheItemsARoundOpensWith(shipped, "rounds", rounds, rounds.Steps.Single(step => step.Name == "item-check")));
         Assert.True(FlowUpdateGates.ChecksTheItemsARoundOpensWith(shipped, "planning", planning, planning.Steps.Single(step => step.Name == "check")));
         Assert.False(FlowUpdateGates.ChecksTheItemsARoundOpensWith(shipped, FlowScope.Recovery, recovery, recovery.Steps.Single(step => step.Name == "remedy-check")));
+
+        // Nor does the check of a way to split tests, which is no round's, though a loop asks for one again.
+        var ways = Assert.Single(Checks(shipped), check => check.Path == "shard-ways.ways.check");
+        Assert.False(FlowUpdateGates.ChecksTheItemsARoundOpensWith(shipped, ways.Scope, ways.Group, ways.Step));
 
         var flow = Definition("""
             name: flow
@@ -656,6 +661,13 @@ public sealed class FlowUpdatesTests
         // Which of them hold their list to the owed issues is the engine's one gate, as the run stands.
         Assert.Contains("is one gate (`FlowCoordinator.HoldsTheOwedIssues`): every check whose list the next round opens with", Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);
     }
+
+    /// <summary>Each plan check <paramref name="definition"/> declares, with the group it is declared in.</summary>
+    private static IEnumerable<(string Path, string? Scope, WorkflowStep? Group, WorkflowStep Step)> Checks(WorkflowDefinition definition)
+        => FlowScope.Declared(definition)
+            .Where(declared => declared.Step.Type == "validate-plan")
+            .Select(declared => (declared.Path, Scope: FlowScope.ScopeOf(declared.Path), declared.Step))
+            .Select(check => (check.Path, check.Scope, Group: check.Scope is null ? null : FlowScope.At(check.Scope, definition)?.Step, check.Step));
 
     /// <summary>The definition of the gates' tests, parsed from <paramref name="text"/>.</summary>
     private static WorkflowDefinition Definition(string text)

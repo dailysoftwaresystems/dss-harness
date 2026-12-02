@@ -1,0 +1,646 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
+using DssHarness.Core.Output;
+using DssHarness.Core.Results;
+using DssHarness.Core.Text;
+
+namespace DssHarness.Core.Testing.Shards;
+
+/// <summary>
+/// Test applications that run their own tests - of Microsoft.Testing.Platform, or of xUnit v3's own runner: how each is
+/// asked which tests its arguments choose, with the class each is of, and how they are given them. What the platform's
+/// <c>dotnet test</c> and xUnit's executable share.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Measured with Microsoft.Testing.Platform 2.5.1 and 1.9.1 and xUnit v3 4.0.2 and 3.2.2. <c>--list-tests json</c> says
+/// each test's id and class; a platform that takes no value there exits 5. xUnit v3 hands its own runner the command line
+/// that holds <c>-automated</c>, which lists as JSON too, by the same ids as long as it lists a theory's rows as the
+/// platform does (<c>-preEnumerateTheories</c>); it reads none of the platform's filters, so what they choose is told by
+/// the names the platform's plain listing shows. xUnit v3's own listing ends on Linux (Ubuntu 24.04, .NET SDK 10.0.115)
+/// with the terminal's reset, <c>ESC [ 0 m</c>, on a line of its own - on Windows it goes through the console and reaches
+/// no pipe - so a listing is read as the one JSON value it begins with (<see cref="Read"/>). A file of arguments, named
+/// after <c>@</c>, takes any number of them, a line each.
+/// </para>
+/// <para>
+/// xUnit v3 takes the classes to run, or the methods, by name. Several of either run the tests of any, and beside any other
+/// of its simple filters they run only what that chooses too; its queries and its VSTest filter go with none of those. Any
+/// application takes its tests by id (<see cref="ById"/>), and keeps only those its other filters choose too. An id holds
+/// for the build that listed it, and, of a theory's row, for the data it was made of: one made of a new GUID, the time or a
+/// random value is another in each process. So they are given by name wherever they can be.
+/// </para>
+/// </remarks>
+internal static class TestApplications
+{
+    /// <summary>The option that gives an application its tests by their ids, which every application takes.</summary>
+    public const string ById = "--filter-uid";
+
+    /// <summary>The option that gives xUnit v3 its tests by their classes.</summary>
+    public const string ByClass = "--filter-class";
+
+    /// <summary>The option that gives xUnit v3 its tests by their methods, each with its class.</summary>
+    public const string ByMethod = "--filter-method";
+
+    /// <summary>What an application exits with where it is given none of its tests, or runs none.</summary>
+    public const int NoTests = 8;
+
+    /// <summary>The variable that says which exit codes an application passes over, in place of <see cref="IgnoredCodes"/> wherever it is not empty.</summary>
+    private const string IgnoredVariable = "TESTINGPLATFORM_EXITCODE_IGNORE";
+
+    /// <summary>The option that says it.</summary>
+    private const string IgnoredCodes = "--ignore-exit-code";
+
+    /// <summary>The earliest platform measured to list as JSON, as a refusal names it.</summary>
+    private const string ListsAsJson = "Microsoft.Testing.Platform 2.5.1";
+
+    /// <summary>The option that chooses tests by their path in the platform's tree of them, which goes with none that gives their ids.</summary>
+    private const string ByTree = "--treenode-filter";
+
+    /// <summary>xUnit v3's filters that go with none of those that name a class or a method.</summary>
+    private static readonly string[] OtherFilters = ["--filter", "--filter-query"];
+
+    /// <summary>The line an application's plain listing ends on.</summary>
+    private static readonly Regex Found = LinearRegex.Compile(@"^Test discovery summary: found (?<count>\d+) test\(s\)");
+
+    /// <summary>The reports an application may write of each test, as each is asked for: xUnit v3's own, then the platform's extension's.</summary>
+    public static IReadOnlyList<string> Reports { get; } = ["--report-xunit-trx", "--report-trx"];
+
+    /// <summary>The options that name a report's file, which every application of a leg would be given alike.</summary>
+    private static readonly string[] ReportNames = [.. Reports.Select(report => report + "-filename")];
+
+    /// <summary>
+    /// The options that decide how a shard is run, or that no shard can be run with: told of the command's own arguments,
+    /// and of no configuration file.
+    /// </summary>
+    private static readonly string[] Deciding = [IgnoredCodes, DotnetOptions.MinimumExpected, ByTree, .. OtherFilters, .. ReportNames];
+
+    /// <summary>Why the applications cannot be run in shards as <paramref name="arguments"/> give them, to end a sentence; null where they can.</summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="arguments">Their command's arguments, all of them.</param>
+    public static string? Problem(SplitTests tests, IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var directories = DotnetOptions.Values(arguments, DotnetOptions.ResultsDirectory);
+
+        return arguments.Any(argument => DotnetOptions.Is(argument, ById)) ? $"its args give '{ById}', which is how each shard is given its tests"
+            : arguments.Any(argument => DotnetOptions.Is(argument, ByTree)) ? $"its args give '{ByTree}', beside which the platform takes no test by its id, as a shard may be given its tests"
+            : arguments.Any(argument => DotnetOptions.Is(argument, DotnetOptions.MinimumExpected))
+                ? $"its args give '{DotnetOptions.MinimumExpected}', a count of all the tests, of which each shard runs some"
+                : directories.Select(directory => ShardReports.Apart(tests, directory))
+                    .Concat(DotnetOptions.Values(arguments, ReportNames).Select(name => ShardReports.Apart(tests, name, directories.LastOrDefault() ?? tests.Results)))
+                    .FirstOrDefault(problem => problem is not null);
+    }
+
+    /// <summary>
+    /// <paramref name="arguments"/> as a listing is given them: without the options that have an application write a report,
+    /// and their values. A listing has nothing to report, and the platform's TRX extension refuses the two together.
+    /// </summary>
+    /// <param name="arguments">A run's arguments.</param>
+    public static IReadOnlyList<string> Listing(IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        var listing = new List<string>();
+        var reports = false;
+
+        foreach (var argument in arguments)
+        {
+            if (argument.StartsWith('-'))
+            {
+                reports = argument.StartsWith("--report-", StringComparison.Ordinal);
+            }
+
+            if (!reports)
+            {
+                listing.Add(argument);
+            }
+        }
+
+        return listing;
+    }
+
+    /// <summary>Lists what <paramref name="arguments"/> choose of <paramref name="applications"/>, none of it run, a class of them a unit.</summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="applications">Every application the leg's command runs.</param>
+    /// <param name="arguments">What each is given.</param>
+    /// <param name="cancellationToken">Stops the listing.</param>
+    /// <exception cref="HarnessException">
+    /// One could not list them, or not by the class each is of or as they would run; or they cannot all report them.
+    /// </exception>
+    public static async Task<TestListing> ListAsync(
+        SplitTests tests,
+        IReadOnlyList<TestApplication> applications,
+        IReadOnlyList<string> arguments,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(applications);
+
+        DotnetOptions.RefuseOneReportOf(DotnetOptions.Values(arguments, ReportNames).LastOrDefault(), applications.Count);
+
+        var listed = new List<(TestApplication Application, IReadOnlyList<ApplicationTest> Tests)>();
+        var offered = new List<IReadOnlySet<string>>();
+
+        foreach (var application in applications)
+        {
+            RefuseConfigured(tests, application, arguments);
+
+            var found = await FindAsync(tests, application, arguments, cancellationToken).ConfigureAwait(false);
+
+            if (application.Shown is { } shown && shown != found.Count)
+            {
+                throw Unlisted(
+                    $"dotnet test lists {ReportText.Counted(shown, "test")} of '{application.Path}', which by itself lists {found.Count}: its "
+                    + "project gives it arguments or an environment of its own, or its tests are others each time they are listed. Give "
+                    + "what chooses its tests in the invocation");
+            }
+
+            listed.Add((application, found));
+
+            var said = await AskAsync(tests, application, ["--help"], cancellationToken).ConfigureAwait(false);
+
+            offered.Add(LineEnds.Lines(said.Output).Select(line => line.TrimStart().Split(' ')[0]).ToHashSet(StringComparer.Ordinal));
+        }
+
+        var given = GivenBy(arguments, offered, listed.SelectMany(application => application.Tests));
+
+        if (given == ById)
+        {
+            foreach (var (application, found) in listed)
+            {
+                RefuseOtherIds(application, found, await FindAsync(tests, application, arguments, cancellationToken).ConfigureAwait(false));
+            }
+        }
+
+        IReadOnlyList<string> report = ReportOf(arguments, offered) is { } asked ? [asked] : [];
+
+        return new TestListing(UnitsOf(listed.SelectMany(application => application.Tests), given), [given, .. report])
+        {
+            MayBeGone = "a theory whose data is made anew each time - of a new GUID, the time, a random value - may have had other rows when it ran",
+        };
+    }
+
+    /// <summary>
+    /// The tests <paramref name="json"/> lists as xUnit's own runner lists them, or null where it is no such listing, with why
+    /// (<see cref="Unread"/>); <see langword="null"/> where it lists none.
+    /// </summary>
+    /// <param name="json">What it wrote.</param>
+    /// <param name="named">The application, as a refusal names it.</param>
+    /// <param name="explicitly">The value its arguments give its option for explicit tests, where they do.</param>
+    /// <exception cref="HarnessException">A test of it is of no class.</exception>
+    public static (IReadOnlyList<ApplicationTest>? Listed, string? Unread) ReadXunit(string json, string named, string? explicitly)
+    {
+        var (listed, unread) = Read(json, root => OfXunit(root, explicitly));
+
+        return (listed is { } tests ? Classed(tests, named) : null, unread);
+    }
+
+    /// <summary>The units of <paramref name="tests"/>: a class each, over every application it is in.</summary>
+    /// <param name="tests">The tests of every application, each of a class.</param>
+    /// <param name="given">The option they are given by: their classes, their methods, or any other by their ids.</param>
+    public static IReadOnlyList<TestUnit> UnitsOf(IEnumerable<ApplicationTest> tests, string given)
+        => DotnetClasses.Of(tests.Select(test => (test.Class!, new ListedTest(test.Full, NameBy(test, given)) { Off = test.Off })));
+
+    /// <summary>
+    /// <paramref name="run"/> given <paramref name="units"/> in a file after <paramref name="arguments"/>, and asked for the
+    /// report its applications write. An application given none of its tests, or whose tests are each skipped, may exit
+    /// <see cref="NoTests"/> over it, which is passed over: what a shard did not report is caught by its name.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="listing">Their listing (<see cref="ListAsync"/>).</param>
+    /// <param name="units">The units.</param>
+    /// <param name="run">The run.</param>
+    /// <param name="arguments">What the run is given before them.</param>
+    public static ShardRun Given(SplitTests tests, TestListing listing, IEnumerable<TestUnit> units, ShardRun run, IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(run);
+
+        tests.Files.WriteAllTextAtomic(
+            run.Given,
+            string.Concat(units.SelectMany(unit => unit.Tests).Select(test => test.Given).Distinct(StringComparer.Ordinal).Prepend(listing.About[0]).Select(line => line + "\n")));
+
+        return run with
+        {
+            Command = run.Command with
+            {
+                Arguments = [.. arguments, "@" + run.Given, .. listing.About.Skip(1)],
+                Environment = new Dictionary<string, string>(run.Command.Environment) { [IgnoredVariable] = Ignoring(tests) },
+            },
+        };
+    }
+
+    /// <summary>
+    /// The codes the applications pass over: those of the variable where it is set and not empty, else of the command's
+    /// options, and the one an application that runs none of its tests exits with.
+    /// </summary>
+    private static string Ignoring(SplitTests tests)
+    {
+        IEnumerable<string> given = tests.Variable(IgnoredVariable) is { Length: > 0 } variable
+            ? [variable]
+            : DotnetOptions.Values(tests.Command.Arguments, IgnoredCodes);
+
+        return string.Join(
+            ';',
+            given
+                .SelectMany(codes => codes.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .Append(NoTests.ToString(CultureInfo.InvariantCulture))
+                .Distinct(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// Refuses an application whose configuration file (<see cref="TestingPlatformConfiguration"/>) decides how a shard is
+    /// run, as the command would be refused for the same. An option it turns on (<see cref="Deciding"/>): as it would be
+    /// refused, or allowed for, were it in the command - the exit codes it passes over among them, in whose place
+    /// <see cref="IgnoredVariable"/> is read, which a shard needs; one the arguments give too, or the variable, is not read
+    /// there. A variable it sets (<see cref="TestingPlatformConfiguration.VariablesSection"/>), whatever its name: the
+    /// platform sets each on the process that runs the tests, and no list of names is kept; the invocation's <c>env</c> is
+    /// where a variable goes. A file that cannot be read through no link is refused too, as one that is no JSON object is.
+    /// </summary>
+    private static void RefuseConfigured(SplitTests tests, TestApplication application, IReadOnlyList<string> arguments)
+    {
+        var named = DotnetOptions.Values(arguments, TestingPlatformConfiguration.Option).LastOrDefault() ?? TestingPlatformConfiguration.Beside(application.Path);
+        var file = Path.GetFullPath(named, tests.Start);
+
+        if (!tests.Files.FileExists(file))
+        {
+            return;
+        }
+
+        try
+        {
+            var held = TestingPlatformConfiguration.Read(tests.Files, tests.Tree, file, PathCase.ComparisonOf(PathCase.In(tests.Files, tests.Tree)));
+            var entries = TestingPlatformConfiguration.Entries(held);
+
+            if (entries.Any(entry => string.Equals(entry.Section, TestingPlatformConfiguration.VariablesSection, StringComparison.OrdinalIgnoreCase)))
+            {
+                // No list of variable names is kept: any of them reaches the process that runs the tests, and on 2.3.3 the exit
+                // codes passed over are that process's own to say. On 1.9.1 the section did nothing; no version is kept.
+                throw Unlisted(
+                    $"'{file}' gives '{application.Path}' environment variables in its '{TestingPlatformConfiguration.VariablesSection}', a section "
+                    + "the platform reads from 2.3.3 on: every variable in it reaches the process that runs the tests, where it may decide "
+                    + "how they run in shards, which is read of the leg's command alone. Give them in the invocation's env instead; on 1.9.1 "
+                    + "the section did nothing, and it is refused there all the same, since no version is kept");
+            }
+
+            var configured = entries
+                .Where(entry => entry.On && string.Equals(entry.Section, TestingPlatformConfiguration.OptionsSection, StringComparison.OrdinalIgnoreCase))
+                .Select(entry => $"--{entry.Name}")
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            if (Deciding.FirstOrDefault(option => configured.Contains(option) && !IsGiven(option)) is { } decides)
+            {
+                throw Unlisted(
+                    $"'{file}' gives '{application.Path}' its {decides}, which decides how its tests can run in shards and is read of the "
+                    + "leg's command alone. Give it in the invocation instead");
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            throw Unlisted($"'{file}', the configuration of '{application.Path}', could not be read: {ex.Message.TrimEnd('.')}");
+        }
+
+        bool IsGiven(string option)
+            => arguments.Any(argument => DotnetOptions.Is(argument, option))
+                || (option == IgnoredCodes && tests.Variable(IgnoredVariable) is { Length: > 0 });
+    }
+
+    /// <summary>The tests <paramref name="arguments"/> choose of <paramref name="application"/>, none of them run.</summary>
+    private static async Task<IReadOnlyList<ApplicationTest>> FindAsync(
+        SplitTests tests,
+        TestApplication application,
+        IReadOnlyList<string> arguments,
+        CancellationToken cancellationToken)
+    {
+        var listing = Listing(arguments);
+        var json = await AskAsync(tests, application, [.. listing, "--list-tests", "json"], cancellationToken).ConfigureAwait(false);
+
+        // None chosen is an answer, which it exits 8 over, and a listing of none.
+        if (json.ExitCode is 0 or NoTests && Read(json.Output, OfPlatform).Listed is { } listed)
+        {
+            return Classed(listed, application.Path);
+        }
+
+        // An older platform: xUnit's own runner lists every test of the application, and the platform's plain listing
+        // says which of them are chosen.
+        var own = await AskAsync(tests, application, ["-automated", "-list", "full", "-preEnumerateTheories"], cancellationToken).ConfigureAwait(false);
+        var (all, unread) = ReadXunit(own.Output, application.Path, DotnetOptions.Values(arguments, "--explicit").LastOrDefault());
+
+        if (own.ExitCode != 0 || all is null)
+        {
+            throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"'{application.Path}' cannot list its tests as JSON, which says the class each is of: {json.Said}. Asked of xUnit's own runner, {own.Said}"
+                + $"{(unread is null ? string.Empty : $", which {unread}")}. No test was run. "
+                + $"{ListsAsJson} can, and so can an xUnit v3 application's own runner.");
+        }
+
+        var shown = await AskAsync(tests, application, [.. listing, "--list-tests"], cancellationToken).ConfigureAwait(false);
+
+        return Chosen(all, shown.Output, out var why)
+            ?? throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"The tests of '{application.Path}' could not be told apart by what each runs as: {why}. No test was run. "
+                + $"{ListsAsJson} lists them as JSON, which says it.");
+    }
+
+    /// <summary>Asks <paramref name="application"/> something, what it says in English.</summary>
+    private static Task<ShardAnswer> AskAsync(SplitTests tests, TestApplication application, IReadOnlyList<string> asked, CancellationToken cancellationToken)
+        => tests.Ask(
+            DotnetOptions.InEnglish(application.Starting with { Arguments = [.. application.Starting.Arguments, .. asked] }),
+            cancellationToken);
+
+    /// <summary>
+    /// The option every application is given its tests by: their classes, else their methods, else their ids - the first
+    /// that each of them takes, that the command neither gives itself, which would have it choose more, nor gives a filter
+    /// that goes with none by name, and whose every name is read as itself.
+    /// </summary>
+    private static string GivenBy(IReadOnlyList<string> arguments, IReadOnlyList<IReadOnlySet<string>> offered, IEnumerable<ApplicationTest> tests)
+        => arguments.Any(argument => DotnetOptions.Is(argument, OtherFilters))
+            ? ById
+            : new[] { ByClass, ByMethod }.FirstOrDefault(option =>
+                !arguments.Any(argument => DotnetOptions.Is(argument, option))
+                    && offered.All(options => options.Contains(option))
+                    && tests.All(test => NameBy(test, option).All(IsPlain)))
+                ?? ById;
+
+    /// <summary>Whether a character is read as itself in a name: never a <c>*</c>, which stands for any text, nor what a line of a file of arguments is divided at.</summary>
+    private static bool IsPlain(char character) => char.IsLetterOrDigit(character) || character is '.' or '+' or '_';
+
+    private static string NameBy(ApplicationTest test, string given)
+        => given switch
+        {
+            ByClass => test.Class!,
+            ByMethod => test.Full,
+            _ => test.Id,
+        };
+
+    /// <summary>Refuses tests whose ids, listed again, are others, which no process given the first ones would run.</summary>
+    private static void RefuseOtherIds(TestApplication application, IReadOnlyList<ApplicationTest> listed, IReadOnlyList<ApplicationTest> again)
+    {
+        var ids = again.Select(test => test.Id).ToHashSet(StringComparer.Ordinal);
+        IReadOnlyList<string> others = [.. listed.Where(test => !ids.Contains(test.Id)).Select(test => test.Full).Distinct(StringComparer.Ordinal)];
+
+        if (others.Count > 0)
+        {
+            throw Unlisted(
+                $"'{application.Path}' takes its tests by their ids, and gives some of them others each time it is started, so a shard "
+                + $"would run none of them: {string.Join(", ", others.Select(ReportText.Printable))}. Their data is made anew each time - "
+                + "of a new GUID, the time, a random value: give them data that stays the same");
+        }
+    }
+
+    /// <summary>
+    /// The first report every application can write of each test, by the options each says it takes - <see langword="null"/>
+    /// where <paramref name="arguments"/> ask for one already.
+    /// </summary>
+    private static string? ReportOf(IReadOnlyList<string> arguments, IReadOnlyList<IReadOnlySet<string>> offered)
+        => arguments.Any(argument => Reports.Contains(argument, StringComparer.Ordinal))
+            ? null
+            : Reports.FirstOrDefault(report => offered.All(options => options.Contains(report)))
+                ?? throw new HarnessException(
+                    HarnessExit.CommandFailed,
+                    "The leg's test applications write no report of each test that every one of them writes alike - "
+                    + $"{Reports[0]}, which xUnit v3 writes, or {Reports[1]} - so nothing would say which tests a shard ran. No test was "
+                    + "run. Add the Microsoft.Testing.Extensions.TrxReport package to each of them.");
+
+    /// <summary>
+    /// Those of <paramref name="all"/> that <paramref name="listing"/> shows, or null, with why, where that cannot be told:
+    /// a shown name of several tests chooses them only where it is shown as often as there are of them.
+    /// </summary>
+    private static IReadOnlyList<ApplicationTest>? Chosen(IReadOnlyList<ApplicationTest> all, string listing, out string? why)
+    {
+        var lines = LineEnds.Lines(listing);
+        var end = lines.TakeWhile(line => !Found.IsMatch(line)).Count();
+
+        if (end == lines.Count)
+        {
+            why = "it does not say how many tests it found";
+            return null;
+        }
+
+        var shown = lines.Take(end).Where(line => line.StartsWith("  ", StringComparison.Ordinal)).Select(line => line[2..]).ToList();
+        var found = Found.Match(lines[end]).Groups["count"].Value;
+
+        if (found != shown.Count.ToString(CultureInfo.InvariantCulture))
+        {
+            why = $"it says it found {found} tests and shows {shown.Count}";
+            return null;
+        }
+
+        var known = all.ToLookup(test => test.Shown, StringComparer.Ordinal);
+        var chosen = new List<ApplicationTest>();
+
+        foreach (var name in shown.GroupBy(name => name, StringComparer.Ordinal))
+        {
+            var tests = known[name.Key].ToList();
+
+            if (tests.Count == 0)
+            {
+                why = $"it shows a test as '{name.Key}', which its own runner lists none by";
+                return null;
+            }
+
+            if (tests.Count != name.Count())
+            {
+                why = $"it shows {tests.Count} tests as '{name.Key}' and chooses {name.Count()} of them";
+                return null;
+            }
+
+            chosen.AddRange(tests);
+        }
+
+        why = null;
+        return chosen;
+    }
+
+    private static IReadOnlyList<ApplicationTest> Classed(IReadOnlyList<ApplicationTest> tests, string named)
+        => tests.FirstOrDefault(test => test.Class is null) is { } classless
+            ? throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"'{named}' does not say the class its test '{classless.Shown}' is of, which its tests are split by. No test was run.")
+            : tests;
+
+    /// <summary>
+    /// What <paramref name="json"/> lists - the one JSON value it begins with, wherever that ends - or null where it is no
+    /// listing of the form <paramref name="tests"/> reads, and then why (<see cref="Unread"/>): a listing is refused for
+    /// what it is, never in silence. What the runner wrote after its listing may be nothing but whitespace and the sequences
+    /// that set a terminal back (<see cref="Beyond"/>): xUnit v3's own runner ends its listing on Linux with one,
+    /// <c>ESC [ 0 m</c>, which on Windows goes through the console and reaches the pipe as nothing. Anything else after a
+    /// listing is refused, and said.
+    /// </summary>
+    /// <param name="json">What a runner wrote, whole.</param>
+    /// <param name="tests">The form its listing has.</param>
+    private static (IReadOnlyList<ApplicationTest>? Listed, string? Unread) Read(string json, Func<JsonElement, IEnumerable<ApplicationTest>?> tests)
+    {
+        try
+        {
+            var bytes = Encoding.UTF8.GetBytes(json);
+            var reader = new Utf8JsonReader(bytes, JsonDepth.Reader);
+
+            if (!reader.Read())
+            {
+                return (null, "is no JSON the reader takes: it said nothing");
+            }
+
+            using var document = JsonDocument.ParseValue(ref reader);
+
+            if (Beyond(bytes[(int)reader.BytesConsumed..]) is { } said)
+            {
+                return (null, $"is no JSON whole: after its listing it also says '{said}'");
+            }
+
+            return tests(document.RootElement) is { } listed ? ([.. listed], null) : (null, "is no array of tests");
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException)
+        {
+            return (null, Unread(json, ex));
+        }
+    }
+
+    /// <summary>Where a terminal's control sequences begin.</summary>
+    private const byte Esc = 0x1b;
+
+    /// <summary>
+    /// What stands in <paramref name="rest"/> once its whitespace and its terminal control sequences are passed - those
+    /// that begin with <c>ESC [</c> and end in their one final byte, <c>@</c> to <c>~</c> - or null where nothing does.
+    /// </summary>
+    /// <param name="rest">What a runner wrote after its listing.</param>
+    private static string? Beyond(ReadOnlySpan<byte> rest)
+    {
+        var at = 0;
+
+        while (at < rest.Length)
+        {
+            if (rest[at] == Esc && at + 1 < rest.Length && rest[at + 1] == (byte)'[')
+            {
+                at += 2;
+
+                while (at < rest.Length && rest[at] is not (>= (byte)'@' and <= (byte)'~'))
+                {
+                    at++;
+                }
+
+                at++;
+            }
+            else if (char.IsWhiteSpace((char)rest[at]))
+            {
+                at++;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        if (at >= rest.Length)
+        {
+            return null;
+        }
+
+        var standing = Encoding.UTF8.GetString(rest[at..]).Trim();
+
+        return standing[..Math.Min(80, standing.Length)];
+    }
+
+    /// <summary>
+    /// Why <paramref name="json"/> is none the reader takes, to follow "which": where the JSON reader stopped and what stands
+    /// there, so that an answer refused is an answer explained - a runner that says more than its listing is told of the line
+    /// it added.
+    /// </summary>
+    /// <param name="json">What the runner wrote, whole.</param>
+    /// <param name="ex">What the reader raised.</param>
+    private static string Unread(string json, Exception ex)
+    {
+        var said = ex.Message.TrimEnd('.');
+        var lines = json.Split('\n');
+
+        if (ex is JsonException broken && broken.LineNumber is { } line && line < lines.Length && !string.IsNullOrWhiteSpace(lines[line]))
+        {
+            var standing = lines[line].Trim();
+            var shown = standing[..Math.Min(80, standing.Length)];
+
+            return line == 0
+                ? $"is no JSON: it begins '{shown}', where the reader stopped ({said})"
+                : $"is no JSON whole: its line {line + 1} begins '{shown}', where the reader stopped ({said})";
+        }
+
+        return $"is no JSON the reader takes: {said}";
+    }
+
+    /// <summary>
+    /// The platform's listing: an object whose <c>tests</c> each have a <c>uid</c> and, where it is known, a <c>type</c>. It
+    /// says nothing of which would be skipped.
+    /// </summary>
+    private static IEnumerable<ApplicationTest>? OfPlatform(JsonElement root)
+        => root.ValueKind == JsonValueKind.Object && root.TryGetProperty("tests", out var tests) && tests.ValueKind == JsonValueKind.Array
+            ? tests.EnumerateArray().Select(test =>
+            {
+                var type = test.TryGetProperty("type", out var said) && said.ValueKind == JsonValueKind.Object ? said : default;
+                var named = TextOf(type, "typeName");
+
+                return new ApplicationTest(
+                    TextOf(test, "uid") ?? throw new FormatException("A test has no uid."),
+                    named is null || TextOf(type, "methodName") is null ? null : TextOf(type, "namespace") is { Length: > 0 } space ? $"{space}.{named}" : named,
+                    TextOf(type, "methodName"),
+                    TextOf(test, "displayName") ?? string.Empty);
+            })
+            : null;
+
+    /// <summary>
+    /// xUnit's own listing: an array of tests, each with its <c>ID</c>, its <c>Class</c> and its <c>Method</c>; why it would
+    /// be skipped, as <c>Skip</c>, where its code says so as it is compiled; and, from 4.0, whether it is <c>Explicit</c>,
+    /// which is run only where the runner is told <c>on</c> or <c>only</c>, the last of which runs no other.
+    /// </summary>
+    private static IEnumerable<ApplicationTest>? OfXunit(JsonElement root, string? explicitly)
+    {
+        var (on, only) = (Told("on"), Told("only"));
+
+        return root.ValueKind == JsonValueKind.Array
+            ? root.EnumerateArray().Select(test => new ApplicationTest(
+                TextOf(test, "ID") ?? throw new FormatException("A test has no ID."),
+                TextOf(test, "Method") is null ? null : TextOf(test, "Class"),
+                TextOf(test, "Method"),
+                TextOf(test, "DisplayName") ?? string.Empty)
+            {
+                Off = TextOf(test, "Skip") is not null
+                    || (test.TryGetProperty("Explicit", out var said) && (said.ValueKind == JsonValueKind.True ? !on && !only : only)),
+            })
+            : null;
+
+        bool Told(string value) => string.Equals(explicitly, value, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? TextOf(JsonElement element, string name)
+        => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"{why}. No test was run.");
+}
+
+/// <summary>One application a leg's tests are in.</summary>
+/// <param name="Path">The application, as a refusal names it.</param>
+/// <param name="Starting">What starts it: its program, and what stands before its own arguments.</param>
+/// <param name="Shown">How many tests <c>dotnet test</c> shows of it; <see langword="null"/> where that is not what runs it.</param>
+internal sealed record TestApplication(string Path, TestCommand Starting, int? Shown = null);
+
+/// <summary>One test an application listed.</summary>
+/// <param name="Id">What the application knows it by, in the build that listed it.</param>
+/// <param name="Class">The class it is of, with its namespace; <see langword="null"/> where the application does not say.</param>
+/// <param name="Method">Its method; <see langword="null"/> where the application does not say.</param>
+/// <param name="Shown">The name it is shown by.</param>
+internal sealed record ApplicationTest(string Id, string? Class, string? Method, string Shown)
+{
+    /// <summary>Its class and method, as its results name it.</summary>
+    public string Full => $"{Class}.{Method}";
+
+    /// <summary>As <see cref="ListedTest.Off"/>.</summary>
+    public bool Off { get; init; }
+}

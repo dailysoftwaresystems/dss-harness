@@ -30,8 +30,13 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
     /// <inheritdoc/>
     public virtual string CopyToTemporaryFile(string path) => inner.CopyToTemporaryFile(path);
 
+    public virtual string CopyToTemporaryFile(Stream opened) => inner.CopyToTemporaryFile(opened);
+
     public virtual void CopyFile(string source, string destination, bool overwrite = false)
         => inner.CopyFile(source, destination, overwrite);
+
+    public virtual void CopyFile(Stream opened, string destination, bool overwrite = false)
+        => inner.CopyFile(opened, destination, overwrite);
 
     public virtual void ReplaceFile(string source, string destination) => inner.ReplaceFile(source, destination);
 
@@ -43,6 +48,8 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
     public virtual void MoveDirectory(string source, string destination) => inner.MoveDirectory(source, destination);
 
     public virtual bool IsLink(string path) => inner.IsLink(path);
+
+    public virtual bool IsHidden(string path) => inner.IsHidden(path);
 
     public virtual string? SymbolicLinkTarget(string path) => inner.SymbolicLinkTarget(path);
 
@@ -69,13 +76,15 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual string FinalPathOf(Stream opened) => inner.FinalPathOf(opened);
 
-    public virtual string FinalPathOfDirectory(string directory) => inner.FinalPathOfDirectory(directory);
+    public virtual string FinalPathAt(string directory) => inner.FinalPathAt(directory);
 
     public virtual HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null) => inner.Hold(anchor, directory, make, asked);
 
     public virtual IAppendFile OpenForAppend(string path) => inner.OpenForAppend(path);
 
     public virtual DateTime LastWriteTimeUtc(string path) => inner.LastWriteTimeUtc(path);
+
+    public virtual DateTime DirectoryLastWriteTimeUtc(string path) => inner.DirectoryLastWriteTimeUtc(path);
 
     public virtual DateTime CreationTimeUtc(string path) => inner.CreationTimeUtc(path);
 

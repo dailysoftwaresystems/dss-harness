@@ -200,8 +200,11 @@ public static class DefaultConfigFactory
                     ["DOTNET_CLI_UI_LANGUAGE"] = "en",
                 },
                 SuccessPattern = "Passed!",
-                // Microsoft.Testing.Platform prints "total: 12"; VSTest pads "Total:     12".
-                CountPattern = @"[Tt]otal:\s+(?<total>\d+)",
+
+                // Microsoft.Testing.Platform prints "total: 12" once, of every project; VSTest "Total:     12" of each.
+                CountPattern = project.TestingPlatform
+                    ? $@"total:\s+(?<{TestService.TotalGroup}>\d+)"
+                    : $@"Total:\s+(?<{TestService.PartGroup}>\d+)",
             },
             "dart" => new TestInvocation
             {

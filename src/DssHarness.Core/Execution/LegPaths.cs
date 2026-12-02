@@ -173,14 +173,7 @@ public sealed record LegPaths
 /// The environment the variant builds in, which a build system may read where the build is from - as MSBuild reads every
 /// variable as a property.
 /// </param>
-public sealed record LegBuild(string Project, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string> Environment)
-{
-    /// <summary>
-    /// Why tests given all of it could still run on another build, as a refusal says it, or <see langword="null"/> where
-    /// they could not.
-    /// </summary>
-    public string? Unsettled { get; init; }
-}
+public sealed record LegBuild(string Project, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string> Environment);
 
 /// <summary>
 /// What a compiler's name is filled in with for one language: the program the leg's build identified, or why no program
@@ -687,7 +680,7 @@ public static class LegPathNames
     /// <param name="setting">What to call the setting in a refusal.</param>
     /// <exception cref="HarnessException">
     /// A placeholder names nothing this caller can fill in: among them one of <see cref="Given"/> on a leg whose tests are
-    /// given no build, or could run on another with all they are given, and <see cref="BuildArgs"/> beside other text.
+    /// given no build, and <see cref="BuildArgs"/> beside other text.
     /// </exception>
     public static IReadOnlyList<string> ExpandArguments(IEnumerable<string> arguments, LegPaths paths, string setting)
     {
@@ -717,7 +710,7 @@ public static class LegPathNames
             }
             else
             {
-                expanded.AddRange(build.Unsettled is null ? build.Arguments : throw Absent(name, build.Unsettled));
+                expanded.AddRange(build.Arguments);
             }
         }
 

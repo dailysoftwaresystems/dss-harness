@@ -262,7 +262,7 @@ public enum ArmStep
 /// binary; no report, or one that is no JUnit report, <c>unattributed</c>, saying why it is none;
 /// a failing exit whose report names no failing case, <c>unattributed</c>; another number of cases run than declared,
 /// <c>violated</c>; no case red, <c>survived</c>; the red cases not exactly the C rows', <c>violated</c>; a G row's
-/// case not run, <c>violated</c>; its diagnostic not said, <c>violated</c>; and otherwise <c>passed</c>.
+/// case not run, or skipped, <c>violated</c>; its diagnostic not said, <c>violated</c>; and otherwise <c>passed</c>.
 /// </para>
 /// </remarks>
 public static class ArmJudge
@@ -279,9 +279,10 @@ public static class ArmJudge
     /// digest of the two judges' verdicts over a fixed table of observations, so a rule of theirs cannot change with the
     /// number left as it was; a change in how the sweep observes is caught by review alone. Raised to 2 when the key
     /// gained what a test binary reads at run time (<c>mutations.runReads</c>); raised to 3 when the no-limits work
-    /// changed what the judges reach over the same table.
+    /// changed what the judges reach over the same table; raised to 4 when a case reported <c>disabled</c>, as CTest reports
+    /// one, came to be read as not run, and a neighbour that was skipped to be no neighbour that stayed green.
     /// </remarks>
-    public const int Revision = 3;
+    public const int Revision = 4;
 
     /// <summary>
     /// The verdict <paramref name="observation"/> reaches for <paramref name="arm"/>, or <see langword="null"/> where it
@@ -534,11 +535,13 @@ public static class ArmJudge
                 + (unexpected.Count > 0 ? $" red and not declared, {string.Join(", ", unexpected)};" : string.Empty)).TrimmedDetail();
         }
 
-        var ran = report.RanCases;
+        var passed = report.PassedCases;
 
-        if (arm.Greens.FirstOrDefault(green => !ran.Contains(green)) is { } absent)
+        if (arm.Greens.FirstOrDefault(green => !passed.Contains(green)) is { } absent)
         {
-            return ReachedVerdict.Of(LegVerdict.Violated, $"neighbour '{absent}' did not run, so it is no neighbour that stayed green");
+            var skipped = report.Cases.Any(@case => @case.Ran && string.Equals(@case.Id, absent, StringComparison.Ordinal));
+
+            return ReachedVerdict.Of(LegVerdict.Violated, $"neighbour '{absent}' {(skipped ? "was skipped" : "did not run")}, so it is no neighbour that stayed green");
         }
 
         return run.DiagnosticSaid

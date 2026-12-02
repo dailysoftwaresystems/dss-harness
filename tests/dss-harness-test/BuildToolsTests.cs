@@ -67,6 +67,64 @@ public sealed class BuildToolsTests
     }
 
     /// <summary>
+    /// What a machine lacks of a test runner is told by a variable of its own: one that says it holds every build tool is
+    /// not one that holds every test runner, and is skipped still.
+    /// </summary>
+    [Fact]
+    public void AMachineMeantToHoldTheTestRunners_FailsATestThatLacksOne_AndNoOtherDoes()
+    {
+        const string Lacked = "This machine lacks a runner.";
+
+        var meant = Raised(() => BuildTools.LacksRunner(name => name == BuildTools.RunnersVariable ? "1" : null, Lacked));
+        var other = Raised(() => BuildTools.LacksRunner(name => name == BuildTools.RequiredVariable ? "1" : null, Lacked));
+
+        Assert.Equal(
+            Lacked + " DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS is set, which says this machine is meant to hold every test runner: "
+            + "install what it lacks, or unset it.",
+            Failure(meant).Message);
+        Assert.EndsWith(Lacked, Skip(other).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A test's restore fetches packages only where the machine has declared that tools must be there. A project the .NET
+    /// SDK restores fetches where the machine is meant to hold every build tool or every test runner, either alone; one a
+    /// test runner installs, as npm does a JavaScript project, only where it is meant to hold every test runner - a machine
+    /// that holds every build tool does not hold npm - and nowhere else: a developer's machine fetches nothing.
+    /// </summary>
+    /// <param name="buildTools">What says the machine is meant to hold every build tool.</param>
+    /// <param name="runners">What says it is meant to hold every test runner.</param>
+    /// <param name="aRunnerInstalls">Whether a test runner installs the project.</param>
+    /// <param name="fetches">Whether the restore may then fetch.</param>
+    [Theory]
+    [InlineData(null, null, false, false)]
+    [InlineData("1", null, false, true)]
+    [InlineData(null, "1", false, true)]
+    [InlineData("1", "1", false, true)]
+    [InlineData("1", null, true, false)]
+    [InlineData(null, "1", true, true)]
+    [InlineData("1", "1", true, true)]
+    public void ATestsRestore_FetchesOnlyWhereTheMachineSaysToolsMustBeThere(string? buildTools, string? runners, bool aRunnerInstalls, bool fetches)
+        => Assert.Equal(
+            fetches,
+            BuildTools.MayFetch(
+                name => name == BuildTools.RequiredVariable ? buildTools : name == BuildTools.RunnersVariable ? runners : null,
+                aRunnerInstalls));
+
+    /// <summary>
+    /// The suite runs, on one runner at least, where every test runner whose tests the harness splits is meant to be held,
+    /// by the very variable the suite reads: the runner they are installed on, and no other.
+    /// </summary>
+    [Fact]
+    public void OneRunner_IsSaidToHoldEveryTestRunner_AndThereTheyAreInstalled()
+    {
+        const string Where = "matrix.os == 'ubuntu-latest'";
+
+        Assert.Contains($"{BuildTools.RunnersVariable}: ${{{{ {Where} && '1' || '' }}}}", WorkflowFiles.StepNamed("test.yml", "Test"));
+        Assert.Contains($"if: {Where}", WorkflowFiles.StepNamed("test.yml", "Test runners"));
+        Assert.Contains(WorkflowFiles.StepNamed("test.yml", "Deal"), line => line.StartsWith("ubuntu-latest ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// Each workflow that runs this suite says its runner is meant to hold every build tool, by the very variable the
     /// suite reads, on the very step that runs it in the job that runs its tests: spelt otherwise there, or set on
     /// another step, every real build would again be skipped green on a runner that lost a tool - which is all the

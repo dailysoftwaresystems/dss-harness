@@ -115,6 +115,13 @@ public sealed record PlacedLeg(
     public AdmissionReading? AdmittedBy { get; init; }
 
     /// <summary>
+    /// The most shards of its tests that may run beside each other on the machine it is dispatched to
+    /// (<see cref="Hosts.HostAgentRequest.ShardsAtOnce"/>), decided as it is; <see langword="null"/> until then, where the
+    /// run says no count, and where its tests are not split.
+    /// </summary>
+    public int? ShardsAtOnce { get; init; }
+
+    /// <summary>
     /// The least room the leg's builds leave free on each filesystem they fill, on the machine that runs them, below which
     /// each is stopped; <see langword="null"/> until its work starts there, and where nothing stops them for room.
     /// </summary>
@@ -132,6 +139,9 @@ public sealed record PlacedLeg(
     /// it: empty until it is set up there, and for a leg whose toolchain names none.
     /// </summary>
     public IReadOnlyDictionary<string, string> DeveloperEnvironment { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Which developer environment that is; <see langword="null"/> until it is set up, and where the toolchain names none.</summary>
+    public DeveloperEnvironmentFact? DeveloperEnvironmentFact { get; init; }
 
     /// <summary>
     /// The environment every process the leg starts is given beneath its command's own: what its host
@@ -183,7 +193,8 @@ public sealed record PlacedLeg(
         {
             ProgramDirectories = Host.ProgramDirectories,
             HostEnvironment = Environment,
-            DeveloperEnvironment = DeveloperEnvironment,
+            HostDeclares = HostSettings.Env,
+            DeveloperEnvironment = DeveloperEnvironmentFact,
             Floor = Floor,
             Beside = Beside,
             CopyOf = LocalCopy ? TreeRoot : null,

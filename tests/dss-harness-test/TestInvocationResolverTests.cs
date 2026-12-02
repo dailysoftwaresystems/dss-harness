@@ -181,6 +181,26 @@ public sealed class TestInvocationResolverTests
         Assert.Equal(1024, TestInvocationResolver.Resolve(capped, PlatformNames.Linux).KeepOnFailureCapBytes);
     }
 
+    /// <summary>
+    /// A system's own shard form replaces the shared one whole, so that neither is ever half of each; and a system that
+    /// declares none is split by the shared one.
+    /// </summary>
+    [Fact]
+    public void ASystemsOwnShardForm_ReplacesTheSharedOneWhole()
+    {
+        var (shared, own) = (new ShardForm { List = ["--list"], Run = ["{units}"], Report = ["{resultsDir}"] }, new ShardForm { List = ["/list"] });
+        var settings = new TestConfig
+        {
+            All = new TestInvocation { Runner = "mytool", SuccessPattern = "tests passed", Shard = shared },
+            Windows = new TestInvocation { Shard = own },
+            Linux = new TestInvocation { Runner = "./mytool" },
+        };
+
+        Assert.Same(own, TestInvocationResolver.Resolve(settings, PlatformNames.Windows).Shard);
+        Assert.Same(shared, TestInvocationResolver.Resolve(settings, PlatformNames.Linux).Shard);
+        Assert.Same(shared, TestInvocationResolver.Resolve(settings, PlatformNames.MacOs).Shard);
+    }
+
     [Fact]
     public void AProjectsTestSettings_ApplyWhenTheLegDeclaresNone()
     {
@@ -950,6 +970,72 @@ public sealed class TestInvocationResolverTests
     }
 
     /// <summary>
+    /// An option that ends with a <c>=</c> is given each value in its own argument, and any other in the next: a filter's,
+    /// an exclusion's and a label's. The exclusions its args give in that form are found, and joined with those given.
+    /// </summary>
+    [Fact]
+    public void AnOptionThatEndsWithAnEqualsSign_IsGivenItsValueInItsOwnArgument()
+    {
+        var joined = Invocation(args: ["--fast"], filterArg: "--only=", excludeArg: "--skip=", labelArg: "--tag=", runner: "run-suite");
+
+        Assert.Equal(
+            ["--fast", "--only=a b", "--only=c", "--skip=d", "--tag=e"],
+            TestInvocationResolver.CommandFor(joined, cores: 6, filters: ["a b", "c"], excludes: ["d"], labels: ["e"]).Arguments);
+        Assert.Equal(
+            ["--fast", "--only", "a", "--skip", "d", "--tag", "e"],
+            TestInvocationResolver.CommandFor(
+                joined with { FilterArg = "--only", ExcludeArg = "--skip", LabelArg = "--tag" }, cores: 6, filters: ["a"], excludes: ["d"], labels: ["e"]).Arguments);
+
+        var skips = joined with { Args = ["--skip=x", "--fast"], ExcludeJoin = "," };
+
+        Assert.Equal(["--fast", "--skip=x,d"], TestInvocationResolver.CommandFor(skips, cores: 6, filters: null, excludes: ["d"]).Arguments);
+        Assert.Equal(["x"], TestInvocationResolver.ExclusionsOf(skips));
+    }
+
+    /// <summary>
+    /// Several filter units reach GoogleTest, which keeps only the last filter it is given, as one value joined by ':'. One
+    /// of several that holds a '-', after which it reads every pattern as one to leave out, is refused, and so is a filter
+    /// beside its args' own; one given alone is its own to read.
+    /// </summary>
+    [Fact]
+    public void SeveralFilterUnits_ReachGoogleTestJoined_AndNoneMayLeaveOutAnothers()
+    {
+        var googleTest = Invocation(args: ["--gtest_color=no"], filterArg: "--gtest_filter=", runner: "./unit");
+
+        Assert.Empty(TestInvocationResolver.Misread(googleTest));
+        Assert.Equal(
+            ["--gtest_color=no", "--gtest_filter=Math.Adds:Text.*"],
+            TestInvocationResolver.CommandFor(googleTest, cores: 6, filters: ["Math.Adds", "Text.*"], excludes: null).Arguments);
+        Assert.Equal(
+            ["--gtest_color=no", "--gtest_filter=Math.*-Math.Slow"],
+            TestInvocationResolver.CommandFor(googleTest, cores: 6, filters: ["Math.*-Math.Slow"], excludes: null).Arguments);
+
+        Assert.Equal(
+            (HarnessExit.UsageError,
+                "2 filter units would reach GoogleTest as one filter, in which every pattern after the first '-' is one to leave out, whichever "
+                + "unit it is of, and 'Math.*-Math.Slow' holds one: never the tests any of them names. Give that unit in a run of its own."),
+            Refused(googleTest, "Math.*-Math.Slow", "Text.*"));
+        Assert.Equal(
+            (HarnessExit.UsageError,
+                "2 filter units would reach GoogleTest apart, the test settings' filterJoin being empty: each after --gtest_filter=, of which it "
+                + "keeps only the last - never the tests any of them names. Leave filterJoin out of the test settings, so they reach it as one "
+                + "filter, joined by ':'."),
+            Refused(googleTest with { FilterJoin = string.Empty }, "Math.Adds", "Text.*"));
+        Assert.Equal(
+            (HarnessExit.UsageError,
+                "A filter was given, and the test settings' args give --gtest_filter= already, of which GoogleTest keeps only the last: the "
+                + "filter would not choose the tests it names among theirs. Give it in the args, or take theirs out."),
+            Refused(googleTest with { Args = ["--gtest_filter=Math.*"] }, "Math.Adds"));
+
+        static (int, string) Refused(ResolvedTestInvocation invocation, params string[] filters)
+        {
+            var refused = Assert.Throws<HarnessException>(() => TestInvocationResolver.CommandFor(invocation, cores: 6, filters: filters, excludes: null));
+
+            return (refused.ExitCode, refused.Message);
+        }
+    }
+
+    /// <summary>
     /// Several filter units reach a runner that declares filterJoin as one value joined by it, so the tests any of them
     /// names run, and one unit as itself; a runner the harness does not know without one is given each after a filterArg
     /// of its own, an empty filterJoin doing that over the join the shared section declares, which an operating system's
@@ -1039,6 +1125,125 @@ public sealed class TestInvocationResolverTests
         Assert.Equal(
             ["run", "--filter", "parser", "--filter", "lexer"],
             TestInvocationResolver.CommandFor(dotnet with { Args = ["run"] }, cores: 6, filters: ["parser", "lexer"], excludes: null).Arguments);
+    }
+
+    /// <summary>
+    /// Several filter units reach package:test as one value joined by '|' however its command starts it - flutter test,
+    /// which hands it its --name, dart run test, and either by fvm - for it runs only a test every --name matches; one
+    /// unit reaches it as itself, and an empty filterJoin is refused them apart, naming the runner the command starts.
+    /// </summary>
+    [Theory]
+    [InlineData("flutter|test", "--name", "flutter test")]
+    [InlineData("dart|run|test", "--name", "dart test")]
+    [InlineData("dart|run|test:test", "-n", "dart test")]
+    [InlineData("fvm|flutter|test", "--name", "flutter test")]
+    [InlineData("fvm|--verbose|dart|test", "-n", "dart test")]
+    public void SeveralFilterUnits_ReachPackageTestJoined_HoweverItsCommandStartsIt(string command, string filterArg, string runner)
+    {
+        var words = command.Split('|');
+        var invocation = Invocation(args: words[1..], filterArg: filterArg, runner: words[0]);
+        string[] joined = [.. words[1..], filterArg, "parser|lexer"];
+        string[] one = [.. words[1..], filterArg, "parser"];
+
+        Assert.Empty(TestInvocationResolver.Misread(invocation));
+        Assert.Equal(joined, TestInvocationResolver.CommandFor(invocation, cores: 6, filters: ["parser", "lexer"], excludes: null).Arguments);
+        Assert.Equal(one, TestInvocationResolver.CommandFor(invocation, cores: 6, filters: ["parser"], excludes: null).Arguments);
+        Assert.Equal(
+            $"2 filter units would reach {runner} apart, the test settings' filterJoin being empty: each after {filterArg}, of which it runs only a test whose name matches every one - never the tests any of them names. Leave filterJoin out of the test settings, so they reach it as one regular expression, joined by '|'.",
+            Assert.Throws<HarnessException>(() => TestInvocationResolver.CommandFor(invocation with { FilterJoin = string.Empty }, cores: 6, filters: ["parser", "lexer"], excludes: null)).Message);
+    }
+
+    /// <summary>
+    /// Several filter units reach jest, vitest, Playwright and PHPUnit as one value joined by '|', the alternatives of the
+    /// expression each reads, for none runs the tests any unit names given its filter option apart: jest reads every -t
+    /// as one expression joined by ',', vitest refuses a second -t, and Playwright and PHPUnit keep only the last. One
+    /// unit reaches each as itself; each is refused them apart where its filterJoin is empty, and a filter beside the same
+    /// option its args give, each naming what it makes of the option given twice.
+    /// </summary>
+    [Theory]
+    [InlineData("npx|jest", "-t", "jest", "reads every value as one regular expression, the values joined by ','", "one regular expression")]
+    [InlineData("npx|vitest|run", "--testNamePattern", "vitest", "refuses more than one, running no test", "one regular expression")]
+    [InlineData("npx|playwright|test", "--grep", "Playwright", "keeps only the last", "one regular expression")]
+    [InlineData("vendor/bin/phpunit", "--filter", "PHPUnit", "keeps only the last", "one expression")]
+    public void SeveralFilterUnits_ReachJestVitestPlaywrightAndPhpUnitJoined_AndAreRefusedApart(string command, string filterArg, string runner, string twice, string reads)
+    {
+        var words = command.Split('|');
+        var invocation = Invocation(args: words[1..], filterArg: filterArg, runner: words[0]);
+        string[] joined = [.. words[1..], filterArg, "Parser|Lexer"];
+        string[] one = [.. words[1..], filterArg, "Parser"];
+
+        Assert.Empty(TestInvocationResolver.Misread(invocation));
+        Assert.Equal(joined, TestInvocationResolver.CommandFor(invocation, cores: 6, filters: ["Parser", "Lexer"], excludes: null).Arguments);
+        Assert.Equal(one, TestInvocationResolver.CommandFor(invocation, cores: 6, filters: ["Parser"], excludes: null).Arguments);
+        Assert.Equal(
+            $"2 filter units would reach {runner} apart, the test settings' filterJoin being empty: each after {filterArg}, of which it {twice} - never the tests any of them names. Leave filterJoin out of the test settings, so they reach it as {reads}, joined by '|'.",
+            Assert.Throws<HarnessException>(() => TestInvocationResolver.CommandFor(invocation with { FilterJoin = string.Empty }, cores: 6, filters: ["Parser", "Lexer"], excludes: null)).Message);
+        Assert.Equal(
+            $"A filter was given, and the test settings' args give {filterArg} already, of which {runner} {twice}: the filter would not choose the tests it names among theirs. Give it in the args, or take theirs out.",
+            Assert.Throws<HarnessException>(() => TestInvocationResolver.CommandFor(invocation with { Args = [.. words[1..], filterArg, "Frame"] }, cores: 6, filters: ["Parser"], excludes: null)).Message);
+    }
+
+    /// <summary>
+    /// A unit that would change what Playwright or PHPUnit reads the joined value as is refused beside others, whichever
+    /// place it stands in, to go in a run of its own, where it reaches the runner as itself: Playwright reads a value that
+    /// begins and ends with '/' as the expression between, and PHPUnit reads a value as an expression only where it begins
+    /// with a letter or a digit and holds no '/', '@' or '#' - past those it reads its own expression, or a data set's name
+    /// or number.
+    /// </summary>
+    [Theory]
+    [InlineData("npx|playwright|test", "--grep", "/checkout/i", "Playwright as one regular expression, in which a value that begins and ends with a '/' is the expression between the two, and '/checkout/i' begins with one")]
+    [InlineData("vendor/bin/phpunit", "--filter", "testAdds#2", "PHPUnit as one expression, which it reads as an expression only where it begins with a letter or a digit and holds no '/', '@' or '#', and 'testAdds#2' does not")]
+    [InlineData("vendor/bin/phpunit", "--filter", "testJson@none", "PHPUnit as one expression, which it reads as an expression only where it begins with a letter or a digit and holds no '/', '@' or '#', and 'testJson@none' does not")]
+    [InlineData("vendor/bin/phpunit", "--filter", "/Adds$/", "PHPUnit as one expression, which it reads as an expression only where it begins with a letter or a digit and holds no '/', '@' or '#', and '/Adds$/' does not")]
+    public void AUnitThatWouldChangeWhatTheJoinedValueIsReadAs_IsRefusedBesideOthers_AndRunsAlone(string command, string filterArg, string unit, string reaches)
+    {
+        var words = command.Split('|');
+        var invocation = Invocation(args: words[1..], filterArg: filterArg, runner: words[0]);
+        string[] alone = [.. words[1..], filterArg, unit];
+        string[][] beside = [["Parser", unit], [unit, "Parser", "Lexer"]];
+
+        foreach (var filters in beside)
+        {
+            var refused = Assert.Throws<HarnessException>(() => TestInvocationResolver.CommandFor(invocation, cores: 6, filters: filters, excludes: null));
+
+            Assert.Equal(
+                (HarnessExit.UsageError, $"{filters.Length} filter units would reach {reaches}: never the tests any of them names. Give that unit in a run of its own."),
+                (refused.ExitCode, refused.Message));
+        }
+
+        Assert.Equal(alone, TestInvocationResolver.CommandFor(invocation, cores: 6, filters: [unit], excludes: null).Arguments);
+    }
+
+    /// <summary>
+    /// A runner a script of its project starts - jest, by npm test - is known only where the tree that holds the script
+    /// is, as a run's own command is: there several filter units reach it joined by '|', and a join but its own is
+    /// refused, which the file's reader, seeing no tree, lets pass, and so is a filter beside the same option the script
+    /// gives it; where no tree is given, the runner is one the harness does not know, and each unit is given after a
+    /// filterArg of its own.
+    /// </summary>
+    [Fact]
+    public void SeveralFilterUnits_ReachARunnerAScriptStartsJoined_WhereTheTreeIsKnown()
+    {
+        using var temp = new TempDirectory();
+
+        temp.WriteFile("package.json", """{ "scripts": { "test": "jest --ci", "named": "jest -t Frame" } }""");
+
+        var invocation = Invocation(args: ["test", "--"], filterArg: "-t", runner: "npm");
+        var paths = new LegPaths(temp.Path, temp.Combine("build"));
+
+        Assert.Empty(TestInvocationResolver.Misread(invocation with { FilterJoin = "," }));
+        Assert.Equal(
+            ["test", "--", "-t", "Parser|Lexer"],
+            TestInvocationResolver.CommandFor(invocation, cores: 6, filters: ["Parser", "Lexer"], excludes: null, paths, fileSystem: FileSystem()).Arguments);
+        Assert.Equal(
+            ["test", "--", "-t", "Parser", "-t", "Lexer"],
+            TestInvocationResolver.CommandFor(invocation, cores: 6, filters: ["Parser", "Lexer"], excludes: null).Arguments);
+        Assert.Equal(
+            "2 filter units would reach jest so: filterJoin ',' joins nothing to jest, which reads what it joins as one regular expression holding ',', so joined filter units would not choose the tests any of them names; leave filterJoin out, and they reach it joined by '|'.",
+            Assert.Throws<HarnessException>(() => TestInvocationResolver.CommandFor(invocation with { FilterJoin = "," }, cores: 6, filters: ["Parser", "Lexer"], excludes: null, paths, fileSystem: FileSystem())).Message);
+        Assert.Equal(
+            "A filter was given, and the script of its project that starts jest gives -t already, of which jest reads every value as one regular expression, the values joined by ',': the filter would not choose the tests it names among theirs. Give it in the script, or take the script's out.",
+            Assert.Throws<HarnessException>(() => TestInvocationResolver.CommandFor(invocation with { Args = ["run", "named", "--"] }, cores: 6, filters: ["Parser"], excludes: null, paths, fileSystem: FileSystem())).Message);
     }
 
     /// <summary>

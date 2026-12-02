@@ -1,0 +1,240 @@
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
+
+namespace DssHarness.Core.Testing.Shards;
+
+/// <summary>
+/// How one runner's tests are run in shards: the one owner of how that runner lists its tests, how it is given the ones
+/// chosen, and how its report names them. One class for each family of runners, found by scan, as the result parsers are
+/// (<see cref="TestShardStrategies"/>), and never told apart by anything outside it.
+/// </summary>
+/// <remarks>
+/// Listing is a question of its own, asked without dealing or running anything, and what is given to the runner is any
+/// choice of what was listed, every unit of it, however many there are: a file of them where the runner reads one, more
+/// than one run where a command line could not hold them.
+/// </remarks>
+public interface ITestShardStrategy
+{
+    /// <summary>The runner, as a line names it.</summary>
+    string Runner { get; }
+
+    /// <summary>
+    /// Whether it serves <paramref name="tests"/>: told by the runner, what it is given and the tree it starts in, so it
+    /// is known before anything is built. Tests that two strategies would serve are refused
+    /// (<see cref="TestShardStrategies.Serving"/>).
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    bool Matches(SplitTests tests);
+
+    /// <summary>
+    /// Why the leg's tests cannot be run in shards as its command gives them, to end a sentence that names them - an option
+    /// that would choose tests again in each shard, or one that has every shard write its report where another writes
+    /// its own - or <see langword="null"/> where they can. Known before anything is built.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    string? Problem(SplitTests tests);
+
+    /// <summary>
+    /// Lists the units of the leg's own build that its command chooses, each once, no test run; none where it chooses none.
+    /// A runner that cannot list them cannot be split: nothing would show that its shards ran every test between them.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="cancellationToken">Stops the listing.</param>
+    /// <exception cref="HarnessException">They could not be listed, or not by what each runs as, which fails their leg alone.</exception>
+    Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The runs that together run every test of <paramref name="units"/>, and no other test the leg's command chooses: one,
+    /// or as many as hold them all. Units that must run in one process are in one run. A run whose tests are each skipped
+    /// or disabled exits as one that passed, its report naming them: the leg's whole run passes over them.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="listing">The listing they are of.</param>
+    /// <param name="units">Any of its units, at least one.</param>
+    /// <param name="next">Makes the next run, whole: the leg's command, with a directory of its own for its results.</param>
+    /// <exception cref="HarnessException">The runner cannot be given them, which fails its leg alone.</exception>
+    IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> units, Func<ShardRun> next);
+
+    /// <summary>
+    /// The name <paramref name="test"/> was listed by, of those it could have been: a listed test's
+    /// (<see cref="ListedTest.Name"/>), or its unit's (<see cref="TestUnit.Name"/>) where the runner lists none of a unit's
+    /// tests, any of which then shows that the unit ran.
+    /// </summary>
+    /// <param name="test">A test a run's report names.</param>
+    IEnumerable<string> ListedAs(ReportedTest test);
+
+    /// <summary>
+    /// The files of a run's results directory its report is in, by pattern - every one of them, where it says none: each
+    /// holds tests it reported, save what <see cref="MergedReports"/> names. Not asked of a run that says which one file
+    /// its report is (<see cref="ShardRun.Report"/>).
+    /// </summary>
+    string Reports => "*";
+
+    /// <summary>
+    /// The folder under a run's results directory that holds a merge of its reports, which its runner made of what its
+    /// applications each wrote and which repeats every test among them: no report of a process's own, of which none is
+    /// read, so each test is told once. Read against the results directory; <see langword="null"/> where its runner makes
+    /// none.
+    /// </summary>
+    string? MergedReports => null;
+
+    /// <summary>
+    /// The code its runner ends with where it found no test to run and nothing else went wrong, whatever it is given;
+    /// <see langword="null"/> where it can be asked to end as one that passed, or does. A shard's process that ends so is
+    /// taken for one that passed where its whole report names what it was dealt and no test that ran, and another of the
+    /// leg's processes is shown to have run some: the leg's whole run, of which these are parts, ends as one that passed.
+    /// </summary>
+    int? NoTests => null;
+
+    /// <summary>
+    /// Why no two of its runs over one leg may run at once, to follow that they run one at a time: what they share, and
+    /// nothing keeps apart. <see langword="null"/> where they may.
+    /// </summary>
+    string? OneAtATime => null;
+
+    /// <summary>
+    /// What a run that has ended did otherwise than the leg's whole run would, because another shard runs what one of its
+    /// tests needs, and which its reports do not tell from what the whole run does: to follow what the shard came to.
+    /// <see langword="null"/> where nothing says so.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="listing">Their listing.</param>
+    /// <param name="run">The run, ended.</param>
+    string? Otherwise(SplitTests tests, TestListing listing, ShardRun run) => null;
+
+    /// <summary>
+    /// <paramref name="run"/>, the leg's whole command, as it runs every test it chooses and reports each as a shard's
+    /// process does, for its shards to be held to (<see cref="ShardSplit.Proves"/>); <see langword="null"/> where they are
+    /// held to it by no run: what lists them is this build's own, and its tests hold it to what the runner runs.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="run">A run of the whole command, made as any is.</param>
+    ShardRun? Whole(SplitTests tests, ShardRun run) => null;
+}
+
+/// <summary>What a runner listed of a leg's tests.</summary>
+/// <param name="Units">Every unit its command chooses, each once.</param>
+/// <param name="About">
+/// What the runner was found to be as it listed them, that decides how it is given any of them - the version it is, how it
+/// is told which to run, the report it can write: what only the strategy that listed them reads.
+/// </param>
+public sealed record TestListing(IReadOnlyList<TestUnit> Units, params IReadOnlyList<string> About)
+{
+    /// <summary>
+    /// What else than its runner may have had a shard not report a test listed here, as a sentence that follows the ones it
+    /// did not; <see langword="null"/> where nothing is known of it.
+    /// </summary>
+    public string? MayBeGone { get; init; }
+
+    /// <summary>
+    /// The names of what the runner runs of its own accord in every run whose units need it, dealt to none: the tests of
+    /// the projects Playwright's others depend on. One a shard reports is neither a test it was dealt nor one it was not.
+    /// </summary>
+    public IReadOnlySet<string> Needed { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+}
+
+/// <summary>A leg's tests, as its whole command would run them in one process: what a strategy splits.</summary>
+public sealed record SplitTests
+{
+    /// <summary>The leg's test invocation.</summary>
+    public required ResolvedTestInvocation Invocation { get; init; }
+
+    /// <summary>
+    /// Its whole command, with everything the run was asked to choose, as it would be given one process whose results go
+    /// where <see cref="Results"/> says. A listing asks it, and runs none of it.
+    /// </summary>
+    public required TestCommand Command { get; init; }
+
+    /// <summary>The results directory <see cref="Command"/> names: a listing's own, where it may also keep what it writes.</summary>
+    public required string Results { get; init; }
+
+    /// <summary>Where the runner starts, whole.</summary>
+    public required string Start { get; init; }
+
+    /// <summary>
+    /// The tree of the leg whose tests these are, whole: what a strategy reads of the files its runner reads is read through
+    /// no link, from it where they are below it.
+    /// </summary>
+    public required string Tree { get; init; }
+
+    /// <summary>The operating system it starts on, as a configuration names it.</summary>
+    public required string Platform { get; init; }
+
+    /// <summary>The file system the runner's files are on.</summary>
+    public required IFileSystem Files { get; init; }
+
+    /// <summary>What a variable of the environment its processes start in holds; <see langword="null"/> where none sets it.</summary>
+    public required Func<string, string?> Variable { get; init; }
+
+    /// <summary>
+    /// Starts a command that runs no test, as the leg's tests start - in their environment and their directory - and
+    /// answers once it has ended. Not asked before the leg is built.
+    /// </summary>
+    public Func<TestCommand, CancellationToken, Task<ShardAnswer>> Ask { get; init; }
+        = (_, _) => throw new InvalidOperationException("Nothing is asked of a runner before its leg is built.");
+}
+
+/// <summary>What a command that runs no test answered.</summary>
+/// <param name="ExitCode">The code it ended with.</param>
+/// <param name="Output">Its standard output, whole.</param>
+/// <param name="Error">What it wrote to its standard error.</param>
+public sealed record ShardAnswer(int ExitCode, string Output, string Error)
+{
+    /// <summary>What it ended with and the first line it said, for a refusal.</summary>
+    public string Said
+        => new[] { Error, Output }.SelectMany(text => text.Split('\n')).Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0) is { } line
+            ? $"it exited {ExitCode}: {line}"
+            : $"it exited {ExitCode} and said nothing";
+}
+
+/// <summary>One process of a shard.</summary>
+/// <param name="Command">What is started.</param>
+/// <param name="Results">The run's own results directory, empty when it starts.</param>
+public sealed record ShardRun(TestCommand Command, string Results)
+{
+    /// <summary>The file beside its results directory that what it is given is written to, where its runner reads a file.</summary>
+    public string Given => Results + ".given";
+
+    /// <summary>Which shard it is of, from one.</summary>
+    public int Shard { get; init; } = 1;
+
+    /// <summary>How many shards the leg's tests are dealt to.</summary>
+    public int Shards { get; init; } = 1;
+
+    /// <summary>
+    /// The one file of its results directory its report is, whole, so that what else its tests or its command write there -
+    /// what they covered, another program's report - is not taken for it; <see langword="null"/> where that is told by
+    /// <see cref="ITestShardStrategy.Reports"/>.
+    /// </summary>
+    public string? Report { get; init; }
+
+    /// <summary>What the strategy that made it reads of it once it has ended, and nothing else does.</summary>
+    public IReadOnlyList<string> About { get; init; } = [];
+
+    /// <summary>The run with <paramref name="arguments"/> after its command's own.</summary>
+    /// <param name="arguments">What is added.</param>
+    public ShardRun With(params IReadOnlyList<string> arguments) => this with { Command = Command with { Arguments = [.. Command.Arguments, .. arguments] } };
+}
+
+/// <summary>The strategies of this build.</summary>
+public static class TestShardStrategies
+{
+    /// <summary>Every strategy there is, by its runner's name.</summary>
+    public static IReadOnlyList<ITestShardStrategy> All { get; }
+        = [.. CoreImplementations<ITestShardStrategy>.OfThisBuild.OrderBy(strategy => strategy.Runner, StringComparer.Ordinal)];
+
+    /// <summary>
+    /// The strategies that would split <paramref name="tests"/>, which can be split only where there is exactly one: where
+    /// their invocation says itself how they are (<see cref="Configuration.TestInvocation.Shard"/>) the one that reads its
+    /// form, whatever its runner may be taken for, and otherwise each of <paramref name="strategies"/> that matches them.
+    /// </summary>
+    /// <param name="strategies">The strategies there are.</param>
+    /// <param name="tests">The leg's tests.</param>
+    public static IReadOnlyList<ITestShardStrategy> Serving(IReadOnlyList<ITestShardStrategy> strategies, SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(strategies);
+        ArgumentNullException.ThrowIfNull(tests);
+
+        return tests.Invocation.Shard is null ? [.. strategies.Where(candidate => candidate.Matches(tests))] : [new ConfiguredShardStrategy()];
+    }
+}

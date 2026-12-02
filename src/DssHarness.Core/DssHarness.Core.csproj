@@ -63,10 +63,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The implementation workflow init writes: its definition and every file the definition names -
-         agent files, prompts, schemas, the bar for recommendations - kept beside the engine that
-         reads them, embedded whole under the workflow's own layout, so every build of the tool
-         carries the very workflow its own tests validate. -->
+    <!-- The workflows init writes: each one's definition and every file it names - agent files,
+         prompts, schemas, the bar for recommendations - kept beside the engine that reads them,
+         embedded whole under its own layout, so every build of the tool carries the very workflows
+         its own tests validate. The shard-tests one takes each file it has in common with the
+         implementation one from there. -->
     <EmbeddedResource Include="Orchestration/Flow/Templates/**/*" LogicalName="DssHarness.Core.WorkflowTemplates/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 

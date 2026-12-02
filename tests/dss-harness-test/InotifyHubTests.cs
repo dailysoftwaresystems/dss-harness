@@ -471,12 +471,15 @@ public sealed class InotifyHubTests
         using var calls = new ScriptedInotifyCalls();
         var kind = new InotifyWatchKind(Hub(calls));
 
-        using var watch = new InputWatch(temp.Path, inputs, StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, inputs, StringComparer.Ordinal, kind);
 
         // And the two above them, the root and src, for the names of the directories in them.
         Assert.False(kind.WatchesTheRootWhole);
         Assert.Equal(67, calls.Added.Count);
         Assert.All(watch.Watched, watched => Assert.NotEqual(WatchDepth.AllTheWayDown, watched.Depth));
+
+        // Each reached from the root, below which no link is followed.
+        Assert.Equal(Enumerable.Repeat(temp.Path, 67), calls.Roots);
     }
 
     /// <summary>Asked to watch a directory all the way down, which no watch with no bound asks, the kind refuses.</summary>

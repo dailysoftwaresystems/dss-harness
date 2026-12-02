@@ -7,9 +7,10 @@ namespace DssHarness.Core.Testing;
 /// How <c>dotnet test</c> runs on the build its leg made. Given nothing that names that build, it builds again - in its
 /// default configuration, beside the leg's - and tests that, so a release leg's tests ran a debug build. Its args name it:
 /// the file the leg builds (<see cref="LegPathNames.BuildProject"/>), everything that chooses the leg's build
-/// (<see cref="LegPathNames.BuildArgs"/>), and that nothing more is built. What a <c>dotnet test</c> that names none of
-/// them tests is never worked out: which project or solution it takes, and what it builds of it, differ by SDK, by test
-/// platform and by option.
+/// (<see cref="LegPathNames.BuildArgs"/>), and that nothing more is built. Whether it then ran that build, and all of it,
+/// is never worked out from its args: MSBuild says it (<see cref="MSBuildWitness"/>). What a <c>dotnet test</c> that names
+/// none of them tests is not worked out either: which project or solution it takes, and what it builds of it, differ by
+/// SDK, by test platform and by option.
 /// </summary>
 internal static class DotnetTest
 {
@@ -28,17 +29,11 @@ internal static class DotnetTest
     /// <summary>The option that names assemblies to test on Microsoft.Testing.Platform, whatever project made them.</summary>
     private const string ModulesOption = "--test-modules";
 
-    /// <summary>What the property that has <c>dotnet test</c> build, or not, ends with, whatever it is written as.</summary>
-    private const string NoBuildProperty = "NoBuild=";
-
     /// <summary>The files that hold projects rather than being one.</summary>
     private static readonly string[] Solutions = [".sln", ".slnx", ".slnf"];
 
     /// <summary>The kinds of file a build makes that <c>dotnet test</c> tests as it is.</summary>
     private static readonly string[] Assemblies = [".dll", ".exe"];
-
-    /// <summary>MSBuild's switch that says what to do, by each name it has.</summary>
-    private static readonly string[] TargetSwitches = ["target", "t"];
 
     /// <summary>What says that nothing holds an invocation to the leg's build, and how its args do.</summary>
     public static string NotHeld { get; } =
@@ -46,7 +41,7 @@ internal static class DotnetTest
         + $"'{{{LegPathNames.BuildArgs}}}', so what it tests may be built again, or be what another build left; to test the "
         + "leg's own build - every test of the file it builds, fewer by a filter - its args after 'test' name "
         + $"'{string.Join("', '", OnTheLegsBuild("", testingPlatform: false))}' - on Microsoft.Testing.Platform, "
-        + $"'{SolutionOption}' or '{ProjectOption}' ahead of them ('dssharness help config')";
+        + $"'{SolutionOption}' or '{ProjectOption}' ahead of them and '{MSBuildWitness.NoLaunchProfile}' after ('dssharness help config')";
 
     /// <summary>The args after <c>test</c> that have <c>dotnet test</c> run on the build the leg made, whole, and build nothing.</summary>
     /// <param name="project">The file the leg builds.</param>
@@ -59,7 +54,7 @@ internal static class DotnetTest
             : Solutions.Contains(Path.GetExtension(project), StringComparer.OrdinalIgnoreCase) ? [SolutionOption]
             : [ProjectOption];
 
-        return [.. named, $"{{{LegPathNames.BuildProject}}}", NoBuild, $"{{{LegPathNames.BuildArgs}}}"];
+        return [.. named, $"{{{LegPathNames.BuildProject}}}", NoBuild, $"{{{LegPathNames.BuildArgs}}}", .. testingPlatform ? [MSBuildWitness.NoLaunchProfile] : Array.Empty<string>()];
     }
 
     /// <summary>
@@ -80,12 +75,10 @@ internal static class DotnetTest
     /// <summary>
     /// What is wrong with how <paramref name="invocation"/> names what the leg's build is given. Only <c>dotnet test</c>
     /// is given it: another program, or another of dotnet's commands, could build what it runs, or run anything, and
-    /// nothing here would know. With what chooses the build, it must build nothing: what it built would be in the leg's
-    /// directory, where no record of the leg's build knows of it. And it must test the file the leg builds: told to build
-    /// nothing, <c>dotnet test</c> of another solution passes over a test project never restored in the directory and
-    /// passes on the rest - measured with the .NET SDKs 10.0.115 and 11.0.100, on VSTest and on
-    /// Microsoft.Testing.Platform. Fewer tests are chosen by a filter. What stands after <c>--</c> is the test
-    /// application's, and names nothing to <c>dotnet test</c>.
+    /// nothing here would know. With what chooses the build, it must build nothing, and test the file the leg builds, of
+    /// which a filter chooses fewer tests: said of the settings as they are read, before the leg is built for tests that
+    /// its build could never pass. What else its args, a variable or a file have it do is told as it runs. What stands
+    /// after <c>--</c> is the test application's, and names nothing to <c>dotnet test</c>.
     /// </summary>
     /// <param name="invocation">The invocation, merged for one operating system.</param>
     public static IEnumerable<string> Misread(ResolvedTestInvocation invocation)
@@ -116,8 +109,11 @@ internal static class DotnetTest
             yield break;
         }
 
-        // Where the core count's arguments go, after the rest and so after any --.
-        var own = invocation.Args.Concat(invocation.CoresArgs).TakeWhile(argument => argument != "--").ToList();
+        // Where the core count's arguments go, after the rest and so after any --, and only where a run is given them.
+        var own = invocation.Args
+            .Concat(CoreCounts.Arguments(invocation.CoresArgs, cores: 1, invocation.Args))
+            .TakeWhile(argument => argument != "--")
+            .ToList();
 
         if (!own.Any(LegPathNames.IsBuildArgs))
         {
@@ -131,73 +127,32 @@ internal static class DotnetTest
                 + $"build in the leg's own directory, where no record knows of what it makes; add {NoBuild}";
         }
 
-        foreach (var builds in Building(own))
-        {
-            yield return $"its args name '{{{LegPathNames.BuildArgs}}}' and hold {builds}, with which dotnet test could build "
-                + "in the leg's own directory all the same, where no record knows of what it makes; take it out, and say "
-                + $"{NoBuild} alone";
-        }
-
         if (!own.Contains($"{{{LegPathNames.BuildProject}}}", StringComparer.Ordinal))
         {
             yield return $"its args name '{{{LegPathNames.BuildArgs}}}' and do not name '{{{LegPathNames.BuildProject}}}' as an "
-                + "argument of its own before any --, so dotnet test could be of a project the leg never built, which it "
-                + $"passes over under {NoBuild} while the rest pass; name it as what is tested - on Microsoft.Testing.Platform, "
+                + "argument of its own before any --, so dotnet test could be of another project than the leg builds; name "
+                + "it as what is tested - on Microsoft.Testing.Platform, "
                 + $"after {SolutionOption} or {ProjectOption} - and choose fewer tests with a filter";
         }
     }
 
     /// <summary>
-    /// What <paramref name="own"/> holds that has <c>dotnet test</c> build beside <see cref="NoBuild"/>, each as a sentence
-    /// names it. Measured with the .NET SDKs 10.0.115 and 11.0.100: it is a switch that takes a value, after a space on
-    /// Microsoft.Testing.Platform and, with 11.0.100 there, after <c>:</c> or <c>=</c>; on VSTest the property it sets is
-    /// given again by a later one, and MSBuild's own switch for what to do takes its place; and a response file, which
-    /// dotnet reads the arguments of on each, can hold any of them.
-    /// </summary>
-    /// <param name="own">What stands before any <c>--</c>.</param>
-    private static IEnumerable<string> Building(List<string> own)
-    {
-        for (var index = 0; index < own.Count; index++)
-        {
-            var argument = own[index];
-
-            if (argument == NoBuild)
-            {
-                if (index + 1 < own.Count && bool.TryParse(own[index + 1], out _))
-                {
-                    yield return $"'{NoBuild}' '{own[index + 1]}'";
-                }
-            }
-            else if (argument.StartsWith(NoBuild + ":", StringComparison.Ordinal)
-                || argument.StartsWith(NoBuild + "=", StringComparison.Ordinal)
-                || argument.Replace(" ", "", StringComparison.Ordinal).Contains(NoBuildProperty, StringComparison.OrdinalIgnoreCase)
-                || argument.StartsWith('@')
-                || IsATargetSwitch(argument))
-            {
-                yield return $"'{argument}'";
-            }
-        }
-    }
-
-    /// <summary>Whether <paramref name="argument"/> is MSBuild's switch that says what to do, with what to: <c>-target:Build</c>, <c>/t:Build</c>.</summary>
-    private static bool IsATargetSwitch(string argument)
-        => argument.IndexOf(':', StringComparison.Ordinal) is var end and > 0
-            && argument[0] is '-' or '/'
-            && TargetSwitches.Contains(argument[..end].TrimStart('-', '/'), StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// Whether <paramref name="invocation"/> names what is tested as a file the leg's build makes: an assembly of it, its
-    /// one product, or what <see cref="ModulesOption"/> is given.
+    /// Whether <paramref name="invocation"/> names what is tested as a file the leg's build makes: an assembly of it or its
+    /// one product, straight after <c>test</c> or another such, or what <see cref="ModulesOption"/> is given. One that
+    /// stands anywhere else, as what an option is given - after a space, or glued to its option by <c>=</c> or <c>:</c>,
+    /// whatever that option is called - says nothing of what is tested.
     /// </summary>
     private static bool TestsAFileItsLegBuilt(ResolvedTestInvocation invocation)
     {
         var own = invocation.Args.TakeWhile(argument => argument != "--").ToList();
+        var tested = own
+            .SkipWhile(argument => argument != ResolvedTestInvocation.TestCommandName)
+            .Skip(1)
+            .TakeWhile(argument => argument == $"{{{LegPathNames.Product}}}"
+                || (!argument.StartsWith('-') && Assemblies.Contains(Path.GetExtension(argument), StringComparer.OrdinalIgnoreCase)));
+        var modules = own.Where((argument, index) =>
+            (index > 0 && own[index - 1] == ModulesOption) || MSBuildWitness.HoldsValueOf(ModulesOption, argument));
 
-        return own.Where((argument, index) =>
-                argument == $"{{{LegPathNames.Product}}}"
-                || Assemblies.Contains(Path.GetExtension(argument), StringComparer.OrdinalIgnoreCase)
-                || argument.StartsWith(ModulesOption, StringComparison.Ordinal)
-                || (index > 0 && own[index - 1] == ModulesOption))
-            .Any(argument => LegPathNames.BuiltNamesIn([argument, invocation.WorkingDirectory]).Count > 0);
+        return tested.Concat(modules).Any(argument => LegPathNames.BuiltNamesIn([argument, invocation.WorkingDirectory]).Count > 0);
     }
 }

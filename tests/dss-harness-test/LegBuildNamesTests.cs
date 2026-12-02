@@ -35,26 +35,19 @@ public sealed class LegBuildNamesTests
 
     /// <summary>
     /// Either name is refused where nothing fills it in, saying which case it is - its leg's tests are given no build, and
-    /// why, or nobody says - and so is {buildArgs}, alone, where its tests could run on another build with all it gives
-    /// them, and beside other text, for it stands for several arguments.
+    /// why, or nobody says - and so is {buildArgs} beside other text, for it stands for several arguments.
     /// </summary>
     [Theory]
     [InlineData(false, null, "{buildProject}", "test.args names '{buildProject}', and nothing says what the leg's build is given.")]
     [InlineData(false, "leg 'a' builds nothing", "{buildArgs}", "test.args names '{buildArgs}', and leg 'a' builds nothing.")]
-    [InlineData(true, "it names no configuration", "{buildArgs}", "test.args names '{buildArgs}', and it names no configuration.")]
     [InlineData(true, null, "x{buildArgs}", "test.args holds 'x{buildArgs}', and '{buildArgs}' stands for several arguments; write it as an argument of its own.")]
     public void AName_NothingFillsIn_IsRefusedSayingWhy(bool built, string? problem, string argument, string message)
     {
-        var paths = built ? Paths(Build with { Unsettled = problem }) : Paths(null, problem);
+        var paths = built ? Paths(Build) : Paths(null, problem);
 
         var refused = Assert.Throws<HarnessException>(() => LegPathNames.ExpandArguments(["{buildDir}", argument], paths, "test.args"));
 
         Assert.Equal((message, HarnessExit.ConfigInvalid), (refused.Message, refused.ExitCode));
-
-        if (built)
-        {
-            Assert.Equal(["/tree/App.slnx"], LegPathNames.ExpandArguments(["{buildProject}"], paths, "test.args"));
-        }
     }
 
     /// <summary>
@@ -114,7 +107,8 @@ public sealed class LegBuildNamesTests
 
     /// <summary>
     /// dotnet test is run on the leg's build by the file it builds, with nothing more built and by what chooses that build:
-    /// Microsoft.Testing.Platform takes a solution and a project each by an option of its own.
+    /// Microsoft.Testing.Platform takes a solution and a project each by an option of its own, and is told to read no
+    /// launch profile.
     /// </summary>
     [Theory]
     [InlineData("App.slnx", false, null)]
@@ -126,15 +120,20 @@ public sealed class LegBuildNamesTests
     [InlineData("src/App.fsproj", true, "--project")]
     public void DotnetTest_IsRunOnTheLegsBuild_ByTheFileItBuilds(string project, bool testingPlatform, string? option)
         => Assert.Equal(
-            [.. option is null ? Array.Empty<string>() : [option], "{buildProject}", "--no-build", "{buildArgs}"],
+            [
+                .. option is null ? Array.Empty<string>() : [option],
+                "{buildProject}", "--no-build", "{buildArgs}",
+                .. testingPlatform ? ["--no-launch-profile"] : Array.Empty<string>(),
+            ],
             DotnetTest.OnTheLegsBuild(project, testingPlatform));
 
     /// <summary>
-    /// A dotnet test is held to the leg's build by what chooses it, or by testing a file that build makes: an assembly, by
-    /// its whole path or from where it starts, the leg's product, or what --test-modules is given. Nothing else holds it:
-    /// not the file the leg builds, a configuration of its own, the build's directory - where results go, where it starts,
-    /// or with no configuration to choose a build in it - or an assembly of somewhere else. No other program's tests are
-    /// asked.
+    /// A dotnet test is held to the leg's build by what chooses it, or by testing a file that build makes: an assembly or
+    /// the leg's product straight after test, or after another of them, by its whole path or from where it starts; or what
+    /// --test-modules is given, before any --. Nothing else holds it: not the file the leg builds, a configuration of its own, the
+    /// build's directory - where results go, where it starts, or with no configuration to choose a build in it - an
+    /// assembly of somewhere else, or one of the build's that an option is given, where what is tested is another thing.
+    /// No other program's tests are asked.
     /// </summary>
     [Theory]
     [InlineData("dotnet", new[] { "test" }, null, true)]
@@ -145,12 +144,19 @@ public sealed class LegBuildNamesTests
     [InlineData("dotnet", new[] { "test" }, "{buildDir}", true)]
     [InlineData("dotnet", new[] { "test", "{treeDir}/out/T.dll" }, null, true)]
     [InlineData("dotnet", new[] { "test", "--", "{buildDir}/bin/T/release/T.dll" }, null, true)]
+    [InlineData("dotnet", new[] { "test", "--", "--test-modules", "{buildDir}/bin/T/release/T.dll" }, null, true)]
+    [InlineData("dotnet", new[] { "test", "App.slnx", "--test-adapter-path", "{buildDir}/bin/A/release/A.dll" }, null, true)]
+    [InlineData("dotnet", new[] { "test", "App.slnx", "--collect", "{product}" }, null, true)]
+    [InlineData("dotnet", new[] { "test", "--test-modules-of", "{buildDir}/bin/T/release/T.dll" }, null, true)]
+    [InlineData("dotnet", new[] { "test", "--test-modules-of={buildDir}/bin/T/release/T.dll" }, null, true)]
+    [InlineData("dotnet", new[] { "-d", "test", "{treeDir}/out/T.dll", "{buildDir}/bin/T/release/T.dll" }, null, false)]
     [InlineData("dotnet", new[] { "test", "{buildProject}", "--no-build", "{buildArgs}" }, null, false)]
     [InlineData("dotnet", new[] { "test", "{product}" }, null, false)]
     [InlineData("dotnet", new[] { "test", "{buildDir}/bin/T/release/T.DLL" }, null, false)]
     [InlineData("dotnet", new[] { "test", "T.exe" }, "{buildDir}/bin/T/release", false)]
     [InlineData("dotnet", new[] { "test", "--test-modules", "{buildDir}/bin/*/release/*Tests" }, null, false)]
     [InlineData("dotnet", new[] { "test", "--test-modules={buildDir}/bin/*/release/*Tests" }, null, false)]
+    [InlineData("dotnet", new[] { "test", "--test-modules:{buildDir}/bin/*/release/*Tests" }, null, false)]
     [InlineData("dotnet", new[] { "run", "--project", "tests" }, null, false)]
     [InlineData("run-suite", new[] { "test" }, null, false)]
     public void ADotnetTest_IsHeldToTheLegsBuild_OrNot(string runner, string[] args, string? workingDirectory, bool notHeld)

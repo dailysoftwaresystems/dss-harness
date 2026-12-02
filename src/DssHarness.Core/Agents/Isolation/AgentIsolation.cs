@@ -842,10 +842,11 @@ public sealed class AgentIsolation(
         }
 
         // Each tree's git directories, as git named them now, for every later git of the tool's in it: a linked worktree's
-        // .git file, and a commondir a main checkout's .git came to hold, would lead it elsewhere.
+        // .git file, and a commondir a main checkout's .git came to hold, would lead it elsewhere. With them the places the
+        // isolation hides, for the mirror a question is asked over.
         foreach (var (tree, gitDirectory, commonDirectory, _) in gitPlaces.Directories)
         {
-            pins?.Pin(tree, gitDirectory, commonDirectory);
+            pins?.Pin(tree, gitDirectory, commonDirectory, built.Profile.Hidden);
         }
 
         return new Held(mode, mechanism, built.Profile, built.ClaudeCode, null, null, legacy, temp is null || ground.RunDirectory is not null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)));

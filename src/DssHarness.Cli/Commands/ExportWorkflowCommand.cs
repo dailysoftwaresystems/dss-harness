@@ -23,7 +23,7 @@ internal static class ExportWorkflowCommand
 
     private static readonly Option<bool> ShippedOption = new("--shipped")
     {
-        Description = $"Export the workflow this tool ships ({WorkflowTemplates.ShippedWorkflowName}), to make a version of your own.",
+        Description = $"Export a workflow this tool ships ({string.Join(" or ", WorkflowTemplates.ShippedWorkflows)}), to make a version of your own.",
     };
 
     private static readonly Option<string> FromOption = new("--from")

@@ -40,19 +40,47 @@ public interface IFileSystem
 
     /// <summary>
     /// The directory this user's temporary files go to, as the system names it: where a copy of a moment's own is made
-    /// (<see cref="CopyToTemporaryFile"/>) and a scratch of one use's own (<see cref="ScratchDirectory"/>), where its user
-    /// names no other directory for it.
+    /// (<see cref="CopyToTemporaryFile(string)"/>) and a scratch of one use's own (<see cref="ScratchDirectory"/>), where its
+    /// user names no other directory for it.
     /// </summary>
     string TemporaryDirectory { get; }
 
-    /// <summary>Copies a file to a new file in the temporary directory, and returns the copy's path.</summary>
+    /// <summary>Copies a file to a new file in the temporary directory, and returns the copy's path: the file opened as
+    /// <see cref="OpenRead"/> opens one, so a pipe put at its path is never waited on, then copied from what was opened
+    /// (<see cref="CopyToTemporaryFile(Stream)"/>).
+    /// </summary>
+    /// <param name="path">The file to copy.</param>
     string CopyToTemporaryFile(string path);
 
-    /// <summary>Copies <paramref name="source"/> to <paramref name="destination"/>.</summary>
+    /// <summary>
+    /// Copies what <paramref name="opened"/> is open on to a new file in the temporary directory, as
+    /// <see cref="CopyFile(Stream, string, bool)"/> copies it, and returns the copy's path; nothing of a copy that failed part
+    /// way is left behind.
+    /// </summary>
+    /// <param name="opened">A file this file system opened to read (<see cref="OpenRead"/>), copied from where it is read.</param>
+    string CopyToTemporaryFile(Stream opened);
+
+    /// <summary>
+    /// Copies <paramref name="source"/> to <paramref name="destination"/>: the file opened as <see cref="OpenRead"/> opens one,
+    /// so a pipe put at its path is never waited on, then copied from what was opened
+    /// (<see cref="CopyFile(Stream, string, bool)"/>).
+    /// </summary>
     /// <param name="source">The file to copy.</param>
     /// <param name="destination">Where the copy goes. Its directory must exist.</param>
     /// <param name="overwrite">Whether an existing file there is replaced.</param>
     void CopyFile(string source, string destination, bool overwrite = false);
+
+    /// <summary>
+    /// Copies what <paramref name="opened"/> is open on to <paramref name="destination"/>, from what was opened and never by a
+    /// path looked up again, and keeps on the copy what the system's own copy keeps: its mode on Linux and macOS - a program
+    /// stays one - its attributes on Windows - a file marked read only stays so - and when it was last written.
+    /// </summary>
+    /// <param name="opened">A file this file system opened to read (<see cref="OpenRead"/>), copied from where it is read.</param>
+    /// <param name="destination">Where the copy goes. Its directory must exist.</param>
+    /// <param name="overwrite">Whether an existing file there is replaced; never the file being copied, which is refused.</param>
+    /// <exception cref="IOException">A file is there and is not to be replaced, or is the one being copied.</exception>
+    /// <exception cref="NotSupportedException">The stream is open on no file this file system opened.</exception>
+    void CopyFile(Stream opened, string destination, bool overwrite = false);
 
     /// <summary>
     /// Puts the file at <paramref name="source"/> in place of <paramref name="destination"/> in one step - a rename over
@@ -112,6 +140,14 @@ public interface IFileSystem
     /// </summary>
     /// <param name="path">The path to look at.</param>
     bool IsLink(string path);
+
+    /// <summary>
+    /// Whether what is at <paramref name="path"/> itself is kept from the work the tool acts for
+    /// (<see cref="Agents.Isolation.IsolatedFiles"/>), so that nothing is there, and nothing that happens to it is a change:
+    /// what nothing else here tells from a path where nothing is. Nothing is, of the machine's own file system.
+    /// </summary>
+    /// <param name="path">The path, whose own name is all that is looked at where it is a link.</param>
+    bool IsHidden(string path);
 
     /// <summary>
     /// Where the symbolic link at <paramref name="path"/> itself leads, never followed, as git stores it: as the link names
@@ -235,14 +271,16 @@ public interface IFileSystem
     string FinalPathOf(Stream opened);
 
     /// <summary>
-    /// Where the directory <paramref name="directory"/> stands, as the system names it opened - the form
-    /// <see cref="FinalPathOf"/> names an open file in: on Windows by its handle, every link, substituted drive and short
-    /// name followed and a mapped drive named by its share; elsewhere every link followed. The one way a place an open file
-    /// is named by is held to a directory spelled otherwise.
+    /// Where the directory or the file at <paramref name="path"/> stands, as the system names it opened, without reading it -
+    /// the form <see cref="FinalPathOf"/> names an open file in: every link followed, on Windows and macOS by what it opens,
+    /// whichever of the spellings the system takes for a name it is asked by - another letter case and, on Windows, a
+    /// short name, a substituted drive, and a mapped one named by its share. Linux takes a name as it is. The one way a
+    /// place an open file is named by is held to one spelled otherwise.
     /// </summary>
-    /// <param name="directory">The directory, absolute.</param>
-    /// <exception cref="IOException">The directory could not be opened, or the system would not name it.</exception>
-    string FinalPathOfDirectory(string directory);
+    /// <param name="path">The directory or the file, absolute.</param>
+    /// <exception cref="IOException">It could not be opened, or the system would not name it.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not open it.</exception>
+    string FinalPathAt(string path);
 
     /// <summary>
     /// Holds <paramref name="directory"/> open by its handle, reached from <paramref name="anchor"/> with no link below it
@@ -288,10 +326,19 @@ public interface IFileSystem
     /// <para>
     /// A link is dated as itself, when it was made, and never as what it points at, on every
     /// platform: a link a build made to a file in the source tree was written when the build made
-    /// it, and the source file's own date is not one the build wrote.
+    /// it, and the source file's own date is not one the build wrote. So it is a file here whatever
+    /// it leads to, or whether that is there; Windows alone has links that are directories.
     /// </para>
     /// </remarks>
     DateTime LastWriteTimeUtc(string path);
+
+    /// <summary>When the directory at <paramref name="path"/> last had something put in it, taken out of it or renamed there, in UTC.</summary>
+    /// <param name="path">The directory.</param>
+    /// <exception cref="DirectoryNotFoundException">Nothing, or a file, is at the path.</exception>
+    /// <exception cref="IOException">The path could not be looked up, whether or not a directory is there.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not look the path up, whether or not a directory is there.</exception>
+    /// <remarks>Raised and dated as <see cref="LastWriteTimeUtc"/> is, and for the same reasons.</remarks>
+    DateTime DirectoryLastWriteTimeUtc(string path);
 
     /// <summary>
     /// How the file at <paramref name="path"/> stands now - its length, and when it was last written and created - read

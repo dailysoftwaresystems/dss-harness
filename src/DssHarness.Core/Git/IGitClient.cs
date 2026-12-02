@@ -328,11 +328,14 @@ public interface IGitClient
     /// that can hide an edit from status, as <c>ls-files --stage -v -z</c> lists them - a conflicted path once
     /// for each of its stages - without taking the index's lock.
     /// </summary>
+    /// <param name="directory">The directory git runs in.</param>
+    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <param name="nested">The repository in its work tree whose index is listed instead, by its own root.</param>
     /// <exception cref="HarnessException">git could not read the index, or listed what this build cannot read.</exception>
-    Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, CancellationToken cancellationToken = default, NestedRepository? nested = null);
 
     /// <summary>
-    /// What the index lists of <paramref name="paths"/> alone, as <see cref="ListIndexAsync(string, CancellationToken)"/>
+    /// What the index lists of <paramref name="paths"/> alone, as <see cref="ListIndexAsync(string, CancellationToken, NestedRepository?)"/>
     /// lists every entry: each path named as it is spelt, never read as a pattern, and given in batches no command line
     /// outgrows.
     /// </summary>
@@ -461,7 +464,7 @@ public interface IGitClient
     /// <summary>
     /// What <see cref="CountCommitsAsync"/> answers, asked of the repository whose git directory is
     /// <paramref name="gitDirectory"/>, without its work tree, which may be gone: a submodule's
-    /// repository after its checkout was removed, for one.
+    /// repository after its checkout was removed, for one. Whoever's its configuration is, nothing is fetched that it lacks.
     /// </summary>
     /// <exception cref="HarnessException">git could not walk the history.</exception>
     Task<int> CountRepositoryCommitsAsync(
@@ -469,7 +472,10 @@ public interface IGitClient
         IReadOnlyList<string> revisions,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Whether the repository whose git directory is <paramref name="gitDirectory"/> holds a stash.</summary>
+    /// <summary>
+    /// Whether the repository whose git directory is <paramref name="gitDirectory"/> names a stash, whose commits are never
+    /// read, nor fetched where they are not there.
+    /// </summary>
     /// <exception cref="HarnessException">git could not look.</exception>
     Task<bool> HasStashAsync(string gitDirectory, CancellationToken cancellationToken = default);
 
@@ -671,11 +677,13 @@ public interface IGitClient
     /// <param name="directory">The directory git runs in.</param>
     /// <param name="arguments">A git command that lists names and nothing else, with <c>-z</c>.</param>
     /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <param name="nested">The repository in its work tree whose files are listed instead, by its own root.</param>
     /// <exception cref="HarnessException">git failed.</exception>
     Task<IReadOnlyList<GitName>> ListNamesAsync(
         string directory,
         IReadOnlyList<string> arguments,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        NestedRepository? nested = null);
 
     /// <summary>
     /// What a copy of the tree at <paramref name="directory"/> is asked to hold so that git answers about HEAD there as

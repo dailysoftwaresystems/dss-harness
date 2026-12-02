@@ -1,0 +1,126 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "summary",
+    "form",
+    "items",
+    "preExisting"
+  ],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "description": "How the tests are split and what shows it, what has to be built and what CI will do, in a few sentences a person who was not there can follow; or why there is no way, and what would give one. It is shown to the person where one is asked, and given to whoever builds an item."
+    },
+    "form": {
+      "description": "How the runner lists the leg's tests and is given the ones a shard runs; null where no safe way was found, and a person is asked. It is kept only once its shards were shown to run what the whole command runs.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "list",
+            "run",
+            "env",
+            "report"
+          ],
+          "properties": {
+            "list": {
+              "type": "array",
+              "description": "The arguments that follow the leg's whole command to have its runner print each test that command chooses, one to a line - its name as the report gives it, or its unit, a tab and that name - run none of them, and end with 0. At least one, and none holds a name in braces.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "run": {
+              "type": "array",
+              "description": "The arguments that follow the command and report in each shard. They may hold {units}, the whole path of a file of the shard's units, one to a line; {shard}, which shard it is, from 1; and {shards}, how many there are. Empty where env says it all.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "env": {
+              "type": "array",
+              "description": "The variables set over the leg's own, each once. A value may hold what run may, and {resultsDir}; run or one value holds {units}. One that does not hold it is set for the whole command too. Empty where none is needed.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "The variable."
+                  },
+                  "value": {
+                    "type": "string",
+                    "description": "What it is set to."
+                  }
+                }
+              }
+            },
+            "report": {
+              "type": "array",
+              "description": "The arguments that follow the command, in each shard and for the whole command, to have the runner write its report under {resultsDir}, the one name they may hold. Empty where the leg's own arguments or a variable have it written there.",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "items": {
+      "type": "array",
+      "description": "The work items that build what the form needs and make the CI job a matrix; empty where nothing has to be built. Each is shaped as a plan's item - the one definition the plan, a self-audit, a diagnosis and this share - and sized to one builder's cycle, each deciding item with its classes and each that decides none saying why in noClass. None owns .harness-config/config.json.",
+      "items": {
+        "$ref": "plan.schema.json#/$defs/workItem"
+      }
+    },
+    "preExisting": {
+      "type": "array",
+      "description": "Issues you met that were there before this run - outside what it changed - each reported and never fixed by you. Empty where you met none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "description",
+          "where",
+          "evidence",
+          "blocks"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "One line: what is wrong, and where."
+          },
+          "description": {
+            "type": "string",
+            "description": "What is wrong and what it causes, as you saw it."
+          },
+          "where": {
+            "type": "array",
+            "description": "The paths, from the repository's root, or the command.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence": {
+            "type": "string",
+            "description": "What you read or ran and saw, quoted: the file and its lines, or the command and what it printed."
+          },
+          "blocks": {
+            "type": "boolean",
+            "description": "True only where it stops your own work."
+          }
+        }
+      }
+    }
+  }
+}

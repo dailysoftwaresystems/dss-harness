@@ -1,0 +1,188 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Xml;
+using DssHarness.Core.Json;
+using DssHarness.Core.Mutations;
+
+namespace DssHarness.Core.Results;
+
+public static partial class ResultFiles
+{
+    /// <summary>
+    /// Every test case of Catch2's own XML report, which holds one for each that started, its sections and its generators'
+    /// runs in it; a JUnit report of Catch2's holds one for each section that asserts, and none of a test that asserts
+    /// nothing. One whose program crashed is not closed, and is where the file breaks off.
+    /// </summary>
+    private static void Catch2Tests(XmlReader reader, Action<ReportedTest> each)
+        => JUnitReport.ElementsOf(reader, () => reader.LocalName == "TestCase", test =>
+        {
+            var result = test.Element("OverallResult");
+            var seconds = double.TryParse((string?)result?.Attribute("durationInSeconds"), NumberStyles.Float, CultureInfo.InvariantCulture, out var took) ? took : (double?)null;
+
+            each(new ReportedTest((string?)test.Attribute("name") ?? string.Empty, null, seconds, (string?)result?.Attribute("skips") is null or "0"));
+        });
+
+    /// <summary>
+    /// The JSON reports of each test, told apart by what they begin with or hold: Dart's stream, whose first event says
+    /// its protocol; Playwright's, which begins with its configuration; and jest's, which vitest writes too, a source file
+    /// held at a time.
+    /// </summary>
+    private static string? JsonTests(TextReader text, Func<Stream> open, Action<ReportedTest> each)
+    {
+        using var stream = open();
+        var tokens = new JsonTokens(stream);
+        var found = false;
+
+        try
+        {
+            tokens.Read();
+
+            while (tokens.Read() && tokens.TokenType == JsonTokenType.PropertyName)
+            {
+                var name = tokens.GetString();
+
+                if (name == "protocolVersion")
+                {
+                    return Line(text.ReadLine() ?? string.Empty) is JsonObject first ? DartStream.Tests(first, text, each) : "its first line is no event of the stream";
+                }
+
+                if (name == "config")
+                {
+                    return PlaywrightReport.Read(open, test => Told(test, each)).Problem;
+                }
+
+                tokens.Read();
+
+                if (name != "testResults" || tokens.TokenType != JsonTokenType.StartArray)
+                {
+                    tokens.Skip();
+                    continue;
+                }
+
+                found = true;
+
+                while (tokens.Read() && tokens.TokenType != JsonTokenType.EndArray)
+                {
+                    FileTests(tokens.TakeNode(), each);
+                }
+            }
+
+            return found ? null : "it is JSON, and names no test results";
+        }
+        catch (JsonException ex)
+        {
+            return $"it is no whole JSON document: {ex.Message}";
+        }
+    }
+
+    /// <summary>
+    /// One source file of jest's report: each of its tests, and that the file was loaded, with what it took beside them.
+    /// A test that did not run - skipped, left out by a name it does not have, or still to be written - says no time, and
+    /// took none.
+    /// </summary>
+    private static void FileTests(JsonNode? file, Action<ReportedTest> each)
+    {
+        var source = TextOf(Member(file, "name")) ?? string.Empty;
+        var tested = 0.0;
+
+        foreach (var test in (Member(file, "assertionResults") as JsonArray ?? []).OfType<JsonObject>())
+        {
+            var ran = TextOf(Member(test, "status")) is "passed" or "failed";
+            var seconds = NumberOf(Member(test, "duration")) / 1000 ?? (ran ? (double?)null : 0);
+
+            tested += seconds ?? 0;
+            each(new ReportedTest(TextOf(Member(test, "fullName")) ?? TextOf(Member(test, "title")) ?? string.Empty, null, seconds, ran) { Source = source });
+        }
+
+        var whole = (NumberOf(Member(file, "endTime")) - NumberOf(Member(file, "startTime"))) / 1000;
+
+        each(new ReportedTest(source, null, Math.Max(0, (whole ?? 0) - tested), Ran: false) { Source = source, Loaded = true });
+    }
+
+    /// <summary>
+    /// A test of Playwright's report as a run reports it: one with no result was never started - the run stopped before
+    /// it, or what it depends on failed - and is not reported.
+    /// </summary>
+    private static void Told(PlaywrightTest test, Action<ReportedTest> each)
+    {
+        if (test.Results.Count > 0)
+        {
+            each(new ReportedTest(
+                test.Title,
+                null,
+                test.Results.Sum(result => result.Seconds ?? 0),
+                test.Results.Any(result => result.Status != "skipped")) { Source = test.Source, Project = test.Project });
+        }
+    }
+
+    /// <summary><paramref name="node"/>'s number, where it is a JSON number; <see langword="null"/> where it is anything else.</summary>
+    internal static double? NumberOf(JsonNode? node) => node is JsonValue value && value.TryGetValue<double>(out var number) ? number : null;
+
+    private static partial class DartStream
+    {
+        /// <summary>
+        /// Tells <paramref name="each"/> every test of the stream that ended, with its source file, from the
+        /// <paramref name="first"/> event on; what the runner hides of a run that went well - that a file was loaded, what
+        /// its tests set up and tore down - is told as the file's loading. Answers what could not be read of it, or that it
+        /// ends before its run did, which its last event says.
+        /// </summary>
+        public static string? Tests(JsonObject first, TextReader text, Action<ReportedTest> each)
+        {
+            var sources = new Dictionary<int, string?>();
+            var started = new Dictionary<int, (string Name, int? Suite, double? At)>();
+            var whole = false;
+            var unread = EventsOf(first, text, Event);
+
+            return unread ?? (whole ? null : "it ends before its run did");
+
+            bool Event(JsonObject held)
+            {
+                switch (TextOf(held["type"]))
+                {
+                    case "suite":
+                        if (WholeOf(Member(held["suite"], "id")) is not { } suite)
+                        {
+                            return false;
+                        }
+
+                        sources[suite] = TextOf(Member(held["suite"], "path"));
+                        return true;
+
+                    case "testStart":
+                        if (WholeOf(Member(held["test"], "id")) is not { } id)
+                        {
+                            return false;
+                        }
+
+                        started[id] = (TextOf(Member(held["test"], "name")) ?? string.Empty, WholeOf(Member(held["test"], "suiteID")), NumberOf(held["time"]));
+                        return true;
+
+                    case "testDone":
+                        if (WholeOf(held["testID"]) is not { } done || !started.Remove(done, out var test))
+                        {
+                            return false;
+                        }
+
+                        var source = test.Suite is { } own ? sources.GetValueOrDefault(own) : null;
+                        var hidden = FlagOf(held["hidden"]) == true;
+
+                        each(new ReportedTest(
+                            hidden ? source ?? test.Name : test.Name,
+                            null,
+                            (NumberOf(held["time"]) - test.At) / 1000,
+                            !hidden && FlagOf(held["skipped"]) != true) { Source = source, Loaded = hidden });
+                        return true;
+
+                    case "done":
+                        // Null where the runner was closed before every test had run.
+                        whole = FlagOf(held["success"]) is not null;
+                        return true;
+
+                    default:
+                        return true;
+                }
+            }
+        }
+    }
+}

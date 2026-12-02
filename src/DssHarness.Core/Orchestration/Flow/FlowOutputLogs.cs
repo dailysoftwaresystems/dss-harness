@@ -133,9 +133,11 @@ public sealed class FlowOutputLogs(
     /// <summary>Why a cache of the run's codebase graph is left out.</summary>
     public const string GraphCacheWhy = "a cache of the run's codebase graph, made again from the tree";
 
+    /// <summary>Why an entry whose name is no UTF-8 is left out, named by its bytes escaped (<see cref="HeldName.Said"/>).</summary>
+    public const string NoUtf8Why = "a name that is no UTF-8, said by its bytes escaped, which the zip cannot name";
+
     /// <summary>Where the run keeps the contents of what its agents changed themselves, relative to its directory, to be followed by one's name.</summary>
     private const string ContentsFolder = OrchestratorLayout.OwnChangesDirectoryName + "/" + OrchestratorLayout.OwnContentsDirectoryName + "/";
-
 
     /// <summary>The commands that take <see cref="Option"/>: the three that drive a session of a run.</summary>
     public static IReadOnlyList<string> Commands { get; } = [FlowService.RunCommand, FlowService.ResumeCommand, FlowService.AnswerCommand];
@@ -583,8 +585,16 @@ public sealed class FlowOutputLogs(
             }
 
             var entry = frame.Entries.Current;
-            var relative = frame.Relative.Length == 0 ? entry.Name : $"{frame.Relative}/{entry.Name}";
+            var relative = frame.Relative.Length == 0 ? entry.Said : $"{frame.Relative}/{entry.Said}";
             var path = $"{RunFolder}/{relative}";
+
+            // A name that is no UTF-8 is no name a zip entry can have: said as the system gave it, and left out whole - never
+            // asked for by what it reads as, which is no name the system takes.
+            if (!entry.Told)
+            {
+                leftOut.Add((path, NoUtf8Why));
+                continue;
+            }
 
             if (LeftOutBecause(relative, entry, copies, unmasked) is { } why)
             {
@@ -639,7 +649,7 @@ public sealed class FlowOutputLogs(
     {
         try
         {
-            return held.Entries().OrderBy(entry => entry.Name, StringComparer.Ordinal).ToList().GetEnumerator();
+            return held.Entries().OrderBy(entry => entry.Said, StringComparer.Ordinal).ToList().GetEnumerator();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

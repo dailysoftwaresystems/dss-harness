@@ -63,6 +63,7 @@ public static partial class HelpTopics
         new("legs", ["hosts", "emulators"], "Hosts, emulators, and how a leg finds where it runs", RenderLegs),
         new("space", ["disk", "clean"], "Freeing a full disk, and the room a build needs", RenderSpace),
         new("admission", ["heavy"], "How heavy legs share a machine: its slots, its memory and its room", RenderAdmission),
+        new("shards", ["shard"], "A leg's tests in several processes at once: how they are split and what they come to", RenderShards),
         new("worktrees", ["worktree"], "Naming rules, the path budget, and when deleting refuses", RenderWorktrees),
         new("orchestrators", ["orchestrator", "agents", "agent"], "Orchestrators, their agents, and folding an agent's work", RenderOrchestrators),
         new("workflows", ["workflow"], "Workflow definitions: what config.json declares and the yml file defines", RenderWorkflows),

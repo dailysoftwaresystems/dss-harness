@@ -1,3 +1,4 @@
+using DssHarness.Core.Execution;
 using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.FileSystem;
@@ -288,12 +289,15 @@ public static class UnfollowedFiles
         return fileSystem.Hold(root, directory, make, asked);
     }
 
-    /// <summary><paramref name="path"/>'s directory and its own name, where it is below <paramref name="root"/>.</summary>
+    /// <summary>
+    /// <paramref name="path"/>'s directory and its own name, where it is below <paramref name="root"/>: made whole by what it
+    /// says alone, as <see cref="HeldDirectory.Names"/> makes it, so no short name below the root is looked up.
+    /// </summary>
     private static (string Directory, string Name) Split(string root, string path)
     {
         Below(root, path);
 
-        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var full = Path.TrimEndingDirectorySeparator(SpeltPath.ByName(path));
 
         return (Path.GetDirectoryName(full)!, Path.GetFileName(full));
     }

@@ -1,6 +1,7 @@
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 
@@ -28,6 +29,16 @@ internal sealed class TestIsolation(
 
     /// <summary>The places it hides (<see cref="IAgentIsolation.Hidden"/>): none where left out.</summary>
     public IReadOnlyList<IsolatedPath> HiddenPlaces { get; init; } = [];
+
+    /// <summary>
+    /// Holds an isolation that hides <paramref name="hidden"/>, each a file where one is there and a directory otherwise, for
+    /// what this flow does until the answer is disposed (<see cref="PhaseIsolation"/>).
+    /// </summary>
+    /// <param name="hidden">The places.</param>
+    public static IDisposable Hiding(params string[] hidden)
+        => PhaseIsolation.Enter(new ProcessIsolation(
+            new PassThroughMechanism(),
+            new IsolationProfile([.. hidden.Select(place => new IsolatedPath(place, Directory: !File.Exists(place)))], [])));
 
     /// <summary>An execution's answer under a mechanism of the test's: <paramref name="mechanism"/>, and a profile that names each of the ground's writable roots.</summary>
     /// <param name="mechanism">The mechanism.</param>
@@ -79,7 +90,7 @@ internal sealed class TestIsolation(
     public IReadOnlyList<IsolatedPath> Hidden(HarnessConfig config, string mainCheckout) => HiddenPlaces;
 }
 
-/// <summary>A mechanism of a test's: it hands the program its own command line unchanged, recording each it was asked for.</summary>
+/// <summary>A mechanism of a test's: it hands the program its own command line unchanged, recording each, and its profile.</summary>
 /// <param name="name">Its name.</param>
 /// <param name="version">Its version.</param>
 /// <param name="holdsEveryCase">Whether its rules hold a place under every spelling a file system that ignores case reaches it by.</param>
@@ -87,6 +98,9 @@ internal sealed class PassThroughMechanism(string name = "test", string version 
 {
     /// <summary>Every profile it was asked to start a program in, in order.</summary>
     public List<IsolationProfile> Profiles { get; } = [];
+
+    /// <summary>What it was asked to start, its program first, in order.</summary>
+    public List<IReadOnlyList<string>> Commands { get; } = [];
 
     /// <inheritdoc/>
     public string Name => name;
@@ -124,6 +138,7 @@ internal sealed class PassThroughMechanism(string name = "test", string version 
         lock (Profiles)
         {
             Profiles.Add(profile);
+            Commands.Add([program, .. arguments]);
         }
 
         return (program, arguments);

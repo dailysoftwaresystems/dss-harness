@@ -48,11 +48,83 @@ internal sealed record BuildRecord(
     public long? Bytes { get; init; }
 
     /// <summary>
-    /// What the build was given that its build system keeps nothing of (<see cref="IBuildAdapter.GivenUnkept"/>), each by
-    /// its name and the hash of what it was, never what it was: a variable's value can be a secret. Empty where nothing
-    /// is, and where an earlier version recorded the build.
+    /// What the build was given that its build system does not wholly work out again (<see cref="IBuildAdapter.GivenUnkept"/>), each by
+    /// its name and the hash of what it was, never what it was: a variable's value can be a secret. What could not all be
+    /// told is <see cref="Untold"/>. Empty where there is none of it, and where an earlier version recorded the build.
     /// </summary>
     public IReadOnlyDictionary<string, string> Given { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>What a hash here is where what was to be read could not all be told, which is the hash of nothing.</summary>
+    public const string Untold = "untold";
+
+    /// <summary>What a hash here is where there was nothing to read, which is the hash of nothing.</summary>
+    public const string Absent = "absent";
+
+    /// <summary>
+    /// How many bytes each file of the tree held, by path, git tracking it or not, as each build began since the directory
+    /// was started: which are gone, or came, is told from them, and a build that stopped, or a step that did not run
+    /// again, leaves a copy of one as it was. A link's are those of the file it leads to. <see langword="null"/> where they
+    /// could not be told, or an earlier version recorded the build.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<long>>? Tree { get; init; }
+
+    /// <summary>
+    /// When each of them had last been written as the build began, likewise: none of one whose date could not be told. It
+    /// says by being the same that a file is the one it was, and nothing by being earlier or later.
+    /// </summary>
+    public IReadOnlyDictionary<string, DateTime> Dated { get; init; } = new Dictionary<string, DateTime>();
+
+    /// <summary>What ends where a link leads, as <see cref="Links"/> says it, that leads to a directory.</summary>
+    public const string ToDirectory = "/";
+
+    /// <summary>
+    /// Where each link of the tree led as the build began, by path and by a hash of that, git tracking it or not, with
+    /// <see cref="ToDirectory"/> after it where a directory was there; <see cref="Absent"/> for one that led nowhere.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Links { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>
+    /// The content hash, by path, of each file that said what there was to build (<see cref="IBuildAdapter.DefinitionKinds"/>),
+    /// as the build began. Empty where they could not be told, and where an earlier version recorded the build.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Defined { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>
+    /// The content hash of each file the configure of a CMake build read (<see cref="CMakeToolchainReader.ConfiguredFrom"/>),
+    /// as the tree names it, or whole where it is not in it, and of a directory, the hash of the names in it;
+    /// <see cref="Untold"/> for one that cannot be said to be what that configure read, and <see cref="Absent"/> for one
+    /// that is not there. <see langword="null"/> where none of them are known: the configure did not finish or did not
+    /// say, nothing is configured, or an earlier version recorded the build.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? Configured { get; init; }
+
+    /// <summary>
+    /// The content hash of each source a CMake build generates outside its build directory
+    /// (<see cref="CMakeToolchainReader.GeneratedOutside"/>), as the last build that ended left it, whole. What another
+    /// leg's build generated there since is not what this one's did. Empty where there are none, or they could not be told.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Generated { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>
+    /// What each file in the build directory held, by its whole path, that a CMake build wrote as it ran, as none of the
+    /// rules of one that reads it say, and the date it had with that: what was made of it is of that. Written again with
+    /// that in it, it changes nothing, but only where it had that date still before: with another, it can have held
+    /// something else since, and what was made of it can be of that. Only of one that is there, and that a step reads:
+    /// what was kept of one that is gone, or that nothing reads any more, is not, as one that comes back is not that.
+    /// </summary>
+    public IReadOnlyDictionary<string, HeldContent> Unsaid { get; init; } = new Dictionary<string, HeldContent>();
+
+    /// <summary>The names of the directories a build directory holds that are the harness's, and nothing a build left.</summary>
+    private static readonly string[] Kept = [BuildProof.DirectoryName, MSBuildWitness.DirectoryName];
+
+    /// <summary>Whether <paramref name="relative"/>, below a build directory, is in one of the harness's directories there.</summary>
+    /// <param name="relative">A path relative to a build directory, spelled with either separator.</param>
+    public static bool Holds(string relative)
+    {
+        ArgumentNullException.ThrowIfNull(relative);
+
+        return Kept.Contains(relative.Split('/', '\\')[0], StringComparer.Ordinal);
+    }
 
     /// <summary>
     /// Why a record an earlier version marked unordered starts the next build from clean: it never said
@@ -84,6 +156,40 @@ internal sealed record BuildRecord(
     /// <summary>What every line holding the hash of what the build was given starts with, its name after it.</summary>
     private const string GivenPrefix = "given ";
 
+    /// <summary>What every line holding the hash of a file that said what there was to build starts with, its path after it.</summary>
+    private const string DefinedPrefix = "defined ";
+
+    /// <summary>What the line counting the tree's files starts with: that they were told, though there be none.</summary>
+    private const string TreePrefix = "tree ";
+
+    /// <summary>
+    /// What every line holding how many bytes one of them held, at each build, starts with, and then, after
+    /// <see cref="At"/>, when it had last been written where that is known, and its path.
+    /// </summary>
+    private const string FilePrefix = "file ";
+
+    private const char At = '@';
+
+    /// <summary>What every line holding the hash of where a link of the tree led starts with, its path after it.</summary>
+    private const string LinkPrefix = "link ";
+
+    /// <summary>What the line counting the files a configure read starts with: that they are known, though there be none.</summary>
+    private const string ConfiguredPrefix = "configured ";
+
+    /// <summary>What every line holding the hash of one of them starts with, its name after it.</summary>
+    private const string ReadPrefix = "read ";
+
+    private const string GeneratedPrefix = "generated ";
+
+    /// <summary>
+    /// What every line holding what a file a build wrote unsaid held starts with, and then its hash, its date after
+    /// <see cref="At"/>, and its path.
+    /// </summary>
+    private const string UnsaidPrefix = "unsaid ";
+
+    /// <summary>What starts a name that is not as it is, as a line cannot hold it, or it starts so itself.</summary>
+    private const char Spelt = '"';
+
     /// <summary>The record as the file holds it.</summary>
     public string Write()
     {
@@ -99,7 +205,7 @@ internal sealed record BuildRecord(
 
         if (Newest is not null)
         {
-            text.Append(NewestPrefix).Append(Ticks(Newest.LastWriteTimeUtc)).Append(' ').Append(Newest.Path).Append('\n');
+            text.Append(NewestPrefix).Append(Ticks(Newest.LastWriteTimeUtc)).Append(' ').Append(Name(Newest.Path)).Append('\n');
         }
 
         if (Bytes is { } bytes)
@@ -107,22 +213,60 @@ internal sealed record BuildRecord(
             text.Append(BytesPrefix).Append(bytes.ToString(CultureInfo.InvariantCulture)).Append('\n');
         }
 
-        foreach (var (name, hash) in Given.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        Add(GivenPrefix, Given);
+        Add(DefinedPrefix, Defined);
+
+        if (Tree is { } tree)
         {
-            text.Append(GivenPrefix).Append(hash).Append(' ').Append(name).Append('\n');
+            text.Append(TreePrefix).Append(tree.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+
+            foreach (var (path, lengths) in tree.OrderBy(file => file.Key, StringComparer.Ordinal))
+            {
+                text.Append(FilePrefix).AppendJoin(',', lengths.Select(length => length.ToString(CultureInfo.InvariantCulture)));
+
+                if (Dated.TryGetValue(path, out var dated))
+                {
+                    text.Append(At).Append(Ticks(dated));
+                }
+
+                text.Append(' ').Append(Name(path)).Append('\n');
+            }
         }
 
-        foreach (var (path, content) in Contents.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        Add(LinkPrefix, Links);
+
+        if (Configured is not null)
         {
-            text.Append(ContentPrefix).Append(content).Append(' ').Append(path).Append('\n');
+            text.Append(ConfiguredPrefix).Append(Configured.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            Add(ReadPrefix, Configured);
         }
+
+        Add(GeneratedPrefix, Generated);
+        Add(UnsaidPrefix, Unsaid.ToDictionary(file => file.Key, file => $"{file.Value.Hash}{At}{Ticks(file.Value.LastWriteTimeUtc)}"));
+        Add(ContentPrefix, Contents);
 
         foreach (var (path, written) in Written.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
-            text.Append(WrittenPrefix).Append(Ticks(written)).Append(' ').Append(path).Append('\n');
+            text.Append(WrittenPrefix).Append(Ticks(written)).Append(' ').Append(Name(path)).Append('\n');
         }
 
         return text.ToString();
+
+        void Add(string prefix, IReadOnlyDictionary<string, string> hashes)
+        {
+            foreach (var (name, hash) in hashes.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            {
+                text.Append(prefix).Append(hash).Append(' ').Append(Name(name)).Append('\n');
+            }
+        }
+
+        static string Name(string name)
+            => name[0] != Spelt && !name.AsSpan().ContainsAny('\r', '\n')
+                ? name
+                : Spelt + name
+                    .Replace("%", "%25", StringComparison.Ordinal)
+                    .Replace("\r", "%0D", StringComparison.Ordinal)
+                    .Replace("\n", "%0A", StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -152,16 +296,22 @@ internal sealed record BuildRecord(
     public static string? VariantIn(IFileSystem fileSystem, string buildDirectory)
         => In(fileSystem, buildDirectory)?.Variant is { Length: > 0 } variant ? variant : null;
 
-    /// <summary>The record in <paramref name="buildDirectory"/>, or <see langword="null"/> where there is none, or it cannot be read.</summary>
-    private static BuildRecord? In(IFileSystem fileSystem, string buildDirectory)
+    /// <summary>
+    /// The record in <paramref name="buildDirectory"/>, or <see langword="null"/> where there is none, it cannot be read, or
+    /// what is there is a link: what it leads to is no record, and some of one is said.
+    /// </summary>
+    /// <param name="fileSystem">Reads the record.</param>
+    /// <param name="buildDirectory">The build directory.</param>
+    public static BuildRecord? In(IFileSystem fileSystem, string buildDirectory)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
 
-        var record = Path.Combine(buildDirectory, FileName);
-
         try
         {
-            return fileSystem.FileExists(record) ? Parse(fileSystem.ReadAllText(record)) : null;
+            using var reader = new StreamReader(UnfollowedFiles.OpenRead(fileSystem, buildDirectory, Path.Combine(buildDirectory, FileName)));
+
+            // No path that one holds has a NUL in it.
+            return reader.ReadToEnd() is var text && !text.Contains('\0', StringComparison.Ordinal) ? Parse(text) : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -191,6 +341,15 @@ internal sealed record BuildRecord(
         var contents = new Dictionary<string, string>(StringComparer.Ordinal);
         var written = new Dictionary<string, DateTime>(StringComparer.Ordinal);
         var given = new Dictionary<string, string>(StringComparer.Ordinal);
+        var defined = new Dictionary<string, string>(StringComparer.Ordinal);
+        var tree = new Dictionary<string, IReadOnlyList<long>>(StringComparer.Ordinal);
+        var dated = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        int? treeCount = null;
+        var links = new Dictionary<string, string>(StringComparer.Ordinal);
+        var configured = new Dictionary<string, string>(StringComparer.Ordinal);
+        int? configuredCount = null;
+        var generated = new Dictionary<string, string>(StringComparer.Ordinal);
+        var unsaid = new Dictionary<string, HeldContent>(StringComparer.Ordinal);
 
         foreach (var line in lines.Skip(next + 1))
         {
@@ -206,6 +365,46 @@ internal sealed record BuildRecord(
             else if (Split(line, GivenPrefix) is (var hash, var name))
             {
                 given[name] = hash;
+            }
+            else if (Split(line, DefinedPrefix) is (var says, var definedPath))
+            {
+                defined[definedPath] = says;
+            }
+            else if (line.StartsWith(TreePrefix, StringComparison.Ordinal)
+                && int.TryParse(line.AsSpan(TreePrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var count))
+            {
+                treeCount = count;
+            }
+            else if (Split(line, FilePrefix) is (var held, var filePath) && held.Split(At) is var parts && Lengths(parts[0]) is { } lengths)
+            {
+                tree[filePath] = lengths;
+
+                if (parts.Length == 2 && Time(parts[1]) is { } date)
+                {
+                    dated[filePath] = date;
+                }
+            }
+            else if (Split(line, LinkPrefix) is (var leads, var linkPath))
+            {
+                links[linkPath] = leads;
+            }
+            else if (line.StartsWith(ConfiguredPrefix, StringComparison.Ordinal)
+                && int.TryParse(line.AsSpan(ConfiguredPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var readCount))
+            {
+                configuredCount = readCount;
+            }
+            else if (Split(line, ReadPrefix) is (var readHash, var readName))
+            {
+                configured[readName] = readHash;
+            }
+            else if (Split(line, GeneratedPrefix) is (var generatedHash, var generatedPath))
+            {
+                generated[generatedPath] = generatedHash;
+            }
+            else if (Split(line, UnsaidPrefix) is (var left, var unsaidPath)
+                && left.Split(At) is [var unsaidHash, var leftTicks] && Time(leftTicks) is { } leftAt)
+            {
+                unsaid[unsaidPath] = new(unsaidHash, leftAt);
             }
             else if (Split(line, ContentPrefix) is (var content, var path))
             {
@@ -223,15 +422,27 @@ internal sealed record BuildRecord(
         {
             OrderedMark => null,
             UnorderedMark => why ?? Unexplained,
-            var mark => $"an unreadable record: its first line, '{mark}', says neither that the previous build "
-                + "can be ordered nor that it cannot",
+            _ => "an unreadable record: its first line says neither that the previous build can be ordered nor that it cannot",
         };
 
-        return new BuildRecord(unordered, variant, newest, contents, written) { Bytes = bytes, Given = given };
+        return new BuildRecord(unordered, variant, newest, contents, written)
+        {
+            Bytes = bytes,
+            Given = given,
+            Defined = defined,
+
+            // Fewer than it counts is a record something cut short, which says nothing of them.
+            Tree = treeCount == tree.Count ? tree : null,
+            Dated = dated,
+            Links = links,
+            Configured = configuredCount == configured.Count ? configured : null,
+            Generated = generated,
+            Unsaid = unsaid,
+        };
     }
 
     /// <summary>
-    /// The word after <paramref name="prefix"/> on <paramref name="line"/>, and the rest of the line after
+    /// The word after <paramref name="prefix"/> on <paramref name="line"/>, and the name that is the rest of the line after
     /// it; <see langword="null"/> where the line does not start with the prefix or holds no rest.
     /// </summary>
     private static (string Word, string Remainder)? Split(string line, string prefix)
@@ -244,8 +455,34 @@ internal sealed record BuildRecord(
         var separator = line.IndexOf(' ', prefix.Length);
 
         return separator > prefix.Length && separator + 1 < line.Length
-            ? (line[prefix.Length..separator], line[(separator + 1)..])
+            ? (line[prefix.Length..separator], Name(line[(separator + 1)..]))
             : null;
+
+        static string Name(string spelt)
+            => spelt[0] != Spelt
+                ? spelt
+                : spelt[1..]
+                    .Replace("%0A", "\n", StringComparison.Ordinal)
+                    .Replace("%0D", "\r", StringComparison.Ordinal)
+                    .Replace("%25", "%", StringComparison.Ordinal);
+    }
+
+    /// <summary>The numbers in <paramref name="text"/>, a comma between two; <see langword="null"/> where one is none.</summary>
+    private static List<long>? Lengths(string text)
+    {
+        var lengths = new List<long>();
+
+        foreach (var one in text.Split(','))
+        {
+            if (!long.TryParse(one, NumberStyles.None, CultureInfo.InvariantCulture, out var length))
+            {
+                return null;
+            }
+
+            lengths.Add(length);
+        }
+
+        return lengths;
     }
 
     private static string Ticks(DateTime time) => time.Ticks.ToString(CultureInfo.InvariantCulture);

@@ -21,8 +21,8 @@ public interface IFlowStepTypeRunner
 
 /// <summary>
 /// The runner of a step type whose steps judge a reason step's answer - a <c>validate-plan</c> step a plan's work items, a
-/// <c>class-closure</c> step a builder's closing record (<see cref="WorkflowStepTypes.StepType.JudgesAnswer"/>) - and so
-/// can say, at the answer itself, what such a step will find wrong with it: the agent is handed each problem in its own
+/// <c>class-closure</c> step a builder's closing record, a <c>shard-form</c> step the form it would keep
+/// (<see cref="WorkflowStepTypes.StepType.JudgesAnswer"/>) - and so can say, at the answer itself, what such a step will find wrong with it: the agent is handed each problem in its own
 /// conversation, as a schema's is, and puts it right before anything after the answer is paid for
 /// (<see cref="FlowStepRun.AnswerChecks"/>). The step itself still runs at its own moment, records what it finds and gates
 /// as it always did.
@@ -51,7 +51,7 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
 {
     /// <summary>The step types this build serves, in the order help says them: the tool registers a runner for each, and none other.</summary>
     public static IReadOnlyList<string> Served { get; } =
-        ["orient", "graphify-codebase", "validate-plan", "create-agent", "reason", "build", "test", "run", "check-mutations", "anchor-balance", "anchor-citations", "class-closure", "route-findings", "ci-read", "ci-wait", "fold", "delete-agent", "refresh", "rebase", "commit", "push", "pull-request"];
+        ["orient", "graphify-codebase", "validate-plan", "create-agent", "reason", "build", "test", "run", "check-mutations", WorkflowStepTypes.ShardForm, "anchor-balance", "anchor-citations", "class-closure", "route-findings", "ci-read", "ci-wait", "fold", "delete-agent", "refresh", "rebase", "commit", "push", "pull-request"];
 
     /// <summary>
     /// The step types whose view of the run's codebase graph is synced where they start, before their runner is asked: a

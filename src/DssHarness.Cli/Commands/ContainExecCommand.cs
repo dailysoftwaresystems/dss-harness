@@ -34,6 +34,10 @@ internal static class ContainExecCommand
         {
             Description = "Become the program inside Landlock's scope of abstract sockets and signals, on Linux.",
         };
+        var utf8 = new Option<bool>(ContainExec.Utf8Option)
+        {
+            Description = "Make the console the program is started in UTF-8, on Windows.",
+        };
         var status = new Option<string>(ContainExec.StatusOption)
         {
             Description = "The channel the process runner reads whether the program started from.",
@@ -48,6 +52,7 @@ internal static class ContainExecCommand
         command.Options.Add(job);
         command.Options.Add(group);
         command.Options.Add(scope);
+        command.Options.Add(utf8);
         command.Options.Add(status);
         command.Options.Add(starter);
 
@@ -71,6 +76,7 @@ internal static class ContainExecCommand
                 parseResult.GetValue(job),
                 parseResult.GetValue(group),
                 parseResult.GetValue(scope),
+                parseResult.GetValue(utf8),
                 parseResult.GetValue(status),
                 parseResult.GetValue(starter),
                 tokens[0],

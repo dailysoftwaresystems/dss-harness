@@ -19,7 +19,7 @@ public static class WorkflowKeys
         new("name", "the workflow's name, the same as its directory's and its file's") { Required = true },
         new("description", "what the workflow is for"),
         new("maxReasoningAgents", "reasoning agents a run has at once; absent, 2"),
-        new("maxParallelProcesses", "steps that run legs a run has at once; absent, 1"),
+        new("maxParallelProcesses", $"processes the steps of a run that run legs have at once: one each, and a test step with shards one for each shard, of those free as it starts and at least one; absent, {WorkflowDefinition.DefaultParallelProcesses}"),
         new("maxOpenAgents", "agents with a worktree a run has open at once; absent, maxReasoningAgents"),
         new("maxRetries", "retries an incomplete step is given, and a reasoning step whose agent failed, on each model it may use; absent, 3"),
         new("backoffSeconds", $"seconds a reasoning step waits before it is tried again, twice as long before each later try, at most {WorkflowStep.MostBackoffSeconds}; absent, {WorkflowStep.DefaultBackoffSeconds}"),

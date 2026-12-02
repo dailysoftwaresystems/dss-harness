@@ -506,8 +506,9 @@ internal sealed class GTestParser : IBuiltInParser
 /// CTest's console: each test's status line, <c>3/5 Test #3: name ....***Failed  0.01 sec</c> - <c>Failed</c> a failure,
 /// <c>Timeout</c> one timed out, <c>Not Run</c> one errored, a signal or an abort (<c>***Exception: SegFault</c>,
 /// <c>***SIGABRT***Exception:</c>, <c>Subprocess aborted***Exception:</c> as the CTest of a subprocess's death arranges
-/// it, <c>SEGFAULT</c>, <c>Child aborted</c>) one crashed - and its failed list, <c>3 - name
-/// (SEGFAULT)</c>. A failed test is said by its own output where that output said why (a gtest's failures, a sanitizer's
+/// it, <c>SEGFAULT</c>, <c>Child aborted</c>) one crashed; <c>Not Run (Disabled)</c> and <c>Skipped</c> are no failures -
+/// and its failed list, <c>3 - name (SEGFAULT)</c>, whose form the list of those that did not run has too. A failed test
+/// is said by its own output where that output said why (a gtest's failures, a sanitizer's
 /// report, printed under it by <c>--output-on-failure</c>), and by its status line where nothing did - its log range
 /// running from the status line through that output, so the output is one read away; the failed list and
 /// <c>Errors while running CTest</c> say only what was said, and a test only they name is said from them. The lines
@@ -542,7 +543,9 @@ internal sealed class CTestParser : IBuiltInParser
     {
         var said = status.Trim();
 
-        return said.StartsWith("Passed", StringComparison.OrdinalIgnoreCase) || said.StartsWith("Disabled", StringComparison.OrdinalIgnoreCase) || said.StartsWith("Skipped", StringComparison.OrdinalIgnoreCase) ? null
+        // A disabled test's status line says it was not run, as one's whose program is missing does, and why in brackets.
+        return said.StartsWith("Passed", StringComparison.OrdinalIgnoreCase) || said.StartsWith("Disabled", StringComparison.OrdinalIgnoreCase) || said.StartsWith("Skipped", StringComparison.OrdinalIgnoreCase)
+            || said.StartsWith("Not Run (Disabled)", StringComparison.OrdinalIgnoreCase) ? null
             : said.StartsWith("Timeout", StringComparison.OrdinalIgnoreCase) ? "timedOut"
             : said.StartsWith("Not Run", StringComparison.OrdinalIgnoreCase) ? "errored"
             : said.StartsWith("Failed", StringComparison.OrdinalIgnoreCase) ? "failed"
@@ -594,9 +597,9 @@ internal sealed class CTestParser : IBuiltInParser
 
                 var name = listed.Groups["name"].Value;
 
-                if (_known.Add(name))
+                if (_known.Add(name) && OutcomeOf(listed.Groups["status"].Value) is { } outcome)
                 {
-                    _failed.Add((name, OutcomeOf(listed.Groups["status"].Value) ?? "failed", listed.Groups["status"].Value, null, line.Number, line.Last));
+                    _failed.Add((name, outcome, listed.Groups["status"].Value, null, line.Number, line.Last));
                 }
 
                 return LineTaken.Took;

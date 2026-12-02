@@ -247,8 +247,8 @@ public sealed class ConfinedPathsTests : IDisposable
         /// <summary>The other name.</summary>
         public string Named => named;
 
-        public override string FinalPathOfDirectory(string path)
-            => Path.TrimEndingDirectorySeparator(path) == directory ? named : base.FinalPathOfDirectory(path);
+        public override string FinalPathAt(string path)
+            => Path.TrimEndingDirectorySeparator(path) == directory ? named : base.FinalPathAt(path);
     }
 
     /// <summary>A file system that cannot follow the links of three paths: one a cycle, one it may not search, one too long.</summary>

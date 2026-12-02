@@ -3,6 +3,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Testing;
 
@@ -72,18 +73,24 @@ public static class TestInvocationResolver
 
     /// <summary>
     /// What is wrong with how <paramref name="invocation"/> passes --filter, --label and --exclude on, where its runner
-    /// would read them otherwise, and with how it names what the leg's build is given
-    /// (<see cref="DotnetTest.Misread"/>). Each of ctest's options chooses tests or leaves them out, by name or by label,
-    /// and one declared for another purpose does the opposite of what was asked without a word: an excludeArg of -L runs only
-    /// the tests --exclude names. And ctest reads a joined value as one regular expression, so a join other than '|'
-    /// leaves out nothing, and chooses nothing: measured with ctest 4.3.2, -LE "slow;gpu" ran every test. How several
-    /// filter units reach ctest, dotnet test and dart test - none of which runs the tests any of them names given apart -
-    /// is <see cref="FilterUnits"/>'s to say.
+    /// would read them otherwise - as it reads no value where it is given one (<see cref="OptionValues.Misread"/>) - and with
+    /// how it names what the leg's build is given (<see cref="DotnetTest.Misread"/>) - and with the form it says its tests
+    /// are split by (<see cref="ConfiguredShardStrategy.Misread"/>). Each of ctest's options chooses tests or leaves them out,
+    /// by name or by label, and one declared for another purpose does the opposite of what was asked without a word: an
+    /// excludeArg of -L runs only the tests --exclude names. And ctest reads a joined value as one regular expression, so a
+    /// join other than '|' leaves out nothing, and chooses nothing: measured with ctest 4.3.2, -LE "slow;gpu" ran every
+    /// test. How several filter units reach the runners the harness knows - none of which runs the tests any of them names
+    /// given apart - is <see cref="FilterUnits"/>'s to say.
     /// </summary>
     /// <param name="invocation">The invocation, merged for one operating system.</param>
     public static IEnumerable<string> Misread(ResolvedTestInvocation invocation)
     {
         ArgumentNullException.ThrowIfNull(invocation);
+
+        foreach (var problem in OptionValues.Misread(invocation))
+        {
+            yield return problem;
+        }
 
         if (Ctest.SelectionOf(invocation.Runner, invocation.FilterArg) is { Excludes: true })
         {
@@ -99,6 +106,11 @@ public static class TestInvocationResolver
         }
 
         foreach (var problem in DotnetTest.Misread(invocation))
+        {
+            yield return problem;
+        }
+
+        foreach (var problem in ConfiguredShardStrategy.Misread(invocation))
         {
             yield return problem;
         }
@@ -148,7 +160,10 @@ public static class TestInvocationResolver
     /// the shape of the command and not a command anybody should run.
     /// </param>
     /// <param name="labels">Labels the tests to run must carry, as the caller asked for them.</param>
-    /// <param name="fileSystem">What a ctest test preset the args name is read through, where one must be read.</param>
+    /// <param name="fileSystem">
+    /// What a ctest test preset the args name is read through, where one must be read, and a script of the project a
+    /// filter's runner is started by.
+    /// </param>
     /// <remarks>
     /// The core count goes through <c>coresEnv</c> where the runner reads a variable and
     /// <c>coresArgs</c> where it does not. A variable is preferred because an explicit option in the
@@ -156,9 +171,11 @@ public static class TestInvocationResolver
     /// option would contradict it and the runner would pick one without saying which.
     /// <para>
     /// The filter chooses the tests to run - those any of its units names - each exclusion leaves its tests out and each
-    /// label is one more the tests to run must carry, whatever else the invocation chooses them by. Several units reach
-    /// ctest, dotnet test and dart test only joined, and none is given a filter beside the same option its args give,
-    /// since none runs the tests any value names given its filter option twice (see <see cref="FilterUnits"/>). ctest
+    /// label is one more the tests to run must carry, whatever else the invocation chooses them by. Several units reach a
+    /// runner the harness knows only joined - one its command starts by a script of its project where
+    /// <paramref name="fileSystem"/> and <paramref name="paths"/> show the script - and none is given a filter beside the
+    /// same option its args give, since none runs the tests any value names given its filter option twice (see
+    /// <see cref="FilterUnits"/>). ctest
     /// reads each of its options that choose tests beside another of the same kind - given twice, or set by a test
     /// preset - keeping only the last where it names tests, and taking only a test every one matches
     /// where it names labels. So exclusions are added to the args' own where they stand (see
@@ -205,23 +222,23 @@ public static class TestInvocationResolver
                     + "how to pass one to this runner.");
             }
 
-            var join = FilterUnits.JoinOf(invocation);
+            // Where the leg's tree is known, a runner its command starts by a script of its project is told too.
+            var tree = fileSystem is null || paths is null ? null : new RunnerTree(fileSystem, StartDirectory(workingDirectory, paths.TreeRoot));
+            var join = FilterUnits.JoinOf(invocation, tree);
 
             RefuseBeside(invocation, preset, Ctest.SelectionOf(invocation.Runner, invocation.FilterArg), "A filter", sameFilterRefuses: true);
-            FilterUnits.RefuseGivenInArgs(invocation);
-            FilterUnits.RefuseApart(invocation, filters.Count);
+            FilterUnits.RefuseGivenInArgs(invocation, tree);
+            FilterUnits.RefuseApart(invocation, filters, tree);
 
             foreach (var value in join is null ? filters : [string.Join(join, filters)])
             {
-                arguments.Add(invocation.FilterArg);
-                arguments.Add(value);
+                arguments.AddRange(OptionValues.Of(invocation.FilterArg, value));
             }
         }
 
         foreach (var exclude in exclusions)
         {
-            arguments.Add(invocation.ExcludeArg!);
-            arguments.Add(exclude);
+            arguments.AddRange(OptionValues.Of(invocation.ExcludeArg!, exclude));
         }
 
         if (labels is { Count: > 0 })
@@ -239,8 +256,7 @@ public static class TestInvocationResolver
 
             foreach (var label in labels)
             {
-                arguments.Add(invocation.LabelArg);
-                arguments.Add(label);
+                arguments.AddRange(OptionValues.Of(invocation.LabelArg, label));
             }
         }
 
@@ -478,7 +494,7 @@ public static class TestInvocationResolver
         }
 
         var option = Ctest.SelectionOf(invocation.Runner, invocation.ExcludeArg);
-        var own = Ctest.Values(invocation.Args, option?.Spellings ?? [invocation.ExcludeArg]).Values;
+        var own = Ctest.Values(invocation.Args, option?.Spellings ?? [OptionValues.NameOf(invocation.ExcludeArg)]).Values;
         var read = option is { Narrows: false } ? own.TakeLast(1) : own;
 
         return [.. read.SelectMany(value => invocation.ExcludeJoin is { Length: > 0 } join ? value.Split(join) : [value]).Where(value => value.Length > 0)];
@@ -528,7 +544,7 @@ public static class TestInvocationResolver
 
         var join = invocation.ExcludeJoin is { Length: > 0 } declared ? declared : null;
         var option = Ctest.SelectionOf(invocation.Runner, invocation.ExcludeArg);
-        var (own, others) = Ctest.Values(invocation.Args, option?.Spellings ?? [invocation.ExcludeArg]);
+        var (own, others) = Ctest.Values(invocation.Args, option?.Spellings ?? [OptionValues.NameOf(invocation.ExcludeArg)]);
 
         if (own.Count + given.Count > 1 && join is null && option is not null)
         {
@@ -672,7 +688,7 @@ public static class TestInvocationResolver
     /// <summary>
     /// The directory a test runner starts in: <paramref name="workingDirectory"/>, the command's own, made
     /// whole against <paramref name="treeRoot"/>, or the tree root where it names none. Made whole on the
-    /// machine that starts the runner, so one rooted but not whole - '	ests' on Windows - is on the tree's
+    /// machine that starts the runner, so one rooted but not whole - '\tests' on Windows - is on the tree's
     /// own drive, never on whichever drive this process happens to be on.
     /// </summary>
     /// <param name="workingDirectory">The command's working directory, as <see cref="CommandFor"/> gives it.</param>
@@ -774,7 +790,8 @@ public static class TestInvocationResolver
             platform?.KeepOnFailureCapBytes ?? all?.KeepOnFailureCapBytes,
             platform?.Results ?? all?.Results ?? [],
             FilterJoin: platform?.FilterJoin ?? all?.FilterJoin,
-            Matchers: platform?.Matchers ?? all?.Matchers ?? []);
+            Matchers: platform?.Matchers ?? all?.Matchers ?? [],
+            Shard: platform?.Shard ?? all?.Shard);
 }
 
 /// <summary>One test invocation, with every field decided.</summary>
@@ -803,6 +820,7 @@ public static class TestInvocationResolver
 /// (<see cref="FilterUnits.JoinOf"/>), and each its own for any other.
 /// </param>
 /// <param name="Matchers">The problem matchers the invocation names, which read its tests beside those no runner or invocation names.</param>
+/// <param name="Shard">How its tests are run in shards, where it says so itself; null where its runner decides that.</param>
 public sealed record ResolvedTestInvocation(
     string Runner,
     IReadOnlyList<string> Args,
@@ -824,7 +842,8 @@ public sealed record ResolvedTestInvocation(
     long? KeepOnFailureCapBytes = null,
     IReadOnlyList<string>? Results = null,
     string? FilterJoin = null,
-    IReadOnlyList<string>? Matchers = null)
+    IReadOnlyList<string>? Matchers = null,
+    ShardForm? Shard = null)
 {
     /// <summary>The command of each program that runs its tests.</summary>
     public const string TestCommandName = "test";

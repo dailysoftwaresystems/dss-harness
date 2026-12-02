@@ -242,8 +242,9 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
 
     /// <summary>
     /// Keeps what the legs reached in <paramref name="records"/>: the ledger, as <c>--json</c> gives it; and, where
-    /// <paramref name="redLogs"/>, for each red leg, the log of its phase that did not pass, whole, as it is on this machine
-    /// (<see cref="LedgerLine.FailingLog"/>) - a host's brought back by its run.
+    /// <paramref name="redLogs"/>, for each red leg, the log of its phase that did not pass - and of each shard of its tests
+    /// that did not - whole, as it is on this machine (<see cref="LedgerLine.FailingLogs"/>), a host's brought back by its
+    /// run.
     /// </summary>
     private void Keep(LegRunResult result, string records, bool redLogs)
     {
@@ -262,38 +263,37 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
 
         foreach (var line in result.Report.Lines.Where(line => FlowLegVerdicts.ClassOf(line.Verdict) == FlowLegClass.Red))
         {
-            if (line.FailingLog is not { } log || !fileSystem.FileExists(log))
+            foreach (var failing in line.FailingLogs.Where(failing => fileSystem.FileExists(failing.File)))
             {
-                continue;
+                fileSystem.CreateDirectory(logs);
+                fileSystem.CopyFile(failing.File, PhaseLogs.OfLeg(logs, line.Leg, failing.Phase), overwrite: true);
             }
-
-            fileSystem.CreateDirectory(logs);
-            fileSystem.CopyFile(log, PhaseLogs.OfLeg(logs, line.Leg, line.TailPhase!), overwrite: true);
         }
     }
 
     /// <summary>
-    /// Where a red leg's failing log is for a reader of the step, as <paramref name="request"/> kept the step's records:
-    /// the copy kept beside the step's ledger where the step keeps one - each attempt's own, which outlives the agent's
-    /// worktree - else the log its run's records hold, a host's brought back among them; null where neither is on this
-    /// machine (<see cref="LedgerLine.FailingLog"/>): a host's whose log could not be brought back.
+    /// Where a red leg's log of a phase it did not pass is for a reader of the step, as <paramref name="request"/> kept the
+    /// step's records: the copy kept beside the step's ledger where the step keeps one - each attempt's own, which outlives
+    /// the agent's worktree - else the log its run's records hold, a host's brought back among them; null where neither is
+    /// on this machine (<see cref="LedgerLine.FailingLogs"/>): a host's whose log could not be brought back.
     /// </summary>
     /// <param name="line">The red leg's line.</param>
+    /// <param name="phase">The phase it did not pass: the one that stands for the leg, or a shard's of its tests.</param>
     /// <param name="request">Where the step keeps its records, and whether it keeps the red legs' logs beside them.</param>
-    public string? LogOf(LedgerLine line, FlowStepLegsRequest request)
+    public string? LogOf(LedgerLine line, string? phase, FlowStepLegsRequest request)
     {
         ArgumentNullException.ThrowIfNull(line);
         ArgumentNullException.ThrowIfNull(request);
 
-        if (line.FailingLog is not { } log)
+        if (line.FailingLogs.FirstOrDefault(failing => failing.Phase == phase) is not { } log)
         {
             return null;
         }
 
-        var kept = PhaseLogs.OfLeg(Path.Combine(request.Records, OrchestratorLayout.StepLogsDirectoryName), line.Leg, line.TailPhase!);
+        var kept = PhaseLogs.OfLeg(Path.Combine(request.Records, OrchestratorLayout.StepLogsDirectoryName), line.Leg, log.Phase);
 
         return request.RedLogs && fileSystem.FileExists(kept) ? kept
-            : fileSystem.FileExists(log) ? log
+            : fileSystem.FileExists(log.File) ? log.File
             : null;
     }
 

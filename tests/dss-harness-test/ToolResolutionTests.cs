@@ -943,12 +943,14 @@ public sealed class ToolResolutionTests
         Assert.Equal(["python3"], LegPrograms.For(config, leg, Run("winbench"), NoSettings));
 
         // Tests given what the leg's build is start in its environment, so where that sets PATH their runner is found on
-        // it, as the build's is; tests that are not do not.
-        foreach (var (args, path, required) in new[]
+        // it, as the build's is; tests that are not do not, nor do those of a leg that nothing builds, as it names no
+        // toolchain.
+        foreach (var (type, args, path, required) in new[]
         {
-            (new[] { "{buildProject}", "--no-build", "{buildArgs}" }, "PATH", Array.Empty<string>()),
-            (["{buildProject}", "--no-build", "{buildArgs}"], "Flavor", ["dotnet"]),
-            (["{buildProject}"], "PATH", ["dotnet"]),
+            ("dotnet", new[] { "{buildProject}", "--no-build", "{buildArgs}" }, "PATH", Array.Empty<string>()),
+            ("dotnet", ["{buildProject}", "--no-build", "{buildArgs}"], "Flavor", ["dotnet"]),
+            ("dotnet", ["{buildProject}"], "PATH", ["dotnet"]),
+            ("cmake", ["{buildProject}", "--no-build", "{buildArgs}"], "PATH", ["dotnet"]),
         })
         {
             var net = new HarnessConfig
@@ -958,7 +960,7 @@ public sealed class ToolResolutionTests
                     new ProjectConfig
                     {
                         Name = "net",
-                        Type = "dotnet",
+                        Type = type,
                         Env = { [path] = "/opt/dotnet" },
                         Test = new TestConfig { All = new TestInvocation { Runner = "dotnet", Args = ["test", .. args], SuccessPattern = "Passed!" } },
                     },

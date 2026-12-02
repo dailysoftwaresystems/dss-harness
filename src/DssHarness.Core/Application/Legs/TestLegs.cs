@@ -4,6 +4,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Application.Legs;
 
@@ -38,6 +39,15 @@ public sealed record TestLegsRequest : LegWorkWithSetUpsRequest
 
     /// <summary>Test what is already built, without building first.</summary>
     public bool SkipBuild { get; init; }
+
+    /// <summary>How each leg's tests are split into shards; <see langword="null"/> where each leg's run in one process.</summary>
+    public ShardSplit? Split { get; init; }
+
+    /// <summary>
+    /// How many shards of all the legs together the run lets run at once, at least one; <see langword="null"/> where it
+    /// says nothing, and as many run as each leg's machine takes.
+    /// </summary>
+    public int? ShardsAtOnce { get; init; }
 }
 
 /// <summary>
@@ -72,8 +82,11 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 request.UseStaged,
                 request.Time,
                 request.Here,
-                TestService.RemoteArguments(filters, request.Excludes, request.Labels, request.SkipBuild, request.Time))
+                TestService.RemoteArguments(filters, request.Excludes, request.Labels, request.SkipBuild, request.Time, request.Split))
             {
+                Split = request.Split,
+                ShardsAtOnce = request.ShardsAtOnce,
+
                 // Built first unless told not to, and tested either way.
                 Workload = new LegWorkload(Build: !request.SkipBuild, Test: true, []) { SetUp = request.SetUp },
                 LocalTrees = LegTrees.Asked(request.LocalCopy, request.InPlace),
@@ -82,7 +95,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 Priority = request.Priority,
                 KeepGoing = request.KeepGoing,
             },
-            (work, token) => RunLegAsync(_builds, _tests, _toolchains, work, filters, request.Excludes, request.Labels, request.SkipBuild, token),
+            (work, token) => RunLegAsync(_builds, _tests, _toolchains, work, filters, request, token),
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -97,9 +110,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
         CMakeToolchainReader toolchains,
         LegWork work,
         IReadOnlyList<string> filters,
-        IReadOnlyList<string> excludes,
-        IReadOnlyList<string> labels,
-        bool skipBuild,
+        TestLegsRequest asked,
         CancellationToken cancellationToken)
     {
         var leg = work.Leg;
@@ -133,14 +144,20 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
             HostTestCores = leg.HostSettings.TestCores,
             HostEnvironment = leg.Environment,
             Filters = filters,
-            Excludes = excludes,
+            Excludes = asked.Excludes,
 
             // By the host the dispatching machine named, where this machine runs a leg for another: a host
             // reached through a transport runs it in a copy of its own.
             InCopy = leg.InCopy,
-            Labels = labels,
+            Labels = asked.Labels,
             Emulated = leg.Emulated,
             Time = work.Time,
+            Split = asked.Split,
+            Turns = work.Turns,
+            GrantShards = work.GrantShards,
+            AdmitUnit = work.AdmitUnit,
+            Memory = work.Memory,
+            Progress = work.Progress,
         };
 
         // Refused before the build rather than after it: everything the command is made from is known now.
@@ -153,7 +170,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
         // What the build says beyond its verdict, which the leg's line carries as the build's own does.
         IReadOnlyList<string> built = [];
 
-        if (!skipBuild)
+        if (!asked.SkipBuild)
         {
             var build = await builds
                 .BuildAsync(config, work.BuildRequest(), cancellationToken)
@@ -188,6 +205,18 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                     Compilers = compilers,
                 };
             }
+
+            // Run all the same, so what fails is said, and a pass of them is no proof of the tree.
+            if (leg.Variant.CanBuild(leg.Name, leg.Project, leg.Os, out _))
+            {
+                request = request with { Unproved = await builds.UnprovedAsync(config, work.BuildRequest(), cancellationToken).ConfigureAwait(false) };
+            }
+        }
+
+        // Whoever built it: what it made outside its directory, any other build can have made again since.
+        if (leg.Variant.CanBuild(leg.Name, leg.Project, leg.Os, out _) && builds.NotKept(work.BuildRequest()) is { } notKept)
+        {
+            request = request with { Unproved = request.Unproved is { } unproved ? $"{unproved}; and {notKept}" : notKept };
         }
 
         var result = await tests.RunAsync(config, request, cancellationToken).ConfigureAwait(false);

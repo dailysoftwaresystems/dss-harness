@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -232,6 +233,57 @@ public sealed class FlowOutputLogsTests
         Assert.Contains("run/changes/f1.json", names);
         Assert.Contains("run/changes/f2.json", names);
         Assert.Contains("run/agents/a1/agent.json", names);
+    }
+
+    /// <summary>
+    /// On Linux a name may be any bytes. An entry of the run's directory whose name is no UTF-8 is no entry the zip can
+    /// have, as a zip names its entries in text: it is left out, named by its bytes escaped (<c>caf\xE9.txt</c>) and with
+    /// why, in the manifest's list of what was left out - beside a file named in UTF-8 in the same folder, which is kept as
+    /// any is - and never asked for by what it reads as, which is no name the system takes. macOS keeps no such name; on
+    /// Windows every name is text.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task OnLinux_AnEntryNamedByBytesThatAreNoUtf8_IsLeftOutOfTheZip_SaidByItsBytesEscaped()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux keeps a name that is no UTF-8, as macOS's keeps none; on Windows every name is text.");
+
+        using var scene = await PausedAsync();
+        using var outside = new TempDirectory();
+        byte[] odd = [.. Encoding.UTF8.GetBytes(scene.Run.Directory), (byte)'/', .. "notes"u8.ToArray(), (byte)'/', 0x63, 0x61, 0x66, 0xE9, 0x2E, 0x74, 0x78, 0x74];
+
+        Write(scene.Run, "notes/kept.txt", "kept\n");
+        Assert.SkipUnless(TestLinks.FileByBytes(odd, "odd\n"u8.ToArray()), "This file system keeps no name that is no UTF-8, as macOS's keeps none.");
+
+        var zip = outside.Combine("logs.zip");
+
+        try
+        {
+            await WriteAsync(Logs(scene.Harness), scene, zip);
+        }
+        finally
+        {
+            // By its bytes: the runtime's own removal of the scene cannot name it.
+            TestLinks.RemoveByBytes(odd);
+        }
+
+        var names = Entries(zip).Select(entry => entry.Name).ToList();
+
+        Assert.Contains($"{FlowOutputLogs.RunFolder}/notes/kept.txt", names);
+        Assert.DoesNotContain(names, name => name.Contains('\uFFFD'));
+
+        Assert.Equal(
+            [$"{FlowOutputLogs.RunFolder}/notes/caf\\xE9.txt | {FlowOutputLogs.NoUtf8Why}", .. TempLeftOut().Select(left => LeftLine(left!))],
+            [.. Manifest(zip)["leftOut"]!.AsArray().Select(left => LeftLine(left!)).Order(StringComparer.Ordinal)]);
+    }
+
+    /// <summary>A line of the manifest's list of what was left out: its path, then why, as text that orders.</summary>
+    private static string LeftLine(JsonNode left)
+    {
+        var path = left["path"]!.GetValue<string>();
+        var why = left["why"]!.GetValue<string>();
+
+        return path + " | " + why;
     }
 
     /// <summary>

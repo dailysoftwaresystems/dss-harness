@@ -1,4 +1,5 @@
 using NSubstitute;
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Commands;
@@ -49,7 +50,7 @@ public sealed class HarnessFactory
         // that the recorder behaves, not that the output does.
         Output = new ConsoleHarnessOutput(StandardOutput, StandardError, verbose, home);
 
-        FileSystem = new PhysicalFileSystem(FilePermissions);
+        FileSystem = new IsolatedFiles(new PhysicalFileSystem(FilePermissions));
         var runner = new ProcessRunner(Platform, FilePermissions, CliRunner.CliProgram);
         ProcessRunner = processes is null ? runner : processes(runner);
         ProcessTable = ProcessTableFactory.Create(Platform, ProcessRunner);

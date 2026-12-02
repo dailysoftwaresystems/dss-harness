@@ -33,6 +33,15 @@ public static class PathCase
             : StringComparer.Ordinal;
     }
 
+    /// <summary>How the start of one path compares with another's where two whole ones compare as <paramref name="paths"/> does.</summary>
+    /// <param name="paths">How paths compare (<see cref="In"/>).</param>
+    public static StringComparison ComparisonOf(StringComparer paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+
+        return paths.Equals("a", "A") ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+    }
+
     /// <summary>
     /// Whether <paramref name="directory"/> finds a name it holds in another case, asked by one it holds whose other case
     /// it does not hold as well - a directory holding both spellings tells them apart; null where it holds no name to ask

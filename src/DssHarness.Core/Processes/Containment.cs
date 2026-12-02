@@ -51,6 +51,7 @@ internal static class Containment
     /// <param name="job">The Windows job object to join, for full containment there.</param>
     /// <param name="group">Whether the group alone is asked for, apart from the terminal within the session.</param>
     /// <param name="scope">Whether the program is become inside Landlock's scope of abstract sockets and signals (<see cref="Landlock.Scope"/>), on Linux.</param>
+    /// <param name="utf8">Whether the program's console, which is this process's own, is made UTF-8, on Windows.</param>
     /// <param name="program">The program, by its resolved path.</param>
     /// <param name="arguments">The program's arguments.</param>
     /// <param name="status">The channel the process runner reads the start from.</param>
@@ -59,9 +60,9 @@ internal static class Containment
     /// The program's own exit code on Windows; on Linux and macOS no return where the program was
     /// become. <see cref="ContainExec.Failed"/> where the step failed, the failure said on the channel.
     /// </returns>
-    public static int Place(string? job, bool group, bool scope, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status, TextWriter error)
+    public static int Place(string? job, bool group, bool scope, bool utf8, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status, TextWriter error)
         => OperatingSystem.IsWindows()
-            ? PlaceOnWindows(job, program, arguments, status, error)
+            ? PlaceOnWindows(job, utf8, program, arguments, status, error)
             : PlaceOnPosix(group, scope, program, arguments, status);
 
     /// <summary>
@@ -1568,15 +1569,22 @@ internal static class Containment
     }
 
     /// <summary>
-    /// The Windows half of the step: the job joined where one is named, the program started in a
-    /// process group of its own, the handle it was created with and its start said, and the program waited for with no
+    /// The Windows half of the step: the job joined where one is named, the console made UTF-8 where that is asked, the
+    /// program started in a process group of its own, the handle it was created with and its start said, and the program waited for with no
     /// console signal ending the step before it.
     /// </summary>
-    private static int PlaceOnWindows(string? job, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status, TextWriter error)
+    private static int PlaceOnWindows(string? job, bool utf8, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status, TextWriter error)
     {
         if (job is { } named && !JoinJob(named, out var why))
         {
             status.Failed(ContainExec.Stage.Job, why);
+            return ContainExec.Failed;
+        }
+
+        // The console is this process's and the program's alone, made with them and gone with them, so nothing is put back.
+        if (utf8 && !Windows.SetConsoleOutputCP(Windows.Utf8CodePage))
+        {
+            status.Failed(ContainExec.Stage.Console, Marshal.GetLastPInvokeError());
             return ContainExec.Failed;
         }
 
@@ -1601,19 +1609,68 @@ internal static class Containment
             status.Placed();
             status.Dispose();
 
-            // The step stands in for the program and ends when it does: an interruption sent to its
-            // console reaches the program by the program's own group, where it reaches it at all.
-            Windows.IgnoreInterruptions();
+            return CodeOf(started, program, error);
+        }
+    }
 
-            try
-            {
-                return Wait(started);
-            }
-            catch (Win32Exception ex)
-            {
-                error.WriteLine($"contain-exec could not learn how '{program}', which it started, ended: {ex.Message}");
-                return ContainExec.Failed;
-            }
+    /// <summary>
+    /// Makes this process's console UTF-8, on Windows, then starts <paramref name="program"/> in it, with this process's own
+    /// streams, and waits for it: the step inside what isolates the program, which places nothing.
+    /// </summary>
+    /// <param name="program">The program, by its whole path.</param>
+    /// <param name="arguments">Its arguments.</param>
+    /// <param name="error">Where a failure of the step's own is said.</param>
+    /// <returns>The program's own exit code, or <see cref="ContainExec.Failed"/> where the step failed.</returns>
+    public static int InUtf8Console(string program, IReadOnlyList<string> arguments, TextWriter error)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            error.WriteLine("contain-exec was asked for a UTF-8 console alone, which only Windows' programs need.");
+            return ContainExec.Failed;
+        }
+
+        if (!Windows.SetConsoleOutputCP(Windows.Utf8CodePage))
+        {
+            var why = new Win32Exception(Marshal.GetLastPInvokeError()).Message;
+
+            error.WriteLine($"contain-exec could not {ContainExec.Doing(ContainExec.Stage.Console)}, so it did not start '{program}': {why}");
+            return ContainExec.Failed;
+        }
+
+        SafeWaitHandle started;
+
+        try
+        {
+            started = StartInOwnGroup(program, arguments);
+        }
+        catch (Win32Exception ex)
+        {
+            error.WriteLine($"contain-exec could not start '{program}': {ex.Message}");
+            return ContainExec.Failed;
+        }
+
+        using (started)
+        {
+            return CodeOf(started, program, error);
+        }
+    }
+
+    /// <summary>
+    /// Waits for <paramref name="started"/>, the program the step stands in for, and answers its exit code: an interruption
+    /// sent to the step's console reaches the program by the program's own group, where it reaches it at all.
+    /// </summary>
+    private static int CodeOf(SafeWaitHandle started, string program, TextWriter error)
+    {
+        Windows.IgnoreInterruptions();
+
+        try
+        {
+            return Wait(started);
+        }
+        catch (Win32Exception ex)
+        {
+            error.WriteLine($"contain-exec could not learn how '{program}', which it started, ended: {ex.Message}");
+            return ContainExec.Failed;
         }
     }
 
@@ -2098,6 +2155,14 @@ internal static class Containment
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool GetExitCodeProcess(SafeWaitHandle process, out uint exitCode);
+
+        /// <summary>UTF-8, as Windows numbers it (CP_UTF8).</summary>
+        internal const uint Utf8CodePage = 65001;
+
+        [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool SetConsoleOutputCP(uint codePage);
 
         [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

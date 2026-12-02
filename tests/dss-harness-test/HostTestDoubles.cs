@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using NSubstitute;
 using DssHarness.Core.Configuration;
@@ -7,6 +8,7 @@ using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Runs;
 using DssHarness.Core.Sync;
 using DssHarness.Core.Worktrees;
 
@@ -78,6 +80,9 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
     /// </summary>
     public bool LoginShellLeavesALineOpen { get; set; }
 
+    /// <summary>What a command waits for before it answers, as one still at work on its host does; by default, nothing.</summary>
+    public Func<HostCommand, Task> AtWork { get; init; } = _ => Task.CompletedTask;
+
     /// <summary>What the ssh shell probe answers; by default a shell that is not cmd.</summary>
     public ProcessResult ShellProbe { get; set; } = HostResults.Ok("%COMSPEC% %COMSPEC%\n");
 
@@ -138,7 +143,7 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
     public HostCommand Single(params string[] leadingArguments)
         => Assert.Single(Calls, call => call.Command.Arguments.Take(leadingArguments.Length).SequenceEqual(leadingArguments)).Command;
 
-    public Task<ProcessResult> RunAsync(HostConnection connection, HostCommand command, CancellationToken cancellationToken = default)
+    public async Task<ProcessResult> RunAsync(HostConnection connection, HostCommand command, CancellationToken cancellationToken = default)
     {
         lock (_calls)
         {
@@ -171,7 +176,9 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
             Mark(command, glued);
         }
 
-        return Task.FromResult(respond(connection, command));
+        await AtWork(command);
+
+        return respond(connection, command);
     }
 
     /// <summary>Writes the agent's start marker on both streams, where the command carries a request with a nonce.</summary>
@@ -232,6 +239,47 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
 
         return Task.FromResult(SettingsPrinted(connection));
     }
+}
+
+/// <summary>
+/// The process on a host that runs a dispatched leg, as the machine that sent it there hears it and answers it: it says
+/// what it has to say of the leg's shards in notes, and reads its answers on the input held open for it.
+/// </summary>
+internal sealed class AskingHost(HostCommand command)
+{
+    /// <summary>The process that asks.</summary>
+    public static readonly HostProcess Agent = new(4242, "boot:17");
+
+    /// <summary>What the host was asked to run.</summary>
+    public HostAgentRequest Request { get; } = JsonSerializer.Deserialize<HostAgentRequest>(command.StandardInput.Read(), HostAgentProtocol.JsonOptions)!;
+
+    /// <summary>Asks how many of <paramref name="shards"/> may run at once.</summary>
+    public void Ask(int shards, string ask = "ask") => Say(new ShardsNote(ask, shards, Agent).Write());
+
+    /// <summary>The next answer: the ask it answers, and what that let run.</summary>
+    public async Task<(string Ask, ShardsLet Let)> AnswerAsync(CancellationToken cancellationToken)
+    {
+        Assert.NotNull(command.StandardInputLines);
+
+        var line = await command.StandardInputLines.NextAsync(cancellationToken);
+
+        Assert.True(HostAgentProtocol.TryReadAnswerLine(line, Request.Nonce!, out var ask, out var text), line);
+        return (ask, ShardsLet.Read(text));
+    }
+
+    /// <summary>Asks how many of <paramref name="shards"/> may run at once, and waits for the answer.</summary>
+    public async Task<ShardsLet> AskAsync(int shards, CancellationToken cancellationToken)
+    {
+        Ask(shards);
+        return (await AnswerAsync(cancellationToken)).Let;
+    }
+
+    /// <summary>Says that none of them runs any more.</summary>
+    public void Ended(string ask = "ask") => Say(new ShardsNote(ask).Write());
+
+    /// <summary>Writes a note of the shards' kind that says <paramref name="text"/>.</summary>
+    public void Say(string text)
+        => command.OnErrorLine!(HostAgentProtocol.NoteLine(Request.Nonce!, ShardsNote.Kind, last: true, Convert.ToBase64String(Encoding.UTF8.GetBytes(text))));
 }
 
 /// <summary>Reports a fixed measurement for each host, and records which hosts were measured, and for which emulators.</summary>
@@ -475,8 +523,8 @@ internal sealed class RecordingLastResort : IHostAgentLastResort
 }
 
 /// <summary>
-/// An input that holds one request, then stays open: silent, until it is told to write a beat, to fail, or to end, as the
-/// machine that asked would.
+/// An input that holds one request, then stays open: silent, until it is told to write a beat or anything else, to fail,
+/// or to end, as the machine that asked would.
 /// </summary>
 internal sealed class BeatingReader(string line) : TextReader
 {
@@ -486,8 +534,14 @@ internal sealed class BeatingReader(string line) : TextReader
     /// <summary>Released each time the reader comes to read: once more than it has been answered, while it waits.</summary>
     private readonly SemaphoreSlim _asked = new(0);
 
+    /// <summary>What of the last thing written a read did not hold.</summary>
+    private ReadOnlyMemory<char> _rest;
+
     /// <summary>Writes a beat, as the machine that asked does while it is there.</summary>
-    public void Beat() => _events.Writer.TryWrite("beat");
+    public void Beat() => Write(HostAgentProtocol.BeatLine + "\n");
+
+    /// <summary>Writes <paramref name="text"/>, which no read gives together with anything else written.</summary>
+    public void Write(string text) => _events.Writer.TryWrite(text);
 
     /// <summary>
     /// Writes a beat and waits until it has been read and the reader has come back for more: whatever read it has
@@ -519,12 +573,23 @@ internal sealed class BeatingReader(string line) : TextReader
     {
         _asked.Release();
 
-        if (!await _events.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        if (_rest.IsEmpty)
         {
-            return 0;
+            if (!await _events.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return 0;
+            }
+
+            var next = await _events.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+
+            _rest = next is Exception failure ? throw failure : ((string)next).AsMemory();
         }
 
-        return await _events.Reader.ReadAsync(cancellationToken).ConfigureAwait(false) is Exception failure ? throw failure : 1;
+        var read = Math.Min(_rest.Length, buffer.Length);
+
+        _rest[..read].CopyTo(buffer);
+        _rest = _rest[read..];
+        return read;
     }
 }
 

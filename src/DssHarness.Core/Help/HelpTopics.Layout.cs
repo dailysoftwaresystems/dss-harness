@@ -43,8 +43,8 @@ public static partial class HelpTopics
         (HarnessLayout.ConfigFileRelative, "tracked; the whole contract"),
         ($"{HarnessLayout.WorkflowsDirectoryRelative}/<name>/<name>{HarnessLayout.WorkflowFileExtension}",
             "tracked; one directory per workflow, holding its definition and every file that definition names - its agents, "
-            + $"prompts and schemas ('{ToolPackage.Command} help workflows'); each missing file written by init where "
-            + "config.json declares the implementation one"),
+            + $"prompts and schemas ('{ToolPackage.Command} help workflows'); each missing file of one this tool ships "
+            + $"({string.Join(", ", WorkflowTemplates.ShippedWorkflows)}) written by init where config.json declares it"),
         ($"{HarnessLayout.WorkflowsEnvSlotRelative}/",
             $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; the agent clients' keys, NAME=value files, every "
             + $"file merged, no key read from anywhere else; no workflow may be named {HarnessLayout.WorkflowsEnvSlotName}"),

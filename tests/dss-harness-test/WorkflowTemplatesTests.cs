@@ -58,9 +58,9 @@ public sealed class WorkflowTemplatesTests
         var definition = WorkflowTemplates.ShippedDefinition();
 
         Assert.Equal(WorkflowTemplates.ShippedWorkflowName, definition.Name);
-        Assert.Equal(99, Count(definition.Steps));
+        Assert.Equal(171, Count(definition.Steps));
         Assert.Equal(65, Count(definition.Recover!.Steps));
-        Assert.Equal(61, Count([.. definition.Steps, .. definition.Recover.Steps], "reason"));
+        Assert.Equal(86, Count([.. definition.Steps, .. definition.Recover.Steps], "reason"));
         Assert.Equal(6, definition.Inputs.Count);
         Assert.Contains(definition.Inputs, input => input.Name == "finalTests" && input.Default == "affected");
         Assert.Equal(["affected", "all"], definition.Inputs.Single(input => input.Name == "finalTests").Options);
@@ -68,17 +68,17 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
-    /// The item pipeline is written once: the two places that build a work item - the rounds and the recovery - both
-    /// use the one workflow, and the flow's own file holds no copy of its steps. The recovery's instance holds
-    /// <c>redo</c> and <c>undo</c> too, held off there by the pipeline's <c>alternatives</c> input, which is why the
-    /// recovery counts 48 where it counted 46 and the reason steps with it.
+    /// The item pipeline is written once: the three places that build a work item - the rounds, the recovery and a way to
+    /// split tests - all use the one workflow, and no other file holds a copy of its steps. Its <c>redo</c> and
+    /// <c>undo</c> are held off everywhere but in the rounds, by the pipeline's <c>alternatives</c> input.
     /// </summary>
     [Fact]
-    public void TheItemPipeline_IsOneWorkflow_UsedByTheRoundsAndTheRecoveryAlike()
+    public void TheItemPipeline_IsOneWorkflow_UsedWhereverAnItemIsBuilt()
     {
         var definition = WorkflowTemplates.ShippedDefinition();
         var items = StepAt(definition.Steps, "rounds", "items");
         var remedies = StepAt(definition.Recover!.Steps, "remedies");
+        var ways = StepAt(definition.Steps, "shard-ways", "ways", "items");
 
         Assert.NotNull(items.Use);
         Assert.NotNull(remedies.Use);
@@ -116,10 +116,24 @@ public sealed class WorkflowTemplatesTests
             Assert.True(items.Use.Inputs.Single(declared => declared.Name == input).Required);
         }
 
-        // The two uses name the one file: its fingerprint is one, and the steps the flow holds are the pipeline's,
-        // placed at each use.
+        // A way to split tests is built before anything is planned: its items are built as a round's are, their failures
+        // given to the run's recovery, with what the way does as what they are part of, no baseline and no plan update.
+        Assert.NotNull(ways.Use);
+        Assert.Equal(("../item-pipeline/item-pipeline.yml", "implementation/item-pipeline"), (ways.Use.Source, ways.Use.Name));
+        Assert.Equal(
+            ("prompts/implement.md", "recover", "false", "find.latest.summary", "null", "null", "input.orient"),
+            (ways.With["implementPrompt"], ways.With["failTo"], ways.With["alternatives"], ways.With["planSummary"], ways.With["baselinePassed"], ways.With["baselineRed"], ways.With["orient"]));
+        Assert.DoesNotContain("diagnose", ways.With.Keys);
+
+        // Their units are kept apart from every other item's: those of another leg's way, and of an earlier answer.
+        Assert.Equal("shards of {input.leg}, attempt {iteration}, {item.name}", ways.With["testsKey"]);
+
+        // The uses name the one file: its fingerprint is one, and the steps the flow holds are the pipeline's, placed at
+        // each use.
         Assert.Equal(items.Use.Fingerprint, remedies.Use.Fingerprint);
+        Assert.Equal(items.Use.Fingerprint, ways.Use.Fingerprint);
         Assert.Equal([.. items.Steps.Select(step => step.Name)], [.. remedies.Steps.Select(step => step.Name)]);
+        Assert.Equal([.. items.Steps.Select(step => step.Name)], [.. ways.Steps.Select(step => step.Name)]);
 
         // The recovery's redo and undo never run there: the pipeline's own gate holds them off.
         Assert.Equal("input.alternatives", StepAt(remedies.Steps, "redo").When);
@@ -182,8 +196,10 @@ public sealed class WorkflowTemplatesTests
         Assert.Equal("continue", baseline.OnFailure);
 
         // Nothing is planned on the baseline: it waits for the approved plan, whose tests it runs, and the rounds wait for
-        // both, for a change made while it runs reopens the planning.
-        Assert.Equal(["codebase", "ci"], StepAt(definition.Steps, "intake").DependsOn);
+        // both, for a change made while it runs reopens the planning. Each way to split tests that is missing is built
+        // once the graph its items' steps go by is there, and before anything is triaged.
+        Assert.Equal(["codebase"], StepAt(definition.Steps, "shard-ways").DependsOn);
+        Assert.Equal(["shard-ways", "ci"], StepAt(definition.Steps, "intake").DependsOn);
         Assert.Equal(["planning", "baseline"], StepAt(definition.Steps, "rounds").DependsOn);
 
         // The round's sweep drives only what no recorded pass still holds.
@@ -229,6 +245,7 @@ public sealed class WorkflowTemplatesTests
             ("diagnose", null, "changes"),
             ("redirect", null, "changes"),
             ("triage-pre-existing-issue", null, null),
+            ("find", null, null),
         };
 
         var seen = new List<(string Path, string? Graph, string? From, int? Tokens)>();
@@ -245,10 +262,10 @@ public sealed class WorkflowTemplatesTests
                 .OrderBy(row => row.Item1, StringComparer.Ordinal)]);
 
         // A name the table gives that the flow no longer holds, or one it holds the table does not, is told by the
-        // group assertion above only where both sides hold it; this holds the counts: the reviewers appear twice,
-        // once in the flow and once in the recovery.
-        Assert.Equal(2, seen.Count(row => row.Path.EndsWith(".correctness", StringComparison.Ordinal)));
-        Assert.Equal(2, seen.Count(row => row.Path.EndsWith(".review-scope", StringComparison.Ordinal)));
+        // group assertion above only where both sides hold it; this holds the counts: the reviewers appear three
+        // times, in the rounds, in the recovery and where a way to split tests is built.
+        Assert.Equal(3, seen.Count(row => row.Path.EndsWith(".correctness", StringComparison.Ordinal)));
+        Assert.Equal(3, seen.Count(row => row.Path.EndsWith(".review-scope", StringComparison.Ordinal)));
 
         // No step of the flow says graphPromptTokens: a step with the tool is pushed no pack by default and asks the tool
         // for one where it needs it - the audits among them, whose sites searches are what it answers - and a step at map
@@ -308,49 +325,34 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
-    /// The embedded set is whole: every file the templates declare is in the assembly, and every file the assembly
-    /// carries under the workflow's root is one the templates declare - no orphan the definition cannot name, no named
-    /// file the build lacks.
+    /// The embedded set is whole, and holds nothing more: every file of each shipped workflow, once - what two of them
+    /// have, or one has at two paths, is embedded where it was written - and the tool's own analyst's, read from the
+    /// build alone, never written into a repository, exported or given back.
     /// </summary>
     [Fact]
     public void TheEmbeddedSet_IsWholeAndNoMore()
     {
-        var carried = DirectoryDeclarations();
+        // The names this assembly carries, each by its workflow and its path there, with '/' whatever separator the
+        // building machine used.
+        const string Root = ".WorkflowTemplates/";
+        var carried = typeof(WorkflowTemplates).Assembly.GetManifestResourceNames()
+            .Select(name => name.Replace('\\', '/'))
+            .Where(name => name.Contains(Root, StringComparison.Ordinal))
+            .Select(name => name[(name.IndexOf(Root, StringComparison.Ordinal) + Root.Length)..]);
 
-        // Every file the workflow names is embedded, and nothing the workflow does not name rides its set: the only
-        // files embedded beyond the workflow's own are the tool's own analyst's - read from the build alone, never
-        // written into a repository, exported or given back.
-        var carriedSet = carried.ToHashSet(StringComparer.Ordinal);
-        Assert.Contains(WorkflowTemplates.Files, file => carriedSet.Contains(file));
-
-        Assert.Equal(
-            [.. WorkflowTemplates.ToolOwnFiles.Order(StringComparer.Ordinal)],
-            [.. carried.Where(file => !WorkflowTemplates.Files.Contains(file, StringComparer.Ordinal)).Order(StringComparer.Ordinal)]);
-
-        return;
-
-        static IReadOnlyList<string> DirectoryDeclarations()
-        {
-            // The names this assembly carries, read back as EnsureShipped writes them: the workflow's
-            // own files below its name, with '/' whatever separator the building machine used.
-            var prefix = typeof(WorkflowTemplates).Assembly.GetName().Name + ".WorkflowTemplates/";
-
-            return
+        Assert.Equal<IEnumerable<string>>(
             [
-                .. typeof(WorkflowTemplates).Assembly.GetManifestResourceNames()
-                    .Where(name => name.StartsWith(prefix, StringComparison.Ordinal))
-                    .Select(BelowTheWorkflowsName)
-                    .Select(name => name.Replace('\\', '/')),
-            ];
-
-            static string BelowTheWorkflowsName(string resource)
-            {
-                var below = resource[(resource.LastIndexOf(".WorkflowTemplates/", StringComparison.Ordinal) + ".WorkflowTemplates/".Length)..];
-                var cut = below.IndexOfAny(['/', '\\']);
-
-                return cut < 0 ? below : below[(cut + 1)..];
-            }
-        }
+                .. WorkflowTemplates.Files
+                    .Where(file => file != "shard-tests/schemas/plan.schema.json")
+                    .Concat(WorkflowTemplates.ToolOwnFiles)
+                    .Select(file => $"implementation/{file}")
+                    .Append("shard-tests/prompts/pre-existing.md")
+                    .Append("shard-tests/shard-tests.yml")
+                    .Order(StringComparer.Ordinal),
+            ],
+            [.. carried.Order(StringComparer.Ordinal)]);
+        Assert.Equal(WorkflowTemplates.Files.Count, WorkflowTemplates.Files.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal([.. WorkflowTemplates.Files], WorkflowTemplates.FilesOf("implementation"));
     }
 
     /// <summary>
@@ -575,6 +577,7 @@ public sealed class WorkflowTemplatesTests
                 "schemas/self-audit.schema.json",
                 "schemas/summary.schema.json",
                 "schemas/triage.schema.json",
+                "shard-tests/schemas/find.schema.json",
             ],
             [.. schemas.Order(StringComparer.Ordinal)]);
 
@@ -645,13 +648,13 @@ public sealed class WorkflowTemplatesTests
         var reporting = NamedFiles.Steps(definition)
             .Where(entry => entry.Step.Type == "reason" && entry.Step.OnPreExisting is not null)
             .SelectMany(entry => new[] { entry.Step.Prompt, entry.Step.ResumePrompt }.OfType<string>().Select(prompt => (entry, prompt)))
-            // The builder's prompt is the one its use hands it: the round's and the recovery's, both of the pipeline.
+            // The builder's prompt is the one its use hands it, each of them one of the pipeline's two.
             .SelectMany(pair => pair.prompt == "{input.implementPrompt}" ? new[] { "prompts/implement.md", "prompts/remedy.md" } : new[] { pair.prompt }, (pair, prompt) => pair.entry.Step.WorkflowOf is { } owner ? $"{owner[(WorkflowTemplates.ShippedWorkflowName.Length + 1)..]}/{prompt}" : prompt)
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToList();
 
-        Assert.Equal(28, reporting.Count);
+        Assert.Equal(30, reporting.Count);
         Assert.Equal<IEnumerable<string>>(
             reporting,
             [.. WorkflowTemplates.Files.Where(file => WorkflowTemplates.TextOf(file)!.Contains("{text.issuesBefore}", StringComparison.Ordinal)).Order(StringComparer.Ordinal)]);
@@ -783,9 +786,9 @@ public sealed class WorkflowTemplatesTests
     {
         string[] chosen = ["model", "tier", "effort"];
         var agents = WorkflowTemplates.Files.Where(file =>
-            file.StartsWith("agents/", StringComparison.Ordinal) || file.StartsWith("item-pipeline/agents/", StringComparison.Ordinal)).ToList();
+            file.StartsWith("agents/", StringComparison.Ordinal) || file.Contains("/agents/", StringComparison.Ordinal)).ToList();
 
-        Assert.Equal(19, agents.Count);
+        Assert.Equal(20, agents.Count);
 
         foreach (var agent in agents)
         {
@@ -843,9 +846,9 @@ public sealed class WorkflowTemplatesTests
 
         Assert.Contains(piece.GetProperty("anyOf").EnumerateArray(), shape => shape.TryGetProperty("$ref", out var reference) && reference.GetString() == "#/$defs/workItem");
 
-        // A further round's items and a recovery's hold no shape of their own: each names the plan's one definition,
-        // which carries its definition of done and its classes with it wherever it is shared.
-        foreach (var further in new[] { "schemas/self-audit.schema.json", "schemas/diagnosis.schema.json" })
+        // The items of a further round, of a recovery and of a way to split tests hold no shape of their own: each names
+        // the plan's one definition, which carries its definition of done and its classes with it wherever it is shared.
+        foreach (var further in new[] { "schemas/self-audit.schema.json", "schemas/diagnosis.schema.json", "shard-tests/schemas/find.schema.json" })
         {
             var items = JsonDocument.Parse(Read(further)).RootElement.GetProperty("properties").GetProperty("items").GetProperty("items");
 
@@ -883,7 +886,7 @@ public sealed class WorkflowTemplatesTests
             .Where(resource => resource.Replace('\\', '/').Contains(".WorkflowTemplates/", StringComparison.Ordinal))
             .ToList();
 
-        Assert.Equal(WorkflowTemplates.Files.Count + WorkflowTemplates.ToolOwnFiles.Count, shipped.Count);
+        Assert.NotEmpty(shipped);
         Assert.DoesNotContain(shipped, resource =>
         {
             using var reader = new StreamReader(assembly.GetManifestResourceStream(resource)!);
@@ -1274,8 +1277,8 @@ public sealed class WorkflowTemplatesTests
     /// failing provider pauses the run, and what still fails is asked (onFailure: pause). The recovery says, in the
     /// file too, that the step that gave it its failure runs again once it is done (onSuccess: failed-step), and that a
     /// failure of its own work is asked (onFailure: pause) - no step calls itself; none of its steps gives it a failure. What is left to a person is the list below: what blocks the request, the plan's
-    /// approval, what a builder says only a person can give, and what a diagnosis says only a person can lift - each
-    /// with the advisor's recommendation and the choices.
+    /// approval, what a builder says only a person can give, tests no safe way was found to split, and what a diagnosis
+    /// says only a person can lift - each with the advisor's recommendation and the choices.
     /// </summary>
     [Fact]
     public void TheShippedFlow_GivesEveryFailureToItsRecovery_AndAsksAPersonOnlyWhereOneMust()
@@ -1303,7 +1306,15 @@ public sealed class WorkflowTemplatesTests
         // by the rounds' use - and no step of the recovery does: the pipeline's machine steps are filled 'pause'
         // there, so each that fails asks a person on its own, the remedies beside it going on, rather than ending
         // the remedies with nothing more started.
-        Assert.Equal(["codebase", "ci", "baseline", "rounds.items.reconcile.catch-up", "rounds.items.fix.revise.rereconcile.recatch-up", "recover.remedies.reconcile.catch-up", "recover.remedies.fix.revise.rereconcile.recatch-up"], passedOver);
+        Assert.Equal(
+            [
+                "codebase",
+                "shard-ways.ways.items.reconcile.catch-up", "shard-ways.ways.items.fix.revise.rereconcile.recatch-up",
+                "ci", "baseline",
+                "rounds.items.reconcile.catch-up", "rounds.items.fix.revise.rereconcile.recatch-up",
+                "recover.remedies.reconcile.catch-up", "recover.remedies.fix.revise.rereconcile.recatch-up",
+            ],
+            passedOver);
         Assert.Empty(otherwise);
 
         // The file's own header, which init writes into a repository, says the same of its steps.
@@ -1327,7 +1338,9 @@ public sealed class WorkflowTemplatesTests
         Assert.Equal((3, 30), (definition.Reporter!.Retries, definition.Reporter.BackoffSeconds));
         Assert.Equal((3, 30), (definition.MaxRetries, definition.BackoffSeconds));
 
-        Assert.Equal(["blocked", "planning.approval", "rounds.items.item-blocked", "recover.direction", "recover.remedies.item-blocked"], asking);
+        Assert.Equal(
+            ["shard-ways.ways.no-way", "shard-ways.ways.items.item-blocked", "blocked", "planning.approval", "rounds.items.item-blocked", "recover.direction", "recover.remedies.item-blocked"],
+            asking);
 
         // Every reasoning step - the recovery's among them - sends what it met that was there before the run to the one
         // triage step, which is raised by such an issue, never scheduled, and gives one it decides to fix to the recovery.
@@ -1346,8 +1359,8 @@ public sealed class WorkflowTemplatesTests
             {
                 var path = parent is null ? step.Name : $"{parent}.{step.Name}";
 
-                // The pipeline's steps read their failure policy from its failTo input, filled by each use: 'recover'
-                // where the rounds use it, 'pause' where the recovery does.
+                // The pipeline's steps read their failure policy from its failTo input, filled by each use: 'pause' where
+                // the recovery uses it, 'recover' everywhere else.
                 var written = step.OnFailure == "{input.failTo}" ? failTo : step.OnFailure;
                 var effective = written ?? inherited;
                 var expected = step.Type == "reason" ? "pause" : recovering ? "pause" : WorkflowStep.Recover;
@@ -1764,7 +1777,8 @@ public sealed class WorkflowTemplatesTests
     [Fact]
     public void AnItemThatSettlesAnOwedIssue_IsListedAndStartedFirst_AndBuiltBesideTheRest()
     {
-        string[] said = ["agents/pre-existing-triage.md", "prompts/plan-update.md", "prompts/plan.md", "prompts/pre-existing.md", "prompts/replan.md", "prompts/self-audit.md", "schemas/plan.schema.json", "schemas/pre-existing.schema.json"];
+        // The plan's schema is written beside the way to split tests' too, whose schema takes its work item from it.
+        string[] said = ["agents/pre-existing-triage.md", "prompts/plan-update.md", "prompts/plan.md", "prompts/pre-existing.md", "prompts/replan.md", "prompts/self-audit.md", "schemas/plan.schema.json", "schemas/pre-existing.schema.json", "shard-tests/schemas/plan.schema.json"];
 
         Assert.Equal<IEnumerable<string>>(
             said,
@@ -1827,7 +1841,7 @@ public sealed class WorkflowTemplatesTests
         // The plan audit judges the plan's definitions of done by the rule, and writes none.
         string[] readers = [.. writers.Append("prompts/plan-audit.md").Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
-        Assert.Equal(7, writers.Count);
+        Assert.Equal(9, writers.Count);
         Assert.Equal("done.md", definition.Texts!["done"]);
         Assert.Contains(Refused, Prose.Words(Read("done.md")), StringComparison.Ordinal);
         Assert.Contains(NoBranch, Prose.Words(Read("done.md")), StringComparison.Ordinal);
@@ -1839,9 +1853,12 @@ public sealed class WorkflowTemplatesTests
         {
             var words = Prose.Words(Read(reader));
 
+            // A workflow used as a step reads the run's orientation as it is handed it.
+            var commit = reader.StartsWith("prompts/", StringComparison.Ordinal) ? "orient.startCommit" : "input.orient.startCommit";
+
             Assert.Contains("## A definition of done {text.done}", words, StringComparison.Ordinal);
             Assert.Contains("the rule for a definition of done below", words, StringComparison.Ordinal);
-            Assert.Contains("the run's base commit being `{orient.startCommit}`", words, StringComparison.Ordinal);
+            Assert.Contains($"the run's base commit being `{{{commit}}}`", words, StringComparison.Ordinal);
             Assert.Equal(words.IndexOf("{text.done}", StringComparison.Ordinal), words.LastIndexOf("{text.done}", StringComparison.Ordinal));
         }
 
@@ -1927,8 +1944,8 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
-    /// The universe is defined once: a self-audit's and a diagnosis's items take the plan's work item whole, the class,
-    /// its universe and the one shape of an axis among it, never a second definition; every axis - each of the eight the
+    /// The universe is defined once: the items of a self-audit, of a diagnosis and of a way to split tests take the plan's
+    /// work item whole, the class, its universe and the one shape of an axis among it, never a second definition; every axis - each of the eight the
     /// closure text lists, and each further one - is answered in that shape, so the schema holds no union but the scope's
     /// item: a planner chooses no shape for an axis, and no API counts eight unions for every class. The axes it answers
     /// are the eight the closure text lists, and the closure text names each by its member, and no other.
@@ -1938,7 +1955,7 @@ public sealed class WorkflowTemplatesTests
     {
         var plan = JsonNode.Parse(Read("schemas/plan.schema.json"))!;
 
-        foreach (var sharing in new[] { "schemas/self-audit.schema.json", "schemas/diagnosis.schema.json" })
+        foreach (var sharing in new[] { "schemas/self-audit.schema.json", "schemas/diagnosis.schema.json", "shard-tests/schemas/find.schema.json" })
         {
             var whole = JsonSchemaSubset.Whole(Read(sharing), beside => NamedFiles.RootOf(WorkflowTemplates.TextOf(NamedFiles.Beside(sharing, beside))));
 

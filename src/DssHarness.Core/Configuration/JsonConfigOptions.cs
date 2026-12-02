@@ -22,6 +22,9 @@ public static class JsonConfigOptions
     /// <summary>The shared options instance.</summary>
     public static JsonSerializerOptions Default { get; } = Create();
 
+    /// <summary>The same, written on one line, for a value a person keeps on one.</summary>
+    public static JsonSerializerOptions OnOneLine { get; } = new(Default) { WriteIndented = false };
+
     private static JsonSerializerOptions Create()
     {
         var options = new JsonSerializerOptions

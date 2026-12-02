@@ -156,9 +156,8 @@ public sealed class BuildVariantTests
 
     /// <summary>
     /// A .NET leg's tests are given what its build is: the file it builds, its directory, its configuration where the
-    /// configuration names one, its MSBuild properties and its environment; where it names none, something else can choose
-    /// one for the build and not for its tests, which is said. ctest and dart test are given none of it: ctest needs its
-    /// directory alone, and dart test runs the tree's sources.
+    /// configuration names one, its MSBuild properties and its environment. ctest and dart test are given none of it:
+    /// ctest needs its directory alone, and dart test runs the tree's sources.
     /// </summary>
     [Theory]
     [InlineData("dotnet", "Release", new[] { "-p:ArtifactsPath=out", "--configuration", "Release", "-p:Marked=yes" })]
@@ -176,89 +175,245 @@ public sealed class BuildVariantTests
         Assert.Equal(expected, given?.Arguments);
         Assert.Equal(expected is null ? null : Path.Combine("tree", "App.slnx"), given?.Project);
         Assert.Equal(expected is null ? null : "x", given?.Environment["Flavor"]);
-        Assert.Equal(type == "dotnet" && configuration is null, given?.Unsettled is not null);
-        Assert.True(given?.Unsettled?.StartsWith("build configuration 'shipped' names no dotnetConfiguration, so ", StringComparison.Ordinal) ?? true, given?.Unsettled);
     }
 
     /// <summary>
-    /// What MSBuild keeps nothing of is what chooses a .NET build, every variable the configuration sets - a project's
-    /// over its host's, and none the developer environment set beneath it - and the response file it reads unasked: the
-    /// nearest, from the directory of what is built up, and what it holds wherever its own text says it all. CMake and
-    /// Dart tell what changed themselves.
+    /// A .NET build and its tests are given its directory alike, as one MSBuild property: what would end the property, or
+    /// be read as an escape in it, is escaped.
     /// </summary>
     [Fact]
-    public void WhatABuildSystemKeepsNothingOf_IsWhatADotnetBuildIsGiven()
+    public void ADotnetBuildsDirectory_IsGivenEscaped_ToItsBuildAndToItsTests()
     {
-        using var temp = new TempDirectory();
-        var fileSystem = new HarnessFactory().FileSystem;
-        var project = new ProjectConfig { Name = "main", Type = "dotnet", Path = Path.Combine("src", "app", "App.slnx"), CacheVars = { ["Marked"] = "yes" }, Env = { ["Flavor"] = "x", ["LIB"] = "own" } };
-        var config = new HarnessConfig { Projects = [project], BuildConfigs = { ["shipped"] = new BuildConfiguration { DotnetConfiguration = "Release" } } };
-        var variant = VariantKey.For(config, new LegConfig { Os = "windows", Processor = "x86_64", Config = "shipped", Toolchain = "any" }, PlatformNames.Windows);
-        var setUp = new Dictionary<string, string> { ["PATH"] = "where it was started", ["LIB"] = "there" };
-        var request = new BuildRequest("a", temp.Path, project, variant, "windows", 1, temp.Path)
-        {
-            HostEnvironment = new Dictionary<string, string>(setUp) { ["Region"] = "north" },
-            DeveloperEnvironment = setUp,
-        };
-
-        IReadOnlyDictionary<string, string?> Given(string type) => BuildAdapters.Find(type)!.GivenUnkept(
-            config, request, "out", BuildAdapters.EnvironmentFor(variant.Overlay(config, project), request), fileSystem);
-
-        var expected = new Dictionary<string, string?>
-        {
-            ["what its arguments choose"] = string.Join('\n', temp.Combine("src", "app", "App.slnx"), "out", "--configuration", "Release", "-p:Marked=yes"),
-            ["the variable 'Flavor'"] = "x",
-            ["the variable 'LIB'"] = "own",
-            ["the variable 'Region'"] = "north",
-        };
-
-        Assert.Equal(expected.OrderBy(pair => pair.Key), Given("dotnet").OrderBy(pair => pair.Key));
-        Assert.Empty(Given("cmake"));
-        Assert.Empty(Given("dart"));
-
-        temp.WriteFile(MSBuildResponseFile.FileName, "-p:Far=1");
-
-        Assert.Equal("-p:Far=1", Given("dotnet")[$"'{temp.Combine(MSBuildResponseFile.FileName)}'"]);
-
-        foreach (var (text, whole) in new[]
-        {
-            ("-p:Near=1\n# one@example and 50%\n-p:List=a%3Bb -v:m", true),
-            ("-p:Here=%MSBuildThisFileDirectory%x", true),
-            ("-v:m @more.rsp", false),
-            ("\"@more.rsp\"", false),
-            ("-p:Configuration=%CHOSEN%", false),
-        })
-        {
-            temp.WriteFile(Path.Combine("src", MSBuildResponseFile.FileName), text);
-
-            Assert.Equal(whole ? text : null, Given("dotnet")[$"'{temp.Combine("src", MSBuildResponseFile.FileName)}'"]);
-            Assert.DoesNotContain($"'{temp.Combine(MSBuildResponseFile.FileName)}'", Given("dotnet").Keys);
-        }
-    }
-
-    /// <summary>
-    /// A .NET build leaves what every leg's build holds out of what a project takes by itself, beside what its
-    /// configuration leaves out.
-    /// </summary>
-    [Theory]
-    [InlineData(null, "build/*/bin/**;build/*/obj/**")]
-    [InlineData("mine/**", "mine/**;build/*/bin/**;build/*/obj/**")]
-    public void ADotnetBuild_LeavesOutWhatTheLegsBuildsHold(string? own, string expected)
-    {
-        var project = new ProjectConfig { Name = "main", Type = "dotnet", Path = "App.csproj" };
+        const string Directory = "/a, b;c/50% (x)/%3B";
+        const string Expected = "-p:ArtifactsPath=/a%2C b%3Bc/50%25 (x)/%253B";
+        var project = new ProjectConfig { Name = "main", Type = "dotnet", Path = "App.slnx" };
         var config = new HarnessConfig { Projects = [project], BuildConfigs = { ["shipped"] = new BuildConfiguration() } };
         var variant = VariantKey.For(config, new LegConfig { Os = "linux", Processor = "x86_64", Config = "shipped" }, PlatformNames.Linux);
         var request = new BuildRequest("a", "tree", project, variant, "linux", 1, "run");
+        var adapter = BuildAdapters.For("dotnet");
+        var phase = Assert.Single(adapter.Phases(config, request, Directory, variant.Overlay(config, project), new Dictionary<string, string?>()));
 
-        if (own is not null)
+        Assert.Equal(["build", Path.Combine("tree", "App.slnx"), Expected], phase.Arguments);
+        Assert.Equal([Expected], adapter.BuildGivenTests(config, project, variant, "tree", Directory)!.Arguments);
+    }
+
+    /// <summary>
+    /// What a build is recorded as given is what its arguments choose, every variable the configuration sets - a project's
+    /// over its host's - and which developer environment it starts in; for .NET also each response file MSBuild reads
+    /// unasked, as the build reads its variables. Not which project is built, nor where; and for CMake, none of the entries
+    /// each configure removes before it sets its own. Dart compiles its program whole.
+    /// </summary>
+    [Theory]
+    [InlineData("dotnet", "--configuration\nRelease\n-p:Marked=yes\n-p:FETCHED_json=here")]
+    [InlineData("cmake", "-G\nNinja\n-DCMAKE_BUILD_TYPE=Release\n-DMarked=yes")]
+    [InlineData("dart", null)]
+    public void WhatABuildIsGiven_IsWhatItsBuildSystemDoesNotWorkOutAgain(string type, string? arguments)
+    {
+        using var temp = new TempDirectory();
+        var project = new ProjectConfig
         {
-            project.Env["defaultitemexcludes"] = own;
+            Name = "main",
+            Type = type,
+            Path = Path.Combine("src", "App.slnx"),
+            CacheVars = { ["Marked"] = "yes", ["FETCHED_json"] = "here" },
+            Env = { ["Flavor"] = "x", ["LIB"] = "own" },
+        };
+        var config = new HarnessConfig
+        {
+            Projects = [project],
+            BuildConfigs = { ["shipped"] = new BuildConfiguration { DotnetConfiguration = "Release", CmakeBuildType = "Release" } },
+            Toolchains = { ["any"] = new ToolchainConfig { Generator = "Ninja" } },
+        };
+        var variant = VariantKey.For(config, new LegConfig { Os = "windows", Processor = "x86_64", Config = "shipped", Toolchain = "any" }, PlatformNames.Windows);
+        var setUp = new DeveloperEnvironmentFact("vs", "D:/VS", "17.1", "14.2", "amd64");
+        var request = new BuildRequest("a", temp.Path, project, variant, "windows", 1, temp.Path)
+        {
+            HostEnvironment = new Dictionary<string, string> { ["PATH"] = "where it was started", ["LIB"] = "there", ["Region"] = "north" },
+            HostDeclares = new Dictionary<string, string> { ["lib"] = "the host's", ["Region"] = "north" },
+            DeveloperEnvironment = setUp,
+            UnsetFirst = ["FETCHED_*"],
+        };
+
+        IReadOnlyDictionary<string, string?> Given(BuildRequest asked)
+            => BuildAdapters.For(type).GivenUnkept(
+                config, asked, BuildAdapters.EnvironmentFor(variant.Overlay(config, project), asked), new HashSet<string>(), new HarnessFactory().FileSystem);
+
+        if (arguments is null)
+        {
+            Assert.Empty(Given(request));
+
+            return;
         }
 
-        var overlay = variant.Overlay(config, project);
-        var phase = Assert.Single(BuildAdapters.Find("dotnet")!.Phases(config, request, "out", overlay, BuildAdapters.EnvironmentFor(overlay, request)));
+        var given = Given(request);
 
-        Assert.Equal(expected, Assert.Single(phase.Environment, variable => string.Equals(variable.Key, "DefaultItemExcludes", StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.Equal(
+            new[] { "its developer environment", Of("Flavor"), "the variable 'LIB'", Of("Region"), "what its arguments choose" }.Order(StringComparer.Ordinal),
+            given.Keys.Select(name => name.Replace("'lib'", "'LIB'", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
+        Assert.Equal(arguments, given["what its arguments choose"]);
+        Assert.Equal(("x", "own", "north"), (given[Of("Flavor")], given.Single(pair => pair.Key.Contains("lib", StringComparison.OrdinalIgnoreCase)).Value, given[Of("Region")]));
+        Assert.Equal(setUp.ToString(), given["its developer environment"]);
+        Assert.Equal(string.Empty, Given(request with { DeveloperEnvironment = null })["its developer environment"]);
+
+        // Only .NET's reads one, with the variables of its build, and from where that starts.
+        temp.WriteFile(Path.Combine("src", MSBuildResponseFiles.BesideName), "@more-%Flavor%.rsp");
+        temp.WriteFile("more-x.rsp", "-p:More=%region%");
+
+        Assert.Equal(
+            type == "dotnet" ? "@more-x.rsp\n-p:More=north\n" : null,
+            Given(request).GetValueOrDefault($"its {MSBuildResponseFiles.BesideName}"));
+    }
+
+    /// <summary>The name of <paramref name="variable"/> in what a build is given.</summary>
+    private static string Of(string variable) => $"the variable '{ProcessRunner.NameOf(variable)}'";
+
+    /// <summary>
+    /// A variable has one name in what a build is given wherever the system finds it by any spelling, as the shell it is
+    /// started from spells it one way or another; where it does not, each spelling is another variable.
+    /// </summary>
+    [Fact]
+    public void AVariableOfAnySpelling_HasOneName_WhereTheSystemFindsItByAny()
+    {
+        var found = new System.Diagnostics.ProcessStartInfo().Environment;
+
+        found["Spelled"] = "so";
+
+        Assert.Equal(found.ContainsKey("SPELLED"), ProcessRunner.NameOf("Spelled") == ProcessRunner.NameOf("SPELLED"));
+        Assert.Equal("SPELLED", ProcessRunner.NameOf("SPELLED"));
+    }
+
+    /// <summary>
+    /// A variable set anywhere is recorded where it chooses what is built: one CMake, or a compiler or a linker it runs,
+    /// reads, or one MSBuild has the SDK read; and one the tree's files name, in any case. A variable the configuration sets
+    /// is recorded once, as it sets it; a list of directories without those it says twice, and any other value as it is,
+    /// where what is said twice can say more than once. Any other variable is not, nor
+    /// is PATH or where temporary files go, though a file names it; nor what chooses only how many steps run, or is said.
+    /// </summary>
+    [Theory]
+    [InlineData("cmake", new[] { "CXXFLAGS", "Asm_NasmFlags", "cc", "CMAKE_PREFIX_PATH", "Boost_ROOT", "CPLUS_INCLUDE_PATH", "SDKROOT", "_CL_", "PKG_CONFIG_PATH" }, new[] { "MAKEFLAGS", "CMAKE_BUILD_PARALLEL_LEVEL", "Configuration", "VERBOSE", "CLASSPATH" })]
+    [InlineData("dotnet", new[] { "configuration", "Platform" }, new[] { "CXXFLAGS", "LIB", "DOTNET_HOST_PATH", "MSBuildExtensionsPath", "Version" })]
+    public void AVariableThatChoosesWhatIsBuilt_IsRecorded_WhereverItIsSet(string type, string[] read, string[] passedOver)
+    {
+        var project = new ProjectConfig { Name = "main", Type = type, Path = "App.slnx", Env = { ["SET"] = "by the project", [read[0].ToUpperInvariant()] = "so" } };
+        var config = new HarnessConfig { Projects = [project], BuildConfigs = { ["shipped"] = new BuildConfiguration() }, Toolchains = { ["any"] = new ToolchainConfig() } };
+        var variant = VariantKey.For(config, new LegConfig { Os = "linux", Processor = "x86_64", Config = "shipped", Toolchain = "any" }, PlatformNames.Linux);
+        var request = new BuildRequest("a", "tree", project, variant, "linux", 1, "run") { HostEnvironment = new Dictionary<string, string> { ["LIB"] = "set up" } };
+        var sees = read.Concat(passedOver).Concat(["PATH", "Temp", "Named_By", "other", "Set", "INCLUDE"]).ToDictionary(name => name, name => (string?)("what it says of " + name), StringComparer.Ordinal);
+
+        string[] Given(IReadOnlySet<string>? named)
+            => [.. BuildAdapters.For(type).GivenUnkept(config, request, sees, named, new HarnessFactory().FileSystem)
+                .Where(given => given.Key.StartsWith("the variable ", StringComparison.Ordinal) || given.Value is null)
+                .Select(given => $"{given.Key}={given.Value}")
+                .Order(StringComparer.Ordinal)];
+
+        string[] Expected(params string[] names) => [.. names.Select(name => $"{Of(name)}=what it says of {name}")
+            .Append("the variable 'SET'=by the project")
+            .Append($"the variable '{read[0].ToUpperInvariant()}'=so")
+            .Order(StringComparer.Ordinal)];
+
+        string[] ofCMake = type == "cmake" ? ["INCLUDE"] : [];
+
+        Assert.Equal(Expected([.. read[1..], .. ofCMake]), Given(new HashSet<string>()));
+        Assert.Equal(
+            Expected([.. read[1..], .. ofCMake, "Named_By"]),
+            Given(new HashSet<string>(["named_by", "PATH", "TEMP", "DOTNET_HOST_PATH", "MAKEFLAGS", "Set"], StringComparer.OrdinalIgnoreCase)));
+        Assert.Equal("every variable its files name=", Assert.Single(Given(null), given => !given.StartsWith("the variable ", StringComparison.Ordinal)));
+
+        sees["INCLUDE"] = string.Join(Path.PathSeparator, "a", "b", "a", "", "c");
+
+        Assert.Equal(
+            type == "cmake" ? $"the variable 'INCLUDE'={string.Join(Path.PathSeparator, "a", "b", "c")}" : null,
+            Given(new HashSet<string>()).SingleOrDefault(given => given.StartsWith("the variable 'INCLUDE'=", StringComparison.Ordinal)));
+
+        sees[read[1]] = sees["INCLUDE"];
+        Assert.Contains($"{Of(read[1])}={sees["INCLUDE"]}", Given(new HashSet<string>()));
+    }
+
+    /// <summary>
+    /// The variables a tree's file names are read from it as its build system reads one, wherever on a line: those it gets
+    /// by name, and where a package it finds is said to be.
+    /// </summary>
+    [Theory]
+    [InlineData("cmake", """
+        set(A "$ENV{FIRST}/x;$ENV{Second Part}") # $ENV{${nested}} says none
+        if(DEFINED ENV{THIRD})
+        find_package( Boost 1.8 REQUIRED)
+        FIND_DEPENDENCY(zlib-ng)
+        find_package(${any})
+        "toolchainFile": "$env{FOURTH}", "inherits": "$penv{FIFTH}"
+        $(NOT) %NOT% ${NOT}
+        """, new[] { "FIRST", "Second Part", "THIRD", "Boost_DIR", "zlib-ng_DIR", "FOURTH", "FIFTH" })]
+    [InlineData("dotnet", """
+        <A Condition="'$(First)' == '' and $( second.Contains('x') )">$([System.IO.Path]::Combine($(Third-Part), 'x'))</A>
+        <B>$([System.Environment]::GetEnvironmentVariable('FOURTH'))$([System.Environment]::GetEnvironmentVariable( `FIFTH` ))</B>
+        <C X="$([System.Environment]::GetEnvironmentVariable(&quot;SIXTH&quot;))" /> System.Environment.GetEnvironmentVariable("SEVENTH")
+        @(Items) %(Not.Any) %NOT% ENV{NOT} $(1st) find_package(Not)
+        """, new[] { "First", "second", "Third-Part", "FOURTH", "FIFTH", "SIXTH", "SEVENTH" })]
+    [InlineData("dart", "$ENV{NOT} $(NOT)", new string[0])]
+    public void TheVariablesAFileNames_AreReadAsItsBuildSystemDoes(string type, string text, string[] named)
+        => Assert.Equal(named, BuildAdapters.For(type).VariablesNamedIn(text));
+
+    /// <summary>
+    /// MSBuild keeps what it made by a project, a file one imports, a rule set or a response file, whatever they say now;
+    /// CMake and Dart keep none of it. Each of those kinds is an input of its builds, and says what there is to build: no
+    /// source or data does, and of what a person keeps beside something else, none is either.
+    /// </summary>
+    [Fact]
+    public void WhatABuildSystemKeepsThatItMadeByDefinitions_IsItsOwn()
+    {
+        var adapter = BuildAdapters.For("dotnet");
+
+        Assert.All(
+            new[] { "Directory.Build.props", "Directory.Packages.props", "a/x.targets", "a/T.csproj.user", "a/T.FSPROJ.User", "T.csproj", "App.slnx", "r.ruleset", "Directory.Build.rsp", "a/global.json", "a/packages.lock.json" },
+            file => Assert.True(adapter.InputKinds.Names(file) && adapter.DefinitionKinds!.Names(file), file));
+        Assert.All(
+            new[] { "a.cs", "a.fs", "a.vb", "A.razor", "A.cshtml", "A.xaml", "S.resx", "S.settings", ".editorconfig", "a/.globalconfig", "x.json", "app.config" },
+            file => Assert.True(!adapter.DefinitionKinds!.Names(file) && adapter.InputKinds.Names(file), file));
+        Assert.All(
+            new[]
+            {
+                "App.sln.DotSettings.user", "App.sln.user", "App.slnx.user", "a/Properties/PublishProfiles/Folder.pubxml.user",
+                "a.user", "csproj.user", "LICENSE",
+            },
+            file => Assert.False(adapter.InputKinds.Names(file) || adapter.DefinitionKinds!.Names(file), file));
+        Assert.Equal((true, false, false), (adapter.KeepsWhatDefinitionsMade, BuildAdapters.For("cmake").KeepsWhatDefinitionsMade, BuildAdapters.For("dart").KeepsWhatDefinitionsMade));
+    }
+
+    /// <summary>A file of each kind that a compile includes is an input of a CMake build.</summary>
+    [Fact]
+    public void WhatACompileIncludes_IsAnInput()
+        => Assert.All(
+            new[] { "a.h", "a/b.HPP", "a.inc", "a.def", "a.cuh", "a.ipp", "a.tcc", "a.hxx" },
+            file => Assert.True(BuildAdapters.For("cmake").InputKinds.Names(file), file));
+
+    /// <summary>What a build makes beside a project while it runs, as WPF's does, is none of its tree's files: each build system's own.</summary>
+    [Theory]
+    [InlineData("a/App_k2v1x0qz_wpftmp.csproj", true)]
+    [InlineData("App_k2v1x0qz_WPFTMP.vbproj", true)]
+    [InlineData("a_wpftmp/App.csproj", false)]
+    [InlineData("a/App_wpftmp.more.csproj", false)]
+    public void WhatABuildMakesBesideAProject_IsNoneOfItsTreesFiles(string file, bool made)
+    {
+        Assert.Equal(made, BuildAdapters.For("dotnet").MakesWhileItBuilds(file));
+        Assert.Equal((false, false), (BuildAdapters.For("cmake").MakesWhileItBuilds(file), BuildAdapters.For("dart").MakesWhileItBuilds(file)));
+    }
+
+    /// <summary>
+    /// Which files say which tests there are to build is each build system's own: a build file or one it imports, wherever
+    /// it is, and never what a test is written in, nor a file with no extension. Dart's tests need no build.
+    /// </summary>
+    [Theory]
+    [InlineData("cmake", new[] { "CMakeLists.txt", "tests/cmakelists.txt", "cmake/Add.CMAKE", "CMakePresets.json", "CMakeUserPresets.json" }, new[] { "tests/a.cpp", "README.txt", "Makefile", "other.json" })]
+    [InlineData("dotnet", new[] { "App.slnx", "a/T.csproj", "a/T.fsproj", "dirs.proj", "Directory.Build.rsp", "Directory.Packages.props", "x.targets", "global.json", "Some.slnf" }, new[] { "a/T.cs", "other.json", "LICENSE" })]
+    [InlineData("dart", null, null)]
+    public void TheFilesThatSayWhichTestsThereAre_AreTheBuildSystemsOwn(string type, string[]? are, string[]? areNot)
+    {
+        var kinds = BuildAdapters.For(type).DefinitionKinds;
+
+        Assert.Equal(are is null, kinds is null);
+        Assert.All(are ?? [], file => Assert.True(kinds!.Names(file), file));
+        Assert.All(areNot ?? [], file => Assert.False(kinds!.Names(file), file));
+        Assert.Equal(type == "dotnet", BuildAdapters.For("dotnet").InputKinds.Covers("Directory.Build.rsp") && type == "dotnet");
     }
 
     /// <summary>

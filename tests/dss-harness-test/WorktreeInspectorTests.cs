@@ -1,4 +1,5 @@
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Results;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Tests;
@@ -45,6 +46,20 @@ public sealed class WorktreeInspectorTests
 
         Assert.NotNull(moved);
         PathAssert.Same(created.Path, moved);
+    }
+
+    /// <summary>A <c>.git</c> file that names what no path can be is refused as one that could not be read, and is never taken for none.</summary>
+    [Fact]
+    public async Task AGitFileThatNamesWhatNoPathCanBe_IsRefused()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var file = temp.WriteFile(".git", "gitdir: a\0b\n");
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => Inspector(harness).MovedFromAsync(temp.Path, temp.Path, TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed, $"Could not read '{file}': what is named from '{temp.Path}' can be no file"),
+            (refused.ExitCode, refused.Message));
     }
 
     /// <summary>

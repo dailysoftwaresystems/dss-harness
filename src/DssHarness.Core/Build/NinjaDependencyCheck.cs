@@ -147,6 +147,60 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
     }
 
     /// <summary>
+    /// Each compile that ninja keeps a record of in <paramref name="buildDirectory"/>, and each other step it keeps one of:
+    /// none where there is no record. Where no build line makes its output any more, nothing says what its command was,
+    /// nor how what it read was told, though one that makes it again takes what is there for its own.
+    /// </summary>
+    /// <param name="buildDirectory">A build directory of ninja's.</param>
+    /// <param name="programDirectories">The directories the build was given, for a ninja looked up by name.</param>
+    /// <param name="say">Says what a stop of the program could not reach or end.</param>
+    /// <param name="program">The ninja the build ran, as its configuration recorded it, or <see langword="null"/> to look one up.</param>
+    /// <param name="environment">The environment the build's phases run in.</param>
+    /// <param name="told">Told where the wait for ninja stands.</param>
+    /// <param name="cancellationToken">Stops the check.</param>
+    /// <exception cref="HarnessException">ninja could not be started, or failed.</exception>
+    internal async Task<IReadOnlyList<CompileRead>> CompilesAsync(
+        string buildDirectory,
+        ProgramDirectories programDirectories,
+        Action<string> say,
+        string? program,
+        IReadOnlyDictionary<string, string?> environment,
+        Action<Waiting.WaitTold>? told = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_fileSystem.FileExists(Path.Combine(buildDirectory, RecordsFileName)))
+        {
+            return [];
+        }
+
+        var records = await NinjaRebuildGraph
+            .ReadRecordsAsync(
+                _processRunner, buildDirectory, programDirectories, program, environment, say, told, _clock, cancellationToken, empty: true)
+            .ConfigureAwait(false);
+
+        var manifest = NinjaManifest.Read(_fileSystem, buildDirectory);
+
+        var whole = IncludeSearch.WholeFrom(buildDirectory);
+
+        return [.. records.Values.Where(record => whole(record.Object) is not null).Select(record =>
+        {
+            var edge = manifest.EdgeFor(record.Object);
+
+            // Only cl leaves the source out, so only what it read can be nothing at all.
+            return new CompileRead(
+                whole(record.Object)!,
+                edge?.Source is { } source ? whole(source) : null,
+                record.Count == 0 && edge is not { Deps: "msvc" } ? null : [.. record.Dependencies.Select(whole).OfType<string>()],
+                edge?.Command,
+                buildDirectory,
+                AsCl: edge is null or { Deps: "msvc" });
+        })];
+    }
+
+    /// <summary>The file ninja keeps what each compile read in.</summary>
+    internal const string RecordsFileName = ".ninja_deps";
+
+    /// <summary>
     /// Separates objects that legitimately recorded no headers from those that did not.
     /// </summary>
     /// <remarks>

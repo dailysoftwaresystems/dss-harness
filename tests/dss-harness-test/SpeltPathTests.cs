@@ -1,0 +1,260 @@
+using DssHarness.Core.Execution;
+
+namespace DssHarness.Tests;
+
+/// <summary>A path that something else than this tool spelt is made whole one way, or names nothing.</summary>
+public sealed class SpeltPathTests
+{
+    /// <summary>It is from the directory it is said in, whole, with nothing after its last name; one no file can have is none.</summary>
+    [Fact]
+    public void APath_IsMadeWhole_OrNamesNothing()
+    {
+        using var temp = new TempDirectory();
+
+        Assert.Equal(temp.Combine("a", "c.h"), SpeltPath.Whole("a/b/../c.h", temp.Path));
+        Assert.Equal(temp.Combine("a"), SpeltPath.Whole("./a/", temp.Path));
+        Assert.Equal(temp.Combine("b"), SpeltPath.Whole(temp.Combine("b"), temp.Combine("a")));
+        Assert.Equal(Path.GetPathRoot(temp.Path), SpeltPath.Whole(Path.GetPathRoot(temp.Path), temp.Path));
+
+        foreach (var (path, directory) in new[] { (null, temp.Path), ("a", null), ("a\0b", temp.Path) })
+        {
+            Assert.Null(SpeltPath.Whole(path, directory));
+        }
+
+        Assert.Equal(temp.Combine("a"), SpeltPath.WholeOrThrow("a", temp.Path));
+        Assert.Throws<IOException>(() => SpeltPath.WholeOrThrow("a\0b", temp.Path));
+        Assert.Throws<IOException>(() => SpeltPath.WholeOrThrow(null, temp.Path));
+    }
+
+    /// <summary>One that is longer than Windows takes any path names nothing there.</summary>
+    [Fact]
+    public void APathThatIsTooLong_NamesNothing()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows bounds how long a path it makes whole can be.");
+
+        using var temp = new TempDirectory();
+
+        Assert.Null(SpeltPath.Whole(new string('a', short.MaxValue + 1), temp.Path));
+    }
+
+    /// <summary>
+    /// What another machine's share or a device is spelt by is told with either separator, and each way Windows takes to
+    /// spell a share is that share. Any other device is what it is called, though a share can be reached through it. A
+    /// drive of this machine, and what is from where it is said, are none of them.
+    /// </summary>
+    [Theory]
+    [InlineData(@"\\machine.invalid\share\a", @"\\machine.invalid\share")]
+    [InlineData("//machine.invalid/share/a", @"\\machine.invalid\share")]
+    [InlineData(@"/\machine.invalid/share\a", @"\\machine.invalid\share")]
+    [InlineData(@"\\?\UNC\machine.invalid\share\a", @"\\machine.invalid\share")]
+    [InlineData(@"\\.\UNC\machine.invalid\share\a", @"\\machine.invalid\share")]
+    [InlineData(@"\??\UNC\machine.invalid\share\a", @"\\machine.invalid\share")]
+    [InlineData("//?/UNC/machine.invalid/share/a", @"\\machine.invalid\share")]
+    [InlineData("/??/UNC/machine.invalid/share/a", @"\\machine.invalid\share")]
+    [InlineData(@"\\?\unc\machine.invalid\share\a", @"\\?\unc\")]
+    [InlineData(@"\\?\Mup\machine.invalid\share\a", @"\\?\Mup\")]
+    [InlineData(@"\??\Mup\machine.invalid\share\a", @"\??\Mup\")]
+    [InlineData(@"\\?\GLOBALROOT\Device\Mup\machine.invalid\share\a", @"\\?\GLOBALROOT\")]
+    [InlineData(@"\\?\C:\a", @"\\?\C:\")]
+    [InlineData(@"\\.\PhysicalDrive0", @"\\.\PhysicalDrive0")]
+    [InlineData(@"C:\a", null)]
+    [InlineData("C:a", null)]
+    [InlineData(@"\a", null)]
+    [InlineData("/a/b", null)]
+    [InlineData(@"a\b", null)]
+    [InlineData("", null)]
+    public void AnotherMachine_OrADevice_IsToldByHowItIsSpelt(string path, string? machine)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows spells another machine in a path.");
+
+        Assert.Equal(machine, SpeltPath.Machine(path));
+    }
+
+    /// <summary>
+    /// A drive letter is this machine's only where its device is a disk's as Windows names one; every other device is
+    /// another machine's - a redirector's of any name, by the share it names where it names one, so a place is the same
+    /// machine's however it is spelt; one that names no share, and a device this tool cannot tell, by what it is called; and a
+    /// letter with no device by its root. What a letter's device is linked to is asked of a lookup that opens nothing; here of
+    /// a double, as no test maps a drive.
+    /// </summary>
+    [Theory]
+    [InlineData(@"Z:\Users\me\notes.txt", @"\Device\LanmanRedirector\;Z:0\machine.invalid\share", @"\\machine.invalid\share")]
+    [InlineData("z:/notes.txt", @"\Device\LanmanRedirector\;Z:0\machine.invalid\share", @"\\machine.invalid\share")]
+    [InlineData("Z:notes.txt", @"\Device\LanmanRedirector\;Z:0\machine.invalid\share", @"\\machine.invalid\share")]
+    [InlineData(@"Z:\a", @"\device\lanmanredirector\;Z:0\machine.invalid\share\folder", @"\\machine.invalid\share")]
+    [InlineData(@"Z:\a", @"\Device\Mup\;Z:0\machine.invalid\share", @"\\machine.invalid\share")]
+    [InlineData(@"Z:\a", @"\Device\Mup\machine.invalid\share", @"\\machine.invalid\share")]
+    [InlineData(@"Z:\a", @"\Device\WebDavRedirector\;Z:0\dav.invalid@SSL\files", @"\\dav.invalid@SSL\files")]
+    [InlineData(@"Z:\a", @"\Device\AnotherVendorsRedirector\machine.invalid\share", @"\\machine.invalid\share")]
+    [InlineData(@"Z:\a", @"\Device\LanmanRedirector\;Z:0", @"\Device\LanmanRedirector\;Z:0")]
+    [InlineData(@"Z:\a", @"\Device\VendorDisk\Volume0", @"\Device\VendorDisk\Volume0")]
+    [InlineData(@"Q:\a", null, @"Q:\")]
+    [InlineData(@"C:\a", @"\Device\HarddiskVolume3", null)]
+    [InlineData(@"C:\a", @"\Device\Harddisk0\DP(1)0-0+2", null)]
+    [InlineData(@"C:\a", @"\Device\CdRom0", null)]
+    [InlineData(@"C:\a", @"\Device\Ramdisk", null)]
+    [InlineData(@"C:\a", @"\Device\Floppy0", null)]
+    public void ADriveLetter_IsAnotherMachines_UnlessItsDeviceIsADisks(string path, string? linked, string? machine)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows links a drive letter to a device.");
+
+        Assert.Equal(machine, SpeltPath.Machine(path, letter => letter.Equals(path[..2], StringComparison.OrdinalIgnoreCase) ? linked : null));
+    }
+
+    /// <summary>
+    /// A letter another letter stands for by <c>subst</c> is judged again by the same rule: a directory of a disk's is the
+    /// disk's, a directory of a mapped drive is that share's, and two that stand for each other are neither's - a device the
+    /// tool cannot tell, by what each is called. No test substitutes a drive: the devices are a double's.
+    /// </summary>
+    [Fact]
+    public void ALetterAnotherStandsForBySubst_IsJudgedAgainByTheSameRule()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows has a letter stand for a directory.");
+
+        var devices = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["C:"] = @"\Device\HarddiskVolume3",
+            ["Z:"] = @"\Device\LanmanRedirector\;Z:0\machine.invalid\share",
+            ["X:"] = @"\??\C:\temp",
+            ["Y:"] = @"\??\Z:\net",
+            ["P:"] = @"\??\Q:\loop",
+            ["Q:"] = @"\??\P:\loop",
+        };
+
+        string? Device(string letter) => devices.GetValueOrDefault(letter);
+
+        Assert.Null(SpeltPath.Machine(@"X:\a", Device));
+        Assert.Equal(@"\\machine.invalid\share", SpeltPath.Machine(@"Y:\a", Device));
+        Assert.Equal(@"\??\Q:\loop", SpeltPath.Machine(@"P:\a", Device));
+        Assert.Equal(@"\??\P:\loop", SpeltPath.Machine(@"Q:\a", Device));
+    }
+
+    /// <summary>
+    /// On Linux the kernel's own file systems are a device's, by their names alone: a path under <c>/proc</c> or <c>/sys</c>
+    /// is another machine's as a device path is, so it is never followed while isolation is held - not to this process's own
+    /// environment, nor to another's. <c>/dev</c> is not: <c>/dev/null</c> is a name work writes in earnest. A name that
+    /// merely starts like one is no device's.
+    /// </summary>
+    [Fact]
+    public void OnLinux_TheKernelFileSystems_AreADevices()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux mounts /proc and /sys; no other system has the names to judge.");
+
+        Assert.Equal("/proc", SpeltPath.Machine("/proc/self/environ"));
+        Assert.Equal("/proc", SpeltPath.Machine("/proc"));
+        Assert.Equal("/proc", SpeltPath.Machine("/proc/1/fd/0"));
+        Assert.Equal("/sys", SpeltPath.Machine("/sys/kernel/vmcoreinfo"));
+        Assert.Null(SpeltPath.Machine("/dev/null"));
+        Assert.Null(SpeltPath.Machine("/procraft/x"));
+        Assert.Null(SpeltPath.Machine("/home/me/a"));
+    }
+
+    /// <summary>
+    /// A path that holds what a short name does is made whole by what it says alone as any other is: from the directory it
+    /// is from, or this process's, whatever characters are in it.
+    /// </summary>
+    [Fact]
+    public void APath_IsMadeWholeByWhatItSays()
+    {
+        using var temp = new TempDirectory();
+
+        Assert.Equal(temp.Combine("b~1", "c"), SpeltPath.ByName("a~1/../b~1/./c", temp.Path));
+        Assert.Equal(temp.Combine("c"), SpeltPath.ByName("a/../c", temp.Path));
+        Assert.Equal(temp.Combine("\u0100~1", "\u0101"), SpeltPath.ByName("\u0100~1/\u0101", temp.Path));
+        Assert.Equal(Path.Combine(Environment.CurrentDirectory, "a~1"), SpeltPath.ByName("a~1"));
+        Assert.Throws<ArgumentException>(() => SpeltPath.ByName("a~1\0", temp.Path));
+    }
+
+    /// <summary>
+    /// A short name is left as it is where a path is made whole by what it says alone, as one is while isolated work is acted
+    /// for: to be told its long name, Windows goes through each link on the way to it.
+    /// </summary>
+    [Fact]
+    public void AShortName_IsLeftAsItIs_WhileIsolated()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows gives what is there a short name.");
+
+        using var temp = new TempDirectory();
+        var programs = Path.GetPathRoot(Environment.SystemDirectory) + "PROGRA~1";
+
+        Assert.SkipWhen(Path.GetFullPath(programs) == programs, "Windows gave its directory of programs no short name here.");
+        Assert.Equal((programs, programs + @"\a"), (SpeltPath.ByName(programs), SpeltPath.ByName("a", programs)));
+        Assert.NotEqual(programs, SpeltPath.Whole(programs, temp.Path));
+
+        using var held = TestIsolation.Hiding();
+
+        Assert.Equal(programs, SpeltPath.Whole(programs, temp.Path));
+    }
+
+    /// <summary>
+    /// A path is in a directory, and is said from it, by what each says alone, in the letter case that paths are compared
+    /// in there: the directory itself is, and one whose name only begins with its name is not.
+    /// </summary>
+    [Fact]
+    public void APathIsInADirectory_AndSaidFromIt_ByWhatEachSays()
+    {
+        using var temp = new TempDirectory();
+        var tree = temp.Combine("tree");
+        var root = Path.GetPathRoot(tree)!;
+
+        foreach (var (path, held, from) in new (string, bool, string[])[]
+        {
+            (tree, true, ["."]),
+            (Path.Combine(tree, "a", "b~1"), true, ["a", "b~1"]),
+            (tree + "s", false, ["..", "trees"]),
+            (temp.Path, false, [".."]),
+            (temp.Combine("other", "a"), false, ["..", "other", "a"]),
+        })
+        {
+            Assert.Equal(held, SpeltPath.Holds(tree, path, StringComparison.Ordinal));
+            Assert.Equal(Path.Combine(from), SpeltPath.Relative(tree, path, StringComparison.Ordinal));
+        }
+
+        Assert.Equal((false, true), (SpeltPath.Holds(tree, temp.Combine("TREE", "a"), StringComparison.Ordinal), SpeltPath.Holds(tree, temp.Combine("TREE", "a"), StringComparison.OrdinalIgnoreCase)));
+        Assert.Equal(Path.Combine("..", "TREE", "a"), SpeltPath.Relative(tree, temp.Combine("TREE", "a"), StringComparison.Ordinal));
+        Assert.Equal("a", SpeltPath.Relative(tree, temp.Combine("TREE", "a"), StringComparison.OrdinalIgnoreCase));
+        Assert.Equal((true, true, false), (SpeltPath.Holds(root, root, StringComparison.Ordinal), SpeltPath.Holds(root, tree, StringComparison.Ordinal), SpeltPath.Holds(tree, root, StringComparison.Ordinal)));
+        Assert.Equal((".", tree[root.Length..]), (SpeltPath.Relative(root, root, StringComparison.Ordinal), SpeltPath.Relative(root, tree, StringComparison.Ordinal)));
+
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var elsewhere in new[] { @"\\machine.invalid\share\a~1", @"Q:\a", @"\\?\C:\a" })
+            {
+                Assert.False(SpeltPath.Holds(@"C:\tree", elsewhere, StringComparison.OrdinalIgnoreCase));
+                Assert.Equal(elsewhere, SpeltPath.Relative(@"C:\tree", elsewhere, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+    }
+
+    /// <summary>
+    /// While isolated work is acted for, one on another machine, or a device, names nothing, unless it is said on that
+    /// machine: by how it is spelt, with either separator.
+    /// </summary>
+    [Theory]
+    [InlineData(@"\\machine.invalid\share\a", @"C:\tree", true)]
+    [InlineData("//machine.invalid/share/a", @"C:\tree", true)]
+    [InlineData(@"\\?\C:\a", @"C:\tree", true)]
+    [InlineData(@"\\?\UNC\machine.invalid\share\a", @"C:\tree", true)]
+    [InlineData(@"\\.\UNC\machine.invalid\share\a", @"C:\tree", true)]
+    [InlineData(@"\??\UNC\machine.invalid\share\a", @"C:\tree", true)]
+    [InlineData("/??/UNC/machine.invalid/share/a", @"C:\tree", true)]
+    [InlineData(@"\\?\Mup\machine.invalid\share\a", @"C:\tree", true)]
+    [InlineData(@"\\?\Mup\machine.invalid\share\a", @"\\machine.invalid\share\tree", true)]
+    [InlineData(@"\\machine.invalid\other\a", @"\\machine.invalid\share\tree", true)]
+    [InlineData("//MACHINE.invalid/share/a", @"\\machine.invalid\share\tree", false)]
+    [InlineData(@"\\?\UNC\machine.invalid\SHARE\a", @"\\machine.invalid\share\tree", false)]
+    [InlineData(@"\??\UNC\machine.invalid\share\a", @"\\?\UNC\machine.invalid\share\tree", false)]
+    [InlineData(@"\\?\unc\machine.invalid\share\a", @"\\machine.invalid\share\tree", true)]
+    [InlineData("a", @"\\machine.invalid\share\tree", false)]
+    [InlineData(@"C:\a", @"\\machine.invalid\share\tree", false)]
+    public void WhileIsolated_OneOnAnotherMachine_NamesNothing(string path, string directory, bool nothing)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows spells another machine in a path.");
+
+        Assert.NotNull(SpeltPath.Whole(path, directory));
+
+        using var held = TestIsolation.Hiding();
+
+        Assert.Equal(nothing, SpeltPath.Whole(path, directory) is null);
+    }
+}
