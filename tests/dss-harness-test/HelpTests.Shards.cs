@@ -154,7 +154,10 @@ public sealed partial class HelpTests
             "a RUN_SERIAL test runs once every other shard's tests have ended, one process at a time.",
             "A ctest entry runs a program, and which tests it holds is that program's to say, asked only where the tests a change reaches are "
                 + "chosen: then each entry whose command a strategy above knows by its own options, as --gtest_filter=... or --test-case=..., and "
-                + "no other strategy by how it starts, lists itself, once for each command, and nothing else of it runs. A shards run lists ctest "
+                + "no other strategy by how it starts, lists itself, once for each command, and nothing else of it runs. Where its filter is one "
+                + "read here - --gtest_filter of whole names, doctest's --test-case, Catch2's one name - its program is listed without it, once "
+                + "for all the entries that start it, and each entry's filter is read of that listing: as the discover functions of GoogleTest, "
+                + "doctest and Catch2 give each test an entry, the listings are as many as the programs. A shards run lists ctest "
                 + "alone. An entry whose command names no such option - the bare program, a script, a program of its own environment - or whose "
                 + "listing fails, is known to none, and then no entry is said to hold a test a change reaches: the leg's tests run whole.",
             "Nothing of the kind is kept for .NET, whose listings do not say which tests may not run beside each other.",

@@ -162,10 +162,20 @@ public sealed record TestListing(IReadOnlyList<TestUnit> Units, params IReadOnly
         = new Dictionary<string, IReadOnlyList<ProgramListing>>(StringComparer.Ordinal);
 }
 
-/// <summary>A test program a unit starts, as the one strategy that knows it listed it, with the unit's own command.</summary>
+/// <summary>
+/// A test program a unit starts, as the one strategy that knows it listed it: with the unit's own command, or without the
+/// filter of its own that strategy reads here (<see cref="IReadsItsFilter"/>), which then says what of it the unit chooses.
+/// </summary>
 /// <param name="Strategy">The strategy whose runner the program is.</param>
-/// <param name="Listing">What it listed of the program.</param>
-public sealed record ProgramListing(ITestShardStrategy Strategy, TestListing Listing);
+/// <param name="Listing">What it listed of the program, one listing for every unit that starts the program alike.</param>
+public sealed record ProgramListing(ITestShardStrategy Strategy, TestListing Listing)
+{
+    /// <summary>
+    /// The names of the units of <see cref="Listing"/> the unit's own filter chooses; <see langword="null"/> where it runs
+    /// every unit listed - its own command is what was listed.
+    /// </summary>
+    public IReadOnlySet<string>? Chosen { get; init; }
+}
 
 /// <summary>A leg's tests, as its whole command would run them in one process: what a strategy splits.</summary>
 public sealed record SplitTests

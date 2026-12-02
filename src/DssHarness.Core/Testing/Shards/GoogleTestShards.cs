@@ -36,7 +36,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// tests each shard is to run.
 /// </para>
 /// </remarks>
-public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions
+public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsItsFilter
 {
     /// <summary>What a run's report is called where the leg's command names none of its own.</summary>
     public const string ReportName = "gtest.xml";
@@ -234,6 +234,38 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions
     }
 
     private static bool IsOwnOption(string argument) => argument.StartsWith(Own, StringComparison.Ordinal);
+
+    /// <inheritdoc/>
+    /// <remarks>Its <c>--gtest_filter=</c>, where no <c>GTEST_FILTER</c> of the environment stands behind it.</remarks>
+    TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        return tests.Variable("GTEST_FILTER") is null && tests.Command.Arguments.Any(IsFilter)
+            ? tests.Command with { Arguments = [.. tests.Command.Arguments.Where(argument => !IsFilter(argument))] }
+            : null;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The last <c>--gtest_filter=</c>, which GoogleTest reads, where it holds a name and no wildcard nor exclusion: its
+    /// names, each a test's whole name, found by one table of the listing's.
+    /// </remarks>
+    Func<SplitTests, IReadOnlySet<string>?> IReadsItsFilter.Chooser(SplitTests program, TestListing listing)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+
+        var names = listing.Units.Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
+
+        return tests => tests.Command.Arguments.LastOrDefault(IsFilter) is { } given
+            && given[(Filter.Length + 1)..] is { Length: > 0 } filter
+            && filter.AsSpan().IndexOfAny("*?-") < 0
+                ? filter.Split(':').Where(names.Contains).ToHashSet(StringComparer.Ordinal)
+                : null;
+    }
+
+    /// <summary>Whether <paramref name="argument"/> gives the filter, as GoogleTest reads it: joined to its value.</summary>
+    private static bool IsFilter(string argument) => argument.StartsWith($"{Filter}=", StringComparison.Ordinal);
 
     /// <summary>Whether a suite or a test of this name is disabled, as GoogleTest's own filter of them reads it.</summary>
     private static bool IsDisabled(string name) => name.StartsWith(Disabled, StringComparison.Ordinal) || name.Contains($"/{Disabled}", StringComparison.Ordinal);

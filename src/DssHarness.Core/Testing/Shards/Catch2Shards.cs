@@ -37,7 +37,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// <c>--shard-index</c>, is never used: nothing would say which tests each shard is to run.
 /// </para>
 /// </remarks>
-public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions
+public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFilter
 {
     /// <summary>What a run's report is called.</summary>
     public const string ReportName = "catch2-shard.xml";
@@ -262,6 +262,69 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions
 
     /// <summary>What every name Catch2 takes for <paramref name="name"/> is alike in.</summary>
     private static string Folded(string name) => name.ToLowerInvariant();
+
+    /// <inheritdoc/>
+    /// <remarks>Its specs, where no file of them stands beside them: Catch2 reads those as ones any of which may match.</remarks>
+    TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var words = Options.Read(tests.Command.Arguments);
+
+        return words.UnclearProblem is null && words.Targets.Count > 0 && !words.Gives(InputFile)
+            ? tests.Command with { Arguments = words.With([], []) }
+            : null;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// One spec that is a name alone (<see cref="Plain"/>), matched as Catch2 matches a name, whatever its case and the
+    /// blanks around it, by one table of the listing's names; several specs, which must all match, or any other spec, are
+    /// not read.
+    /// </remarks>
+    Func<SplitTests, IReadOnlySet<string>?> IReadsItsFilter.Chooser(SplitTests program, TestListing listing)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+
+        var alike = listing.Units.ToLookup(unit => Folded(unit.Name), unit => unit.Name, StringComparer.Ordinal);
+
+        return tests => Options.Read(tests.Command.Arguments).Targets is [var spec] && Plain(spec) is { } name
+            ? alike[Folded(name.Trim(Blanks))].ToHashSet(StringComparer.Ordinal)
+            : null;
+    }
+
+    /// <summary>
+    /// The name <paramref name="spec"/> gives where it is a name alone - no quote, comma or tag of Catch2's, no exclusion
+    /// and no wildcard at either end - each backslash's character taken as it is; null where it is more.
+    /// </summary>
+    /// <param name="spec">A spec as the command gives it.</param>
+    private static string? Plain(string spec)
+    {
+        var name = new StringBuilder(spec.Length);
+
+        for (var at = 0; at < spec.Length; at++)
+        {
+            Work.Step();
+
+            switch (spec[at])
+            {
+                case '\\' when at + 1 < spec.Length:
+                    name.Append(spec[++at]);
+                    break;
+
+                case '"' or ',' or '[' or ']':
+                case '*' when at == 0 || at == spec.Length - 1:
+                case '~' when at == 0:
+                    return null;
+
+                default:
+                    name.Append(spec[at]);
+                    break;
+            }
+        }
+
+        return name.Length == 0 || spec.StartsWith("exclude:", StringComparison.Ordinal) ? null : name.ToString();
+    }
 
     /// <summary><paramref name="name"/> in quotes, what Catch2 reads as its own there escaped.</summary>
     private static string Quoted(string name)

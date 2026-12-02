@@ -218,6 +218,34 @@ public sealed class Catch2ShardsTests : IDisposable
 
     private static TestUnit Unit(string name, params string[] given) => new(name, [.. given.Select(one => new ListedTest(name, one))]);
 
+    /// <summary>
+    /// A ctest entry's own spec is taken off its program, unless a file of specs stands beside it, and read of the program's
+    /// listing where it is a name alone, as Catch2 matches one - whatever its case and the blanks around it, a backslash's
+    /// character as it is; a wildcard, a tag, an exclusion, several names or several specs are not read here.
+    /// </summary>
+    [Theory]
+    [InlineData("units|--reporter|console|cart adds", "Cart adds")]
+    [InlineData("units|--reporter|console|  CART ADDS ", "Cart adds")]
+    [InlineData("units|--reporter|console|sizes\\, of two", "sizes, of two")]
+    [InlineData("units|--reporter|console|cart gone", "")]
+    [InlineData("units|--reporter|console|cart*", null)]
+    [InlineData("units|--reporter|console|[cart]", null)]
+    [InlineData("units|--reporter|console|~cart adds", null)]
+    [InlineData("units|--reporter|console|cart adds,sizes", null)]
+    [InlineData("units|--reporter|console|cart adds|sizes\\, of two", null)]
+    public void An_entrys_own_spec_is_read_of_its_programs_listing(string command, string? chosen)
+    {
+        IReadsItsFilter reads = _strategy;
+        var tests = Tests(command);
+        var program = tests with { Command = reads.Unfiltered(tests)! };
+        var choose = reads.Chooser(program, new TestListing([new TestUnit("Cart adds", []), new TestUnit("sizes, of two", [])]));
+
+        Assert.Equal("units --reporter console", Line(program.Command));
+        Assert.Equal(chosen?.Split('|', StringSplitOptions.RemoveEmptyEntries), choose(tests)?.Order(StringComparer.Ordinal));
+        Assert.Null(reads.Unfiltered(Tests("units|--reporter|console")));
+        Assert.Null(reads.Unfiltered(Tests("units|--reporter|console|--input-file=specs.txt|cart adds")));
+    }
+
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
 
     /// <summary>Where a listing is asked to be written: the file, not the output it is printed to beside it.</summary>

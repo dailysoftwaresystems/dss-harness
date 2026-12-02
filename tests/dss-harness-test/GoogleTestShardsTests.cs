@@ -267,6 +267,31 @@ public sealed class GoogleTestShardsTests : IDisposable
 
     private static TestUnit Unit(string name) => new(name, [new ListedTest(name, name)]);
 
+    /// <summary>
+    /// A ctest entry's own <c>--gtest_filter=</c> is taken off its program, unless <c>GTEST_FILTER</c> stands behind it, and
+    /// read of the program's listing: its names, each a test's whole name, where it holds no wildcard nor exclusion; any other
+    /// filter, and one given no value, is not read here.
+    /// </summary>
+    [Theory]
+    [InlineData("units|--gtest_filter=Cart.Adds", "Cart.Adds")]
+    [InlineData("units|--gtest_filter=Cart.Removes|--gtest_filter=Cart.Adds:Inst/Shop.Sells/0", "Cart.Adds Inst/Shop.Sells/0")]
+    [InlineData("units|--gtest_filter=Cart.Gone", "")]
+    [InlineData("units|--gtest_filter=Cart.*", null)]
+    [InlineData("units|--gtest_filter=-Cart.Adds", null)]
+    [InlineData("units|--gtest_filter=", null)]
+    public void An_entrys_own_filter_is_read_of_its_programs_listing(string command, string? chosen)
+    {
+        IReadsItsFilter reads = _strategy;
+        var tests = Tests(command);
+        var program = tests with { Command = reads.Unfiltered(tests)! };
+        var choose = reads.Chooser(program, new TestListing([new TestUnit("Cart.Adds", []), new TestUnit("Cart.Removes", []), new TestUnit("Inst/Shop.Sells/0", [])]));
+
+        Assert.Equal("units", Line(program.Command));
+        Assert.Equal(chosen?.Split(' ', StringSplitOptions.RemoveEmptyEntries), choose(tests)?.Order(StringComparer.Ordinal));
+        Assert.Null(reads.Unfiltered(Tests("units|--gtest_color=no")));
+        Assert.Null(reads.Unfiltered(tests with { Variable = name => name == "GTEST_FILTER" ? "Cart.*" : null }));
+    }
+
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
 
     /// <summary>A list, as XML, of a suite and its tests.</summary>

@@ -46,7 +46,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// shard's console holds only what its tests print. A run that chooses nothing ends as one that passed.
 /// </para>
 /// </remarks>
-public sealed class DoctestShards : ITestShardStrategy, IOwnOptions
+public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFilter
 {
     /// <summary>What a run's report is called where the leg's command names none of its own.</summary>
     public const string ReportName = "doctest-report.xml";
@@ -199,6 +199,87 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions
 
     /// <inheritdoc/>
     bool IOwnOptions.IsOwn(string argument) => IsOwnOption(argument);
+
+    /// <inheritdoc/>
+    /// <remarks>Its <c>--test-case=</c>, in any of its spellings; its other filters stay, and the listing applies them.</remarks>
+    TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var words = Options.Read(tests.Command.Arguments);
+
+        return words.UnclearProblem is null && words.Gives(Filter) ? tests.Command with { Arguments = words.With([], null, Filter) } : null;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The last <c>--test-case=</c>, which doctest reads, its names apart at each comma no backslash escapes. Each is read as
+    /// doctest reads a filter, in one table of the listing's names read so (<see cref="Spelled"/>): one with no wildcard
+    /// chooses the names read alike with it, and one with a wildcard that is a listed name no other can match
+    /// (<see cref="Spelled.Alone"/>) those too; any other wildcard may choose more, and is not read.
+    /// </remarks>
+    Func<SplitTests, IReadOnlySet<string>?> IReadsItsFilter.Chooser(SplitTests program, TestListing listing)
+    {
+        ArgumentNullException.ThrowIfNull(program);
+        ArgumentNullException.ThrowIfNull(listing);
+
+        var caseSensitive = Options.Read(program.Command.Arguments).Gives(CaseSensitive);
+        var spelled = new Spelled([.. listing.Units.Select(unit => unit.Name)], caseSensitive);
+
+        return tests =>
+        {
+            // A filter given no value is none: doctest reads it as not given, and runs every test.
+            if (Options.Read(tests.Command.Arguments).Values(Filter).LastOrDefault() is not { Length: > 0 } filter)
+            {
+                return null;
+            }
+
+            var chosen = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var pattern in Patterns(filter))
+            {
+                var key = Read(pattern, caseSensitive);
+                var wild = key.AsSpan().IndexOfAny('*', '?') >= 0;
+
+                if (wild && !(spelled.Keys.Contains(key) && spelled.Alone(key)))
+                {
+                    return null;
+                }
+
+                chosen.UnionWith(spelled.Keys[key]);
+            }
+
+            return chosen;
+        };
+    }
+
+    /// <summary>The names a test-case filter gives, apart at each comma no backslash escapes, a backslash before a comma or a backslash taken off (<c>parseCommaSepArgs</c>).</summary>
+    /// <param name="filter">The filter's value.</param>
+    private static IEnumerable<string> Patterns(string filter)
+    {
+        var pattern = new StringBuilder();
+
+        for (var at = 0; at < filter.Length; at++)
+        {
+            Work.Step();
+
+            if (filter[at] == '\\' && at + 1 < filter.Length && Special.Contains(filter[at + 1], StringComparison.Ordinal))
+            {
+                pattern.Append(filter[++at]);
+            }
+            else if (filter[at] == ',')
+            {
+                yield return pattern.ToString();
+                pattern.Clear();
+            }
+            else
+            {
+                pattern.Append(filter[at]);
+            }
+        }
+
+        yield return pattern.ToString();
+    }
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

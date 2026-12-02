@@ -324,10 +324,14 @@ public static partial class HelpTopics
         builder.AppendLine("asked only where the tests a change reaches are chosen: then each entry whose command");
         builder.AppendLine("a strategy above knows by its own options, as --gtest_filter=... or --test-case=...,");
         builder.AppendLine("and no other strategy by how it starts, lists itself, once for each command, and");
-        builder.AppendLine("nothing else of it runs. A shards run lists ctest alone. An entry whose command names");
-        builder.AppendLine("no such option - the bare program, a script, a program of its own environment - or");
-        builder.AppendLine("whose listing fails, is known to none, and then no entry is said to hold a test a");
-        builder.AppendLine("change reaches: the leg's tests run whole.");
+        builder.AppendLine("nothing else of it runs. Where its filter is one read here - --gtest_filter of whole");
+        builder.AppendLine("names, doctest's --test-case, Catch2's one name - its program is listed without it,");
+        builder.AppendLine("once for all the entries that start it, and each entry's filter is read of that");
+        builder.AppendLine("listing: as the discover functions of GoogleTest, doctest and Catch2 give each test");
+        builder.AppendLine("an entry, the listings are as many as the programs. A shards run lists ctest alone.");
+        builder.AppendLine("An entry whose command names no such option - the bare program, a script, a program");
+        builder.AppendLine("of its own environment - or whose listing fails, is known to none, and then no entry");
+        builder.AppendLine("is said to hold a test a change reaches: the leg's tests run whole.");
         builder.AppendLine();
         builder.AppendLine("Nothing of the kind is kept for .NET, whose listings do not say which tests may not");
         builder.AppendLine("run beside each other. Classes of one xUnit collection, or of one that disables");

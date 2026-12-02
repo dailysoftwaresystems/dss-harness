@@ -12122,7 +12122,13 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   (`SplitTests.ForSelection`): a listing to deal the tests starts ctest alone, as it did before any entry was asked. For
   the selection, each entry whose command one other strategy knows by its own options, and no strategy by how it starts
   (`OwnProgram`), is listed by that strategy, once for each command and directory, and holds a test where that
-  strategy's `Holding` says so; a program several entries start alike is asked that once. An entry whose command names
+  strategy's `Holding` says so; a program several entries start alike is asked that once. Where that strategy reads the
+  entry's own filter here (`IReadsItsFilter`: GoogleTest's `--gtest_filter` of whole names, doctest's `--test-case` as
+  doctest reads it, Catch2's one spec that is a name alone) - what `gtest_discover_tests`, `doctest_discover_tests` and
+  `catch_discover_tests` give each entry - the program is listed with that filter taken off, once for all its entries,
+  and each entry holds what its filter chooses of that listing (`ProgramListing.Chosen`): the listings are as many as
+  the programs, not the entries, and each entry is read in steps linear in its filter. A filter not read so - a wildcard
+  that may choose more than one name - has its entry listed by its own command. An entry whose command names
   no framework's option - the bare program `add_test` usually declares - may hold any test, and asking it another
   framework's listing option would run it (doctest runs its tests given an option it does not know), so it is known to
   none, as is one whose listing failed in any way: then no entry is said to hold any test, and the leg runs whole. Which

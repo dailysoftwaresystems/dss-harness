@@ -51,3 +51,29 @@ internal interface IOwnOptions
     /// <param name="argument">An argument of the command, or its filter option.</param>
     bool IsOwn(string argument);
 }
+
+/// <summary>
+/// A strategy whose program's own filter is read here: a ctest entry that starts its program with a filter of its own - as
+/// <c>gtest_discover_tests</c>, <c>doctest_discover_tests</c> and <c>catch_discover_tests</c> add one for each test - is
+/// listed as the program it starts, once for every entry that starts it so, and its filter is read of that listing, so the
+/// listings are as many as the programs and not as the entries.
+/// </summary>
+internal interface IReadsItsFilter
+{
+    /// <summary>
+    /// The command of <paramref name="tests"/> without what of it chooses among its program's tests; null where it holds
+    /// nothing of that, or holds what is not read here.
+    /// </summary>
+    /// <param name="tests">An entry's tests, as its own command runs them.</param>
+    TestCommand? Unfiltered(SplitTests tests);
+
+    /// <summary>
+    /// What a command that starts the program <paramref name="listing"/> lists chooses of it, by its units' names: made once
+    /// for the listing, in steps linear in its names, and asked of each such command in steps linear in its filter; null
+    /// where that filter cannot be read here - a wildcard that may choose more than one name - so it is listed by its own
+    /// command.
+    /// </summary>
+    /// <param name="program">The program's tests, its command unfiltered (<see cref="Unfiltered"/>).</param>
+    /// <param name="listing">What the program listed.</param>
+    Func<SplitTests, IReadOnlySet<string>?> Chooser(SplitTests program, TestListing listing);
+}

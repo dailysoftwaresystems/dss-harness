@@ -214,6 +214,31 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
                 .Select(run => Line(run.Command).Replace(run.Report!, "{report}", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// A ctest entry's own test-case filter is taken off its program, its other filters kept, and read of the program's
+    /// listing as doctest reads a filter: its names apart at each comma no backslash escapes, each choosing the names read
+    /// alike with it; a wildcard that is a listed name no other can match chooses it, and any other wildcard, or a filter
+    /// given no value, is not read here.
+    /// </summary>
+    [Theory]
+    [InlineData("units|--test-case=adds", "Adds|adds")]
+    [InlineData("units|--test-case=fails|-tc=with a\\, comma and \\\\ backslash,fails", "fails|with a, comma and \\ backslash")]
+    [InlineData("units|--test-case=with * stars? and", "with * stars? and")]
+    [InlineData("units|--test-case=gone", "")]
+    [InlineData("units|--test-case=in*", null)]
+    [InlineData("units|--test-case=", null)]
+    public void An_entrys_own_filter_is_read_of_its_programs_listing(string command, string? chosen)
+    {
+        IReadsItsFilter reads = _strategy;
+        var tests = Tests($"{command}|--test-suite=*");
+        var program = tests with { Command = reads.Unfiltered(tests)! };
+        var choose = reads.Chooser(program, new TestListing([.. Names.Select(name => new TestUnit(name, []))]));
+
+        Assert.Equal("units --test-suite=*", Line(program.Command));
+        Assert.Equal(chosen?.Split('|', StringSplitOptions.RemoveEmptyEntries), choose(tests)?.Order(StringComparer.Ordinal));
+        Assert.Null(reads.Unfiltered(Tests("units|--no-skip")));
+    }
+
     /// <summary>A listing that names no test case, or that doctest does not write, is refused and no test is read as none.</summary>
     [Fact]
     public async Task A_listing_doctest_does_not_write_is_refused()
