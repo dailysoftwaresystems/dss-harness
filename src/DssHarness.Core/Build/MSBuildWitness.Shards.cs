@@ -193,14 +193,14 @@ internal sealed partial class MSBuildWitness
     /// process started into a record that runs tests (<see cref="BeginTests(IReadOnlyList{string}, Nullable{ReportsAtOnce}, TestReports)"/>,
     /// with where it has them write their reports): each application of Microsoft.Testing.Platform a project of the record
     /// said it was about to run, with what each property that hands it its arguments gave it - read as
-    /// <see cref="ArgumentsLeavingOut"/> reads them: its words, a response file one names, the options a configuration file
-    /// one names turns on, of what they held then. A property the process's own arguments give, and that the project left
-    /// as they gave it, is left out where <paramref name="argumentsJudged"/>: what they give was held to the rule before the
-    /// tests started (<see cref="DotnetTest.OneReportFile"/>). None where what MSBuild said cannot be read, which what the
-    /// leg's tests are judged by says (<see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>).
+    /// <see cref="ArgumentsLeavingOut"/> reads them: its words, each value of where a report goes as the digest the targets
+    /// file made of it (<see cref="ReportDigest"/>), a response file one names, the options a configuration file one names
+    /// turns on, of what they held then - and this witness's key and directory, which those digests are asked by. Every
+    /// property, whoever gave it: what a process's own arguments give was judged before it started only of what they say,
+    /// and what is said twice is said once (<see cref="DotnetTest.OneReportFileHanded"/>). None where what MSBuild said
+    /// cannot be read, which what the leg's tests are judged by says (<see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>).
     /// </summary>
-    /// <param name="argumentsJudged">Whether what the processes' own arguments give was judged before they started.</param>
-    public IReadOnlyList<IReadOnlyList<HandedApplication>> ReportsHanded(bool argumentsJudged)
+    public IReadOnlyList<IReadOnlyList<HandedApplication>> ReportsHanded()
     {
         List<Started> started;
 
@@ -235,10 +235,10 @@ internal sealed partial class MSBuildWitness
                             said.Base.Length > 0 ? said.Base : Path.GetDirectoryName(said.Project)!,
                             [
                                 .. PlatformArgumentProperties
-                                    .Where(property => !argumentsJudged || said.Sets.Contains(property, StringComparer.Ordinal) || !CanGive(begun.Arguments, property))
                                     .Select(property => ($"the {property} of '{said.Project}'", ArgumentsLeavingOut(said, property, ArgumentsOf(said, property), comparison).Asked))
                                     .Where(handed => handed.Asked.Count > 0),
-                            ])),
+                            ],
+                            new ReportDigests(_key, _directory))),
                     ]);
                 }
             }

@@ -545,6 +545,39 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
+    /// A listing asks for no report a response file holds either, read as what reads it reads it: dotnet test's own before
+    /// --, by its lines, and each application's after it, by its words - that file given as the words it holds but those,
+    /// and one that holds none as it is named; and a response file after a report's option is never taken for its value.
+    /// </summary>
+    [Fact]
+    public async Task A_listing_asks_for_no_report_a_response_file_holds()
+    {
+        File.WriteAllText(Path.Combine(_temp.Path, "own.rsp"), "--no-build
+--
+-Report-Trx
+--filter-not-class
+Y
+");
+        File.WriteAllText(Path.Combine(_temp.Path, "app.rsp"), "--report-xunit-trx --filter-not-class X
+");
+        File.WriteAllText(Path.Combine(_temp.Path, "plain.rsp"), "--filter-not-namespace Z
+");
+
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
+        var tests = PlatformTests(answers, ["@own.rsp", "@app.rsp", "--report-trx", "@plain.rsp"]);
+        var listing = (await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken))!;
+
+        // dotnet test's listing: each file read as it reads it; the application's, of what dotnet test hands it on.
+        Assert.Equal(
+            ["test", "--no-build", "--list-tests", "--", "--filter-not-class", "Y", "--filter-not-class", "X", "@plain.rsp"],
+            answers.Asked[0].Arguments.SkipWhile(argument => argument != "test"));
+        Assert.Equal(
+            ["--filter-not-class", "Y", "--filter-not-class", "X", "--filter-not-namespace", "Z", "--list-tests", "json"],
+            answers.Asked[1].Arguments.Skip(1));
+        Assert.Equal(["--filter-uid"], listing.About);
+    }
+
+    /// <summary>
     /// A report's one name over several applications is refused whatever spelling of its option the platform reads, and
     /// wherever each application reads it: a word of a line of a response file after the command's --.
     /// </summary>

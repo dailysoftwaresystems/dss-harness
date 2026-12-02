@@ -62,7 +62,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var listing = DotnetTest.Added(TestApplications.Listing(tests.Command.Arguments), tests.Files, tests.Start, DotnetTest.ListTests);
+        var listing = DotnetTest.Added(TestApplications.Listing(tests.Command.Arguments, tests.Files, tests.Start, own: true), tests.Files, tests.Start, DotnetTest.ListTests);
         var answer = await tests.Ask(DotnetOptions.InEnglish(tests.Command with { Arguments = listing }), cancellationToken).ConfigureAwait(false);
         var applications = LineEnds.Lines(answer.Output)
             .Select(line => ApplicationLine.Match(line))

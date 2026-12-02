@@ -299,9 +299,12 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             $"is held to the same rule after the tests ran (`{nameof(DotnetTest)}.{nameof(DotnetTest.OneReportFileHanded)}`, over "
-                + $"`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.ReportsHanded)}`): the targets file says where a report is written as "
-                + "it is, never as `_` - `--results-directory`, and an option that begins `--report-` and ends `-filename` "
-                + $"(`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.KeptValues)}`) - and the harness alone judges it.",
+                + $"`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.ReportsHanded)}`): the targets file never says the value of "
+                + "`--results-directory`, nor of an option that begins `--report-` and ends `-filename` "
+                + $"(`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.KeptValues)}`), as a value may be a secret, but a digest of the "
+                + $"path it names, keyed by a key of the witness's own that no file holds (`{nameof(ReportDigest)}`, the variable "
+                + $"`{MSBuildWitness.DigestKey}`), and the harness alone judges it, by asking whether each file the leg's results read "
+                + "is the one a digest was made of.",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
         Assert.Contains(

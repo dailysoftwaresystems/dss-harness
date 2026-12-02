@@ -421,13 +421,20 @@ public sealed class TestService(
         // What each shard's strategy reads of the reports in its own results directory, below the leg's: none in a run whole.
         string? shardReports = null;
 
+        // How names compare in the leg's results directory, asked once of the file system it is, or will be, made on: before
+        // a run whole it is not made yet.
+        var resultsNames = PathCase.Nearest(_fileSystem, paths.ResultsDirectory!);
+
         // Whether the leg's results are read from a file, whole: what its results name, and in shards each report a shard's
         // strategy reads below the leg's results directory.
         bool Reads(string file)
-            => DeclaredFiles.Names(_fileSystem, invocation.Results ?? [], paths, paths.ResultsDirectory!, file, "test.results")
+            => DeclaredFiles.Names(resultsNames, invocation.Results ?? [], paths, paths.ResultsDirectory!, file, "test.results")
                 || (shardReports is { } reports
-                    && PathContainment.IsInsideOrSame(paths.ResultsDirectory!, file, PathCase.ComparisonOf(PathCase.In(_fileSystem, paths.ResultsDirectory!)))
+                    && PathContainment.IsInsideOrSame(paths.ResultsDirectory!, file, PathCase.ComparisonOf(resultsNames))
                     && FileSystemName.MatchesSimpleExpression(reports, Path.GetFileName(file)));
+
+        // Each report file a note before the run named, which is not said again after it.
+        IReadOnlyList<string> noted = [];
 
         if (sharded is null)
         {
@@ -435,16 +442,18 @@ public sealed class TestService(
 
             // A report each application would write over the one before it: refused where the results are read from it, said
             // on the leg's line where nothing of the harness reads it.
-            if (DotnetTest.OneReportFile(
-                    command,
-                    invocation,
-                    _fileSystem,
-                    working,
-                    request.TreeRoot,
-                    applications,
-                    Variables(request.HostEnvironment),
-                    Reads,
-                    HarnessExit.CommandFailed) is { } writtenOver)
+            (var writtenOver, noted) = DotnetTest.OneReportFile(
+                command,
+                invocation,
+                _fileSystem,
+                working,
+                request.TreeRoot,
+                applications,
+                Variables(request.HostEnvironment),
+                Reads,
+                HarnessExit.CommandFailed);
+
+            if (writtenOver is not null)
             {
                 _output.Warn(CommandName, $"{request.Leg}: {writtenOver}");
             }
@@ -593,10 +602,19 @@ public sealed class TestService(
         // started, held to the rule a file the leg's args name is: where the leg's results are read from that file, why its
         // tests prove nothing, naming each project, the property and the file; said on its line where they are not. What the
         // leg's own args give a run whole was held to it before the run started.
-        var (overwritten, leftThere) = DotnetTest.OneReportFileHanded(
-            witness?.ReportsHanded(argumentsJudged: sharded is null) ?? [],
-            Reads,
-            PathCase.In(_fileSystem, request.BuildDirectory));
+        var (overwritten, leftThere) = witness is null
+            ? default((string?, string?))
+            : DotnetTest.OneReportFileHanded(witness.ReportsHanded(), Reads, ResultsRead(), noted, PathCase.In(_fileSystem, request.BuildDirectory));
+
+        // Each file the leg's results read after the run, whole: what its results name, and in shards each report a shard's
+        // strategy reads below the leg's results directory - each asked whether a digest the witness holds was made of it.
+        IReadOnlyList<string> ResultsRead()
+        {
+            IReadOnlyList<string> declared = [.. invocation.Results ?? [], .. shardReports is { } reports ? [$"**/{reports}"] : Array.Empty<string>()];
+
+            return [.. DeclaredFiles.Find(_fileSystem, declared, paths, paths.ResultsDirectory!, paths.ResultsDirectory!, "test.results").Files
+                .Select(file => Path.GetFullPath(file, paths.ResultsDirectory!))];
+        }
 
         if (leftThere is not null)
         {

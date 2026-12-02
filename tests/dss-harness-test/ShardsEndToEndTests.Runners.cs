@@ -77,16 +77,20 @@ public sealed partial class ShardsEndToEndTests
             InstalledAsync,
             (harness, _) => Node(harness, "vitest/vitest.mjs", "run", "--reporter=default", "--reporter=json", "--outputFile.json={resultsDir}/vitest.json"));
 
-    /// <summary>Playwright runs, in four shards, every file of each project of its whole run, and a project another needs in each shard that needs it.</summary>
+    /// <summary>
+    /// Playwright runs, in four shards, every file of each project of its whole run, and a project another needs in each shard
+    /// that needs it, keeping its transform cache in the test's own (<see cref="ToolCaches.Playwright"/>).
+    /// </summary>
     [Fact]
     public Task PlaywrightsShards_AreItsRunThatWasNotSplit()
         => AreTheWholeRunAsync(
             ShardProjects.Playwright,
             "playwright-shard.json",
             InstalledAsync,
-            (harness, _) => Node(harness, "@playwright/test/cli.js", "test"),
+            (harness, caches) => Node(harness, new() { [ToolCaches.PlaywrightVariable] = caches.Playwright }, "@playwright/test/cli.js", "test"),
             whole: "whole.json",
-            again: ShardProjects.NeededByOthers);
+            again: ShardProjects.NeededByOthers,
+            keeps: caches => caches.Playwright);
 
     /// <summary><c>dart test</c> runs, in four shards, every file of its whole run but one that is another platform's, which neither runs.</summary>
     [Fact]
@@ -304,21 +308,28 @@ public sealed partial class ShardsEndToEndTests
     private static string PhpUnit(HarnessFactory harness) => Found(harness, "phpunit.phar", "phpunit");
 
     /// <summary>A project's runner, started by Node.js from its packages.</summary>
-    private static TestInvocation Node(HarnessFactory harness, string module, params string[] arguments)
-        => new() { Runner = Found(harness, "node"), Args = [$"node_modules/{module}", .. arguments], SuccessPattern = "passed" };
+    private static TestInvocation Node(HarnessFactory harness, string module, params string[] arguments) => Node(harness, null, module, arguments);
+
+    /// <summary>A project's runner, started by Node.js from its packages, with <paramref name="env"/> in its process's environment.</summary>
+    private static TestInvocation Node(HarnessFactory harness, Dictionary<string, string>? env, string module, params string[] arguments)
+        => new() { Runner = Found(harness, "node"), Args = [$"node_modules/{module}", .. arguments], Env = env, SuccessPattern = "passed" };
 
     /// <summary>No cache of the test's own: what a program is started with where it writes into none.</summary>
     private static readonly IReadOnlyDictionary<string, string?> NoCache = new Dictionary<string, string?>();
 
     /// <summary>
     /// Installs the packages of a project for Node.js (<see cref="NpmInstall"/>), through npm's cache of the test's own,
-    /// made of the one the machine's user's npm reads (<see cref="ToolCaches.Npm"/>).
+    /// made of the one the machine's user's npm reads (<see cref="ToolCaches.Npm"/>) - which npm, started as the install is,
+    /// says it reads, so the user's own is never the one it writes.
     /// </summary>
     private static async Task InstalledAsync(HarnessFactory harness, TempDirectory temp, ToolCaches caches)
     {
         var npm = Found(harness, OperatingSystem.IsWindows() ? "npm.cmd" : "npm");
+        var own = caches.Npm(await ToolCaches.NpmCacheAsync(harness.ProcessRunner, npm, temp.Path));
 
-        await RanAsync(harness, temp, caches.Npm(await ToolCaches.UserNpmAsync(harness.ProcessRunner, npm, temp.Path)), npm, [.. NpmInstall]);
+        Assert.Equal(Path.GetFullPath(caches.NpmCache), await ToolCaches.NpmCacheAsync(harness.ProcessRunner, npm, temp.Path, own) is { } read ? Path.GetFullPath(read) : null);
+
+        await RanAsync(harness, temp, own, npm, [.. NpmInstall]);
     }
 
     /// <summary>
@@ -368,7 +379,6 @@ public sealed partial class ShardsEndToEndTests
                 Arguments = arguments,
                 WorkingDirectory = temp.Path,
                 Environment = environment,
-                Timeout = TimeSpan.FromMinutes(5),
             },
             TestContext.Current.CancellationToken);
 

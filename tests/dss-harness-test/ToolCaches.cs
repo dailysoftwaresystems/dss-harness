@@ -46,6 +46,16 @@ internal sealed class ToolCaches(string root)
     public string Jest => Path.Combine(root, "jest");
 
     /// <summary>
+    /// The variable Playwright's test runner reads the directory of its transform cache from: each test file it compiles,
+    /// kept between its runs, which it otherwise keeps in the machine's temporary directory (its <c>compilationCache</c>,
+    /// read of 1.56.0's).
+    /// </summary>
+    public const string PlaywrightVariable = "PWTEST_CACHE_DIR";
+
+    /// <summary>Playwright's transform cache of the test's own (<see cref="PlaywrightVariable"/>).</summary>
+    public string Playwright => Path.Combine(root, "playwright");
+
+    /// <summary>
     /// The pub cache <paramref name="program"/> reads where nothing names it one: the one this process's
     /// <see cref="PubVariable"/> names; else, for a program of a Flutter installation - flutter, or the dart beside it -
     /// Flutter's own, where it has one, which its scripts name to every program they start (its <c>shared</c> script,
@@ -74,13 +84,16 @@ internal sealed class ToolCaches(string root)
     }
 
     /// <summary>
-    /// The npm cache the machine's user's npm reads, as npm itself says it - its variables and its configuration files
-    /// read - told to write no log of it and to look for no newer npm; null where it could not say.
+    /// The npm cache npm reads, started with <paramref name="environment"/> over this process's, as npm itself says it - its
+    /// variables and its configuration files read - told to write no log of it and to look for no newer npm; null where it
+    /// could not say. With none, the machine user's; with the test's own (<see cref="Npm"/>), the one it is told. It is given
+    /// no time to say it in: a slow npm is waited for, as the run of the tests is.
     /// </summary>
     /// <param name="runner">What starts npm.</param>
     /// <param name="npm">npm, whole, as it was found.</param>
     /// <param name="start">Where it is started.</param>
-    public static async Task<string?> UserNpmAsync(IProcessRunner runner, string npm, string start)
+    /// <param name="environment">What it is started with over this process's environment; none for the user's.</param>
+    public static async Task<string?> NpmCacheAsync(IProcessRunner runner, string npm, string start, IReadOnlyDictionary<string, string?>? environment = null)
     {
         ArgumentNullException.ThrowIfNull(runner);
 
@@ -90,7 +103,7 @@ internal sealed class ToolCaches(string root)
                 FileName = npm,
                 Arguments = ["config", "get", "cache", "--no-update-notifier", "--logs-max=0"],
                 WorkingDirectory = start,
-                Timeout = TimeSpan.FromMinutes(1),
+                Environment = environment ?? new Dictionary<string, string?>(),
             },
             TestContext.Current.CancellationToken);
 
@@ -144,7 +157,7 @@ internal sealed class ToolCaches(string root)
     /// file the user's holds a link to the user's (<see cref="TestLinks.FileLink"/>), its index a copy, which npm adds to as
     /// it reads; nothing else, so what npm writes - a content file new to it, its temporary files - lands in the test's own.
     /// </summary>
-    /// <param name="user">The user's npm cache (<see cref="UserNpmAsync"/>); none where <see langword="null"/>.</param>
+    /// <param name="user">The user's npm cache (<see cref="NpmCacheAsync"/>); none where <see langword="null"/>.</param>
     public IReadOnlyDictionary<string, string?> Npm(string? user)
     {
         var own = Directory.CreateDirectory(NpmCache).FullName;

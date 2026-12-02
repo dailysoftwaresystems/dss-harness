@@ -596,7 +596,8 @@ internal sealed partial class MSBuildWitness
                 // Each argument as the application reads it, with the file it is in.
                 asked.Add(new AskedArgument(argument, heldIn, Own: false));
 
-                if (!IsOption(argument))
+                // The option's name as the platform reads one: the one reader of it.
+                if (DotnetTest.OptionName(argument) is not { } name)
                 {
                     // What the application makes of a value no option is given is not known.
                     if (!arguing)
@@ -608,8 +609,7 @@ internal sealed partial class MSBuildWitness
                 }
 
                 var named = argument.TrimStart('-');
-                var at = named.IndexOfAny(['=', ':']);
-                var name = at < 0 ? named : named[..at];
+                var at = name.Length < named.Length ? name.Length : -1;
 
                 if (Named(name, TestingPlatformConfiguration.Option.TrimStart('-')) || Named(name, SettingsOptionName))
                 {

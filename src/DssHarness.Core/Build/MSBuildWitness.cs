@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
@@ -97,6 +98,20 @@ internal sealed partial class MSBuildWitness
     internal const string RefusesReports = "DssHarnessRefusesXunitReports";
 
     /// <summary>
+    /// The variable that gives the targets file the key it makes each digest of where a report is written with
+    /// (<see cref="ReportDigest"/>): one of this witness's own, given to each process it is told of and held in no file, so a
+    /// digest in a record says nothing of a value to anyone who has not the key.
+    /// </summary>
+    internal const string DigestKey = "DssHarnessDigestKey";
+
+    /// <summary>
+    /// The first MSBuild whose <c>StableStringHash</c> takes the algorithm the digests are made by; an older one says such a
+    /// value as <c>_</c>, as every other, which is then not known (read of MSBuild's property functions, not measured on one
+    /// older than 18.0).
+    /// </summary>
+    internal const string DigestsSince = "17.10";
+
+    /// <summary>
     /// What the targets file matches in the value of each property that hands a test application its arguments, for an option
     /// of xUnit v3's own reports among them: one that starts the value, or follows white space or a quote, as each word of
     /// the command line the application is started with does - by one dash or two, never three, and in any case, as the
@@ -106,11 +121,12 @@ internal sealed partial class MSBuildWitness
     internal const string XunitAsked = @"(?i)(?:^|[\s\x22])--?" + DotnetTest.XunitReportsName;
 
     /// <summary>
-    /// The options of a test application whose values the targets file says as they are, never as <c>_</c>, as a pattern of
-    /// their names without their dashes: where its reports are written - its results directory, and the one file each report
-    /// that names one is written to, an option that begins <c>report-</c> and ends <c>-filename</c> as
-    /// <see cref="DotnetTest.OneFileReports"/> reads one - which the harness alone judges, after the tests ran
-    /// (<see cref="ReportsHanded"/>). No character of the names it is made of is one a pattern reads as its own.
+    /// The options of a test application whose values the targets file says as a digest of where they put a report
+    /// (<see cref="ReportDigest"/>), never as they are and never as <c>_</c>, as a pattern of their names without their
+    /// dashes: its results directory, and the one file each report that names one is written to, an option that begins
+    /// <c>report-</c> and ends <c>-filename</c> as <see cref="DotnetTest.OneFileReports"/> reads one - which the harness
+    /// alone judges, after the tests ran, by the files it knows (<see cref="ReportsHanded"/>). No character of the names it
+    /// is made of is one a pattern reads as its own.
     /// </summary>
     internal const string KeptValues =
         Testing.Shards.DotnetOptions.ResultsDirectoryName + "|" + DotnetTest.ReportOptionsName + @"(?:[^\s=:]*-)?" + DotnetTest.ReportFileEnd;
@@ -373,6 +389,42 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessReports Condition="'$(_DssHarnessStarted)' == 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(StartArguments)', '$(_DssHarnessXunitAsked)'))">$(_DssHarnessReports) StartArguments</_DssHarnessReports>
               <_DssHarnessReports Condition="'$(_DssHarnessStarted)' == 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(_DssHarnessArguments)', '$(_DssHarnessXunitAsked)'))">$(_DssHarnessReports) RunArguments</_DssHarnessReports>
               <_DssHarnessReports>$(_DssHarnessReports.Trim())</_DssHarnessReports>
+              <_DssHarnessKept>(?i)^--?(?!-)(?:{KeptValues})[=:]</_DssHarnessKept>
+              <_DssHarnessResultsOption>(?i)^--?{Testing.Shards.DotnetOptions.ResultsDirectoryName}[=:]$</_DssHarnessResultsOption>
+              <_DssHarnessDigests>false</_DssHarnessDigests>
+              <_DssHarnessDigests Condition="'$({DigestKey})' != '' and $([MSBuild]::VersionGreaterThanOrEquals('$(MSBuildVersion)', '{DigestsSince}'))">true</_DssHarnessDigests>
+            </PropertyGroup>
+            <ItemGroup>
+              <_DssHarnessWord Remove="@(_DssHarnessWord)" />
+              <_DssHarnessWord Include="$(_DssHarnessOptions.Replace(' ', ';'))" Of="options" Condition="'$(_DssHarnessOptions)' != '!'" />
+              <_DssHarnessWord Include="$(_DssHarnessStarts.Replace(' ', ';'))" Of="starts" Condition="'$(_DssHarnessStarts)' != '!'" />
+              <_DssHarnessWord Include="$(_DssHarnessRunsWith.Replace(' ', ';'))" Of="runs" Condition="'$(_DssHarnessRunsWith)' != '!'" />
+              <_DssHarnessWord Include="$(_DssHarnessCliOptions.Replace(' ', ';'))" Of="cli" Condition="'$(_DssHarnessCliOptions)' != '!'" />
+              <_DssHarnessWord>
+                <Said>%(Identity)</Said>
+              </_DssHarnessWord>
+              <_DssHarnessWord Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Identity)', '$(_DssHarnessKept)'))">
+                <Option>$([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^([^=:]*[=:]).*$', '$1'))</Option>
+                <Value>$([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^[^=:]*[=:]', ''))</Value>
+              </_DssHarnessWord>
+              <_DssHarnessWord Condition="'%(_DssHarnessWord.Option)' != ''">
+                <Said>%(Option)_</Said>
+              </_DssHarnessWord>
+              <_DssHarnessWord Condition="'%(_DssHarnessWord.Option)' != '' and '%(_DssHarnessWord.Value)' != '' and '$(_DssHarnessDigests)' == 'true'">
+                <Form Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)'))">$([MSBuild]::NormalizeDirectory('$(_DssHarnessBase)', '%(Value)'))</Form>
+                <Form Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)'))">$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '%(Value)'))</Form>
+                <Kind Condition="$([System.IO.Path]::IsPathFullyQualified('%(Value)'))">{ReportDigest.WholeKind}</Kind>
+                <Kind Condition="!$([System.IO.Path]::IsPathFullyQualified('%(Value)'))">{ReportDigest.PartKind}</Kind>
+              </_DssHarnessWord>
+              <_DssHarnessWord Condition="'%(_DssHarnessWord.Form)' != ''">
+                <Said>%(Option){ReportDigest.Mark}%(Kind)$([MSBuild]::StableStringHash('$({DigestKey})%(Form)', 'Sha256')){ReportDigest.Apart}$([MSBuild]::StableStringHash('$({DigestKey})$([System.String]::Copy('%(Form)').ToUpperInvariant())', 'Sha256'))</Said>
+              </_DssHarnessWord>
+            </ItemGroup>
+            <PropertyGroup>
+              <_DssHarnessOptions Condition="'$(_DssHarnessOptions)' != '!'">@(_DssHarnessWord->WithMetadataValue('Of', 'options')->'%(Said)', ' ')</_DssHarnessOptions>
+              <_DssHarnessStarts Condition="'$(_DssHarnessStarts)' != '!'">@(_DssHarnessWord->WithMetadataValue('Of', 'starts')->'%(Said)', ' ')</_DssHarnessStarts>
+              <_DssHarnessRunsWith Condition="'$(_DssHarnessRunsWith)' != '!'">@(_DssHarnessWord->WithMetadataValue('Of', 'runs')->'%(Said)', ' ')</_DssHarnessRunsWith>
+              <_DssHarnessCliOptions Condition="'$(_DssHarnessCliOptions)' != '!'">@(_DssHarnessWord->WithMetadataValue('Of', 'cli')->'%(Said)', ' ')</_DssHarnessCliOptions>
             </PropertyGroup>
             <ItemGroup>
               <_DssHarnessNamedPart Include="$([MSBuild]::Unescape($(_DssHarnessNamedIn)))" />
@@ -506,6 +558,9 @@ internal sealed partial class MSBuildWitness
     private readonly string _buildDirectory;
     private string? _startedIn;
     private IReadOnlyList<MSBuildResponseFiles.Response>? _read;
+
+    /// <summary>The key of this witness's digests (<see cref="DigestKey"/>): random, and in no file.</summary>
+    private readonly string _key = RandomNumberGenerator.GetHexString(64, lowercase: true);
 
     /// <summary>What MSBuild says of one project or solution built in one build directory.</summary>
     /// <param name="fileSystem">Holds what it says, never through a link: a leg's isolated work writes there too.</param>
@@ -654,6 +709,9 @@ internal sealed partial class MSBuildWitness
         {
             saying[LegsBuilds] = builds;
         }
+
+        // The key the targets file makes its digests with: this witness's, over any a process would inherit.
+        saying[DigestKey] = _key;
 
         if (atOnce == ReportsAtOnce.Refused)
         {
@@ -1148,8 +1206,9 @@ internal sealed partial class MSBuildWitness
     /// <param name="Variables">The names of the variables a project gives its test application; never what one holds.</param>
     /// <param name="Options">
     /// What a project gives its test application of Microsoft.Testing.Platform in TestingPlatformCommandLineArguments: each
-    /// option by its name, each file one names by its path, where its reports are written as it is (<see cref="KeptValues"/>),
-    /// and each other value as <c>_</c>; <c>!</c> where it cannot be told so (<see cref="PlainArguments"/>).
+    /// option by its name, each file one names by its path, where its reports are written as a digest of the path, never as it
+    /// is (<see cref="KeptValues"/>, <see cref="ReportDigest"/>), and each other value as <c>_</c>; <c>!</c> where it cannot be
+    /// told so (<see cref="PlainArguments"/>).
     /// </param>
     /// <param name="Starting">What it gives it in StartArguments, so.</param>
     /// <param name="Runs">What else <c>dotnet test</c> starts it with, of RunArguments, so.</param>

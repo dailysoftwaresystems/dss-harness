@@ -2277,14 +2277,12 @@ public sealed partial class TestServiceTests
     [Fact]
     public void WhatARecordMSBuildRefusedAsked_IsSaidAsRefusedAlone()
     {
-        var lost = DotnetTest.Lost([[("'alpha'", true), ("'beta'", false)], [("'gamma'", false)]], ReportsAtOnce.Refused);
-
-        Assert.NotNull(lost);
-        Assert.Contains("'alpha' asks the test applications for xUnit v3's own report", lost, StringComparison.Ordinal);
-        Assert.Contains("MSBuild refused it before any test started", lost, StringComparison.Ordinal);
-        Assert.Contains("; and 'gamma' asks the test applications for xUnit v3's own report", lost, StringComparison.Ordinal);
-        Assert.Contains("dotnet test ran them side by side, so the results the leg reads may lack one", lost, StringComparison.Ordinal);
-        Assert.DoesNotContain("beta", lost, StringComparison.Ordinal);
+        Assert.Equal(
+            $"'alpha' asks the test applications for xUnit v3's own report, {DotnetTest.ReportsLost}; MSBuild refused it before any "
+                + $"test started, as dotnet test runs them side by side: {DotnetTest.OneAtATime}; and 'gamma' asks the test "
+                + $"applications for xUnit v3's own report, {DotnetTest.ReportsLost}; dotnet test ran them side by side, so the "
+                + $"results the leg reads may lack one; {DotnetTest.OneAtATime}",
+            DotnetTest.Lost([[("'alpha'", true), ("'beta'", false)], [("'gamma'", false)]], ReportsAtOnce.Refused));
     }
 
     /// <summary>
@@ -2334,18 +2332,47 @@ public sealed partial class TestServiceTests
 
         Assert.Equal(
             DeclaredFiles.Find(fileSystem, [entry], paths, temp.Path, temp.Path, "test.results").Files.Count > 0,
-            DeclaredFiles.Names(fileSystem, [entry], paths, temp.Path, file, "test.results"));
+            DeclaredFiles.Names(PathCase.Nearest(fileSystem, temp.Path), [entry], paths, temp.Path, file, "test.results"));
     }
 
     /// <summary>
-    /// Where a process of dotnet test has the test applications it starts write their reports is what its own arguments say
-    /// - the last results directory they give before any --, a response file's among them - whole from where it starts;
-    /// nowhere where they give none, or none but an empty one; and a process that lists tests writes no report of a run.
+    /// How names compare in a results directory that is not made yet - before a run whole, where a report file is judged -
+    /// is how its file system compares them: asked of the nearest directory of it that is, so a file to be written there in
+    /// another case than the results name is read by them where that file system finds names in any case.
+    /// </summary>
+    [Fact]
+    public void HowNamesCompareInAResultsDirectoryNotMadeYet_IsAskedOfTheNearestThatIs()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var paths = new LegPaths(temp.Path, temp.Combine("build"));
+        var results = temp.Combine("build", "results", "test");
+
+        temp.WriteFile("Held.txt", "held");
+
+        var names = PathCase.In(fileSystem, temp.Path);
+
+        Assert.False(fileSystem.DirectoryExists(results));
+        Assert.Same(names, PathCase.Nearest(fileSystem, results));
+        Assert.Equal(
+            names.Equals("a", "A"),
+            DeclaredFiles.Names(PathCase.Nearest(fileSystem, results), ["TestResults/Report.trx"], paths, results, Path.Combine(results, "TestResults", "report.trx"), "test.results"));
+    }
+
+    /// <summary>
+    /// Where a process of dotnet test has the test applications it starts write their reports is what they read: the last
+    /// results directory a property hands them or dotnet test hands them on - after --, in any spelling, in a response file
+    /// there or one a property names - or else the last of dotnet test's own, a response file's among them; whole from where
+    /// it starts; nowhere where they give none, or none but an empty one; and a process that lists tests writes no report of a run.
     /// </summary>
     /// <param name="arguments">What the process is started with.</param>
     /// <param name="directory">The directory, from where it starts; none where <see langword="null"/>; no reports at all where '-'.</param>
     [Theory]
-    [InlineData(new[] { "test", "--results-directory", "r", "--", "--results-directory", "x" }, "r")]
+    [InlineData(new[] { "test", "--results-directory", "r", "--", "--results-directory", "x" }, "x")]
+    [InlineData(new[] { "test", "--results-directory", "r", "--", "-Results-Directory:y" }, "y")]
+    [InlineData(new[] { "test", "--results-directory", "r", "--", "@b.rsp" }, "g")]
+    [InlineData(new[] { "test", "-p:TestingPlatformCommandLineArguments=@b.rsp" }, "g")]
+    [InlineData(new[] { "test", "--property:TestingPlatformCommandLineArguments=--results-directory=h", "--", "--results-directory", "x" }, "x")]
     [InlineData(new[] { "test", "--results-directory=r", "--results-directory:s" }, "s")]
     [InlineData(new[] { "test", "@a.rsp" }, "f")]
     [InlineData(new[] { "test", "--results-directory=" }, null)]
@@ -2356,10 +2383,98 @@ public sealed partial class TestServiceTests
         using var temp = new TempDirectory();
 
         temp.WriteFile("a.rsp", "--results-directory\nf\n");
+        temp.WriteFile("b.rsp", "--results-directory g\n");
 
         Assert.Equal(
             directory == "-" ? null : new TestReports(directory is null ? null : Path.GetFullPath(directory, temp.Path)),
             DotnetTest.ReportsOf(new TestCommand("dotnet", arguments, new Dictionary<string, string>()), new HarnessFactory().FileSystem, temp.Path));
+    }
+
+    /// <summary>
+    /// A digest is SHA-256 of the witness's key and the form a path is asked by, as UTF-8, in lower-case hexadecimal - as
+    /// MSBuild's StableStringHash makes it - and a value said as one is read only as one: a mark, its kind, the digest of the
+    /// form as it is and of it in upper case.
+    /// </summary>
+    [Fact]
+    public void ADigestOfWhereAReportIsWritten_IsSha256OfTheKeyAndThePath_ReadOnlyAsOne()
+    {
+        var exact = ReportDigest.Hash("", "abc");
+        var upper = ReportDigest.Hash("k", "ABC");
+
+        Assert.Equal("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", exact);
+        Assert.Equal(ReportDigest.Hash("", "kABC"), upper);
+        Assert.Equal(new ReportDigest(true, exact, upper), ReportDigest.Of($"#w{exact}.{upper}"));
+        Assert.Equal(new ReportDigest(false, exact, upper), ReportDigest.Of($"#r{exact}.{upper}"));
+        Assert.Null(ReportDigest.Of($"#x{exact}.{upper}"));
+        Assert.Null(ReportDigest.Of($"#r{exact}.{upper.ToUpperInvariant()}"));
+        Assert.Null(ReportDigest.Of($"#r{exact}{upper}"));
+        Assert.Null(ReportDigest.Of("_"));
+        Assert.Null(ReportDigest.Of("r.trx"));
+    }
+
+    /// <summary>
+    /// A report file the projects of several test applications name, said by the targets file as a digest of where it puts
+    /// it and never as its value, is placed by asking whether each file the leg's results read is the one it names - under
+    /// the directory the process gave them, or the one their projects give, said as a digest too - and two that name one
+    /// such file prove nothing, naming it; two digests alike that no file read is are one file, said on the leg's line
+    /// without its name; a value the targets file did not say tells nothing of where they wrote, and proves nothing where
+    /// the results read anything; a file a note before the run named is not said again; and a file system that compares
+    /// names in any case is asked in any case.
+    /// </summary>
+    [Fact]
+    public void AReportFileTheProjectsName_IsPlacedByItsDigest_NeverByItsValue()
+    {
+        using var temp = new TempDirectory();
+        var digests = new ReportDigests("k3y", temp.Combine("witness"));
+        var results = temp.Combine("results");
+        var read = Path.Combine(results, "sub", "r.trx");
+        var (a, b) = (temp.Combine("A.dll"), temp.Combine("B.dll"));
+
+        string Said(string form) => $"{ReportDigest.Hash(digests.Key, form)}{ReportDigest.Apart}{ReportDigest.Hash(digests.Key, form.ToUpperInvariant())}";
+        string Name(string value) => $"--report-trx-filename={ReportDigest.Mark}{ReportDigest.PartKind}{Said(Path.GetFullPath(value, ReportDigest.DirectoryForm(digests.StandIn)))}";
+        string Under(string value) => $"--results-directory={ReportDigest.Mark}{ReportDigest.PartKind}{Said(ReportDigest.DirectoryForm(Path.GetFullPath(value, temp.Path)))}";
+
+        HandedApplication Application(string application, string? directory, params string[] words)
+            => new(application, directory, temp.Path, [($"the TestingPlatformCommandLineArguments of '{Path.GetFileName(application)}'", [.. words.Select(word => new AskedArgument(word, null, Own: false))])], digests);
+
+        (string?, string?) Judged(IReadOnlyList<HandedApplication> run, IReadOnlyList<string> found, StringComparer paths, params string[] said)
+            => DotnetTest.OneReportFileHanded([run], file => found.Contains(file, paths), found, said, paths);
+
+        var by = "'--report-trx-filename' in the TestingPlatformCommandLineArguments of 'A.dll', '--report-trx-filename' in the TestingPlatformCommandLineArguments of 'B.dll'";
+        var lost = $"2 test applications each wrote their report to '{read}', as {by} name it, over the one before it, and the leg's results are read from that file, which says one application's tests alone; {DotnetTest.OwnReportFiles}";
+        var left = $"its 2 test applications each wrote their report to one file, as {by} name it, over the one before it: one of them is left there. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}";
+
+        // Under the directory the process gave them, and under the one their projects give, said as a digest.
+        Assert.Equal((lost, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/./r.trx"))], [read], StringComparer.Ordinal));
+        Assert.Equal((lost, null), Judged([Application(a, null, Under("results"), Name("sub/r.trx")), Application(b, null, Under("./results/"), Name("sub/r.trx"))], [read], StringComparer.Ordinal));
+
+        // Two files, one read: nothing; alike and read by nothing: said without its name.
+        Assert.Equal((null, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/q.trx"))], [read], StringComparer.Ordinal));
+        Assert.Equal((null, left), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [], StringComparer.Ordinal));
+
+        // In any case where the file system compares names so, and in its own case where it does not.
+        var other = Path.Combine(results, "Sub", "R.trx");
+
+        Assert.Equal(
+            (lost.Replace(read, other, StringComparison.Ordinal), null),
+            Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [other], StringComparer.OrdinalIgnoreCase));
+        Assert.Equal((null, left), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [other], StringComparer.Ordinal));
+
+        // A value the targets file did not say.
+        var unknown = $"2 test applications were each given one file for a report by {by}, whose value the targets file did not say, as an "
+            + $"MSBuild older than {MSBuildWitness.DigestsSince} makes no digest of one, so nothing says whether they wrote one file";
+
+        Assert.Equal(
+            ($"{unknown}, and the leg's results may hold one application's report of it alone; {DotnetTest.OwnReportFiles}", null),
+            Judged([Application(a, results, "--report-trx-filename=_"), Application(b, results, "--report-trx-filename", "_")], [read], StringComparer.Ordinal));
+        Assert.Equal(
+            (null, $"its {unknown}. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"),
+            Judged([Application(a, results, "--report-trx-filename=_"), Application(b, results, "--report-trx-filename", "_")], [], StringComparer.Ordinal));
+
+        // A file a note before the run named.
+        Assert.Equal(
+            (null, null),
+            Judged([Application(a, results, "--report-trx-filename", "sub/r.trx"), Application(b, results, "--report-trx-filename=sub/r.trx")], [], StringComparer.Ordinal, read));
     }
 
     /// <summary>

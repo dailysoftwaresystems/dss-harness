@@ -851,7 +851,7 @@ public sealed class DotnetTestEndToEndTests
                 <RuntimeEnvironmentVariable Include="xUnit__explicit" Value="only" />
               </ItemGroup>
               <PropertyGroup Condition="'$(CHOOSES)' == 'plain'">
-                <TestingPlatformCommandLineArguments>--results-directory s3cret --report-trx @plain.rsp --config-file plain.testconfig.json</TestingPlatformCommandLineArguments>
+                <TestingPlatformCommandLineArguments>--results-directory s3cret --report-trx --Report-Trx-Filename:s3cret.trx @plain.rsp --config-file plain.testconfig.json</TestingPlatformCommandLineArguments>
                 <VSTestCLIRunSettings>RunConfiguration.MaxCpuCount=1</VSTestCLIRunSettings>
                 <RunSettingsFilePath>plain.runsettings</RunSettingsFilePath>
                 <VSTestTargets>$(MSBuildThisFileDirectory)nothing.targets</VSTestTargets>

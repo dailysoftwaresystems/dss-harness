@@ -1480,7 +1480,8 @@ public sealed class MSBuildWitnessTests
     /// where each word is one argument however it is read, each option by its name - an option, as the platform reads one,
     /// being a word of one dash or two before any other character, so that one dash alone, two or three are said as values -
     /// each value given to one as <c>_</c> but where its reports are written, its results directory and the one file a report
-    /// names, as it is, in any case (<see cref="MSBuildWitness.KeptValues"/>), a run settings, configuration or response file
+    /// names, joined to its option for a digest to be made of it in its place, in any case (<see cref="MSBuildWitness.KeptValues"/>,
+    /// the words <c>_DssHarnessKept</c> matches, and no other), a run settings, configuration or response file
     /// by its path as it is spelt, and all else as <c>!</c>;
     /// and each file named is listed to be hashed. The arguments a project gives an application, those it starts with, the
     /// rest of what dotnet test starts it with, and, where the platform's own task starts it, each item of VSTestCLIRunSettings
@@ -1548,6 +1549,55 @@ public sealed class MSBuildWitnessTests
 
         Assert.Equal(said, words);
         Assert.Equal(named, Regex.Replace(words, Of("_DssHarnessFiles"), ";$1").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+        // The words a digest is made of in place of their values: each option of where a report goes with its value joined.
+        foreach (var word in words.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var name = DotnetTest.OptionName(word);
+            var kept = name is not null
+                && word.IndexOf(name, StringComparison.Ordinal) + name.Length < word.Length
+                && (name.Equals("results-directory", StringComparison.OrdinalIgnoreCase)
+                    || (name.StartsWith("report-", StringComparison.OrdinalIgnoreCase) && name.EndsWith("-filename", StringComparison.OrdinalIgnoreCase)));
+
+            Assert.True(kept == Regex.IsMatch(word, Of("_DssHarnessKept")), word);
+        }
+    }
+
+    /// <summary>
+    /// The value of each option of where a report goes is said as a digest of the path it names and never as it is
+    /// (<see cref="ReportDigest"/>): each word of what a test application is started with is said as it is, then a word of
+    /// such an option as the option and <c>_</c>, then - where the witness gave its key and MSBuild makes the digest - as the
+    /// option and the digest, keyed, of the form: a results directory whole from where the application starts, a file's
+    /// name whole from the witness's directory; each as it is and in upper case.
+    /// </summary>
+    [Fact]
+    public void AValueOfWhereAReportGoes_IsSaidAsADigestOfThePathItNames_NeverAsItIs()
+    {
+        var steps = TargetNamed("_DssHarnessChooses").Elements("ItemGroup")
+            .SelectMany(group => group.Elements("_DssHarnessWord"))
+            .Where(word => word.Attribute("Include") is null && word.Attribute("Remove") is null)
+            .Select(word => ((string?)word.Attribute("Condition"), string.Join(" | ", word.Elements().Select(element => $"{element.Name.LocalName} {(string?)element.Attribute("Condition")} = {element.Value}"))))
+            .ToList();
+
+        Assert.Equal(
+            [
+                (null, "Said  = %(Identity)"),
+                (
+                    "$([System.Text.RegularExpressions.Regex]::IsMatch('%(Identity)', '$(_DssHarnessKept)'))",
+                    "Option  = $([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^([^=:]*[=:]).*$', '$1')) | "
+                        + "Value  = $([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^[^=:]*[=:]', ''))"),
+                ("'%(_DssHarnessWord.Option)' != ''", "Said  = %(Option)_"),
+                (
+                    "'%(_DssHarnessWord.Option)' != '' and '%(_DssHarnessWord.Value)' != '' and '$(_DssHarnessDigests)' == 'true'",
+                    "Form $([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)')) = $([MSBuild]::NormalizeDirectory('$(_DssHarnessBase)', '%(Value)')) | "
+                        + "Form !$([System.Text.RegularExpressions.Regex]::IsMatch('%(Option)', '$(_DssHarnessResultsOption)')) = $([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '%(Value)')) | "
+                        + "Kind $([System.IO.Path]::IsPathFullyQualified('%(Value)')) = w | "
+                        + "Kind !$([System.IO.Path]::IsPathFullyQualified('%(Value)')) = r"),
+                (
+                    "'%(_DssHarnessWord.Form)' != ''",
+                    $"Said  = %(Option)#%(Kind)$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})%(Form)', 'Sha256')).$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})$([System.String]::Copy('%(Form)').ToUpperInvariant())', 'Sha256'))"),
+            ],
+            steps);
     }
 
     /// <summary>
@@ -2195,8 +2245,8 @@ public sealed class MSBuildWitnessTests
 
             var records = witness.AskedAtOnce();
 
-            // One record, of the one process: what it asked is said of it together.
-            Assert.True(records.Count <= 1);
+            // One record, of the one process: what it asked is said of it together; none where no process was to meet it.
+            Assert.Equal(processes.Any(atOnce => atOnce is not null) ? 1 : 0, records.Count);
 
             return [.. records.SelectMany(record => record.Asked.Select(one => (record.Meets, one.Asked, one.TargetsRead))).OrderBy(one => one.Asked, StringComparer.Ordinal)];
         }
@@ -2225,9 +2275,8 @@ public sealed class MSBuildWitnessTests
     /// Microsoft.Testing.Platform a project of the record said, where it starts, and each property's arguments as the
     /// application reads them - a value of where a report goes as it is, a response file one names by the arguments it held
     /// (not a line that starts with a #), a configuration file one names by the options it turns on, in any case - each named
-    /// by the property and the project. A property the process's own arguments give, which the project left as they gave it,
-    /// is left out where those were judged before it started, and not where they were not; one the project set is never.
-    /// Of a process that lists tests, and of a project on VSTest, nothing.
+    /// by the property and the project - every property, one the process's own arguments give too, as what those were judged
+    /// by before it started is only what they say. Of a process that lists tests, and of a project on VSTest, nothing.
     /// </summary>
     [Fact]
     public void WhatEachProjectHandsItsApplication_OfWhereAReportIsWritten_IsSaidOfEachProcessThatRunsTests()
@@ -2264,9 +2313,9 @@ public sealed class MSBuildWitnessTests
         leg.Says("V", "V.dll", leg.TestedIn, options: "--report-trx-filename=v.trx");
         leg.Says("T", "T.dll", listing, platform: "true", options: "--report-trx-filename=r.trx", @base: run);
 
-        List<string> Handed(bool argumentsJudged)
+        List<string> Handed()
         {
-            var runs = witness.ReportsHanded(argumentsJudged);
+            var runs = witness.ReportsHanded();
 
             Assert.Equal([3], runs.Select(one => one.Count));
 
@@ -2286,10 +2335,9 @@ public sealed class MSBuildWitnessTests
             $"W.dll {results} {run}: the StartArguments of '{w}': '--report-trx-filename=w.trx'",
         ];
 
-        Assert.Equal(judged.Order(StringComparer.Ordinal), Handed(argumentsJudged: true));
         Assert.Equal(
             judged.Append($"T.dll {results} {run}: the StartArguments of '{t}': '--report-trx-filename=s.trx'").Order(StringComparer.Ordinal),
-            Handed(argumentsJudged: false));
+            Handed());
     }
 
     /// <summary>A leg's build directory, and what MSBuild says there, as its targets file has it say it.</summary>

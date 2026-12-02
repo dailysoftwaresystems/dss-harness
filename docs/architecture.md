@@ -12142,7 +12142,10 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   names in turn, a `--` among them ending what `dotnet` keeps (`DotnetTest.Given`) -
   by `--list-tests json`, which says each test's class,
   or where its platform has no JSON by xUnit v3's own runner, with none of the run's report options, which the
-  platform's TRX extension refuses beside a listing. An application that lists another number than `dotnet test` shows
+  platform's TRX extension refuses beside a listing - read as each reader reads them (`TestApplications.Listing`, over
+  `DotnetTest.Words`): `dotnet test`'s listing and each application's are given a response file that holds one as the
+  words it holds but those, one that holds none as it is named, and a response file after a report's option is never
+  taken for its value. An application that lists another number than `dotnet test` shows
   of it is refused: its project gives it something the listing does not know. They are given their tests in a file after
   `--`: by class, else by method, where each of them takes that as xUnit v3 does, the command gives neither it nor a
   filter that goes with none of them, and every name is read as itself; else by id. An id is made of a theory's data, so
@@ -13552,17 +13555,27 @@ A report a project names one file for in what MSBuild hands its test application
 `TestingPlatformCommandLineArguments`, `StartArguments` or `RunArguments`, a response file or a
 configuration file one of those names, and `VSTestCLIRunSettings` where the platform's own task starts
 them - is held to the same rule after the tests ran (`DotnetTest.OneReportFileHanded`, over
-`MSBuildWitness.ReportsHanded`): the targets file says where a report is written as it is, never as
-`_` - `--results-directory`, and an option that begins `--report-` and ends `-filename`
-(`MSBuildWitness.KeptValues`) - and the harness alone judges it. Each application's file is placed
+`MSBuildWitness.ReportsHanded`): the targets file never says the value of `--results-directory`,
+nor of an option that begins `--report-` and ends `-filename` (`MSBuildWitness.KeptValues`), as a
+value may be a secret, but a digest of the path it names, keyed by a key of the witness's own that
+no file holds (`ReportDigest`, the variable `DssHarnessDigestKey`), and the harness alone judges it,
+by asking whether each file the leg's results read is the one a digest was made of. A digest is
+SHA-256 of the key and the path, as MSBuild's `StableStringHash` makes it: of a results directory,
+the directory whole from where the application starts; of a file's name, that name whole from the
+witness's directory, which stands in for the directory it is written under; each as it is and in
+upper case, for a file system that compares names in any case. Each application's file is placed
 under the directory its process of `dotnet test` gave it, read before that process started
-(`DotnetTest.ReportsOf`), or else the one its project's own arguments give it, from where it starts;
-at a whole name where it is one; and nowhere where no directory is given. Where several write one
-file - each framework a project is built for being an application of its own - the tests prove
-nothing where the leg's results are read from it, in shards each report a shard's strategy reads
-below the leg's results directory, naming each project, the property and the file; and it is said on
-the leg's line where they are not. What the leg's own args give, which a project leaves as they gave
-it, was held to the rule before a run whole started, and is held to it after a run in shards.
+(`DotnetTest.ReportsOf`, over `DotnetTest.WrittenUnder`), or else the one its project's own
+arguments give it, from where it starts; at a whole name where it is one; and nowhere where no
+directory is given. Where several write one file - each framework a project is built for being an
+application of its own - the tests prove nothing where the leg's results are read from it, in shards
+each report a shard's strategy reads below the leg's results directory, naming each project, the
+property and the file; and it is said on the leg's line where they are not, naming the file where
+a file the results read is it and else the options alone. Every property is held to it after the
+run, whoever gave it, and a file a note before the run named is not said again. An MSBuild older
+than 17.10 makes no digest and says such a value as `_`: where several applications' projects give
+one, nothing says whether they wrote one file, and the tests prove nothing where the leg's results
+are read.
 
 Where a digest goes (`LegStepRunner.Output`, `Execution\LedgerReport.cs`, `Orchestration\Flow\FlowChecks.cs`): every
 red entry of a leg step's output carries one, in `digest`, said for a model - the first error whole with its stack

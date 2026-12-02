@@ -122,27 +122,53 @@ internal static class TestApplications
 
     /// <summary>
     /// <paramref name="arguments"/> as a listing is given them: without the options that have an application write a report,
-    /// in every spelling the platform reads one by (<see cref="DotnetTest.OptionName"/>), and their values. A listing has
-    /// nothing to report, and the platform's TRX extension refuses the two together.
+    /// in every spelling the platform reads one by (<see cref="DotnetTest.OptionName"/>), and their values - read as they
+    /// are read (<see cref="DotnetTest.Words"/>), so one a response file holds is left out too: that file is given as the
+    /// words it holds but those, and one that holds none is given as it is named. A word that names a response file is
+    /// never an option's value: the platform reads it as the file's words. A listing has nothing to report, and the
+    /// platform's TRX extension refuses the two together.
     /// </summary>
     /// <param name="arguments">A run's arguments.</param>
-    public static IReadOnlyList<string> Listing(IReadOnlyList<string> arguments)
+    /// <param name="fileSystem">What a response file is read through.</param>
+    /// <param name="start">Where what reads them starts.</param>
+    /// <param name="own">Whether they are a <c>dotnet test</c>'s, read as it reads them; an application's where not.</param>
+    public static IReadOnlyList<string> Listing(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start, bool own)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
-        var listing = new List<string>();
+        var words = DotnetTest.Words(arguments, fileSystem, start, own);
+        var kept = new bool[words.Count];
         var reports = false;
 
-        foreach (var argument in arguments)
+        for (var at = 0; at < words.Count; at++)
         {
-            if (argument.StartsWith('-'))
+            var text = words[at].Text;
+
+            if (text.StartsWith('@'))
             {
-                reports = DotnetTest.OptionName(argument) is { } name && name.StartsWith(DotnetTest.ReportOptionsName, StringComparison.OrdinalIgnoreCase);
+                reports = false;
+            }
+            else if (text.StartsWith('-'))
+            {
+                reports = DotnetTest.OptionName(text) is { } name && name.StartsWith(DotnetTest.ReportOptionsName, StringComparison.OrdinalIgnoreCase);
             }
 
-            if (!reports)
+            kept[at] = !reports;
+        }
+
+        var listing = new List<string>();
+
+        for (var from = 0; from < arguments.Count; from++)
+        {
+            var of = Enumerable.Range(0, words.Count).Where(at => words[at].From == from).ToList();
+
+            if (of.All(at => kept[at]))
             {
-                listing.Add(argument);
+                listing.Add(arguments[from]);
+            }
+            else
+            {
+                listing.AddRange(of.Where(at => kept[at]).Select(at => words[at].Text));
             }
         }
 
@@ -360,7 +386,7 @@ internal static class TestApplications
         IReadOnlyList<string> handed,
         CancellationToken cancellationToken)
     {
-        var listing = Listing(arguments);
+        var listing = Listing(arguments, tests.Files, tests.Start, own: false);
         var json = await AskAsync(tests, application, [.. listing, "--list-tests", "json"], cancellationToken).ConfigureAwait(false);
 
         // None chosen is an answer, which it exits 8 over, and a listing of none.
