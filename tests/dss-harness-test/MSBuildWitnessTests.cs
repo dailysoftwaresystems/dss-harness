@@ -948,6 +948,12 @@ public sealed class MSBuildWitnessTests
         Assert.Null(leg.Unproved("test", "--config-file", "x.json"));
         Assert.Null(leg.Unproved("test", "--config-file=x.json"));
 
+        // Named as each application reads what dotnet test hands it: in any case, by one dash after '--', in a response file.
+        leg.Write("named.rsp", "\"-CONFIG-FILE\" x.json");
+        Assert.Null(leg.Unproved("test", "--CONFIG-FILE:x.json"));
+        Assert.Null(leg.Unproved("test", "--", "-Config-File", "x.json"));
+        Assert.Null(leg.Unproved("test", "--", "@named.rsp"));
+
         Says(Hashed(config), platform: string.Empty);
         Assert.Null(leg.Unproved("test"));
 

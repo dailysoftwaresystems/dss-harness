@@ -616,6 +616,8 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("--filter-class --filter-method", "--filter-class=A --filter-method B", "--filter-uid", null)]
     [InlineData("--filter-class --filter-method", "--filter-query /*", "--filter-uid", null)]
     [InlineData("--filter-class --filter-method", "--filter Category=x", "--filter-uid", null)]
+    [InlineData("--filter-class --filter-method", "-- -Filter-Query /*", "--filter-uid", null)]
+    [InlineData("--filter-class --filter-method", "-- -FILTER-CLASS Alpha.*", "--filter-method", "Alpha.Rows.Each")]
     [InlineData("--filter-method", "", "--filter-method", "Alpha.Rows.Each")]
     [InlineData("", "", "--filter-uid", null)]
     public async Task Applications_are_given_classes_or_methods_where_they_take_them(string offered, string args, string by, string? given)
@@ -725,6 +727,7 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("""{ "commandLineOptions": { "filter": "Category=x" } }""", "", "", "--filter")]
     [InlineData("""{ "commandLineOptions": { "report-xunit-trx-filename": "r.trx" } }""", "", "", "--report-xunit-trx-filename")]
     [InlineData("""{ "commandLineOptions": { "ignore-exit-code": "2" } }""", "--ignore-exit-code=3", "", null)]
+    [InlineData("""{ "commandLineOptions": { "ignore-exit-code": "2" } }""", "-- -Ignore-Exit-Code=3", "", null)]
     [InlineData("""{ "commandLineOptions": { "ignore-exit-code": "2" } }""", "", "3", null)]
     [InlineData("""{ "commandLineOptions": { "timeout": "1m", "filter-trait": "a=b" }, "platformOptions": {} }""", "", "", null)]
     [InlineData("""{ "commandLineOptionDefaults": { "ignore-exit-code": "2" } }""", "", "", null)]
@@ -1183,8 +1186,65 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("--no-build|--report-xunit-trx-filename|/elsewhere/r.trx", "its args write a report to '/elsewhere/r.trx', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     [InlineData("--no-build|--results-directory|RESULTS|--|--report-trx-filename=../r.trx", "its args write a report to '../r.trx', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     [InlineData("--no-build|--|--results-directory|/elsewhere", "its args write a report to '/elsewhere', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("--no-build|--|-Filter-Uid|1", "its args give '--filter-uid', which is how each shard is given its tests")]
+    [InlineData("--no-build|--|-treenode-filter:/*", "its args give '--treenode-filter', beside which the platform takes no test by its id, as a shard may be given its tests")]
+    [InlineData("--no-build|--|--Minimum-Expected-Tests=5", "its args give '--minimum-expected-tests', a count of all the tests, of which each shard runs some")]
+    [InlineData("--no-build|--|-Results-Directory|/elsewhere", "its args write a report to '/elsewhere', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     public void What_would_break_the_platforms_shards_is_refused(string args, string problem)
         => Assert.Equal(problem, new TestingPlatformShards().Problem(PlatformTests(Unasked, args.Split('|'))));
+
+    /// <summary>
+    /// What would break the platform's shards is read as each application reads it: in a response file it is handed, by
+    /// the words of its lines, in any spelling of the option.
+    /// </summary>
+    /// <param name="held">What the response file after the command's -- holds.</param>
+    /// <param name="problem">Why the shards cannot run.</param>
+    [Theory]
+    [InlineData("--filter-uid 1", "its args give '--filter-uid', which is how each shard is given its tests")]
+    [InlineData("\"-TREENODE-FILTER\" /*", "its args give '--treenode-filter', beside which the platform takes no test by its id, as a shard may be given its tests")]
+    [InlineData("-minimum-expected-tests:5", "its args give '--minimum-expected-tests', a count of all the tests, of which each shard runs some")]
+    public void What_would_break_the_platforms_shards_in_a_response_file_is_refused(string held, string problem)
+    {
+        File.WriteAllText(Path.Combine(_temp.Path, "p.rsp"), held);
+
+        Assert.Equal(problem, new TestingPlatformShards().Problem(PlatformTests(Unasked, ["--no-build", "--", "@p.rsp"])));
+    }
+
+    /// <summary>
+    /// The codes the applications pass over are carried in every spelling they read the option by, and out of a response
+    /// file they read, beside the one an application given none of its tests exits with.
+    /// </summary>
+    [Fact]
+    public void The_exit_codes_an_application_reads_in_any_spelling_are_kept()
+    {
+        File.WriteAllText(Path.Combine(_temp.Path, "codes.rsp"), "--IGNORE-EXIT-CODE 4\n");
+        var tests = PlatformTests(Unasked, ["--no-build", "--", "-ignore-exit-code:3", "@codes.rsp"]);
+
+        Assert.Equal("3;4;8", Assert.Single(Give(new TestingPlatformShards(), tests, Unit("A", "A.B"))).Command.Environment["TESTINGPLATFORM_EXITCODE_IGNORE"]);
+    }
+
+    /// <summary>
+    /// Where an older platform's application has its own runner list its tests, which explicit ones it runs is told by the
+    /// option as the application reads it: in any spelling, and out of a response file.
+    /// </summary>
+    /// <param name="args">What the command gives after --no-build.</param>
+    /// <param name="off">The tests that would not run.</param>
+    [Theory]
+    [InlineData("", "A.X")]
+    [InlineData("-- -Explicit ON", "")]
+    [InlineData("-- @e.rsp", "A.Y")]
+    public async Task An_older_platforms_explicit_tests_are_told_by_the_option_as_the_application_reads_it(string args, string off)
+    {
+        const string own = """
+            [{"DisplayName":"x","ID":"1","Class":"A","Method":"X","Explicit":true},{"DisplayName":"y","ID":"2","Class":"A","Method":"Y","Explicit":false}]
+            """;
+        File.WriteAllText(Path.Combine(_temp.Path, "e.rsp"), "-EXPLICIT:only\n");
+        var listing = (await new TestingPlatformShards().ListAsync(
+            PlatformTests(Older("\n  x\n  y\nTest discovery summary: found 2 test(s) - a.dll\n", own), ["--no-build", .. args.Split(' ', StringSplitOptions.RemoveEmptyEntries)]),
+            TestContext.Current.CancellationToken))!;
+
+        Assert.Equal(off, string.Join(' ', listing.Units.SelectMany(unit => unit.Tests).Where(test => test.Off).Select(test => test.Name)));
+    }
 
     /// <summary>A TRX of one name is refused over several applications, each of which writes it over the one before without a word.</summary>
     [Fact]
@@ -1273,6 +1333,37 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
+    /// On the platform's command line what it reads is read as it reads it: a results directory in any spelling of the
+    /// option is its own, and none is added beside it; and what would break its shards in a response file it names is refused.
+    /// </summary>
+    [Fact]
+    public async Task Xunits_executable_on_the_platform_is_read_as_it_reads_its_options()
+    {
+        var answers = new Answers((command, _) => command.Arguments.Contains("--help")
+            ? new ShardAnswer(0, "    --report-xunit-trx\n", string.Empty)
+            : new ShardAnswer(0, ShardFixtures.Text("testing-platform", "T.json"), string.Empty));
+        var tests = Shards.Tests(_temp.Path, "./suite", results => ["--filter-not-class", "X", "-Results-Directory", results], answers, "--filter-class");
+        var listing = (await new XunitShards().ListAsync(tests, TestContext.Current.CancellationToken))!;
+        var run = Assert.Single(new XunitShards().Give(tests, listing, [listing.Units[0]], Shards.Next(tests)));
+
+        File.WriteAllText(Path.Combine(_temp.Path, "x.rsp"), "-FILTER-UID 1\n");
+
+        Assert.Equal(["--filter-not-class", "X", "-Results-Directory", run.Results, "@" + run.Given, "--report-xunit-trx"], run.Command.Arguments);
+        Assert.Equal(
+            "its args give '--filter-uid', which is how each shard is given its tests",
+            new XunitShards().Problem(Shards.Tests(_temp.Path, "./suite", _ => ["--filter-class", "A", "@x.rsp"], Unasked, "--filter-class")));
+    }
+
+    /// <summary>A results directory the applications read in any spelling of the option is theirs: none of dotnet test's own is added beside it.</summary>
+    [Fact]
+    public void The_platforms_shard_is_given_no_results_directory_beside_one_its_applications_read()
+    {
+        var run = Assert.Single(Give(new TestingPlatformShards(), PlatformTests(Unasked, ["--no-build", "--", "-Results-Directory", "R"]), Unit("A", "A.B")));
+
+        Assert.Equal(["test", "--no-build", "--", "-Results-Directory", "R", "@" + run.Given], run.Command.Arguments);
+    }
+
+    /// <summary>
     /// On the platform's command line it lists and is given its tests as any of the platform's applications is, and passes
     /// over the code one exits with whose tests are all skipped, which earlier platforms do.
     /// </summary>
@@ -1303,6 +1394,8 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("-class", "-trx|/elsewhere/r.trx", "its args write a report to '/elsewhere/r.trx', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     [InlineData("--filter-class", "--filter-uid|1", "its args give '--filter-uid', which is how each shard is given its tests")]
     [InlineData("--filter-class", "--minimum-expected-tests|5", "its args give '--minimum-expected-tests', a count of all the tests, of which each shard runs some")]
+    [InlineData("--filter-class", "-Filter-Uid:1", "its args give '--filter-uid', which is how each shard is given its tests")]
+    [InlineData("--filter-class", "-MINIMUM-EXPECTED-TESTS|5", "its args give '--minimum-expected-tests', a count of all the tests, of which each shard runs some")]
     public void What_would_break_xunits_shards_is_refused(string filterArg, string args, string problem)
         => Assert.Equal(problem, new XunitShards().Problem(Shards.Tests(_temp.Path, "./suite", _ => args.Split('|'), Unasked, filterArg)));
 

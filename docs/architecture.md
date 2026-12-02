@@ -11517,7 +11517,11 @@ An application given none of its tests, or only skipped ones, may exit 8 over it
 `TESTINGPLATFORM_EXITCODE_IGNORE`, beside the codes the leg's run ignores. An application's configuration file
 (`testconfig.json`) may give it any option the command line does not: one it turns on that decides how its tests run in
 shards - the codes it passes over, a least count of tests, a filter that goes with none of a shard's, a report's name -
-is refused, and is told of the command's own arguments alone. Its `environmentVariables` section is refused whatever it
+is refused, and is told of the command's own arguments alone. What the command gives the applications is read as each
+reads it (`DotnetTest.ApplicationsRead`): what `dotnet test` hands it, a response file it names by its words, and each
+option by one dash or two and in any case (`DotnetTest.IsOption`) - its ids, a tree filter, a least count, the codes it
+passes over, its explicit tests, its filters, its results directory and a report's name; what `dotnet test` keeps for
+itself, by its own spelling. The witness asks the same of a configuration file the command names. Its `environmentVariables` section is refused whatever it
 names and in any case of its name: the platform reads it from 2.3.3 on, and every variable in it reaches the process that
 runs the tests, which the leg's command alone is read of - a variable goes in the invocation's `env`. On 1.9.1 the section
 did nothing, and no version is kept, so it is refused there too, and the refusal says so. The file has one reader (`TestingPlatformConfiguration`),

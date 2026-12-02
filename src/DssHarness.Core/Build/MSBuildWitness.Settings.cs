@@ -253,7 +253,9 @@ internal sealed partial class MSBuildWitness
     {
         var leaving = new SortedSet<string>(StringComparer.Ordinal);
         var unread = new SortedSet<string>(StringComparer.Ordinal);
-        var configured = arguments.Any(argument => argument == TestingPlatformConfiguration.Option || HoldsValueOf(TestingPlatformConfiguration.Option, argument));
+        // Whether what dotnet test hands the applications names a configuration file, as each reads it: in any spelling.
+        var configured = DotnetTest.ApplicationsRead(arguments, _fileSystem, startedIn ?? Path.GetDirectoryName(_project)!)
+            .Any(word => DotnetTest.IsOption(word, TestingPlatformConfiguration.Option.TrimStart('-')));
         var responses = Responses(arguments, startedIn, readings, environment);
 
         foreach (var said in tested)

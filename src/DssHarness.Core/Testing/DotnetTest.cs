@@ -319,6 +319,87 @@ internal static class DotnetTest
         => [.. Read(arguments, fileSystem, start, own: false).Select(word => word.Asked)];
 
     /// <summary>
+    /// What a <c>dotnet test</c> on Microsoft.Testing.Platform hands its test applications of <paramref name="arguments"/>
+    /// - <c>test</c> first, with any option of <c>dotnet</c>'s before it - as it hands them on: everything after <c>--</c>,
+    /// and before it each option it does not keep for itself (<see cref="OwnValues"/>, <see cref="OwnSwitches"/>), with what
+    /// follows up to the next - a response file there read as <c>dotnet</c> reads one (<see cref="Given"/>), its lines in its
+    /// place. An option neither owns is one an application then refuses by name, so none is passed over in silence. Each as
+    /// it is handed: a response file after <c>--</c> is each application's own to read (<see cref="ApplicationsRead"/>).
+    /// </summary>
+    /// <param name="arguments">The command's arguments.</param>
+    /// <param name="fileSystem">What a response file is read through.</param>
+    /// <param name="start">Where the command starts.</param>
+    public static IReadOnlyList<string> HandedOn(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        var ends = arguments.TakeWhile(argument => argument != DotnetOptions.Ends).Count();
+
+        // dotnet reads a response file before its '--' as its own command line: what the file holds stands in its place, a
+        // '--' among its lines ending dotnet's own there, and all after that handed on - the command's own '--' among it;
+        // one after the command's '--' is each application's own to read.
+        var read = Given([.. arguments.Take(ends)], fileSystem, start);
+        var kept = read.TakeWhile(word => word.Own).Count();
+        IReadOnlyList<string> own = [.. read.Take(kept).Select(word => word.Text)];
+        IReadOnlyList<string> after = kept == read.Count
+            ? [.. arguments.Skip(ends + 1)]
+            : [.. read.Skip(kept + 1).Select(word => word.Text), .. arguments.Skip(ends)];
+        var given = new List<string>();
+        var theirs = false;
+
+        // The first is 'test' itself, with any option of dotnet's before it.
+        for (var at = own.TakeWhile(argument => argument.StartsWith('-')).Count() + 1; at < own.Count; at++)
+        {
+            if (OwnValues.Contains(own[at], StringComparer.Ordinal))
+            {
+                (theirs, at) = (false, at + 1);
+            }
+            else if (own[at].StartsWith('-') || own[at].StartsWith("/p:", StringComparison.OrdinalIgnoreCase))
+            {
+                theirs = own[at].StartsWith("--", StringComparison.Ordinal) && !DotnetOptions.Is(own[at], [.. OwnValues, .. OwnSwitches]);
+            }
+
+            if (theirs)
+            {
+                given.Add(own[at]);
+            }
+        }
+
+        return [.. given, .. after];
+    }
+
+    /// <summary>
+    /// What each test application of a <c>dotnet test</c> on Microsoft.Testing.Platform reads of <paramref name="arguments"/>:
+    /// what it is handed (<see cref="HandedOn"/>), each word as it reads it - a response file it names by its words
+    /// (<see cref="ApplicationGiven"/>). Asked of each option it reads by the one reader of one (<see cref="IsOption"/>,
+    /// <see cref="OptionValues"/>): by one dash or two, in any case.
+    /// </summary>
+    /// <param name="arguments">The command's arguments.</param>
+    /// <param name="fileSystem">What a response file is read through.</param>
+    /// <param name="start">Where the command starts.</param>
+    public static IReadOnlyList<string> ApplicationsRead(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start)
+        => [.. ApplicationGiven(HandedOn(arguments, fileSystem, start), fileSystem, start).Select(word => word.Text)];
+
+    /// <summary>
+    /// What <c>dotnet test</c> keeps for itself of its command line and takes a value after, in the SDKs measured: every
+    /// other option that begins with <c>--</c> and is not one of its own switches is the applications'.
+    /// </summary>
+    private static readonly string[] OwnValues =
+    [
+        ProjectOption, SolutionOption, ModulesOption, "--root-directory", DotnetOptions.ResultsDirectory, "--results-directory-layout",
+        "--diagnostic-output-directory", ParallelApplicationsOption, DotnetOptions.MinimumExpected, "--maximum-failed-tests", "--timeout",
+        "--environment", "-e", "--configuration", "-c", "--framework", "-f", "--runtime", "-r", "--arch", "-a", "--os", "--verbosity",
+        "-verbosity", "-v", "--artifacts-path", "--output", "--device", "--property",
+    ];
+
+    /// <summary>The switches it keeps for itself, which take nothing after them.</summary>
+    private static readonly string[] OwnSwitches =
+    [
+        "--no-restore", NoBuild, "--no-banner", "--no-logo", "--no-dependencies", "--ucr", "--use-current-runtime", "--no-ansi",
+        "--no-progress", "--no-artifact-post-processing", "--no-launch-profile", "--no-launch-profile-arguments", "--list-devices",
+    ];
+
+    /// <summary>
     /// <paramref name="arguments"/> of a <c>dotnet test</c> with <paramref name="added"/> last of <c>dotnet</c>'s own, as
     /// <see cref="Given"/> reads them: before the argument at which its own end - a <c>--</c>, or a response file that holds
     /// one, the lines after which <c>dotnet</c> hands the applications.
