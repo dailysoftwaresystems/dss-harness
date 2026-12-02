@@ -113,6 +113,7 @@ public sealed class XmlExtractor : ICodeGraphExtractor
 
             for (var more = reader.Read(); more;)
             {
+                Work.Step();
                 var line = FileExtract.LineWithin(at.LineNumber, lines.Count);
                 stack.TryPeek(out var parent);
 

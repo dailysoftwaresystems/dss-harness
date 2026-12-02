@@ -197,13 +197,29 @@ public sealed class PathTextTests
     public void AGlobOfAnyLanguage_MatchesWhateverItDoes(string written, string made)
         => Assert.Equal(made, PathText.Glob(written));
 
-    /// <summary>A long text is made a path, and a long glob one of files, in time to its length, whatever it opens and never closes.</summary>
+    /// <summary>
+    /// A long text is made a path, and a long glob one of files, in work linear in their length - each character read and
+    /// each level climbed a counted step (<see cref="LinearWork.Holds"/>) - whatever they open and never close.
+    /// </summary>
     [Fact]
-    public void ALongText_AndALongGlob_AreReadInTime()
+    public void ALongText_AndALongGlob_AreReadInWorkLinearInTheirLength()
     {
+        static void Read(int length)
+        {
+            var open = 20 * length;
+
+            Assert.Equal(("data", "**"), Said("data/" + string.Concat(Enumerable.Repeat("#/in/", length)) + "#"));
+            Assert.Equal((null, null), Said(string.Concat(Enumerable.Repeat("#/", length))));
+            Assert.Equal(new string('{', length), PathText.Glob(new string('{', length)));
+            Assert.Equal("*" + new string('[', open), PathText.Glob("[a]" + new string('[', open)));
+            Assert.Equal("*", PathText.Glob(new string('{', length) + new string('}', length)));
+            Assert.Equal(string.Join('/', Enumerable.Repeat("..", length)), PathText.Up(string.Empty, length));
+        }
+
+        LinearWork.Holds(Read, 2_000, "a long text and a long glob");
+
         const int Length = 200_000;
         const int Open = 4_000_000;
-        var watch = System.Diagnostics.Stopwatch.StartNew();
 
         Assert.Equal(("data", "**"), Said("data/" + string.Concat(Enumerable.Repeat("#/in/", Length)) + "#"));
         Assert.Equal((null, null), Said(string.Concat(Enumerable.Repeat("#/", Length))));
@@ -211,7 +227,6 @@ public sealed class PathTextTests
         Assert.Equal("*" + new string('[', Open), PathText.Glob("[a]" + new string('[', Open)));
         Assert.Equal("*", PathText.Glob(new string('{', Length) + new string('}', Length)));
         Assert.Equal(string.Join('/', Enumerable.Repeat("..", Length)), PathText.Up(string.Empty, Length));
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"it took {watch.Elapsed}");
     }
 
     /// <summary>What <paramref name="text"/> names, with its marks: its names, after <c>@/</c> where they begin at the file's own directory, and what may be below them.</summary>

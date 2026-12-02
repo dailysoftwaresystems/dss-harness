@@ -37,6 +37,8 @@ internal static class PathText
 
         for (; levels > 0 && !(names.Count > 0 && names[^1].Contains(Unseen, StringComparison.Ordinal)); levels--)
         {
+            Work.Step();
+
             if (names.Count == 0 || names[^1] is "" or "." or ".." or Here)
             {
                 names.Add("..");
@@ -154,6 +156,8 @@ internal static class PathText
 
         for (var at = 0; at < pattern.Length; at++)
         {
+            Work.Step();
+
             // !(a|b), @(a|b) and the rest: a group after its mark, which is part of it.
             var group = at + 1 < pattern.Length && pattern[at + 1] == '(' && pattern[at] is '!' or '@' or '+' or '*' or '?' ? at + 1 : at;
 
@@ -200,6 +204,8 @@ internal static class PathText
 
         for (var at = 0; at < text.Length; at++)
         {
+            Work.Step();
+
             if (text[at] == open)
             {
                 opened.Push(at);

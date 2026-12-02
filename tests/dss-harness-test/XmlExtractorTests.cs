@@ -380,9 +380,13 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
     [Fact]
     public void AFileNestedHoweverDeep_IsReadWhole()
     {
+        static string Nested(int depth) => "<root>\n" + string.Concat(Enumerable.Repeat("<a>", depth)) + "<item name=\"inside\" />" + string.Concat(Enumerable.Repeat("</a>", depth)) + "\n<item name=\"after\" />\n</root>\n";
+
+        // Each element read is a step, however deep it nests: linear in the file, never by a clock.
+        LinearWork.Holds(depth => () => Read("deep.xml", Nested(depth)), 2_000, "a file nested deep");
+
         const int Depth = 100_000;
-        var text = "<root>\n" + string.Concat(Enumerable.Repeat("<a>", Depth)) + "<item name=\"inside\" />" + string.Concat(Enumerable.Repeat("</a>", Depth)) + "\n<item name=\"after\" />\n</root>\n";
-        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var text = Nested(Depth);
         FileExtract? extract = null;
         var thread = new Thread(() => extract = Read("deep.xml", text), 256 * 1024);
 
@@ -393,7 +397,6 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
             ["xml:deep.xml#root", $"xml:deep.xml#root/{string.Join('/', Enumerable.Repeat("a", Depth))}/item/inside", "xml:deep.xml#root/item/after"],
             extract!.Nodes.Select(node => node.Id.Whole()));
         Assert.Empty(extract.Dynamic);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"the file took {watch.Elapsed} to read");
     }
 
     /// <summary>
