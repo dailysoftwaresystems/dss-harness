@@ -382,8 +382,9 @@ public sealed class CodebaseGraphChangesTests
     /// <summary>
     /// A file's change given by its sides is told whole, whatever kept them: by its declarations, and by the file itself
     /// for what no declaration holds - so no changed line is told by neither. Lines outside every declaration are told
-    /// beside what its declarations changed, and so is a declaration that moved as it was, which is told as no change;
-    /// a blank line beside a declaration, or how the lines end, is the file's layout alone.
+    /// beside what its declarations changed, and so is a declaration that moved as it was, which is told as no change -
+    /// inside one that changed too, whose own lines alone are its; a blank line beside a declaration, or how the lines
+    /// end, is the file's layout alone.
     /// </summary>
     [Fact]
     public async Task TheSidesOfAFile_AreToldWhole_ByItsDeclarationsAndByTheFileItself()
@@ -413,6 +414,7 @@ public sealed class CodebaseGraphChangesTests
         Assert.Equal("changed Two.One, changed file: outside", await ToldAsync("src/Two.cs", Two, Two.Replace("using System;", "using System.IO;", StringComparison.Ordinal).Replace("=> 1;", "=> 10;", StringComparison.Ordinal)));
         Assert.Equal("changed file: outside", await EditedAsync("public static class Two", "// Two of them.\npublic static class Two"));
         Assert.Equal("changed file: outside", await EditedAsync("    public static int One() => 1;\n    public static int Other() => 2;\n", "    public static int Other() => 2;\n    public static int One() => 1;\n"));
+        Assert.Equal("changed Two, changed file: outside", await EditedAsync("static class Two\n{\n    public static int One() => 1;\n    public static int Other() => 2;\n", "static partial class Two\n{\n    public static int Other() => 2;\n    public static int One() => 1;\n"));
         Assert.Equal("changed file: outside", await ToldAsync("src/Two.cs", $"using System.IO;\n{Two}", $"using System.IO;\n\n{Two}"));
         Assert.Equal("changed file: layout", await EditedAsync("using System;\n\n", "using System;\n\n\n"));
         Assert.Equal("changed file: layout", await ToldAsync("src/Two.cs", Two, Two + "\n"));
