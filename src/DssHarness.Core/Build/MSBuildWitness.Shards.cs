@@ -142,10 +142,10 @@ internal sealed partial class MSBuildWitness
     /// What asked the test applications of the leg's tests for xUnit v3's own report where nothing read it before they started,
     /// of each record a process was started into with its applications side by side (<see cref="BeginTests(IReadOnlyList{string}, Nullable{ReportsAtOnce})"/>):
     /// what each project said asks for it (<see cref="ReportsAsked"/>) - each as a message names it, with how the record's
-    /// processes were to meet it, the strictest of them. None where nothing did, or what MSBuild said cannot be read, which
-    /// what the leg's tests are judged by says (<see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>).
+    /// processes were to meet it, the strictest of them, and whether the targets file read it. None where nothing did, or what
+    /// MSBuild said cannot be read, which what the leg's tests are judged by says (<see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>).
     /// </summary>
-    public IReadOnlyList<(ReportsAtOnce Meets, string Asked)> AskedAtOnce()
+    public IReadOnlyList<(ReportsAtOnce Meets, string Asked, bool TargetsRead)> AskedAtOnce()
     {
         List<Started> started;
 
@@ -155,7 +155,7 @@ internal sealed partial class MSBuildWitness
         }
 
         var comparison = PathCase.ComparisonOf(PathCase.In(_fileSystem, _buildDirectory));
-        var asked = new List<(ReportsAtOnce, string)>();
+        var asked = new List<(ReportsAtOnce, string, bool)>();
 
         try
         {
@@ -168,7 +168,7 @@ internal sealed partial class MSBuildWitness
 
                 foreach (var said in Read(Path.Combine(_directory, run.Record)))
                 {
-                    asked.AddRange(ReportsAsked(said, comparison).Select(what => (meets, what)));
+                    asked.AddRange(ReportsAsked(said, comparison).Select(what => (meets, what.Asked, what.TargetsRead)));
                 }
             }
         }

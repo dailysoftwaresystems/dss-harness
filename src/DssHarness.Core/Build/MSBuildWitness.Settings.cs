@@ -662,27 +662,28 @@ internal sealed partial class MSBuildWitness
     }
 
     /// <summary>
-    /// What in <paramref name="said"/> asks its test application for xUnit v3's own report, each as a message names it: each of
-    /// <see cref="ArgumentProperties"/> whose final value asks for it, as the targets file read it as the project's tests
-    /// started (<see cref="Said.Reports"/>); an option a response file one of them names holds, or that a configuration file
-    /// one names turns on, read as <see cref="ArgumentsLeavingOut"/> reads them, of what they held then; and a variable the
-    /// project gives the application that turns one on, by the one reader of what a variable gives it
+    /// What in <paramref name="said"/> asks its test application for xUnit v3's own report, each as a message names it, and
+    /// whether the targets file read it - and so refused it, where it was told to: each of <see cref="ArgumentProperties"/>
+    /// whose final value asks for it, as the targets file read it as the project's tests started (<see cref="Said.Reports"/>);
+    /// and what it does not read: an option a response file one of them names holds, or that a configuration file one names
+    /// turns on, read as <see cref="ArgumentsLeavingOut"/> reads them, of what they held then; and a variable the project
+    /// gives the application that turns one on, by the one reader of what a variable gives it
     /// (<see cref="TestingPlatformConfiguration.OptionOf"/>), whose value is never said and so is taken to.
     /// </summary>
     /// <param name="said">What the project said as the tests were about to run.</param>
     /// <param name="comparison">How paths compare where the build directory is.</param>
-    private IEnumerable<string> ReportsAsked(Said said, StringComparison comparison)
+    private IEnumerable<(string Asked, bool TargetsRead)> ReportsAsked(Said said, StringComparison comparison)
     {
         foreach (var property in said.Reports)
         {
-            yield return $"the {property} of '{said.Project}'";
+            yield return ($"the {property} of '{said.Project}'", true);
         }
 
         foreach (var property in ArgumentProperties)
         {
             foreach (var asked in ArgumentsLeavingOut(said, property, ArgumentsOf(said, property), comparison).Reports)
             {
-                yield return $"{asked}, which the {property} of '{said.Project}' names";
+                yield return ($"{asked}, which the {property} of '{said.Project}' names", false);
             }
         }
 
@@ -690,7 +691,7 @@ internal sealed partial class MSBuildWitness
         {
             if (TestingPlatformConfiguration.OptionOf(name, null) is { On: true } option && option.Name.StartsWith(XunitReportsName, StringComparison.OrdinalIgnoreCase))
             {
-                yield return $"the variable {name} that '{said.Project}' gives it";
+                yield return ($"the variable {name} that '{said.Project}' gives it", false);
             }
         }
     }

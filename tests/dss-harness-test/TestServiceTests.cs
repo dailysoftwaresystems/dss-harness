@@ -2019,24 +2019,27 @@ public sealed partial class TestServiceTests
     /// <summary>
     /// A dotnet test on Microsoft.Testing.Platform whose test applications run side by side, of a project whose application
     /// MSBuild's final values ask for xUnit v3's own report, which nothing reads before the tests start: the targets file is
-    /// told to refuse it where the leg's results are read - and where the tests ran all the same, as one the targets file
-    /// cannot read lets them, they prove nothing, naming what asked; where nothing reads the results, it is said on the
-    /// leg's line. Nothing is said, nor the targets file told, where one application runs or they run one at a time; told
-    /// and nothing said where no project asks.
+    /// told to refuse it where the leg's results are read, and the leg fails saying MSBuild refused it, naming the project
+    /// and the property - as one SDK's dotnet test does not; what the targets file cannot read - a response file a property
+    /// names - lets the tests run, and they prove nothing, naming what asked. Where nothing reads the results, it is said on
+    /// the leg's line. Nothing is said, nor the targets file told, where one application runs or they run one at a time;
+    /// told and nothing said where no project asks.
     /// </summary>
     /// <param name="args">What the invocation's args give after what names the leg's build.</param>
     /// <param name="results">What its results are read from; none where <see langword="null"/>.</param>
     /// <param name="made">How many test applications the leg's build made, each of a project of its own.</param>
-    /// <param name="reports">The properties the first project's record says ask for the report.</param>
+    /// <param name="reports">The property the first project's record says asks for the report; a response file it names after @.</param>
+    /// <param name="exit">What dotnet test exits with: 1 where MSBuild refused the project.</param>
     /// <param name="meets">How the run meets it: refused, said, told alone, or nothing where empty.</param>
     [Theory]
-    [InlineData(new string[0], "{resultsDir}/*.trx", 2, "TestingPlatformCommandLineArguments", "refused")]
-    [InlineData(new string[0], null, 2, "StartArguments", "said")]
-    [InlineData(new[] { "--max-parallel-test-modules", "1" }, "{resultsDir}/*.trx", 2, "TestingPlatformCommandLineArguments", "")]
-    [InlineData(new string[0], "{resultsDir}/*.trx", 1, "TestingPlatformCommandLineArguments", "")]
-    [InlineData(new string[0], "{resultsDir}/*.trx", 2, "", "told")]
+    [InlineData(new string[0], "{resultsDir}/*.trx", 2, "TestingPlatformCommandLineArguments", 1, "refused")]
+    [InlineData(new string[0], "{resultsDir}/*.trx", 2, "@a.rsp", 0, "refused")]
+    [InlineData(new string[0], null, 2, "StartArguments", 0, "said")]
+    [InlineData(new[] { "--max-parallel-test-modules", "1" }, "{resultsDir}/*.trx", 2, "TestingPlatformCommandLineArguments", 0, "")]
+    [InlineData(new string[0], "{resultsDir}/*.trx", 1, "TestingPlatformCommandLineArguments", 0, "")]
+    [InlineData(new string[0], "{resultsDir}/*.trx", 2, "", 0, "told")]
     public async Task AProjectAskingForXunitsReport_InWhatMSBuildHandsItsApplication_IsRefusedWhereTheResultsAreRead_AndSaidElsewhere(
-        string[] args, string? results, int made, string reports, string meets)
+        string[] args, string? results, int made, string reports, int exit, string meets)
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
@@ -2059,17 +2062,27 @@ public sealed partial class TestServiceTests
         witness.EndBuild();
 
         var tested = MSBuildWords.In(directory, MSBuildWitness.TestedArgument(Built.Project, "test"));
+        var response = temp.WriteFile("a.rsp", "--report-xunit-trx\n");
+        var named = reports.StartsWith('@');
         var runner = new ScriptedRunner(
             () =>
             {
                 foreach (var name in applications)
                 {
-                    MSBuildWords.Say(tested, Project(name), Output(temp, $"{name}.dll"), platform: "true", reports: name == "T" ? reports : string.Empty);
+                    MSBuildWords.Say(
+                        tested,
+                        Project(name),
+                        Output(temp, $"{name}.dll"),
+                        platform: "true",
+                        options: name == "T" && named ? reports : string.Empty,
+                        @base: temp.Path,
+                        named: name == "T" && named ? FileContentHash.Of(File.ReadAllBytes(response)).ToUpperInvariant() + response : string.Empty,
+                        reports: name == "T" && !named ? reports : string.Empty);
                 }
 
                 return Task.CompletedTask;
             },
-            0,
+            exit,
             "tests passed");
         var request = Request(
             temp,
@@ -2080,18 +2093,21 @@ public sealed partial class TestServiceTests
         };
 
         var result = await Service(factory, runner).RunAsync(Config(), request, TestContext.Current.CancellationToken);
-        var asked = $"the {reports} of '{Project("T")}' asks the test applications for xUnit v3's own report, {DotnetTest.ReportsLost}; "
-            + "dotnet test ran them side by side, so";
+        var asked = (named ? $"'--report-xunit-trx' in '{response}', which the TestingPlatformCommandLineArguments of '{Project("T")}' names" : $"the {reports} of '{Project("T")}'")
+            + $" asks the test applications for xUnit v3's own report, {DotnetTest.ReportsLost}; ";
 
         Assert.Equal(meets is "refused" or "told" ? "true" : null, runner.Started!.Environment.GetValueOrDefault(MSBuildWitness.RefusesReports));
         Assert.Equal(
-            meets == "refused"
-                ? (LegVerdict.Unwitnessed, $"its tests passed, and prove nothing of this leg: {asked} the results the leg reads may lack one; {DotnetTest.OneAtATime}")
-                : (LegVerdict.Passed, string.Empty),
+            (meets, named) switch
+            {
+                ("refused", false) => (LegVerdict.Failed, $"test exited 1; and {asked}MSBuild refused it before any test started, as dotnet test runs them side by side: {DotnetTest.OneAtATime}"),
+                ("refused", true) => (LegVerdict.Unwitnessed, $"its tests passed, and prove nothing of this leg: {asked}dotnet test ran them side by side, so the results the leg reads may lack one; {DotnetTest.OneAtATime}"),
+                _ => (LegVerdict.Passed, string.Empty),
+            },
             (result.Verdict.Verdict, result.Verdict.Detail));
         Assert.Equal(
             meets == "said",
-            factory.StandardError.ToString().Contains($"{Leg}: {asked} one of them may be lost. Ask for it in the leg's args", StringComparison.Ordinal));
+            factory.StandardError.ToString().Contains($"{Leg}: {asked}dotnet test ran them side by side, so one of them may be lost. Ask for it in the leg's args", StringComparison.Ordinal));
     }
 
     /// <summary>

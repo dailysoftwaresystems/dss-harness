@@ -12733,8 +12733,11 @@ After the run, what asked is read of each record a process was started into side
 (`MSBuildWitness.AskedAtOnce`): the properties the targets file named, and what it cannot read - an option
 a response file one of them names holds, or that a configuration file one names turns on, by the one
 readers of those, of what they held then, and a variable the project gives the application, by
-`TestingPlatformConfiguration.OptionOf` - each with the strictest way its processes were to meet it;
-refused, it is why the leg's tests prove nothing, and said, a note on the leg's line (`DotnetTest.Lost`).
+`TestingPlatformConfiguration.OptionOf` - each with the strictest way its processes were to meet it, and
+whether the targets file read it (`DotnetTest.Lost`). Refused, what it read is why the leg failed - MSBuild
+refused it before any test started - which the leg's line says on every SDK, as the .NET SDK 10.0.115's
+`dotnet test` says only that a project's ComputeRunArguments failed and never MSBuild's error (measured;
+11.0.100 prints it); what it could not read is why the tests prove nothing; said, a note on the leg's line.
 What `dotnet test`'s own arguments give before the build is read with them, by the rule's own reading,
 first: one of those properties after any spelling of `-p` or `--property`, word by word
 (`DotnetTest.Handed`), and a variable after `-e` or `--environment`, over the leg's own; so the

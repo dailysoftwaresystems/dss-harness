@@ -2118,7 +2118,8 @@ public sealed class MSBuildWitnessTests
     /// said of each record a process was started into so, with the strictest way its processes were to meet it: each
     /// property the targets file found asking, an option a response file one of them names holds - not a line that starts
     /// with a #, as the platform skips it - one a configuration file one names turns on, in any case, and a variable a
-    /// project gives the application. Of a record no process was started into so, nothing.
+    /// project gives the application - each with whether the targets file read it. Of a record no process was started into
+    /// so, nothing.
     /// </summary>
     [Fact]
     public void WhatAskedForXunitsReportAtOnce_IsSaidOfEachRecord_WithTheStrictestWayItsProcessesMetIt()
@@ -2133,7 +2134,7 @@ public sealed class MSBuildWitnessTests
         leg.Lists(("T", true), ("U", true));
         leg.Built(("T", "T.dll", true), ("U", "U.dll", true));
 
-        List<(ReportsAtOnce, string)> Asked(params ReportsAtOnce?[] processes)
+        List<(ReportsAtOnce, string, bool)> Asked(params ReportsAtOnce?[] processes)
         {
             var witness = leg.Beside("App.slnx");
 
@@ -2152,20 +2153,24 @@ public sealed class MSBuildWitnessTests
                 @base: run,
                 named: string.Join('|', Hashed(response) + response, Hashed(config) + config));
 
-            return [.. witness.AskedAtOnce().OrderBy(one => one.Asked, StringComparer.Ordinal).Select(one => (one.Meets, one.Asked))];
+            return [.. witness.AskedAtOnce().OrderBy(one => one.Asked, StringComparer.Ordinal).Select(one => (one.Meets, one.Asked, one.TargetsRead))];
         }
 
-        string[] said =
+        (string Asked, bool TargetsRead)[] said =
         [
-            $"'--report-xunit-html' in '{response}', which the TestingPlatformCommandLineArguments of '{u}' names",
-            $"commandLineOptions/Report-Xunit-Trx in '{config}', which the TestingPlatformCommandLineArguments of '{u}' names",
-            $"the RunArguments of '{t}'",
-            $"the TestingPlatformCommandLineArguments of '{t}'",
-            $"the variable commandLineOptions__report-xunit-trx that '{t}' gives it",
+            ($"'--report-xunit-html' in '{response}', which the TestingPlatformCommandLineArguments of '{u}' names", false),
+            ($"commandLineOptions/Report-Xunit-Trx in '{config}', which the TestingPlatformCommandLineArguments of '{u}' names", false),
+            ($"the RunArguments of '{t}'", true),
+            ($"the TestingPlatformCommandLineArguments of '{t}'", true),
+            ($"the variable commandLineOptions__report-xunit-trx that '{t}' gives it", false),
         ];
 
-        Assert.Equal([.. said.Order(StringComparer.Ordinal).Select(asked => (ReportsAtOnce.Refused, asked))], Asked(ReportsAtOnce.Said, ReportsAtOnce.Refused));
-        Assert.Equal([.. said.Order(StringComparer.Ordinal).Select(asked => (ReportsAtOnce.Said, asked))], Asked(ReportsAtOnce.Said, null));
+        Assert.Equal(
+            [.. said.OrderBy(one => one.Asked, StringComparer.Ordinal).Select(one => (ReportsAtOnce.Refused, one.Asked, one.TargetsRead))],
+            Asked(ReportsAtOnce.Said, ReportsAtOnce.Refused));
+        Assert.Equal(
+            [.. said.OrderBy(one => one.Asked, StringComparer.Ordinal).Select(one => (ReportsAtOnce.Said, one.Asked, one.TargetsRead))],
+            Asked(ReportsAtOnce.Said, null));
         Assert.Empty(Asked(null, null));
     }
 

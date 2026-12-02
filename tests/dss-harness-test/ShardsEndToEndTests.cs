@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Processes;
@@ -212,7 +213,8 @@ public sealed partial class ShardsEndToEndTests
     /// nothing reads before their tests start, and the leg's results read from the TRX files of the run's results directory:
     /// dotnet test, not told to run them one at a time, is refused by MSBuild as a project's tests are about to start, naming
     /// the project and the property, and no test runs - never a run whose one report was written over by the other's. The
-    /// leg fails, and says what asked.
+    /// leg fails, and says MSBuild refused what asked, naming it: the .NET SDK 11.0.100's dotnet test prints MSBuild's error,
+    /// and 10.0.115's only that a project's ComputeRunArguments failed (measured).
     /// </summary>
     [Fact]
     public async Task ProjectsOwnArgumentsAskingForXunitsReport_SideBySide_AreRefusedByMSBuild_BeforeAnyTestRuns()
@@ -256,10 +258,13 @@ public sealed partial class ShardsEndToEndTests
             var results = Path.Combine(run, "results", "test");
 
             Assert.Equal("failed", leg.GetProperty("verdict").GetString());
-            Assert.Matches(
-                "dssharness: (First|Second) asks its test application for xUnit v3's own report in its TestingPlatformCommandLineArguments, ",
+            Assert.True(
+                Regex.IsMatch(log, "dssharness: (First|Second) asks its test application for xUnit v3's own report in its TestingPlatformCommandLineArguments, ")
+                    || log.Contains("Running the ComputeRunArguments target to discover run commands failed for this project", StringComparison.Ordinal),
                 log);
-            Assert.Matches("the TestingPlatformCommandLineArguments of '[^']*(First|Second)[.]csproj'.* the test applications for xUnit v3's own report", detail);
+            Assert.Matches(
+                "the TestingPlatformCommandLineArguments of '[^']*(First|Second)[.]csproj'.* the test applications for xUnit v3's own report, .*; MSBuild refused it before any test started",
+                detail);
             Assert.Empty(Directory.Exists(results) ? Directory.EnumerateFiles(results, "*.trx", SearchOption.AllDirectories) : Enumerable.Empty<string>());
         }
         catch (Exception ex) when (clock.Explains(ex))

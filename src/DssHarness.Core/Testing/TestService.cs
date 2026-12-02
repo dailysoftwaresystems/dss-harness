@@ -538,19 +538,21 @@ public sealed class TestService(
 
         ContentionWarnings.Write(_output, CommandName, request.Leg, contention, config.Contention);
 
-        // Why a pass would prove nothing of the leg's tree - of a split leg as of any other: what MSBuild said of every
-        // process of it, held to the leg's own args - of a split leg, as its records are held together: the listing and the
-        // whole command each alone, and the shards together where every shard ran here.
-        // What asked side-by-side test applications for xUnit v3's own report where nothing read it before they started: why
-        // the leg's tests prove nothing where its results are read - the targets file refused what MSBuild's final values ask
-        // before any test ran - and said on its line where nothing reads them.
+        // What asked side-by-side test applications for xUnit v3's own report where nothing read it before they started: where
+        // the leg's results are read, why its tests failed - what the targets file read, MSBuild refused before any test ran -
+        // or prove nothing; said on its line where nothing reads them.
         var atOnce = witness?.AskedAtOnce() ?? [];
 
-        if (DotnetTest.Lost([.. atOnce.Where(one => one.Meets == ReportsAtOnce.Said).Select(one => one.Asked)], ReportsAtOnce.Said) is { } lost)
+        IReadOnlyList<(string, bool)> Met(ReportsAtOnce meets) => [.. atOnce.Where(one => one.Meets == meets).Select(one => (one.Asked, one.TargetsRead))];
+
+        if (DotnetTest.Lost(Met(ReportsAtOnce.Said), ReportsAtOnce.Said) is { } lost)
         {
             _output.Warn(CommandName, $"{request.Leg}: {lost}");
         }
 
+        // Why a pass would prove nothing of the leg's tree - of a split leg as of any other: what MSBuild said of every
+        // process of it, held to the leg's own args - of a split leg, as its records are held together: the listing and the
+        // whole command each alone, and the shards together where every shard ran here.
         IReadOnlyList<string?> unproved =
         [
             request.Unproved,
@@ -563,7 +565,7 @@ public sealed class TestService(
                         environment,
                         shards: [.. shards.SelectMany(shard => shard.Processes).Select(process => ShardedTests.PhaseOf(request.PhaseName, process.Results)).Distinct(StringComparer.Ordinal)],
                         everyShardRan: split.Shard is null),
-            DotnetTest.Lost([.. atOnce.Where(one => one.Meets == ReportsAtOnce.Refused).Select(one => one.Asked)], ReportsAtOnce.Refused),
+            DotnetTest.Lost(Met(ReportsAtOnce.Refused), ReportsAtOnce.Refused),
         ];
 
         // A shard a bound stopped names the leg's verdict ahead of one that merely failed beside it.

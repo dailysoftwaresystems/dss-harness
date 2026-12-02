@@ -436,30 +436,41 @@ internal static class DotnetTest
     }
 
     /// <summary>
-    /// What is said of <paramref name="asked"/>, each of which asked test applications that ran side by side for xUnit v3's
-    /// own report where nothing read it before they started (<see cref="ReportsAtOnceOf"/>), as <paramref name="meets"/>
-    /// says: why the leg's tests prove nothing, as a sentence that follows another, where its results are read - the
-    /// targets file refuses what MSBuild's final values ask before any test runs, so this is what a file they name or a
-    /// variable a project gives asked; and a note to follow the leg's name, where nothing of the harness reads them.
-    /// <see langword="null"/> where nothing asked.
+    /// What is said of <paramref name="asked"/>, each of which asked test applications run side by side for xUnit v3's own
+    /// report where nothing read it before they started (<see cref="ReportsAtOnceOf"/>), as <paramref name="meets"/> says.
+    /// Where they were to be refused: what the targets file read, MSBuild refused before any test started - said here as
+    /// well, for the .NET SDK 10.0.115's <c>dotnet test</c> says only that a project's ComputeRunArguments failed, and
+    /// never MSBuild's error (measured; 11.0.100 says it) - and what it could not read ran, and the results the leg reads may
+    /// lack a report: each a sentence that follows another, of why the tests failed or prove nothing. Where nothing of the
+    /// harness reads them: a note to follow the leg's name. <see langword="null"/> where nothing asked.
     /// </summary>
-    /// <param name="asked">What asked, each as a message names it.</param>
+    /// <param name="asked">What asked, each as a message names it, and whether the targets file read it (<see cref="MSBuildWitness.AskedAtOnce"/>).</param>
     /// <param name="meets">How the run was to meet it.</param>
-    public static string? Lost(IReadOnlyList<string> asked, ReportsAtOnce meets)
+    public static string? Lost(IReadOnlyList<(string Asked, bool TargetsRead)> asked, ReportsAtOnce meets)
     {
         ArgumentNullException.ThrowIfNull(asked);
 
-        if (asked.Count == 0)
+        var refuses = meets == ReportsAtOnce.Refused;
+        IReadOnlyList<string> refused = [.. asked.Where(one => refuses && one.TargetsRead).Select(one => one.Asked)];
+        IReadOnlyList<string> ran = [.. asked.Where(one => !refuses || !one.TargetsRead).Select(one => one.Asked)];
+        var said = new List<string>();
+
+        if (refused.Count > 0)
         {
-            return null;
+            said.Add($"{Asks(refused)}; MSBuild refused it before any test started, as dotnet test runs them side by side: {OneAtATime}");
         }
 
-        var said = $"{Names.All(asked)} {(asked.Count == 1 ? "asks" : "ask")} the test applications for xUnit v3's own report, "
-            + $"{ReportsLost}; dotnet test ran them side by side, so";
+        if (ran.Count > 0)
+        {
+            said.Add(refuses
+                ? $"{Asks(ran)}; dotnet test ran them side by side, so the results the leg reads may lack one; {OneAtATime}"
+                : $"{Asks(ran)}; dotnet test ran them side by side, so one of them may be lost. {char.ToUpperInvariant(OneAtATime[0])}{OneAtATime[1..]}.");
+        }
 
-        return meets == ReportsAtOnce.Refused
-            ? $"{said} the results the leg reads may lack one; {OneAtATime}"
-            : $"{said} one of them may be lost. {char.ToUpperInvariant(OneAtATime[0])}{OneAtATime[1..]}.";
+        return said.Count == 0 ? null : string.Join("; and ", said);
+
+        static string Asks(IReadOnlyList<string> items)
+            => $"{Names.All(items)} {(items.Count == 1 ? "asks" : "ask")} the test applications for xUnit v3's own report, {ReportsLost}";
     }
 
     /// <summary>
