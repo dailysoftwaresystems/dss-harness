@@ -4481,7 +4481,18 @@ its hold clears what a crash left. A launch's own tree is pinned so too where th
 that holds its configuration - an agent's own repository, a main checkout a side-task works over - by the one owner of
 what git directory the work writes (`AgentIsolation`'s `GitWritten`, `GitDirectoryPins.Pin`), and stays so for the
 process's life once a launch has, whatever a later launch writes, as the work may have written it; each pin keeps the
-places the launches' work writes (`GitDirectoryPin.Written`). A git directory a mirror holds that the work writes - such
+places the launches' work writes (`GitDirectoryPin.Written`). Whether the work writes a git directory is every
+launch's fact, of every process's, never one process's alone (`GitWorkRecords`): each launch records, before its work
+starts, the git directories it pins that its work writes no part of and the places its work writes - every place, left
+out, for work `agentPolicy.isolation: preferred` runs without the isolation (`AgentIsolation.HeldAsync`) - into its
+process's one record, united over the process's launches for its life, in `git-directories.json` in the isolation's
+own directory, changed under the machine-wide lock every file processes decide by is changed under (`MachineWideFile`)
+and read under it, a record whose process no longer stands (`IProcessIdentity.Stands`) read no more and swept at the next
+change; a record that cannot be kept refuses the launch, and a file that cannot be read is written over by no change.
+Each time a pin is answered (`GitDirectoryPins.Of` and `Above`, a pin met below a launch's among them), its git
+directory is mirrored as one the work writes unless a live record seals it, or a git directory it stands in, and none
+writes it or a place above it (`GitWorkRecords.Seals`); one no live record names, and a file that cannot be read, are
+the work's. A git directory a mirror holds that the work writes - such
 a repository's own, and one of a repository nested in any tree's - is held by its inodes but for what
 leads git elsewhere or runs what the work configured: its `config` made by the tool (`GitMirrorSettings`, written with
 `GitConfigText.Section` and `GitConfigText.Subsection`) of the keys that run nothing and name no place - the

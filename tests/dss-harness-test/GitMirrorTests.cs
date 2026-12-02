@@ -2,11 +2,13 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using NSubstitute;
 
 namespace DssHarness.Tests;
@@ -1036,6 +1038,119 @@ public sealed class GitMirrorTests
 
         Assert.True(pins.Of("/r")!.GitMirrored);
         Assert.Null(pins.Of("/r")!.Written);
+    }
+
+    /// <summary>
+    /// Whether the work writes a pinned git directory is every launch's fact, of every process's: launches in three processes
+    /// record what each seals and lets its work write in the one file every process reads. The first's pin is answered with
+    /// its git directory mirrored as one the work writes while no live record seals it - the first's own launch recorded
+    /// nothing yet - and sealed once that record seals it and none writes it; a submodule's met below the tree, its git
+    /// directory in the sealed one, sealed with it, and mirrored while the second process's launch writes that git directory
+    /// alone; the tree's mirrored while that launch writes the tree and the git directory within it - where mirrors are made,
+    /// a verb that writes the records of worktrees refused there over the real git - and while the third's, run without the
+    /// isolation and so writing every place, runs; sealed again once each process has ended, its record read no more and swept
+    /// at the first's next record, which unites with what the first recorded before. A file that cannot be read seals nothing,
+    /// and a launch cannot record into it - no change writes over what it may hold - refused whole; and where no live record
+    /// names the git directory - the first's own gone with the file - it is the work's.
+    /// </summary>
+    [Fact]
+    public async Task AGitDirectory_IsSealedOnlyWhereEveryLiveLaunchOfEveryProcessSealsIt_TwoLaunchesInTwoProcesses()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var git = Path.Combine(tree, ".git");
+        var file = Path.Combine(temp.Path, "isolation", GitWorkRecords.FileName);
+        var running = new HashSet<int> { 101, 202, 303 };
+        var first = new GitWorkRecords(harness.FileSystem, new Launching(101, running), file);
+        var second = new GitWorkRecords(harness.FileSystem, new Launching(202, running), file);
+        var third = new GitWorkRecords(harness.FileSystem, new Launching(303, running), file);
+        var pins = new GitDirectoryPins(first);
+        var work = Path.Combine(temp.Path, "work");
+        var submodule = Path.Combine(tree, "s");
+        var modules = Directory.CreateDirectory(Path.Combine(git, "modules", "s")).FullName;
+        Directory.CreateDirectory(submodule);
+        File.WriteAllText(Path.Combine(submodule, ".git"), "gitdir: ../.git/modules/s\n");
+        pins.Pin(tree, git, git, written: [work]);
+        third.Record([], [Path.Combine(temp.Path, "elsewhere")]);
+
+        Assert.True(pins.Of(tree)!.GitMirrored);
+
+        first.Record([Path.TrimEndingDirectorySeparator(harness.FileSystem.ResolveLinks(git))], [work]);
+
+        Assert.Equal((false, false), (pins.Of(tree)!.GitMirrored, pins.Above(submodule, harness.FileSystem).Pin!.GitMirrored));
+
+        second.Record([], [Path.TrimEndingDirectorySeparator(harness.FileSystem.ResolveLinks(modules))]);
+
+        Assert.Equal((false, true), (pins.Of(tree)!.GitMirrored, pins.Above(submodule, harness.FileSystem).Pin!.GitMirrored));
+
+        second.Record([], [Path.TrimEndingDirectorySeparator(harness.FileSystem.ResolveLinks(tree))]);
+
+        Assert.True(pins.Of(tree)!.GitMirrored);
+        Assert.True(pins.Above(tree, harness.FileSystem).Pin!.GitMirrored);
+
+        if (GitMirrors.MadeHere)
+        {
+            var output = Substitute.For<IHarnessOutput>();
+            var client = new GitClient(harness.ProcessRunner, output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+            var said = $"'git worktree prune' is refused in '{tree}', in a repository whose git directory the work writes, which an isolated "
+                + "agent works over: the tool mirrors no linked worktree of it, and the records of its linked worktrees are the work's, which "
+                + "its mirror leaves out";
+
+            var answered = await client.RunAsync(tree, ["worktree", "prune"], cancellationToken: token);
+
+            Assert.Equal((128, said), (answered.ExitCode, answered.StandardError));
+            output.Received(1).Warn("git", said);
+        }
+
+        running.Remove(202);
+
+        Assert.False(pins.Of(tree)!.GitMirrored);
+
+        third.Record([], writes: null);
+
+        Assert.True(pins.Of(tree)!.GitMirrored);
+
+        running.Remove(303);
+        first.Record([], [Path.Combine(temp.Path, "more")]);
+        var records = JsonStateFile.Read<GitWorkRecordFile>(harness.FileSystem, file)!.Records;
+
+        Assert.False(pins.Of(tree)!.GitMirrored);
+        Assert.Equal((1, 101, "stamp-101"), (records.Count, records[0].ProcessId, records[0].ProcessStamp));
+        Assert.Equal([Path.TrimEndingDirectorySeparator(harness.FileSystem.ResolveLinks(git))], records[0].Sealed.ToArray());
+        Assert.Equal([work, Path.Combine(temp.Path, "more")], records[0].Writes!.ToArray());
+
+        File.WriteAllText(file, "{");
+        var unread = Assert.Throws<HarnessException>(() => first.Record([], [work]));
+
+        Assert.True(pins.Of(tree)!.GitMirrored);
+        Assert.Equal(GitWorkRecords.Unread(file, unread.InnerException!), unread.Message);
+        Assert.Equal("{", File.ReadAllText(file));
+
+        File.Delete(file);
+
+        Assert.True(pins.Of(tree)!.GitMirrored);
+    }
+
+    /// <summary>A process of the test's own, by its id, running while <paramref name="running"/> holds it, on this machine.</summary>
+    /// <param name="id">Its id.</param>
+    /// <param name="running">The ids of the processes that run.</param>
+    private sealed class Launching(int id, HashSet<int> running) : IProcessIdentity
+    {
+        public int CurrentId => id;
+
+        public string CurrentMachine => Environment.MachineName;
+
+        public string? Current => Stamp(id);
+
+        public bool IsAlive(int processId, string? stamp) => running.Contains(processId) && string.Equals(stamp, Stamp(processId), StringComparison.Ordinal);
+
+        public string? StampOf(int processId) => running.Contains(processId) ? Stamp(processId) : null;
+
+        public bool IsSame(int processId, string stamp) => IsAlive(processId, stamp);
+
+        private static string Stamp(int processId) => "stamp-" + processId.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>A list of hidden places of the test's own type, which no collection expression ever makes: so a pin holding one holds a collection of another type than any a compiler gives.</summary>

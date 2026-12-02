@@ -15,10 +15,20 @@ namespace DssHarness.Core.Git;
 /// Given in the root alone (<see cref="Of"/>): in a directory below the tree, git finds the repository as it would - the
 /// tree's own, or another made there (<see cref="Above"/> says which, for a question to be asked over the tree's mirror, or a
 /// submodule's, or none).
+/// <para>
+/// Whether the work writes a pinned git directory is every launch's fact, not this process's alone: each launch records what
+/// it seals and what its work writes (<see cref="GitWorkRecords"/>) before its work starts, and a pin is answered with its git
+/// directory mirrored as one the work writes unless every live launch of every process's seals it, read each time a pin is
+/// answered.
+/// </para>
 /// </remarks>
-public sealed class GitDirectoryPins
+/// <param name="records">The records every process's launches keep; none where left out, and then a pin says what this process's launches pinned alone.</param>
+public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 {
     private readonly ConcurrentDictionary<string, GitDirectoryPin> _pins = new(StringComparer.Ordinal);
+
+    /// <summary>The records every process's launches keep (<see cref="GitWorkRecords"/>); null where none is kept.</summary>
+    public GitWorkRecords? Records { get; } = records;
 
     /// <summary>
     /// Pins <paramref name="tree"/>'s git directories as git named them, with whether the launch's work writes the one that
@@ -56,7 +66,7 @@ public sealed class GitDirectoryPins
     /// <summary>The pin of the tree whose root is <paramref name="directory"/>; null where none is pinned there.</summary>
     /// <param name="directory">The directory git is run in.</param>
     public GitDirectoryPin? Of(string directory)
-        => string.IsNullOrWhiteSpace(directory) ? null : _pins.GetValueOrDefault(Key(directory));
+        => string.IsNullOrWhiteSpace(directory) || !_pins.TryGetValue(Key(directory), out var pin) ? null : Recorded(pin);
 
     /// <summary>
     /// What a question in <paramref name="directory"/> meets of the pinned trees: the pin of the tree whose root it is, or,
@@ -92,11 +102,19 @@ public sealed class GitDirectoryPins
 
         if (_pins.TryGetValue(key, out var exact))
         {
-            return new GitPinnedAt(exact, null);
+            return new GitPinnedAt(Recorded(exact), null);
         }
 
-        return Deepest(key) is { } below ? Between(below, key, fileSystem) : default;
+        return Deepest(key) is { } below ? Between(Recorded(below), key, fileSystem) : default;
     }
+
+    /// <summary>
+    /// <paramref name="pin"/> with its git directory mirrored as one the work writes where this process's launches pinned it
+    /// so, or where the launches of every process's do not all seal it (<see cref="GitWorkRecords.Seals"/>); as pinned where
+    /// no record is kept.
+    /// </summary>
+    private GitDirectoryPin Recorded(GitDirectoryPin pin)
+        => pin.GitMirrored || Records is not { } kept || kept.Seals(pin.CommonDirectory) ? pin : pin with { GitMirrored = true };
 
     /// <summary>
     /// Whether <paramref name="directory"/> is a pinned tree's root or a directory below one, by what the paths say alone:
@@ -129,7 +147,7 @@ public sealed class GitDirectoryPins
     /// (<see cref="Judged"/>): a repository of its own's pin, its git directory mirrored, among them; once a <c>.git</c> is
     /// refused, none deeper is judged, and the refusal stands.
     /// </summary>
-    private static GitPinnedAt Between(GitDirectoryPin pin, string key, IFileSystem fileSystem)
+    private GitPinnedAt Between(GitDirectoryPin pin, string key, IFileSystem fileSystem)
     {
         var met = new GitPinnedAt(pin, null);
         var at = pin.Tree;
@@ -149,6 +167,7 @@ public sealed class GitDirectoryPins
                 if (met.Pin is { } inForce && held.KindOf(GitFile.Name) is not PathKind.None)
                 {
                     met = Judged(inForce, held, at);
+                    met = met.Pin is { } judged ? met with { Pin = Recorded(judged) } : met;
                 }
             }
         }

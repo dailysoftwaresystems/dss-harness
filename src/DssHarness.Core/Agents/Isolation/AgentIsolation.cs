@@ -744,9 +744,24 @@ public sealed class AgentIsolation(
 
     /// <summary>
     /// The decision over <paramref name="ground"/>, whoever asks: the mode; the mechanism and the profile built from the
-    /// ground, with what takes its temporary directory away; or why there is none and the remedy.
+    /// ground, with what takes its temporary directory away; or why there is none and the remedy. Work that starts without
+    /// the isolation where the mode lets it writes every place, and is recorded so for every process (<see cref="GitWorkRecords"/>)
+    /// before it starts: no git directory is sealed while it may run.
     /// </summary>
     private async Task<Held> HeldAsync(HarnessConfig config, IsolationGround ground, string mainCheckout, string unreadRemedy, CancellationToken cancellationToken)
+    {
+        var held = await DecidedAsync(config, ground, mainCheckout, unreadRemedy, cancellationToken).ConfigureAwait(false);
+
+        if (held.Mechanism is null && string.Equals(held.Mode, AgentIsolationMode.Preferred, StringComparison.Ordinal))
+        {
+            pins?.Records?.Record([], writes: null);
+        }
+
+        return held;
+    }
+
+    /// <summary>The decision over <paramref name="ground"/>, as <see cref="HeldAsync"/> gives it, before what is recorded of it.</summary>
+    private async Task<Held> DecidedAsync(HarnessConfig config, IsolationGround ground, string mainCheckout, string unreadRemedy, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
 
@@ -846,14 +861,31 @@ public sealed class AgentIsolation(
         // holds the tree's configuration (GitWritten, the one owner of what git directory the work writes, for the seal as
         // for the mirror), whose configuration the mirror then makes, never the person's kept whole.
         IReadOnlyList<string> writes = [.. written, Real(caches), .. built.Profile.Temp is { } launchTemp ? [launchTemp] : Array.Empty<string>()];
-
-        foreach (var directory in gitPlaces.Directories)
-        {
-            var writesGit = writtenTrees
+        var pinned = gitPlaces.Directories
+            .Select(directory => (Directory: directory, WritesGit: writtenTrees
                 .Where(tree => comparer.Equals(Real(tree.Tree), Real(directory.Tree)))
                 .SelectMany(GitWritten)
-                .Any(gitDirectory => comparer.Equals(Real(gitDirectory), Real(directory.CommonDirectory)));
+                .Any(gitDirectory => comparer.Equals(Real(gitDirectory), Real(directory.CommonDirectory)))))
+            .ToList();
 
+        // Recorded for every process before the work starts, as every git of a tool's process in these trees then reads it
+        // (GitWorkRecords): a launch whose record cannot be kept starts no work.
+        try
+        {
+            pins?.Records?.Record([.. pinned.Where(pin => !pin.WritesGit).Select(pin => Real(pin.Directory.CommonDirectory)).Distinct(comparer)], writes);
+        }
+        catch (HarnessException)
+        {
+            if (temp is not null && !shared)
+            {
+                Removed(temp);
+            }
+
+            throw;
+        }
+
+        foreach (var (directory, writesGit) in pinned)
+        {
             pins?.Pin(directory.Tree, directory.GitDirectory, directory.CommonDirectory, built.Profile.Hidden, writes, writesGit);
         }
 
