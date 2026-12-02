@@ -93,7 +93,7 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
             return FlowStepResult.Ended(
                 passed: false,
                 HarnessExit.ConfigInvalid,
-                $"'{run.Instance}' makes agent '{made.Name}', and no model resolves for it: it is made for the model of the first reason step that works in it, or the default tier's first; name a tier under defaults.agentTier, or a model on that step");
+                $"'{run.Instance}' makes agent '{made.Name}', and no model resolves for it: it is made for the model of the first reason step that works in it, or the default tier's first, or that of the first reason step that names its definition; name a tier under defaults.agentTier, or a model on one of those steps");
         }
 
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);

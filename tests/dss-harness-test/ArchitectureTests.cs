@@ -185,6 +185,22 @@ public sealed class ArchitectureTests
     }
 
     /// <summary>
+    /// What an orchestrator does never turns on which system it runs on: what differs between them is asked of the
+    /// platform's own layers - its file system, its permissions - which answer it.
+    /// </summary>
+    [Fact]
+    public void TheOrchestration_NeverAsksWhichSystemItRunsOn()
+    {
+        string[] asking = ["PlatformId.", "OperatingSystem.", "RuntimeInformation."];
+
+        Assert.Empty(SourcesUnderSrc()
+            .Where(source => source.Relative.StartsWith(@"DssHarness.Core\Orchestration\", StringComparison.Ordinal))
+            .SelectMany(source => source.Lines
+                .Where(line => asking.Any(asked => line.Contains(asked, StringComparison.Ordinal)))
+                .Select(line => $"{source.Relative}: {line.Trim()}")));
+    }
+
+    /// <summary>
     /// No regex is made outside the one owner of the code's patterns: no member of any of Core's types but the owner's own
     /// (<c>Text\LinearRegex.cs</c>) is a source-generated pattern (<c>[GeneratedRegex]</c>), and no instruction of theirs
     /// reaches a <see cref="Regex"/>'s constructor - a construction, however its source spells it, <c>new Regex(</c> or a
@@ -484,6 +500,7 @@ public sealed class ArchitectureTests
         [@"DssHarness.Core\Web\Search\Kinds\SitemapKind.cs|MostRefreshDays"] = "a Range: the clock's whole span, refreshDays any number of days",
         [@"DssHarness.Core\Configuration\AdmissionSettings.cs|MostAgeAfterMinutes"] = "a Range: the clock's whole span, ageAfterMinutes any number of minutes",
         [@"DssHarness.Core\Execution\DispatchOrder.cs|LeastPriority"] = "plan 2.0 part 06: the run's priority, 1 by default, the least a run has",
+        [@"DssHarness.Core\Testing\Shards\ShardDealer.cs|Most"] = "a planned range: a leg's tests are asked to run in 1-64 shards, and every unit of them runs however many there are",
         [@"DssHarness.Core\Codebase\CodebaseGraphShape.cs|MostMapTokens"] = "P16: the repository map's tokens 0-2,000",
         [@"DssHarness.Core\Results\ResultDigest.cs|Bound"] = "plan 2.0 part 04, section 1 and the user's 2026-11-23 decision in section 3: a digest keeps the first 50 distinct diagnostics and 50 failures, its counts over the whole output",
         [@"DssHarness.Core\Results\StackFrame.cs|FrameBound"] = "plan 2.0 README decision 25 and part 04's bounds: a stack keeps at most 64 frames, the first 48 and the last 16",
@@ -653,6 +670,7 @@ public sealed class ArchitectureTests
         // The owners of an option's values, which Core's own sentences name.
         ["DssHarness.Core.Codebase.GraphRelations"] = "the graph's own edge names, which the option that follows one lists as its values",
         ["DssHarness.Core.Orchestration.Flow.FlowRunReport"] = "what a report's dollars may be grouped by (Groupings), which --by lists as its values and Core's own refusal of another names",
+        ["DssHarness.Core.Orchestration.Flow.WorkflowTemplates"] = "the workflows this tool ships (ShippedWorkflows), which export-workflow's --shipped takes as its value and Core's own help names",
     };
 
     /// <summary>The application layer's namespace, its use cases and their machinery.</summary>

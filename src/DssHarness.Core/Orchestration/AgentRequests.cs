@@ -95,7 +95,14 @@ public sealed record AgentSeeded(string Orchestrator, string Name, bool Empty, i
 /// <param name="Request">What the refresh weighs: the paths, the exceptions, the stale copies and the merges.</param>
 /// <param name="Apply">Whether to do the work rather than weigh it.</param>
 /// <param name="Json">Whether to answer with one JSON document.</param>
-public sealed record RefreshAgentRequest(string StartDirectory, string Orchestrator, string Agent, RefreshRequest Request, bool Apply, bool Json = false);
+public sealed record RefreshAgentRequest(string StartDirectory, string Orchestrator, string Agent, RefreshRequest Request, bool Apply, bool Json = false)
+{
+    /// <summary>
+    /// What a step of a run told before this <c>--apply</c> of its, which is held to it and records it as it begins to
+    /// write. Null from the command line, which told nothing and records each path it takes in, and for a dry run.
+    /// </summary>
+    internal AgentOwnTold? Told { get; init; }
+}
 
 /// <summary>What moving an agent's base was asked, beside the request that says which paths: the agent, and whether it applies.</summary>
 /// <param name="StartDirectory">The directory the command was run from.</param>
@@ -104,7 +111,11 @@ public sealed record RefreshAgentRequest(string StartDirectory, string Orchestra
 /// <param name="Request">What the move weighs: the paths to leave, to merge and to declare settled.</param>
 /// <param name="Apply">Whether to do the work rather than weigh it.</param>
 /// <param name="Json">Whether to answer with one JSON document.</param>
-public sealed record RebaseAgentRequest(string StartDirectory, string Orchestrator, string Agent, RebaseRequest Request, bool Apply, bool Json = false);
+public sealed record RebaseAgentRequest(string StartDirectory, string Orchestrator, string Agent, RebaseRequest Request, bool Apply, bool Json = false)
+{
+    /// <summary>What a step of a run told before this <c>--apply</c> of its, as <see cref="RefreshAgentRequest.Told"/> says.</summary>
+    internal AgentOwnTold? Told { get; init; }
+}
 
 /// <summary>What folding an agent was asked, beside the allowances its person lets it through with: the agent, and whether it applies.</summary>
 /// <param name="StartDirectory">The directory the command was run from.</param>
@@ -117,14 +128,15 @@ public sealed record FoldAgentRequest(string StartDirectory, string Orchestrator
 {
     /// <summary>
     /// What its dry run named, where an <c>--apply</c> is to write exactly that: measured again under its hold and found to
-    /// write anything else, it is refused (13) and writes nothing. Null from the command line, which holds it to nothing.
+    /// write anything else, or another change of the agent's at any path (<see cref="AgentPlanned.DifferenceFrom"/>), it is
+    /// refused (13) and writes nothing. Null from the command line, which holds it to nothing.
     /// </summary>
     public AgentPlanned? Expected { get; init; }
 
     /// <summary>
     /// The entry of the run's ledger of its folds an <c>--apply</c> of a step of a run was intended under: under the main
     /// tree's lock its write is made under, before it lets that lock go, the fold records through it that its write begins
-    /// and what it left at each path. Null from the command line, which keeps no ledger.
+    /// and what it left at each path. Null from the command line, whose fold has no entry there.
     /// </summary>
     public Flow.FoldIntent? Intent { get; init; }
 
@@ -135,6 +147,13 @@ public sealed record FoldAgentRequest(string StartDirectory, string Orchestrator
     /// <c>closure.json</c>: <c>anchors.closure</c> is the rule of a lane folded by hand. False from the command line.
     /// </summary>
     public bool ByRun { get; init; }
+
+    /// <summary>
+    /// Whether a dry run is asked only what the agent changed itself (<see cref="AgentPlanned.Own"/>), its rows among it:
+    /// no merge of what both trees changed changes that, so none is measured, and what is merged is not to be read from
+    /// its answer. Never asked of an <c>--apply</c>, nor from the command line.
+    /// </summary>
+    internal bool OwnOnly { get; init; }
 }
 
 /// <summary>What deleting an agent was asked, beside the allowances its last fold is let through with.</summary>
@@ -149,7 +168,8 @@ public sealed record DeleteAgentRequest(string StartDirectory, string Orchestrat
 {
     /// <summary>
     /// What its dry run named of the fold it makes, where an <c>--apply</c> is to fold exactly that: measured again under its
-    /// hold and found to fold anything else, it is refused (13) and writes nothing. Null from the command line.
+    /// hold and found to fold anything else, or another change of the agent's at any path, it is refused (13) and writes
+    /// nothing. Null from the command line.
     /// </summary>
     public AgentPlanned? Expected { get; init; }
 
@@ -157,7 +177,7 @@ public sealed record DeleteAgentRequest(string StartDirectory, string Orchestrat
     /// The entry of the run's ledger of its folds the fold it makes was intended under, where a step of a run deletes it:
     /// under the main tree's lock that fold is written under, before the deletion lets that lock go - ahead of its
     /// transcripts, its evidence and its worktree's removal - it records through it that its write begins and what it left
-    /// at each path. Null from the command line, which keeps no ledger, and for a deletion that folds nothing.
+    /// at each path. Null from the command line, whose fold has no entry there, and for a deletion that folds nothing.
     /// </summary>
     public Flow.FoldIntent? Intent { get; init; }
 

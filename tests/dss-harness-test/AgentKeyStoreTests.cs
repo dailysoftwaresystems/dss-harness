@@ -275,6 +275,8 @@ public sealed class AgentKeyStoreTests
         {
         }
 
+        public bool KeepsExecutable => false;
+
         public bool IsExecutable(string path) => false;
 
         public void SetExecutable(string path, bool executable)

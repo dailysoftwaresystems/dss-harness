@@ -544,7 +544,7 @@ public sealed class PublishStepRunnerTests
     private static async Task RecordedAsync(OrchestrationKit kit, string head, string sha)
     {
         var ledger = new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System);
-        var fold = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, Token);
+        var fold = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, FlowOwnChanges.None, Token);
 
         ledger.Committed(kit.Layout, ledger.Staging(kit.Layout, "commit", 1, head, [new FlowCommitPath("a.txt", null)], [fold]), sha);
     }

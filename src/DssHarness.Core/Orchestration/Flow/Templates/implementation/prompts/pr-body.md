@@ -22,6 +22,17 @@
 
 {run.leftover}
 
+## Tests nothing said how to split
+
+A step of this run runs these legs' tests in shards, and nothing said how they are split when it began:
+
+{orient.unsharded}
+
+A way was looked for before anything else. Where one held - its shards ran what the whole command runs, each test once -
+it is in config.json, in a commit of its own, beside what it needed and the CI job that runs the tests as a matrix.
+Where one was left without, what stood in its way is said above, under what was left. An empty list means none was
+needed.
+
 ## The classes this run closed
 
 Each class's closing claim, as its item's closure check judged the record - the universe it ranges over, never a case:

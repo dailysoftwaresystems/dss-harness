@@ -267,6 +267,8 @@ public sealed class NpmClientTests
         {
         }
 
+        public bool KeepsExecutable => false;
+
         public bool IsExecutable(string path) => File.Exists(path);
 
         public void SetExecutable(string path, bool executable)

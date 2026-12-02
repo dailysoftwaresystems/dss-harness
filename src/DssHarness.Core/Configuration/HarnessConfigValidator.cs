@@ -571,7 +571,7 @@ public static partial class HarnessConfigValidator
             problems.Add($"ci.legBudgetMinutes cannot be negative, found {ci.LegBudgetMinutes}");
         }
 
-        CheckGroupPattern(ci.LegJobPattern, "ci.legJobPattern", "leg", "to capture the leg's name", problems);
+        CheckGroupPattern(ci.LegJobPattern, "ci.legJobPattern", ["leg"], "to capture the leg's name", problems);
 
         foreach (var (step, setting) in new[] { (ci.BuildStep, "ci.buildStep"), (ci.TestStep, "ci.testStep") })
         {
@@ -594,7 +594,7 @@ public static partial class HarnessConfigValidator
                 CheckGroupPattern(
                     budget.Replace(CiSettings.LegPlaceholder, "leg", StringComparison.Ordinal),
                     "ci.workflowBudgetPattern",
-                    "budget",
+                    ["budget"],
                     "to capture the leg's budget in minutes",
                     problems);
             }
@@ -2150,7 +2150,8 @@ public static partial class HarnessConfigValidator
             ValidateSetUpUses(config, invocation.SetUp, $"{setting}.setUp", problems);
 
             CheckPattern(invocation.SuccessPattern, $"{setting}.successPattern", problems);
-            CheckGroupPattern(invocation.CountPattern, $"{setting}.countPattern", "total", "to capture how many tests ran", problems);
+            CheckGroupPattern(
+                invocation.CountPattern, $"{setting}.countPattern", [TestService.TotalGroup, TestService.PartGroup], "to capture how many tests ran", problems);
 
             // Blank would read as a set of its own that nothing else names, splitting its legs from
             // the rest of the project without a name anybody chose.
@@ -2177,7 +2178,9 @@ public static partial class HarnessConfigValidator
             // exist is its own business: ctest says it cannot change into it and exits 1, which reads
             // as a suite that failed. Found here it names the line to fix, and has cost nobody the
             // build that would have preceded it.
-            CheckPlaceholders(invocation.Args, $"{setting}.args", problems, wslItems: config.WslDistros);
+            CheckPlaceholders(invocation.Args, $"{setting}.args", problems, LegPathNames.Given, config.WslDistros);
+            problems.AddRange((invocation.Args ?? []).Select(LegPathNames.BesideBuildArgs).OfType<string>().Select(beside => $"{setting}.args {beside}"));
+
             CheckPlaceholders(
                 invocation.WorkingDirectory is null ? null : [invocation.WorkingDirectory],
                 $"{setting}.workingDirectory",
@@ -2279,7 +2282,7 @@ public static partial class HarnessConfigValidator
             }
         }
 
-        // How --filter, --label and --exclude reach ctest, and several filter units ctest, dotnet test and dart test, each
+        // How --filter, --label and --exclude reach ctest, and several filter units each runner FilterUnits knows, each
         // problem said once with the systems it holds for: read otherwise, they run what was not asked, and say nothing.
         var misread = merged
             .SelectMany(entry => TestInvocationResolver.Misread(entry.Invocation).Select(problem => (entry.Platform, Problem: problem)))
@@ -2553,22 +2556,22 @@ public static partial class HarnessConfigValidator
         }
     }
 
-    /// <summary>Checks a pattern that must compile and capture the named group <paramref name="group"/>.</summary>
+    /// <summary>Checks a pattern that must compile and capture in one of the named <paramref name="groups"/>.</summary>
     /// <param name="pattern">The pattern, or <see langword="null"/> where none is set.</param>
     /// <param name="setting">Where it is set, as a message names it.</param>
-    /// <param name="group">The group it must capture.</param>
-    /// <param name="purpose">What the group is for, as a fragment beginning with "to".</param>
+    /// <param name="groups">The groups, of which it must have one.</param>
+    /// <param name="purpose">What they are for, as a fragment beginning with "to".</param>
     /// <param name="problems">Where a problem is added.</param>
-    private static void CheckGroupPattern(string? pattern, string setting, string group, string purpose, List<string> problems)
+    private static void CheckGroupPattern(string? pattern, string setting, IReadOnlyList<string> groups, string purpose, List<string> problems)
     {
         if (pattern is null)
         {
             return;
         }
 
-        if (TryCompile(pattern, setting, problems, out var regex) && !regex.GetGroupNames().Contains(group, StringComparer.Ordinal))
+        if (TryCompile(pattern, setting, problems, out var regex) && !regex.GetGroupNames().Intersect(groups, StringComparer.Ordinal).Any())
         {
-            problems.Add($"{setting} has no named group '{group}' {purpose}");
+            problems.Add($"{setting} has no named group '{string.Join("' or '", groups)}' {purpose}");
         }
     }
 

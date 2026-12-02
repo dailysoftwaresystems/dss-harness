@@ -1,3 +1,5 @@
+using System.Text.Json;
+using DssHarness.Core.Codebase;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Orchestration;
@@ -41,8 +43,8 @@ public sealed class FoldLedgerTests
             Rows = ["R-1"],
         };
 
-        var first = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, Token);
-        var second = await ledger.IntendAsync(layout, temp.Path, "fold", 2, "fold", "a1", planned with { Written = [] }, Token);
+        var first = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, FlowOwnChanges.None, Token);
+        var second = await ledger.IntendAsync(layout, temp.Path, "fold", 2, "fold", "a1", planned with { Written = [] }, FlowOwnChanges.None, Token);
 
         var entry = harness.OrchestrationStore.ReadFolds(layout)!.Of(first)!;
 
@@ -68,6 +70,222 @@ public sealed class FoldLedgerTests
     }
 
     /// <summary>
+    /// An intent keeps what its agent changed itself under its own id before the ledger names it, and a move keeps its own
+    /// the same way: where it cannot be kept, no entry is written, so no entry ever names what is not there. A
+    /// command run by hand told none, and keeps none.
+    /// </summary>
+    [Fact]
+    public async Task AnEntry_IsNamedOnlyOnceWhatItsAgentChangedIsKept()
+    {
+        using var temp = new TempDirectory();
+        var (harness, layout, ledger) = Ledger(temp);
+        var planned = new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] };
+        var told = OwnChanges();
+        var blocking = Path.Combine(layout.Directory, OrchestratorLayout.OwnChangesDirectoryName);
+        Directory.CreateDirectory(layout.Directory);
+        File.WriteAllText(blocking, "a file where the directory goes\n");
+
+        await Assert.ThrowsAnyAsync<Exception>(() => ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, told, Token));
+        Assert.ThrowsAny<Exception>(() => ledger.Move(layout, "refresh", "a1", ["a.txt"], told));
+        Assert.Null(harness.OrchestrationStore.ReadFolds(layout));
+
+        File.Delete(blocking);
+        var fold = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, told, Token);
+        var move = ledger.Move(layout, "refresh", "a1", ["a.txt"], told with { Owner = null });
+        var byHand = ledger.Move(layout, instance: null, "a1", ["b.txt"], told: null);
+        var read = harness.OrchestrationStore.ReadFolds(layout)!;
+
+        Assert.Equal(("f1", "m1", "m2"), (fold, move, byHand));
+        Assert.Equal(((bool?)true, (bool?)null), (read.Of(fold)!.Told, read.Of(fold)!.Began));
+        Assert.Equal((2, "m1", "refresh", At, (bool?)true), (read.Moves.Count, read.Moves[0].Id, read.Moves[0].Instance, read.Moves[0].At, read.Moves[0].Told));
+        Assert.Equal(("m2", (string?)null, (bool?)null), (read.Moves[1].Id, read.Moves[1].Instance, read.Moves[1].Told));
+        Assert.Equal(["f1", "f1"], read.Moves.Select(entry => entry.After));
+        Assert.Equal(["a.txt", "b.txt"], read.Moves.Select(entry => Assert.Single(entry.Paths)));
+        Assert.Equal(JsonSerializer.Serialize(told), JsonSerializer.Serialize(harness.OrchestrationStore.ReadOwnChanges(layout, fold)));
+        Assert.Null(harness.OrchestrationStore.ReadOwnChanges(layout, move)!.Owner);
+        Assert.Null(harness.OrchestrationStore.ReadOwnChanges(layout, byHand));
+        Assert.Contains("\"instance\": null", File.ReadAllText(layout.FoldsFile), StringComparison.Ordinal);
+    }
+
+    /// <summary>That a told fold's write began stands from its beginning on, whatever became of it; one that never began never says it did.</summary>
+    [Fact]
+    public async Task ThatAWriteBegan_StandsWhateverBecameOfIt()
+    {
+        using var temp = new TempDirectory();
+        var (harness, layout, ledger) = Ledger(temp);
+        var planned = new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] };
+
+        var cut = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, OwnChanges(), Token);
+        await OrchestrationKit.WritingAsync(ledger, layout, temp.Path, cut);
+        var writing = harness.OrchestrationStore.ReadFolds(layout)!.Of(cut)!;
+        _ = await ledger.SettleInterruptedAsync(layout, temp.Path, "fold", Token);
+        var failed = await ledger.IntendAsync(layout, temp.Path, "fold", 2, "fold", "a1", planned, OwnChanges(), Token);
+        await OrchestrationKit.WrittenAsync(ledger, layout, temp.Path, failed);
+        _ = ledger.Settle(layout, failed, HarnessExit.CommandFailed);
+        var refused = await ledger.IntendAsync(layout, temp.Path, "fold", 3, "fold", "a1", planned, OwnChanges(), Token);
+        _ = ledger.Settle(layout, refused, HarnessExit.Refused);
+        var never = await ledger.IntendAsync(layout, temp.Path, "fold", 4, "fold", "a1", planned, OwnChanges(), Token);
+        _ = await ledger.SettleInterruptedAsync(layout, temp.Path, "fold", Token);
+
+        Assert.Equal((FlowFoldEntry.Writing, (bool?)true), (writing.State, writing.Began));
+        Assert.Equal(
+            [
+                (cut, FlowFoldEntry.Interrupted, (bool?)true),
+                (failed, FlowFoldEntry.Failed, (bool?)true),
+                (refused, FlowFoldEntry.Refused, (bool?)null),
+                (never, FlowFoldEntry.Interrupted, (bool?)null),
+            ],
+            harness.OrchestrationStore.ReadFolds(layout)!.Folds.Select(fold => (fold.Id, fold.State, fold.Began)));
+    }
+
+    /// <summary>
+    /// What an agent changed itself is read strictly: the schema this build writes; an owner that is a work item's own
+    /// instance; a declaration, a file, both its sides, a path as it was weighed, an edge and a doubt each whole, of a kind
+    /// the engine has and each said once, sides only where they differ; and that an owner is not known, or the main tree
+    /// held what the agent did, said by true alone.
+    /// </summary>
+    [Theory]
+    [InlineData("schema", "its schema is 2, and this build reads 1")]
+    [InlineData("ownerNoItem", "its owner 'final-review' is not a work item's instance")]
+    [InlineData("ownerStep", "its owner 'rounds#1.items[0].fold' is not a work item's instance")]
+    [InlineData("nameless", "a declaration it names has no id or no name")]
+    [InlineData("declarationKind", "'file' is not a kind of declaration")]
+    [InlineData("declarationChange", "'moved' is not what becomes of a declaration")]
+    [InlineData("declarationPath", "a changed path, '/a.cs', is not a path relative to the tree, spelt with forward slashes")]
+    [InlineData("declarationParent", "'csharp:A.Go()' is declared inside nothing it names")]
+    [InlineData("declarationKnown", "'csharp:A.Go()' says its owner is known, which it says by leaving it out")]
+    [InlineData("declarationTwice", "it names 'csharp:A.Go()' of 'a.cs' twice")]
+    [InlineData("filePath", "a changed path, '/a.cs', is not a path relative to the tree, spelt with forward slashes")]
+    [InlineData("fileChange", "'moved' is not what becomes of a file")]
+    [InlineData("fileKind", "'other' is not a kind of change of a file")]
+    [InlineData("fileKnown", "'a.cs' says its owner is known, which it says by leaving it out")]
+    [InlineData("fileTwice", "it says 'a.cs' is outside twice")]
+    [InlineData("sidePath", "a path whose sides it keeps, '/a.cs', is not a path relative to the tree, spelt with forward slashes")]
+    [InlineData("sideDigest", "a side of 'a.cs' is kept under 'abc', which is no SHA-256 digest")]
+    [InlineData("sideNotRun", "a side of 'a.cs' says what it is not, which it says by leaving it out")]
+    [InlineData("sideNoLink", "a side of 'a.cs' says what it is not, which it says by leaving it out")]
+    [InlineData("sideLinkRun", "a side of 'a.cs' is a link, which cannot be run")]
+    [InlineData("sidesAlike", "both sides of 'a.cs' hold the same")]
+    [InlineData("sidesNone", "both sides of 'a.cs' hold the same")]
+    [InlineData("sidesKnown", "the sides of 'a.cs' say their owner is known, which they say by leaving it out")]
+    [InlineData("sidesNoRows", "the sides of 'a.cs' say no rows change it, which they say by leaving it out")]
+    [InlineData("sidesTwice", "it keeps the sides of 'a.cs' twice")]
+    [InlineData("weighedPath", "a path it weighed, '/a.cs', is not a path relative to the tree, spelt with forward slashes")]
+    [InlineData("weighedContent", "a side of 'a.cs' was weighed to hold 'abc', which names no content")]
+    [InlineData("weighedNotRun", "what was weighed at a side of 'a.cs' says what it is not, which it says by leaving it out")]
+    [InlineData("weighedNoLink", "what was weighed at a side of 'a.cs' says what it is not, which it says by leaving it out")]
+    [InlineData("weighedAlike", "both sides of 'a.cs' were weighed to hold the same")]
+    [InlineData("weighedNone", "both sides of 'a.cs' were weighed to hold the same")]
+    [InlineData("weighedNotInMain", "it says the main tree did not hold 'a.cs' alike, which it says by leaving it out")]
+    [InlineData("weighedTwice", "it says what was weighed at 'a.cs' twice")]
+    [InlineData("edgeEnd", "what reached something taken out names no node at one end")]
+    [InlineData("edgePath", "a file of what reached something taken out, '/b.cs', is not a path relative to the tree, spelt with forward slashes")]
+    [InlineData("edgeKind", "'near' is not a kind of edge")]
+    [InlineData("edgeConfidence", "'perhaps' is not how sure an edge is")]
+    [InlineData("doubtPath", "a path in doubt, '/a.cs', is not a path relative to the tree, spelt with forward slashes")]
+    [InlineData("doubtWhy", "a doubt it names does not say why")]
+    public void WhatAnAgentChangedItself_IsStrict(string wrong, string problem)
+    {
+        var sound = OwnChanges();
+        var (node, file, sides, edge, weighed) = (sound.Declarations[0], sound.Files[0], sound.Sides[0], sound.Reached[0], sound.Paths[0]);
+
+        Assert.Null(sound.Problem());
+        Assert.Null((sound with { Owner = null, Reached = [edge with { FromPath = null, ToPath = null }] }).Problem());
+        Assert.Null((sound with { Sides = [sides, sides with { Rows = true }, sides with { Path = "b.cs", Before = null, After = new FlowOwnSide(new string('3', 64), Link: true) }] }).Problem());
+        Assert.Null((sound with { Paths = [weighed with { Before = null, InMain = null }, weighed with { Path = "b.cs", Before = new FlowOwnHeld(new string('3', 64), Link: true) }, weighed with { Path = "c.cs", After = null }] }).Problem());
+        Assert.Null(FlowOwnChanges.None.Problem());
+
+        var broken = wrong switch
+        {
+            "schema" => sound with { Schema = 2 },
+            "ownerNoItem" => sound with { Owner = "final-review" },
+            "ownerStep" => sound with { Owner = "rounds#1.items[0].fold" },
+            "nameless" => sound with { Declarations = [node with { Name = " " }] },
+            "declarationKind" => sound with { Declarations = [node with { Kind = CodeNodeKinds.File }] },
+            "declarationChange" => sound with { Declarations = [node with { Change = "moved" }] },
+            "declarationPath" => sound with { Declarations = [node with { Path = "/a.cs" }] },
+            "declarationParent" => sound with { Declarations = [node with { Parent = " " }] },
+            "declarationKnown" => sound with { Declarations = [node with { OwnerUnknown = false }] },
+            "declarationTwice" => sound with { Declarations = [node, node with { Change = CodeChanges.Added }] },
+            "filePath" => sound with { Files = [file with { Path = "/a.cs" }] },
+            "fileChange" => sound with { Files = [file with { Change = "moved" }] },
+            "fileKind" => sound with { Files = [file with { Kind = "other" }] },
+            "fileKnown" => sound with { Files = [file with { OwnerUnknown = false }] },
+            "fileTwice" => sound with { Files = [file, file] },
+            "sidePath" => sound with { Sides = [sides with { Path = "/a.cs" }] },
+            "sideDigest" => sound with { Sides = [sides with { Before = new FlowOwnSide("abc") }] },
+            "sideNotRun" => sound with { Sides = [sides with { After = new FlowOwnSide(new string('2', 64), Executable: false) }] },
+            "sideNoLink" => sound with { Sides = [sides with { After = new FlowOwnSide(new string('2', 64), Link: false) }] },
+            "sideLinkRun" => sound with { Sides = [sides with { After = new FlowOwnSide(new string('2', 64), Executable: true, Link: true) }] },
+            "sidesAlike" => sound with { Sides = [sides with { After = sides.Before! with { } }] },
+            "sidesNone" => sound with { Sides = [sides with { Before = null, After = null }] },
+            "sidesKnown" => sound with { Sides = [sides with { OwnerUnknown = false }] },
+            "sidesNoRows" => sound with { Sides = [sides with { Rows = false }] },
+            "sidesTwice" => sound with { Sides = [sides, sides with { After = null }] },
+            "weighedPath" => sound with { Paths = [weighed with { Path = "/a.cs" }] },
+            "weighedContent" => sound with { Paths = [weighed with { After = new FlowOwnHeld("abc") }] },
+            "weighedNotRun" => sound with { Paths = [weighed with { Before = weighed.Before! with { Executable = false } }] },
+            "weighedNoLink" => sound with { Paths = [weighed with { After = weighed.After! with { Link = false } }] },
+            "weighedAlike" => sound with { Paths = [weighed with { After = weighed.Before! with { } }] },
+            "weighedNone" => sound with { Paths = [weighed with { Before = null, After = null }] },
+            "weighedNotInMain" => sound with { Paths = [weighed with { InMain = false }] },
+            "weighedTwice" => sound with { Paths = [weighed, weighed with { After = null }] },
+            "edgeEnd" => sound with { Reached = [edge with { To = string.Empty }] },
+            "edgePath" => sound with { Reached = [edge with { ToPath = "/b.cs" }] },
+            "edgeKind" => sound with { Reached = [edge with { Kind = "near" }] },
+            "edgeConfidence" => sound with { Reached = [edge with { Confidence = "perhaps" }] },
+            "doubtPath" => sound with { Doubts = [new FlowOwnDoubt("/a.cs", "gone")] },
+            "doubtWhy" => sound with { Doubts = [new FlowOwnDoubt(null, " ")] },
+            _ => throw new ArgumentOutOfRangeException(nameof(wrong), wrong, "no such case"),
+        };
+
+        Assert.Equal(problem, broken.Problem());
+    }
+
+    /// <summary>
+    /// A move in the ledger is read strictly: ids m&lt;n&gt; in the order written; a step's instance, an agent's name, a fold
+    /// of the ledger's it came after or none, and at least one path, each once; and its change told by a step of the run
+    /// alone, which tells none where it could not weigh it.
+    /// </summary>
+    [Theory]
+    [InlineData("misnumbered", "its move 'm3' is out of order: ids are m<n>, in the order written")]
+    [InlineData("id", "its move 'f1': 'f1' is not a move's id")]
+    [InlineData("instance", "its move 'm1': 'a..b' is not an instance id")]
+    [InlineData("after", "a move of it comes after the fold 'f1', which it holds none of")]
+    [InlineData("noPaths", "its move 'm1': it names no path")]
+    [InlineData("rooted", "its move 'm1': a path it names, '/a.txt', is not a path relative to the tree, spelt with forward slashes")]
+    [InlineData("pathTwice", "its move 'm1': it names a path twice")]
+    [InlineData("toldFalse", "its move 'm1': it says its change was not told, which it says by leaving it out")]
+    [InlineData("toldByHand", "its move 'm1': it says its change was told, and names no step of the run, and only a step tells one")]
+    public void TheLedgersMoves_AreStrict(string wrong, string problem)
+    {
+        var move = new FlowOwnMove("m1", "refresh", "a1", At, After: null, ["a.txt"], Told: true);
+        var ledger = new FlowFoldLedgerFile(1, "r1", [])
+        {
+            Moves = [move, move with { Id = "m2", Instance = null, Told = null }, move with { Id = "m3", Told = null }],
+        };
+
+        Assert.Null(ledger.Problem());
+        Assert.Equal($"its move 'm1': its agent: {OrchestrationRules.NameProblem("../a1")}", (ledger with { Moves = [move with { Agent = "../a1" }] }).Problem());
+
+        FlowOwnMove[] moves = wrong switch
+        {
+            "misnumbered" => [move, move with { Id = "m3" }],
+            "id" => [move with { Id = "f1" }],
+            "instance" => [move with { Instance = "a..b" }],
+            "after" => [move with { After = "f1" }],
+            "noPaths" => [move with { Paths = [] }],
+            "rooted" => [move with { Paths = ["/a.txt"] }],
+            "pathTwice" => [move with { Paths = ["a.txt", "a.txt"] }],
+            "toldFalse" => [move with { Told = false }],
+            "toldByHand" => [move with { Instance = null }],
+            _ => throw new ArgumentOutOfRangeException(nameof(wrong), wrong, "no such case"),
+        };
+
+        Assert.Equal(problem, (ledger with { Moves = moves }).Problem());
+    }
+
+    /// <summary>
     /// A settle records what the fold reports it left at each path and whether that is what it held: applied for a fold
     /// that went through, stopped for one that stopped part way; a refusal wrote nothing and settles nothing - it holds
     /// nothing a commit would take.
@@ -82,16 +300,16 @@ public sealed class FoldLedgerTests
         var planned = new AgentPlanned([], [], [], [], null) { Written = ["a.txt", "same.txt"], Deleted = ["gone.txt"] };
         File.WriteAllText(Path.Combine(temp.Path, "same.txt"), "same\n");
 
-        var applied = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, Token);
+        var applied = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, FlowOwnChanges.None, Token);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "after\n");
         File.Delete(Path.Combine(temp.Path, "gone.txt"));
         await OrchestrationKit.WrittenAsync(ledger, layout, temp.Path, applied);
         ledger.Settle(layout, applied, HarnessExit.Success);
 
-        var refused = await ledger.IntendAsync(layout, temp.Path, "fold", 2, "fold", "a1", planned, Token);
+        var refused = await ledger.IntendAsync(layout, temp.Path, "fold", 2, "fold", "a1", planned, FlowOwnChanges.None, Token);
         ledger.Settle(layout, refused, HarnessExit.Refused);
 
-        var stopped = await ledger.IntendAsync(layout, temp.Path, "fold", 3, "fold", "a1", planned with { Deleted = [] }, Token);
+        var stopped = await ledger.IntendAsync(layout, temp.Path, "fold", 3, "fold", "a1", planned with { Deleted = [] }, FlowOwnChanges.None, Token);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "part way\n");
         await OrchestrationKit.WrittenAsync(ledger, layout, temp.Path, stopped);
         ledger.Settle(layout, stopped, HarnessExit.Incomplete);
@@ -137,7 +355,7 @@ public sealed class FoldLedgerTests
         var (harness, layout, ledger) = Ledger(temp);
         var planned = new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] };
 
-        var failed = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, Token);
+        var failed = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, FlowOwnChanges.None, Token);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "part of it\n");
         await OrchestrationKit.WrittenAsync(ledger, layout, temp.Path, failed);
         var settled = ledger.Settle(layout, failed, exitCode);
@@ -166,7 +384,7 @@ public sealed class FoldLedgerTests
 
         var mine = await FoldedAsync(ledger, layout, temp.Path, "items[0].fold", ("a.txt", "mine\n"), ("r.md", "row one\n"), ("same.txt", "same\n"));
         var theirs = await FoldedAsync(ledger, layout, temp.Path, "items[1].fold", ("b.txt", "theirs\n"), ("r.md", "row one\nrow two\n"));
-        var refused = await ledger.IntendAsync(layout, temp.Path, "items[0].fold", 2, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["c.txt"] }, Token);
+        var refused = await ledger.IntendAsync(layout, temp.Path, "items[0].fold", 2, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["c.txt"] }, FlowOwnChanges.None, Token);
         ledger.Settle(layout, refused, HarnessExit.Refused);
 
         var owed = FoldLedger.Owed(harness.OrchestrationStore.ReadFolds(layout), ["items[0].fold"]);
@@ -198,7 +416,7 @@ public sealed class FoldLedgerTests
         Assert.Null(harness.OrchestrationStore.ReadFolds(layout)!.Of(mine)!.Paths[0].Ignored);
 
         // An intent of an upstream fold nobody settled is named, its paths owed by nobody yet.
-        _ = await ledger.IntendAsync(layout, temp.Path, "items[0].fold", 3, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["d.txt"] }, Token);
+        _ = await ledger.IntendAsync(layout, temp.Path, "items[0].fold", 3, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["d.txt"] }, FlowOwnChanges.None, Token);
 
         Assert.Equal(["f4"], FoldLedger.Owed(harness.OrchestrationStore.ReadFolds(layout), ["items[0].fold"]).Unsettled.Select(fold => fold.Id));
     }
@@ -354,7 +572,7 @@ public sealed class FoldLedgerTests
         Assert.Equal(problem, broken.Problem());
     }
 
-    /// <summary>A ledger written before there were commits reads as one with none, and one with commits reads back whole.</summary>
+    /// <summary>A ledger written before there were commits or moves reads as one with none, and one with commits reads back whole.</summary>
     [Fact]
     public async Task TheLedgersCommits_ReadBackWhole_AndALedgerWithoutThemReadsAsNone()
     {
@@ -363,10 +581,12 @@ public sealed class FoldLedgerTests
         var fold = await FoldedAsync(ledger, layout, temp.Path, "fold", ("a.txt", "a\n"));
         var text = File.ReadAllText(layout.FoldsFile);
 
-        File.WriteAllText(layout.FoldsFile, text.Replace(",\n  \"commits\": []", string.Empty, StringComparison.Ordinal));
+        File.WriteAllText(layout.FoldsFile, text.Replace(",\n  \"commits\": [],\n  \"moves\": []", string.Empty, StringComparison.Ordinal));
 
         Assert.DoesNotContain("commits", File.ReadAllText(layout.FoldsFile), StringComparison.Ordinal);
+        Assert.DoesNotContain("moves", File.ReadAllText(layout.FoldsFile), StringComparison.Ordinal);
         Assert.Empty(harness.OrchestrationStore.ReadFolds(layout)!.Commits);
+        Assert.Empty(harness.OrchestrationStore.ReadFolds(layout)!.Moves);
 
         ledger.Committed(layout, ledger.Staging(layout, "commit", 1, Head, [new FlowCommitPath("a.txt", FileContentHash.Of("a\n"u8)), new FlowCommitPath("gone.txt", null)], [fold]), Other);
         var read = harness.OrchestrationStore.ReadFolds(layout)!;
@@ -387,15 +607,15 @@ public sealed class FoldLedgerTests
         var (harness, layout, ledger) = Ledger(temp);
         var planned = new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] };
 
-        var applied = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, Token);
+        var applied = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, FlowOwnChanges.None, Token);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "after\n");
         await OrchestrationKit.WrittenAsync(ledger, layout, temp.Path, applied);
         ledger.Settle(layout, applied, HarnessExit.Success);
-        var refused = await ledger.IntendAsync(layout, temp.Path, "fold", 2, "fold", "a1", planned, Token);
+        var refused = await ledger.IntendAsync(layout, temp.Path, "fold", 2, "fold", "a1", planned, FlowOwnChanges.None, Token);
         ledger.Settle(layout, refused, HarnessExit.Refused);
-        var interrupted = await ledger.IntendAsync(layout, temp.Path, "fold", 3, "fold", "a1", planned, Token);
+        var interrupted = await ledger.IntendAsync(layout, temp.Path, "fold", 3, "fold", "a1", planned, FlowOwnChanges.None, Token);
         _ = await ledger.SettleInterruptedAsync(layout, temp.Path, "fold", Token);
-        _ = await ledger.IntendAsync(layout, temp.Path, "other", 1, "fold", "a2", planned, Token);
+        _ = await ledger.IntendAsync(layout, temp.Path, "other", 1, "fold", "a2", planned, FlowOwnChanges.None, Token);
 
         Assert.Equal([applied, interrupted], FoldLedger.Ungraphed(harness.OrchestrationStore.ReadFolds(layout)).Select(entry => entry.Id));
         Assert.Equal(["a.txt"], FoldLedger.Changed(FoldLedger.Ungraphed(harness.OrchestrationStore.ReadFolds(layout))));
@@ -421,19 +641,19 @@ public sealed class FoldLedgerTests
         var (harness, layout, ledger) = Ledger(temp);
         File.WriteAllText(Path.Combine(temp.Path, "b.txt"), "b\n");
 
-        var written = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, Token);
+        var written = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, FlowOwnChanges.None, Token);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "the fold's\n");
         await OrchestrationKit.WrittenAsync(ledger, layout, temp.Path, written);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "a side-task's, once the fold let go\n");
 
-        var never = await ledger.IntendAsync(layout, temp.Path, "items[0].fold", 1, "fold", "a2", new AgentPlanned([], [], [], [], null) { Written = ["b.txt"] }, Token);
+        var never = await ledger.IntendAsync(layout, temp.Path, "items[0].fold", 1, "fold", "a2", new AgentPlanned([], [], [], [], null) { Written = ["b.txt"] }, FlowOwnChanges.None, Token);
         File.WriteAllText(Path.Combine(temp.Path, "b.txt"), "a side-task's, after the crash\n");
 
-        var cut = await ledger.IntendAsync(layout, temp.Path, "items[1].fold", 1, "fold", "a3", new AgentPlanned([], [], [], [], null) { Written = ["c.txt"] }, Token);
+        var cut = await ledger.IntendAsync(layout, temp.Path, "items[1].fold", 1, "fold", "a3", new AgentPlanned([], [], [], [], null) { Written = ["c.txt"] }, FlowOwnChanges.None, Token);
         await OrchestrationKit.WritingAsync(ledger, layout, temp.Path, cut);
         File.WriteAllText(Path.Combine(temp.Path, "c.txt"), "part of the fold's\n");
 
-        var other = await ledger.IntendAsync(layout, temp.Path, "items[2].fold", 1, "fold", "a4", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, Token);
+        var other = await ledger.IntendAsync(layout, temp.Path, "items[2].fold", 1, "fold", "a4", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, FlowOwnChanges.None, Token);
 
         foreach (var instance in new[] { "fold", "items[0].fold", "items[1].fold" })
         {
@@ -466,15 +686,18 @@ public sealed class FoldLedgerTests
         var (harness, layout, ledger) = Ledger(temp);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "before\n");
         var planned = new AgentPlanned([], [], [], [], null) { Written = ["a.txt", "new.txt"] };
-        var earlier = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, Token);
-        var answered = await ledger.IntendAsync(layout, temp.Path, "items[0].fold", 1, "fold", "a2", planned, Token);
+        var earlier = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, FlowOwnChanges.None, Token);
+        var answered = await ledger.IntendAsync(layout, temp.Path, "items[0].fold", 1, "fold", "a2", planned, FlowOwnChanges.None, Token);
 
-        // The ledger as the earlier release wrote it: each entry's members are that release's, none saying its verb records its write.
+        // The ledger as the earlier release wrote it: each entry's members are that release's, none saying its verb records
+        // its write or that what its agent changed was told, and no moves beside them.
         var written = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(layout.FoldsFile))!.AsObject();
+        _ = written.Remove("moves");
 
         foreach (var entry in written["folds"]!.AsArray().Select(fold => fold!.AsObject()))
         {
             _ = entry.Remove("recordsWrite");
+            _ = entry.Remove("told");
             Assert.Equal(["id", "instance", "attempt", "type", "agent", "state", "intendedAt", "paths", "rows", "settledAt"], entry.Select(member => member.Key));
         }
 
@@ -534,18 +757,18 @@ public sealed class FoldLedgerTests
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "before\n");
         var planned = new AgentPlanned([], [], [], [], null) { Written = ["a.txt", "new.txt"] };
 
-        var applied = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, Token);
+        var applied = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, FlowOwnChanges.None, Token);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "the fold's\n");
         File.WriteAllText(Path.Combine(temp.Path, "new.txt"), "made\n");
         await OrchestrationKit.WrittenAsync(ledger, layout, temp.Path, applied);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "a side-task's, once the fold let go\n");
         ledger.Settle(layout, applied, HarnessExit.Success);
 
-        var stopped = await ledger.IntendAsync(layout, temp.Path, "fold", 2, "fold", "a1", planned, Token);
+        var stopped = await ledger.IntendAsync(layout, temp.Path, "fold", 2, "fold", "a1", planned, FlowOwnChanges.None, Token);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "a side-task's, while the fold waited\n");
         ledger.Settle(layout, stopped, HarnessExit.Incomplete);
 
-        var refusedAfterWriting = await ledger.IntendAsync(layout, temp.Path, "fold", 3, "fold", "a1", planned, Token);
+        var refusedAfterWriting = await ledger.IntendAsync(layout, temp.Path, "fold", 3, "fold", "a1", planned, FlowOwnChanges.None, Token);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "written, then refused\n");
         await OrchestrationKit.WrittenAsync(ledger, layout, temp.Path, refusedAfterWriting);
         ledger.Settle(layout, refusedAfterWriting, HarnessExit.Refused);
@@ -563,8 +786,8 @@ public sealed class FoldLedgerTests
         Assert.Equal([applied, refusedAfterWriting], FoldLedger.Uncommitted(file, differing: null).Select(entry => entry.Id));
         Assert.Null(file.Problem());
 
-        var unwritten = await ledger.IntendAsync(layout, temp.Path, "fold", 4, "fold", "a1", planned, Token);
-        var begun = await ledger.IntendAsync(layout, temp.Path, "fold", 5, "fold", "a1", planned, Token);
+        var unwritten = await ledger.IntendAsync(layout, temp.Path, "fold", 4, "fold", "a1", planned, FlowOwnChanges.None, Token);
+        var begun = await ledger.IntendAsync(layout, temp.Path, "fold", 5, "fold", "a1", planned, FlowOwnChanges.None, Token);
         await OrchestrationKit.WritingAsync(ledger, layout, temp.Path, begun);
         var letGo = await MainTreeWriteLock.HoldAsync(temp.Path, Token);
         letGo!.Dispose();
@@ -593,9 +816,9 @@ public sealed class FoldLedgerTests
         using var temp = new TempDirectory();
         var (harness, layout, ledger) = Ledger(temp);
         var planned = new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] };
-        var crashed = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, Token);
-        var waiting = await ledger.IntendAsync(layout, temp.Path, "items[1].fold", 1, "fold", "a2", planned, Token);
-        var never = await ledger.IntendAsync(layout, temp.Path, "items[2].fold", 1, "fold", "a3", planned, Token);
+        var crashed = await ledger.IntendAsync(layout, temp.Path, "fold", 1, "fold", "a1", planned, FlowOwnChanges.None, Token);
+        var waiting = await ledger.IntendAsync(layout, temp.Path, "items[1].fold", 1, "fold", "a2", planned, FlowOwnChanges.None, Token);
+        var never = await ledger.IntendAsync(layout, temp.Path, "items[2].fold", 1, "fold", "a3", planned, FlowOwnChanges.None, Token);
         await OrchestrationKit.WritingAsync(ledger, layout, temp.Path, crashed);
         await OrchestrationKit.WritingAsync(ledger, layout, temp.Path, waiting);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "written before the crash\n");
@@ -666,9 +889,11 @@ public sealed class FoldLedgerTests
     /// The ledger is read strictly: ids f&lt;n&gt; in the order intended; settled exactly when it says what became of a
     /// fold, or what it left; what a path left said only once it was recorded, and whether it changed true to what it left;
     /// a path relative to the tree; a state, a type and a kind of path the engine has; an agent's name the agents' rule
-    /// holds; a read from the tree said of an interrupted fold alone; and a write begun or recorded said only of a verb
+    /// holds; a read from the tree said of an interrupted fold alone; a write begun or recorded said only of a verb
     /// that records its write, which an entry says by recordsWrite alone - an earlier release's entry, which leaves it out,
-    /// read as one whose verb records nothing of it.
+    /// read as one whose verb records nothing of it; that its agent's own change was told said only of such a verb's;
+    /// that its write began said of every entry told of that wrote, of one cut off after it began, and of no other; and a
+    /// path told again said of one that began, once, of an earlier fold of its agent's that did.
     /// </summary>
     [Theory]
     [InlineData("misnumbered", "its fold 'f3' is out of order: ids are f<n>, in the order intended")]
@@ -693,10 +918,29 @@ public sealed class FoldLedgerTests
     [InlineData("recordsWriteFalse", "its fold 'f1': it says its verb does not record its write, which an entry says by leaving it out")]
     [InlineData("writingUnstamped", "its fold 'f1': it stands writing, which only a verb that records its write writes, and does not say its verb does")]
     [InlineData("writtenUnstamped", "its fold 'f1': it stands written, which only a verb that records its write writes, and does not say its verb does")]
+    [InlineData("toldFalse", "its fold 'f1': it says its agent's own change was not told, which an entry says by leaving it out")]
+    [InlineData("toldUnstamped", "its fold 'f1': it says its agent's own change was told, which only an entry whose verb records its write does, and does not say its verb does")]
+    [InlineData("beganFalse", "its fold 'f1': it says its write never began, which an entry says by leaving it out")]
+    [InlineData("beganUntold", "its fold 'f1': it says its write began where it is an intent or a refusal, or its agent's own change was not told")]
+    [InlineData("beganIntended", "its fold 'f1': it says its write began where it is an intent or a refusal, or its agent's own change was not told")]
+    [InlineData("beganRefused", "its fold 'f1': it says its write began where it is an intent or a refusal, or its agent's own change was not told")]
+    [InlineData("appliedUnbegun", "its fold 'f1': it stands applied, and does not say its write began")]
+    [InlineData("writingUnbegun", "its fold 'f1': it stands writing, and does not say its write began")]
+    [InlineData("writtenUnbegun", "its fold 'f1': it stands written, and does not say its write began")]
+    [InlineData("againUnbegun", "its fold 'f1': it says what it told again of another fold where its write never began, or tells nothing again")]
+    [InlineData("againNothing", "its fold 'f1': it says what it told again of another fold where its write never began, or tells nothing again")]
+    [InlineData("againRooted", "its fold 'f1': a path told again, '/a.txt', is not a path relative to the tree, spelt with forward slashes")]
+    [InlineData("againMove", "its fold 'f1': it says 'a.txt' is told again of 'm1', which is not a fold's id")]
+    [InlineData("againTwice", "its fold 'f1': it says 'a.txt' is told again twice")]
+    [InlineData("againItself", "its fold 'f1' told 'a.txt' again of 'f1', which is no fold of its agent's before it whose write began")]
+    [InlineData("againLater", "its fold 'f1' told 'a.txt' again of 'f2', which is no fold of its agent's before it whose write began")]
+    [InlineData("againOfNoneBegun", "its fold 'f2' told 'a.txt' again of 'f1', which is no fold of its agent's before it whose write began")]
+    [InlineData("againOfAnothers", "its fold 'f2' told 'a.txt' again of 'f1', which is no fold of its agent's before it whose write began")]
     public void TheFoldLedger_IsStrict(string wrong, string problem)
     {
         var path = new FlowFoldPath("a.txt", "written", Digest, Left: null, Changed: true);
         var entry = new FlowFoldEntry("f1", "fold", 1, "fold", "a1", "applied", At, [path], [], SettledAt: At, RecordsWrite: true);
+        var told = entry with { Told = true, Began = true };
         var ledger = new FlowFoldLedgerFile(1, "r1", [entry]);
 
         Assert.Null(ledger.Problem());
@@ -705,6 +949,16 @@ public sealed class FoldLedgerTests
         Assert.Null((ledger with { Folds = [entry with { State = FlowFoldEntry.Written }] }).Problem());
         Assert.Null((ledger with { Folds = [entry with { State = FlowFoldEntry.Interrupted, ReadFromTree = true }] }).Problem());
         Assert.Null((ledger with { Folds = [entry with { State = FlowFoldEntry.Writing, SettledAt = null, Paths = [path with { Changed = null }] }] }).Problem());
+        Assert.Null((ledger with { Folds = [told] }).Problem());
+        Assert.Null((ledger with { Folds = [told with { State = FlowFoldEntry.Intended, SettledAt = null, Paths = [path with { Changed = null }], Began = null }] }).Problem());
+        Assert.Null((ledger with { Folds = [told with { State = FlowFoldEntry.Refused, Paths = [path with { Changed = null }], Began = null }] }).Problem());
+        Assert.Null((ledger with { Folds = [told with { State = FlowFoldEntry.Interrupted }] }).Problem());
+        Assert.Null((ledger with { Folds = [told with { State = FlowFoldEntry.Interrupted, Began = null }] }).Problem());
+
+        var cut = told with { State = FlowFoldEntry.Interrupted };
+        var again = told with { Id = "f2", Again = [new FlowToldAgain("a.txt", "f1")] };
+
+        Assert.Null((ledger with { Folds = [cut, again] }).Problem());
 
         var broken = wrong switch
         {
@@ -730,10 +984,137 @@ public sealed class FoldLedgerTests
             "recordsWriteFalse" => ledger with { Folds = [entry with { RecordsWrite = false }] },
             "writingUnstamped" => ledger with { Folds = [entry with { State = FlowFoldEntry.Writing, SettledAt = null, Paths = [path with { Changed = null }], RecordsWrite = null }] },
             "writtenUnstamped" => ledger with { Folds = [entry with { State = FlowFoldEntry.Written, RecordsWrite = null }] },
+            "toldFalse" => ledger with { Folds = [entry with { Told = false }] },
+            "toldUnstamped" => ledger with { Folds = [told with { RecordsWrite = null }] },
+            "beganFalse" => ledger with { Folds = [told with { State = FlowFoldEntry.Interrupted, Began = false }] },
+            "beganUntold" => ledger with { Folds = [told with { Told = null }] },
+            "beganIntended" => ledger with { Folds = [told with { State = FlowFoldEntry.Intended, SettledAt = null, Paths = [path with { Changed = null }] }] },
+            "beganRefused" => ledger with { Folds = [told with { State = FlowFoldEntry.Refused, Paths = [path with { Changed = null }] }] },
+            "appliedUnbegun" => ledger with { Folds = [told with { Began = null }] },
+            "writingUnbegun" => ledger with { Folds = [told with { State = FlowFoldEntry.Writing, SettledAt = null, Paths = [path with { Changed = null }], Began = null }] },
+            "writtenUnbegun" => ledger with { Folds = [told with { State = FlowFoldEntry.Written, Began = null }] },
+            "againUnbegun" => ledger with { Folds = [cut with { Began = null, Again = again.Again }] },
+            "againNothing" => ledger with { Folds = [cut with { Again = [] }] },
+            "againRooted" => ledger with { Folds = [cut with { Again = [new FlowToldAgain("/a.txt", "f1")] }] },
+            "againMove" => ledger with { Folds = [cut with { Again = [new FlowToldAgain("a.txt", "m1")] }] },
+            "againTwice" => ledger with { Folds = [cut with { Again = [new FlowToldAgain("a.txt", "f1"), new FlowToldAgain("a.txt", "f2")] }] },
+            "againItself" => ledger with { Folds = [cut with { Again = again.Again }] },
+            "againLater" => ledger with { Folds = [cut with { Again = [new FlowToldAgain("a.txt", "f2")] }, told with { Id = "f2" }] },
+            "againOfNoneBegun" => ledger with { Folds = [cut with { Began = null }, again] },
+            "againOfAnothers" => ledger with { Folds = [cut with { Agent = "a2" }, again] },
             _ => throw new ArgumentOutOfRangeException(nameof(wrong), wrong, "no such case"),
         };
 
         Assert.Equal(problem, broken.Problem());
+    }
+
+    /// <summary>
+    /// A line a fold's write writes down is one path with what it left there, none of one it removed, or that what both
+    /// trees hold is recorded as shared: one that is neither is never written, and a log that holds one is refused by its line.
+    /// </summary>
+    /// <param name="path">The path it names.</param>
+    /// <param name="digest">What it left there.</param>
+    /// <param name="shared">Whether it says what both trees hold is recorded as shared.</param>
+    /// <param name="problem">What is wrong with it; null where nothing is.</param>
+    [Theory]
+    [InlineData("a.txt", Digest, null, null)]
+    [InlineData("a.txt", null, null, null)]
+    [InlineData(null, null, true, null)]
+    [InlineData("a.txt", null, false, "it says nothing is recorded as shared, which it says by leaving it out")]
+    [InlineData(null, null, null, "it names a path, or says that what both trees hold is recorded as shared, and never both")]
+    [InlineData("a.txt", null, true, "it names a path, or says that what both trees hold is recorded as shared, and never both")]
+    [InlineData(null, Digest, true, "it names a path, or says that what both trees hold is recorded as shared, and never both")]
+    [InlineData("/a.txt", null, null, "a path it wrote, '/a.txt', is not a path relative to the tree, spelt with forward slashes")]
+    [InlineData("a.txt", "x", null, "'a.txt' has 'x', which is not a SHA-256 digest")]
+    public void WhatAFoldsWriteWritesDown_IsStrict(string? path, string? digest, bool? shared, string? problem)
+    {
+        using var temp = new TempDirectory();
+        var (harness, layout, _) = Ledger(temp);
+        var write = new FlowFoldWrite(path, digest, shared);
+        Directory.CreateDirectory(Path.GetDirectoryName(layout.FoldWritesFile("f1"))!);
+        File.WriteAllText(layout.FoldWritesFile("f1"), $"{FlowFoldWrite.LineOf(new FlowFoldWrite("first.txt", null))}\n{JsonSerializer.Serialize(write, JsonStateFile.LineOptions)}\n");
+
+        Assert.Equal(problem, write.Problem());
+
+        if (problem is null)
+        {
+            Assert.Equal([new FlowFoldWrite("first.txt", null), write], harness.OrchestrationStore.ReadFoldWrites(layout, "f1"));
+        }
+        else
+        {
+            Assert.Equal($"Refusing to write down of a fold's write a line that would not read back: {problem}.", Assert.Throws<InvalidOperationException>(() => FlowFoldWrite.LineOf(write)).Message);
+
+            var refused = Assert.Throws<HarnessException>(() => harness.OrchestrationStore.ReadFoldWrites(layout, "f1"));
+
+            Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+            Assert.Contains($"line 2: {problem}", refused.Message, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// A fold's write writes itself down as it goes, where nothing was before: each path it wrote, once it did, and then
+    /// that it records what both trees hold as shared. It writes nothing where it wrote nothing. A path that cannot be
+    /// written down stops nothing, and none after it is, so none is ever taken for one written that was not; that it
+    /// shares them is written all the same, or refused, so nothing is ever shared that is not written down.
+    /// </summary>
+    [Fact]
+    public void AFoldsWrite_WritesItselfDownAsItGoes_AndNeverSharesUnsaid()
+    {
+        using var temp = new TempDirectory();
+        var (harness, layout, _) = Ledger(temp);
+        var disk = new FullDiskFileSystem(harness.FileSystem);
+        var store = new OrchestrationStore(disk, harness.Output);
+        var ledger = new FoldLedger(store, disk, new ManualClock(At));
+        var shared = new FlowFoldWrite(null, null, Shared: true);
+        Directory.CreateDirectory(Path.GetDirectoryName(layout.FoldWritesFile("f1"))!);
+        var left = FlowFoldWrite.LineOf(new FlowFoldWrite("stale.txt", null)) + "\n";
+        File.WriteAllText(layout.FoldWritesFile("f1"), left);
+
+        using (var writes = ledger.WritesOf(layout, "f1"))
+        {
+            Assert.Equal(left, File.ReadAllText(layout.FoldWritesFile("f1")));
+
+            writes.Wrote("a.txt", Digest);
+            Assert.Equal([new FlowFoldWrite("a.txt", Digest)], store.ReadFoldWrites(layout, "f1"));
+
+            writes.Wrote("gone.txt", null);
+            writes.Sharing();
+            Assert.Equal([new FlowFoldWrite("a.txt", Digest), new FlowFoldWrite("gone.txt", null), shared], store.ReadFoldWrites(layout, "f1"));
+        }
+
+        using (var none = ledger.WritesOf(layout, "f2"))
+        {
+            Assert.Empty(store.ReadFoldWrites(layout, "f2"));
+        }
+
+        Assert.False(File.Exists(layout.FoldWritesFile("f2")));
+
+        using (var writes = ledger.WritesOf(layout, "f3"))
+        {
+            writes.Wrote("a.txt", Digest);
+            disk.Full = true;
+            writes.Wrote("b.txt", Digest);
+            Assert.Equal(FullDiskFileSystem.Why, Assert.Throws<IOException>(writes.Sharing).Message);
+            disk.Full = false;
+            writes.Wrote("c.txt", Digest);
+            writes.Sharing();
+        }
+
+        Assert.Equal([new FlowFoldWrite("a.txt", Digest), shared], store.ReadFoldWrites(layout, "f3"));
+
+        // Where not even its log can be opened, as another process holds it or as this user may not write there.
+        var held = new OrchestrationStore(new Held(harness.FileSystem, layout.FoldWritesFile("f4")), harness.Output);
+
+        using var unopened = new FoldWrites(held, layout, "f4");
+        unopened.Wrote("a.txt", Digest);
+        Assert.Equal(Held.Why, Assert.Throws<IOException>(unopened.Sharing).Message);
+
+        var denied = new OrchestrationStore(new Held(harness.FileSystem, layout.FoldWritesFile("f5"), denied: true), harness.Output);
+
+        using var forbidden = new FoldWrites(denied, layout, "f5");
+        forbidden.Wrote("a.txt", Digest);
+        Assert.Equal(Held.Why, Assert.Throws<UnauthorizedAccessException>(forbidden.Sharing).Message);
+        Assert.False(File.Exists(layout.FoldWritesFile("f5")));
     }
 
     /// <summary>
@@ -854,7 +1235,7 @@ public sealed class FoldLedgerTests
         // The run's own state says Stopped - written by hand, for the test is of the scan, not of the stop.
         harness.OrchestrationStore.WriteFlow(other, new FlowFile(1, other.Name, "flow", Digest, new Dictionary<string, string>(), "Stopped", new FlowBudgetRecord(0, 0, 0), 0, [], [], At));
         var ledger = new FoldLedger(harness.OrchestrationStore, harness.FileSystem, TimeProvider.System);
-        var id = await ledger.IntendAsync(other, temp.Path, "one", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, Token);
+        var id = await ledger.IntendAsync(other, temp.Path, "one", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, FlowOwnChanges.None, Token);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "folded\n");
         await OrchestrationKit.WrittenAsync(ledger, other, temp.Path, id);
         ledger.Settle(other, id, HarnessExit.Success);
@@ -903,7 +1284,7 @@ public sealed class FoldLedgerTests
         new FlowRunOwner(harness.OrchestrationStore, harness.Identity).Release(other);
         harness.OrchestrationStore.WriteFlow(other, new FlowFile(1, other.Name, "flow", Digest, new Dictionary<string, string>(), "Stopped", new FlowBudgetRecord(0, 0, 0), 0, [], [], At));
         var ledger = new FoldLedger(harness.OrchestrationStore, harness.FileSystem, TimeProvider.System);
-        var id = await ledger.IntendAsync(other, temp.Path, "one", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["run.log"] }, Token);
+        var id = await ledger.IntendAsync(other, temp.Path, "one", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["run.log"] }, FlowOwnChanges.None, Token);
         File.WriteAllText(Path.Combine(temp.Path, "run.log"), "evidence\n");
         await OrchestrationKit.WrittenAsync(ledger, other, temp.Path, id);
         ledger.Settle(other, id, HarnessExit.Success);
@@ -912,7 +1293,7 @@ public sealed class FoldLedgerTests
 
         new FlowRunOwner(harness.OrchestrationStore, harness.Identity).Release(OrchestratorLayout.Of(layout, "second"));
         Directory.Delete(OrchestratorLayout.Of(layout, "second").Directory, recursive: true);
-        id = await ledger.IntendAsync(other, temp.Path, "one", 2, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, Token);
+        id = await ledger.IntendAsync(other, temp.Path, "one", 2, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, FlowOwnChanges.None, Token);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "folded\n");
         await OrchestrationKit.WrittenAsync(ledger, other, temp.Path, id);
         ledger.Settle(other, id, HarnessExit.Success);
@@ -921,6 +1302,43 @@ public sealed class FoldLedgerTests
         var held = await Assert.ThrowsAsync<HarnessException>(() => sessions.CreateAsync(layout, definition, () => ChildSweep.None, FlowService.RunCommand, FlowSessionsTests.InputGround(layout), wantedName: "third", cancellationToken: Token));
 
         Assert.Contains("run 'r1' of this repository is unfinished (stopped; 1 fold in its ledger not yet committed)", held.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A stopped run's fold of a path that lies below a link in the main tree now - its directory turned into one, leading
+    /// where the rules ignore the very file - is never asked of git, which would read those rules through the link: the
+    /// tree holds nothing there, and HEAD holds nothing there either, so the run holds nothing in the tree.
+    /// </summary>
+    [Fact]
+    public async Task ARunsFoldBelowALinkNow_IsNeverAskedOfGitWhetherItIsIgnored()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "base\n");
+        _ = await harness.RunGitAsync(temp.Path, ["add", "--", "a.txt"], Token);
+        _ = await harness.RunGitAsync(temp.Path, ["commit", "--quiet", "-m", "a base"], Token);
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var asked = new List<string>();
+        var git = new InterceptingGitClient(harness.GitClient) { BeforeFindIgnored = asked.AddRange };
+        var sessions = new FlowSessions(harness.OrchestrationStore, harness.FileSystem, harness.Identity, git, harness.Platform);
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", "name: flow\nsteps:\n  - name: one\n    type: orient\n");
+        var (other, _) = await sessions.CreateAsync(layout, definition, () => ChildSweep.None, FlowService.RunCommand, FlowSessionsTests.InputGround(layout), cancellationToken: Token);
+        new FlowRunOwner(harness.OrchestrationStore, harness.Identity).Release(other);
+        harness.OrchestrationStore.WriteFlow(other, new FlowFile(1, other.Name, "flow", Digest, new Dictionary<string, string>(), "Stopped", new FlowBudgetRecord(0, 0, 0), 0, [], [], At));
+        var ledger = new FoldLedger(harness.OrchestrationStore, harness.FileSystem, TimeProvider.System);
+        var id = await ledger.IntendAsync(other, temp.Path, "one", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["docs/x.md"] }, FlowOwnChanges.None, Token);
+        OrchestrationKit.Write(temp.Path, "docs/x.md", "folded\n");
+        await OrchestrationKit.WrittenAsync(ledger, other, temp.Path, id);
+        ledger.Settle(other, id, HarnessExit.Success);
+        Directory.Delete(Path.Combine(temp.Path, "docs"), recursive: true);
+        OrchestrationKit.Write(elsewhere.Path, "x.md", "folded\n");
+        OrchestrationKit.Write(elsewhere.Path, ".gitignore", "x.md\n");
+        TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(temp.Path, "docs"), elsewhere.Path));
+
+        Assert.Equal("second", (await sessions.CreateAsync(layout, definition, () => ChildSweep.None, FlowService.RunCommand, FlowSessionsTests.InputGround(layout), wantedName: "second", cancellationToken: Token)).Run.Name);
+        Assert.Empty(asked);
     }
 
     /// <summary>
@@ -954,6 +1372,32 @@ public sealed class FoldLedgerTests
     }
 
     /// <summary>
+    /// A path below a link is none the tree holds, whatever the link leads to - the very file HEAD holds, another, or
+    /// none: one HEAD holds differs, and one it does not hold does not. Nothing looks it up through the link, and git is
+    /// not asked to read it.
+    /// </summary>
+    [Fact]
+    public async Task APathBelowALink_IsNoneTheTreeHolds_AndNothingLooksThroughTheLink()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        Directory.Delete(Path.Combine(kit.Main, "docs"), recursive: true);
+        OrchestrationKit.Write(elsewhere.Path, "x.md", "x\n");
+        OrchestrationKit.Write(elsewhere.Path, "other.md", "never the tree's\n");
+        TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(kit.Main, "docs"), elsewhere.Path));
+        var files = new LooksThrough(kit.Harness.FileSystem, Path.Combine(kit.Main, "docs"));
+        var read = new List<string>();
+        var git = new InterceptingGitClient(kit.Harness.GitClient) { BeforeListStagedIds = read.AddRange };
+
+        var differing = await FoldLedger.DifferingAsync(git, files, kit.Main, ["a.txt", "docs/x.md", "docs/other.md", "docs/none.md"], Token);
+
+        Assert.Equal(["docs/x.md"], differing);
+        Assert.Equal(["a.txt"], read);
+        Assert.Empty(files.Looked);
+    }
+
+    /// <summary>
     /// A stopped run's fold committed by hand under core.autocrlf, of a file HEAD holds with CRLF - git add keeping the
     /// carriage returns the index held - holds nothing in the tree: a second run starts.
     /// </summary>
@@ -975,7 +1419,7 @@ public sealed class FoldLedgerTests
         new FlowRunOwner(harness.OrchestrationStore, harness.Identity).Release(other);
         harness.OrchestrationStore.WriteFlow(other, new FlowFile(1, other.Name, "flow", Digest, new Dictionary<string, string>(), "Stopped", new FlowBudgetRecord(0, 0, 0), 0, [], [], At));
         var ledger = new FoldLedger(harness.OrchestrationStore, harness.FileSystem, TimeProvider.System);
-        var id = await ledger.IntendAsync(other, temp.Path, "one", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, Token);
+        var id = await ledger.IntendAsync(other, temp.Path, "one", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, FlowOwnChanges.None, Token);
         File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "folded\r\n");
         await OrchestrationKit.WrittenAsync(ledger, other, temp.Path, id);
         ledger.Settle(other, id, HarnessExit.Success);
@@ -991,11 +1435,25 @@ public sealed class FoldLedgerTests
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    /// <summary>What an agent of the first item of a round changed itself, one of each thing it is told by.</summary>
+    private static FlowOwnChanges OwnChanges()
+        => new(
+            FlowOwnChanges.CurrentSchema,
+            "rounds#1.items[0]",
+            [new FlowOwnDeclaration("csharp:A.Go()", CodeNodeKinds.Member, "A.Go", CodeChanges.Removed, "a.cs", "csharp:A", OwnerUnknown: true)],
+            [new FlowOwnFile("a.cs", CodeChanges.Changed, CodeFileChanges.Outside)],
+            [new FlowOwnSides("a.cs", new FlowOwnSide(new string('1', 64), Executable: true), new FlowOwnSide(new string('2', 64)), OwnerUnknown: true)],
+            [new CodeReach("csharp:B.Run()", "b.cs", "csharp:A.Go()", "a.cs", CodeEdgeKinds.Calls, CodeConfidences.Exact)],
+            [new FlowOwnDoubt("b.cs", "it could not be read")])
+        {
+            Paths = [new FlowOwnPath("a.cs", new FlowOwnHeld(Head, Executable: true), new FlowOwnHeld(new string('2', 64)), InMain: true)],
+        };
+
     /// <summary>A fold of <paramref name="instance"/> that wrote each of <paramref name="writes"/> into the tree at <paramref name="main"/>, settled applied.</summary>
     private static async Task<string> FoldedAsync(FoldLedger ledger, OrchestratorLayout layout, string main, string instance, params (string Path, string Text)[] writes)
     {
         var planned = new AgentPlanned([], [], [], [], null) { Written = [.. writes.Select(write => write.Path)] };
-        var id = await ledger.IntendAsync(layout, main, instance, 1, "fold", "a1", planned, Token);
+        var id = await ledger.IntendAsync(layout, main, instance, 1, "fold", "a1", planned, FlowOwnChanges.None, Token);
 
         foreach (var (path, text) in writes)
         {

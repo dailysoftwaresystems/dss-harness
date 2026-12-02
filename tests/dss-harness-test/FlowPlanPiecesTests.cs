@@ -3087,6 +3087,346 @@ public sealed class FlowPlanPiecesTests
     }
 
     /// <summary>
+    /// Answers what <paramref name="instance"/> asks with go, and runs the session to its end by what the run did, never by a
+    /// clock: it is held to the <paramref name="steps"/> it asks for (<see cref="SessionSteps.EndedAsync(FlowCoordinator, int)"/>).
+    /// </summary>
+    /// <param name="coordinator">The coordinator whose session runs.</param>
+    /// <param name="counting">The run's steps, counting.</param>
+    /// <param name="instance">The instance whose question is answered.</param>
+    /// <param name="steps">How many steps the session asks for.</param>
+    private static async Task<FlowSessionEnd> GoAsync(FlowCoordinator coordinator, SessionSteps counting, string instance, int steps)
+    {
+        Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(asked => asked.Instance == instance).Id, "go", null, out var refused), refused);
+        return await counting.EndedAsync(coordinator, steps);
+    }
+
+    /// <summary>
+    /// Hands the run a change to what it was asked, and runs the session to its end by the <paramref name="steps"/> it asks
+    /// for, never by a clock.
+    /// </summary>
+    /// <param name="coordinator">The coordinator whose session runs.</param>
+    /// <param name="counting">The run's steps, counting.</param>
+    /// <param name="request">The change handed to the run.</param>
+    /// <param name="steps">How many steps the session asks for.</param>
+    private static async Task AmendAsync(FlowCoordinator coordinator, SessionSteps counting, string request, int steps)
+    {
+        Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver(request, "amend-orchestrator-request", out var problem), problem ?? "taken");
+        _ = await counting.EndedAsync(coordinator, steps);
+    }
+
+    /// <summary>What <paramref name="instance"/> asks.</summary>
+    private static string AskedBy(FlowCoordinator coordinator, string instance)
+        => coordinator.OpenQuestions.Single(asked => asked.Instance == instance).Problem;
+
+    /// <summary>
+    /// Whose work item an instance carries on is its record's from the first piece it is given, and a name says none of
+    /// it: work an update adds under the name of an item whose work is over is its own, with an agent of its own, though
+    /// the round both are in goes on; one that was there before any piece is its own; and one that visits another again,
+    /// to do its work again or take it back, carries that one's on. Each is kept across a resume, and is what each
+    /// instance is counted as.
+    /// </summary>
+    [Fact]
+    public async Task WhoseWorkItemAnInstanceCarriesOn_IsRecordedWithItsFirstPiece_AndANameSaysNoneOfIt()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse();
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var again = Item("one");
+        again["title"] = "The added item, done differently";
+        var updates = 0;
+        var runner = new FakeRunner()
+            .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Concluded(Item("one"), Item("two"))))
+            .On("item-check", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject
+            {
+                ["ok"] = true,
+                ["problems"] = new JsonArray(),
+                ["items"] = run.Read!["items"]!.ToNode()!.DeepClone(),
+            }))
+            .On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Interlocked.Increment(ref updates) switch
+            {
+                1 => Concluded(new JsonArray(Piece("added", Item("one"), "another item is named one")), Item("one"), Item("two")),
+                2 => Concluded(new JsonArray(Piece("changed", again.DeepClone(), "the added item is done differently")), again.DeepClone(), Item("two")),
+                _ => Concluded(new JsonArray(Piece("removed", again.DeepClone(), "the added item is taken back"), Piece("removed", Item("two"), "the two item is taken back"))),
+            }));
+        using var counting = new SessionSteps(runner, Token);
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
+
+            // The first item ends, and the second waits at its probe, so the round goes on throughout.
+            _ = await GoAsync(coordinator, counting, "ask", 7);
+            _ = await GoAsync(coordinator, counting, "rounds.items[0].probe", 1);
+
+            await AmendAsync(coordinator, counting, "build another one", 4);
+            Assert.Equal("added|another item is named one|", AskedBy(coordinator, "rounds.items[2].probe"));
+            _ = await GoAsync(coordinator, counting, "rounds.items[2].probe", 1);
+
+            await AmendAsync(coordinator, counting, "do that one differently", 4);
+            Assert.StartsWith("changed|the added item is done differently|the work item was carried by 'rounds.items[2]'; ", AskedBy(coordinator, "rounds.items[3].probe"), StringComparison.Ordinal);
+        }
+
+        var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+        using (resumedRecords)
+        {
+            var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+
+            // The session that takes the run up ends the redo, which writes its record again, and then takes back both
+            // items: each is visited again, in the order they were made.
+            _ = await GoAsync(resumed, counting, "rounds.items[3].probe", 1);
+            await AmendAsync(resumed, counting, "leave both out", 6);
+            Assert.StartsWith("removed|the two item is taken back|the work item was carried by 'rounds.items[1]'; ", AskedBy(resumed, "rounds.items[4].probe"), StringComparison.Ordinal);
+            Assert.StartsWith("removed|the added item is taken back|the work item was carried by 'rounds.items[3]'; ", AskedBy(resumed, "rounds.items[5].probe"), StringComparison.Ordinal);
+            _ = await GoAsync(resumed, counting, "rounds.items[4].probe", 1);
+            var end = await GoAsync(resumed, counting, "rounds.items[5].probe", 1);
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+        }
+
+        var flow = harness.OrchestrationStore.ReadFlow(layout)!;
+        var counted = FlowItems.Of(flow);
+        string? MadeIn(string item) => flow.Steps.Single(step => step.Instance == $"{item}.make").Made;
+
+        Assert.Equal(
+            [
+                ("rounds.items[0]", "one", null, null, null, "rounds.items[0]"),
+                ("rounds.items[1]", "two", "u3", "rounds.items[1]", null, "rounds.items[1]"),
+                ("rounds.items[2]", "one", "u2", "rounds.items[2]", null, "rounds.items[2]"),
+                ("rounds.items[3]", "one", "u3", "rounds.items[2]", "rounds.items[2]", "rounds.items[2]"),
+                ("rounds.items[4]", "two", "u3", "rounds.items[1]", "rounds.items[1]", "rounds.items[1]"),
+                ("rounds.items[5]", "one", "u3", "rounds.items[3]", "rounds.items[3]", "rounds.items[2]"),
+            ],
+            flow.Steps
+                .Where(step => step.Group && step.Instance.StartsWith("rounds.items[", StringComparison.Ordinal))
+                .OrderBy(step => step.Instance, StringComparer.Ordinal)
+                .Select(step => (step.Instance, FlowWorkItems.NameOf(step.Item), step.PieceOf, step.CarriesOn, step.AgainOf, counted.ItemOf(step.Instance))));
+        Assert.NotEqual(MadeIn("rounds.items[0]"), MadeIn("rounds.items[2]"));
+        Assert.Equal(("rounds.items[0]", "rounds.items[2]"), (counted.OwnerOf(MadeIn("rounds.items[0]")!), counted.OwnerOf(MadeIn("rounds.items[2]")!)));
+
+        // The help and the architecture say it where they say how the pieces are placed.
+        Assert.Contains(
+            "an added piece makes one more work item of the work-item group, though one whose work is over is named alike - named as one that waits or is at "
+                + "work, it is placed as a changed piece is - and a changed or a removed piece finds the instance that carries its work item",
+            Prose.Words(DssHarness.Core.Help.HelpTopics.Render("orchestrators")),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Which work item an instance carries is what its record says, never its name: what a piece adds is an item of its own though "
+                + "one whose work is over is named alike, and a piece that does work again or takes it back carries on the item whose work it starts from.",
+            Prose.Words(DssHarness.Core.Help.HelpTopics.Render("orchestrators")),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "One named as an instance of the group whose work is not over - a flow need not check its pieces - is placed against it as a `changed` piece is; one "
+                + "named as an instance whose steps have all ended is one more item still, while that instance's round goes on as once it has ended "
+                + "(`FlowCoordinator.OneMoreItem`)",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "What its name never says is which work item an instance carries: a flow need not check its pieces, so work a piece adds may be named as an item "
+                + "whose work is over. Its record says it (`FlowStepRecord.CarriesOn`), settled once and changed by none after. The first piece it is given "
+                + "settles it (`FlowCoordinator.Give`, the one owner of what a piece makes of an instance):",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Whose work item a piece carries on where the item of its name is not over, or never began: work added under the
+    /// name of one at work is that one's, visited again in its place and with its agent, and under that of one that waits
+    /// it is given to it; under that of one withdrawn before it began, work added is its own, and work done again is that
+    /// one's.
+    /// </summary>
+    /// <param name="name">The item named: "one" is at work, and "two" waits.</param>
+    /// <param name="withdrawn">Whether an update before withdrew it.</param>
+    /// <param name="kind">The piece's kind.</param>
+    /// <param name="instance">The instance that carries the piece.</param>
+    /// <param name="carriesOn">Whose work item its record says it carries on.</param>
+    /// <param name="againOf">The instance it visits again; null where it visits none.</param>
+    [Theory]
+    [InlineData("one", false, "added", "rounds.items[2]", "rounds.items[0]", "rounds.items[0]")]
+    [InlineData("two", false, "added", "rounds.items[1]", "rounds.items[1]", null)]
+    [InlineData("two", true, "added", "rounds.items[2]", "rounds.items[2]", null)]
+    [InlineData("two", true, "changed", "rounds.items[2]", "rounds.items[1]", null)]
+    public async Task APieceNamedAsAnItemNotOver_OrNeverBegun_SaysWhoseWorkItemItCarriesOn(
+        string name,
+        bool withdrawn,
+        string kind,
+        string instance,
+        string carriesOn,
+        string? againOf)
+    {
+        using var temp = new TempDirectory();
+        var definition = OneAgentAtATime();
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var updates = 0;
+        var runner = new FakeRunner()
+            .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Concluded(Item("one"), Item("two"))))
+            .On("item-check", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject
+            {
+                ["ok"] = true,
+                ["problems"] = new JsonArray(),
+                ["items"] = run.Read!["items"]!.ToNode()!.DeepClone(),
+            }))
+            .On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Interlocked.Increment(ref updates) == 1 && withdrawn
+                ? Concluded(new JsonArray(Piece("removed", Item(name), "it is left out")), Item("one"))
+                : Concluded(new JsonArray(Piece(kind, Item(name), "it is built")), Item("one"), Item("two"))));
+        using var counting = new SessionSteps(runner, Token);
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
+
+            // The first item is at its probe with the run's one open agent, so the second waits.
+            _ = await GoAsync(coordinator, counting, "ask", 5);
+
+            if (withdrawn)
+            {
+                await AmendAsync(coordinator, counting, "leave it out", 2);
+            }
+
+            // A visit again with its agent asks for its build alone, and makes none; an added or a changed piece that waits for the agent asks for the update and the check alone.
+            await AmendAsync(coordinator, counting, "build it", againOf is not null ? 3 : 2);
+        }
+
+        var flow = harness.OrchestrationStore.ReadFlow(layout)!;
+        var carrying = flow.Steps.Last(step => step.Group && FlowWorkItems.NameOf(step.Item) == name);
+        Assert.Equal((instance, withdrawn ? "u2" : "u1", carriesOn, againOf), (carrying.Instance, carrying.PieceOf, carrying.CarriesOn, carrying.AgainOf));
+        Assert.Equal(carriesOn, FlowItems.Of(flow).ItemOf($"{instance}.build"));
+
+        if (againOf is not null)
+        {
+            Assert.Equal(
+                flow.Steps.Single(step => step.Instance == $"{againOf}.make").Made,
+                flow.Steps.Single(step => step.Instance == $"{instance}.make").Made);
+        }
+    }
+
+    /// <summary>
+    /// Work an update adds under the name of an item that ended is its own from the piece that made it on, whatever it is
+    /// given next: changed while it waits, it is its own still, and it reads no account of the item named as it is, whose
+    /// work it does not do again.
+    /// </summary>
+    [Fact]
+    public async Task AddedWorkChangedWhileItWaits_IsItsOwnStill_AndReadsNoAccountOfTheItemNamedAsItIs()
+    {
+        using var temp = new TempDirectory();
+        var definition = OneAgentAtATime();
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var again = Item("one");
+        again["title"] = "The added item, done differently";
+        var updates = 0;
+        var runner = new FakeRunner()
+            .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Concluded(Item("one"), Item("two"))))
+            .On("item-check", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject
+            {
+                ["ok"] = true,
+                ["problems"] = new JsonArray(),
+                ["items"] = run.Read!["items"]!.ToNode()!.DeepClone(),
+            }))
+            .On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Interlocked.Increment(ref updates) == 1
+                ? Concluded(new JsonArray(Piece("added", Item("one"), "another item is named one")), Item("one"), Item("two"))
+                : Concluded(new JsonArray(Piece("changed", again.DeepClone(), "the added item is done differently")), again.DeepClone(), Item("two"))));
+        using var counting = new SessionSteps(runner, Token);
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
+
+            // The first item ends, and the second holds the run's one open agent at its probe: the added one waits.
+            _ = await GoAsync(coordinator, counting, "ask", 5);
+            _ = await GoAsync(coordinator, counting, "rounds.items[0].probe", 3);
+            await AmendAsync(coordinator, counting, "build another one", 2);
+            await AmendAsync(coordinator, counting, "do that one differently", 2);
+            Assert.Equal("rounds.items[1].probe", coordinator.OpenQuestions.Single().Instance);
+            _ = await GoAsync(coordinator, counting, "rounds.items[1].probe", 3);
+
+            Assert.Equal("changed|the added item is done differently|", AskedBy(coordinator, "rounds.items[2].probe"));
+            var end = await GoAsync(coordinator, counting, "rounds.items[2].probe", 1);
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+        }
+
+        var added = harness.OrchestrationStore.ReadFlow(layout)!.Steps.Single(step => step.Instance == "rounds.items[2]");
+        Assert.Equal(("u2", "rounds.items[2]", null), (added.PieceOf, added.CarriesOn, added.AgainOf));
+    }
+
+    /// <summary>
+    /// A work item an update has visited again is carried on once its group is opened anew, whole: the instance its list
+    /// makes of the very item the plan had carries on the visit again, the newest instance of that work item, though only
+    /// the one it visits holds that item as the list does.
+    /// </summary>
+    [Fact]
+    public async Task AWorkItemVisitedAgain_IsCarriedOn_OnceItsGroupIsOpenedAnew()
+    {
+        using var temp = new TempDirectory();
+
+        // The agents of the visit that fails stay open, and there is room for those of the next.
+        var definition = Parse(Flow.Replace("        forEach: 'item-check.items'\n", "        forEach: 'item-check.items'\n        onFailure: pause\n", StringComparison.Ordinal)) with
+        {
+            MaxOpenAgents = 9,
+        };
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var again = Item("one");
+        again["title"] = "The one item, done differently";
+        var runner = new FakeRunner()
+            .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Concluded(Item("one"), Item("two"))))
+            .On("item-check", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject
+            {
+                ["ok"] = true,
+                ["problems"] = new JsonArray(),
+                ["items"] = run.Read!["items"]!.ToNode()!.DeepClone(),
+            }))
+            .On("rebuild", _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "it did not build"))
+            .On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output:
+                Concluded(new JsonArray(Piece("changed", again.DeepClone(), "the one item is done differently")), again.DeepClone(), Item("two"))));
+        using var counting = new SessionSteps(runner, Token);
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
+
+            // The first item is done differently, and fails at that; the other ends, and so the group fails and asks.
+            _ = await GoAsync(coordinator, counting, "ask", 7);
+            await AmendAsync(coordinator, counting, "do the one item differently", 3);
+            _ = await GoAsync(coordinator, counting, "rounds.items[1].probe", 1);
+
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(asked => asked.Instance == "rounds.items").Id, "retry", null, out var refused), refused);
+
+            // The retry's visit makes an agent for each of its two items, and builds each.
+            _ = await counting.EndedAsync(coordinator, 4);
+            _ = await GoAsync(coordinator, counting, "rounds.items+2[0].probe", 1);
+            var end = await GoAsync(coordinator, counting, "rounds.items+2[1].probe", 1);
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+        }
+
+        var flow = harness.OrchestrationStore.ReadFlow(layout)!;
+        var counted = FlowItems.Of(flow);
+
+        Assert.Equal("rounds.items", flow.Steps.Single(step => step.Instance == "rounds.items+2").InPlaceOf);
+        Assert.Equal(
+            [
+                ("rounds.items+2[0]", "one", "rounds.items[2]", "rounds.items[0]"),
+                ("rounds.items+2[1]", "two", "rounds.items[1]", "rounds.items[1]"),
+                ("rounds.items[0]", "one", "rounds.items[0]", "rounds.items[0]"),
+                ("rounds.items[1]", "two", null, "rounds.items[1]"),
+                ("rounds.items[2]", "one", "rounds.items[0]", "rounds.items[0]"),
+            ],
+            flow.Steps
+                .Where(step => FlowInstanceId.ItemOrNone(step.Instance) == step.Instance)
+                .OrderBy(step => step.Instance, StringComparer.Ordinal)
+                .Select(step => (step.Instance, FlowWorkItems.NameOf(step.Item), step.CarriesOn, counted.OwnerNamed(step.Instance))));
+    }
+
+    /// <summary>
     /// Every update keeps its place in the order taken, however late its entry is written again: the first update's
     /// piece is said done after the update queued behind it was taken and done, and <c>updates.json</c> still lists
     /// the first before the second.
@@ -3256,8 +3596,8 @@ public sealed class FlowPlanPiecesTests
 
     /// <summary>
     /// The check that opens a round is handed the names every instance of the work-item group carries, over every round -
-    /// none as the first round opens, the first round's items as the second does - beside the names the plan had: the run
-    /// knows a work item by its name alone, so the check refuses a round's own item under one an earlier round carries.
+    /// none as the first round opens, the first round's items as the second does - beside the names the plan had: an update
+    /// finds a work item by its name, so the check refuses a round's own item under one an earlier round carries.
     /// A loop's later round builds every item it opens with, so neither round is one that carries the owed work alone.
     /// </summary>
     [Fact]

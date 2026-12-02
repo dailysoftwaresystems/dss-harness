@@ -470,7 +470,8 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
 
         try
         {
-            held = _fileSystem.Hold(root, Path.GetDirectoryName(Path.GetFullPath(file))!, make: true, file);
+            // Made whole by what it says alone, as the hold takes it: what is below the root is the agent's to name.
+            held = _fileSystem.Hold(root, Path.GetDirectoryName(Execution.SpeltPath.ByName(file))!, make: true, file);
         }
         catch (LinkOnTheWayException link)
         {

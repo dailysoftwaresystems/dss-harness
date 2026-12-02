@@ -784,13 +784,13 @@ public sealed class AgentArmRegistryTests
     }
 
     /// <summary>The real file system, noting each time a file under <paramref name="root"/> is opened to be read, by its path relative to it.</summary>
-    private sealed class ReadsUnder(IFileSystem inner, string root) : PassThroughFileSystem(inner)
+    private sealed class ReadsUnder(IFileSystem inner, string root) : OpeningFileSystem(inner)
     {
         private readonly ConcurrentQueue<string> _read = new();
 
         public IEnumerable<string> Read => _read;
 
-        public override Stream OpenRead(string path)
+        protected override void Opening(string path)
         {
             var relative = Path.GetRelativePath(root, path);
 
@@ -798,8 +798,6 @@ public sealed class AgentArmRegistryTests
             {
                 _read.Enqueue(relative.Replace(Path.DirectorySeparatorChar, '/'));
             }
-
-            return base.OpenRead(path);
         }
     }
 }

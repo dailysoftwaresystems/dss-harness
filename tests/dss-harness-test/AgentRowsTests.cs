@@ -979,7 +979,7 @@ public sealed class AgentRowsTests
         => Assert.Single(Assert.Single((await kit.Harness.AnchorRegistryService.ReadAsync(kit.Main, [Id], AnchorScope.All, Token)).Results).Matches).Row.Status;
 
     /// <summary>The anchor service, except that every batch fails to read the registries, as one held by another program would.</summary>
-    private sealed class UnreadableRegistries(IAnchorRegistryService inner) : IAnchorRegistryService
+    internal sealed class UnreadableRegistries(IAnchorRegistryService inner) : IAnchorRegistryService
     {
         public Task<AnchorChange> WriteAsync(string startDirectory, AnchorWriteRequest request, bool dryRun, CancellationToken cancellationToken = default)
             => inner.WriteAsync(startDirectory, request, dryRun, cancellationToken);

@@ -43,8 +43,8 @@ public static partial class HelpTopics
         (HarnessLayout.ConfigFileRelative, "tracked; the whole contract"),
         ($"{HarnessLayout.WorkflowsDirectoryRelative}/<name>/<name>{HarnessLayout.WorkflowFileExtension}",
             "tracked; one directory per workflow, holding its definition and every file that definition names - its agents, "
-            + $"prompts and schemas ('{ToolPackage.Command} help workflows'); each missing file written by init where "
-            + "config.json declares the implementation one"),
+            + $"prompts and schemas ('{ToolPackage.Command} help workflows'); each missing file of one this tool ships "
+            + $"({string.Join(", ", WorkflowTemplates.ShippedWorkflows)}) written by init where config.json declares it"),
         ($"{HarnessLayout.WorkflowsEnvSlotRelative}/",
             $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; the agent clients' keys, NAME=value files, every "
             + $"file merged, no key read from anywhere else; no workflow may be named {HarnessLayout.WorkflowsEnvSlotName}"),
@@ -108,6 +108,18 @@ public static partial class HelpTopics
             "ignored; the file one of the run's own file inputs named, copied as the run starts and kept for its life: "
             + "what every step of every session reads for that input, whatever became of the file since, and every agent "
             + "of the run reads; taken away with the run's directory"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/<id>.json",
+            "ignored; what one fold, refresh or rebase of a run took of its agent's own change - each declaration and "
+            + "file, both sides of each file by their digests, what reached anything it took out, and each doubt - written "
+            + "before the entry of folds.json that names it and kept for the run's life"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl",
+            "ignored; what the write of one fold of a run wrote into the main tree, written down as it goes: a line for "
+            + "each path with what it left there, and one more before it records what both trees hold as shared - so, "
+            + "where it is cut off, what it wrote is told from what another did; kept for the run's life"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/{OrchestratorLayout.OwnContentsDirectoryName}/<sha256>",
+            "ignored; the bytes of one side of a file an agent of a run changed itself, or of an anchor registry its rows "
+            + "change, each content once: what both trees held or the agent's own, never what a fold merged them to; "
+            + "written before the record that names it and kept for the run's life"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/.../<instance>/{OrchestratorLayout.ChildrenDirectoryName}/<session>{OrchestratorLayout.ChildExtension}",
             "ignored; in either kind of step, on Linux and macOS: a session a contained child of the step leads while it "
             + "runs, or the process group a phase of its legs - a set-up's up line apart - its keepAwake command or what "

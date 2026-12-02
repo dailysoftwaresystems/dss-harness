@@ -72,13 +72,25 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
             : PathKind.File;
     }
 
+    /// <inheritdoc/>
+    public string TemporaryDirectory => Path.GetTempPath();
+
+    /// <inheritdoc/>
     public string CopyToTemporaryFile(string path)
     {
-        var copy = Path.Combine(Path.GetTempPath(), "dssharness-" + Guid.NewGuid().ToString("N"));
+        using var opened = OpenRead(path);
+
+        return CopyToTemporaryFile(opened);
+    }
+
+    /// <inheritdoc/>
+    public string CopyToTemporaryFile(Stream opened)
+    {
+        var copy = Path.Combine(TemporaryDirectory, "dssharness-" + Guid.NewGuid().ToString("N"));
 
         try
         {
-            File.Copy(path, copy);
+            CopyFile(opened, copy);
         }
         catch
         {
@@ -91,7 +103,49 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     }
 
     public void CopyFile(string source, string destination, bool overwrite = false)
-        => File.Copy(source, destination, overwrite);
+    {
+        using var opened = OpenRead(source);
+
+        CopyFile(opened, destination, overwrite);
+    }
+
+    public void CopyFile(Stream opened, string destination, bool overwrite = false)
+    {
+        ArgumentNullException.ThrowIfNull(opened);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+
+        var source = opened is FileStream { SafeFileHandle: var handle }
+            ? handle
+            : throw new NotSupportedException($"a {opened.GetType().Name} is open on no file this file system opened, so what the copy keeps of it cannot be read");
+
+        // Opened without cutting it first, so the file being copied - the same file by another name - is told before any of
+        // it is lost; Windows refuses it itself, as what holds it open shares no deletion with this.
+        using var copy = new FileStream(destination, overwrite ? FileMode.OpenOrCreate : FileMode.CreateNew, FileAccess.Write, FileShare.None);
+
+        if (overwrite && !OperatingSystem.IsWindows() && UnixFiles.IdentityOf(copy.SafeFileHandle, destination) == UnixFiles.IdentityOf(source, destination))
+        {
+            throw new IOException($"'{destination}' is the file it is to be a copy of, which is left as it is.");
+        }
+
+        copy.SetLength(0);
+        opened.CopyTo(copy);
+        copy.Flush();
+
+        // Kept as the system's own copy keeps them: dated last, after the last byte is written.
+        if (OperatingSystem.IsWindows())
+        {
+            File.SetLastWriteTimeUtc(copy.SafeFileHandle, File.GetLastWriteTimeUtc(source));
+            File.SetAttributes(copy.SafeFileHandle, File.GetAttributes(source) & Copied);
+        }
+        else
+        {
+            File.SetUnixFileMode(copy.SafeFileHandle, File.GetUnixFileMode(source));
+            File.SetLastWriteTimeUtc(copy.SafeFileHandle, File.GetLastWriteTimeUtc(source));
+        }
+    }
+
+    /// <summary>The attributes a copy keeps on Windows, as Windows' own copy keeps them: those a file can be given.</summary>
+    private const FileAttributes Copied = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System | FileAttributes.Archive | FileAttributes.NotContentIndexed;
 
     public void DeleteDirectory(string path)
     {
@@ -146,7 +200,11 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     public void ReplaceFile(string source, string destination) => ReplaceWith(source, destination);
 
-    public bool IsLink(string path) => new FileInfo(path).LinkTarget is not null;
+    public bool IsLink(string path) => LinkPaths.IsLinkAt(path);
+
+    public bool IsHidden(string path) => false;
+
+    public string? SymbolicLinkTarget(string path) => LinkPaths.StoredTargetOf(path);
 
     public long DirectorySize(string path)
     {
@@ -486,7 +544,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         // own time, which is no file's. Those two are raised here as not found.
         info.Refresh();
 
-        if (info.Exists)
+        if (info.Exists || FileStanding.IsLinkToAnything(info))
         {
             return info.LastWriteTimeUtc;
         }
@@ -494,6 +552,25 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         _ = info.LastWriteTimeUtc;
 
         throw new FileNotFoundException($"'{path}' is not there to be asked when it was last written.", path);
+    }
+
+    public DateTime DirectoryLastWriteTimeUtc(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        var info = new DirectoryInfo(path);
+
+        // As a file is asked its own.
+        info.Refresh();
+
+        if (info.Exists && !FileStanding.IsLinkToAnything(info))
+        {
+            return info.LastWriteTimeUtc;
+        }
+
+        _ = info.LastWriteTimeUtc;
+
+        throw new DirectoryNotFoundException($"'{path}' is no directory to be asked when it was last written.");
     }
 
     public FileStanding? StandingOf(string path) => FileStanding.Of(path);
@@ -507,7 +584,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         // Asked as LastWriteTimeUtc asks, so it raises what that raises rather than answering 1601.
         info.Refresh();
 
-        if (info.Exists)
+        if (info.Exists || FileStanding.IsLinkToAnything(info))
         {
             return info.CreationTimeUtc;
         }
@@ -540,11 +617,11 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
             : throw new NotSupportedException($"a {opened.GetType().Name} is open on no file this file system opened, so where it stands cannot be named");
     }
 
-    public string FinalPathOfDirectory(string directory)
+    public string FinalPathAt(string path)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        return OperatingSystem.IsWindows() ? OpenedFiles.FinalDirectoryPath(directory) : LinkPaths.Resolve(directory);
+        return OpenedFiles.FinalPathAt(path);
     }
 
     public Stream OpenRead(string path)

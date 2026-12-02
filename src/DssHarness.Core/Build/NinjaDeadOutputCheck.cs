@@ -20,14 +20,17 @@ public sealed record NinjaDeadOutputs(IReadOnlyList<string> Paths, bool Answered
 /// renamed or removed - and removes nothing.
 /// </summary>
 /// <remarks>
-/// A directory kept between builds holds the objects of targets since renamed away, and a consumer's incremental
+/// A directory kept between builds can hold the objects of targets since renamed away, and a consumer's incremental
 /// builds warned every time that one of those was deeper than the path budget allowed, though a new worktree's
-/// build, starting from clean, never holds it. ninja knows them: <c>ninja -t cleandead</c> removes every output its
-/// build log records that the manifest no longer produces, and asked with <c>-n</c> it names them instead. Its
-/// answer rather than a guess from the manifest: an object the dependency log still remembers answers
-/// <c>ninja -t query</c> as known, and what CMake's configure writes is no output of the manifest at all. Run as the
-/// dependency check runs ninja, with the ninja the build ran; and never a failure of the build, unlike that check -
-/// a ninja too old to know the tool, or one that cannot answer, leaves the path budget measured as it always was.
+/// build, starting from clean, never holds it. What a phase of a build of this tool leaves no rule making starts
+/// the build from clean, or has its object removed alone (<c>BuildService.SettleAsync</c>), so what is left to name
+/// is what was dead as the build began, which a configure run outside this tool leaves. ninja knows them:
+/// <c>ninja -t cleandead</c> removes every output its build log records that the manifest no longer produces, and
+/// asked with <c>-n</c> it names them instead. Its answer rather than a guess from the manifest: an object the
+/// dependency log still remembers answers <c>ninja -t query</c> as known, and what CMake's configure writes is no
+/// output of the manifest at all. Run as the dependency check runs ninja, with the ninja the build ran; and never a
+/// failure of the build, unlike that check - a ninja too old to know the tool, or one that cannot answer, leaves the
+/// path budget measured as it always was.
 /// </remarks>
 /// <param name="processRunner">Runs ninja.</param>
 /// <param name="fileSystem">Tells a ninja build directory.</param>

@@ -149,6 +149,62 @@ internal static class EarlierRelease
     }
 
     /// <summary>
+    /// Rewrites the run's steps as an earlier release wrote them - the index (<c>flow.json</c>) and each step's own record
+    /// under the run's <c>steps</c> and each agent's, which a resume reads as the truth over the index: saying neither
+    /// whose work item an item carries on, nor whose place a visit took, nor which instance it visits again, nor which
+    /// attempt of its source a raise answered. Everything else stays as this build wrote it.
+    /// </summary>
+    /// <param name="run">The run, whose steps this build recorded.</param>
+    /// <returns>How many members it took out, for a test to hold that the records held any.</returns>
+    public static int Steps(OrchestratorLayout run)
+    {
+        var taken = 0;
+        var index = JsonNode.Parse(File.ReadAllText(run.FlowFile))!.AsObject();
+
+        foreach (var step in index["steps"]!.AsArray().OfType<JsonObject>())
+        {
+            taken += AsEarlier(step);
+        }
+
+        File.WriteAllText(run.FlowFile, index.ToJsonString(JsonStateFile.Options) + "\n");
+
+        var roots = new List<string> { run.StepsDirectory };
+
+        if (Directory.Exists(run.AgentsDirectory))
+        {
+            roots.AddRange(Directory.EnumerateDirectories(run.AgentsDirectory).Select(agent => Path.Combine(agent, OrchestratorLayout.StepsDirectoryName)));
+        }
+
+        foreach (var file in roots.Where(Directory.Exists).SelectMany(root => Directory.EnumerateFiles(root, OrchestratorLayout.StepRecordFileName, SearchOption.AllDirectories)))
+        {
+            var own = JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+            var removed = AsEarlier(own);
+            File.WriteAllText(file, own.ToJsonString(JsonStateFile.Options) + "\n");
+            taken += removed;
+        }
+
+        return taken;
+    }
+
+    /// <summary>Takes out of <paramref name="step"/> what an earlier release wrote no record of.</summary>
+    /// <param name="step">A step's record, as this build wrote it.</param>
+    /// <returns>How many members it took out.</returns>
+    private static int AsEarlier(JsonObject step)
+    {
+        var taken = 0;
+
+        foreach (var member in new[] { "carriesOn", "inPlaceOf", "againOf", "raisedByAttempt" })
+        {
+            if (step.Remove(member))
+            {
+                taken++;
+            }
+        }
+
+        return taken;
+    }
+
+    /// <summary>
     /// Every step in <paramref name="frozen"/>, at any depth: each item of a <c>steps</c> list - the flow's, a group's, a
     /// recovery's, a use's recovery's.
     /// </summary>

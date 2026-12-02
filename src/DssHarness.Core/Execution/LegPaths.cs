@@ -128,6 +128,15 @@ public sealed record LegPaths
     public string? ResultsDirectory { get; init; }
 
     /// <summary>
+    /// What the leg's build is given, for a test invocation's <c>args</c> to name (<see cref="LegPathNames.ExpandArguments"/>);
+    /// <see langword="null"/> where its tests can be given none, which <see cref="BuildProblem"/> then says.
+    /// </summary>
+    public LegBuild? Build { get; init; }
+
+    /// <summary>Why a test invocation's <see cref="Build"/> is null, for a refusal that can say which case it is.</summary>
+    public string? BuildProblem { get; init; }
+
+    /// <summary>
     /// Where this run of the action writes while it runs, or <see langword="null"/> outside an
     /// action.
     /// </summary>
@@ -156,6 +165,15 @@ public sealed record LegPaths
     /// </remarks>
     public string? RunArtifacts { get; init; }
 }
+
+/// <summary>What a leg's build is given: what its tests are to be given to run on that build, and on no other.</summary>
+/// <param name="Project">The file it builds, whole.</param>
+/// <param name="Arguments">What chooses the build: its directory, its configuration and its properties.</param>
+/// <param name="Environment">
+/// The environment the variant builds in, which a build system may read where the build is from - as MSBuild reads every
+/// variable as a property.
+/// </param>
+public sealed record LegBuild(string Project, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string> Environment);
 
 /// <summary>
 /// What a compiler's name is filled in with for one language: the program the leg's build identified, or why no program
@@ -321,6 +339,17 @@ public static class LegPathNames
     /// </summary>
     public const string ResultsDirectory = "resultsDir";
 
+    /// <summary>
+    /// Names the file the leg's build builds, whole, in a test invocation's <c>args</c> alone: one of <see cref="Given"/>.
+    /// </summary>
+    public const string BuildProject = "buildProject";
+
+    /// <summary>
+    /// Names every argument that chooses the leg's build - its directory, its configuration and its properties - in a test
+    /// invocation's <c>args</c> alone, as an argument of its own, for it stands for several: one of <see cref="Given"/>.
+    /// </summary>
+    public const string BuildArgs = "buildArgs";
+
     /// <summary>Names the leg, as <c>legs</c> declares it.</summary>
     public const string Leg = "leg";
 
@@ -433,6 +462,17 @@ public static class LegPathNames
     [
         TreeRoot, HarnessDirectory, ResultsDirectory, ActionBuild, ActionArtifacts, StepBuild, RunArtifacts,
     ];
+
+    /// <summary>
+    /// The names whose value is what the leg's build is given: a test invocation's <c>args</c> alone know them, as its
+    /// <c>coresArgs</c> alone know <c>{cores}</c>. None is in <see cref="All"/>, so an input, a value or a line of a
+    /// repository's own that spells one means what it did before they were names.
+    /// </summary>
+    public static IReadOnlyList<string> Given { get; } = [BuildProject, BuildArgs];
+
+    /// <summary>Whether <paramref name="argument"/> is <see cref="BuildArgs"/> in its braces and nothing beside it.</summary>
+    /// <param name="argument">An argument, as written.</param>
+    public static bool IsBuildArgs(string? argument) => string.Equals(argument, $"{{{BuildArgs}}}", StringComparison.Ordinal);
 
     /// <summary>
     /// The names whose value the leg's build makes: its build directory, the one file it is declared to make, and the
@@ -629,6 +669,65 @@ public static class LegPathNames
             return match.Value;
         });
     }
+
+    /// <summary>
+    /// A test invocation's <paramref name="arguments"/>, each expanded as <see cref="Expand"/> does, where the names of
+    /// <see cref="Given"/> are filled in too: <see cref="BuildArgs"/> by every argument it stands for. Those are whole
+    /// already: a brace in one is its path's or its value's, never a name.
+    /// </summary>
+    /// <param name="arguments">The arguments, as configured.</param>
+    /// <param name="paths">The leg's directories, identity, product and build.</param>
+    /// <param name="setting">What to call the setting in a refusal.</param>
+    /// <exception cref="HarnessException">
+    /// A placeholder names nothing this caller can fill in: among them one of <see cref="Given"/> on a leg whose tests are
+    /// given no build, and <see cref="BuildArgs"/> beside other text.
+    /// </exception>
+    public static IReadOnlyList<string> ExpandArguments(IEnumerable<string> arguments, LegPaths paths, string setting)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(paths);
+
+        var expanded = new List<string>();
+
+        foreach (var argument in arguments)
+        {
+            if (BesideBuildArgs(argument) is { } beside)
+            {
+                throw new HarnessException(HarnessExit.ConfigInvalid, $"{setting} {beside}.");
+            }
+
+            if (NamesIn(argument).FirstOrDefault(name => Given.Contains(name, StringComparer.Ordinal)) is not { } name)
+            {
+                expanded.Add(Expand(argument, paths, setting));
+            }
+            else if (paths.Build is not { } build)
+            {
+                throw Absent(name, paths.BuildProblem ?? "nothing says what the leg's build is given");
+            }
+            else if (name == BuildProject)
+            {
+                expanded.Add(Expand(argument, paths, setting, extra: new Dictionary<string, string>(StringComparer.Ordinal) { [name] = build.Project }));
+            }
+            else
+            {
+                expanded.AddRange(build.Arguments);
+            }
+        }
+
+        return expanded;
+
+        HarnessException Absent(string name, string why) => new(HarnessExit.ConfigInvalid, $"{setting} names '{{{name}}}', and {why}.");
+    }
+
+    /// <summary>
+    /// What is wrong with <paramref name="argument"/> where it names <see cref="BuildArgs"/> beside other text, or
+    /// <see langword="null"/> where it does not.
+    /// </summary>
+    /// <param name="argument">An argument, as written.</param>
+    public static string? BesideBuildArgs(string argument)
+        => !IsBuildArgs(argument) && NamesIn(argument).Contains(BuildArgs, StringComparer.Ordinal)
+            ? $"holds '{argument}', and '{{{BuildArgs}}}' stands for several arguments; write it as an argument of its own"
+            : null;
 
     /// <summary>
     /// <paramref name="value"/> filled in from <paramref name="names"/> alone, by the grammar every

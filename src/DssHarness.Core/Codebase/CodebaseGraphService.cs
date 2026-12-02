@@ -97,7 +97,8 @@ public interface ICodebaseGraphService
     /// <summary>
     /// The paths the tree of <paramref name="request"/> - the main checkout, or the agent's worktree - holds otherwise than
     /// <paramref name="baseCommit"/>: every path git's diff against it and the untracked list name that a graph lists, by
-    /// path - what a pack's first line counts and a step's <c>find</c> holds near, for a step of either <c>graphFrom</c>.
+    /// path - what a pack's first line counts and a step's <c>find</c> holds near, but for a step of a work item that starts
+    /// from its changes: those are the item's own files.
     /// Nothing is read but git's lists.
     /// </summary>
     /// <param name="request">The tree, and how the workflow shapes its graph.</param>
@@ -111,7 +112,8 @@ public interface ICodebaseGraphService
 
     /// <summary>
     /// What the tree of <paramref name="request"/> holds otherwise than <paramref name="baseCommit"/>, change-first's ground
-    /// (value 371): the paths <see cref="DifferingAsync"/> names, and each declaration added, changed or taken out
+    /// for a step of no work item (value 371), an item's being <see cref="CompareAsync"/>'s: the paths
+    /// <see cref="DifferingAsync"/> names, and each declaration added, changed or taken out
     /// (<see cref="CodebaseGraphChanges.Compared"/>) - each such file's blob at the base read as a sync reads a file, its size
     /// first, in memory and nothing written, beside its extract in <paramref name="read"/>, the view as the step's start
     /// synced it, and its lines now. A file the view keeps out as generated code, or one not read on a side, tells no
@@ -126,6 +128,32 @@ public interface ICodebaseGraphService
     /// the repository does not hold, for one (<see cref="HarnessExit.CommandFailed"/>).
     /// </exception>
     Task<CodebaseGraphChanges> ChangesAsync(CodebaseGraphSync request, CodebaseGraphRead read, string baseCommit, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// What each of <paramref name="files"/>' changes is, told by the sides given - what a file was and what it was made,
+    /// wherever each is kept, and no commit compared: each declaration added, changed or taken out, as
+    /// <see cref="ChangesAsync"/> tells them (<see cref="CodebaseGraphChanges.Compared"/>); what of the file no declaration
+    /// tells, so each change of a file is told by one or by the other; and, where the file says what another made of it,
+    /// which of it is not proved to stand apart from that and may be either's. A side is read as a sync reads a file, and
+    /// one that cannot be read, that holds other bytes than were weighed, or that is kept out as generated code makes the
+    /// file one that was not compared, with why.
+    /// </summary>
+    /// <remarks>
+    /// Where <paramref name="reach"/> asks and the changes took a declaration or a whole file out of the request's tree -
+    /// nothing in it declares it any more - what reached each and what it reached is told too: the tree's view is synced
+    /// whole, then linked again in memory with every file compared put back as it was, and nothing of that link is written.
+    /// Where the run has no graph, or its view cannot be synced, that is said (<see cref="CodebaseGraphCompared.Unreached"/>)
+    /// and the changes stand; no graph is ever made for it. Where it does not ask, no gate is taken and nothing is synced.
+    /// </remarks>
+    /// <param name="request">The tree the changes were made in, and how the workflow shapes its graph.</param>
+    /// <param name="files">Each file's sides, each path once.</param>
+    /// <param name="reach">Whether what reached what the changes took out is told.</param>
+    /// <param name="cancellationToken">Stops the reads, and the sync.</param>
+    /// <exception cref="HarnessException">
+    /// git could not be started (<see cref="HarnessExit.ToolMissing"/>), or could not read the blobs
+    /// (<see cref="HarnessExit.CommandFailed"/>).
+    /// </exception>
+    Task<CodebaseGraphCompared> CompareAsync(CodebaseGraphSync request, IReadOnlyList<CodeFileSides> files, bool reach, CancellationToken cancellationToken = default);
 }
 
 /// <summary>One sync asked of a run's graph.</summary>
@@ -596,6 +624,11 @@ public sealed class CodebaseGraphService(
     /// <param name="request">The sync.</param>
     /// <param name="cancellationToken">Stops the sync.</param>
     private async Task<CodebaseGraphSynced> SyncHeldAsync(Graph graph, CodebaseGraphSync request, CancellationToken cancellationToken)
+        => (await WholeHeldAsync(graph, request, cancellationToken).ConfigureAwait(false)).Synced;
+
+    /// <inheritdoc cref="SyncHeldAsync"/>
+    /// <returns>The tree as the sync left it.</returns>
+    private async Task<Tree> WholeHeldAsync(Graph graph, CodebaseGraphSync request, CancellationToken cancellationToken)
     {
         if (request.Agent is { } agent)
         {
@@ -613,7 +646,7 @@ public sealed class CodebaseGraphService(
 
             try
             {
-                return (await new Sync(this, graph, request, cancellationToken).WholeAsync().ConfigureAwait(false)).Synced;
+                return await new Sync(this, graph, request, cancellationToken).WholeAsync().ConfigureAwait(false);
             }
             finally
             {
@@ -621,7 +654,7 @@ public sealed class CodebaseGraphService(
             }
         }
 
-        return (await SyncBaseAsync(graph, request, firstOnly: false, cancellationToken).ConfigureAwait(false)).Synced;
+        return await SyncBaseAsync(graph, request, firstOnly: false, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -2497,30 +2530,11 @@ public sealed class CodebaseGraphService(
 
         var tree = request.Worktree?.Path ?? request.Repository.MainCheckoutRoot;
         var held = await _gitClient.HeldAtAsync(tree, baseCommit, paths, cancellationToken).ConfigureAwait(false);
-        List<string> blobs = [.. paths.Select(path => held.TryGetValue(path, out var at) ? at.Blob : null).OfType<string>().Distinct(StringComparer.Ordinal)];
-
-        // Every blob is read, whatever its size: its size is asked first, so the blobs are read together in parts of about
-        // BaseBlobsTogether bytes - a part that loses nothing, a blob larger than it read alone - each part's extracts made
-        // and its bytes let go before the next is read.
-        IReadOnlyList<long?> sizes = blobs.Count == 0 ? [] : await _gitClient.ReadBlobSizesAsync(tree, blobs, cancellationToken).ConfigureAwait(false);
-        var pathsOf = paths.Where(path => held.TryGetValue(path, out var at) && at.Blob is not null).ToLookup(path => held[path].Blob!, StringComparer.Ordinal);
-
-        // Each path's side at the base, by its own path: an implementation's answer may read the path.
-        var bases = new Dictionary<string, (Side? Side, string? Why)>(StringComparer.Ordinal);
-
-        foreach (var part in Parts(blobs, sizes))
-        {
-            var contents = await _gitClient.ReadBlobsAsync(tree, part, cancellationToken).ConfigureAwait(false);
-
-            for (var at = 0; at < part.Count; at++)
-            {
-                foreach (var path in pathsOf[part[at]])
-                {
-                    bases[path] = contents[at] is { } bytes ? AtBase(path, part[at], bytes, request.Shape) : (null, "its blob could not be read");
-                }
-            }
-        }
-
+        var bases = await BlobSidesAsync(
+            tree,
+            [.. paths.Where(path => held.TryGetValue(path, out var at) && at.Blob is not null).Select(path => (path, held[path].Blob!))],
+            request.Shape,
+            cancellationToken).ConfigureAwait(false);
         var nodes = new List<CodeChangedNode>();
         var uncompared = new List<CodeUncomparedFile>();
 
@@ -2529,7 +2543,7 @@ public sealed class CodebaseGraphService(
             // Each side is no file, or a file an implementation read: a file kept out as generated code, or one not read on
             // a side - too large, not text, gone or locked while it was read - tells no declaration, for what that side held
             // is not known: nothing is said changed or gone by it, and it is said not compared, with why.
-            var after = Side.None;
+            var after = CodeFileRead.None;
 
             if (read.Files.TryGetValue(path, out var entry))
             {
@@ -2542,22 +2556,22 @@ public sealed class CodebaseGraphService(
                     continue;
                 }
 
-                after = new Side(now, lines);
+                after = new CodeFileRead(now, lines);
             }
 
-            var before = Side.None;
+            var before = CodeFileRead.None;
 
-            if (held.TryGetValue(path, out var at) && at.Blob is not null)
+            if (held.TryGetValue(path, out var at) && at.Blob is { } blob)
             {
-                var (then, why) = bases.GetValueOrDefault(path, (null, "its blob could not be read"));
+                var then = bases[(path, blob)];
 
-                if (then is null)
+                if (then.Text is null)
                 {
-                    uncompared.Add(new CodeUncomparedFile(path, $"{why} at the base"));
+                    uncompared.Add(new CodeUncomparedFile(path, $"{then.Why} at the base"));
                     continue;
                 }
 
-                before = then;
+                before = then.Text;
             }
 
             nodes.AddRange(CodebaseGraphChanges.Compared(path, before.Extract, before.Lines, after.Extract, after.Lines));
@@ -2565,6 +2579,425 @@ public sealed class CodebaseGraphService(
 
         return new CodebaseGraphChanges(baseCommit, paths, nodes) { Uncompared = uncompared };
     }
+
+    /// <inheritdoc/>
+    public async Task<CodebaseGraphCompared> CompareAsync(CodebaseGraphSync request, IReadOnlyList<CodeFileSides> files, bool reach, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(files);
+
+        var never = NeverListed(request.WorktreesRoot);
+        var listed = files.Select(file => file.Path).Where(path => Lists(path, never, request.Shape, _platform.PathComparison) && !Sync.Unnameable(path)).ToHashSet(StringComparer.Ordinal);
+
+        // A commit's sides are read of the main checkout's repository, which holds every agent's base.
+        var blobs = await BlobSidesAsync(
+            request.Repository.MainCheckoutRoot,
+            [.. files.Where(file => listed.Contains(file.Path)).SelectMany(file => new[] { file.Before, file.After, file.Other }.OfType<CodeFileSide.Blob>().Distinct().Select(blob => (file.Path, blob.Id)))],
+            request.Shape,
+            cancellationToken).ConfigureAwait(false);
+
+        // A file no graph lists is not read - whether each side holds one, and the same bytes, tells it - but where
+        // another changed it too, as both did: then only its text says whose the change is.
+        bool ReadAsText(CodeFileSides file)
+            => !listed.Contains(file.Path) && file is { Before: not CodeFileSide.None, After: not CodeFileSide.None, Other: not (null or CodeFileSide.None) };
+
+        var texts = await BlobTextsAsync(
+            request.Repository.MainCheckoutRoot,
+            [.. files.Where(ReadAsText).SelectMany(file => new[] { file.Before, file.After, file.Other }.OfType<CodeFileSide.Blob>()).Select(blob => blob.Id).Distinct(StringComparer.Ordinal)],
+            cancellationToken).ConfigureAwait(false);
+
+        static SideRead Unread(CodeFileSide side) => side switch
+        {
+            CodeFileSide.None => SideRead.None,
+            CodeFileSide.Unread unread => new SideRead(Held: true) { Why = unread.Why },
+            CodeFileSide.Blob => new SideRead(Held: true),
+            CodeFileSide.Bytes bytes => new SideRead(Held: true) { Digest = bytes.Digest },
+            CodeFileSide.Copied copied => new SideRead(Held: true) { Digest = copied.Digest },
+            _ => throw new ArgumentOutOfRangeException(nameof(side), side, "Not a side of a file's change."),
+        };
+
+        async Task<SideRead> SideAsync(string path, CodeFileSide side) => side switch
+        {
+            _ when !listed.Contains(path) => Unread(side),
+            CodeFileSide.Blob blob => blobs[(path, blob.Id)],
+            CodeFileSide.Bytes or CodeFileSide.Copied => await FileSideAsync(side, (decoded, length, digest) => Extracted(path, decoded, length, digest), cancellationToken).ConfigureAwait(false),
+            _ => Unread(side),
+        };
+
+        SideRead Extracted(string path, CodeFileDecoding decoded, long length, string digest)
+        {
+            var read = Read(path, digest, decoded, length, request.Shape, written: null);
+
+            // The lines are kept past the text, which lets go of what it reads once it is disposed.
+            return SideOf(read with { Lines = read.Lines is { } lines ? [.. lines] : null }, digest);
+        }
+
+        async Task<SideRead> TextAsync(CodeFileSide side) => side switch
+        {
+            CodeFileSide.Blob blob => texts[blob.Id],
+            CodeFileSide.Bytes or CodeFileSide.Copied => await FileSideAsync(side, (decoded, _, _) => TextOf(decoded), cancellationToken).ConfigureAwait(false),
+            _ => Unread(side),
+        };
+
+        var compared = new List<CodeComparedFile>(files.Count);
+        var were = new Dictionary<string, SideRead>(StringComparer.Ordinal);
+
+        foreach (var file in files)
+        {
+            var (before, after) = (await SideAsync(file.Path, file.Before).ConfigureAwait(false), await SideAsync(file.Path, file.After).ConfigureAwait(false));
+            var (told, hunks) = Told(file.Path, listed.Contains(file.Path), before, after);
+
+            if (told.Uncompared is null && listed.Contains(file.Path))
+            {
+                were[file.Path] = before;
+            }
+
+            if (file.Other is { } side && (told.Nodes.Count > 0 || told.Own is not null))
+            {
+                var other = await SideAsync(file.Path, side).ConfigureAwait(false);
+
+                if (ReadAsText(file) && !other.Holds(before) && !other.Holds(after))
+                {
+                    // One after another, and no more of them once one is no text: nothing is then proved.
+                    before = await TextAsync(file.Before).ConfigureAwait(false);
+                    after = before.Text is null ? after : await TextAsync(file.After).ConfigureAwait(false);
+                    other = after.Text is null ? other : await TextAsync(side).ConfigureAwait(false);
+                }
+
+                told = Marked(told, hunks, before, after, other);
+            }
+
+            compared.Add(told);
+        }
+
+        var taken = compared.SelectMany(file => file.Nodes).Where(node => node.Change == CodeChanges.Removed).Select(node => node.Id)
+            .Concat(compared.Where(file => file.Own is (CodeChanges.Removed, not CodeFileChanges.Unlisted)).Select(file => CodeGraphIds.FileId(file.Path)))
+            .ToHashSet(StringComparer.Ordinal);
+
+        if (!reach || taken.Count == 0)
+        {
+            return new CodebaseGraphCompared(compared, []);
+        }
+
+        var (reached, why) = await ReachedAsync(request, were, taken, cancellationToken).ConfigureAwait(false);
+
+        return new CodebaseGraphCompared(compared, reached) { Unreached = why };
+    }
+
+    /// <summary>
+    /// What <paramref name="before"/> made <paramref name="after"/> changed, with where its lines differ: the declarations
+    /// the two sides tell, and what of the file they do not; nothing where neither holds a file, or both hold the same
+    /// bytes; not compared where a side that holds one was not read.
+    /// </summary>
+    private static (CodeComparedFile File, IReadOnlyList<CodeLineHunk> Hunks) Told(string path, bool listed, SideRead before, SideRead after)
+    {
+        if ((!before.Held && !after.Held) || before.Holds(after))
+        {
+            return (new CodeComparedFile(path), []);
+        }
+
+        var change = !before.Held ? CodeChanges.Added : !after.Held ? CodeChanges.Removed : CodeChanges.Changed;
+
+        if (!listed)
+        {
+            return (new CodeComparedFile(path) { Own = (change, CodeFileChanges.Unlisted) }, []);
+        }
+
+        // A file that is not text on each side that holds one: where one side is text, what it declared is not known gone.
+        if ((!before.Held || before.Binary) && (!after.Held || after.Binary))
+        {
+            return (new CodeComparedFile(path) { Own = (change, CodeFileChanges.Binary) }, []);
+        }
+
+        if (before.Text is not { } then)
+        {
+            return (new CodeComparedFile(path) { Uncompared = CodeFileSides.BeforeUnread(before.Why!) }, []);
+        }
+
+        if (after.Text is not { } now)
+        {
+            return (new CodeComparedFile(path) { Uncompared = CodeFileSides.AfterUnread(after.Why!) }, []);
+        }
+
+        var (declaredThen, declaredNow) = (CodebaseGraphChanges.Declared(then.Extract), CodebaseGraphChanges.Declared(now.Extract));
+        var hunks = CodeLineDiff.Hunks(then.Lines, now.Lines);
+        var nodes = CodebaseGraphChanges.ComparedIn(path, then.Extract, now.Extract, hunks);
+
+        var kind = change != CodeChanges.Changed ? CodeFileChanges.Whole
+            : hunks.Count == 0 ? CodeFileChanges.Layout
+            : declaredThen.Count + declaredNow.Count == 0 ? CodeFileChanges.Undeclared
+            : CodeUntoldLines.Any(declaredThen, then.Lines, declaredNow, now.Lines, hunks, nodes) ? CodeFileChanges.Outside
+            : nodes.Count == 0 ? CodeFileChanges.Layout
+            : null;
+
+        return (new CodeComparedFile(path) { Nodes = nodes, Own = kind is null ? null : (change, kind) }, hunks);
+    }
+
+    /// <summary>
+    /// <paramref name="told"/> with what of it may be all another's too, who made <paramref name="other"/> of
+    /// <paramref name="before"/>: nothing where that holds the same bytes; otherwise each declaration, and the file's own
+    /// change, that is not proved to stand apart (<see cref="CodeChangesApart"/>) - all of them where a side was not read
+    /// as text. A file added is another's too where the other holds one there, and one taken out where it holds none.
+    /// </summary>
+    private static CodeComparedFile Marked(CodeComparedFile told, IReadOnlyList<CodeLineHunk> hunks, SideRead before, SideRead after, SideRead other)
+    {
+        if (other.Holds(before))
+        {
+            return told;
+        }
+
+        var apart = before.Text is { } was && after.Text is { } made && other.Text is { } others
+            ? CodeChangesApart.Of(told, hunks, was, made, others)
+            : (Nodes: new HashSet<string>(StringComparer.Ordinal), Own: false);
+
+        return told with
+        {
+            MayBeOthers = told.Nodes.Select(node => node.Id).Where(id => !apart.Nodes.Contains(id)).ToHashSet(StringComparer.Ordinal),
+            OwnMayBeOthers = told.Own switch
+            {
+                null => false,
+                (CodeChanges.Added, _) => other.Held,
+                (CodeChanges.Removed, _) => !other.Held,
+                _ => !apart.Own,
+            },
+        };
+    }
+
+    /// <summary>
+    /// Each edge of the request's tree, as it stood before the changes that took <paramref name="taken"/> out of it, that
+    /// touched one of them nothing in the tree declares now - or why it could not be told. The tree's view is synced
+    /// whole, as at a step's start, and linked again from what this process holds of its link, or from its extracts, with
+    /// each file of <paramref name="were"/> as it was: in memory alone.
+    /// </summary>
+    /// <param name="request">The tree.</param>
+    /// <param name="were">Each file the changes were compared in, as it was before them.</param>
+    /// <param name="taken">The ids of what they took out of their files.</param>
+    /// <param name="cancellationToken">Stops the sync.</param>
+    private async Task<(IReadOnlyList<CodeReach> Reached, string? Why)> ReachedAsync(
+        CodebaseGraphSync request,
+        IReadOnlyDictionary<string, SideRead> were,
+        IReadOnlySet<string> taken,
+        CancellationToken cancellationToken)
+    {
+        if (!_fileSystem.FileExists(request.Run.GraphManifestFile))
+        {
+            return ([], "the run has no codebase graph");
+        }
+
+        var graph = GraphOf(request.Run);
+
+        try
+        {
+            return await graph.RunningAsync(
+                async () =>
+                {
+                    var tree = await WholeHeldAsync(graph, request, cancellationToken).ConfigureAwait(false);
+                    var now = tree is { Files: not null, Linked: not null } ? tree : LinkedTree(request.Run, tree.Name, tree.Path, tree.Entries, tree.Base, request.Shape.KeyNaming);
+                    var still = now.Linked!.Symbols.Select(symbol => symbol.Id).ToHashSet(StringComparer.Ordinal);
+                    var gone = taken.Where(id => !still.Contains(id)).ToHashSet(StringComparer.Ordinal);
+
+                    return ((IReadOnlyList<CodeReach>)(gone.Count == 0 ? [] : Touched(now, were, request.Shape.KeyNaming, gone)), (string?)null);
+                },
+                this,
+                request.Run,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return ([], ex.Message.TrimEnd('.'));
+        }
+    }
+
+    /// <summary>
+    /// Each edge that touches one of <paramref name="gone"/> in <paramref name="now"/> linked again with each file of
+    /// <paramref name="were"/> as it was - one that was not there left out - each once, in order.
+    /// </summary>
+    private static List<CodeReach> Touched(Tree now, IReadOnlyDictionary<string, SideRead> were, IReadOnlyList<string>? keyNaming, HashSet<string> gone)
+    {
+        var files = new SortedDictionary<string, CodeGraphFile>(StringComparer.Ordinal);
+
+        foreach (var (path, file) in now.Files!)
+        {
+            files[path] = file;
+        }
+
+        foreach (var (path, was) in were)
+        {
+            if (was.Held)
+            {
+                files[path] = new CodeGraphFile(path, was.Language, was.Text?.Extract);
+            }
+            else
+            {
+                files.Remove(path);
+            }
+        }
+
+        var then = CodeGraphLinker.Relink(now.Linked!, [.. files.Values], keyNaming);
+        var paths = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var symbol in then.Symbols.Where(symbol => symbol.Paths.Count > 0))
+        {
+            _ = paths.TryAdd(symbol.Id, symbol.Paths[0]);
+        }
+
+        return
+        [
+            .. then.Edges
+                .Where(edge => gone.Contains(edge.From) || gone.Contains(edge.To))
+                .Select(edge => new CodeReach(edge.From, paths.GetValueOrDefault(edge.From), edge.To, paths.GetValueOrDefault(edge.To), edge.Kind, edge.Confidence))
+                .Distinct()
+                .OrderBy(edge => edge.From, StringComparer.Ordinal)
+                .ThenBy(edge => edge.To, StringComparer.Ordinal)
+                .ThenBy(edge => edge.Kind, StringComparer.Ordinal)
+                .ThenBy(edge => edge.Confidence, StringComparer.Ordinal),
+        ];
+    }
+
+    /// <summary>
+    /// Each blob of <paramref name="held"/> read as a sync reads a file, as the file at the path that names it: an
+    /// implementation's answer may read the path. Every blob is read, whatever its size, its bytes let go once its extracts
+    /// are made (<see cref="EachBlobAsync"/>).
+    /// </summary>
+    /// <param name="tree">A tree of the repository that holds them.</param>
+    /// <param name="held">Each path with its blob.</param>
+    /// <param name="shape">How the workflow shapes the graph.</param>
+    /// <param name="cancellationToken">Stops the reads.</param>
+    private async Task<IReadOnlyDictionary<(string Path, string Blob), SideRead>> BlobSidesAsync(string tree, IReadOnlyList<(string Path, string Blob)> held, CodebaseGraphShape shape, CancellationToken cancellationToken)
+    {
+        List<string> blobs = [.. held.Select(one => one.Blob).Distinct(StringComparer.Ordinal)];
+        IReadOnlyList<long?> sizes = blobs.Count == 0 ? [] : await _gitClient.ReadBlobSizesAsync(tree, blobs, cancellationToken).ConfigureAwait(false);
+        var pathsOf = held.ToLookup(one => one.Blob, one => one.Path, StringComparer.Ordinal);
+        var sides = new Dictionary<(string Path, string Blob), SideRead>();
+
+        await EachBlobAsync(
+            tree,
+            blobs,
+            sizes,
+            (blob, contents) =>
+            {
+                foreach (var path in pathsOf[blob])
+                {
+                    sides[(path, blob)] = contents is { } bytes
+                        ? SideOf(Read(path, blob, CodeFileText.Decode(bytes), bytes.Length, shape, written: null), FileContentHash.Of(bytes))
+                        : SideRead.NoBlob;
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        return sides;
+    }
+
+    /// <summary>
+    /// Each of <paramref name="blobs"/> read as text alone, whatever it is of. Every one is, whatever its size: one of
+    /// <see cref="BaseBlobsTogether"/> bytes or more from a file git writes it to, so it is never held whole, and the rest
+    /// together (<see cref="EachBlobAsync"/>).
+    /// </summary>
+    /// <param name="tree">A tree of the repository that holds them.</param>
+    /// <param name="blobs">Their ids, each once.</param>
+    /// <param name="cancellationToken">Stops the reads.</param>
+    private async Task<IReadOnlyDictionary<string, SideRead>> BlobTextsAsync(string tree, IReadOnlyList<string> blobs, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<long?> sizes = blobs.Count == 0 ? [] : await _gitClient.ReadBlobSizesAsync(tree, blobs, cancellationToken).ConfigureAwait(false);
+        var sized = blobs.Zip(sizes).ToLookup(one => one.Second >= BaseBlobsTogether);
+        var texts = new Dictionary<string, SideRead>(StringComparer.Ordinal);
+
+        foreach (var (blob, _) in sized[true])
+        {
+            try
+            {
+                texts[blob] = await _gitClient.UnpackedAsync(tree, blob, file => DecodedAsync(file, digest: null, (decoded, _) => TextOf(decoded), cancellationToken), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (HarnessException ex)
+            {
+                // That of its own file alone: no other's is any less told.
+                texts[blob] = new SideRead(Held: true) { Why = $"its blob could not be read: {ex.Message.TrimEnd('.')}" };
+            }
+        }
+
+        await EachBlobAsync(
+            tree,
+            [.. sized[false].Select(one => one.First)],
+            [.. sized[false].Select(one => one.Second)],
+            (blob, contents) => texts[blob] = contents is { } bytes ? TextOf(CodeFileText.Decode(bytes)) : SideRead.NoBlob,
+            cancellationToken).ConfigureAwait(false);
+
+        return texts;
+    }
+
+    /// <summary>
+    /// Gives <paramref name="read"/> each of <paramref name="blobs"/> with its bytes, or none where git holds no such blob:
+    /// they are read together in parts of about <see cref="BaseBlobsTogether"/> bytes - a part that loses nothing, whatever
+    /// a blob's size - each part's bytes let go before the next is read.
+    /// </summary>
+    private async Task EachBlobAsync(string tree, IReadOnlyList<string> blobs, IReadOnlyList<long?> sizes, Action<string, byte[]?> read, CancellationToken cancellationToken)
+    {
+        foreach (var part in Parts(blobs, sizes))
+        {
+            var contents = await _gitClient.ReadBlobsAsync(tree, part, cancellationToken).ConfigureAwait(false);
+
+            for (var at = 0; at < part.Count; at++)
+            {
+                read(part[at], contents[at]);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The file that holds <paramref name="side"/>, one held by a file, as <paramref name="read"/> reads it once decoded,
+    /// given its size and its digest too; not read where there is none (<see cref="DecodedAsync"/>).
+    /// </summary>
+    private async Task<SideRead> FileSideAsync(CodeFileSide side, Func<CodeFileDecoding, long, string, SideRead> read, CancellationToken cancellationToken)
+    {
+        var (digest, (file, why)) = side switch
+        {
+            CodeFileSide.Bytes bytes => (bytes.Digest, (bytes.At, (string?)null)),
+            CodeFileSide.Copied copied => (copied.Digest, await copied.CopyAsync(cancellationToken).ConfigureAwait(false)),
+            _ => throw new ArgumentOutOfRangeException(nameof(side), side, "Not a side held by a file."),
+        };
+
+        return file is null
+            ? new SideRead(Held: true) { Why = why }
+            : await DecodedAsync(file, digest, (decoded, length) => read(decoded, length, digest), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The file at <paramref name="file"/> as <paramref name="read"/> reads it once decoded, given its size too - not read
+    /// where it is gone, cannot be read, or no longer holds the content <paramref name="digest"/> names where that is given,
+    /// which is asked once it was read, so what was read is that content.
+    /// </summary>
+    private async Task<SideRead> DecodedAsync(string file, string? digest, Func<CodeFileDecoding, long, SideRead> read, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (_fileSystem.StandingOf(file) is not { } standing)
+            {
+                return new SideRead(Held: true) { Why = "it is no longer there" };
+            }
+
+            SideRead side;
+
+            using (var decoded = await CodeFileText.DecodeAsync(_fileSystem, file, standing.Length, cancellationToken).ConfigureAwait(false))
+            {
+                side = read(decoded, standing.Length);
+            }
+
+            return digest is null || (await FileContentHash.OfAsync(_fileSystem, file, cancellationToken).ConfigureAwait(false)).Content == digest
+                ? side with { Digest = digest }
+                : new SideRead(Held: true) { Why = "it holds other content now than when it was weighed" };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new SideRead(Held: true) { Why = $"it could not be read: {ex.Message.TrimEnd('.')}" };
+        }
+    }
+
+    /// <summary>What <paramref name="decoded"/> holds read as text alone, its lines kept past it; not read where it is no text.</summary>
+    private static SideRead TextOf(CodeFileDecoding decoded)
+        => decoded.IsRead
+            ? new SideRead(Held: true) { Text = new CodeFileRead(null, [.. decoded.Text.Lines]) }
+            : new SideRead(Held: true) { Why = decoded.Why };
 
     /// <summary>
     /// The bytes a change-first comparison reads its base's blobs together in, about: a part, never a bound - every blob is
@@ -2600,26 +3033,53 @@ public sealed class CodebaseGraphService(
     }
 
     /// <summary>
-    /// A file's blob at the base, read as a sync reads the file - its bytes, the implementation that claims it - or, where no
-    /// implementation read it or it is kept out as generated code, none and why.
+    /// A side whose bytes, of <paramref name="digest"/>, were read as a sync reads a file - its extract and its lines - or,
+    /// where no implementation read it or it is kept out as generated code, none and why.
     /// </summary>
-    private (Side? Side, string? Why) AtBase(string path, string blob, byte[] bytes, CodebaseGraphShape shape)
-    {
-        var read = Read(path, blob, CodeFileText.Decode(bytes), bytes.Length, shape, written: null);
-
-        return read is { Stored: { } stored, Lines: { } lines } && !string.Equals(read.Entry.State, CodeFileStates.Generated, StringComparison.Ordinal)
-            ? (new Side(stored.Extract, lines), null)
-            : (null, Unextracted(read.Entry.State, read.Entry.Why));
-    }
+    private static SideRead SideOf(FileRead read, string digest)
+        => read is { Stored: { } stored, Lines: { } lines } && !string.Equals(read.Entry.State, CodeFileStates.Generated, StringComparison.Ordinal)
+            ? new SideRead(Held: true) { Digest = digest, Text = new CodeFileRead(stored.Extract, lines), Language = read.Entry.Language }
+            : new SideRead(Held: true)
+            {
+                Digest = digest,
+                Why = Unextracted(read.Entry.State, read.Entry.Why),
+                Binary = string.Equals(read.Entry.State, CodeFileStates.Binary, StringComparison.Ordinal),
+            };
 
     /// <summary>Why a file in <paramref name="state"/> tells no declaration a change-first comparison can read: kept out as generated code, or what its entry says kept it unread.</summary>
     private static string Unextracted(string state, string? why)
         => string.Equals(state, CodeFileStates.Generated, StringComparison.Ordinal) ? "kept out as generated code" : why ?? state;
 
-    /// <summary>One side of a file's change: its extract and its lines, or no file there.</summary>
-    private sealed record Side(FileExtract? Extract, IReadOnlyList<string> Lines)
+    /// <summary>One side of a file's change as it was read, or was not.</summary>
+    /// <param name="Held">Whether it holds a file.</param>
+    private sealed record SideRead(bool Held)
     {
-        public static Side None { get; } = new(null, []);
+        /// <summary>No file there.</summary>
+        public static SideRead None { get; } = new(Held: false) { Text = CodeFileRead.None };
+
+        /// <summary>A blob git holds none of.</summary>
+        public static SideRead NoBlob { get; } = new(Held: true) { Why = "its blob could not be read" };
+
+        /// <summary>The SHA-256 of its content; null where it holds no file, or one whose content is not known.</summary>
+        public string? Digest { get; init; }
+
+        /// <summary>
+        /// Its lines, with its extract where it was read for one, and nothing of no file; null where it holds a file that
+        /// is no text, or that no implementation read where one was to.
+        /// </summary>
+        public CodeFileRead? Text { get; init; }
+
+        /// <summary>The implementation that read it; null where none did.</summary>
+        public string? Language { get; init; }
+
+        /// <summary>Why it was not read; null where it was, or holds no file.</summary>
+        public string? Why { get; init; }
+
+        /// <summary>Whether it is not text.</summary>
+        public bool Binary { get; init; }
+
+        /// <summary>Whether it is known to hold the very bytes <paramref name="other"/> does.</summary>
+        public bool Holds(SideRead other) => Digest is { } digest && digest == other.Digest;
     }
 
     /// <summary>The lines of the file at <paramref name="absolute"/> as an extract numbers them, read streamed; null where it is gone, cannot be read now, or does not decode.</summary>

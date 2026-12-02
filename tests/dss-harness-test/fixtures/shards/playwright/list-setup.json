@@ -1,0 +1,183 @@
+{
+  "config": {
+    "argv": [
+      "C:\\Program Files\\nodejs\\node.exe",
+      "D:\\a\\app\\app\\node_modules\\@playwright\\test\\cli.js",
+      "test",
+      "--test-list=D:\\a\\app\\app\\playwright-needed.txt",
+      "--list",
+      "--reporter=json"
+    ],
+    "configFile": "D:\\a\\app\\app\\playwright.config.js",
+    "rootDir": "D:/a/app/app/e2e",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {},
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "D:/a/app/app/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {},
+        "id": "set up",
+        "name": "set up",
+        "testDir": "D:/a/app/app/e2e",
+        "testIgnore": [],
+        "testMatch": [
+          "/ready\\.setup\\.js/"
+        ],
+        "timeout": 30000
+      },
+      {
+        "outputDir": "D:/a/app/app/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {},
+        "id": "web",
+        "name": "web",
+        "testDir": "D:/a/app/app/e2e",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 30000
+      },
+      {
+        "outputDir": "D:/a/app/app/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {},
+        "id": "phone",
+        "name": "phone",
+        "testDir": "D:/a/app/app/e2e",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 30000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "D:\\a\\app\\app\\test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {},
+        "name": "set up",
+        "testDir": "D:\\a\\app\\app\\e2e",
+        "snapshotDir": "D:\\a\\app\\app\\e2e",
+        "testIgnore": [],
+        "testMatch": {},
+        "timeout": 30000,
+        "use": {},
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": "set up"
+      },
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "D:\\a\\app\\app\\test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {},
+        "name": "web",
+        "testDir": "D:\\a\\app\\app\\e2e",
+        "snapshotDir": "D:\\a\\app\\app\\e2e",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 30000,
+        "use": {},
+        "dependencies": [
+          "set up"
+        ],
+        "ignoreSnapshots": false,
+        "__projectId": "web"
+      },
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "D:\\a\\app\\app\\test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {},
+        "name": "phone",
+        "testDir": "D:\\a\\app\\app\\e2e",
+        "snapshotDir": "D:\\a\\app\\app\\e2e",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 30000,
+        "use": {},
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": "phone"
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "json"
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.65.1",
+    "workers": 16,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "ready.setup.js",
+      "file": "ready.setup.js",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "is ready",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "set up",
+              "projectName": "set up",
+              "results": [],
+              "status": "skipped"
+            }
+          ],
+          "id": "97ebebd50fde803fe661-d3117c29f2920cf8b0ef",
+          "file": "ready.setup.js",
+          "line": 3,
+          "column": 1
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-01T19:25:12.767Z",
+    "duration": 25.494999999999948,
+    "expected": 0,
+    "skipped": 1,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}

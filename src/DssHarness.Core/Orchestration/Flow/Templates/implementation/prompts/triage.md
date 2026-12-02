@@ -21,8 +21,6 @@ A plan given to the run as a file: `{input.plan}`. An empty name means none was 
 ## What this run already knows
 
 - CI. Passed: {ci.passed}. The matrix ran: {ci.matrixRan}; where it did not, CI verified nothing. Red legs: {ci.red}
-- The baseline, the repository's tests on the tree as the run found it. Passed: {baseline.passed}. Red legs:
-  {baseline.red}
 
 Where a line says that a step left no output, that thing was not read or did not run in this run: it is unknown, and never a pass.
 
@@ -41,7 +39,7 @@ Where a line says that a step left no output, that thing was not read or did not
 6. Find what is ambiguous. Your run context says whether you may ask the person. Where you may, ask now, everything at
    once, each question with its choices and the one you recommend; where you may not, decide and record each
    assumption.
-7. Name the blockers and the stops you find, as your instructions say; report any other red leg or test in
+7. Name the blockers and the stops you find, as your instructions say; report any other red leg of CI in
    `preExisting`. What the prioritiser named reaches the planner beside yours, so do not repeat it. Write each stop
    as a question to the person who has to lift it, with its choices and the one you recommend.
 

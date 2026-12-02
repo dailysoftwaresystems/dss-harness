@@ -719,6 +719,25 @@ public sealed class ResultFileTests
         Assert.Equal(wide, digest.Diagnostics[0].Message);
     }
 
+    /// <summary>
+    /// A failure with nothing between its element and the break is given too, and so is one behind another: a TRX's, and
+    /// the JUnit form's.
+    /// </summary>
+    [Theory]
+    [InlineData(
+        "<testsuite><testcase classname=\"d\" name=\"one\"><failure message=\"m\"/></testcase><testcase classname=\"d\" name=\"two\"><failure message=\"m\"/></testcase><testca",
+        "d.one d.two")]
+    [InlineData(
+        "<TestRun><Results><UnitTestResult testName=\"d.one\" outcome=\"Failed\"/><UnitTestResult testName=\"d.two\" outcome=\"Failed\"/><UnitTestRes",
+        "d.one d.two")]
+    public void AFailureRightBeforeTheBreak_IsGiven(string cut, string failed)
+    {
+        var digest = Digest(cut, out var problem);
+
+        Assert.Equal(failed.Split(' '), digest.Failures.Select(failure => failure.Id));
+        Assert.StartsWith("it is no XML: ", problem, StringComparison.Ordinal);
+    }
+
     /// <summary>A file no form owns is said with its reason, never guessed at: no XML and no JSON, an XML root no form owns, JSON of no form's shape.</summary>
     [Theory]
     [InlineData("some output a tool printed", "it is no XML and no JSON")]

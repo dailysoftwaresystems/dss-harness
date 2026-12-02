@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -424,7 +425,19 @@ public sealed partial class GitClient
 
         // git reads an attribute file from the work tree where it opens there as a file, a link not followed, and from the
         // index otherwise.
-        bool FromIndex(string path) => above[path].Any(file => listed.ContainsKey(file) && new FileInfo(Path.Combine(directory, file)) is not { Exists: true, LinkTarget: null });
+        bool Opens(string file)
+        {
+            try
+            {
+                return _fileSystem.KindOf(Path.Combine(directory, file)) == PathKind.File;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        bool FromIndex(string path) => above[path].Any(file => listed.ContainsKey(file) && !Opens(file));
 
         bool Kept(string path) => listed.TryGetValue(path, out var held)
             && held.Index is "crlf" or "mixed"
@@ -714,17 +727,6 @@ public sealed partial class GitClient
         });
     }
 
-    public Task<T> CheckedOutAsync<T>(string directory, string path, string blob, bool executable, Func<string, Task<T>> use, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        ArgumentException.ThrowIfNullOrWhiteSpace(blob);
-        ArgumentNullException.ThrowIfNull(use);
-
-        var what = $"write '{path}' as git would check it out";
-
-        return HandedAsync(what, scratch => CheckOutIntoAsync(directory, path, blob, executable, scratch, what, cancellationToken), use);
-    }
-
     public Task<T> UnpackedAsync<T>(string directory, string blob, Func<string, Task<T>> use, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(blob);
@@ -745,44 +747,11 @@ public sealed partial class GitClient
     }
 
     /// <summary>
-    /// Checks <paramref name="blob"/> out at <paramref name="path"/> as the work tree at <paramref name="directory"/> would,
-    /// under a directory of <paramref name="scratch"/>, and names the file written: an index of the question's own holding
-    /// the one entry, so git reads the work tree's attributes and settings for the path as a checkout does, and writes
-    /// nothing of the tree's.
-    /// </summary>
-    private async Task<string> CheckOutIntoAsync(string directory, string path, string blob, bool executable, string scratch, string what, CancellationToken cancellationToken)
-    {
-        var index = Path.Combine(scratch, $"index-{Guid.NewGuid():N}");
-        var written = Path.Combine(scratch, $"checked-out-{Guid.NewGuid():N}") + Path.DirectorySeparatorChar;
-
-        // git makes the directories that lead to the file inside the prefix, but not the prefix itself, so it is made
-        // here before anything is checked out into it.
-        Directory.CreateDirectory(written);
-
-        var entry = await RunWithIndexAsync(
-                directory,
-                index,
-                ["--literal-pathspecs", "update-index", "--add", "--cacheinfo", $"{(executable ? "100755" : "100644")},{blob},{path}"],
-                standardInput: null,
-                cancellationToken)
-            .ConfigureAwait(false);
-
-        Ensure(entry, what);
-
-        var checkedOut = await RunWithIndexAsync(directory, index, ["--literal-pathspecs", "checkout-index", $"--prefix={written}", "--", path], standardInput: null, cancellationToken)
-            .ConfigureAwait(false);
-
-        Ensure(checkedOut, what);
-
-        return Path.Combine(written, path.Replace('/', Path.DirectorySeparatorChar));
-    }
-
-    /// <summary>
     /// Hands <paramref name="use"/> the file <paramref name="make"/> writes in a scratch of the question's own, removed once
     /// <paramref name="use"/> has answered. What <paramref name="use"/> raises is its own, and reaches the caller as it was
     /// raised: never taken for a scratch that could not be written.
     /// </summary>
-    private static async Task<T> HandedAsync<T>(string what, Func<string, Task<string>> make, Func<string, Task<T>> use)
+    private async Task<T> HandedAsync<T>(string what, Func<string, Task<string>> make, Func<string, Task<T>> use)
     {
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? failed = null;
 
@@ -1287,30 +1256,27 @@ public sealed partial class GitClient
     }
 
     /// <summary>
-    /// Answers a question that hands git files of its own, in a directory of its own under the system's temporary
-    /// directory, discarded once it is answered: one that cannot be is left for the system to clear, as an index of a
-    /// question's own is, and nothing is raised for it.
+    /// Answers a question that hands git files of its own, in a directory of its own (<see cref="ScratchDirectory"/>) under
+    /// the temporary directory the file system names, discarded once it is answered: one that cannot be is left for the
+    /// system to clear, as an index of a question's own is, and nothing is raised for it.
     /// </summary>
     /// <param name="what">What was being done, for the failure where the directory cannot be written.</param>
     /// <param name="ask">Asks, given the directory.</param>
     /// <exception cref="HarnessException">The directory, or a file in it, could not be written.</exception>
-    private static async Task<T> InScratchAsync<T>(string what, Func<string, Task<T>> ask)
+    private async Task<T> InScratchAsync<T>(string what, Func<string, Task<T>> ask)
     {
-        var scratch = Path.Combine(Path.GetTempPath(), $"dssharness-git-{Guid.NewGuid():N}");
+        using var scratch = new ScratchDirectory(_fileSystem, "git", static _ => { });
+        var path = scratch.Path;
 
         try
         {
-            Directory.CreateDirectory(scratch);
+            Directory.CreateDirectory(path);
 
-            return await ask(scratch).ConfigureAwait(false);
+            return await ask(path).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: what git was to be handed could not be written under '{scratch}' - {ex.Message}");
-        }
-        finally
-        {
-            _ = DiscardDirectory(scratch);
+            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: what git was to be handed could not be written under '{path}' - {ex.Message}");
         }
     }
 

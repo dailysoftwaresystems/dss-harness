@@ -18,6 +18,7 @@ using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Schemas;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
@@ -27,7 +28,7 @@ namespace DssHarness.Tests;
 /// answered alone with the phase that did not pass, a leg run something else ended ending the step with its own code,
 /// and the ledger - with each red leg's failing log, in an agent's worktree - kept in the step's directory.
 /// </summary>
-public sealed class LegStepRunnerTests : IDisposable
+public sealed partial class LegStepRunnerTests : IDisposable
 {
     /// <summary>Every directory a test made, removed once it ends.</summary>
     private readonly List<TempDirectory> _made = [];
@@ -521,6 +522,131 @@ public sealed class LegStepRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// Of a red leg whose tests ran in shards, a step keeps the log of each that did not pass - one process of a shard's -
+    /// and the entry names each such shard beside the leg's own phase, tail and log, with its verdict, why, every unit it
+    /// did not report, every test it reported and was not dealt, and its own log. A shard whose process never started has
+    /// none; no other leg's entry has the key.
+    /// </summary>
+    [Fact]
+    public async Task EachShardThatDidNotPass_IsInTheRedEntry_WithItsOwnLogKept()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        PhaseLogFile Log(string phase) => new(phase, temp.WriteFile($"run/linux/{phase}.log", $"{phase} said\n"));
+        var shards = new LegShards(
+            4,
+            null,
+            8,
+            [
+                new LegShard(1, 4, 2, 2, 1, "passed"),
+                new LegShard(2, 4, 2, 2, 1, "failed", "test.s2of4.2 exited 1", Phase: "test.s2of4.2"),
+                new LegShard(
+                    3,
+                    4,
+                    2,
+                    2,
+                    1,
+                    "failed",
+                    "test.s3of4 exited 139; it did not report 1",
+                    ["Parsing"],
+                    "test.s3of4",
+                    Undealt: [new UndealtTest("Numbers.Late"), new UndealtTest("Numbers.Round", "s1of4")]),
+                new LegShard(4, 4, 2, 2, 0, "not-admitted", "no slot"),
+            ],
+            "94631fb7167375ad");
+        var red = new LegEntry
+        {
+            Leg = "linux",
+            Verdict = LegVerdict.Failed,
+            TailPhase = "test.s2of4.2",
+            LogTail = ["boom"],
+            Logs = [Log("test.s1of4"), Log("test.s2of4"), Log("test.s2of4.2"), Log("test.s3of4")],
+            Shards = shards,
+        };
+        var legs = new FlowStepLegs(harness.FileSystem, harness.Output, harness.ChildSessions, new TestIsolation());
+        var request = new FlowStepLegsRequest(new HarnessConfig(), temp.Path, temp.Path, temp.Combine("step"), temp.Combine("step"), RedLogs: true, "'checks'", "test");
+        var kept = temp.Combine("step", OrchestratorLayout.StepLogsDirectoryName);
+
+        var ran = await legs.RunAsync(
+            request,
+            watch: null,
+            (_, _) => Task.FromResult(Result([red, red with { Leg = "whole", Shards = null, TailPhase = null }], HarnessExit.CommandFailed, "a leg failed")),
+            Token);
+        var entries = LegStepRunner.Output(ran.Result!, arms: false, (line, phase) => legs.LogOf(line, phase, request))["red"]!.AsArray();
+
+        Assert.Equal(
+            ["linux.test.s2of4.2.log", "linux.test.s3of4.log"],
+            Directory.EnumerateFiles(kept).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal("test.s3of4 said\n", File.ReadAllText(Path.Combine(kept, "linux.test.s3of4.log")));
+        Assert.Equal(Path.Combine(kept, "linux.test.s2of4.2.log"), entries[0]!["log"]!.GetValue<string>());
+        Assert.Equal(
+            [
+                ("s2of4", "failed", "test.s2of4.2 exited 1", "", "", Path.Combine(kept, "linux.test.s2of4.2.log")),
+                (
+                    "s3of4",
+                    "failed",
+                    "test.s3of4 exited 139; it did not report 1",
+                    "Parsing",
+                    "Numbers.Late (never listed),Numbers.Round (dealt to s1of4)",
+                    Path.Combine(kept, "linux.test.s3of4.log")),
+                ("s4of4", "not-admitted", "no slot", "", "", null),
+            ],
+            entries[0]!["shards"]!.AsArray().Select(shard => (
+                shard!["shard"]!.GetValue<string>(),
+                shard["verdict"]!.GetValue<string>(),
+                shard["detail"]!.GetValue<string>(),
+                string.Join(',', shard["unreported"]!.AsArray().Select(unit => unit!.GetValue<string>())),
+                string.Join(',', shard["undealt"]!.AsArray().Select(test => test!.GetValue<string>())),
+                shard["log"]?.GetValue<string>())));
+        Assert.False(entries[1]!.AsObject().ContainsKey("shards"));
+        Assert.False(entries[0]!.AsObject().ContainsKey("whole"));
+    }
+
+    /// <summary>
+    /// Of a red leg whose shards each passed and were not shown to run what its whole command does, the entry says so: what
+    /// the command came to, every test either side ran that the other did not, and its log, kept as each red phase's is. One
+    /// whose shards were shown to has nothing of it, whatever else the leg is red for. Both hold to the step's output schema.
+    /// </summary>
+    [Fact]
+    public async Task AWholeCommandItsShardsWereNotShownToRun_IsInTheRedEntry_WithItsLogKept()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var log = new PhaseLogFile("test.whole", temp.WriteFile("run/linux/test.whole.log", "whole said\n"));
+        var held = new LegShards(2, null, 2, [new LegShard(1, 2, 1, 1, 1, "passed"), new LegShard(2, 2, 1, 1, 1, "passed")], "94631fb7167375ad", Whole: new LegWhole(2, 1, "passed"));
+        var red = new LegEntry
+        {
+            Leg = "linux",
+            Verdict = LegVerdict.Failed,
+            Detail = "they differ",
+            TailPhase = "test.whole",
+            LogTail = ["boom"],
+            Logs = [log],
+            Shards = held with { Whole = new LegWhole(3, 1, "failed", "they differ", ["Late"], ["Early", "Other"], "test.whole") },
+        };
+        var legs = new FlowStepLegs(harness.FileSystem, harness.Output, harness.ChildSessions, new TestIsolation());
+        var request = new FlowStepLegsRequest(new HarnessConfig(), temp.Path, temp.Path, temp.Combine("step"), temp.Combine("step"), RedLogs: true, "'checks'", "test");
+
+        var ran = await legs.RunAsync(
+            request,
+            watch: null,
+            (_, _) => Task.FromResult(Result([red, red with { Leg = "held", Shards = held, TailPhase = null }], HarnessExit.CommandFailed, "a leg failed")),
+            Token);
+        var output = LegStepRunner.Output(ran.Result!, arms: false, (line, phase) => legs.LogOf(line, phase, request));
+        var kept = Path.Combine(temp.Combine("step", OrchestratorLayout.StepLogsDirectoryName), "linux.test.whole.log");
+        var whole = output["red"]![0]!["whole"]!;
+
+        Assert.Equal("whole said\n", File.ReadAllText(kept));
+        Assert.Equal(("failed", "they differ", kept), (whole["verdict"]!.GetValue<string>(), whole["detail"]!.GetValue<string>(), whole["log"]!.GetValue<string>()));
+        Assert.Equal(["Late"], whole["missed"]!.AsArray().Select(test => test!.GetValue<string>()));
+        Assert.Equal(["Early", "Other"], whole["added"]!.AsArray().Select(test => test!.GetValue<string>()));
+        Assert.Empty(output["red"]![0]!["shards"]!.AsArray());
+        Assert.False(output["red"]![1]!.AsObject().ContainsKey("whole"));
+
+        Assert.Empty(JsonSchemaSubset.Problems(JsonNode.Parse(WorkflowStepTypes.Find("test")!.Output!)!, output));
+    }
+
+    /// <summary>
     /// A red leg a host ran is as reachable as one this machine ran: its digest holds a ctest failure read from the
     /// console, which says no more than the test's status, and the assertion the test printed - typed by no parser - is in
     /// the log its run brought back to this machine, which the entry names as its log; at the line range its first failure
@@ -551,7 +677,7 @@ public sealed class LegStepRunnerTests : IDisposable
         var legs = new FlowStepLegs(harness.FileSystem, harness.Output, harness.ChildSessions, new TestIsolation());
         var request = new FlowStepLegsRequest(new HarnessConfig(), records.Path, records.Path, records.Path, records.Path, RedLogs: false, "'checks'", "build");
 
-        var red = LegStepRunner.Output(Result([line], HarnessExit.CommandFailed, "a leg failed"), arms: false, ran => legs.LogOf(ran, request))["red"]!.AsArray().Single()!;
+        var red = LegStepRunner.Output(Result([line], HarnessExit.CommandFailed, "a leg failed"), arms: false, (ran, phase) => legs.LogOf(ran, phase, request))["red"]!.AsArray().Single()!;
 
         Assert.Equal(log, red["log"]!.GetValue<string>());
         Assert.Empty(red["tail"]!.AsArray());
@@ -590,7 +716,7 @@ public sealed class LegStepRunnerTests : IDisposable
         var legs = new FlowStepLegs(harness.FileSystem, harness.Output, harness.ChildSessions, new TestIsolation());
         var request = new FlowStepLegsRequest(new HarnessConfig(), records.Path, records.Path, records.Path, records.Path, RedLogs: false, "'checks'", "build");
 
-        var red = LegStepRunner.Output(Result([line], HarnessExit.CommandFailed, "a leg failed"), arms: false, ran => legs.LogOf(ran, request))["red"]!.AsArray().Single()!;
+        var red = LegStepRunner.Output(Result([line], HarnessExit.CommandFailed, "a leg failed"), arms: false, (ran, phase) => legs.LogOf(ran, phase, request))["red"]!.AsArray().Single()!;
 
         Assert.Null(red["log"]);
         Assert.Equal(tail, red["tail"]!.AsArray().Select(said => said!.GetValue<string>()));
@@ -867,16 +993,19 @@ public sealed class LegStepRunnerTests : IDisposable
             new() { Name = "tidy", Type = "run", Runner = "TIDY" },
             new() { Name = "build past", Type = "build", KeepGoing = true },
             new() { Name = "test past", Type = "test", KeepGoing = true },
+            new() { Name = "split", Type = "test", Shards = 4 },
+            new() { Name = "one", Type = "test", Shards = 1 },
             new() { Name = "sweep", Type = "check-mutations" },
             new() { Name = "pending", Type = "check-mutations", Arms = new FlowList(["A-ONE"], Expression: null), Pending = true },
         ];
 
         foreach (var step in steps)
         {
-            var result = await runners.Single(runner => runner.Type == step.Type).RunAsync(Run(step, repository.Path), Token);
+            var result = await runners.Single(runner => runner.Type == step.Type).RunAsync(Run(step, repository.Path) with { Processes = 3 }, Token);
             Assert.True(result.Passed, result.Error);
         }
 
+        // The processes a step took are its shards' alone: a step that is not split says no count of them.
         Assert.Collection(
             legs.Asked,
             asked => Assert.Equal(new BuildLegsRequest { Directory = repository.Path, Watch = asked.Watch, Isolation = asked.Isolation }, asked),
@@ -891,6 +1020,8 @@ public sealed class LegStepRunnerTests : IDisposable
             asked => Assert.Equivalent(new RunnerLegsRequest { Directory = repository.Path, Runner = "TIDY", InPlace = true, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true),
             asked => Assert.Equal(new BuildLegsRequest { Directory = repository.Path, KeepGoing = true, Watch = asked.Watch, Isolation = asked.Isolation }, asked),
             asked => Assert.Equivalent(new TestLegsRequest { Directory = repository.Path, KeepGoing = true, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true),
+            asked => Assert.Equivalent(new TestLegsRequest { Directory = repository.Path, Split = new ShardSplit(4), ShardsAtOnce = 3, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true),
+            asked => Assert.Equivalent(new TestLegsRequest { Directory = repository.Path, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true),
             asked => Assert.Equal(new MutationLegsRequest { Directory = repository.Path, Watch = asked.Watch, Isolation = asked.Isolation }, asked),
             asked => Assert.Equivalent(new MutationLegsRequest { Directory = repository.Path, ArmNames = ["A-ONE"], Pending = true, Watch = asked.Watch, Isolation = asked.Isolation }, asked, strict: true));
         Assert.All(legs.Asked, asked => Assert.NotNull(asked.Watch));
@@ -1029,7 +1160,9 @@ public sealed class LegStepRunnerTests : IDisposable
     /// <summary>
     /// The item's own newest commit is the newest the ledger holds as made: of two commits of the item the later one -
     /// a rearm's refold, never the first checkpoint - whatever another item committed after it, and never a set still
-    /// staged or one git refused, which names no commit.
+    /// staged or one git refused, which names no commit. So it is of the instance that does the item's work again, its
+    /// group opened anew: the commit that instance's fold made is the item's newest, swept by either instance; and one
+    /// that may be doing another's again takes the newest of all it may be, which holds its own.
     /// </summary>
     [Fact]
     public async Task ASweepOfTheItemsOwnCommit_TakesItsNewestMadeCommit_NoOtherItemsAndNoneUnmade()
@@ -1038,7 +1171,7 @@ public sealed class LegStepRunnerTests : IDisposable
         var layout = OrchestratorLayout.Of(new HarnessLayout(repository.Path, repository.Path), "r1");
         var shas = new List<string>();
 
-        foreach (var text in new[] { "first\n", "refold\n", "another item\n" })
+        foreach (var text in new[] { "first\n", "refold\n", "another item\n", "again\n" })
         {
             OrchestrationKit.Write(repository.Path, "src/rate.cs", text);
             await harness.CommitAllAsync(repository.Path, text.Trim(), Token);
@@ -1068,16 +1201,60 @@ public sealed class LegStepRunnerTests : IDisposable
                 ],
             });
 
+        // The group is opened again: its first item does the first one's work again, and the other may be doing the second's.
+        harness.OrchestrationStore.WriteFlow(
+            layout,
+            new FlowFile(
+                1,
+                "r1",
+                "flow",
+                "digest",
+                new Dictionary<string, string>(),
+                nameof(FlowRunStatus.Running),
+                new FlowBudgetRecord(0, 0, 0),
+                0,
+                [
+                    ItemSteps.Group("rounds#1.items[0]", "one"),
+                    ItemSteps.Group("rounds#1.items[1]", "two"),
+                    ItemSteps.Working("rounds#1.items[1].implement", "a2") with { StartedAt = at },
+                    new FlowStepRecord("rounds#1.items+2", "rounds.items", Group: true, nameof(FlowInstanceState.Running), 1, 2, [], [], InPlaceOf: "rounds#1.items"),
+                    ItemSteps.Group("rounds#1.items+2[0]", "one", carriesOn: "rounds#1.items[0]"),
+                    ItemSteps.Group("rounds#1.items+2[1]", "three"),
+                ],
+                [],
+                at));
+
         string? swept = null;
         FakeLegs? made = null;
         var legs = new FakeLegs { WhileItRuns = _ => swept = File.ReadAllText(Path.Combine(made!.Asked[^1].Directory, "src", "rate.cs")) };
         made = legs;
+        var runner = new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.WorktreeService, harness.GraphSyncs);
 
-        var result = await new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.WorktreeService, harness.GraphSyncs)
-            .RunAsync(Run(new WorkflowStep { Name = "item-arms", Type = "check-mutations", Base = SweepStepRunner.ItemBase }, repository.Path, instance: "rounds#1.items[0].rearm#1.item-arms"), Token);
+        async Task<string?> SweptAsync(string item)
+        {
+            var result = await runner.RunAsync(Run(new WorkflowStep { Name = "item-arms", Type = "check-mutations", Base = SweepStepRunner.ItemBase }, repository.Path, instance: $"{item}.rearm#1.item-arms"), Token);
 
-        Assert.True(result.Passed, result.Error);
-        Assert.Equal("refold\n", swept);
+            Assert.True(result.Passed, result.Error);
+            return swept;
+        }
+
+        Assert.Equal("refold\n", await SweptAsync("rounds#1.items[0]"));
+        Assert.Equal("refold\n", await SweptAsync("rounds#1.items+2[0]"));
+        Assert.Equal("another item\n", await SweptAsync("rounds#1.items+2[1]"));
+
+        // The instance that carries the item does its work again: its fold, committed, is the item's newest, whichever of
+        // the item's instances sweeps.
+        harness.OrchestrationStore.UpdateFolds(
+            layout,
+            ledger => ledger with
+            {
+                Folds = [.. ledger.Folds, new FlowFoldEntry("f6", "rounds#1.items+2[0].fold", 1, "fold", "a1", FlowFoldEntry.Intended, at, [new FlowFoldPath("src/rate.cs", "written", null)], [])],
+                Commits = [.. ledger.Commits, new FlowCommitEntry("c6", "rounds#1.items+2[0].checkpoint", 1, FlowCommitEntry.Committed, null, [new FlowCommitPath("src/rate.cs", null)], ["f6"], at, at) { Sha = shas[3] }],
+            });
+
+        Assert.Equal("again\n", await SweptAsync("rounds#1.items+2[0]"));
+        Assert.Equal("again\n", await SweptAsync("rounds#1.items[0]"));
+        Assert.Equal("another item\n", await SweptAsync("rounds#1.items+2[1]"));
     }
 
     /// <summary>
@@ -1342,7 +1519,7 @@ public sealed class LegStepRunnerTests : IDisposable
         var legs = LegStepRunner.Output(
             Result([new LegEntry { Leg = "broken", Verdict = LegVerdict.Failed, Detail = "build failed", TailPhase = "build", LogTail = ["error: x"], Digest = digest }], HarnessExit.CommandFailed, "a leg failed"),
             arms: false,
-            _ => Log);
+            (_, _) => Log);
 
         var red = legs["red"]!.AsArray().Single()!.AsObject();
 

@@ -52,7 +52,7 @@ them.
 | `Ci` | `check-ci-legs` and a `ci-wait` step's wait for a commit's checks (`CiLegsService`, `CiChecksService`), each read of the forge through `GhCiJobSource` |
 | `Codebase` | A run's codebase graph: the one contract and its registry (`ICodeGraphExtractor`, `CodeGraphExtractors`), the extract model (`FileExtract`), the one linker (`CodeGraphLinker`, which links again only what a change could have changed, and makes the keys' and the files' joins whole: `CodeFileJoin`, its sets of files `CodeFileSet`), the tests that changes affect (`CodebaseAffected`, over the places and the index beside it), the sync of the main checkout and of each agent's view, by a listing or by paths, the check an answer makes of its files, and their records (`CodebaseGraphService`; the records' shapes in `CodebaseGraphRecords.cs`, `CodeGraphManifest` and `CodeGraphView` among them); each implementation in `Languages/`, which nothing else names, with what several share - the structural scanner in `Languages/Scanning/`, a path's text (`PathText`), an address's (`FileAddress`, `FileLinks`, `MarkupAddresses`), what a project says of files (`ProjectFiles`) |
 | `Commands` | Services for commands with no domain folder (`InitService`, `VerifyGitService`) |
-| `Configuration` | `config.json`: model, load, validation, key lists (`HarnessConfig`, `HarnessConfigValidator`, `ConfigKeys`, `DefaultConfigFactory`) |
+| `Configuration` | `config.json`: model, load, validation, key lists (`HarnessConfig`, `HarnessConfigValidator`, `ConfigKeys`, `DefaultConfigFactory`), and one value of the file changed, with every other byte as it was (`ConfigText`) |
 | `Execution` | A leg's run: phases, locks, ledgers, verdicts, admission, input watch (`LegExecutor`, `PhaseRunner`, `RunLock`, `LegLedger`, `LegVerdict`, `LegAdmission`) |
 | `FileSystem` | `IFileSystem`/`PhysicalFileSystem`, whole-file reads and writes (`WholeFiles`, `FileLines`), records (`JsonStateFile`, and `JsonLineWriter`/`JsonLineReader` in `JsonLines.cs`), what makes content binary (`BinaryContent`), a text file read and written back in its encoding (`EncodedText`, `EditedText`), `PathCase`, Windows' own file calls (`Win32Files`), what a path is off Windows where .NET does not say (`UnixFiles`: a pipe, a socket, a device), junctions, holds, verified copies |
 | `Git` | `IGitClient`/`GitClient` (partial files for history and merges), what a work tree's files are as git lists them (`GitTreeFiles`) |
@@ -61,7 +61,7 @@ them.
 | `Legs` | Leg placement and selection (`LegsService`, `LegPlacement`, `LegSelection`) |
 | `LineEndings` | `.gitattributes` policy (`LineEndingService`) |
 | `Mutations` | `check-mutations` (`MutationService`, `MutationRegistry*`, `ArmJudge`, `MutationFixture`) |
-| `Orchestration` | Orchestrators and agents: seeding, folding, rebasing (`OrchestratorService`, `AgentService`, `AgentFold`); the engine in `Flow`, its step runners in `Flow/Runners`, and its own syncs of a run's graph (`FlowGraphSyncs`) |
+| `Orchestration` | Orchestrators and agents: seeding, folding, rebasing (`OrchestratorService`, `AgentService`, `AgentFold`); the engine in `Flow`, its step runners in `Flow/Runners`, its own syncs of a run's graph (`FlowGraphSyncs`), what a workflow's steps ask to run in shards (`FlowShards`), the workflows this tool ships (`WorkflowTemplates`, in `Flow/Templates/<workflow>/`, a file two of them name written once), what a work item changed itself with both sides of its files (`ItemChanges`, `OwnContents`), and what a fold cut off before, told of it already (`ToldAgain`) |
 | `Output` | `IHarnessOutput`/`ConsoleHarnessOutput`, text and JSON reports, a cut by characters that never parts a surrogate pair (`TextCut`), a one-line list that names every item that fits and says where the whole is (`Names`) |
 | `Pages` | An answer's pages, none of them cut (`Paging`, `IPageEntry`, `PageRoom`), a conversation's kept answers (`KeptAnswers`, `IKeptFreshness`, `PageKey`), a text file's pages laid by streaming it (`TextPages`), with the blocks its writer kept beside it (`TextBlocks`) |
 | `Platform` | The operating-system seam (`IHostPlatform`, `IFilePermissions`, `IProcessTable`, `PathBudget`) |
@@ -75,8 +75,8 @@ them.
 | `SetUps` | `up`/`down` and a run's `--set-up`: lines, shared holds, bringing up around a leg (`SetUpService`, `SetUpHolds`, `LegSetUps`) |
 | `Secrets` | Host connection data and its permission checks, and the dotenv readers (`HostSecretsStore`, `ItemEnvironment`, `DotEnvFile`, `DotEnvDirectories`) |
 | `Sync` | Syncing a tree to hosts (`SyncService`, `SyncManifest`, `HostCopies`) |
-| `Text` | Every regular expression, linear in its text with no timeout (`LinearRegex`), and the one diff of two sequences (`SequenceDiff`) |
-| `Testing` | `test` and ctest (`TestService`, `TestInvocationResolver`) |
+| `Text` | Every regular expression, linear in its text with no timeout (`LinearRegex`), the one diff of two sequences (`SequenceDiff`), and which changes of one stand apart from another's (`SequenceApart`) |
+| `Testing` | `test` and ctest (`TestService`, `TestInvocationResolver`), how an option is given its value (`OptionValues`) and several filters are given as one (`FilterUnits`); `Shards` a leg's tests in shards - one `ITestShardStrategy` a runner, found by scan, with how a command starts its runner (`RunnerStart`, `OwnProgram`) and is read (`RunnerOptions`) and how source files are named (`SourceFiles`), which legs nothing says how to split and how a way is built (`UnshardedLegs`), a form that says it for one (`ConfiguredShardStrategy`, written by `ShardForms`), the deal (`ShardDealer`), the runs, and the whole command they may be held to (`ShardedTests`), the turns a run's shards take (`ShardTurns`), when each may start (`ShardStarts`, its memory weighed by `Execution/UnitMemory`; `ShardGrant` where the machine that dispatched the leg says how many may, held there by `Runs/DispatchedShards`) and what each unit took (`TestCosts`) |
 | `Tools` | `install-missing-tools` (`IToolProvisionService`), which judges each tool by the host's own survey (`IHostInspector`) |
 | `Waiting` | A wait for the thing itself, told every five minutes and ended only at the user's bound (`Waits`), and the one retry owner (`Retrying`) |
 | `Walks` | Walks with a visited set on explicit stacks (`Walk`, `Memo`, `Chain`, `Fixpoint`, `Components`), a place found among things in order (`Bisect`), recursion given the stack its depth needs (`DeepCalls`) |
@@ -145,7 +145,9 @@ dotnet build DssHarness.slnx
   touched; the whole suite still runs before a push.
 - Tests that build real CMake projects need `cmake`, `ninja` and a C and C++ compiler on `PATH` (and Visual Studio's C++
   build tools on Windows). Missing, they skip naming what is missing; with `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1`, as
-  CI sets it, they fail instead ([`BuildTools.cs`](../../../../tests/dss-harness-test/BuildTools.cs)).
+  CI sets it, they fail instead ([`BuildTools.cs`](../../../../tests/dss-harness-test/BuildTools.cs)). Those that run
+  another test runner's shards need that runner, and skip the same way; with `DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`,
+  as CI's `ubuntu-latest` sets it, they fetch their projects' packages and fail instead.
 - **Linux from a Windows machine:** copy the tracked and untracked-unignored files
   (`git ls-files -co --exclude-standard`) into a WSL distribution, build Release there and run
   `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1 ./build/bin/dss-harness-test/release/dss-harness-test`. If your NuGet

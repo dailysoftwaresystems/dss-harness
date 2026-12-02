@@ -3,6 +3,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
@@ -1341,5 +1342,53 @@ public sealed class FlowStepStartTests
         Assert.True(planCheck.ReadOf(JsonNode.Parse("""{"items":[{"name":"one"}]}""")!)["scope"].IsMissing);
 
         Assert.Empty(runner.Runs.Single(run => run.Instance == "other").AnswerChecks);
+    }
+
+    /// <summary>
+    /// The reason step whose answer gives the form a shard-form step beside it keeps is handed that step where it starts:
+    /// the form filled from the answer, the leg and the count read now, and no agent, for the one it works in is not made.
+    /// </summary>
+    [Fact]
+    public async Task AReasonStepWhoseFormAShardFormStepBesideItKeeps_IsHandedThatStepWhereItStarts()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: orient
+                type: orient
+              - name: find
+                type: reason
+                prompt: find.md
+                outputs: find.json
+                dependsOn: [orient]
+              - name: made
+                type: create-agent
+                agent: worker.md
+                dependsOn: [find]
+              - name: keep
+                type: shard-form
+                in: made
+                dependsOn: [made]
+                leg: 'orient.leg'
+                shards: 'orient.shards'
+                form: 'find.latest.form'
+            """);
+        var runner = new Runner()
+            .On("orient", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"leg":"native","shards":4}""")))
+            .On("find", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: JsonNode.Parse("""{"form":null}""")));
+
+        _ = await Coordinator(definition, runner, place: new FlowRunPlace("/repo", "r1", "abc", definition)).RunAsync(Token);
+
+        var check = Assert.Single(runner.Runs.Single(run => run.Instance == "find").AnswerChecks);
+        var read = check.ReadOf(JsonNode.Parse("""{"form":{"list":["--list"]}}""")!);
+
+        Assert.Equal(("keep", (string?)null), (check.Run.Instance, check.Run.WorksIn));
+        Assert.Equal([ShardFormStepRunner.FormKey], check.Answered.Keys);
+        Assert.Equal(
+            ("native", "4", """{"list":["--list"]}"""),
+            (
+                read[ShardFormStepRunner.LegKey].AsTemplateText(),
+                read[ShardSplit.ShardsKey].AsTemplateText(),
+                read[ShardFormStepRunner.FormKey].ToNode()!.ToJsonString()));
     }
 }

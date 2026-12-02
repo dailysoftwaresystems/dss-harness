@@ -1,4 +1,5 @@
 using System.Text;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Walks;
 
@@ -39,6 +40,9 @@ public sealed record NinjaEdge(
     /// its status line as it starts and what it says of a failure after everything it printed.
     /// </summary>
     public bool Console { get; init; }
+
+    /// <summary>What it is only ordered after, or is validated by: built with it, and none of what rebuilds it.</summary>
+    public IReadOnlyList<string> OrderedAfter { get; init; } = [];
 }
 
 /// <summary>
@@ -74,6 +78,9 @@ public sealed class NinjaManifest
 {
     private readonly Dictionary<string, NinjaEdge> _edges = new(StringComparer.Ordinal);
 
+    /// <summary>Each build line's edge, once, in the order the lines were read.</summary>
+    private readonly List<NinjaEdge> _lines = [];
+
     /// <summary>The build lines read, each with what it is evaluated with once every file is read.</summary>
     private readonly List<(BuildStatement Line, Rule? Rule, Dictionary<string, string> Bindings, Scope Scope)> _read = [];
 
@@ -106,6 +113,8 @@ public sealed class NinjaManifest
         {
             var edge = Edge(line, rule, bindings, scope);
 
+            manifest._lines.Add(edge);
+
             foreach (var output in line.Outputs)
             {
                 manifest._edges[Normalize(output)] = edge;
@@ -113,6 +122,25 @@ public sealed class NinjaManifest
         }
 
         return manifest;
+    }
+
+    /// <summary>Each step it declares, but for one that only names others.</summary>
+    /// <param name="buildDirectory">The directory ninja runs in, whole.</param>
+    /// <exception cref="IOException">What it declares could not all be read.</exception>
+    internal IReadOnlyList<BuildStep> StepsIn(string buildDirectory)
+    {
+        const string RunsCMake = "RERUN_CMAKE";
+
+        var whole = IncludeSearch.WholeFrom(buildDirectory);
+
+        return PassedOver is [var (file, why), ..]
+            ? throw new IOException($"'{file}', which ninja reads, {why}")
+            : [.. Edges
+                .Where(edge => edge.Rule != PhonyRule)
+                .Select(edge => new BuildStep(
+                    [.. edge.Outputs.Select(whole).OfType<string>()],
+                    [.. edge.Inputs.Select(whole).OfType<string>()],
+                    edge.Rule == RunsCMake))];
     }
 
     /// <summary>
@@ -141,11 +169,12 @@ public sealed class NinjaManifest
     /// <summary>
     /// The build lines that build <paramref name="outputs"/>, and every build line building what they read, however far
     /// back - what a change reaching any of them can rebuild on the way to those outputs - each once, in the order first
-    /// reached. What a line is only ordered after is not followed: it never rebuilds the line, as <see cref="NinjaEdge.Inputs"/>
-    /// says.
+    /// reached. What a line is only ordered after is not followed unless <paramref name="ordered"/>: it never rebuilds the
+    /// line, as <see cref="NinjaEdge.Inputs"/> says, and is built with it.
     /// </summary>
     /// <param name="outputs">The outputs, each relative to the build directory, a target's phony name among them.</param>
-    public IReadOnlyList<NinjaEdge> Closure(IEnumerable<string> outputs)
+    /// <param name="ordered">Whether what is built with each of them is asked for, and not what rebuilds it.</param>
+    public IReadOnlyList<NinjaEdge> Closure(IEnumerable<string> outputs, bool ordered = false)
     {
         ArgumentNullException.ThrowIfNull(outputs);
 
@@ -162,9 +191,9 @@ public sealed class NinjaManifest
 
             closure.Add(edge);
 
-            for (var index = edge.Inputs.Count - 1; index >= 0; index--)
+            foreach (var input in (ordered ? edge.Inputs.Concat(edge.OrderedAfter) : edge.Inputs).Reverse())
             {
-                pending.Push(edge.Inputs[index]);
+                pending.Push(input);
             }
         }
 
@@ -199,8 +228,11 @@ public sealed class NinjaManifest
     /// <summary>The pool ninja gives the terminal to while an edge in it runs.</summary>
     public const string ConsolePool = "console";
 
-    /// <summary>Every build line the manifest declares, once each, in no order.</summary>
-    public IEnumerable<NinjaEdge> Edges => _edges.Values.Distinct();
+    /// <summary>
+    /// Every build line the manifest declares, once each, in the order read: as each was read, and not told from the others
+    /// by what it holds, which a command that makes many files says all of in its description.
+    /// </summary>
+    public IEnumerable<NinjaEdge> Edges => _lines;
 
     /// <summary>
     /// A path as ninja canonicalizes it: one kind of separator - <c>ninja -t deps</c> spells with
@@ -351,6 +383,7 @@ public sealed class NinjaManifest
         {
             Description = description.Length > 0 ? description : command,
             Console = Variable("pool") == ConsolePool,
+            OrderedAfter = line.OrderedAfter,
         };
     }
 
@@ -464,7 +497,11 @@ public sealed class NinjaManifest
         // Pushes the file's reading, its lines read in order from the next turn, where it is there, readable and not read.
         void Open(string file, Scope within)
         {
-            var path = Path.GetFullPath(Path.Combine(buildDirectory, file));
+            if (SpeltPath.Whole(file, SpeltPath.ByName(buildDirectory)) is not { } path)
+            {
+                _passedOver.Add((file, "can be no file"));
+                return;
+            }
 
             if (!read.Add(path))
             {
@@ -577,7 +614,7 @@ public sealed class NinjaManifest
     /// evaluated by <paramref name="variable"/>: what it produces, its rule, and what rebuilds it. A
     /// <c>|</c>, <c>||</c> or <c>|@</c> ends a path as a space does, as ninja reads it, spaced or not;
     /// what follows <c>||</c> or <c>|@</c> is only ordered before it, or validates it, and never
-    /// rebuilds it, so it is left out.
+    /// rebuilds it, so it is apart from what does.
     /// </summary>
     internal static BuildStatement BuildLine(string text, Func<string, string>? variable = null)
     {
@@ -585,6 +622,7 @@ public sealed class NinjaManifest
 
         var outputs = new List<string>();
         var inputs = new List<string>();
+        var others = new List<string>();
         var explicitOutputs = 0;
         var explicitInputs = 0;
         string? rule = null;
@@ -629,6 +667,10 @@ public sealed class NinjaManifest
                 case Part.ImplicitInputs:
                     inputs.Add(path);
                     break;
+
+                case Part.Others:
+                    others.Add(path);
+                    break;
             }
         }
 
@@ -672,7 +714,7 @@ public sealed class NinjaManifest
 
         Flush();
 
-        return new BuildStatement(outputs, explicitOutputs, rule ?? string.Empty, inputs, explicitInputs);
+        return new BuildStatement(outputs, explicitOutputs, rule ?? string.Empty, inputs, explicitInputs, others);
     }
 
     /// <summary>A build line as <see cref="BuildLine"/> reads it; see <see cref="NinjaEdge"/> for its parts.</summary>
@@ -681,12 +723,14 @@ public sealed class NinjaManifest
     /// <param name="Rule">Its rule.</param>
     /// <param name="Inputs">What rebuilds it: the explicit inputs, then the implicit ones.</param>
     /// <param name="ExplicitInputs">How many of <paramref name="Inputs"/> are explicit: <c>$in</c>'s.</param>
+    /// <param name="OrderedAfter">What it is only ordered after, or is validated by.</param>
     internal sealed record BuildStatement(
         IReadOnlyList<string> Outputs,
         int ExplicitOutputs,
         string Rule,
         IReadOnlyList<string> Inputs,
-        int ExplicitInputs)
+        int ExplicitInputs,
+        IReadOnlyList<string> OrderedAfter)
     {
         /// <summary>Its first explicit input, or <see langword="null"/> where it has none.</summary>
         public string? Source => ExplicitInputs > 0 ? Inputs[0] : null;

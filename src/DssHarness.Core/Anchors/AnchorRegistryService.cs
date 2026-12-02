@@ -423,10 +423,20 @@ public sealed class AnchorRegistryService(
                 .Order(StringComparer.Ordinal)
                 .Select(cell => $"{AnchorBatchRequest.AcceptOverOption} {cell} names a cell the registries and the agent did not both change since its earlier fold: drop it, or correct it."));
 
+            // Each registry the rows change, as its file holds it under this lock and as they leave it.
+            IReadOnlyList<AnchorRegistryChange> changed =
+            [
+                .. writes
+                    .Select(write => write.Registry)
+                    .Distinct()
+                    .OrderBy(registry => registry.RelativePath, StringComparer.Ordinal)
+                    .Select(registry => new AnchorRegistryChange(registry, FileContentHash.Of(_fileSystem.ReadAllBytes(registry.FullPath)), texts[registry.Kind])),
+            ];
+
             // Every row is checked, and every one refused is named, before any is written.
             if (problems.Count > 0 || !written || writes.Count == 0)
             {
-                return new AnchorBatch(outcomes, problems) { UnnamedNew = [.. unnamed.Order(StringComparer.Ordinal)] };
+                return new AnchorBatch(outcomes, problems) { UnnamedNew = [.. unnamed.Order(StringComparer.Ordinal)], Registries = changed };
             }
 
             var snapshot = registries.All.ToDictionary(registry => registry, registry => _fileSystem.ReadAllBytes(registry.FullPath));
@@ -446,7 +456,7 @@ public sealed class AnchorRegistryService(
 
             return wrong.Count > 0
                 ? Restored(outcomes, snapshot, $"the rows did not read back as declared: {string.Join("; ", wrong)}")
-                : new AnchorBatch(outcomes, []);
+                : new AnchorBatch(outcomes, []) { Registries = changed };
         }, cancellationToken).ConfigureAwait(false);
     }
 

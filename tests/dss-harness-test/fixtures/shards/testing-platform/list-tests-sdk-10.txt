@@ -1,0 +1,29 @@
+Discovering tests from C:\work\build\leg\bin\U\release\U.dll (net10.0|x64)
+Discovering tests from C:\work\build\leg\bin\T\release\T.dll (net10.0|x64)
+
+Discovered 18 tests in assembly - C:\work\build\leg\bin\T\release\T.dll (net10.0|x64)
+  Global.Here
+  Réservé.Ça
+  Beta.Alpha.Plain.One
+  Beta.Alpha.Plain.Three
+  Alpha.Plain.One
+  Alpha.Plain.Two
+  Alpha.Plainer.One
+  Alpha.Rows.Each(text: "a|b & c", number: 1)
+  Alpha.Rows.Each(text: "(x=1)!~\\", number: 2)
+  Alpha.Rows.Each(text: "tab\tquote\"end, comma", number: 3)
+  Alpha.Rows.Each(text: "é 你好", number: 4)
+  Alpha.Outer.Shallow
+  Alpha.OfInt.Own
+  Alpha.OfInt.Inherited
+  Alpha.OfText.Inherited
+  a name, with | pipes (and) more = signs
+  Alpha.Named.Skipped
+  Alpha.Outer+Inner.Deep
+
+Discovered 2 tests in assembly - C:\work\build\leg\bin\U\release\U.dll (net10.0|x64)
+  Gamma.Only.InU
+  Alpha.Plain.Four
+
+Discovered 20 tests in 2 assemblies.
+

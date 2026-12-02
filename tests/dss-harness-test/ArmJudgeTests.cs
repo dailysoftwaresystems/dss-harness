@@ -131,6 +131,10 @@ public sealed class ArmJudgeTests
             Ran(1, Report(["Fixture.Charge"], ["Fixture.Depth"], notRun: ["Fixture.Other"])),
             LegVerdict.Violated,
             "ran 2 case(s), and the arm declares 3"),
+        ["14 a disabled case, which is none that ran"] = (
+            Ran(1, Report(["Fixture.Charge"], ["Fixture.Depth"], disabled: ["Fixture.Other"])),
+            LegVerdict.Violated,
+            "ran 2 case(s), and the arm declares 3"),
         ["15 no case red"] = (
             Ran(0, Report([], ["Fixture.Charge", "Fixture.Depth", "Fixture.Other"])),
             LegVerdict.Survived,
@@ -147,12 +151,24 @@ public sealed class ArmJudgeTests
             Ran(1, Report(["Fixture.Charge"], ["Fixture.Other", "Fixture.Third"], notRun: ["Fixture.Depth"])),
             LegVerdict.Violated,
             "neighbour 'Fixture.Depth' did not run, so it is no neighbour that stayed green"),
+        ["17 a neighbour that is disabled"] = (
+            Ran(1, Report(["Fixture.Charge"], ["Fixture.Other", "Fixture.Third"], disabled: ["Fixture.Depth"])),
+            LegVerdict.Violated,
+            "neighbour 'Fixture.Depth' did not run, so it is no neighbour that stayed green"),
+        ["17 a neighbour that was skipped, which the count takes"] = (
+            Ran(1, Report(["Fixture.Charge"], ["Fixture.Other"], skipped: ["Fixture.Depth"])),
+            LegVerdict.Violated,
+            "neighbour 'Fixture.Depth' was skipped, so it is no neighbour that stayed green"),
         ["18 the diagnostic not said"] = (
             Ran(1, Report(["Fixture.Charge"], ["Fixture.Depth", "Fixture.Other"]), said: false),
             LegVerdict.Violated,
             "the run did not say its diagnostic, the text in 'texts/charge.diag'"),
         ["19 as declared"] = (
             Ran(1, Report(["Fixture.Charge"], ["Fixture.Depth", "Fixture.Other"])),
+            LegVerdict.Passed,
+            "ran 3 case(s), 1 red as declared, and said its diagnostic"),
+        ["19 as declared, with a skipped case that is no neighbour, and a disabled one"] = (
+            Ran(1, Report(["Fixture.Charge"], ["Fixture.Depth"], disabled: ["Fixture.Third"], skipped: ["Fixture.Other"])),
             LegVerdict.Passed,
             "ran 3 case(s), 1 red as declared, and said its diagnostic"),
         ["19 as declared, the binary exiting 0 all the same"] = (
@@ -406,8 +422,11 @@ public sealed class ArmJudgeTests
     /// <summary>A run that exited <paramref name="exitCode"/> and wrote <paramref name="report"/>.</summary>
     private static ArmRun Ran(int exitCode, JUnitReport report, bool said = true) => ArmRun.Exited(exitCode, RunReport.Of(report), said);
 
-    /// <summary>A report as GoogleTest writes one: the red cases, the green ones, and those it did not run.</summary>
-    private static JUnitReport Report(string[] reds, string[] greens, string[]? notRun = null)
+    /// <summary>
+    /// A report as GoogleTest writes one: the red cases, the green ones, and those it did not run or skipped - and those
+    /// that are disabled, as CTest writes them.
+    /// </summary>
+    private static JUnitReport Report(string[] reds, string[] greens, string[]? notRun = null, string[]? disabled = null, string[]? skipped = null)
     {
         static string Case(string id, string status, string body)
         {
@@ -420,6 +439,8 @@ public sealed class ArmJudgeTests
             + string.Concat(reds.Select(id => Case(id, "run", "<failure message=\"red\"/>")))
             + string.Concat(greens.Select(id => Case(id, "run", string.Empty)))
             + string.Concat((notRun ?? []).Select(id => Case(id, "notrun", string.Empty)))
+            + string.Concat((disabled ?? []).Select(id => Case(id, "disabled", string.Empty)))
+            + string.Concat((skipped ?? []).Select(id => Case(id, "run", "<skipped/>")))
             + "</testsuite></testsuites>";
 
         return JUnitReport.Read(xml) ?? throw new InvalidOperationException($"No report: {xml}");

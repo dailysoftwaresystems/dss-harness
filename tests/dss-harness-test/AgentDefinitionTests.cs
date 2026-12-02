@@ -209,13 +209,13 @@ public sealed class AgentDefinitionTests
     [Fact]
     public void TheShippedAgentFiles_ReadWholeAndNameNoModelTierOrEffort()
     {
-        foreach (var file in WorkflowTemplates.Files.Where(file => file.StartsWith("agents/", StringComparison.Ordinal)))
+        foreach (var file in WorkflowTemplates.Files.Where(file => $"/{file}".Contains("/agents/", StringComparison.Ordinal)))
         {
             var text = WorkflowTemplates.TextOf(file);
 
             Assert.NotNull(text);
 
-            var (definition, problems) = AgentDefinitionParser.Parse(text!, file["agents/".Length..][..^".md".Length]);
+            var (definition, problems) = AgentDefinitionParser.Parse(text!, Path.GetFileNameWithoutExtension(file));
 
             Assert.True(problems.Count == 0, $"{file}: {string.Join("; ", problems)}");
             Assert.Null(definition?.Tier);

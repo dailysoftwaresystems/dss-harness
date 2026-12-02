@@ -44,6 +44,13 @@ public sealed record PhaseRequest
     public ProgramDirectories ProgramDirectories { get; init; } = ProgramDirectories.None;
 
     /// <summary>
+    /// Whether what the command writes to its console's encoding is UTF-8, as its output is read
+    /// (<see cref="ProcessRequest.Utf8Console"/>): for one whose output is read as data, whatever characters it holds. Any
+    /// other command writes as it does wherever it is started.
+    /// </summary>
+    public bool Utf8Console { get; init; }
+
+    /// <summary>
     /// The pattern proving the command ran, matched against each line of its output as it arrives, or
     /// <see langword="null"/> where the phase declares none. An empty or blank pattern matches anything,
     /// so it is refused rather than honoured.
@@ -106,6 +113,12 @@ public sealed record PhaseRequest
     /// </para>
     /// </remarks>
     public Action<string>? OnLine { get; init; }
+
+    /// <summary>
+    /// Invoked, as <see cref="OnLine"/> is and in its place, for each line of the error output, by a reader that tells the
+    /// two streams apart; <see langword="null"/> where <see cref="OnLine"/> is handed both.
+    /// </summary>
+    public Action<string>? OnErrorLine { get; init; }
 
     /// <summary>
     /// Wall-clock bound on the whole phase, or <see langword="null"/> for none. The silence bound
@@ -243,6 +256,7 @@ public sealed class PhaseRunner(
             : new FileStream(timingRecord, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
         var reading = new Reading(success, timings, marks is null ? null : new JsonLineWriter(marks));
         var callback = new LineCallback(request.OnLine);
+        var errorCallback = request.OnErrorLine is { } errors ? new LineCallback(errors) : callback;
 
         // Where the child's own lines begin: what is above is the header this run wrote, and a header
         // that echoes the command line contains the pattern whenever the command does.
@@ -274,7 +288,7 @@ public sealed class PhaseRunner(
             // masked, as the log holds it, and after it is kept. What the reader raises is kept for
             // the end of the phase, never let through to the runner, which would hand this handler -
             // the log, the witness and the silence clock with it - no more lines of the stream.
-            callback.Hand(line);
+            (error ? errorCallback : callback).Hand(line);
 
             // Progress is one line per leg transition, not a stream of child output; the child's own
             // output is echoed only when it was asked for. Echoed, it says which leg and phase wrote
@@ -295,6 +309,7 @@ public sealed class PhaseRunner(
             WorkingDirectory = request.WorkingDirectory,
             Environment = request.Environment,
             ProgramDirectories = request.ProgramDirectories,
+            Utf8Console = request.Utf8Console,
             StandardInput = request.StandardInput,
             OnStarted = clock.Saw,
             OnOutputLine = line => Line(line, error: false),
@@ -345,6 +360,7 @@ public sealed class PhaseRunner(
                 line => _output.Warn(request.Phase, line),
                 cancellationToken)
             .ConfigureAwait(false);
+
         var wall = _wallClock.GetUtcNow() - startedUtc;
 
         // Every character the child wrote is in the log; what a process it left running - a server its build started,
@@ -379,6 +395,7 @@ public sealed class PhaseRunner(
         // Now that the log is whole, its exit line included: a reader's failure is its own, and the
         // record of the phase it was reading is kept all the same.
         callback.RaiseFailure();
+        errorCallback.RaiseFailure();
 
         return new PhaseResult(
             Leg: request.Leg,

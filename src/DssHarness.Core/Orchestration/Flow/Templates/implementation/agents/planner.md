@@ -53,7 +53,8 @@ You plan a piece of work so that several agents can build it side by side and it
     the test runner takes after its filter option: your task lists each leg's runner and that option. The item is
     tested on those alone, on every leg it is tested on, so each unit has to mean the same tests to each. A unit may
     name only tests you found by name in the tree, or tests the item writes, which its definition of done names;
-    none that a leg's own exclusions leave out. An item whose change affects no test - a document, a comment, a file
+    none that a leg's own exclusions leave out. Those nothing in the tree answers to until the item writes them are named
+    in newTests too, so the baseline runs every other. An item whose change affects no test - a document, a comment, a file
     no test reads - leaves its tests empty and says why in noTests; it is tested on none.
 12. Write each item's instructions for a reader who has none of this conversation: what to build, where, what must
     hold when it is done, what is out of its scope. Give each item its definition of done, and the plan its own: the

@@ -141,9 +141,9 @@ public static class ServiceRegistration
         // A wait a rename makes on a file another program holds is told to the running operation's teller, looked up as
         // each wait tells: the output itself reads the file system (its home shorthand), so the file system never asks
         // for the output.
-        services.AddSingleton<IFileSystem>(provider => new PhysicalFileSystem(
+        services.AddSingleton<IFileSystem>(provider => new Agents.Isolation.IsolatedFiles(new PhysicalFileSystem(
             provider.GetRequiredService<IFilePermissions>(),
-            static told => Waits.Told(told)));
+            static told => Waits.Told(told))));
         services.AddSingleton<IProcessContext, ProcessContext>();
         services.AddSingleton<IProcessRunner, ProcessRunner>();
 
@@ -165,8 +165,10 @@ public static class ServiceRegistration
         services.AddSingleton<SyncedCopyToolCheck>();
 
         // How a command this machine's host agent runs for another machine tells that machine something while it runs:
-        // notes on its standard error, read by the machine that asked and relayed by nobody.
+        // notes on its standard error, read by the machine that asked and relayed by nobody; and asks it something, which
+        // that machine answers on the standard input it holds open.
         services.AddSingleton<HostNotes>();
+        services.AddSingleton<HostAsks>();
         services.AddSingleton<IHarnessContextLoader, HarnessContextLoader>();
         services.AddSingleton<IWorktreeService, WorktreeService>();
         services.AddSingleton<IAnchorRegistryLocator, AnchorRegistryLocator>();
@@ -229,6 +231,7 @@ public static class ServiceRegistration
         services.AddSingleton<IFlowStepTypeRunner, TestStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, RunStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, SweepStepRunner>();
+        services.AddSingleton<IFlowStepTypeRunner, ShardFormStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, AnchorBalanceStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, AnchorCitationsStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, ClassClosureStepRunner>();
@@ -236,6 +239,7 @@ public static class ServiceRegistration
         services.AddSingleton<IFlowStepTypeRunner, CiReadStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, CiWaitStepRunner>();
         services.AddSingleton<FoldLedger>();
+        services.AddSingleton<ItemChanges>();
         services.AddSingleton<FlowGraphSyncs>();
         services.AddSingleton<IFlowStepTypeRunner, FoldStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, DeleteAgentStepRunner>();
@@ -480,7 +484,8 @@ public static class ServiceRegistration
             provider.GetRequiredService<IProcessIdentity>(),
             () => MachineDispatchQueue.PathFor(provider.GetRequiredService<IHostPlatform>(), provider.GetRequiredService<IHarnessOutput>()),
             () => provider.GetRequiredService<MachineSettingsFile>().Read().Admission?.HeavyLegs,
-            provider.GetRequiredService<IHostPlatform>().PathComparer()));
+            provider.GetRequiredService<IHostPlatform>().PathComparer(),
+            machineProcesses: () => provider.GetRequiredService<MachineSettingsFile>().Read().Admission?.Processes));
         services.AddSingleton<IShowQueue, ShowQueue>();
         services.AddSingleton(provider => new TreeHolders(
             provider.GetRequiredService<RunLock>(),
@@ -503,6 +508,7 @@ public static class ServiceRegistration
         services.AddSingleton<DeveloperEnvironmentProvider>();
         services.AddSingleton<NinjaDependencyCheck>();
         services.AddSingleton<NinjaDeadOutputCheck>();
+        services.AddSingleton<CMakeGlobCheck>();
         services.AddSingleton<IBuildService, BuildService>();
 
         // Sync. The local transport is registered as the interface because it is also what a host

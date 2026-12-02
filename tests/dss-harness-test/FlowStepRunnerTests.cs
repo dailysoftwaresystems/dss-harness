@@ -9,6 +9,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Schemas;
 using DssHarness.Core.Worktrees;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
@@ -155,7 +156,62 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.Equal("""["loose.txt"]""", output["dirtyPaths"]!.ToJsonString());
         Assert.Equal("[]", output["openAgents"]!.ToJsonString());
         Assert.Equal("[]", output["inFlight"]!.ToJsonString());
-        Assert.Equal(output.Select(member => member.Key).Order(StringComparer.Ordinal), new[] { "anchors", "baseBranch", "branch", "ciConfigured", "dirtyPaths", "hasLegs", "hasMutations", "hasRemote", "inFlight", "legCount", "onForge", "openAgents", "startCommit", "tests" });
+        Assert.Equal(output.Select(member => member.Key).Order(StringComparer.Ordinal), new[] { "anchors", "baseBranch", "branch", "ciConfigured", "dirtyPaths", "hasLegs", "hasMutations", "hasRemote", "inFlight", "legCount", "onForge", "openAgents", "startCommit", "tests", "unsharded" });
+        Assert.Equal("[]", output["unsharded"]!.ToJsonString());
+    }
+
+    /// <summary>
+    /// Orient names each way to split tests that the run's workflow needs and has not: one for all the legs that would use
+    /// it, by the first that asks, with the most shards any step asks of them. A leg whose runner the harness can split,
+    /// one with a form, and one nothing runs in shards need none.
+    /// </summary>
+    [Fact]
+    public async Task Orient_NamesEachWayToSplitTestsThatIsMissing()
+    {
+        var platform = new HostPlatform();
+
+        LegConfig Leg(TestInvocation tests) => new() { Os = platform.PlatformKey, Processor = platform.Processor, Config = "debug", Test = new TestConfig { All = tests } };
+
+        var (harness, repository) = await RepositoryAsync(new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Projects = { new ProjectConfig { Name = "app", Type = "dotnet", Path = "app.csproj", Test = new TestConfig { All = new TestInvocation { Runner = "ownrunner", SuccessPattern = "ok" } } } },
+            Legs =
+            {
+                ["first"] = new LegConfig { Os = platform.PlatformKey, Processor = platform.Processor, Config = "debug", Project = "app" },
+                ["second"] = new LegConfig { Os = platform.PlatformKey, Processor = platform.Processor, Config = "debug", Project = "app" },
+                ["alone"] = Leg(new TestInvocation { Runner = "ownrunner", SuccessPattern = "ok" }),
+                ["known"] = Leg(new TestInvocation { Runner = "ctest", SuccessPattern = "ok" }),
+                ["formed"] = Leg(new TestInvocation { Runner = "ownrunner", SuccessPattern = "ok", Shard = new ShardForm { List = ["--list"], Run = ["--only={units}"], Report = ["--report={resultsDir}"] } }),
+            },
+            LegSets = { ["both"] = ["second", "known"] },
+        });
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: orient
+                type: orient
+              - name: some
+                type: test
+                legs: [both, formed]
+                shards: 3
+              - name: more
+                type: test
+                legs: [first]
+                shards: 5
+              - name: one
+                type: test
+                legs: [alone]
+                shards: 1
+              - name: whole
+                type: test
+            """);
+
+        var result = await Orient(harness).RunAsync(Run(OrientStep, repository.Path, definition: definition), Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.Equal("""[{"leg":"second","legs":["second","first"],"program":"ownrunner","shards":5}]""", result.Output!["unsharded"]!.ToJsonString());
+        Assert.Empty(JsonSchemaSubset.Problems(JsonNode.Parse(WorkflowStepTypes.Find("orient")!.Output!)!, result.Output));
     }
 
     /// <summary>
@@ -669,7 +725,7 @@ public sealed class FlowStepRunnerTests : IDisposable
     }
 
     /// <summary>
-    /// The plan check answers ok, the problems and the items, never a failure; given the pieces of an update it checks
+    /// The plan check answers ok, the problems, the items and the tests they name that are there already, never a failure; given the pieces of an update it checks
     /// them with the items, each breach a problem of the plan in the output - and where it opens a round, its output
     /// items is its own and what updates owe it, as one list.
     /// </summary>
@@ -687,6 +743,9 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.False((bool)checkedPlan.Output!["ok"]!);
         Assert.Equal(2, checkedPlan.Output["problems"]!.AsArray().Count);
         Assert.Equal(items.ToNode()!.ToJsonString(), checkedPlan.Output["items"]!.ToJsonString());
+
+        // Beside the items, the test units they name that are there before any is built.
+        Assert.Equal(["OneTests"], checkedPlan.Output["existingTests"]!.AsArray().Select(unit => unit!.GetValue<string>()));
 
         var updated = new JsonArray(Item("one"), Item("two", "src/two/**"));
         var pieces = FlowValue.Of(new JsonArray(Piece("added", Item("two", "src/two/**"))));
@@ -772,6 +831,7 @@ public sealed class FlowStepRunnerTests : IDisposable
             $"{nameof(FlowAnswerCheck)}.{nameof(FlowAnswerCheck.ReadOf)}",
             $"{nameof(PlanCheckRunner)}.{nameof(PlanCheckRunner.AnswerProblemsAsync)}",
             $"{nameof(ClassClosureStepRunner)}.{nameof(ClassClosureStepRunner.AnswerProblemsAsync)}",
+            $"{nameof(ShardFormStepRunner)}.{nameof(ShardFormStepRunner.AnswerProblemsAsync)}",
         })
         {
             Assert.Contains($"`{owner}`", architecture, StringComparison.Ordinal);
@@ -1827,7 +1887,7 @@ public sealed class FlowStepRunnerTests : IDisposable
         var kit = await OrchestrationKit.PrepareAsync(temp);
         OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
         OrchestrationKit.Write(kit.Main, "b.txt", "two\nmain edit\n");
-        var stopping = kit.Harness.Agents(new AgentServiceTests.UncopyableFileSystem(kit.Harness.FileSystem, Path.Combine(kit.Main, "b.txt")), kit.Harness.AnchorRegistryService);
+        var stopping = kit.Harness.Agents(new AgentFoldMergeTests.UnwritableFile(kit.Harness.FileSystem, Path.Combine(kit.Worktree("ag"), "b.txt")), kit.Harness.AnchorRegistryService);
         var run = Run(CreateStep, kit.Main, made: new FlowMadeAgent("ag", "model-b"), run: "o1");
 
         var stopped = await new CreateAgentRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, stopping).RunAsync(run, Token);
@@ -1967,7 +2027,7 @@ public sealed class FlowStepRunnerTests : IDisposable
         var unnamed = await Create(harness).RunAsync(Run(CreateStep, repository.Path), Token);
 
         Assert.Equal(HarnessExit.ConfigInvalid, unresolved.Exit);
-        Assert.Equal("'make' makes agent 'a1', and no model resolves for it: it is made for the model of the first reason step that works in it, or the default tier's first; name a tier under defaults.agentTier, or a model on that step", unresolved.Error);
+        Assert.Equal("'make' makes agent 'a1', and no model resolves for it: it is made for the model of the first reason step that works in it, or the default tier's first, or that of the first reason step that names its definition; name a tier under defaults.agentTier, or a model on one of those steps", unresolved.Error);
         Assert.Equal(HarnessExit.InternalError, unnamed.Exit);
     }
 

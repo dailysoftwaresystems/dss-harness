@@ -2,6 +2,7 @@ using System.CommandLine;
 using DssHarness.Core.Application.Legs;
 using DssHarness.Core.Output;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Cli.Commands;
 
@@ -14,7 +15,7 @@ internal static class TestCommand
 
     private static readonly Option<string[]> FilterOption = new("--filter")
     {
-        Description = "Run only tests the invocation's filterArg selects with these units: the tests any of them names, joined by its filterJoin - by '|' for ctest, dotnet test and dart test where it declares none - each after a filterArg of its own where nothing joins them.",
+        Description = "Run only tests the invocation's filterArg selects with these units: the tests any of them names, joined by its filterJoin - by '|' for ctest, dotnet test, dart test and each other runner 'help config' names, and ':' for GoogleTest, where it declares none - each after a filterArg of its own where nothing joins them.",
         AllowMultipleArgumentsPerToken = true,
     };
 
@@ -52,6 +53,26 @@ internal static class TestCommand
         Description = "Test what is already built, without building first.",
     };
 
+    private static readonly Option<int?> ShardsOption = new(ShardSplit.ShardsOption)
+    {
+        Description = $"Split each leg's tests into this many shards, {ShardSplit.CountAllowed}, each a process of its own beside the others over the leg's one build. A leg whose tests make fewer units runs one for each. See 'dssharness help shards'.",
+    };
+
+    private static readonly Option<int?> ShardOption = new(ShardSplit.ShardOption)
+    {
+        Description = $"Run only this one of the {ShardSplit.ShardsOption}, from 1, as each job of a CI matrix runs its own: its tests are dealt by counts alone, so every job deals them alike.",
+    };
+
+    private static readonly Option<bool> ProveShardsOption = new(ShardSplit.ProveOption)
+    {
+        Description = $"Once every one of the {ShardSplit.ShardsOption} passed, run each leg's whole command as well, and fail the leg unless the shards ran the same tests between them. Only for a leg whose test invocation has a {ConfiguredShardStrategy.Key} form of its own.",
+    };
+
+    private static readonly Option<bool> IsolatedShardsOption = new(ShardSplit.IsolatedOption)
+    {
+        Description = $"Reserved, beside {ShardSplit.ShardsOption} alone, and refused: it {ShardSplit.IsolatedUnsupported}.",
+    };
+
     private static readonly Option<bool> LocalCopyOption = DispatchOptions.LocalCopy;
 
     private static readonly Option<bool> InPlaceOption = DispatchOptions.InPlace;
@@ -71,6 +92,10 @@ internal static class TestCommand
         command.Options.Add(ForceLockOption);
         command.Options.Add(UseStagedOption);
         command.Options.Add(SkipBuildOption);
+        command.Options.Add(ShardsOption);
+        command.Options.Add(ShardOption);
+        command.Options.Add(ProveShardsOption);
+        command.Options.Add(IsolatedShardsOption);
         command.Options.Add(LocalCopyOption);
         command.Options.Add(InPlaceOption);
         command.Options.Add(DispatchOptions.KeepGoing);
@@ -106,6 +131,11 @@ internal static class TestCommand
                         Excludes = arguments.GetValue(ExcludeOption) ?? [],
                         Labels = arguments.GetValue(LabelOption) ?? [],
                         SkipBuild = arguments.GetValue(SkipBuildOption),
+                        Split = ShardSplit.Of(
+                            arguments.GetValue(ShardsOption),
+                            arguments.GetValue(ShardOption),
+                            arguments.GetValue(IsolatedShardsOption),
+                            arguments.GetValue(ProveShardsOption)),
                     },
                     run!,
                     cancellationToken)

@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -149,6 +150,11 @@ public sealed class FlowInstance(string id, WorkflowStep step, string path)
 
     /// <summary>Which attempt of this visit has run: 1 for the first, one more for each retry.</summary>
     public int Attempt { get; internal set; } = 1;
+
+    /// <summary>
+    /// How many parallel processes it counts for while it runs, decided as it is let start (<see cref="FlowStepRun.Processes"/>).
+    /// </summary>
+    internal int Processes { get; set; } = 1;
 
     /// <summary>When this instance's work last began; null until it has.</summary>
     public DateTimeOffset? StartedAt { get; internal set; }
@@ -412,13 +418,21 @@ public sealed class FlowInstance(string id, WorkflowStep step, string path)
     internal string? RaisedByRecord;
 
     /// <summary>
-    /// A handler's visit: the attempt of its source whose ending raised it (<see cref="FlowStepRecord.RaisedByAttempt"/>) -
-    /// a source run again as a new attempt has an ending of its own, which raises its handlers anew. Read back from the
-    /// record at a resume, and for a record that names none by <see cref="AttemptRaisedFor"/> once, by the resume that
-    /// first reads it, which writes it into the visit's own record before anything rewrites its source's; 0 for every
-    /// other instance, and until the resume has read it.
+    /// A handler's or a recovery's visit: the attempt of its source whose ending raised it
+    /// (<see cref="FlowStepRecord.RaisedByAttempt"/>) - a source run again as a new attempt has an ending of its own, which
+    /// raises its handlers anew. Read back from the record at a resume, and for a handler's record that names none by
+    /// <see cref="AttemptRaisedFor"/> once, by the resume that first reads it, which writes it into the visit's own record
+    /// before anything rewrites its source's; 0 for every other instance, for a recovery's visit whose record names none,
+    /// and until the resume has read it.
     /// </summary>
     internal int RaisedByAttempt;
+
+    /// <summary>
+    /// A group's visit after the first of its name in its scope: the visit whose place it took, or itself where it took
+    /// none (<see cref="FlowStepRecord.InPlaceOf"/>), settled as it is made and read back from its record at a resume; null
+    /// for every other instance, and where its record does not say.
+    /// </summary>
+    internal string? InPlaceOf;
 
     /// <summary>
     /// A visit of the recovery that ended done: the id of each instance it sent the run back to as what it put right runs
@@ -2481,10 +2495,11 @@ public sealed class FlowCoordinator
         {
             foreach (var declaration in DeclarationsOf(scope).Where(declaration => IsAlways(declaration, scope)))
             {
-                if (scope.Members.GetValueOrDefault(declaration.Name) is { State: FlowInstanceState.Done or FlowInstanceState.Failed or FlowInstanceState.Skipped or FlowInstanceState.NotRun })
+                if (scope.Members.GetValueOrDefault(declaration.Name) is { State: FlowInstanceState.Done or FlowInstanceState.Failed or FlowInstanceState.Skipped or FlowInstanceState.NotRun } ended)
                 {
                     _ = scope.Members.Remove(declaration.Name);
                     _ = scope.Instantiated.Remove(declaration.Name);
+                    scope.OpenedAgain[declaration.Name] = ended.Id;
                 }
             }
         }
@@ -3863,6 +3878,15 @@ public sealed class FlowCoordinator
         => item.GroupInstance is { State: FlowInstanceState.Done or FlowInstanceState.Failed or FlowInstanceState.Skipped or FlowInstanceState.Stopped };
 
     /// <summary>
+    /// Whether <paramref name="piece"/> makes one more work item though <paramref name="item"/> carries one of its name:
+    /// where that one has ended, and, for work the plan did not have, where its work is over (<see cref="ScopeEnded"/>) -
+    /// its own group instance ends only with its round, and such work is no more that one's while the round goes on than
+    /// once it has ended.
+    /// </summary>
+    private bool OneMoreItem(Scope item, FlowUpdatePiece piece)
+        => ItemEnded(item) || (piece.Kind == FlowUpdatePieceKinds.Added && ScopeEnded(item));
+
+    /// <summary>
     /// The work items <paramref name="round"/>, an instance of the work-item group, holds as the plan now has them: for
     /// each name, its newest instance alone - the one an update visited again or made anew in the place of one that
     /// ended - and none whose work is withdrawn, skipped before it began or being taken back. What the pieces of an
@@ -5124,6 +5148,7 @@ public sealed class FlowCoordinator
             instance.Retried = true;
             _ = scope.Members.Remove(instance.Step.Name);
             _ = scope.Instantiated.Remove(instance.Step.Name);
+            scope.OpenedAgain[instance.Step.Name] = instance.Id;
         }
     }
 
@@ -5805,7 +5830,8 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
-    /// Places each piece of an update whose plan stands: <c>added</c> one more work item of the work-item group, and
+    /// Places each piece of an update whose plan stands: <c>added</c> one more work item of the work-item group, though
+    /// one whose work is over is named alike - named as one whose is not, against that one, as a changed one - and
     /// <c>changed</c> and <c>removed</c> against the instance that carries their work item - given the piece's item in
     /// the place of its own where it waits, brought to rest and visited again in its place with its agent where it has
     /// begun, one more work item of the group where it has ended - and nothing where nothing was built: a
@@ -5860,11 +5886,11 @@ public sealed class FlowCoordinator
                 continue;
             }
 
-            if (instance is null || ItemEnded(instance))
+            if (instance is null || OneMoreItem(instance, piece))
             {
                 // Nothing was built, or what was built has ended: the piece makes one more work item of the group, of
                 // its own kind - and where the round has ended, it is owed to the loop's next iteration.
-                placed.Add(NewItemOf(update, piece));
+                placed.Add(NewItemOf(update, piece, instance));
                 continue;
             }
 
@@ -5882,9 +5908,7 @@ public sealed class FlowCoordinator
                 // rest, and never runs it again; and a crash before it leaves the piece unplaced, which that session
                 // places, never a placement half made that nothing reads as begun.
                 instance.EndingFor = (update.Id, piece);
-                instance.WorkItemKind = piece.Kind;
-                instance.Piece = piece;
-                instance.PieceOf = update.Id;
+                Give(instance, update.Id, piece, piece.Kind);
                 instance.GroupInstance!.EndedFor = update.Id;
                 Record(
                     FlowChangeKind.Step,
@@ -5901,9 +5925,7 @@ public sealed class FlowCoordinator
 
                 // The instance's record names the update that withdrew it, before anything of it ends, so a session
                 // that takes the update up again finds it placed.
-                instance.WorkItemKind = piece.Kind;
-                instance.Piece = piece;
-                instance.PieceOf = update.Id;
+                Give(instance, update.Id, piece, piece.Kind);
 
                 foreach (var member in instance.Members.Values.Where(member => member.State is FlowInstanceState.NotStarted or FlowInstanceState.Paused).ToList())
                 {
@@ -5928,9 +5950,7 @@ public sealed class FlowCoordinator
             // It waits: it is given the piece's item in the place of its own, and runs as it would have.
             var was = ItemNameOf(instance);
             instance.Item = FlowValue.Of(piece.Item!.DeepClone());
-            instance.WorkItemKind = FlowUpdatePieceKinds.Changed;
-            instance.Piece = piece;
-            instance.PieceOf = update.Id;
+            Give(instance, update.Id, piece, FlowUpdatePieceKinds.Changed);
 
             foreach (var member in instance.Members.Values.Where(member => member.StartedAt is null))
             {
@@ -6245,13 +6265,50 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
+    /// Gives <paramref name="item"/>, an instance of the work-item group, the piece of a plan update it carries: the one
+    /// owner of what that makes of it. Where nothing settled whose work item it carries on
+    /// (<see cref="CarryOnTheItemsBefore"/>), the first it is given does, and no later one changes that: that of
+    /// <paramref name="from"/>, where it was made for the piece to go on from that instance, and its own otherwise - but
+    /// where it is an item of a visit that took another's place and which one cannot be told, it is settled by nothing. A
+    /// name says none of it: work the plan did not have is another work item, though one whose work is over is named alike.
+    /// </summary>
+    /// <param name="item">The item scope.</param>
+    /// <param name="update">The update whose piece it is, by its id.</param>
+    /// <param name="piece">The piece.</param>
+    /// <param name="kind">The kind its work item is of from here on.</param>
+    /// <param name="from">For one made for the piece: the instance it visits again, or whose work it does again or takes back; null for work of its own, and for one that was there.</param>
+    /// <param name="made">Whether it was made for the piece, rather than opened with its visit's own items.</param>
+    private void Give(Scope item, string update, FlowUpdatePiece piece, string kind, Scope? from = null, bool made = false)
+    {
+        if (item is { PieceOf: null, CarriesOn: null } && (made || from is not null || Places().ItemsBefore(item.LoopOf!.Id) == FlowEarlier.None))
+        {
+            item.CarriesOn = from ?? item;
+        }
+
+        item.WorkItemKind = kind;
+        item.Piece = piece;
+        item.PieceOf = update;
+    }
+
+    /// <summary>
+    /// The instance a work item made for pieces of plan updates takes its work from, <paramref name="earlier"/> being the
+    /// newest there is of its name: that one's, where the newest piece takes work back, or every piece does again work the
+    /// plan had; none where one of them is work the plan did not have, which those after it change.
+    /// </summary>
+    /// <param name="pieces">The pieces, in the order of their updates: at least one.</param>
+    /// <param name="earlier">The newest instance of the work item's name there is; null where there is none.</param>
+    private static Scope? WorkTakenFrom(IReadOnlyList<FlowUpdatePiece> pieces, Scope? earlier)
+        => pieces[^1].Kind == FlowUpdatePieceKinds.Removed || pieces.All(piece => piece.Kind != FlowUpdatePieceKinds.Added) ? earlier : null;
+
+    /// <summary>
     /// One more work item of the work-item group, of <paramref name="piece"/>'s kind: made at once in the round in
     /// progress, and owed to the check that opens the round where none has begun - or to the loop's next iteration
     /// where the round has ended, for whatever carries the work there. The piece as it was placed.
     /// </summary>
     /// <param name="update">The update whose plan stands.</param>
     /// <param name="piece">The piece that makes the work item.</param>
-    private FlowUpdatePiece NewItemOf(FlowUpdateEntry update, FlowUpdatePiece piece)
+    /// <param name="earlier">The newest instance of the piece's work item's name there is, whose work is over; null where there is none.</param>
+    private FlowUpdatePiece NewItemOf(FlowUpdateEntry update, FlowUpdatePiece piece, Scope? earlier)
     {
         var round = CurrentRound();
 
@@ -6275,9 +6332,7 @@ public sealed class FlowCoordinator
         }
 
         var item = NewScope($"{round.Id}[{round.Children.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)}]", round.Path, round.DeclaredScope!, round.Step, FlowValue.Of(piece.Item!.DeepClone()), round.Children.Count, null, round);
-        item.WorkItemKind = piece.Kind;
-        item.Piece = piece;
-        item.PieceOf = update.Id;
+        Give(item, update.Id, piece, piece.Kind, WorkTakenFrom([piece], earlier), made: true);
         round.Children.Add(item);
         _ = Create(item, round.Step, FlowInstanceState.Running, item.Id);
 
@@ -6594,10 +6649,8 @@ public sealed class FlowCoordinator
             if (again is null)
             {
                 again = NewScope($"{round.Id}[{round.Children.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)}]", round.Path, round.DeclaredScope!, round.Step, FlowValue.Of(piece.Item!.DeepClone()), round.Children.Count, null, round);
-                again.WorkItemKind = piece.Kind;
-                again.Piece = piece;
-                again.PieceOf = update;
                 again.AgainOf = item;
+                Give(again, update, piece, piece.Kind, item, made: true);
                 round.Children.Add(again);
                 _ = Create(again, round.Step, FlowInstanceState.Running, again.Id);
 
@@ -6747,6 +6800,11 @@ public sealed class FlowCoordinator
             _ = scope.Members.Remove(drawn.Step.Name);
             _ = scope.Instantiated.Remove(drawn.Step.Name);
             scope.Visits[drawn.Step.Name] = drawn.Visit - 1;
+
+            if (drawn is { Step.IsGroup: true, Visit: > 1 })
+            {
+                scope.OpenedAgain[drawn.Step.Name] = drawn.InPlaceOf;
+            }
 
             lock (_shown)
             {
@@ -7232,7 +7290,7 @@ public sealed class FlowCoordinator
 
             for (var index = 0; index < list.Count; index++)
             {
-                var item = MakeScope($"{instance.Id}[{index}]", PathOf(scope, declaration), scope, declaration, list[index], index, null, instance);
+                var item = MakeScope(FlowInstanceId.ItemAt(instance.Id, index), PathOf(scope, declaration), scope, declaration, list[index], index, null, instance);
 
                 if (!FillUse(item, declaration, instance))
                 {
@@ -7242,15 +7300,16 @@ public sealed class FlowCoordinator
                 opened.Add(item);
             }
 
+            var joining = new List<(Scope Item, List<(string Id, FlowUpdatePiece Piece)> Owing)>();
+            var joined = new HashSet<string>(StringComparer.Ordinal);
+
             foreach (var item in opened)
             {
-                _ = Adopt(item);
-                instance.Children.Add(item);
-
-                // The pieces owed a work item of this name - the newest update's carries it, and an older one's work
-                // goes on as the newest places it, an older withdrawal of the name among them: the newest piece is
-                // work, for the round would not expand a name whose newest piece withdraws it.
-                var owing = WorkItemGroupOf(instance) && ItemNameOf(item) is { } named
+                // The pieces owed a work item of this name, which the first so named joins the round for - the newest
+                // update's carries it, and an older one's work goes on as the newest places it, an older withdrawal of the
+                // name among them: the newest piece is work, for the round would not expand a name whose newest piece
+                // withdraws it.
+                var owing = WorkItemGroupOf(instance) && ItemNameOf(item) is { } named && !joined.Contains(named)
                     ? _updates.Updates.Where(update => update.State == FlowUpdateStates.Done)
                         .SelectMany(update => update.ThePieces.Select(piece => (update.Id, Piece: piece)))
                         .Where(held => (held.Piece.IsOwed || held.Piece.IsWithdrawing) && string.Equals(held.Piece.ItemName(), named, StringComparison.Ordinal))
@@ -7262,20 +7321,28 @@ public sealed class FlowCoordinator
                     // The work item a piece of a plan update was owed has joined the round: the instance is of the
                     // piece's kind from its first record, which names the update, and the entry says where the piece
                     // was placed - it is owed no longer.
-                    item.WorkItemKind = owed.Piece.Kind;
-                    item.Piece = owed.Piece;
-                    item.PieceOf = owed.Id;
+                    _ = joined.Add(owed.Piece.ItemName()!);
+                    Give(item, owed.Id, owed.Piece, owed.Piece.Kind, WorkTakenFrom([.. owing.Select(held => held.Piece)], ItemInstanceNamed(owed.Piece.ItemName()!)), made: true);
                 }
 
+                joining.Add((item, owing));
+            }
+
+            CarryOnTheItemsBefore(instance, opened);
+
+            foreach (var (item, owing) in joining)
+            {
+                _ = Adopt(item);
+                instance.Children.Add(item);
                 _ = Create(item, declaration, FlowInstanceState.Running, item.Id);
 
-                if (owing is [.. var older, var joined])
+                if (owing is [.. var older, var newest])
                 {
-                    PutUpdatePiece(joined.Id, joined.Piece.ItemName()!, placed => placed with { Placed = item.GroupInstance!.Id });
+                    PutUpdatePiece(newest.Id, newest.Piece.ItemName()!, placed => placed with { Placed = item.GroupInstance!.Id });
 
                     foreach (var (id, piece) in older)
                     {
-                        PutUpdatePiece(id, piece.ItemName()!, carried => carried with { Ended = $"carried on by update {joined.Id}, whose piece names the same work item" });
+                        PutUpdatePiece(id, piece.ItemName()!, carried => carried with { Ended = $"carried on by update {newest.Id}, whose piece names the same work item" });
                     }
                 }
             }
@@ -7302,6 +7369,64 @@ public sealed class FlowCoordinator
         // A workflow used as a step runs on what the use fills its inputs with: the values are read in the scope its
         // members run in, and a use inside a forEach reads the item of its own.
         _ = FillUse(instance.OwnScope, declaration, instance);
+    }
+
+    /// <summary>
+    /// Settles, where <paramref name="group"/>, a <c>forEach</c>'s visit, took another's place, which of that one's items
+    /// each of <paramref name="opened"/> - its own, opened and not recorded yet - carries on: one of them, or none, where
+    /// its work item is its own. One that joins it with a piece of a plan update is settled by that piece. Where it cannot
+    /// be told, nothing is settled, so its record says nothing of it, and it is read as one item with all it may be, whose
+    /// changes nobody is known to have made. It is decided as whatever reads the run's records decides it
+    /// (<see cref="FlowItems"/>).
+    /// </summary>
+    private void CarryOnTheItemsBefore(FlowInstance group, IReadOnlyList<Scope> opened)
+    {
+        var earlier = Places().ItemsBefore(group.Id);
+
+        if (earlier == FlowEarlier.None || !earlier.Told)
+        {
+            return;
+        }
+
+        var items = opened.ToDictionary(item => item.Id, StringComparer.Ordinal);
+        var unsettled = opened.Where(item => item.CarriesOn is null).Select(item => new FlowItemStep(item.Id) { Value = item.Item.ToNode }).ToList();
+        var carried = new FlowEarlierItems([.. earlier.Ids.Select(id => ItemStepOf(_instances[id]))])
+            .CarriedBy(unsettled, opened.Select(item => item.CarriesOn?.Id).OfType<string>(), earlier.Alone);
+
+        foreach (var (item, (one, any)) in carried)
+        {
+            items[item].CarriesOn = one is not null ? _instances[one].ScopeOf : any.Count == 0 ? items[item] : null;
+        }
+    }
+
+    /// <summary>Whose place each instance of the run took, as the run stands now.</summary>
+    private FlowPlaces Places() => new(id => _instances.GetValueOrDefault(id) is { Step.IsGroup: true } group ? ItemStepOf(group) : null);
+
+    /// <summary>
+    /// A group's instance as what decides the run's work items reads it. Whether an earlier release's raise ended failed,
+    /// and whether a visit was left or retried, are read from the records alone (<see cref="FlowItemStep.Of"/>): in the
+    /// engine a visit is made with its place said, so neither is asked of an instance it holds.
+    /// </summary>
+    private static FlowItemStep ItemStepOf(FlowInstance group) => new(group.Id)
+    {
+        Value = group.Item.ToNode,
+        PieceOf = group.ScopeOf?.PieceOf,
+        AgainOf = group.ScopeOf?.AgainOf?.Id,
+        CarriesOn = group.ScopeOf?.CarriesOn?.Id,
+        InPlaceOf = group.InPlaceOf,
+        RaisedBy = group.RaisedBy?.Id,
+        RaisedByAttempt = group.RaisedByAttempt == 0 ? null : group.RaisedByAttempt,
+        Began = group.ScopeOf?.Began == true,
+    };
+
+    /// <summary>Says of each item <paramref name="step"/>, which began, is in that a step of it did.</summary>
+    private static void BeginItemsAround(FlowInstance step)
+    {
+        // One that began already says the same of each around it.
+        for (var scope = step.DeclaredScope; scope is { Began: false }; scope = scope.Parent)
+        {
+            scope.Began = true;
+        }
     }
 
     /// <summary>
@@ -8886,11 +9011,15 @@ public sealed class FlowCoordinator
                 continue;
             }
 
-            if (CounterFull(instance, running) is { } counter)
+            if (CounterFull(instance, running, out var left) is { } counter)
             {
                 decisions.Add(new(instance, [], [counter], Ready: true));
                 continue;
             }
+
+            // Every process it may take, decided as it starts and held until it ends: never one more taken as it runs, so
+            // no step that holds some waits for another.
+            instance.Processes = Math.Min(ProcessesAskedBy(instance), left);
 
             running.Add(instance);
             held.AddRange(claims);
@@ -9118,6 +9247,7 @@ public sealed class FlowCoordinator
         var now = _clock.GetUtcNow();
         instance.State = FlowInstanceState.Running;
         instance.StartedAt ??= now;
+        BeginItemsAround(instance);
         instance.AttemptBegan = ++_order;
 
         // The attempt's measure entry is opened as it starts - or, where an answer lets the same attempt go on, a new run
@@ -10138,9 +10268,12 @@ public sealed class FlowCoordinator
     private static string? DuplicateOf(FlowInstance triage)
         => TextOf(triage.Output?["duplicates"]) is { Length: > 0 } of ? of : null;
 
-    /// <summary>What a triage that answered <c>duplicate</c> or <c>unproven</c> leaves in the run's tally: the course, with the issue a duplicate repeats.</summary>
+    /// <summary>
+    /// What a triage that answered <c>duplicate</c> or <c>unproven</c> leaves in the run's tally: the course, with the
+    /// issue a duplicate repeats, and its title and where it is, as every issue there is told.
+    /// </summary>
     private static PreExistingTally SettledTally(FlowInstance triage, string course)
-        => new(triage.Id, course == "duplicate" && DuplicateOf(triage) is { } of ? $"duplicate of {of}" : course, TitleOf(triage), triage);
+        => new(triage.Id, course == "duplicate" && DuplicateOf(triage) is { } of ? $"duplicate of {of}" : course, $"{TitleOf(triage)} ({WhereOf(triage)})", triage);
 
     /// <summary>A value of a step's answer as text; null where it is none, or not text.</summary>
     private static string? TextOf(JsonNode? node)
@@ -12459,6 +12592,7 @@ public sealed class FlowCoordinator
                 current.LeftBy = redirect.Handler.Id;
                 Leave(current, because, making: redirect);
                 WriteStepRecordOf(current);
+                scope.OpenedAgain[declaration.Name] = current.Id;
             }
 
             _ = scope.Instantiated.Remove(declaration.Name);
@@ -12690,6 +12824,7 @@ public sealed class FlowCoordinator
         var instance = Create(scope, declaration, FlowInstanceState.Running, made: visit =>
         {
             visit.RaisedBy = source;
+            visit.RaisedByAttempt = source.Attempt;
             visit.Visit = visits;
             visit.Direction = direction;
 
@@ -14071,24 +14206,47 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
+    /// How many parallel processes <paramref name="instance"/> would take where its limit has room for them: as many as the
+    /// shards it runs its legs' tests in - those a <c>test</c> step says, or those a <c>shard-form</c> step's expression
+    /// yields as the run stands, where it yields a count its runner will take (<see cref="FlowShards.CountOf"/>) - and one
+    /// of every other step.
+    /// </summary>
+    private int ProcessesAskedBy(FlowInstance instance) => instance.Step switch
+    {
+        { Type: "test", Shards: > 1 and var shards } => shards,
+        { Type: WorkflowStepTypes.ShardForm, ShardsYielded: { } yields } => FlowShards.CountOf(Evaluate(yields, instance.DeclaredScope!, out _, reader: instance)) ?? 1,
+        _ => 1,
+    };
+
+    /// <summary>
     /// The limit of the run that leaves no room for <paramref name="instance"/> beside <paramref name="running"/>, as its
     /// record names it - reasoning agents, parallel processes, open agents - or null where every limit it counts against
     /// leaves room: all-or-nothing, so a step short of one of its resources starts with none of them. Each limit is a
     /// pool of its own, by the rule every key of a use that governs itself follows (<see cref="FlowUse.Governing"/>): a
     /// step counts against the pool of the nearest use around it that declares that limit, across every instance of the
     /// use, and against the run's own where none does - so a use that declares no limit of a kind takes the run's pool of
-    /// it, never a fresh one beside it.
+    /// it, never a fresh one beside it. A step counts for as many parallel processes as it took as it started
+    /// (<see cref="FlowInstance.Processes"/>), and for one of every other limit.
     /// </summary>
-    private string? CounterFull(FlowInstance instance, IReadOnlyList<FlowInstance> running)
+    /// <param name="instance">The step.</param>
+    /// <param name="running">The steps that run, and those let start before it.</param>
+    /// <param name="left">How much of the limit it counts against is left, where it counts against one.</param>
+    private string? CounterFull(FlowInstance instance, IReadOnlyList<FlowInstance> running, out int left)
     {
-        return instance.Step.Type switch
+        var room = int.MaxValue;
+        var full = instance.Step.Type switch
         {
             "reason" when Full(FlowUseKey.MaxReasoningAgents, step => step.Step.Type == "reason", Limit().MaxReasoningAgents, own => own.MaxReasoningAgents) => FlowWaits.ReasoningAgents,
-            "build" or "test" or "run" or "check-mutations"
-                when Full(FlowUseKey.MaxParallelProcesses, step => step.Step.Type is "build" or "test" or "run" or "check-mutations", Limit().MaxParallelProcesses, own => own.MaxParallelProcesses) => FlowWaits.ParallelProcesses,
+            { } type when RunsLegs(type)
+                && Full(FlowUseKey.MaxParallelProcesses, step => RunsLegs(step.Step.Type), Limit().MaxParallelProcesses, own => own.MaxParallelProcesses) => FlowWaits.ParallelProcesses,
             "create-agent" when Full(FlowUseKey.MaxOpenAgents, step => step.Step.Type == "create-agent", Limit().MaxOpenAgents, own => own.MaxOpenAgents, open: true) => FlowWaits.OpenAgents,
             _ => null,
         };
+
+        left = room;
+        return full;
+
+        static bool RunsLegs(string? type) => type is not null && WorkflowStepTypes.LegSteps.Contains(type);
 
         // Whether the pool the step counts against for the key is full: the steps of that pool running, and - for open
         // agents - the agents the pool's steps hold open, against the governing use's limit or the run's.
@@ -14096,10 +14254,14 @@ public sealed class FlowCoordinator
         {
             var governing = GoverningOf(instance, key);
             var pool = governing?.Path;
-            var taken = running.Count(other => counts(other) && string.Equals(GoverningOf(other, key)?.Path, pool, StringComparison.Ordinal))
+            var taken = running
+                    .Where(other => counts(other) && string.Equals(GoverningOf(other, key)?.Path, pool, StringComparison.Ordinal))
+                    .Sum(other => key == FlowUseKey.MaxParallelProcesses ? other.Processes : 1)
                 + (open ? _agentsOpen.Values.Count(held => string.Equals(GoverningOf(held, key)?.Path, pool, StringComparison.Ordinal)) : 0);
 
-            return taken >= (governing is null ? runs : declared(governing.Own)!.Value);
+            room = (governing is null ? runs : declared(governing.Own)!.Value) - taken;
+
+            return room <= 0;
         }
     }
 
@@ -14699,10 +14861,37 @@ public sealed class FlowCoordinator
         }
 
         made?.Invoke(instance);
+
+        if (member && memberId is null && declaration.IsGroup && visit > 1)
+        {
+            instance.InPlaceOf = instance.RaisedBy is not null ? PlaceTakenByRaised(instance)
+                : scope.OpenedAgain.Remove(name, out var place) ? place
+                : instance.Id;
+        }
+
         Record(FlowChangeKind.Step, instance, to: state, attempt: instance.Attempt);
 
         return instance;
     }
+
+    /// <summary>
+    /// The visit whose place <paramref name="raised"/>, a new visit of a handler's or a recovery's group, takes: the newest
+    /// before it the same ending raised, made again once it failed (<see cref="RaiseAgain"/>, <see cref="Retry"/>). Itself
+    /// where there is none; null where the record of one that failed does not say which ending raised it. The attempt of
+    /// its source is not compared: every raise is recorded beside the attempt whose ending raised it - a failure a raise
+    /// answered never runs again as a new attempt - so two visits one source instance raised answer one attempt, and an
+    /// earlier release that named none is read from that source's one record (<see cref="FlowInstance.AttemptRaisedFor"/>).
+    /// </summary>
+    private string? PlaceTakenByRaised(FlowInstance raised)
+        => _created.LastOrDefault(visit => visit != raised
+                && visit.Step.Name == raised.Step.Name
+                && ReferenceEquals(visit.DeclaredScope, raised.DeclaredScope)
+                && ReferenceEquals(visit.RaisedBy, raised.RaisedBy)) switch
+        {
+            null => raised.Id,
+            { RaisedByAttempt: 0, State: FlowInstanceState.Failed } => null,
+            var before => before.Id,
+        };
 
     /// <summary>Draws <paramref name="declaration"/> in <paramref name="scope"/> NotRun, its first record saying why and of which kind.</summary>
     private void CreateNotRun(Scope scope, WorkflowStep declaration, FlowNotRunCause cause, string because)
@@ -15449,8 +15638,9 @@ public sealed class FlowCoordinator
         // What the run's class-closure checks and routings say of its items' classes, gathered by their one owner: each
         // item's record as its newest check judged it - whole for the self-audit's instance-closure lens, and each
         // class's claim alone - the hotspots those checks named, the classes its reviews reopened, and each item's counts.
+        var items = FlowItems.Among([.. _created.Where(instance => instance.Step.IsGroup).Select(ItemStepOf)]);
         IReadOnlyList<FlowClosureRecords.Step> closing = [.. _created.Select(instance
-            => new FlowClosureRecords.Step(instance.Id, instance.Step.IsGroup ? null : instance.Step.Type, instance.State == FlowInstanceState.Done, instance.Output))];
+            => new FlowClosureRecords.Step(instance.Id, items.KnownItemOf(instance.Id), instance.Step.IsGroup ? null : instance.Step.Type, instance.State == FlowInstanceState.Done, instance.Output))];
         var records = FlowClosureRecords.RecordsOf(closing);
         var closure = records.Select(record => new JsonArray([.. record.Record.Select(entry => (JsonNode?)entry.DeepClone())]).ToJsonString(DssHarness.Core.Agents.AgentEnvelope.Written)).ToList();
         var claims = records.SelectMany(record => record.Record).Select(entry => $"'{TextOf(entry["class"])}': {TextOf(entry["claim"])}").ToList();
@@ -15658,10 +15848,14 @@ public sealed class FlowCoordinator
     /// <param name="scope">The item scope of the work-item group the piece carries out.</param>
     private string BeforeOf(Scope scope)
     {
+        // What it visits again, or the instance whose work item it carries on - none where it is its own, whatever is named
+        // alike. Only where that cannot be told, as in a record of a release that kept neither, is the newest named alike
+        // taken for it: the account names the instance it is of, and no more than this account goes by it.
         var before = scope.AgainOf
-            ?? _scopes.LastOrDefault(other => !ReferenceEquals(other, scope)
-                && string.Equals(ItemNameOf(other), ItemNameOf(scope), StringComparison.Ordinal)
-                && other.GroupPath == scope.GroupPath);
+            ?? (scope.CarriesOn is { } from ? (ReferenceEquals(from, scope) ? null : from)
+                : FlowWorkItems.KeyOf(scope.GroupPath, ItemNameOf(scope)) is { } item
+                    ? _scopes.LastOrDefault(other => !ReferenceEquals(other, scope) && FlowWorkItems.KeyOf(other.GroupPath, ItemNameOf(other)) == item)
+                    : null);
         var again = scope.AgainOf is not null;
         scope = before ?? scope;
 
@@ -16222,7 +16416,7 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>What an expression a step reads where it starts yields, as its runner is handed it.</summary>
-    private enum StartRead
+    internal enum StartRead
     {
         /// <summary>The value as it reads.</summary>
         Value,
@@ -16235,16 +16429,25 @@ public sealed class FlowCoordinator
     /// Each expression <paramref name="step"/> reads where it starts, under the key its runner reads it by: whether it may
     /// read nothing (which reads as none), and what it yields - a list of names is read as one, so the runner is handed
     /// names. The one table of them, read where the step starts (<see cref="ReadAtStart"/>) and where a reason step whose
-    /// answer it judges starts (<see cref="AnswerChecksOf"/>).
+    /// answer it judges starts (<see cref="AnswerChecksOf"/>). Each key is one its type declares read so - a value under
+    /// <see cref="DssHarness.Core.Configuration.KeyReading.Expression"/>, names under
+    /// <see cref="DssHarness.Core.Configuration.KeyReading.ListOrExpression"/> - which the file's reader
+    /// reads it by (<see cref="WorkflowStepTypes.ExpressionKeys"/>).
     /// </summary>
     /// <param name="step">The step's declaration.</param>
-    private static IEnumerable<(string Key, string? Expression, bool MayReadNothing, StartRead Yields)> StartReadsOf(WorkflowStep step)
+    internal static IEnumerable<(string Key, string? Expression, bool MayReadNothing, StartRead Yields)> StartReadsOf(WorkflowStep step)
         => step.Type switch
         {
             "validate-plan" => [("items", step.Items, false, StartRead.Value), ("scope", step.Scope, true, StartRead.Value)],
             "reason" => [("writes", step.Writes?.Expression, false, StartRead.Names)],
             "anchor-balance" => [("rows", step.Rows?.Expression, true, StartRead.Names)],
             "check-mutations" => [("arms", step.Arms?.Expression, true, StartRead.Names)],
+            WorkflowStepTypes.ShardForm =>
+            [
+                (ShardFormStepRunner.LegKey, step.Leg, false, StartRead.Value),
+                (ShardSplit.ShardsKey, step.ShardsYielded, false, StartRead.Value),
+                (ShardFormStepRunner.FormKey, step.Form, false, StartRead.Value),
+            ],
             "anchor-citations" => [("paths", step.AnchorPaths?.Expression, true, StartRead.Names)],
             "class-closure" => [("classes", step.Classes, false, StartRead.Value), ("record", step.Record, true, StartRead.Value), ("arms", step.Arms?.Expression, true, StartRead.Names)],
             "route-findings" => [("findings", step.Findings, false, StartRead.Value), ("classes", step.Classes, false, StartRead.Value), ("record", step.Record, true, StartRead.Value)],
@@ -16362,7 +16565,8 @@ public sealed class FlowCoordinator
             // opened; else the round the run reached, where it has one - and the names of the work items the plan had,
             // which a piece that changes or withdraws one names, those of that list among them; the names every instance
             // of the work-item group carries, over every round, which no work item a round builds or an added piece
-            // makes may take, for the run knows a work item by its name alone; the names of the work items an opened round
+            // makes may take, for a piece finds its work item by name and the item's tests are kept under it - its name
+            // never says which item an instance carries (FlowItems); the names of the work items an opened round
             // holds that nothing owed is to build again, which the rules that read the main tree as it now is pass over;
             // and, where this check opens the round, the items updates owe it, which join its own as one list, and whether
             // the round carries them alone.
@@ -16439,7 +16643,7 @@ public sealed class FlowCoordinator
     /// The checks that will read the answer of the reason step <paramref name="instance"/> and judge it, for its agent to be
     /// handed what they find in its own conversation (<see cref="FlowStepRun.AnswerChecks"/>): each step declared beside it
     /// of a type that judges an answer (<see cref="WorkflowStepTypes.StepType.JudgesAnswer"/>) - a plan check, a class
-    /// closure - whose judged key reads its output: by its own name, through <c>latest</c> as the newest output of work it
+    /// closure, a shard form - whose judged key reads its output: by its own name, through <c>latest</c> as the newest output of work it
     /// goes on with (<see cref="ResumeChain.PathsOf"/>), or through <c>previous</c> in the iteration after. Each is run as
     /// the engine would hand it the run as it stands now, save what it reads of the answer: every key it reads where it
     /// starts (<see cref="StartReadsOf"/>) that reads this answer is filled from the answer's output, and every other is read
@@ -16870,7 +17074,7 @@ public sealed class FlowCoordinator
     private (int MaxReasoningAgents, int MaxParallelProcesses, int MaxOpenAgents, int MaxInstances) Limit()
         => (
             _definition.MaxReasoningAgents ?? 2,
-            _definition.MaxParallelProcesses ?? 1,
+            _definition.MaxParallelProcesses ?? WorkflowDefinition.DefaultParallelProcesses,
             _definition.MaxOpenAgents ?? _definition.MaxReasoningAgents ?? 2,
             _definition.MaxInstances ?? WorkflowDefinition.DefaultMaxInstances);
 
@@ -17256,7 +17460,9 @@ public sealed class FlowCoordinator
             instance.RecoveryThread,
             instance.RaisedByAttempt == 0 ? null : instance.RaisedByAttempt,
             instance.Reruns is { } reruns ? [.. reruns] : null,
-            instance.Retried ? true : null);
+            instance.Retried ? true : null,
+            instance.ScopeOf?.CarriesOn?.Id,
+            instance.InPlaceOf);
     }
 
     /// <summary>
@@ -17525,6 +17731,7 @@ public sealed class FlowCoordinator
             Path: instance.Path)
         {
             GoesOnWith = GoesOnWithOf(instance),
+            Processes = instance.Processes,
         };
 
     /// <summary>
@@ -17904,8 +18111,17 @@ public sealed class FlowCoordinator
                     // its next visit is not drawn yet - a stop or a crash came first: the schedule draws it, as it would
                     // have had the session gone on - the redirect itself may be gone from the run's records, which it
                     // leaves once every visit it resets says so.
-                    _ = scope.Members.Remove(name);
+                    _ = scope.Members.Remove(name, out var before);
                     _ = scope.Instantiated.Remove(name);
+                    scope.OpenedAgain[name] = before!.Id;
+                }
+            }
+
+            foreach (var record in resume.File.Steps.Where(record => record.CarriesOn is not null))
+            {
+                if (_instances.GetValueOrDefault(record.Instance)?.ScopeOf is { } carrying)
+                {
+                    carrying.CarriesOn = _instances.GetValueOrDefault(record.CarriesOn!)?.ScopeOf;
                 }
             }
 
@@ -18349,6 +18565,12 @@ public sealed class FlowCoordinator
             instance.Output = record.Output?.DeepClone();
             instance.Graph = record.Graph?.DeepClone();
             instance.StartedAt = record.StartedAt;
+
+            if (instance.StartedAt is not null)
+            {
+                BeginItemsAround(instance);
+            }
+
             instance.FinishedAt = record.FinishedAt;
             instance.AttemptBegan = record.AttemptBegan ?? 0;
             instance.EndedIn = record.EndedIn ?? 0;
@@ -18365,6 +18587,7 @@ public sealed class FlowCoordinator
             instance.LeftBy = record.LeftBy;
             instance.RaisedByRecord = record.RaisedBy;
             instance.RaisedByAttempt = record.RaisedByAttempt ?? 0;
+            instance.InPlaceOf = record.InPlaceOf;
             instance.Reruns = record.Reruns is { } reruns ? [.. reruns] : null;
             instance.Retried = record.Retried == true;
             instance.RaisedByUpdate = record.RaisedByUpdate;
@@ -18725,6 +18948,23 @@ internal sealed class Scope(
 
     /// <summary>The scope this one visits again, where a piece of a plan update ended it to have its work done again; null otherwise.</summary>
     internal Scope? AgainOf;
+
+    /// <summary>
+    /// Whose work item this item scope's is (<see cref="FlowStepRecord.CarriesOn"/>): that of the item it carries on of the
+    /// visit whose place its own visit took, or of the scope it visits again (<see cref="AgainOf"/>) or a redo or an undo
+    /// started from, or its own. Null where nothing settled it, and where that cannot be told.
+    /// </summary>
+    internal Scope? CarriesOn;
+
+    /// <summary>Whether a step in this scope began, at any depth, in any visit of it.</summary>
+    internal bool Began;
+
+    /// <summary>
+    /// For each group taken out of the scope's drawn steps to be opened again, whole: the visit whose place its next visit
+    /// takes (<see cref="FlowStepRecord.InPlaceOf"/>); null where the record of one drawn again under its own id does not
+    /// say. Taken as that visit is made; one made with none here takes no place.
+    /// </summary>
+    internal Dictionary<string, string?> OpenedAgain { get; } = new(StringComparer.Ordinal);
 
     /// <summary>The instance this scope is: a block's own, or one item's or one iteration's; null at the top and before a loop's scope instance is made.</summary>
     public FlowInstance? GroupInstance { get; set; }

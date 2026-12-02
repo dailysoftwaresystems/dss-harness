@@ -1,4 +1,5 @@
-using DssHarness.Core.Walks;
+using System.Text;
+using DssHarness.Core.Execution;
 
 namespace DssHarness.Core.FileSystem;
 
@@ -14,9 +15,10 @@ namespace DssHarness.Core.FileSystem;
 public static class LinkPaths
 {
     /// <summary>
-    /// <paramref name="path"/> as an absolute path with every symbolic link and junction along it followed, the form git
-    /// reports paths in: the one resolution, which <see cref="IFileSystem.ResolveLinks"/> and every static caller share.
-    /// The part of the path that does not exist is kept as spelled.
+    /// <paramref name="path"/> as an absolute path with every symbolic link and junction along it followed as the system
+    /// follows each, the form git reports paths in: the one resolution (<see cref="LinkWalk"/>), which
+    /// <see cref="IFileSystem.ResolveLinks"/> and every static caller share. The part of the path that does not exist is
+    /// kept as spelled.
     /// </summary>
     /// <remarks>
     /// No count of links ends it: a chain of links however long is followed to its end, each link once, and the walk ends
@@ -24,78 +26,87 @@ public static class LinkPaths
     /// Where the system itself is asked to follow the path, its own bound on a chain of links is its fact, met there.
     /// </remarks>
     /// <param name="path">The path.</param>
-    /// <exception cref="IOException">A link could not be read, or the links along the path lead back to one of themselves.</exception>
-    public static string Resolve(string path) => new Resolution(path).Of(Path.GetFullPath(path)).Run();
+    /// <exception cref="IOException">
+    /// A link could not be read, or leads to no place that can be followed, or the links along the path lead back to one of
+    /// themselves.
+    /// </exception>
+    public static string Resolve(string path) => new LinkWalk(new Dictionary<string, LinkWalk.Place>(StringComparer.Ordinal)).To(path).Path;
+
+    /// <summary>What the link at <paramref name="path"/> says it leads to: the one reader of it. Null where no link is there.</summary>
+    /// <remarks>
+    /// Read exactly as the system follows it: on Windows as the characters it keeps, and on Linux and macOS as its bytes. What
+    /// those cannot spell as a name - bytes that form no UTF-8, which Linux keeps - leads to no place: read as the runtime
+    /// reads them, each such byte as U+FFFD, they spell a name the system does not follow, and nothing there would be told
+    /// of what it does follow.
+    /// </remarks>
+    /// <param name="path">A whole path, with no link on the way to what is at it.</param>
+    /// <exception cref="PathTooLongException">
+    /// It is longer than the system looks up at once, though what is there can still be reached by a shorter path, through
+    /// a link.
+    /// </exception>
+    /// <exception cref="IOException">The link could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">
+    /// This process may not look there, though the system may still follow a link that is, as Windows does.
+    /// </exception>
+    internal static LinkTarget? TargetOf(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return WindowsLinks.TargetOf(path);
+        }
+
+        // None is said where the system would not look it up, too.
+        if (UnixFiles.LinkBytesOf(path) is not { } said)
+        {
+            return UnixFiles.IsTooLong(path)
+                ? throw new PathTooLongException($"'{path}' is longer than the system looks up at once, so whether a link is there cannot be told.")
+                : null;
+        }
+
+        return TargetFrom(said);
+    }
 
     /// <summary>
-    /// One resolution of a path (<see cref="Resolve"/>): realpath's walk, each directory along the path read in turn and a
-    /// link replaced by where it leads, worked out once a link and kept, so a link a path meets again - through another link
-    /// that leads through it - is never followed twice. A link met while where it leads is still being worked out leads
-    /// back to itself: the cycle the walk ends at. The walk of a link's target runs on a stack of its own
-    /// (<see cref="Frame{T}"/>), so a chain of links nesting however deep never reaches past the thread's.
+    /// What a link on Linux or macOS that says <paramref name="said"/>, byte for byte, leads to: the one reading of those
+    /// bytes, whichever way they were read (<see cref="TargetOf"/>, <see cref="IHeldNative.LinkAt"/>). Bytes that form no
+    /// UTF-8 lead to no place, and so does a link that says nothing.
     /// </summary>
-    /// <param name="asked">The path asked about, as given, which a cycle is told by.</param>
-    private sealed class Resolution(string asked)
+    /// <param name="said">What the link says.</param>
+    internal static LinkTarget TargetFrom(byte[] said)
     {
-        private readonly string _asked = asked;
-
-        /// <summary>Where each link met leads, by the path it stands at.</summary>
-        private readonly Dictionary<string, string> _reached = new(StringComparer.Ordinal);
-
-        /// <summary>The links whose targets are being worked out, by the path each stands at.</summary>
-        private readonly HashSet<string> _following = new(StringComparer.Ordinal);
-
-        /// <summary>Where the absolute, normalized <paramref name="full"/> leads.</summary>
-        public Frame<string> Of(string full) => new(self => Walking(self, full));
-
-        private IEnumerable<Frame> Walking(Frame<string> self, string full)
+        if (!Utf8Text.TryDecode(said, out var target, out _))
         {
-            var root = Path.GetPathRoot(full) ?? string.Empty;
-            var segments = full[root.Length..].Split(
-                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
-                StringSplitOptions.RemoveEmptyEntries);
-            var resolved = root;
-
-            for (var index = 0; index < segments.Length; index++)
-            {
-                var next = Path.Combine(resolved, segments[index]);
-                var directory = new DirectoryInfo(next);
-
-                if (directory.LinkTarget is { } target)
-                {
-                    if (!_reached.TryGetValue(next, out var reached))
-                    {
-                        if (!_following.Add(next))
-                        {
-                            throw new IOException($"The links along '{_asked}' lead back to '{next}', which is still being followed: they form a cycle.");
-                        }
-
-                        // A target is read as the system reads one: below the directory the link stands in, its own
-                        // '..' taken there, and every link along it followed in turn.
-                        var leads = Of(Path.GetFullPath(Path.Combine(resolved, target)));
-                        yield return leads;
-                        reached = leads.Result;
-                        _following.Remove(next);
-                        _reached.Add(next, reached);
-                    }
-
-                    resolved = reached;
-                }
-                else if (!directory.Exists)
-                {
-                    // Nothing below a directory that does not exist can be a link.
-                    self.Give(Path.TrimEndingDirectorySeparator(Path.Combine([next, .. segments[(index + 1)..]])));
-                    yield break;
-                }
-                else
-                {
-                    resolved = next;
-                }
-            }
-
-            self.Give(Path.TrimEndingDirectorySeparator(resolved));
+            return new LinkTarget(Encoding.UTF8.GetString(said), LinkTargetKind.NoPlace);
         }
+
+        return new LinkTarget(target, target.Length == 0 ? LinkTargetKind.NoPlace : Path.IsPathRooted(target) ? LinkTargetKind.Whole : LinkTargetKind.Relative);
     }
+
+    /// <summary>
+    /// Where the symbolic link at <paramref name="path"/> leads, as git stores it (<see cref="StoredTarget"/>), read by the one
+    /// reader (<see cref="TargetOf"/>): null where no symbolic link is there - nothing, a file, a directory, or a junction
+    /// (<see cref="LinkTarget.Junction"/>), which no commit holds.
+    /// </summary>
+    /// <param name="path">The path to look at, made whole by what it says alone (<see cref="SpeltPath.ByName"/>).</param>
+    /// <exception cref="PathTooLongException">It is longer than the system looks up at once, so whether a link is there cannot be told.</exception>
+    /// <exception cref="IOException">The link could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not look there.</exception>
+    internal static string? StoredTargetOf(string path)
+        => StoredTarget(TargetOf(SpeltPath.ByName(path)));
+
+    /// <summary>
+    /// Where the symbolic link <paramref name="link"/> leads, as git stores it: the target as the link names it, on Windows with
+    /// forward slashes, whichever way it was read (<see cref="TargetOf"/>, <see cref="IHeldNative.LinkAt"/>). Null where there is
+    /// no link, or it is a junction (<see cref="LinkTarget.Junction"/>), which no commit holds.
+    /// </summary>
+    /// <param name="link">What the link says it leads to; null where there is none.</param>
+    internal static string? StoredTarget(LinkTarget? link)
+        => link is not { Junction: false } ? null
+            : OperatingSystem.IsWindows() ? link.Path.Replace('\\', '/') : link.Path;
+
+    /// <summary>Whether a link is at <paramref name="path"/>: one that cannot be read is one.</summary>
+    /// <param name="path">The path.</param>
+    internal static bool IsLinkAt(string path) => OperatingSystem.IsWindows() ? WindowsLinks.IsLink(Path.GetFullPath(path)) : new FileInfo(path).LinkTarget is not null;
 
     /// <summary>
     /// Whether <paramref name="path"/> reaches somewhere other than itself, so that reading or

@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
@@ -1087,6 +1088,187 @@ public sealed class FlowCoordinatorTests
         Assert.Equal(["fix#1.review", "fix#1.revise", "fix#1.again", "fix#1.review+2"], runner.Started);
         Assert.Equal(FlowInstanceState.Done, coordinator.Instances["fix"].State);
         Assert.DoesNotContain("fix#2", coordinator.Instances.Keys);
+    }
+
+    /// <summary>
+    /// A test step in shards counts for as many of the run's parallel processes as it took as it started - as many as were
+    /// left, up to its shards - until it ends: what starts beside it never takes the run past its limit, and it takes none
+    /// that others free. Every other step counts for one, and so does a test step that is not split. Each works in a tree
+    /// of its own, so nothing but the limit holds it.
+    /// </summary>
+    [Fact]
+    public async Task ATestStepInShards_CountsForTheProcessesItTookAsItStarted()
+    {
+        var definition = Parse("""
+            name: flow
+            maxParallelProcesses: 5
+            maxOpenAgents: 5
+            steps:
+              - name: a
+                type: create-agent
+                agent: a
+              - name: b
+                type: create-agent
+                agent: b
+              - name: c
+                type: create-agent
+                agent: c
+              - name: d
+                type: create-agent
+                agent: d
+              - name: e
+                type: create-agent
+                agent: e
+              - name: first
+                type: test
+                in: a
+                dependsOn: [a, b, c, d, e]
+                shards: 4
+              - name: second
+                type: test
+                in: b
+                dependsOn: [a, b, c, d, e]
+                shards: 4
+              - name: third
+                type: build
+                in: c
+                dependsOn: [a, b, c, d, e]
+              - name: fourth
+                type: test
+                in: d
+                dependsOn: [a, b, c, d, e]
+                shards: 8
+              - name: fifth
+                type: test
+                in: e
+                dependsOn: [a, b, c, d, e]
+            """);
+        var token = TestContext.Current.CancellationToken;
+        var runner = new FakeRunner();
+        var held = new[] { "first", "second", "third", "fourth" }.ToDictionary(step => step, step => runner.Hold(step), StringComparer.Ordinal);
+        var records = new Snapshots();
+        Task<FlowSnapshot> Waits(string step) => records.SeenAsync(snapshot => snapshot.Steps.Any(record => record.Instance == step && record.WaitsOn.SequenceEqual([FlowWaits.ParallelProcesses])));
+        var full = Waits("third");
+        var ran = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records).RunAsync(token);
+
+        // Four and one, so the build waits until the four are given back; it then takes one and the next test step three.
+        await Comes(full);
+        Assert.Equal([("first", 4), ("second", 1)], Taken(0));
+
+        var again = Waits("fifth");
+        held["first"].Done();
+        await Comes(runner.StartedAsync("fourth"));
+        await Comes(again);
+        Assert.Equal([("third", 1), ("fourth", 3)], Taken(2));
+
+        held["second"].Done();
+        await Comes(runner.StartedAsync("fifth"));
+        Assert.Equal([("fifth", 1)], Taken(4));
+
+        held["third"].Done();
+        held["fourth"].Done();
+        Assert.Equal(FlowRunStatus.Done, (await ran).Status);
+
+        // A step the limit lets start, or holds, where it should not fails here: nothing else would ever end the wait.
+        Task Comes(Task awaited) => awaited.WaitAsync(TimeSpan.FromMinutes(1), token);
+
+        // What each step that runs legs took, past the first so many to start.
+        IEnumerable<(string, int)> Taken(int past)
+            => runner.Runs.Where(run => run.Step.Type != "create-agent").Skip(past).Select(run => (run.Instance, run.Processes));
+    }
+
+    /// <summary>A run that says nothing of parallel processes lets one run, so its step in shards takes one, as it did before it was split.</summary>
+    [Fact]
+    public async Task ATestStepInShards_TakesTheOneProcessOfARunThatSaysNoMore()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: suite
+                type: test
+                shards: 4
+            """);
+        var runner = new FakeRunner();
+
+        await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, Assert.Single(runner.Runs).Processes);
+    }
+
+    /// <summary>
+    /// A shard-form step counts for as many processes as the shards its expression yields as it starts, and no more than
+    /// were left; one that yields a count its runner refuses counts for one. Its runner is handed what each of its
+    /// expressions yields there.
+    /// </summary>
+    [Fact]
+    public async Task AShardFormStep_CountsForTheShardsItsExpressionYields_AndIsHandedWhatItsKeysYield()
+    {
+        var definition = Parse("""
+            name: flow
+            maxParallelProcesses: 5
+            maxOpenAgents: 3
+            steps:
+              - name: a
+                type: create-agent
+                agent: a
+              - name: b
+                type: create-agent
+                agent: b
+              - name: c
+                type: create-agent
+                agent: c
+              - name: find
+                type: reason
+                dependsOn: [a, b, c]
+                prompt: find.md
+                outputs: find.json
+              - name: keep
+                type: shard-form
+                in: a
+                dependsOn: [find]
+                leg: 'find.leg'
+                shards: 'find.shards'
+                form: 'find.form'
+              - name: more
+                type: shard-form
+                in: b
+                dependsOn: [find]
+                leg: 'find.leg'
+                shards: '4'
+                form: 'find.form'
+              - name: refused
+                type: shard-form
+                in: c
+                dependsOn: [find]
+                leg: 'find.leg'
+                shards: '1'
+                form: 'find.form'
+            """);
+        var token = TestContext.Current.CancellationToken;
+        var runner = new FakeRunner()
+            .On("find", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"leg": "native", "shards": "3", "form": {"list": ["--list"]}}""")));
+        var keep = runner.Hold("keep");
+        var more = runner.Hold("more");
+        var records = new Snapshots();
+        var full = records.SeenAsync(snapshot => snapshot.Steps.Any(record => record.Instance == "refused" && record.WaitsOn.SequenceEqual([FlowWaits.ParallelProcesses])));
+        var ran = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records).RunAsync(token);
+
+        // A step the limit lets start, or holds, where it should not fails here: nothing else would ever end the wait.
+        await full.WaitAsync(TimeSpan.FromMinutes(1), token);
+        keep.Done();
+        more.Done();
+
+        Assert.Equal(FlowRunStatus.Done, (await ran).Status);
+
+        var forms = runner.Runs.Where(run => run.Step.Type == WorkflowStepTypes.ShardForm).ToList();
+
+        Assert.Equal([("keep", 3), ("more", 2), ("refused", 1)], forms.Select(run => (run.Instance, run.Processes)));
+        Assert.Equal(
+            ("native", "3", """{"list":["--list"]}"""),
+            (
+                forms[0].Read![ShardFormStepRunner.LegKey].AsTemplateText(),
+                forms[0].Read![ShardSplit.ShardsKey].AsTemplateText(),
+                forms[0].Read![ShardFormStepRunner.FormKey].ToNode()!.ToJsonString()));
     }
 
     /// <summary>

@@ -26,7 +26,7 @@ namespace DssHarness.Core.Results;
 /// read against the tree in one place (<see cref="ResultDigest.WithInTree(Func{string, string?}, Func{string, string, string?})"/>); its texts are
 /// masked as they are gathered (<see cref="ResultDigest.Gathering.Through"/>).
 /// </summary>
-public static class ResultFiles
+public static partial class ResultFiles
 {
 
     /// <summary>
@@ -48,19 +48,92 @@ public static class ResultFiles
         ArgumentNullException.ThrowIfNull(into);
         ArgumentNullException.ThrowIfNull(parsers);
 
-        using var text = new StreamReader(open(), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        using var text = Opened(open);
+
+        return text.Peek() switch
+        {
+            '<' => Xml(text, () => TextOf(open), into, parsers),
+            '{' => Json(text, open, into),
+            _ => "it is no XML and no JSON",
+        };
+    }
+
+    /// <summary>
+    /// Reads every test the report <paramref name="open"/> opens names - passed, red, skipped or disabled alike - by the
+    /// report's own shape: a TRX, whose definitions say the class and the method each of its results is of; a JUnit
+    /// report; Catch2's own XML; or JSON, jest's and vitest's, Playwright's, or Dart's stream. Each is told as it is read, so
+    /// a file a crash cut short gives what stands before the break.
+    /// </summary>
+    /// <param name="open">Opens the file; opened again where it is JSON, or is no XML that reads.</param>
+    /// <param name="each">Told each test, once for each result it has.</param>
+    /// <returns>Why it names no tests, or where it broke off; <see langword="null"/> where it was read whole.</returns>
+    /// <exception cref="IOException">The file could not be read.</exception>
+    public static string? ReadTests(Func<Stream> open, Action<ReportedTest> each)
+    {
+        ArgumentNullException.ThrowIfNull(open);
+        ArgumentNullException.ThrowIfNull(each);
+
+        using var text = Opened(open);
+
+        return text.Peek() switch
+        {
+            '<' => XmlTests(text, () => TextOf(open), each),
+            '{' => JsonTests(text, open, each),
+            _ => "it is no XML and no JSON, one of which every report of each test is",
+        };
+    }
+
+    /// <summary>The XML reports of each test, by their roots (<see cref="ReadTests"/>).</summary>
+    private static string? XmlTests(TextReader text, Func<TextReader> open, Action<ReportedTest> each)
+    {
+        try
+        {
+            using var reader = JUnitReport.ReaderOf(text);
+
+            switch (JUnitReport.RootOf(reader))
+            {
+                case "TestRun":
+                    TrxTests(reader, each);
+                    return null;
+
+                case "testsuites" or "testsuite":
+                    JUnitReport.CasesOf(reader, @case =>
+                    {
+                        var (_, name, owner) = Named(@case);
+
+                        each(new ReportedTest(name, owner, @case.Time, !@case.Skipped));
+                    });
+
+                    return null;
+
+                case "Catch2TestRun":
+                    Catch2Tests(reader, each);
+                    return null;
+
+                case var root:
+                    return $"its root is '{root}', which names no test results";
+            }
+        }
+        catch (XmlException ex)
+        {
+            return JUnitReport.Unread(ex, open);
+        }
+    }
+
+    /// <summary>The text of the file <paramref name="open"/> opens, its byte order mark read for what it says.</summary>
+    private static StreamReader TextOf(Func<Stream> open) => new(open(), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+
+    /// <summary>The same text, read past the blanks it begins with: what stands first there says which form it is.</summary>
+    private static StreamReader Opened(Func<Stream> open)
+    {
+        var text = TextOf(open);
 
         while (text.Peek() is var next && next >= 0 && char.IsWhiteSpace((char)next))
         {
             text.Read();
         }
 
-        return text.Peek() switch
-        {
-            '<' => Xml(text, () => new StreamReader(open(), Encoding.UTF8, detectEncodingFromByteOrderMarks: true), into, parsers),
-            '{' => Json(text, open, into),
-            _ => "it is no XML and no JSON",
-        };
+        return text;
     }
 
     /// <summary>The XML forms: a TRX by its root, a JUnit report by the mutation arm's reader, which owns that form - each through the one guarded reader.</summary>
@@ -119,6 +192,7 @@ public static class ResultFiles
     private static void JUnitFailures(JUnitCase @case, IReadOnlyList<IResultParser> parsers, ResultDigest.Gathering into)
     {
         var failure = JUnitFailure(@case);
+
         // How the program that printed a case's own output ended is not known: no results file says it.
         var found = @case.Output.Count == 0 ? null : PhaseParsers.FindingsOf(PhaseParsers.Numbered(@case.Output), parsers, _ => { }, () => null);
         List<TestFailure> failures = [.. (found?.Failures ?? []).Select(printed => printed with { Log = null })];
@@ -157,24 +231,38 @@ public static class ResultFiles
     }
 
     /// <summary>
-    /// A JUnit case that failed, as a failure: its name split at its class, what it said, where, and how long. A case
-    /// whose class is its own name - CTest names each test so, a name that holds a dot as much as one that does not - is
-    /// named once, with no class: the report's reader keeps the case's id as an arm declares it (<c>classname.name</c>),
-    /// and the digest names the test as the person who wrote it does.
+    /// How a JUnit case is named: whole, and split at its class. A case whose class is its own name - CTest names each test
+    /// so, a name that holds a dot as much as one that does not - is named once, with no class: the report's reader keeps
+    /// the case's id as an arm declares it (<c>classname.name</c>), and the test is named as the person who wrote it does.
     /// </summary>
-    private static TestFailure JUnitFailure(JUnitCase @case)
+    private static (string Named, string Name, string? Class) Named(JUnitCase @case)
     {
         var id = @case.Id;
         var half = (id.Length - 1) / 2;
-        var once = half > 0 && id.Length % 2 == 1 && id[half] == '.' && id.AsSpan(0, half).SequenceEqual(id.AsSpan(half + 1));
-        var named = once ? id[..half] : id;
-        var split = once ? -1 : named.LastIndexOf('.');
+
+        if (half > 0 && id.Length % 2 == 1 && id[half] == '.' && id.AsSpan(0, half).SequenceEqual(id.AsSpan(half + 1)))
+        {
+            return (id[..half], id[..half], null);
+        }
+
+        var split = id.LastIndexOf('.');
+
+        return split > 0 ? (id, id[(split + 1)..], id[..split]) : (id, id, null);
+    }
+
+    /// <summary>
+    /// A JUnit case that failed, as a failure: how it is named (<see cref="Named"/>), what it said, where, and how long. One
+    /// with neither a class nor a name written twice has its id alone.
+    /// </summary>
+    private static TestFailure JUnitFailure(JUnitCase @case)
+    {
+        var (named, name, owner) = Named(@case);
 
         return new TestFailure(
             "junit",
             named,
-            Name: once ? named : split > 0 ? named[(split + 1)..] : null,
-            Class: split > 0 ? named[..split] : null,
+            Name: owner is not null || named != @case.Id ? name : null,
+            Class: owner,
             Message: ParsedText.Message(@case.Message),
             File: @case.File,
             Line: @case.Line,
@@ -191,22 +279,69 @@ public static class ResultFiles
     /// run - <c>NotExecuted</c>, a skip - is no failure.
     /// </summary>
     private static void Trx(XmlReader reader, ResultDigest.Gathering into)
-    {
-        while (!reader.EOF)
+        => JUnitReport.ElementsOf(reader, () => reader.LocalName == "UnitTestResult", result =>
         {
-            if (reader.NodeType == XmlNodeType.Element && reader.LocalName == "UnitTestResult")
+            foreach (var failure in TrxFailures(result))
             {
-                foreach (var failure in TrxFailures((XElement)XNode.ReadFrom(reader)))
-                {
-                    into.Add(failure);
-                }
+                into.Add(failure);
             }
-            else
+        });
+
+    /// <summary>
+    /// Every result of a TRX, named by the class and the method its test's definition says. The definitions stand after the
+    /// results, and a result's own name is only how the test is shown - a name of its own, a theory's row - so each is held
+    /// by its test's id until its definition is met; one whose definition never is, in a file cut short, is told by the
+    /// name it is shown by. One not run is <c>NotExecuted</c> - skipped - or <c>NotRunnable</c>, as Microsoft.Testing.Platform
+    /// writes one left for a run that asks for it.
+    /// </summary>
+    private static void TrxTests(XmlReader reader, Action<ReportedTest> each)
+    {
+        var waiting = new Dictionary<string, List<ReportedTest>>(StringComparer.Ordinal);
+
+        try
+        {
+            JUnitReport.ElementsOf(reader, () => reader.LocalName is "UnitTestResult" or "UnitTest", element =>
             {
-                reader.Read();
+                if (element.Name.LocalName == "UnitTestResult")
+                {
+                    var id = (string?)element.Attribute("testId") ?? string.Empty;
+
+                    if (!waiting.TryGetValue(id, out var results))
+                    {
+                        waiting[id] = results = [];
+                    }
+
+                    results.Add(new ReportedTest(
+                        (string?)element.Attribute("testName") ?? string.Empty,
+                        null,
+                        SecondsOf(element),
+                        (string?)element.Attribute("outcome") is not ("NotExecuted" or "NotRunnable")));
+                }
+                else if (element.Elements().FirstOrDefault(child => child.Name.LocalName == "TestMethod") is { } method
+                    && (string?)method.Attribute("name") is { Length: > 0 } name
+                    && waiting.Remove((string?)element.Attribute("id") ?? string.Empty, out var defined))
+                {
+                    foreach (var result in defined)
+                    {
+                        each(result with { Name = name, Class = (string?)method.Attribute("className") });
+                    }
+                }
+            });
+        }
+        finally
+        {
+            foreach (var result in waiting.Values.SelectMany(results => results))
+            {
+                each(result);
             }
         }
     }
+
+    /// <summary>How long a TRX's result says it took; null where it says nothing that is a time.</summary>
+    private static double? SecondsOf(XElement result)
+        => TimeSpan.TryParse((string?)result.Attribute("duration"), CultureInfo.InvariantCulture, out var took) && took >= TimeSpan.Zero
+            ? took.TotalSeconds
+            : null;
 
     /// <summary>One TRX result's failures: its own where it holds no rows, else each row's.</summary>
     private static IEnumerable<TestFailure> TrxFailures(XElement result)
@@ -254,7 +389,7 @@ public static class ResultFiles
             Message: ParsedText.Message(said),
             Exception: thrown,
             Stack: thrown is null && stack is not null ? StackForms.DotNetFramesOf(LineEnds.Lines(stack)) : [],
-            Duration: TimeSpan.TryParse((string?)result.Attribute("duration"), CultureInfo.InvariantCulture, out var took) && took >= TimeSpan.Zero ? took.TotalSeconds : null,
+            Duration: SecondsOf(result),
             Outcome: outcome);
     }
 
@@ -484,7 +619,7 @@ public static class ResultFiles
     /// says failed - and every line that is no event said by count and the first of them, never thrown over: a stream a stop
     /// cut short gives every failure before its torn line.
     /// </summary>
-    private static class DartStream
+    private static partial class DartStream
     {
         /// <summary>
         /// Reads the stream from its <paramref name="first"/> event on through <paramref name="text"/>: every test that did
@@ -498,40 +633,14 @@ public static class ResultFiles
             var errors = new Dictionary<int, (string Error, string? Stack, bool Failure)>();
             var ended = new Dictionary<int, string>();
             var failed = new List<int>();
-            var unread = 0;
-            var number = 1;
-            int? firstUnread = null;
-
-            Read(first, 1);
-
-            while (text.ReadLine() is { } line)
-            {
-                number++;
-
-                if (line.Trim().Length > 0)
-                {
-                    Read(Line(line) as JsonObject, number);
-                }
-            }
+            var unread = EventsOf(first, text, Event);
 
             foreach (var id in failed)
             {
                 into.Add(Failure(tests[id], ended[id], errors.GetValueOrDefault(id)));
             }
 
-            return unread == 0
-                ? null
-                : $"{unread.ToString(CultureInfo.InvariantCulture)} of its lines {(unread == 1 ? "is" : "are")} no event of the stream, the first line {firstUnread!.Value.ToString(CultureInfo.InvariantCulture)}";
-
-            // A line that is no event, or an event whose test it cannot name, is counted and the first said.
-            void Read(JsonObject? held, int at)
-            {
-                if (held is null || !Event(held))
-                {
-                    unread++;
-                    firstUnread ??= at;
-                }
-            }
+            return unread;
 
             bool Event(JsonObject held)
             {
@@ -587,6 +696,43 @@ public static class ResultFiles
 
                     default:
                         return true;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Gives <paramref name="take"/> each event of the stream, from its <paramref name="first"/> on through
+        /// <paramref name="text"/>, and answers what could not be read of it: a line that is no event, or an event it does
+        /// not take, is counted and the first said.
+        /// </summary>
+        private static string? EventsOf(JsonObject first, TextReader text, Func<JsonObject, bool> take)
+        {
+            var unread = 0;
+            var number = 1;
+            int? firstUnread = null;
+
+            Take(first);
+
+            while (text.ReadLine() is { } line)
+            {
+                number++;
+
+                if (line.Trim().Length > 0)
+                {
+                    Take(Line(line) as JsonObject);
+                }
+            }
+
+            return unread == 0
+                ? null
+                : $"{unread.ToString(CultureInfo.InvariantCulture)} of its lines {(unread == 1 ? "is" : "are")} no event of the stream, the first line {firstUnread!.Value.ToString(CultureInfo.InvariantCulture)}";
+
+            void Take(JsonObject? held)
+            {
+                if (held is null || !take(held))
+                {
+                    unread++;
+                    firstUnread ??= number;
                 }
             }
         }

@@ -50,6 +50,8 @@ namespace DssHarness.Core.Orchestration;
 /// questions.json              every question the run raised and every answer it was given
 /// updates.json                every plan update the run has taken, and what became of it
 /// folds.json                  the run's write-ahead ledger of its folds, and of each commit a commit step staged of them
+/// changes/&lt;id&gt;.json           what one entry of that ledger - a fold, or a refresh or a rebase - took of its agent's own change: each declaration, file and doubt, both sides of each file by their digests, and what reached anything it took out
+/// changes/contents/&lt;sha256&gt;   the bytes of each side those name, and of each side of unfolded work asked for, kept once whatever names them
 /// pre-existing-issues.json    each pre-existing issue the run listed
 /// affected-tests.json         the test units each test step that keeps them ran, under the key it names, written before its legs run
 /// events.jsonl                the run's events, one JSON object to a line
@@ -226,6 +228,18 @@ public sealed record OrchestratorLayout(string Name, string Directory)
 
     /// <summary>The name of the run's write-ahead ledger of its folds, and of each commit a commit step staged of them.</summary>
     public const string FoldsFileName = "folds.json";
+
+    /// <summary>
+    /// The directory, in the run's own, each entry of its ledger of folds keeps what its agent changed itself in, as
+    /// <c>&lt;id&gt;.json</c>, and each fold what its write wrote, as <c>&lt;id&gt;.jsonl</c>.
+    /// </summary>
+    public const string OwnChangesDirectoryName = "changes";
+
+    /// <summary>
+    /// The directory, in <see cref="OwnChangesDirectoryName"/>, the bytes of each side of an agent's own change are kept in,
+    /// each as a file named by its SHA-256. No entry's id is its name, so none is ever kept over it.
+    /// </summary>
+    public const string OwnContentsDirectoryName = "contents";
 
     /// <summary>The name of the file a <c>commit</c> step writes the message it commits with to, in its directory, as <c>git commit -F</c> reads it.</summary>
     public const string StepCommitMessageFileName = "commit-message.txt";
@@ -612,6 +626,27 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// </summary>
     public string FoldsFile => Path.Combine(Directory, FoldsFileName);
 
+    /// <summary>
+    /// What the entry <paramref name="id"/> of the run's ledger of its folds took of its agent's own change, written before
+    /// the ledger names it and kept for the run's life: no later tree can tell it.
+    /// </summary>
+    /// <param name="id">The entry's id: a fold's, or a move's.</param>
+    public string OwnChangesFile(string id) => Path.Combine(Directory, OwnChangesDirectoryName, id + ".json");
+
+    /// <summary>
+    /// What the write of the fold <paramref name="id"/> wrote down of itself as it went, beside what it took: a line for
+    /// each path it wrote, and one more before it records what both trees hold as shared.
+    /// </summary>
+    /// <param name="id">The fold's id.</param>
+    public string FoldWritesFile(string id) => Path.Combine(Directory, OwnChangesDirectoryName, id + ".jsonl");
+
+    /// <summary>
+    /// The bytes of the side of an agent's own change <paramref name="digest"/> names, kept for the run's life: written
+    /// before any record names it, once whatever names it, and never again while it holds them.
+    /// </summary>
+    /// <param name="digest">Their SHA-256.</param>
+    public string OwnContentFile(string digest) => Path.Combine(Directory, OwnChangesDirectoryName, OwnContentsDirectoryName, digest);
+
     /// <summary>The run's codebase graph: derived from the tree, so removed with the run and kept by nothing else.</summary>
     public string GraphDirectory => Path.Combine(Directory, GraphDirectoryName);
 
@@ -767,10 +802,11 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// The places of a run's own directory, and of each agent's in it, whose writers keep bytes as they came - copied in,
     /// or written by an agent, its commands or a provider - never through the mask a session keeps the run's records
     /// through: each agent's Claude transcripts, its scratch and task files, the plans, the files the run's file inputs
-    /// were given, the run's artifacts, the remote workflows' files as they were fetched; and of each agent the bytes of
-    /// each file it was handed from the main tree, the anchor rows it files, what its worktree's evidence roots held, and
-    /// its conversations with an API client, whose messages are the provider's own bytes. The one owner of the set, beside
-    /// the places it is of (<see cref="AttemptPlacesKeptAsTheyCame"/> for the places of an attempt's directory).
+    /// were given, the run's artifacts, the remote workflows' files as they were fetched, and both sides of each file an
+    /// agent changed itself; and of each agent the bytes of each file it was handed from the main tree, the anchor rows it
+    /// files, what its worktree's evidence roots held, and its conversations with an API client, whose messages are the
+    /// provider's own bytes. The one owner of the set, beside the places it is of
+    /// (<see cref="AttemptPlacesKeptAsTheyCame"/> for the places of an attempt's directory).
     /// </summary>
     public static IReadOnlyList<RunPlace> RunPlacesKeptAsTheyCame { get; } =
     [
@@ -780,6 +816,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
         new(HarnessLayout.OrchestratorInputsDirectoryName, "the files the run's file inputs were given, copied"),
         new(HarnessLayout.OrchestratorArtifactsDirectoryName, "the run's artifacts"),
         new(RemoteWorkflowsDirectoryName, "the remote workflows' files, as they were fetched"),
+        new($"{OwnChangesDirectoryName}/{OwnContentsDirectoryName}", "both sides of each file an agent changed itself, as its trees held them"),
         new($"{AgentsDirectoryName}/*/{SharedDirectoryName}", "the bytes of each file an agent was handed from the main tree"),
         new($"{AgentsDirectoryName}/*/{RowsDirectoryName}", "the anchor rows an agent files"),
         new($"{AgentsDirectoryName}/*/{EvidenceDirectoryName}", "what an agent's worktree's evidence roots held, copied"),

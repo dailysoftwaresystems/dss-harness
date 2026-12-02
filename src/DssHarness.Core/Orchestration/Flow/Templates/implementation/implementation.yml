@@ -6,8 +6,8 @@
 #
 # A run of it ends done, or asks a person only what a person must settle. Every step of
 # the flow says what its failure does, itself or through its group. A reasoning step
-# asks ('onFailure: pause'); the graph of the codebase, the CI read and the catch-ups
-# pass a failure over ('onFailure: continue'); every other step says 'onFailure: recover',
+# asks ('onFailure: pause'); the graph of the codebase, the CI read, the baseline and the
+# catch-ups pass a failure over ('onFailure: continue'); every other step says 'onFailure: recover',
 # which gives a failure no handler takes to 'recover', at the end of this file, where an
 # agent finds what went wrong and, where the run can put it right, builds, reviews and
 # folds the fix as a work item is; then the step that failed runs again
@@ -21,7 +21,10 @@
 # The item pipeline - an item built in an agent of its own, tested, reviewed, folded and
 # checkpointed - is not written in this file: it is a workflow of its own,
 # item-pipeline/item-pipeline.yml, used by the rounds and by the recovery alike ('use'), each
-# use handing it its prompt, its failure's name and the facts of the run its steps read.
+# use handing it its prompt, its failure's name and the facts of the run its steps read. So is
+# the way a leg's tests are split where nothing says how, shard-tests/shard-tests.yml, which
+# uses the pipeline too: where a test step here is given shards, one is built before any
+# runs, and no later run builds it again.
 name: implementation
 description: From a request to a pull request whose checks are green - triage, a plan that is audited and approved, each work item built in an agent of its own and reviewed, the gate, a self-audit, the handoff, the pull request, and its checks.
 maxReasoningAgents: 4
@@ -45,13 +48,15 @@ pushCheckpoints: false
 # the run, read by the prompt of every step that reports one; fixes.md is the one
 # saying of what an issue being fixed is to the work items, which the planner's
 # prompts and the self-audit read beside the issues the run has taken: the
-# recovery's, and an item that needs its fix names it (needs) and waits for it.
+# recovery's, and an item that needs its fix names it (needs) and waits for it; baseline.md
+# is what the baseline can say of a red test and what it cannot, read by each who judges one.
 texts:
   recommendations: recommendations.md
   closure: closure.md
   done: done.md
   issuesBefore: issues-before.md
   fixes: fixes.md
+  baseline: baseline.md
 advisor:
   agent: advisor
   tier: high
@@ -129,14 +134,21 @@ steps:
     type: graphify-codebase
     dependsOn: [build]
     onFailure: continue
-  - name: baseline
-    type: test
-    dependsOn: [build]
-    when: 'orient.hasLegs'
-    alone: true
-    failOn: never
-    skippable: true
+  # Each way to split tests that a test step with shards needs and nothing gives: found, built
+  # and shown to hold before any step runs them, one for all the legs that would use it, and
+  # kept in config.json, with the CI job as a matrix, in this run's pull request. None where
+  # no test step says shards, as none here does. Its items are built by the item pipeline,
+  # whose steps go by the graph the codebase step makes.
+  - name: shard-ways
+    dependsOn: [codebase]
+    when: '!empty(orient.unsharded)'
+    forEach: 'orient.unsharded'
     onFailure: recover
+    use: ./shard-tests/shard-tests.yml
+    with:
+      leg: 'item.leg'
+      shards: 'item.shards'
+      orient: 'orient'
   - name: ci
     type: ci-read
     dependsOn: [orient]
@@ -146,7 +158,7 @@ steps:
     skippable: true
     onFailure: continue
   - name: intake
-    dependsOn: [codebase, baseline, ci]
+    dependsOn: [shard-ways, ci]
     gather: [blockers, stops]
     onFailure: recover
     steps:
@@ -266,11 +278,28 @@ steps:
         onPreExisting: triage-pre-existing-issue
         prompt: prompts/plan-update.md
         outputs: schemas/plan.schema.json
+  # What the work can be judged by: the tests the approved plan names that are there already, run
+  # on the code as it is, before any item is built. Whoever reads a red test later - a builder's
+  # repair, the recovery, the self-audit - reads this beside it and what it can say (baseline.md):
+  # where a cause is to be looked for, and never a reason to leave a test red. A test an item has
+  # still to write is not among them (newTests), nor one named later: of those this says nothing.
+  # It is evidence and never a gate: where it could not run, the run goes on and what it would say
+  # is unknown. The rounds wait for the planning too, which a change made while this runs reopens.
+  - name: baseline
+    type: test
+    dependsOn: [planning]
+    when: 'orient.hasLegs'
+    filter: 'planning.check.existingTests'
+    noTests: 'the plan names no test that is there before its work is built'
+    alone: true
+    failOn: never
+    skippable: true
+    onFailure: continue
   # A round is judged by its self-audit, which reads every check of it - the item audit's
   # findings among them, made before the round's items were built - and turns each it finds
   # unsettled into a work item of the next round; the machine's own checks hold it as well.
   - name: rounds
-    dependsOn: [planning]
+    dependsOn: [planning, baseline]
     repeat:
       until: 'self-audit.clean && (gate.passed ?? true) && (mutations.passed ?? true) && empty(round-checks.findings) && empty(run.nextRound)'
       maxIterations: 2
@@ -334,6 +363,8 @@ steps:
           alternatives: 'true'
           failTo: recover
           orient: 'orient'
+          baselinePassed: 'baseline.passed ?? null'
+          baselineRed: 'baseline.red ?? null'
           planSummary: 'planning.plan.latest.summary'
           testsKey: '{item.name}'
       - name: round-checks
@@ -613,6 +644,8 @@ recover:
         alternatives: 'false'
         failTo: pause
         orient: 'orient'
+        baselinePassed: 'baseline.passed ?? null'
+        baselineRed: 'baseline.red ?? null'
         diagnose: 'diagnose.latest'
         failed: 'source.step'
         testsKey: 'remedy {item.name} for {source.step}, visit {visit}'

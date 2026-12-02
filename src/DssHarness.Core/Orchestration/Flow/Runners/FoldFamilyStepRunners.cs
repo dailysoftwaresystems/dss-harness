@@ -25,8 +25,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="Apply">Whether it applies.</param>
 /// <param name="Expected">What its dry run named, which a fold's apply and a deletion's are held to; null for a dry run, a refresh and a rebase.</param>
 /// <param name="Intent">
-/// The entry of the run's ledger of its folds an apply that writes the main tree was intended under, which the verb records
-/// its write in under its hold; null for a dry run, a refresh, a rebase, and an apply that writes nothing.
+/// The entry of the run's ledger of its folds an apply was intended under - one that writes the main tree, or that takes
+/// a change of the agent's the main tree holds already - which the verb records its write in under its hold; null for a
+/// dry run, a refresh, a rebase, and an apply that does neither.
 /// </param>
 public sealed record FoldCall(
     FlowStepRun Run,
@@ -39,6 +40,9 @@ public sealed record FoldCall(
     AgentPlanned? Expected = null,
     FoldIntent? Intent = null)
 {
+    /// <summary>What was told of the agent's own change before a refresh's apply, or a rebase's, takes it in; null for a dry run, a fold and a deletion.</summary>
+    internal AgentOwnTold? Told { get; init; }
+
     /// <summary>The paths, rows or cells the consents of <paramref name="consent"/> were given for, each once, in the order given.</summary>
     /// <param name="consent">The consent, by the question kind it is asked as.</param>
     public IReadOnlyList<string> Granted(ConsentKind consent)
@@ -151,21 +155,23 @@ public static class FoldStandings
 /// <c>within</c> leaves out or conflicting merges alone asked as the question they name, with what the dry run showed kept
 /// in the step's directory (<c>fold.json</c>); answered, the dry run made again, and the consent given by name only where
 /// that names exactly what the question showed - a consent that no longer does is never passed; then the apply - a fold's
-/// and a deletion's held to what the dry run named, and written ahead to the run's ledger of its folds and settled after;
-/// a refresh's and a rebase's request names nothing of the kind. An apply its trees moved under is weighed again, pass after
-/// pass, until it applies or its trees come back to a state a pass weighed before (<see cref="Fixpoint"/>): ten agents
-/// folding into one tree at once each go on until its own fold goes through, and a fold whose trees go round - or stand
-/// still under a refusal - fails with what its apply said and how its trees came round. What a fold settled in the main tree - and what a crash left settled by the next
-/// attempt - syncs the run's graph's base by those paths; a refresh or a rebase that applied syncs its target's view; a
-/// deletion that applied drops its agent's view, and one run again once its agent is deleted is done
-/// (<see cref="DoneAlreadyAsync"/>).
+/// and a deletion's held to what the dry run named, and written ahead to the run's ledger of its folds, with what its agent
+/// changed itself, and settled after; a refresh's and a rebase's held only to what they take in of the agent's own change,
+/// which is told first and recorded as they begin to write (<see cref="ItemChanges"/>). An apply its trees moved under is
+/// weighed again, pass after pass, until it applies or its trees come back to a state a pass weighed before
+/// (<see cref="Fixpoint"/>): ten agents folding into one tree at once each go on until its own fold goes through, and a
+/// fold whose trees go round - or stand still under a refusal - fails with what its apply said and how its trees came
+/// round. What a fold settled in the main tree - and what a crash left settled by the next attempt - syncs the run's
+/// graph's base by those paths; a refresh or a rebase that applied syncs its target's view; a deletion that applied drops
+/// its agent's view, and one run again once its agent is deleted is done (<see cref="DoneAlreadyAsync"/>).
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
 /// <param name="store">Reads the agent's record, and keeps the step's.</param>
 /// <param name="ledger">The run's ledger of its folds; null for a step that folds nothing into the main tree.</param>
 /// <param name="graph">The engine's own syncs of the run's codebase graph.</param>
-public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, FoldLedger? ledger, FlowGraphSyncs graph) : IFlowStepTypeRunner
+/// <param name="changes">Tells what the agent changed itself, before anything takes it.</param>
+public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, FoldLedger? ledger, FlowGraphSyncs graph, ItemChanges changes) : IFlowStepTypeRunner
 {
     /// <inheritdoc/>
     public abstract string Type { get; }
@@ -376,10 +382,23 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
             }
 
             var expected = folds ? dry.Facts!.Planned : null;
-            var intent = folds && expected is { } planned && Writes(planned)
-                ? await ledger!.IntendAsync(layout, place.Repository, run.Instance, run.Attempt, Type, agent, planned, token).ConfigureAwait(false)
-                : null;
-            var applying = given with { Apply = true, Expected = expected, Intent = intent is null ? null : new FoldIntent(ledger!, layout, intent) };
+            string? intent = null;
+
+            // What a fold takes of its agent's own change is told from its dry run and recorded with its intent - of one
+            // that writes nothing too, for what the main tree holds already is shared from then on, and told from nothing
+            // after. Told here, so no file is read and no graph linked under the main tree's lock: the apply is held to
+            // the very sides it was told from.
+            if (folds && expected is { } planned && (Writes(planned) || planned.Own is { Count: > 0 }))
+            {
+                var told = await changes.TellAsync(place, context, run.Instance, agent, planned, token).ConfigureAwait(false);
+                intent = await ledger!.IntendAsync(layout, place.Repository, run.Instance, run.Attempt, Type, agent, planned, told, token).ConfigureAwait(false);
+            }
+
+            // What a refresh or a rebase takes in is told from what its dry run names too, and recorded by it, as it begins
+            // to write: one that is refused takes nothing, so nothing of it is recorded.
+            var moving = folds ? null : await changes.TakingInAsync(place, context, run.Instance, agent, dry.Facts?.Planned?.TakenIn ?? [], token).ConfigureAwait(false);
+
+            var applying = given with { Apply = true, Expected = expected, Intent = intent is null ? null : new FoldIntent(ledger!, layout, intent), Told = moving };
             UseCaseResult<AgentVerbFacts> applied;
 
             try
@@ -463,7 +482,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
             // the retry table, as a held lock is.
             if (applied.Outcome.ExitCode == HarnessExit.Refused && applied.Outcome.Cause != OutcomeCause.LockHeld)
             {
-                return new FixpointStep<FoldPass>(new FoldPass(StateOf(dry, applied), applied.Outcome, Ended: null), Done: false);
+                return new FixpointStep<FoldPass>(new FoldPass(StateOf(dry, moving, applied), applied.Outcome, Ended: null), Done: false);
             }
 
             return Ended(FlowStepResult.Failed(applied.Outcome));
@@ -498,17 +517,30 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
     private sealed record FoldPass(string State, CommandOutcome? Refused, FlowStepResult? Ended);
 
     /// <summary>
-    /// The state of the trees a pass found, as one digest: what its dry run named and stood, and what its apply measured
-    /// under its hold and was refused for, by kind - each what the trees hold, and nothing a clock or a process puts in a
-    /// line. Two passes of one digest found the trees alike, and a third would too.
+    /// The state of the trees a pass found, as one digest: what its dry run named and stood, with both sides of everything
+    /// it takes of what its agent changed, and what its apply measured under its hold and was refused for, by kind - each
+    /// what the trees hold, and nothing a clock or a process puts in a line. Two passes of one digest found the trees
+    /// alike, and a third would too.
     /// </summary>
-    private static string StateOf(UseCaseResult<AgentVerbFacts> dry, UseCaseResult<AgentVerbFacts> applied)
+    private static string StateOf(UseCaseResult<AgentVerbFacts> dry, AgentOwnTold? told, UseCaseResult<AgentVerbFacts> applied)
     {
+        // No answer says the sides - the agent's paths' and its registries' - nor what is taken in, so they are added here,
+        // each as its record says every member of it: an apply is refused where they moved alone.
+        static JsonArray Own(UseCaseResult<AgentVerbFacts> weighed) =>
+        [
+            .. (weighed.Facts?.Planned?.Own ?? []).Select(path => (JsonNode?)path.ToString()),
+            .. (weighed.Facts?.Planned?.OwnRegistries ?? []).Select(registry => (JsonNode?)registry.ToString()),
+            .. (weighed.Facts?.Planned?.TakenIn ?? []).Select(path => (JsonNode?)path),
+        ];
+
         var state = new JsonObject
         {
             ["dry"] = JsonSerializer.SerializeToNode(dry.Facts?.Planned, JsonStateFile.Options),
+            ["dryOwn"] = Own(dry),
+            ["dryTold"] = new JsonArray([.. (told?.Own ?? []).Select(path => (JsonNode?)path.ToString())]),
             ["dryStanding"] = dry.Facts?.Standing?.ToString(),
             ["applied"] = JsonSerializer.SerializeToNode(applied.Facts?.Planned, JsonStateFile.Options),
+            ["appliedOwn"] = Own(applied),
             ["appliedStanding"] = applied.Facts?.Standing?.ToString(),
             ["refusals"] = new JsonArray([.. (applied.Facts?.Refusals ?? []).Select(reason => (JsonNode?)reason.ToString())]),
         };
@@ -632,8 +664,9 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
 /// <param name="agents">Folds the agent.</param>
 /// <param name="ledger">The run's ledger of its folds.</param>
 /// <param name="graph">The engine's own syncs of the run's codebase graph.</param>
-public sealed class FoldStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, FoldLedger ledger, FlowGraphSyncs graph)
-    : FoldFamilyStepRunner(contextLoader, platform, store, ledger, graph)
+/// <param name="changes">Tells what the agent changed itself, before anything takes it.</param>
+public sealed class FoldStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, FoldLedger ledger, FlowGraphSyncs graph, ItemChanges changes)
+    : FoldFamilyStepRunner(contextLoader, platform, store, ledger, graph, changes)
 {
     /// <inheritdoc/>
     public override string Type => "fold";
@@ -666,8 +699,9 @@ public sealed class FoldStepRunner(IHarnessContextLoader contextLoader, IHostPla
 /// <param name="agents">Deletes the agent.</param>
 /// <param name="ledger">The run's ledger of its folds.</param>
 /// <param name="graph">The engine's own syncs of the run's codebase graph.</param>
-public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, FoldLedger ledger, FlowGraphSyncs graph)
-    : FoldFamilyStepRunner(contextLoader, platform, store, ledger, graph)
+/// <param name="changes">Tells what the agent changed itself, before anything takes it.</param>
+public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, FoldLedger ledger, FlowGraphSyncs graph, ItemChanges changes)
+    : FoldFamilyStepRunner(contextLoader, platform, store, ledger, graph, changes)
 {
     /// <inheritdoc/>
     public override string Type => "delete-agent";
@@ -744,8 +778,9 @@ public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, I
 /// <param name="store">Reads the agent's record, and keeps the step's.</param>
 /// <param name="agents">Refreshes the agent.</param>
 /// <param name="graph">The engine's own syncs of the run's codebase graph.</param>
-public sealed class RefreshStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, FlowGraphSyncs graph)
-    : FoldFamilyStepRunner(contextLoader, platform, store, ledger: null, graph)
+/// <param name="changes">Tells what the agent changed itself, before anything takes it.</param>
+public sealed class RefreshStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, FlowGraphSyncs graph, ItemChanges changes)
+    : FoldFamilyStepRunner(contextLoader, platform, store, ledger: null, graph, changes)
 {
     /// <inheritdoc/>
     public override string Type => "refresh";
@@ -768,7 +803,7 @@ public sealed class RefreshStepRunner(IHarnessContextLoader contextLoader, IHost
     protected override Task<UseCaseResult<AgentVerbFacts>> CallAsync(FoldCall call, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(call);
-        return agents.RefreshAsync(new RefreshAgentRequest(call.Place.Repository, call.Place.Run, call.Agent, RequestOf(call), call.Apply), cancellationToken);
+        return agents.RefreshAsync(new RefreshAgentRequest(call.Place.Repository, call.Place.Run, call.Agent, RequestOf(call), call.Apply) { Told = call.Told }, cancellationToken);
     }
 
     /// <summary>
@@ -800,8 +835,9 @@ public sealed class RefreshStepRunner(IHarnessContextLoader contextLoader, IHost
 /// <param name="store">Reads the agent's record, and keeps the step's.</param>
 /// <param name="agents">Moves the agent's base.</param>
 /// <param name="graph">The engine's own syncs of the run's codebase graph.</param>
-public sealed class RebaseStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, FlowGraphSyncs graph)
-    : FoldFamilyStepRunner(contextLoader, platform, store, ledger: null, graph)
+/// <param name="changes">Tells what the agent changed itself, before anything takes it.</param>
+public sealed class RebaseStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, FlowGraphSyncs graph, ItemChanges changes)
+    : FoldFamilyStepRunner(contextLoader, platform, store, ledger: null, graph, changes)
 {
     /// <inheritdoc/>
     public override string Type => "rebase";
@@ -817,7 +853,7 @@ public sealed class RebaseStepRunner(IHarnessContextLoader contextLoader, IHostP
     protected override Task<UseCaseResult<AgentVerbFacts>> CallAsync(FoldCall call, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(call);
-        return agents.RebaseAsync(new RebaseAgentRequest(call.Place.Repository, call.Place.Run, call.Agent, RequestOf(call), call.Apply), cancellationToken);
+        return agents.RebaseAsync(new RebaseAgentRequest(call.Place.Repository, call.Place.Run, call.Agent, RequestOf(call), call.Apply) { Told = call.Told }, cancellationToken);
     }
 
     /// <summary>The move the step's keys ask for, with each consent given by name.</summary>

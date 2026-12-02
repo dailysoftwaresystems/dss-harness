@@ -221,15 +221,14 @@ public static class FlowInstanceId
     }
 
     /// <summary>
-    /// The work item <paramref name="id"/> is a step of: the id through its last item segment, everything after it that
-    /// belongs to the one <c>forEach</c> use - the pipeline one item of it runs - gone; the whole id where no item is
-    /// marked. <c>rounds#2.items[2].fix#3.review.correctness</c> is a step of <c>rounds#2.items[2]</c>, as every step of
-    /// that item's use is, folds and checkpoints among them; <c>notes-fold</c> is a step of itself, for no <c>forEach</c>
-    /// holds it. What asks is the count of a home's touches, which leaves out the item's own commits: the folds the
-    /// ledger attributes to instances of one item are that item's.
+    /// The item's instance <paramref name="id"/> is a step of, or is: the id through its last item segment, everything
+    /// after it that belongs to the one <c>forEach</c> use - the pipeline one item of it runs - gone; null where no item is
+    /// marked, for no <c>forEach</c> holds it. <c>rounds#2.items[2].fix#3.review.correctness</c> is a step of
+    /// <c>rounds#2.items[2]</c>, as every step of that item's use is, folds and checkpoints among them. Which work item
+    /// that instance carries, and which others carry it too, is for the run's steps to say (<see cref="FlowItems"/>).
     /// </summary>
     /// <param name="id">An instance id, well formed.</param>
-    public static string ItemOf(string id)
+    public static string? ItemOrNone(string id)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
 
@@ -244,7 +243,7 @@ public static class FlowInstanceId
             }
         }
 
-        return last < 0 ? id : string.Join(".", segments.Take(last + 1));
+        return last < 0 ? null : string.Join(".", segments.Take(last + 1));
     }
 
     /// <summary>
@@ -311,6 +310,45 @@ public static class FlowInstanceId
         // The same instance, which comes neither before nor after itself.
         return false;
     }
+
+    /// <summary>Whether <paramref name="id"/> is a later visit of the member <paramref name="earlier"/> is a visit of, in the same scope.</summary>
+    /// <param name="id">The id of a member's visit, well formed.</param>
+    /// <param name="earlier">Another id, well formed.</param>
+    internal static bool IsLaterVisit(string id, string earlier)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentException.ThrowIfNullOrWhiteSpace(earlier);
+
+        return LoopOf(id) is null
+            && LoopOf(earlier) is null
+            && MemberOf(id) is var (scope, name, visit)
+            && MemberOf(earlier) is var (otherScope, otherName, otherVisit)
+            && scope == otherScope
+            && name == otherName
+            && visit > otherVisit;
+    }
+
+    /// <summary>
+    /// The loop's own visit that opened <paramref name="id"/>, an item of a <c>forEach</c> or an iteration of a
+    /// <c>repeat</c>: <c>rounds#2.items+2</c> of <c>rounds#2.items+2[0]</c>; null where it is neither.
+    /// </summary>
+    /// <param name="id">The instance id, well formed.</param>
+    internal static string? LoopOf(string id)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+
+        return id.IndexOfAny(['[', '#'], id.LastIndexOf('.') + 1) is >= 0 and var mark ? id[..mark] : null;
+    }
+
+    /// <summary>The id of the item at <paramref name="index"/> of a <c>forEach</c>'s own visit: <c>items+2[0]</c> of <c>items+2</c> at 0.</summary>
+    /// <param name="loop">The id of the visit, well formed.</param>
+    /// <param name="index">The item's index, from 0.</param>
+    internal static string ItemAt(string loop, int index) => $"{loop}[{index.ToString(CultureInfo.InvariantCulture)}]";
+
+    /// <summary>The id of iteration <paramref name="iteration"/> of a <c>repeat</c>'s own visit: <c>rounds+2#1</c> of <c>rounds+2</c> at 1.</summary>
+    /// <param name="loop">The id of the visit, well formed.</param>
+    /// <param name="iteration">The iteration, from 1.</param>
+    internal static string IterationAt(string loop, int iteration) => $"{loop}#{iteration.ToString(CultureInfo.InvariantCulture)}";
 
     /// <summary>The iteration of a <c>repeat</c> the well-formed id <paramref name="id"/>'s own segment holds; null where it holds none.</summary>
     /// <param name="id">The instance id, well formed.</param>

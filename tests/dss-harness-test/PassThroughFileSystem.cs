@@ -24,10 +24,19 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual void DeleteFile(string path) => inner.DeleteFile(path);
 
+    /// <inheritdoc/>
+    public virtual string TemporaryDirectory => inner.TemporaryDirectory;
+
+    /// <inheritdoc/>
     public virtual string CopyToTemporaryFile(string path) => inner.CopyToTemporaryFile(path);
+
+    public virtual string CopyToTemporaryFile(Stream opened) => inner.CopyToTemporaryFile(opened);
 
     public virtual void CopyFile(string source, string destination, bool overwrite = false)
         => inner.CopyFile(source, destination, overwrite);
+
+    public virtual void CopyFile(Stream opened, string destination, bool overwrite = false)
+        => inner.CopyFile(opened, destination, overwrite);
 
     public virtual void ReplaceFile(string source, string destination) => inner.ReplaceFile(source, destination);
 
@@ -39,6 +48,10 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
     public virtual void MoveDirectory(string source, string destination) => inner.MoveDirectory(source, destination);
 
     public virtual bool IsLink(string path) => inner.IsLink(path);
+
+    public virtual bool IsHidden(string path) => inner.IsHidden(path);
+
+    public virtual string? SymbolicLinkTarget(string path) => inner.SymbolicLinkTarget(path);
 
     public virtual long DirectorySize(string path) => inner.DirectorySize(path);
 
@@ -63,13 +76,15 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual string FinalPathOf(Stream opened) => inner.FinalPathOf(opened);
 
-    public virtual string FinalPathOfDirectory(string directory) => inner.FinalPathOfDirectory(directory);
+    public virtual string FinalPathAt(string directory) => inner.FinalPathAt(directory);
 
     public virtual HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null) => inner.Hold(anchor, directory, make, asked);
 
     public virtual IAppendFile OpenForAppend(string path) => inner.OpenForAppend(path);
 
     public virtual DateTime LastWriteTimeUtc(string path) => inner.LastWriteTimeUtc(path);
+
+    public virtual DateTime DirectoryLastWriteTimeUtc(string path) => inner.DirectoryLastWriteTimeUtc(path);
 
     public virtual DateTime CreationTimeUtc(string path) => inner.CreationTimeUtc(path);
 
@@ -102,6 +117,93 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 }
 
 /// <summary>
+/// The real file system, for a double that steps in as a file is opened to be read, however it is: by its path, or
+/// relative to its directory held, with no link followed.
+/// </summary>
+/// <param name="inner">The file system every member passes through to.</param>
+internal abstract class OpeningFileSystem(IFileSystem inner) : PassThroughFileSystem(inner)
+{
+    public override Stream OpenRead(string path)
+    {
+        Opening(path);
+        return base.OpenRead(path);
+    }
+
+    public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+    {
+        // Held with nothing made on the way to it, a directory is held to open a file in it, or to remove one.
+        if (!make && asked is not null)
+        {
+            Opening(asked);
+        }
+
+        return base.Hold(anchor, directory, make, asked);
+    }
+
+    /// <summary>Called right before the file at <paramref name="path"/> is opened.</summary>
+    /// <param name="path">The file, as it was asked for.</param>
+    protected abstract void Opening(string path);
+}
+
+/// <summary>
+/// The real file system, which keeps each path below one link that is looked at by its path, opened or listed: what is
+/// asked of a path below a link is asked through it, of whatever it leads to.
+/// </summary>
+/// <param name="inner">The file system every member passes through to.</param>
+/// <param name="link">The link, which may be looked at itself.</param>
+internal sealed class LooksThrough(IFileSystem inner, string link) : PassThroughFileSystem(inner)
+{
+    private readonly string _below = Path.GetFullPath(link) + Path.DirectorySeparatorChar;
+
+    /// <summary>Each such path, in order.</summary>
+    public List<string> Looked { get; } = [];
+
+    public override bool FileExists(string path) => base.FileExists(Seen(path));
+
+    public override bool DirectoryExists(string path) => base.DirectoryExists(Seen(path));
+
+    public override FileStanding? StandingOf(string path) => base.StandingOf(Seen(path));
+
+    public override PathKind KindOf(string path) => base.KindOf(Seen(path));
+
+    public override string ResolveLinks(string path) => base.ResolveLinks(Seen(path));
+
+    public override bool IsLink(string path) => base.IsLink(Seen(path));
+
+    public override string? SymbolicLinkTarget(string path) => base.SymbolicLinkTarget(Seen(path));
+
+    public override IEnumerable<string> EnumerateFiles(string path, bool recursive) => base.EnumerateFiles(Seen(path), recursive);
+
+    public override IEnumerable<string> EnumerateDirectories(string path) => base.EnumerateDirectories(Seen(path));
+
+    public override Stream OpenRead(string path) => base.OpenRead(Seen(path));
+
+    private string Seen(string path)
+    {
+        if (Path.GetFullPath(path).StartsWith(_below, StringComparison.OrdinalIgnoreCase))
+        {
+            Looked.Add(path);
+        }
+
+        return path;
+    }
+}
+
+/// <summary>The real file system, save that one file cannot be read, however it is opened, as while another program holds it without sharing.</summary>
+/// <param name="inner">The file system every member passes through to.</param>
+/// <param name="held">The file that cannot be read.</param>
+internal sealed class UnreadableFileSystem(IFileSystem inner, string held) : OpeningFileSystem(inner)
+{
+    protected override void Opening(string path)
+    {
+        if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(held), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new IOException($"The process cannot access the file '{path}' because it is being used by another process.");
+        }
+    }
+}
+
+/// <summary>
 /// The real file system, save that <paramref name="path"/> is there and cannot be read, as a file another process holds
 /// cannot - or, where <paramref name="denied"/>, as one this user may not read cannot, which is raised as no kind of
 /// the other.
@@ -109,20 +211,24 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 /// <param name="inner">The file system every member passes through to.</param>
 /// <param name="path">The file that cannot be read.</param>
 /// <param name="denied">Whether it is this user's not to read, rather than another process's to hold.</param>
-internal sealed class Held(IFileSystem inner, string path, bool denied = false) : PassThroughFileSystem(inner)
+internal sealed class Held(IFileSystem inner, string path, bool denied = false) : OpeningFileSystem(inner)
 {
     /// <summary>Why it cannot be read, as whatever reads it says.</summary>
     public const string Why = "it is held by another process";
 
-    public override Stream OpenRead(string read)
-        => Path.GetFullPath(read) != Path.GetFullPath(path) ? base.OpenRead(read)
-            : denied ? throw new UnauthorizedAccessException(Why)
-            : throw new IOException(Why);
-
     public override IAppendFile OpenForAppend(string open)
-        => Path.GetFullPath(open) != Path.GetFullPath(path) ? base.OpenForAppend(open)
-            : denied ? throw new UnauthorizedAccessException(Why)
-            : throw new IOException(Why);
+    {
+        Opening(open);
+        return base.OpenForAppend(open);
+    }
+
+    protected override void Opening(string open)
+    {
+        if (Path.GetFullPath(open) == Path.GetFullPath(path))
+        {
+            throw denied ? new UnauthorizedAccessException(Why) : new IOException(Why);
+        }
+    }
 }
 
 /// <summary>
@@ -131,16 +237,14 @@ internal sealed class Held(IFileSystem inner, string path, bool denied = false) 
 /// </summary>
 /// <param name="inner">The file system every member passes through to.</param>
 /// <param name="path">The file removed as it is opened.</param>
-internal sealed class GoneAtOpen(IFileSystem inner, string path) : PassThroughFileSystem(inner)
+internal sealed class GoneAtOpen(IFileSystem inner, string path) : OpeningFileSystem(inner)
 {
-    public override Stream OpenRead(string read)
+    protected override void Opening(string read)
     {
         if (Path.GetFullPath(read) == Path.GetFullPath(path))
         {
             File.Delete(path);
         }
-
-        return base.OpenRead(read);
     }
 }
 

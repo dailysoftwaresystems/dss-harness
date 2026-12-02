@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Anchors;
-using DssHarness.Core.Application;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Execution;
@@ -376,36 +375,23 @@ public sealed class ClassClosureStepRunner(
     }
 
     /// <summary>
-    /// The fold's own dry weighing of the agent's worktree, a step of a run asking it: what it plans, or - where it could not
-    /// be weighed, its worktree gone or a tree it cannot read - the step's failure, with the weighing's own code and words.
-    /// The check never reads a weighing it could not make as one that changes nothing: every site that reads its home would
-    /// pass unchecked.
+    /// The fold's own dry weighing of the agent's worktree (<see cref="FlowWeighing"/>): what it plans, or - where it could
+    /// not be weighed - the step's failure, with the weighing's own code and words. The check never reads a weighing it
+    /// could not make as one that changes nothing: every site that reads its home would pass unchecked.
     /// </summary>
     private async Task<(AgentPlanned? Planned, FlowStepResult? Failed)> WeighedAsync(FlowRunPlace place, string agent, CancellationToken cancellationToken)
     {
-        UseCaseResult<AgentVerbFacts> weighed;
+        var (planned, unweighed) = await FlowWeighing.OfAsync(agents, place, agent, cancellationToken).ConfigureAwait(false);
 
-        try
-        {
-            weighed = await agents.FoldAsync(
-                new FoldAgentRequest(place.Repository, place.Run, agent, new FoldAllowances(), Apply: false) { ByRun = true },
-                cancellationToken).ConfigureAwait(false);
-        }
-        catch (HarnessException refused)
-        {
-            return (null, FlowStepResult.Ended(passed: false, refused.ExitCode, $"the paths agent '{agent}' changed could not be weighed: {refused.Message}"));
-        }
-
-        return weighed.Facts?.Planned is { } planned
+        return unweighed is null
             ? (planned, null)
-            : (null, FlowStepResult.Failed(
-                weighed.Outcome.Succeeded ? new CommandOutcome(HarnessExit.InternalError, weighed.Outcome.Message) : weighed.Outcome,
-                $"the paths agent '{agent}' changed could not be weighed: {weighed.Outcome.Message}"));
+            : (null, FlowStepResult.Failed(unweighed, $"the paths agent '{agent}' changed could not be weighed: {unweighed.Message}"));
     }
 
     /// <summary>
-    /// Each home's touches since the base: every commit the range holds counted, and the item's own commits - those the
-    /// run's fold ledger attributes to instances of this item - left out of the count by others.
+    /// Each home's touches since the base: every commit the range holds counted, and the item's own commits - those that
+    /// took a fold the run's ledger attributes to a step known to be of this item, whichever instance carried it then
+    /// (<see cref="FlowItems.KnownItemOf"/>) - left out of the count by others. One that may be another item's is counted.
     /// </summary>
     private async Task<(IReadOnlyDictionary<string, int> ByOthers, IReadOnlyDictionary<string, int> All)> TouchesAsync(
         FlowRunPlace place,
@@ -421,13 +407,9 @@ public sealed class ClassClosureStepRunner(
         }
 
         var touches = await gitClient.CountTouchesAsync(place.Repository, run.Step.Base.Trim(), "HEAD", paths, platform.PathComparison, cancellationToken).ConfigureAwait(false);
-        var ledger = store.ReadFolds(layout);
-        var item = FlowInstanceId.ItemOf(run.Instance);
-
-        bool Own(string commit)
-            => ledger?.Commits.FirstOrDefault(entry => string.Equals(entry.Sha, commit, StringComparison.Ordinal)) is { } made
-                && made.Folds.Any(fold => ledger.Of(fold) is { } attributed && FlowInstanceId.ItemOf(attributed.Instance) == item);
-
+        var items = FlowItems.Of(store.ReadFlow(layout));
+        var item = items.KnownItemOf(run.Instance);
+        var own = FoldLedger.CommitsOf(store.ReadFolds(layout), step => items.KnownItemOf(step) == item).ToHashSet(StringComparer.Ordinal);
         var byOthers = new Dictionary<string, int>(StringComparer.Ordinal);
         var all = new Dictionary<string, int>(StringComparer.Ordinal);
 
@@ -435,7 +417,7 @@ public sealed class ClassClosureStepRunner(
         {
             all[touch.Path] = all.TryGetValue(touch.Path, out var counted) ? counted + 1 : 1;
 
-            if (!Own(touch.Commit))
+            if (!own.Contains(touch.Commit))
             {
                 byOthers[touch.Path] = byOthers.TryGetValue(touch.Path, out var others) ? others + 1 : 1;
             }

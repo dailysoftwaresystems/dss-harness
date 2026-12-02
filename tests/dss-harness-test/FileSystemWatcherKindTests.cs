@@ -277,7 +277,7 @@ public sealed class FileSystemWatcherKindTests
 
         var kind = new FileSystemWatcherKind((target, sink) => FileSystemWatcherKind.Started(raising = new RaisingWatcher(target.Directory), sink, _ => { }));
 
-        using var watch = new InputWatch(temp.Path, ["src/App.cs", "App.csproj"], StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, ["src/App.cs", "App.csproj"], StringComparer.Ordinal, kind);
 
         raising!.Rename(Path.Combine("build", "obj", "a.tmp"), string.Empty);
         raising.Rename(string.Empty, Path.Combine("build", "obj", "project.assets.json"));

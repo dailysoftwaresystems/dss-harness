@@ -130,6 +130,13 @@ public sealed class DeveloperEnvironmentProvider(
     internal const string ArgumentsVariable = "DSSHARNESS_VCVARSALL_ARGUMENTS";
 
     /// <summary>
+    /// What has Visual Studio's own batch files send nothing of how they are used. Measured with Visual Studio 2026: a
+    /// PowerShell that they start to send it outlives them by nearly three seconds. The log of the capture is where its
+    /// errors go, and where that could not be removed, nor could the capture's directory.
+    /// </summary>
+    internal const string SendsNothingVariable = "VSCMD_SKIP_SENDTELEMETRY";
+
+    /// <summary>
     /// The batch file: each <c>set</c> to its own file beside it, and the exit code redirected first,
     /// so a code of 1 is never read as a redirect of handle 1. The call names its variables with
     /// doubled percent signs, so they are expanded by call's own pass alone; see the remarks above.
@@ -317,7 +324,8 @@ public sealed class DeveloperEnvironmentProvider(
         _fileSystem.CreateDirectory(scratch);
         _fileSystem.WriteAllTextAtomic(Path.Combine(scratch, "capture.bat"), CaptureScript);
 
-        var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        // There before the first set too, so it is none of what is kept for the legs.
+        var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { [SendsNothingVariable] = "1" };
 
         foreach (var (key, value) in hostEnvironment)
         {

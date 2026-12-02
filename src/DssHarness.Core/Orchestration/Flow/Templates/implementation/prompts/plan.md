@@ -34,8 +34,6 @@ Blockers, the most pressing first, which you plan first: {intake.blockers}
 
 Red legs of CI: {ci.red}
 
-Red legs of the baseline: {baseline.red}
-
 What only a person could lift, as it was put to them, each with its choices and the one recommended: {intake.stops}
 
 What the person decided about it: {blocked.text}
@@ -76,8 +74,10 @@ given through, and what the leg leaves out:
 Each unit is given to the runner after that option exactly as you write it - the units joined into one argument where
 the leg's settings join them, each after an option of its own where they do not: write each in what that option takes
 for that runner. The units are given to every leg the item is tested on, so each has to mean the same tests to each
-leg. A unit may name only tests that are there or that the item writes. One that a leg's own exclusions leave nothing
-of is refused before anything is built, and a person is asked.
+leg. A unit may name only tests that are there or that the item writes, and one that a leg's own exclusions leave
+nothing of is refused before anything is built, and a person is asked. Name those nothing in the tree answers to until
+the item writes them in newTests too: before any item is built, the baseline runs every other unit on the code as it
+is, which says where to look for the cause of a test that is red later.
 
 ## What the recovery is fixing
 

@@ -25,6 +25,8 @@ public sealed class PosixFilePermissions : IFilePermissions
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
+    public bool KeepsExecutable => true;
+
     public bool IsExecutable(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -32,8 +34,12 @@ public sealed class PosixFilePermissions : IFilePermissions
         // Without this, a non-executable file that happens to be called "git" earlier on
         // PATH would be reported as git being installed, and every later invocation would
         // fail with a permission error that points nowhere near the cause.
-        return File.Exists(path) && (File.GetUnixFileMode(path) & AnyExecute) != 0;
+        return File.Exists(path) && IsExecutable(File.GetUnixFileMode(path));
     }
+
+    /// <summary>Whether <paramref name="mode"/> is one a file that can be run has: the one rule of it, whether a file is reached by its path or its handle.</summary>
+    /// <param name="mode">The file's mode.</param>
+    public static bool IsExecutable(UnixFileMode mode) => (mode & AnyExecute) != 0;
 
     public void SetExecutable(string path, bool executable)
     {

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Walks;
@@ -171,7 +172,7 @@ internal static class CtestPresets
                 throw new InvalidOperationException($"'{file}' includes '{path}', whose macros only CMake expands");
             }
 
-            included.Add(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file)!, path)));
+            included.Add(SpeltPath.WholeOrThrow(path, Path.GetDirectoryName(file)!));
         }
 
         return included;

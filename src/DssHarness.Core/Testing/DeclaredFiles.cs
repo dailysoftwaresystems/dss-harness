@@ -51,16 +51,21 @@ internal sealed record DeclaredFiles(
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         ArgumentException.ThrowIfNullOrWhiteSpace(linkRoot);
 
+        directory = Path.TrimEndingDirectorySeparator(SpeltPath.ByName(directory));
+
         var namedNothing = new List<string>();
         var links = new List<string>();
         var unreadable = new List<string>();
         var unreadableDirectories = new List<string>();
 
+        // What a walk finds is below what is walked as it is spelt: nothing is asked of where a name that a test run chose leads.
+        string Below(string found) => PathPatterns.Normalize(SpeltPath.Relative(directory, found, StringComparison.Ordinal));
+
         // A directory beneath what a walk lists that cannot be read is passed by, and named once where an entry could have
         // named what it holds: what it holds was asked for and not reached, and the files beside it are reached all the same.
         void PassedBy(string under)
         {
-            var relative = PathPatterns.Normalize(Path.GetRelativePath(directory, under));
+            var relative = Below(under);
 
             if (!unreadableDirectories.Contains(relative, StringComparer.Ordinal))
             {
@@ -83,7 +88,7 @@ internal sealed record DeclaredFiles(
             [
                 .. fileSystem
                     .EnumerateReachableFiles(directory, (passed, _) => unlisted.Add(passed))
-                    .Select(file => (Relative: PathPatterns.Normalize(Path.GetRelativePath(directory, file)), File: file))
+                    .Select(file => (Relative: Below(file), File: file))
                     .Where(entry => GlobPattern.Reads(entry.Relative)),
             ];
 
@@ -118,7 +123,7 @@ internal sealed record DeclaredFiles(
                     // A directory the listing passed by is named where the pattern could have named what it holds, and
                     // no other.
                     var reachable = unlisted
-                        .Where(passed => PathPatterns.Normalize(Path.GetRelativePath(directory, passed)) is var under
+                        .Where(passed => Below(passed) is var under
                             && GlobPattern.Reads(under) && pattern.Overlaps(GlobPattern.Parse(under + "/**")))
                         .ToList();
 
@@ -133,7 +138,7 @@ internal sealed record DeclaredFiles(
                 }
                 else
                 {
-                    var full = Path.Combine(directory, relative);
+                    var full = SpeltPath.ByName(relative, directory);
 
                     // Never through a link, wherever on the way from the root it stands.
                     if (UnfollowedFiles.LinkOnTheWay(fileSystem, linkRoot, full, itself: true) is not null)
@@ -150,7 +155,7 @@ internal sealed record DeclaredFiles(
                         // named, never the whole entry lost with it.
                         matched.UnionWith(fileSystem
                             .EnumerateReachableFiles(full, (passed, _) => PassedBy(passed))
-                            .Select(file => PathPatterns.Normalize(Path.GetRelativePath(directory, file))));
+                            .Select(Below));
                     }
                     else
                     {

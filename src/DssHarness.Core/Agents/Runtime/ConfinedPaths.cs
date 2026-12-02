@@ -102,7 +102,7 @@ public sealed class ConfinedPaths
     /// <summary>
     /// The place an open file stands at - <paramref name="final"/>, as the system names it (<see cref="IFileSystem.FinalPathOf"/>)
     /// - decided as a path is: held to the roots by each root's own name in that same form
-    /// (<see cref="IFileSystem.FinalPathOfDirectory"/>) - a substituted or mapped drive, a short name, a link above a root
+    /// (<see cref="IFileSystem.FinalPathAt"/>) - a substituted or mapped drive, a short name, a link above a root
     /// all named as the open file is - then the place beneath the root it stands in, decided as <see cref="Read"/> or
     /// <see cref="Write"/> decide it.
     /// </summary>
@@ -289,7 +289,7 @@ public sealed class ConfinedPaths
     {
         try
         {
-            return fileSystem.DirectoryExists(real) ? Whole(fileSystem.FinalPathOfDirectory(real)) : null;
+            return fileSystem.DirectoryExists(real) ? Whole(fileSystem.FinalPathAt(real)) : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

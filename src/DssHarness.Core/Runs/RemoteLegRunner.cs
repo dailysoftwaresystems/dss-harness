@@ -78,6 +78,10 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
     /// What each earlier start of the leg's work there that failed before anything ran said - its check's before this
     /// machine took its slot (<see cref="CheckAsync"/>) - said before this command's own; <see langword="null"/> where none did.
     /// </param>
+    /// <param name="shards">
+    /// Answers the leg's process there how many of the leg's shards may run at once, which it asks before it starts any
+    /// (<see cref="HostAgentRequest.AsksForShards"/>); <see langword="null"/> where it asks nothing.
+    /// </param>
     /// <param name="cancellationToken">Stops the command on the host as well as here.</param>
     /// <returns>
     /// The leg's line from the host's ledger; or, where the host's DssHarness failed as a defect with no line for the leg,
@@ -103,6 +107,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
         Action<string, string>? onNote = null,
         Action<IReadOnlyList<SetUps.SetUpFact>>? setUpsLeftRunning = null,
         HostRestarts? earlier = null,
+        DispatchedShards? shards = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(commandName);
@@ -118,6 +123,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
                 run,
                 priority,
                 onNote,
+                shards,
                 writesLedger: true,
                 again: "its start there once more",
                 earlier ?? HostRestarts.None,
@@ -174,6 +180,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
                 run: null,
                 priority: null,
                 onNote: null,
+                shards: null,
                 writesLedger: false,
                 again: "its check there once more",
                 HostRestarts.None,
@@ -210,6 +217,53 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
     }
 
     /// <summary>
+    /// Waits until <paramref name="agent"/>, which serves a command of <paramref name="leg"/>'s in its WSL distribution that
+    /// nobody heard the end of, has ended there (<see cref="WslProcess"/>), and with it all that the command started. Looked
+    /// at again for as long as that is not known, whatever keeps it from being told; no stop ends the wait.
+    /// </summary>
+    /// <param name="leg">The leg.</param>
+    /// <param name="agent">The process that serves its command there.</param>
+    /// <param name="says">Told where the wait stands: where the agent had not ended at the first look, and every few minutes after.</param>
+    public async Task UntilAgentEndsAsync(PlacedLeg leg, HostProcess agent, Action<string> says)
+    {
+        ArgumentNullException.ThrowIfNull(leg);
+        ArgumentNullException.ThrowIfNull(agent);
+        ArgumentNullException.ThrowIfNull(says);
+
+        var connection = SessionOf(leg).Connection;
+        var subject = $"what it started in {leg.Host.Host} to end, since nothing said that it has";
+        string? untold = null;
+
+        await ProgramWait.ToItsEndAsync(
+                async token =>
+                {
+                    (var ended, untold) = await LookAsync(token).ConfigureAwait(false);
+
+                    if (!ended)
+                    {
+                        Say(new WaitTold(subject, TimeSpan.Zero, null, null));
+                    }
+
+                    while (!ended)
+                    {
+                        await Task.Delay(Waits.LooksAgainEvery, _clock, token).ConfigureAwait(false);
+                        (ended, untold) = await LookAsync(token).ConfigureAwait(false);
+                    }
+
+                    return true;
+                },
+                subject,
+                Say,
+                _clock,
+                CancellationToken.None)
+            .ConfigureAwait(false);
+
+        Task<(bool Ended, string? Untold)> LookAsync(CancellationToken token) => WslProcess.EndedAsync(_hostCommands, connection, agent, says, token);
+
+        void Say(WaitTold told) => says((told with { Progress = untold }).Line());
+    }
+
+    /// <summary>
     /// The leg's own command verbose where this one is: what -v shows - each step's output - is that command's to write,
     /// and the agent's own --verbose reaches the agent alone, so a leg on a host printed its verdict and nothing else while
     /// a leg here streamed its steps. Written to the host's standard error under --json, it is relayed from there like
@@ -239,6 +293,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
     /// <param name="run">The run the leg is part of; <see langword="null"/> for a command that runs no leg of a run.</param>
     /// <param name="priority">The run's priority; <see langword="null"/> for a command that runs no leg of a run.</param>
     /// <param name="onNote">Told each whole note the command writes while it runs; <see langword="null"/> where this reads none.</param>
+    /// <param name="shards">Answers how many of the leg's shards may run at once; <see langword="null"/> where the command asks nothing.</param>
     /// <param name="writesLedger">Whether the command was asked for its ledger (<c>--json</c>), which its standard output then is.</param>
     /// <param name="again">What the warning before a start once more says is waited for: <c>its start there once more</c>.</param>
     /// <param name="earlier">What each earlier start of the leg's work there that failed so said, before these starts.</param>
@@ -257,6 +312,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
         RunId? run,
         int? priority,
         Action<string, string>? onNote,
+        DispatchedShards? shards,
         bool writesLedger,
         string again,
         HostRestarts earlier,
@@ -284,7 +340,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
                             restarts = restarts.Then(last.SaidAsItStarted(leg));
                         }
 
-                        last = await AskAsync(commandName, leg, session, commandLine, run, priority, onNote, writesLedger, token).ConfigureAwait(false);
+                        last = await AskAsync(commandName, leg, session, commandLine, run, priority, onNote, shards, writesLedger, token).ConfigureAwait(false);
 
                         return last.FailedBeforeAnythingRan
                             ? new RetryTry<HostAnswer>.Failed(last.SaidAsItStarted(leg), last.Cause)
@@ -316,6 +372,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
     /// <param name="run">The run the leg is part of; <see langword="null"/> for a command that runs no leg of a run.</param>
     /// <param name="priority">The run's priority; <see langword="null"/> for a command that runs no leg of a run.</param>
     /// <param name="onNote">Told each whole note the command writes while it runs; <see langword="null"/> where this reads none.</param>
+    /// <param name="shards">Answers how many of the leg's shards may run at once; <see langword="null"/> where the command asks nothing.</param>
     /// <param name="writesLedger">Whether the command was asked for its ledger (<c>--json</c>), which its standard output then is.</param>
     /// <param name="cancellationToken">Stops the command on the host as well as here.</param>
     /// <exception cref="HarnessException">
@@ -329,6 +386,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
         RunId? run,
         int? priority,
         Action<string, string>? onNote,
+        DispatchedShards? shards,
         bool writesLedger,
         CancellationToken cancellationToken)
     {
@@ -342,6 +400,8 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
             Nonce = nonce,
             RunId = run?.Value,
             Priority = priority,
+            ShardsAtOnce = leg.ShardsAtOnce,
+            AsksForShards = shards is not null,
 
             // The drive a WSL distribution's disk grows on, which the leg's build fills, and which only this machine sees.
             DiskImageDrive = leg.Host.Host.Kind == HostKind.Wsl ? leg.Host.DiskImageSpace?.Filesystem : null,
@@ -357,7 +417,18 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
         };
 
         var ledger = new System.Text.StringBuilder();
-        var lines = new HostAgentLines(nonce, onNote);
+        var answers = new ChildLines();
+        var lines = new HostAgentLines(nonce, shards is null ? onNote : (kind, text) =>
+        {
+            if (kind == ShardsNote.Kind)
+            {
+                shards.Told(text, (ask, answer) => answers.Write(HostAgentProtocol.AnswerLine(nonce, ask, answer)));
+            }
+            else
+            {
+                onNote?.Invoke(kind, text);
+            }
+        });
 
         // The lines from the last failure line on, as they would be shown, held until the host has finished: see below.
         using var held = new HeldLines(_fileSystem, _output.RawError, why => _output.Warn(commandName, $"{leg.Name}: {why}"));
@@ -367,7 +438,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
 
         // A transport that will not start leaves the host unavailable, raised as that by the runner
         // that starts it.
-        var result = await _hostCommands.RunAsync(
+        var running = _hostCommands.RunAsync(
                 session.Connection,
                 new HostCommand
                 {
@@ -378,6 +449,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
                     StandardInput = HostAgentProtocol.Input(request),
                     HoldStandardInputOpen = true,
                     StandardInputBeat = HostAgentProtocol.BeatOf(request),
+                    StandardInputLines = shards is null ? null : answers,
 
                     // Bound as a local leg's phase is: what reaches the host ends with this process on Windows, and
                     // under a run's machine step is out of reach of the engine's terminal and recorded while it runs,
@@ -441,8 +513,21 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
                     },
                 },
                 cancellationToken)
-            .SayingUnreached(leg.Name, line => _output.Warn(commandName, line))
-            .ConfigureAwait(false);
+            .SayingUnreached(leg.Name, line => _output.Warn(commandName, line));
+        ProcessResult result;
+
+        try
+        {
+            result = await running.ConfigureAwait(false);
+        }
+        finally
+        {
+            // Said before whatever ended the wait is: all that the command started had ended before it said it had finished.
+            if (lines.Finished is not null)
+            {
+                shards?.CommandFinished();
+            }
+        }
 
         // A command that ended badly ends on its failure line, with what follows it, and that is the host's conclusion:
         // this machine says how the leg ended itself - by the leg's own line where the host's ledger has an entry for
