@@ -1649,6 +1649,19 @@ public sealed class MSBuildWitnessTests
                     $"Said  = %(Option)#%(Kind)$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})%(Form)', 'Sha256')).$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})$([System.String]::Copy('%(Form)').ToUpperInvariant())', 'Sha256'))"),
             ],
             steps);
+
+        // The run settings file VSTest is given: by its digest, and of the old kinds by its extension, in any case.
+        var kinds = TargetNamed("_DssHarnessChooses").Elements("PropertyGroup")
+            .SelectMany(group => group.Elements("_DssHarnessSettingsKind"))
+            .Select(kind => ((string?)kind.Attribute("Condition"), kind.Value))
+            .ToList();
+        var legacy = Assert.Single(kinds, kind => kind.Item2 == ReportDigest.LegacyKind).Item1!;
+        var pattern = legacy[legacy.IndexOf("', '", StringComparison.Ordinal)..].Split('\'')[2];
+
+        Assert.Equal([((string?)null, ReportDigest.WholeKind), (legacy, ReportDigest.LegacyKind)], kinds);
+        Assert.Equal(
+            [true, true, true, false, false],
+            new[] { "C:/a/x.TestSettings", "/a/x.testrunconfig", "x.VSMDI", "x.runsettings", "x.testsettings.xml" }.Select(path => Regex.IsMatch(path, pattern)));
     }
 
     /// <summary>
