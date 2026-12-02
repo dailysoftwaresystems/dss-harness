@@ -11,7 +11,7 @@ namespace DssHarness.Tests;
 /// where to write its report, which is read once it ends - never one an earlier run left - stopped past its bound or as
 /// hung, each said as what it was, and its diagnostic read from what it printed, a line at a time.
 /// </summary>
-public sealed class ArmTestRunnerTests
+public sealed partial class ArmTestRunnerTests
 {
     /// <summary>A report of two cases, one red.</summary>
     private const string Report = "<testsuites><testsuite name=\"Fixture\"><testcase classname=\"Fixture\" name=\"Charge\"><failure message=\"red\"/></testcase>"

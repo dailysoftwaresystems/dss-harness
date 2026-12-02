@@ -526,10 +526,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         // A command of this tool one of its tests starts runs under this slot, and waits for none.
         if (start.Record is { } record)
         {
-            asked = asked with
-            {
-                Environment = new Dictionary<string, string?>(asked.Environment, StringComparer.OrdinalIgnoreCase) { [LegAdmission.ProcessSlotVariable] = record },
-            };
+            asked = asked with { Environment = LegAdmission.UnderSlot(asked.Environment, record) };
         }
 
         var started = _time.GetElapsedTime(_made);

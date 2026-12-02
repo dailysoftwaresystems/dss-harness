@@ -20,6 +20,13 @@ public sealed record RunnerRunRequest
     public ProgramDirectories ProgramDirectories { get; init; } = ProgramDirectories.None;
 
     /// <summary>
+    /// Asks the leg's machine to take a unit of the leg's work (<see cref="Runs.LegWork.AdmitUnit"/>): each step whose program
+    /// builds or runs tests holds one of its process slots for its run (<see cref="HeavyCommands.SlotOf"/>). Asks nothing
+    /// where none is given.
+    /// </summary>
+    public Func<Runs.UnitAdmission, CancellationToken, Task<Admission?>> AdmitUnit { get; init; } = (_, _) => Task.FromResult<Admission?>(null);
+
+    /// <summary>
     /// What the host the leg runs on gives it, beneath the runner's values, its secrets, its own
     /// environment and each step's: what the host declares under <c>env</c>, with the developer
     /// environment the leg's toolchain names set up over it.
@@ -843,7 +850,37 @@ public sealed class RunnerRunService(
         }
 
         Refuse(request, steps, values, ScratchFor(request, steps.ActionDirectory));
+        RefuseMixed(request, steps, values, ScratchFor(request, steps.ActionDirectory));
     }
+
+    /// <summary>
+    /// Refuses a step that runs this tool's own command beside a program that builds or runs tests, over every step, before
+    /// the first one starts: this tool takes its own slots and is never run in one, and the other holds one of its machine's
+    /// process slots for its run (<see cref="HeavyCommands"/>), so the two are run as steps of their own.
+    /// </summary>
+    /// <exception cref="HarnessException">A step runs both.</exception>
+    private void RefuseMixed(RunnerRunRequest request, RunnerSteps steps, ActionValues values, ActionScratch? scratch)
+    {
+        foreach (var phase in steps.Phases)
+        {
+            var (program, arguments, working) = Starting(
+                request,
+                phase,
+                PathsFor(request, scratch, phase.StepName),
+                ActionInputs.Supplied(values, steps.InputsFor(phase.StepName)));
+
+            if (HeavyCommands.Read([program, .. arguments], Place(request, working, EnvironmentFor(request, phase, values))).Mixed is { } mixed)
+            {
+                throw new HarnessException(
+                    HarnessExit.Refused,
+                    $"Step '{values.Redact(phase.Name)}' of runner '{request.RunnerName}' {values.Redact(mixed)}: run each as a step of its own.");
+            }
+        }
+    }
+
+    /// <summary>Where a step starts, read as <see cref="HeavyCommands"/> reads a command: in <paramref name="working"/>, in the leg's tree, with <paramref name="environment"/>.</summary>
+    private CommandPlace Place(RunnerRunRequest request, string working, IReadOnlyDictionary<string, string?> environment)
+        => new(working, request.TreeRoot, _platform.PlatformKey, _fileSystem, name => environment.GetValueOrDefault(name));
 
     /// <summary>What <see cref="VetStepsAsync"/> found of a runner's steps on one leg.</summary>
     /// <param name="Declared">The action file as read, every step in it; <see langword="null"/> for a runner of phases.</param>
@@ -1049,6 +1086,7 @@ public sealed class RunnerRunService(
         }
 
         var (program, arguments, working) = Starting(request, phase, paths, ActionInputs.Supplied(values, inputs));
+        var environment = EnvironmentFor(request, phase, values);
 
         var result = await _phaseRunner
             .RunAsync(
@@ -1060,9 +1098,13 @@ public sealed class RunnerRunService(
                     Arguments = arguments,
                     LogFile = new LegRecords(request.RunDirectory, request.Leg).PhaseLog(PhaseLogs.NameFor(phase.Name)),
                     WorkingDirectory = working,
-                    Environment = EnvironmentFor(request, phase, values),
+                    Environment = environment,
                     ProgramDirectories = request.ProgramDirectories,
                     SuccessPattern = phase.SuccessPattern,
+
+                    // A step whose program builds or runs tests holds one of its machine's process slots for its run, as a
+                    // phase of the leg's build does.
+                    ProcessSlot = HeavyCommands.SlotOf([program, .. arguments], Place(request, working, environment), phase.Name, request.AdmitUnit),
 
                     // The step's own bound, else the runner's, else the repository's. A stall bound
                     // rather than a budget: output cadence stays stable even when duration does not.

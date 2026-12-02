@@ -36,7 +36,7 @@ namespace DssHarness.Tests;
 /// their own verdict and every other leg still reports. A tree another run held ended the whole run,
 /// and a transport that would not start failed every leg on the tree, as though its code had.
 /// </summary>
-public sealed class LegRunServiceTests
+public sealed partial class LegRunServiceTests
 {
     private const string HostName = "pi";
 
@@ -6380,10 +6380,11 @@ public sealed class LegRunServiceTests
             new ActionToolPolicy(harness.Platform),
             HostDoubles.Floors(harness.Platform, harness.ProcessRunner),
             holds,
-            harness.Output);
+            harness.Output,
+            AdmissionKit.ForCommands(harness, state.Combine("admission.json")));
 
         return (
-            new LegSetUps(service, holds, new PhaseRunner(phases ?? harness.ProcessRunner, harness.FileSystem, harness.Output)),
+            new LegSetUps(service, holds, new PhaseRunner(phases ?? harness.ProcessRunner, harness.FileSystem, harness.Output), harness.FileSystem),
             holds);
     }
 

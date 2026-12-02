@@ -78,6 +78,13 @@ public sealed record BuildRequest(
     public RoomFloor? Floor { get; init; }
 
     /// <summary>
+    /// Takes one of its machine's process slots for a phase of the build, by the phase's name, as the phase is about to
+    /// start (<see cref="PhaseRequest.ProcessSlot"/>): what the leg's work asks its machine for each unit of it;
+    /// <see langword="null"/> where no phase takes one.
+    /// </summary>
+    public Func<string, CancellationToken, Task<Admission?>>? ProcessSlot { get; init; }
+
+    /// <summary>
     /// The repository's other trees on the machine that builds, the leg's own left out, as they were listed as its work
     /// began there: whose build directory a process found beside the build works in is told by them.
     /// </summary>
@@ -115,6 +122,14 @@ public sealed record BuildResult(
     /// configuring; none for a build CMake does not configure, or where it reported nothing.
     /// </summary>
     public IReadOnlyList<CompilerFact> Compilers { get; init; } = [];
+
+    /// <summary>
+    /// Why a phase of the build was not let start, where its machine gave it no process slot in the time its rule allows -
+    /// the build then not admitted (<see cref="LegVerdict.NotAdmitted"/>), nothing of that phase run; <see langword="null"/>
+    /// where every phase it ran was let start. What a sweep raises for the arm whose build it was, which ends the arm not
+    /// admitted rather than judged on a build that never ran.
+    /// </summary>
+    public ProcessSlotRefusedException? NotLetStart { get; init; }
 
     /// <summary>
     /// What a leg's line says about this build beyond its verdict: why it started from clean, and each
@@ -590,6 +605,9 @@ public sealed class BuildService(
                             TimingPatterns = request.Time ? config.BuildTimingRegex : [],
                             ClockStepToleranceMilliseconds = config.Defaults.ClockStepToleranceMilliseconds,
                             StallSeconds = config.Defaults.StallSeconds,
+
+                            // Each phase holds one of its machine's process slots for its run alone, as a shard does.
+                            ProcessSlot = request.ProcessSlot is { } slotOf ? token => slotOf(phase.Phase, token) : null,
                         },
                         building.Token)
                     .ConfigureAwait(false);
@@ -603,6 +621,11 @@ public sealed class BuildService(
                 // What the phase wrote - its log - failing on a filesystem under its floor, filled between two readings,
                 // failed for want of room: stopped, as the next reading would have stopped it.
                 return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, full), null).ConfigureAwait(false);
+            }
+            catch (ProcessSlotRefusedException refused)
+            {
+                // Not given its process slot in the time its machine's rule allows: the leg is not admitted, the phase never run.
+                return (await FinishAsync(ReachedVerdict.Of(LegVerdict.NotAdmitted, refused.Message), null).ConfigureAwait(false)) with { NotLetStart = refused };
             }
 
             phases.Add(result);

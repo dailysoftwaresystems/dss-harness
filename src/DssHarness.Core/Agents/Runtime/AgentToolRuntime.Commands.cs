@@ -32,7 +32,11 @@ public sealed partial class AgentToolRuntime
     /// none of its own - with the environment every child of an agent has, then followed as every write is; the answer how
     /// it ended and its output whole, or, where its output is longer than a page, the first page of its log, which says how
     /// <c>read_result</c> gives the rest. A program that started ran, however it exited - grep, rg and git grep exit 1
-    /// finding nothing - and one refused, or never started, did not.
+    /// finding nothing - and one refused, or never started, did not. A command whose program is heavy - one that builds or
+    /// runs tests, read as the policy read it (<see cref="HeavyCommands.Read"/>) - holds one of this machine's process slots
+    /// for exactly its run (<see cref="CommandSlots"/>), its answer saying how long it waited for one, and is not run
+    /// where none was given it in the time its machine allows; one that runs this tool, which takes its own slots, is never
+    /// held so, and one that runs this tool beside a heavy program is refused, to be run as two commands.
     /// </summary>
     private async Task<Answer> RunCommandAsync(string callId, JsonObject input, CancellationToken cancellationToken)
     {
@@ -87,6 +91,34 @@ public sealed partial class AgentToolRuntime
             return Answer.Refused(command, denied);
         }
 
+        var environment = AgentChildEnvironment.Of(_host.Environment().Keys, _run.Withheld, commands.KeepEnvironment);
+        string? heavy = null;
+
+        // Read as the policy read it, through the shells, wrappers and runners it goes into: a heavy program holds one of this
+        // machine's process slots for its run. This tool's own command is never held so - it takes its own slots, and under
+        // one its legs would wait on it - so a command that runs it beside a heavy program is refused, to be run as two.
+        if (_host.CommandSlots is not null)
+        {
+            var own = _host.Environment();
+            var runs = HeavyCommands.Read(
+                [program, .. arguments],
+                new CommandPlace(
+                    directory,
+                    _run.Workspace.WorkingDirectory,
+                    _host.Platform.PlatformKey,
+                    _host.FileSystem,
+                    name => environment.TryGetValue(name, out var set) ? set : own.GetValueOrDefault(name)));
+
+            if (runs.Mixed is { } mixed)
+            {
+                return Answer.Refused(command, new AgentPolicyAnswer.Denied(CommandSlots.Rule, AgentPolicySource.Builtin, $"the command {mixed}: run each as a command of its own"));
+            }
+
+            heavy = runs.Slotted;
+        }
+
+        // The slot the command was given, where it was given one: what its answer says it waited.
+        Admission? slot = null;
         var log = AgentCallRecords.ResultFile(_run.StepDirectory, callId);
         var request = new PhaseRequest
         {
@@ -97,7 +129,7 @@ public sealed partial class AgentToolRuntime
             Arguments = arguments,
             LogFile = log,
             WorkingDirectory = directory,
-            Environment = AgentChildEnvironment.Of(_host.Environment().Keys, _run.Withheld, commands.KeepEnvironment),
+            Environment = environment,
             StandardInput = stdin is not null ? ChildInput.Of(stdin) : null,
             Timeout = seconds is { } bound ? TimeSpan.FromSeconds(bound) : null,
             StallSeconds = _run.Limits.StallSeconds ?? 0,
@@ -105,6 +137,9 @@ public sealed partial class AgentToolRuntime
             Contained = true,
             Isolation = _run.Isolation?.Commands,
             SessionRecord = _host.Sessions.For(_run.StepDirectory),
+            ProcessSlot = heavy is { } named && _host.CommandSlots is { } slots
+                ? async token => slot = await SlotAsync(slots, named, directory, token).ConfigureAwait(false)
+                : null,
         };
 
         PhaseResult result;
@@ -116,6 +151,11 @@ public sealed partial class AgentToolRuntime
         catch (ProgramStartException ex)
         {
             return Answer.NotRun($"'{program}' could not be started: {ex.Message.TrimEnd('.')}");
+        }
+        catch (ProcessSlotRefusedException ex)
+        {
+            // Not given a process slot in the time its machine allows: nothing of it started.
+            return Answer.NotRun($"'{program}' was not run: {ex.Refusal}");
         }
         catch (ProcessStoppedException ex) when (ex.Uncontained is { } unreached)
         {
@@ -141,7 +181,10 @@ public sealed partial class AgentToolRuntime
             _ => $"exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}",
         };
 
-        var after = $"{ended}, after {result.Duration.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s";
+        var waited = slot is { Fact: { Admitted: true, WaitedSeconds: >= 1 } held }
+            ? $"; it waited {held.WaitedSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s for one of this machine's process slots first"
+            : string.Empty;
+        var after = $"{ended}, after {result.Duration.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s{waited}";
         string said;
 
         try
@@ -160,6 +203,33 @@ public sealed partial class AgentToolRuntime
         }
 
         return Answer.Kept(result.Stopped == PhaseStop.None && result.ExitCode == 0, said, log);
+    }
+
+    /// <summary>
+    /// Takes one of this machine's process slots for <paramref name="heavy"/>, which a command of the run starts in
+    /// <paramref name="directory"/>: where it waits, the wait is said where the running operation says every wait, as it
+    /// waits, and once in the run's stream as it is given the slot.
+    /// </summary>
+    private async Task<Admission?> SlotAsync(CommandSlots slots, string heavy, string directory, CancellationToken cancellationToken)
+    {
+        var subject = $"one of this machine's process slots for {AgentTools.RunCommand} '{heavy}'";
+        var taken = await slots
+            .TakeAsync(
+                Path.GetFileName(Path.TrimEndingDirectorySeparator(_run.Workspace.RunDirectory)),
+                AgentTools.RunCommand,
+                $"{CommandLeg}/{heavy}",
+                directory,
+                _run.Workspace.MainCheckout,
+                line => Waits.Told(new WaitTold(subject, TimeSpan.Zero, null, line)),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (taken is { Fact: { Admitted: true, WaitedSeconds: >= 1 } fact })
+        {
+            await _events.EmitAsync(new Notice($"{AgentTools.RunCommand} waited {fact.WaitedSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s for {subject}")).ConfigureAwait(false);
+        }
+
+        return taken;
     }
 
     /// <summary>

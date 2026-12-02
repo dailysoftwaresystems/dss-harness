@@ -214,6 +214,13 @@ internal static class AdmissionKit
     public static MachineDispatchQueue Slots(HarnessFactory harness, string record, IFileSystem? fileSystem = null)
         => new(fileSystem ?? harness.FileSystem, harness.Output, harness.Identity, record);
 
+    /// <summary>
+    /// What takes a process slot for a program this tool starts outside any leg's work - a typed up or down's line - over the
+    /// slots kept at <paramref name="record"/>, by the built-in values, its every wait passing at once; charged to no repository.
+    /// </summary>
+    public static CommandSlots ForCommands(HarnessFactory harness, string record)
+        => new(Admission(harness, record, new ScriptedGauge(10), new ManualClock()), (_, _) => Task.FromResult((Rule(), (string?)null)), harness.FileSystem);
+
     /// <summary>A rule with the numbers a test gives, the rest the built-in values a section left out takes.</summary>
     public static AdmissionRule Rule(
         int heavyLegs = AdmissionSettings.DefaultHeavyLegs,

@@ -7,7 +7,8 @@ namespace DssHarness.Core.Runs;
 
 /// <summary>
 /// What the process that runs one leg on another machine is answered each time it asks how many of the leg's shards may run
-/// at once (<see cref="ShardsNote"/>), and what is held here by which they may.
+/// at once (<see cref="ShardsNote"/>) - or, of a leg a WSL distribution of this machine runs, for one of this machine's
+/// process slots for a heavy program it is about to run (<see cref="Programs"/>) - and what is held here by which they may.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -41,6 +42,20 @@ public sealed class DispatchedShards(
     private readonly Dictionary<string, Ask> _asks = new(StringComparer.Ordinal);
     private ExceptionDispatchInfo? _failed;
     private bool _over;
+
+    /// <summary>
+    /// Whether the process is answered how many of the leg's shards may run at once: its tests are split. False where it asks
+    /// only for its heavy programs' slots (<see cref="Programs"/>).
+    /// </summary>
+    public bool ForShards { get; init; } = true;
+
+    /// <summary>
+    /// Waits for one of this machine's process slots for the heavy program named - of a leg a WSL distribution of this machine
+    /// runs: a phase of its build, its tests where they are not split, a runner's step, a set-up's line, a sweep's build or
+    /// run - and takes it; held until the process says the program has ended, as what lets shards run is.
+    /// <see langword="null"/> where the process asks for none: its leg runs on an ssh host, whose own process asks for each.
+    /// </summary>
+    public Func<string, CancellationToken, Task<ShardsHeld>>? Programs { get; init; }
 
     /// <summary>
     /// Takes one note of the process's (<see cref="ShardsNote.Kind"/>), and waits for nothing: what it asks is answered as
@@ -77,7 +92,7 @@ public sealed class DispatchedShards(
                 _asks.Add(note.Ask, ask);
 
                 // Never here, where the lines the process writes are read, which none of what this waits for may hold up.
-                ask.Served = Task.Run(() => ServeAsync(ask, shards, said => answer(note.Ask, said)), CancellationToken.None);
+                ask.Served = Task.Run(() => ServeAsync(ask, shards, note.Unit, said => answer(note.Ask, said)), CancellationToken.None);
             }
         }
 
@@ -135,13 +150,19 @@ public sealed class DispatchedShards(
     /// <summary>Throws what kept an ask from being answered with what may run, where something did; the process was told, and let none run.</summary>
     public void ThrowIfFailed() => _failed?.Throw();
 
-    /// <summary>Holds what lets <paramref name="shards"/> run, or as many of them as it can; answers; and gives it back once <paramref name="ask"/> has ended.</summary>
-    private async Task ServeAsync(Ask ask, int shards, Action<string> answer)
+    /// <summary>
+    /// Holds what lets <paramref name="shards"/> run, or as many of them as it can - or, for the heavy program
+    /// <paramref name="unit"/>, one process slot (<see cref="Programs"/>); answers; and gives it back once
+    /// <paramref name="ask"/> has ended.
+    /// </summary>
+    private async Task ServeAsync(Ask ask, int shards, string? unit, Action<string> answer)
     {
         try
         {
             using var stopping = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
-            var holding = _hold(shards, stopping.Token);
+            var holding = unit is null ? _hold(shards, stopping.Token)
+                : Programs is { } programs ? programs(unit, stopping.Token)
+                : throw new InvalidOperationException($"The leg's process asked for a process slot for its program '{unit}', which this machine was never asked to hold.");
 
             if (await Task.WhenAny(holding, ask.Ended).ConfigureAwait(false) != holding)
             {

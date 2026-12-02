@@ -3040,7 +3040,7 @@ public sealed partial class AgentPolicy
     /// names no verb.
     /// </summary>
     private static (string Verb, string? Expansion)? ToolVerbOf(string program, AnalyzedCommand analyzed, int start)
-        => program.Equals(ToolPackage.Command, StringComparison.OrdinalIgnoreCase) && start + 1 < analyzed.Words.Count
+        => CommandAnalysis.NamesThisTool(program) && start + 1 < analyzed.Words.Count
             ? (analyzed.Words[start + 1], CommandAnalysis.Expansion(analyzed.Words[start + 1], analyzed.QuotedWord(start + 1)))
             : null;
 
@@ -3177,7 +3177,7 @@ public sealed partial class AgentPolicy
         // from a response file is one this cannot see, and is refused alike. A side-task's agent is the one exception on
         // the verbs themselves: it works as the person's own session does, over the main tree, and the tool's verbs are
         // open to it - run-side-task alone stays refused (SideTaskRefusal).
-        if (roots.Equals(program, ToolPackage.Command) && start + 1 < command.Count && command[start + 1].StartsWith('@'))
+        if (CommandAnalysis.NamesThisTool(program) && start + 1 < command.Count && command[start + 1].StartsWith('@'))
         {
             return new AgentPolicyAnswer.Denied(
                 "the orchestrator and agent verbs",

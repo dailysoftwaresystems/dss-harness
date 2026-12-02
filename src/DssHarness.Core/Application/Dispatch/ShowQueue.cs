@@ -1,7 +1,4 @@
-using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
-using DssHarness.Core.Hosts;
-using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Application.Dispatch;
@@ -28,61 +25,22 @@ public interface IShowQueue : IUseCase
 
 /// <summary>
 /// Shows this machine's dispatch queue as its one owner reads it (<see cref="MachineDispatchQueue.Queue"/>), with the rule
-/// in force read through its own owners - which sections, in which order (<see cref="AdmissionSection.For"/>), and each
-/// field's value (<see cref="AdmissionSettings.InForce"/>) - so <c>queue</c> and <c>legs</c> never say two rules: a front
-/// end asks the use case, never the owner that admits units by the same records.
+/// in force read by the one reading of it for what admits no leg of its own (<see cref="TreeAdmission"/>) - which a command
+/// an agent runs takes its process slot by too - so <c>queue</c> and <c>legs</c> never say two rules: a front end asks the
+/// use case, never the owner that admits units by the same records.
 /// </summary>
 /// <param name="queue">The machine's dispatch queue.</param>
-/// <param name="settings">This machine's settings file.</param>
-/// <param name="locator">Finds the repository the directory is in, where it is in one.</param>
-/// <param name="contextLoader">Loads that repository's configuration.</param>
-public sealed class ShowQueue(
-    MachineDispatchQueue queue,
-    MachineSettingsFile settings,
-    IRepositoryLocator locator,
-    IHarnessContextLoader contextLoader) : IShowQueue
+/// <param name="trees">Reads the rule in force for the directory's tree.</param>
+public sealed class ShowQueue(MachineDispatchQueue queue, TreeAdmission trees) : IShowQueue
 {
     private readonly MachineDispatchQueue _queue = queue;
-    private readonly MachineSettingsFile _settings = settings;
-    private readonly IRepositoryLocator _locator = locator;
-    private readonly IHarnessContextLoader _contextLoader = contextLoader;
+    private readonly TreeAdmission _trees = trees;
 
     /// <inheritdoc/>
     public async Task<IReadOnlyList<DispatchClass>> ShowAsync(string directory, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
 
-        var config = await _locator.LocateAsync(directory, cancellationToken).ConfigureAwait(false) is null
-            ? null
-            : await ConfigAsync(directory, cancellationToken).ConfigureAwait(false);
-
-        AdmissionInForce? inForce;
-
-        try
-        {
-            inForce = AdmissionSettings.InForce(
-                config is null
-                    ? [AdmissionSection.SettingsFile(_settings.Read().Admission, _settings.Location ?? "nowhere")]
-                    : AdmissionSection.For(HostId.Local, here: null, () => _settings.Answer(path => path), dispatched: null, config));
-        }
-        catch (ConfigException ex)
-        {
-            throw new HarnessException(HarnessExit.ConfigInvalid, ex.Message, ex);
-        }
-
-        return _queue.Queue(inForce?.Rule);
-    }
-
-    /// <summary>The configuration of the repository <paramref name="directory"/> is in; none where it was never initialised, which declares nothing.</summary>
-    private async Task<HarnessConfig?> ConfigAsync(string directory, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return (await _contextLoader.LoadAsync(directory, cancellationToken).ConfigureAwait(false)).Config;
-        }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.NotInitialized)
-        {
-            return null;
-        }
+        return _queue.Queue((await _trees.RuleAsync(directory, cancellationToken).ConfigureAwait(false))?.Rule);
     }
 }

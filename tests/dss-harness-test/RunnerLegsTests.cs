@@ -22,7 +22,7 @@ namespace DssHarness.Tests;
 /// would work in a copy, --local-copy with --in-place, and an input with no value or one it refuses - each with nothing
 /// run and no run kept; and the run checks a leg's run gives its checks' runners, to any depth.
 /// </summary>
-public sealed class RunnerLegsTests
+public sealed partial class RunnerLegsTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
