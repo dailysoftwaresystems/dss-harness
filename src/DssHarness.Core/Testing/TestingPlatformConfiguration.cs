@@ -79,17 +79,112 @@ internal static class TestingPlatformConfiguration
 
     /// <summary>
     /// The arguments a response file holds - one named after <c>@</c> - as <c>dotnet</c>'s own command line reads one (the .NET
-    /// SDK's <c>Parser.TokenPerLine</c>, read of 10.0.115) and a test application of the platform does: parted at each line's
-    /// end, each line trimmed and one argument whole, and none that is blank or starts with a <c>#</c>. The one reader of
-    /// them, for whatever reads what a response file gives <c>dotnet test</c> or an application.
+    /// SDK's <c>Parser.TokenPerLine</c>, read of 10.0.115): parted at each line's end, each line trimmed and one argument
+    /// whole, and none that is blank or starts with a <c>#</c>. The one reader of them, for whatever reads what a response
+    /// file gives <c>dotnet test</c>; an application reads one by the words of its lines (<see cref="ResponseFileWords"/>).
     /// </summary>
     /// <param name="held">What the file holds, decoded.</param>
     public static IEnumerable<string> ResponseFileLines(string held)
     {
         ArgumentNullException.ThrowIfNull(held);
 
-        return held.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n').Select(line => line.Trim())
-            .Where(line => line.Length > 0 && line[0] != '#');
+        return Lines(held).Select(line => line.Trim()).Where(line => line.Length > 0 && line[0] != '#');
+    }
+
+    /// <summary>
+    /// The arguments a test application of the platform reads of a response file - one named after <c>@</c>: each line
+    /// trimmed, none of one that is blank or starts with a <c>#</c>, and each line parted into words at white space, but
+    /// where a double quote holds it, each quote left out of the word it is in (2.5.1's <c>ResponseFileHelper</c>, read). A
+    /// word that names a file after <c>@</c> is the application's to read in turn. The one reader of them, for whatever reads
+    /// what a response file gives an application.
+    /// </summary>
+    /// <param name="held">What the file holds, decoded.</param>
+    /// <exception cref="FormatException">A line holds a quote it does not close, which the application refuses.</exception>
+    public static IReadOnlyList<string> ResponseFileWords(string held)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+
+        var words = new List<string>();
+
+        foreach (var line in ResponseFileLines(held))
+        {
+            words.AddRange(Words(line));
+        }
+
+        return words;
+    }
+
+    /// <summary>The lines of <paramref name="held"/>, as .NET reads a file's: parted at a carriage return, a line feed, or both.</summary>
+    private static string[] Lines(string held) => held.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
+
+    /// <summary>
+    /// The words of <paramref name="line"/>, trimmed, as the platform parts one: at white space, but where a double quote
+    /// holds it; a quote that starts a word ends it where it closes, one inside a word only keeps white space in it, and
+    /// each is left out of the word (2.5.1's <c>ResponseFileHelper.SplitCommandLine</c>, read).
+    /// </summary>
+    /// <exception cref="FormatException">The line holds a quote it does not close.</exception>
+    private static List<string> Words(string line)
+    {
+        var words = new List<string>();
+        var start = 0;
+        var inWord = false;
+        var quoted = false;
+
+        for (var at = 0; at < line.Length; at++)
+        {
+            var character = line[at];
+
+            if (char.IsWhiteSpace(character))
+            {
+                if (!quoted)
+                {
+                    if (inWord)
+                    {
+                        words.Add(Word(at));
+                        inWord = false;
+                    }
+
+                    start = at;
+                }
+            }
+            else if (character == '"')
+            {
+                if (inWord)
+                {
+                    quoted = !quoted;
+                }
+                else if (quoted)
+                {
+                    words.Add(Word(at));
+                    start = at;
+                    quoted = false;
+                }
+                else
+                {
+                    start = at + 1;
+                    quoted = true;
+                }
+            }
+            else if (!inWord && !quoted)
+            {
+                inWord = true;
+                start = at;
+            }
+        }
+
+        if (quoted)
+        {
+            throw new FormatException("a line of a response file holds a quote it does not close");
+        }
+
+        if (inWord)
+        {
+            words.Add(Word(line.Length));
+        }
+
+        return words;
+
+        string Word(int end) => line[start..end].Replace("\"", string.Empty, StringComparison.Ordinal);
     }
 
     /// <summary>

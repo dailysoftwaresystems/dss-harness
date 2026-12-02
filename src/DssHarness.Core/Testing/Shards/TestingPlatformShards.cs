@@ -24,25 +24,6 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     /// <summary>The line <c>dotnet test</c> says an application and how many tests it listed on.</summary>
     private static readonly Regex ApplicationLine = LinearRegex.Compile(@"^Discovered (?<count>\d+) tests? in assembly - (?<application>.+) \([^()|]*\|[^()|]*\)$");
 
-    /// <summary>
-    /// What <c>dotnet test</c> keeps for itself of its command line and takes a value after, in the SDKs measured: every
-    /// other option that begins with <c>--</c> and is not one of its own switches is the applications'.
-    /// </summary>
-    private static readonly string[] OwnValues =
-    [
-        "--project", "--solution", "--test-modules", "--root-directory", DotnetOptions.ResultsDirectory, "--results-directory-layout",
-        "--diagnostic-output-directory", DotnetTest.ParallelApplicationsOption, DotnetOptions.MinimumExpected, "--maximum-failed-tests", "--timeout",
-        "--environment", "-e", "--configuration", "-c", "--framework", "-f", "--runtime", "-r", "--arch", "-a", "--os", "--verbosity",
-        "-verbosity", "-v", "--artifacts-path", "--output", "--device", "--property",
-    ];
-
-    /// <summary>The switches it keeps for itself, which take nothing after them.</summary>
-    private static readonly string[] OwnSwitches =
-    [
-        "--no-restore", DotnetTest.NoBuild, "--no-banner", "--no-logo", "--no-dependencies", "--ucr", "--use-current-runtime", "--no-ansi",
-        "--no-progress", "--no-artifact-post-processing", "--no-launch-profile", "--no-launch-profile-arguments", "--list-devices",
-    ];
-
     /// <inheritdoc/>
     public string Runner => "dotnet test on Microsoft.Testing.Platform";
 
@@ -72,7 +53,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(tests);
 
         return DotnetOptions.Parts(tests.Command.Arguments).Own.Contains(DotnetTest.NoBuild, StringComparer.Ordinal)
-            ? TestApplications.Problem(tests, tests.Command.Arguments)
+            ? TestApplications.Problem(tests, Own(tests), Handed(tests))
             : DotnetOptions.Builds;
     }
 
@@ -81,7 +62,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var listing = DotnetOptions.Added(TestApplications.Listing(tests.Command.Arguments), "--list-tests");
+        var listing = DotnetTest.Added(TestApplications.Listing(tests.Command.Arguments), tests.Files, tests.Start, DotnetTest.ListTests);
         var answer = await tests.Ask(DotnetOptions.InEnglish(tests.Command with { Arguments = listing }), cancellationToken).ConfigureAwait(false);
         var applications = LineEnds.Lines(answer.Output)
             .Select(line => ApplicationLine.Match(line))
@@ -118,15 +99,20 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
         var run = next();
         var arguments = run.Command.Arguments;
+        var handed = DotnetTest.ApplicationsRead(arguments, tests.Files, tests.Start);
+        IReadOnlyList<string> own = [.. DotnetTest.Given(arguments, tests.Files, tests.Start).Where(word => word.Own).Select(word => word.Text)];
 
-        if (DotnetOptions.Values(arguments, DotnetOptions.ResultsDirectory).Count == 0)
+        // Where neither dotnet test's own arguments nor what the applications read give one, in any spelling they read it by.
+        if (DotnetOptions.Values(own, DotnetOptions.ResultsDirectory).Count == 0 && DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName).Count == 0)
         {
-            arguments = DotnetOptions.Added(arguments, DotnetOptions.ResultsDirectory, run.Results);
+            arguments = DotnetTest.Added(arguments, tests.Files, tests.Start, DotnetOptions.ResultsDirectory, run.Results);
         }
 
-        IReadOnlyList<string> ends = arguments.Contains(DotnetOptions.Ends, StringComparer.Ordinal) ? [] : [DotnetOptions.Ends];
+        // What the applications are given follows where dotnet's own arguments end: at a '--' of the command's, or of a
+        // response file it names, as dotnet reads them (DotnetTest.Given).
+        IReadOnlyList<string> ends = DotnetTest.Given(arguments, tests.Files, tests.Start).All(word => word.Own) ? [DotnetOptions.Ends] : [];
 
-        return [TestApplications.Given(tests, listing, units, run, [.. arguments, .. ends])];
+        return [TestApplications.Given(tests, listing, units, run, [.. arguments, .. ends], handed)];
     }
 
     /// <inheritdoc/>
@@ -138,49 +124,18 @@ public sealed class TestingPlatformShards : ITestShardStrategy
             ? command with { Arguments = [application] }
             : command with { Program = application, Arguments = [] };
 
+    /// <summary>What of <c>dotnet test</c>'s arguments the applications are given, as it hands them on (<see cref="DotnetTest.HandedOn"/>).</summary>
+    private static IReadOnlyList<string> Applications(SplitTests tests) => DotnetTest.HandedOn(tests.Command.Arguments, tests.Files, tests.Start);
+
     /// <summary>
-    /// What of <c>dotnet test</c>'s arguments the applications are given: everything after <c>--</c>, and before it each
-    /// option it does not keep for itself, with what follows up to the next - a response file there read as <c>dotnet</c>
-    /// reads one, its lines in its place. An option neither owns is one an application then refuses by name, so none is
-    /// passed over in silence.
+    /// What <c>dotnet test</c> keeps of its arguments, as it reads them (<see cref="DotnetTest.Given"/>): its own options by
+    /// their own spelling - those it hands each application itself among them.
     /// </summary>
-    private static IReadOnlyList<string> Applications(SplitTests tests)
-    {
-        var arguments = tests.Command.Arguments;
-        var ends = arguments.TakeWhile(argument => argument != DotnetOptions.Ends).Count();
+    private static IReadOnlyList<string> Own(SplitTests tests)
+        => [.. DotnetTest.Given(tests.Command.Arguments, tests.Files, tests.Start).Where(word => word.Own).Select(word => word.Text)];
 
-        // dotnet reads a response file before its '--' as its own command line, by the one reader of one (DotnetTest.Given):
-        // what the file holds stands in its place, a '--' among its lines ending dotnet's own there, and all after that
-        // handed on - the command's own '--' among it; one after the command's '--' is each application's own to read.
-        var read = DotnetTest.Given([.. arguments.Take(ends)], tests.Files, tests.Start);
-        var kept = read.TakeWhile(word => word.Own).Count();
-        IReadOnlyList<string> own = [.. read.Take(kept).Select(word => word.Text)];
-        IReadOnlyList<string> after = kept == read.Count
-            ? [.. arguments.Skip(ends + 1)]
-            : [.. read.Skip(kept + 1).Select(word => word.Text), .. arguments.Skip(ends)];
-        var given = new List<string>();
-        var theirs = false;
-
-        // The first is 'test' itself, with any option of dotnet's before it.
-        for (var at = own.TakeWhile(argument => argument.StartsWith('-')).Count() + 1; at < own.Count; at++)
-        {
-            if (OwnValues.Contains(own[at], StringComparer.Ordinal))
-            {
-                (theirs, at) = (false, at + 1);
-            }
-            else if (own[at].StartsWith('-') || own[at].StartsWith("/p:", StringComparison.OrdinalIgnoreCase))
-            {
-                theirs = own[at].StartsWith("--", StringComparison.Ordinal) && !DotnetOptions.Is(own[at], [.. OwnValues, .. OwnSwitches]);
-            }
-
-            if (theirs)
-            {
-                given.Add(own[at]);
-            }
-        }
-
-        return [.. given, .. after];
-    }
+    /// <summary>What the applications read of the leg's command, each option as the platform reads one (<see cref="DotnetTest.ApplicationsRead"/>).</summary>
+    private static IReadOnlyList<string> Handed(SplitTests tests) => DotnetTest.ApplicationsRead(tests.Command.Arguments, tests.Files, tests.Start);
 
     private static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"{why}. No test was run.");
 }
