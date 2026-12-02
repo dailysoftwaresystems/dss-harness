@@ -680,12 +680,11 @@ public sealed partial class GitClient
                 return GitTextMerge.Unstored(ex.Message);
             }
 
-            var gitDirectory = await AbsoluteGitDirectoryAsync(directory, what, cancellationToken).ConfigureAwait(false);
             string[] named = [AncestorFile, OursFile, TheirsFile];
 
             for (var at = 0; at < named.Length; at++)
             {
-                await UnpackAsync(gitDirectory, scratch, store, ids[at], Path.Combine(scratch, named[at]), what, cancellationToken).ConfigureAwait(false);
+                await UnpackAsync(directory, scratch, store, ids[at], Path.Combine(scratch, named[at]), what, cancellationToken).ConfigureAwait(false);
             }
 
             // The merge is written over a copy of ours, a file on disk, and never through this process; ours itself is kept,
@@ -739,7 +738,7 @@ public sealed partial class GitClient
             async scratch =>
             {
                 var unpacked = Path.Combine(scratch, "unpacked");
-                await UnpackAsync(await AbsoluteGitDirectoryAsync(directory, what, cancellationToken).ConfigureAwait(false), scratch, store: null, blob, unpacked, what, cancellationToken)
+                await UnpackAsync(directory, scratch, await StoreAsync(directory, scratch, cancellationToken).ConfigureAwait(false), blob, unpacked, what, cancellationToken)
                     .ConfigureAwait(false);
                 return unpacked;
             },
@@ -791,7 +790,6 @@ public sealed partial class GitClient
     {
         var ids = new string?[versions.Count];
         var files = new List<(int At, string File)>();
-        string? gitDirectory = null;
 
         for (var at = 0; at < versions.Count; at++)
         {
@@ -810,8 +808,7 @@ public sealed partial class GitClient
                     files.Add((at, held));
                     break;
                 case GitContent.BlobAsFile { CheckedOutIn: null } raw:
-                    gitDirectory ??= await AbsoluteGitDirectoryAsync(directory, what, cancellationToken).ConfigureAwait(false);
-                    await UnpackAsync(gitDirectory, scratch, store, raw.Id, held, what, cancellationToken).ConfigureAwait(false);
+                    await UnpackAsync(directory, scratch, store, raw.Id, held, what, cancellationToken).ConfigureAwait(false);
                     files.Add((at, held));
                     break;
                 case GitContent.BlobAsFile checkedOut:
@@ -837,27 +834,22 @@ public sealed partial class GitClient
         return [.. ids.Select(id => id!)];
     }
 
-    /// <summary>The git directory of the work tree at <paramref name="directory"/>, as an absolute path.</summary>
-    private async Task<string> AbsoluteGitDirectoryAsync(string directory, string what, CancellationToken cancellationToken)
-    {
-        var result = await RunQueryAsync(directory, ["rev-parse", "--absolute-git-dir"], cancellationToken).ConfigureAwait(false);
-
-        Ensure(result, what);
-
-        return result.StandardOutput.Trim();
-    }
-
     /// <summary>
     /// Writes the bytes of <paramref name="blob"/>, as git stores them, to the file <paramref name="into"/>: unpacked by
-    /// git itself (<c>git unpack-file</c>), which converts nothing, into the scratch, and named.
+    /// git itself (<c>git unpack-file</c>), which converts nothing, into the scratch, and named. git is told a repository of
+    /// the question's own in the scratch (<see cref="UnpackingAsync"/>), whose objects are <paramref name="store"/>'s - its
+    /// own, and the repository's at <paramref name="directory"/> beside them - so it never opens that repository's git
+    /// directory itself, which over a tree an isolated agent works over is the work's to write, and which a git of the
+    /// tool's never names there (<see cref="GitDirectoryPins.Reaches"/>).
     /// </summary>
-    private async Task UnpackAsync(string gitDirectory, string scratch, ObjectStore? store, string blob, string into, string what, CancellationToken cancellationToken)
+    private async Task UnpackAsync(string directory, string scratch, ObjectStore store, string blob, string into, string what, CancellationToken cancellationToken)
     {
-        // Run in the scratch, which git unpacks into, and told the repository whose objects it reads: the store of the
-        // question's own, where there is one, the repository's beside it.
+        var repository = await UnpackingAsync(directory, scratch, cancellationToken).ConfigureAwait(false);
+
+        // Run in the scratch, which git unpacks into.
         var unpacked = await RunCoreAsync(
                 scratch,
-                [$"--git-dir={gitDirectory}", "unpack-file", blob],
+                [$"--git-dir={repository}", "unpack-file", blob],
                 echoOutput: false,
                 indexFile: null,
                 standardInput: null,
@@ -875,6 +867,34 @@ public sealed partial class GitClient
         }
 
         File.Move(Path.Combine(scratch, name), into);
+    }
+
+    /// <summary>
+    /// The repository of the question's own that <see cref="UnpackAsync"/> tells git, in <paramref name="scratch"/>, made
+    /// the first time it is asked for: a git directory that holds nothing but what git needs to read one - its HEAD, its refs
+    /// and its objects directory, empty, as the store of the question's own stands in for it - and the format the
+    /// repository at <paramref name="directory"/> names its objects by.
+    /// </summary>
+    private async Task<string> UnpackingAsync(string directory, string scratch, CancellationToken cancellationToken)
+    {
+        var repository = Path.Combine(scratch, "unpacking.git");
+
+        if (Directory.Exists(repository))
+        {
+            return repository;
+        }
+
+        var format = await ObjectFormatAsync(directory, cancellationToken).ConfigureAwait(false);
+        var made = repository + ".new";
+
+        Directory.CreateDirectory(Path.Combine(made, "refs"));
+        Directory.CreateDirectory(Path.Combine(made, "objects"));
+        await File.WriteAllTextAsync(Path.Combine(made, "HEAD"), "ref: refs/heads/unpacked\n", cancellationToken).ConfigureAwait(false);
+        await File.WriteAllTextAsync(Path.Combine(made, "config"), $"[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = {format}\n", cancellationToken)
+            .ConfigureAwait(false);
+        Directory.Move(made, repository);
+
+        return repository;
     }
 
     public async Task<IReadOnlyList<byte[]?>> ReadBlobsAsync(string directory, IReadOnlyList<string> objects, CancellationToken cancellationToken = default)

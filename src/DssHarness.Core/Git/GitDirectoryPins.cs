@@ -124,6 +124,49 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     public bool Covers(string directory)
         => !string.IsNullOrWhiteSpace(directory) && Key(directory) is var key && (_pins.ContainsKey(key) || Deepest(key) is not null);
 
+    /// <summary>
+    /// Whether <paramref name="place"/> is a pinned tree's root or below one, or a pinned git directory - the tree's own or
+    /// its common one - or below one, by what the paths say alone: a place a git of the tool's never names itself
+    /// (<c>--git-dir</c>, <c>--work-tree</c>, <c>-C</c>), as git would open it as it stands - the work's to write -
+    /// rather than over the mirror the tool gives it (<see cref="GitMirrors.MeetAsync"/>).
+    /// </summary>
+    /// <param name="place">A directory a git's own option names.</param>
+    public bool Reaches(string place)
+    {
+        if (string.IsNullOrWhiteSpace(place))
+        {
+            return false;
+        }
+
+        var key = Key(place);
+
+        return Covers(key)
+            || _pins.Values.Any(pin => AtOrBelow(pin.GitDirectory, key) || AtOrBelow(pin.CommonDirectory, key));
+
+        static bool AtOrBelow(string directory, string key)
+            => Key(directory) is var root && (string.Equals(root, key, StringComparison.Ordinal) || key.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="gitDirectory"/> is a submodule's git directory strictly inside the modules directory of a
+    /// pinned git directory or of its common one (<see cref="InModules"/>), by what the paths say alone: one the isolation
+    /// seals with the pinned ones, which the work never writes, and so one a git of the tool's may name itself
+    /// (<c>--git-dir</c>) and ask as it stands - as the deletion of a worktree asks each submodule's repository whether it
+    /// holds work found nowhere else.
+    /// </summary>
+    /// <param name="gitDirectory">A git directory a git's own option names.</param>
+    public bool Seals(string gitDirectory)
+        => !string.IsNullOrWhiteSpace(gitDirectory) && Key(gitDirectory) is var key && _pins.Values.Any(pin => InModules(pin, key));
+
+    /// <summary>
+    /// Whether <paramref name="whole"/> is strictly inside the modules directory of <paramref name="pin"/>'s git directory
+    /// or of its common one, where a submodule's git directory is kept: the one rule of it, for a <c>.git</c> file met below a
+    /// tree (<see cref="Judged"/>) and for a git directory named itself (<see cref="Seals"/>).
+    /// </summary>
+    private static bool InModules(GitDirectoryPin pin, string whole)
+        => new[] { Path.Join(pin.GitDirectory, Modules), Path.Join(pin.CommonDirectory, Modules) }
+            .Any(modules => PathContainment.IsBelow(modules, whole, HeldDirectory.NamesCompared));
+
     /// <summary>The deepest pinned tree <paramref name="key"/> is below, by what the paths say alone; null where none.</summary>
     private GitDirectoryPin? Deepest(string key)
     {
@@ -237,12 +280,9 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
             return Refusing(at, "a .git file that names no git directory");
         }
 
-        foreach (var modules in new[] { Path.Join(pin.GitDirectory, Modules), Path.Join(pin.CommonDirectory, Modules) })
+        if (InModules(pin, whole))
         {
-            if (PathContainment.IsBelow(modules, whole, HeldDirectory.NamesCompared))
-            {
-                return new GitPinnedAt(new GitDirectoryPin(at, whole, whole) { Hidden = pin.Hidden, Written = pin.Written, From = from }, null);
-            }
+            return new GitPinnedAt(new GitDirectoryPin(at, whole, whole) { Hidden = pin.Hidden, Written = pin.Written, From = from }, null);
         }
 
         var worktrees = Path.Join(pin.CommonDirectory, Worktrees);

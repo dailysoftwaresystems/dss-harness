@@ -303,6 +303,71 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// A git of the tool's whose own options name where it works - <c>--git-dir</c>, <c>--work-tree</c>, <c>-C</c>, in each
+    /// form - which outrank what the mirror gives git, is refused, said, and runs nowhere where it starts in a pinned tree or
+    /// names a pinned tree or git directory, however it spells it; one that names a submodule's repository strictly inside the
+    /// pinned modules directory - which the isolation seals - runs as it stands, as one that names only places no pin reaches
+    /// does; and the tool's question of a repository's commits and stash, which names it so, is refused of a repository of
+    /// its own below the tree, whose git directory the work writes, before any git runs.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task AGitThatNamesWhereItWorks_IsRefusedWhereItMeetsAPinnedTree_ButOfASealedSubmodulesRepository()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, gitDirectory, pins) = Pinned(temp);
+        var module = Path.Combine(gitDirectory, "modules", "m");
+        var outside = temp.Combine("outside");
+        var own = Path.Combine(tree, "own", ".git");
+        Directory.CreateDirectory(module);
+        Directory.CreateDirectory(outside);
+        Directory.CreateDirectory(own);
+        var output = Substitute.For<IHarnessOutput>();
+        var (git, requests) = Scripted(pins, output);
+        var token = TestContext.Current.CancellationToken;
+
+        foreach (var (directory, arguments, option, place) in new (string, string[], string, string)[]
+        {
+            (tree, ["--git-dir=" + gitDirectory, "status"], "--git-dir", gitDirectory),
+            (outside, ["--git-dir", gitDirectory, "unpack-file", "abc"], "--git-dir", gitDirectory),
+            (outside, ["-c", "a.b=c", "--work-tree=../tree/src", "--git-dir=" + module, "status"], "--work-tree", Path.Combine(tree, "src")),
+            (outside, ["-C", "../tree", "status"], "-C", tree),
+            (outside, ["-C..", "-C", "", "--git-dir=x.git", "-C", "git", "rev-parse"], "-C", gitDirectory),
+            (outside, ["-C", "..", "--git-dir=git", "rev-parse"], "--git-dir", gitDirectory),
+            (tree, ["--git-dir=" + Path.Combine(outside, "r.git"), "rev-parse", "HEAD"], "--git-dir", Path.Combine(outside, "r.git")),
+            (outside, ["--git-dir=" + Path.Combine(gitDirectory, "modules"), "rev-parse"], "--git-dir", Path.Combine(gitDirectory, "modules")),
+        })
+        {
+            var said = $"'git {string.Join(' ', arguments)}' is refused in '{directory}': its own option '{option}' names '{place}', and a git so "
+                + "told opens a tree an isolated agent works over, or a git directory of one, as it stands, never over the mirror the tool asks "
+                + "git over there - a git of the tool's names no repository, work tree or directory of such a tree itself, but a submodule's "
+                + "repository the isolation seals";
+
+            var answered = await git.RunAsync(directory, arguments, cancellationToken: token);
+
+            Assert.Equal(128, answered.ExitCode);
+            Assert.Equal(said, answered.StandardError);
+            output.Received(1).Warn("git", said);
+        }
+
+        Assert.Empty(requests);
+
+        await git.RunAsync(module, ["--git-dir=" + module, "--work-tree=" + module, "rev-parse", "--verify", "--quiet", "refs/stash"], cancellationToken: token);
+        await git.RunAsync(outside, ["--git-dir=" + Path.Combine(outside, "r.git"), "-C", ".", "rev-parse"], cancellationToken: token);
+
+        Assert.Equal([module, outside], requests.Select(request => request.WorkingDirectory).ToArray());
+
+        var stash = await Assert.ThrowsAsync<HarnessException>(() => git.HasStashAsync(own, token));
+        var commits = await Assert.ThrowsAsync<HarnessException>(() => git.CountRepositoryCommitsAsync(own, ["HEAD"], token));
+
+        Assert.Contains($"its own option '--git-dir' names '{own}'", stash.Message, StringComparison.Ordinal);
+        Assert.Contains($"its own option '--git-dir' names '{own}'", commits.Message, StringComparison.Ordinal);
+        Assert.Equal(2, requests.Count);
+    }
+
+    /// <summary>
     /// A git of the tool's whose verb is in none of the three classes its owner lists (<see cref="AgentPolicy"/>) is refused
     /// over a pinned tree - in its root and in a directory below it - said under git, and runs nowhere; a verb that reads the
     /// git directory alone runs over the mirror, as a writer does, and one of no class as it always did where no tree is

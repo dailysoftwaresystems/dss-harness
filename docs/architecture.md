@@ -4471,7 +4471,16 @@ set of it, by path and why - the doubt the answers carry, for one the index does
 over a mirror, the copy's refresh as a question, is given where it works by one owner (`GitOver.Given`: `GIT_DIR` and
 `GIT_COMMON_DIR` the mirror's, `GIT_WORK_TREE`, `GIT_INDEX_FILE`), the work tree by `GIT_WORK_TREE` alone, which git ranks above a
 `core.worktree` any configuration names and above a discovery through the mirror's `.git` link, so neither leads git to
-the tree. A question in a directory below the tree is asked in that directory of the
+the tree. git's own options that name where it works - `--git-dir`, `--work-tree`, `-C`, in either form - outrank that
+environment, so no git of the tool's names a pinned place by them (`GitMirrors.NamedPlaces`, read by git's own options'
+one grammar, `-C` from where the one before left git, the others from where the last left it): one that starts in a
+pinned tree, or names a pinned tree or git directory (`GitDirectoryPins.Reaches`), is refused, said, before any git runs;
+one that names a submodule's repository strictly inside the modules directory of a pinned git directory alone
+(`GitDirectoryPins.Seals`, the rule `Judged` pins a submodule's tree by), which the isolation seals, runs as it stands -
+the deletion's question of each submodule's repository for commits and a stash found nowhere else
+(`GitClient.AskRepositoryAsync`); and a blob is unpacked (`GitClient.UnpackAsync`) through a repository of the
+question's own in its scratch, its objects the question's store with the repository's as their alternate, never by
+naming the repository's git directory. A question in a directory below the tree is asked in that directory of the
 mirror, unless a `.git` stands on the way to it (`GitDirectoryPins.Above`, which holds each directory on the way by its
 handle and reads each `.git` met as git does, judged against the pin in force there): one in a submodule's directory -
 its `.git` a file naming a git directory strictly inside the pinned modules directory - or in a linked worktree's of

@@ -187,6 +187,58 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     }
 
     /// <summary>
+    /// The places git's own options among <paramref name="arguments"/> - those before its subcommand, read by their one
+    /// grammar (<see cref="GitGlobalOptions"/>) - name for where it works, each by its option and its whole path as git takes
+    /// it from <paramref name="directory"/>: each <c>-C</c> first, in order, from where the one before left git, one with no
+    /// path changing nothing, as git's does; then <c>--git-dir</c> and <c>--work-tree</c>, in either form, in order, from where
+    /// the last <c>-C</c> left it. None where the command names none.
+    /// </summary>
+    internal static IReadOnlyList<(string Option, string Place)> NamedPlaces(IReadOnlyList<string> arguments, string directory)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        var end = GitGlobalOptions.SubcommandAt(arguments) is var at && at >= 0 ? at : arguments.Count;
+        var asked = new List<(string Option, string Value)>();
+
+        for (var word = 0; word < end; word++)
+        {
+            var option = arguments[word];
+
+            if (option is "-C" or "--git-dir" or "--work-tree")
+            {
+                if (word + 1 < end)
+                {
+                    asked.Add((option, arguments[++word]));
+                }
+            }
+            else if (option.StartsWith("-C", StringComparison.Ordinal))
+            {
+                asked.Add(("-C", option[2..]));
+            }
+            else if (option.StartsWith("--git-dir=", StringComparison.Ordinal) || option.StartsWith("--work-tree=", StringComparison.Ordinal))
+            {
+                var parts = option.Split('=', 2);
+                asked.Add((parts[0], parts[1]));
+            }
+            else if (GitGlobalOptions.TakesNextWord(option))
+            {
+                word++;
+            }
+        }
+
+        var started = directory;
+        var named = new List<(string Option, string Place)>();
+
+        foreach (var (option, value) in asked.Where(one => one.Option == "-C" && one.Value.Length > 0))
+        {
+            started = Path.GetFullPath(value, started);
+            named.Add((option, started));
+        }
+
+        return [.. named, .. asked.Where(one => one.Option != "-C" && one.Value.Length > 0).Select(one => (one.Option, Path.GetFullPath(one.Value, started)))];
+    }
+
+    /// <summary>
     /// How a git of the tool's that runs <paramref name="arguments"/> in <paramref name="directory"/> meets the pinned trees:
     /// where no tree is pinned there, or no mirror is made on this system, as it always did; otherwise over the mirror of the
     /// tree it is in - the tree's own, or the submodule's or linked worktree's it is asked in, or a repository of its own's,
@@ -200,7 +252,10 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// did, where the isolation seals them, and refused where the work writes them; an init as a writer, in the mirror with no
     /// git directory given, refused where the repository it makes is not below the tree's root (<see cref="Unmade"/>); a write
     /// of a configuration the tool made,
-    /// refused; and a verb in none of the classes, or a git where a <c>.git</c> the tool neither made nor pinned stands
+    /// refused; a git whose own options name where it works (<see cref="NamedPlaces"/>) - which outrank what a mirror gives
+    /// git - as it always did where it names a submodule's repository the isolation seals alone
+    /// (<see cref="GitDirectoryPins.Seals"/>), and refused where it starts in a pinned tree or names a pinned tree or git
+    /// directory (<see cref="GitDirectoryPins.Reaches"/>); and a verb in none of the classes, or a git where a <c>.git</c> the tool neither made nor pinned stands
     /// between, refused, said - each answer naming the tree and its git directories, never the mirror's
     /// (<see cref="GitMet.Answered"/>). A copy of the index made now is refreshed once, in place, through
     /// <paramref name="refresh"/>, and what the mirror leaves out is marked in it through <paramref name="mark"/>
@@ -244,7 +299,44 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         ArgumentNullException.ThrowIfNull(mark);
         ArgumentNullException.ThrowIfNull(say);
 
-        if (pins is null || !_native.WaitsOnOpens || !pins.Covers(directory))
+        if (pins is null || !_native.WaitsOnOpens)
+        {
+            return default;
+        }
+
+        // git's own options that name where it works outrank what the tool gives it over a mirror (GitOver.Given), and
+        // where it starts: a git so told would open what it names as it stands. A submodule's repository the isolation seals
+        // is named itself and asked as it stands; any other such git that meets a pinned tree or its git directories is
+        // refused, said.
+        var named = NamedPlaces(arguments, directory);
+
+        if (named.Count > 0)
+        {
+            if (named.All(one => one.Option != "-C" && pins.Seals(one.Place)))
+            {
+                return default;
+            }
+
+            // The first that names such a place; where the git starts in a pinned tree, whatever it names, the first.
+            var reaching = named.FirstOrDefault(one => pins.Reaches(one.Place));
+
+            if (reaching.Option is null && pins.Covers(directory))
+            {
+                reaching = named[0];
+            }
+
+            if (reaching.Option is not null)
+            {
+                return new GitMet(
+                    null,
+                    $"'git {string.Join(' ', arguments)}' is refused in '{directory}': its own option '{reaching.Option}' names "
+                    + $"'{reaching.Place}', and a git so told opens a tree an isolated agent works over, or a git directory of one, "
+                    + "as it stands, never over the mirror the tool asks git over there - a git of the tool's names no repository, "
+                    + "work tree or directory of such a tree itself, but a submodule's repository the isolation seals");
+            }
+        }
+
+        if (!pins.Covers(directory))
         {
             return default;
         }

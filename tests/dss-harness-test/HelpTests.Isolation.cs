@@ -513,7 +513,12 @@ public sealed partial class HelpTests
                 + "tree, a git directory made elsewhere - or from a template of files. A question there answers no entry the mirror leaves "
                 + "out as gone - git leaves each unexamined, as the tree's index holds it - and says what is left out, by name. A "
                 + "git of the tool's whose verb it has not classed by what it opens is refused over such a tree, said, and no hook "
-                + "runs over a mirror. Under bubblewrap",
+                + "runs over a mirror. Nor does a git of the tool's name where it works by its own options (--git-dir, --work-tree, "
+                + "-C), which outrank the mirror: one that starts in such a tree, or names it or one of its git directories, is "
+                + "refused, said, but where it names a submodule's repository the isolation seals alone - inside the modules "
+                + "directory of a git directory the launch pinned - which the deletion of a worktree asks for work found nowhere "
+                + "else; a blob is unpacked through a repository of the question's own, whose objects are the repository's. Under "
+                + "bubblewrap",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(

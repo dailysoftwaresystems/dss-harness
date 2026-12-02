@@ -2561,7 +2561,10 @@ public sealed partial class GitClient(
     /// Asks git of a git directory alone, which a submodule's is. The work tree is pointed at the git directory
     /// as well, because a submodule's repository names its checkout in core.worktree, and git stops
     /// when that checkout is gone, even for a question that never reads it. Its configuration can be an
-    /// agent's, so nothing is fetched (<see cref="GitOwnSettings.FetchNothing"/>).
+    /// agent's, so nothing is fetched (<see cref="GitOwnSettings.FetchNothing"/>). Named so, git opens it as it stands:
+    /// where trees are pinned, it is asked so only where it is a submodule's repository the isolation seals
+    /// (<see cref="GitDirectoryPins.Seals"/>), and refused, said, anywhere else in a pinned tree or git directory
+    /// (<see cref="GitMirrors.MeetAsync"/>), never asked over what the work wrote there.
     /// </summary>
     private Task<GitCommandResult> AskRepositoryAsync(string gitDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
         => RunCoreAsync(
