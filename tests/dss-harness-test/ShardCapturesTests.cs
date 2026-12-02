@@ -44,6 +44,7 @@ public sealed class ShardCapturesTests : IDisposable
     [InlineData("dart")]
     [InlineData("flutter")]
     [InlineData("phpunit")]
+    [InlineData("phpunit-10")]
     public async Task What_a_runner_reports_is_what_it_listed(string folder)
     {
         var capture = Of(folder);
@@ -86,6 +87,33 @@ public sealed class ShardCapturesTests : IDisposable
         var listing = await capture.Strategy.ListAsync(Tests(printed), TestContext.Current.CancellationToken);
 
         Assert.Equal(capture.Project.Units, listing.Units.Select(unit => unit.Name).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// PHPUnit 10.5 lists every test whatever filter or group its command gives with the listing, and says that it passed
+    /// over that option: what it printed is refused, naming the option, and no test is run.
+    /// </summary>
+    /// <param name="printed">What it printed as it wrote that listing.</param>
+    /// <param name="option">The option its command gave, with its value.</param>
+    [Theory]
+    [InlineData("filtered.txt", "--filter|CartTest")]
+    [InlineData("grouped.txt", "--group|default")]
+    public async Task What_PHPUnit_10_says_of_a_listing_that_passes_over_its_command_is_refused(string printed, string option)
+    {
+        var capture = Of("phpunit-10");
+
+        Need("phpunit-10", capture.Strategy);
+
+        var said = capture with
+        {
+            Command = $"{capture.Command}|{option}",
+            Answer = (command, at) => capture.Answer(command, at) with { Output = ShardFixtures.Text("phpunit-10", printed) },
+        };
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => capture.Strategy.ListAsync(Tests(said), TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed, $"PHPUnit lists its tests whatever '{option.Split('|')[0]}' chooses, as 11.5 and later do not. No test was run."),
+            (refused.ExitCode, refused.Message));
     }
 
     /// <summary>
@@ -143,7 +171,8 @@ public sealed class ShardCapturesTests : IDisposable
                 (command, at) => Written(at == 0 ? "list.json" : $"list-{ProjectOf(command)}.json", command.Environment["PLAYWRIGHT_JSON_OUTPUT_FILE"])),
             "dart" => new(new DartShards(), ShardProjects.Dart, "dart|test", "report.jsonl", Loaded) { Here = true },
             "flutter" => new(new FlutterShards(), ShardProjects.Flutter, "flutter|test", "report.jsonl", Loaded) { Here = true },
-            "phpunit" => new(new PhpUnitShards(), ShardProjects.PhpUnit, "php|vendor/bin/phpunit", "report.xml", (command, _) => Written("list.xml", After(command, "--list-tests-xml="))),
+            // 13.4's, and 10.5's, whose listing is of its own form.
+            "phpunit" or "phpunit-10" => new(new PhpUnitShards(), ShardProjects.PhpUnit, "php|vendor/bin/phpunit", "report.xml", (command, _) => Written("list.xml", After(command, "--list-tests-xml="))),
             _ => throw new ArgumentOutOfRangeException(nameof(folder), folder, "It has no captures."),
         };
 

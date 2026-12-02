@@ -141,7 +141,14 @@ internal static class TestApplications
         ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(applications);
 
-        DotnetOptions.RefuseOneReportOf(DotnetOptions.Values(arguments, ReportNames).LastOrDefault(), applications.Count);
+        // Wherever its name is asked: by the arguments, or a response file they name. A configuration file that names it is
+        // refused for any number of applications (RefuseConfigured).
+        DotnetOptions.RefuseOneReportOf(
+            DotnetTest.OneFileReports(DotnetTest.Given(arguments, tests.Files, tests.Start))
+                .Where(report => ReportNames.Contains(report.Option.Text, StringComparer.Ordinal))
+                .Select(report => ((string Name, string Said)?)(report.Name, report.Said))
+                .LastOrDefault(),
+            applications.Count);
 
         var listed = new List<(TestApplication Application, IReadOnlyList<ApplicationTest> Tests)>();
         var offered = new List<IReadOnlySet<string>>();

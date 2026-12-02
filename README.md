@@ -441,7 +441,17 @@ writing into `{resultsDir}`, and names the files under `results` to match. Where
 VSTest's `--logger` before a test runs, `dotnet test` is seeded `--results-directory` alone
 and no file: a report there is each test framework's own option, and every test application
 of the solution is given the same arguments, so a repository whose test projects share one
-adds it with the files it writes.
+adds it with the files it writes. Where they write xUnit v3's own report (`--report-xunit-trx`,
+or any option that begins `--report-xunit-`) - asked by the args, by a response file they name
+(`@file`), or by an application's configuration file (the one `--config-file` names, or else its
+`<application>.testconfig.json`) - which xUnit v3 names by the user, the machine and the
+microsecond each application started in, in the one results directory they all write to,
+`dotnet test` is started to run them one at a time - `--max-parallel-test-modules 1`, in a run
+as in each of its shards - so two never write one file and lose a report; another value of that
+option is refused. A report they are given one file's name for - an option that begins
+`--report-` and ends `-filename`, or a VSTest logger's `LogFileName` - each application writes
+over the one before it, where they share a results directory: refused before the tests run where
+the run's results are read from that file, and said on the leg's line where they are not.
 
 **A leg's tests run on the build that leg made.** Their settings point the runner there, and `init`
 writes it: ctest at its directory, `--test-dir {buildDir}`, without which it starts at the tree's root

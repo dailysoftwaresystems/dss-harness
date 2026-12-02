@@ -20,13 +20,14 @@ public sealed class DotnetTestEndToEndTests
     /// A project: its tests pass where the assembly of the configuration and directory <c>dotnet test</c> chose is there,
     /// saying which it is and whether the leg's own MSBuild property and environment reached it too, and each build of it
     /// says so. Where the variable OWN names a project, its tests build that one themselves, as a test of a tool that
-    /// builds can; and where WITHIN names one that was restored before, they build it with the task that does so in their
-    /// own MSBuild, where that project itself says. It stands at the tree's root, over what every leg builds. The SDK's
-    /// targets are imported by hand, ahead of its own VSTest target, which then stands in the SDK's place, building first
-    /// unless it is told not to, as that one does, and calling the SDK's own target that the SDK's VSTest calls just before
-    /// its task starts the tests: no task of the SDK's can run tests here, as none runs without a test adapter, which only a
-    /// package brings. Where the variable STANDSIN says to, it calls none, as a target of a project's own in the SDK's place
-    /// would not.
+    /// builds can; where WITHIN names one that was restored before, they build it with the task that does so in their
+    /// own MSBuild, where that project itself says; and where RUNSOWN names a test project, they run dotnet test on that
+    /// one themselves, as a test of a tool that tests can. It stands at the tree's root, over what every leg builds.
+    /// The SDK's targets are imported by hand, ahead of its own VSTest target, which then stands in the SDK's place,
+    /// building first unless it is told not to, as that one does, and calling the SDK's own target that the SDK's VSTest
+    /// calls just before its task starts the tests: no task of the SDK's can run tests here, as none runs without a test
+    /// adapter, which only a package brings. Where the variable STANDSIN says to, it calls none, as a target of a
+    /// project's own in the SDK's place would not.
     /// </summary>
     private const string Project = """
         <Project>
@@ -47,9 +48,36 @@ public sealed class DotnetTestEndToEndTests
           <Target Name="VSTest" DependsOnTargets="BuildFirst">
             <Error Condition="!Exists('$(TargetPath)')" Text="nothing is built at $(TargetPath)" />
             <Exec Condition="'$(OWN)' != ''" Command="dotnet build &quot;$(OWN)&quot;" />
+            <Exec Condition="'$(RUNSOWN)' != ''" Command="dotnet test &quot;$(RUNSOWN)&quot;" />
             <MSBuild Condition="'$(WITHIN)' != ''" Projects="$(WITHIN)" Targets="Rebuild" RemoveProperties="ArtifactsPath;Configuration" />
             <CallTarget Condition="'$(STANDSIN)' != 'true'" Targets="ShowCallOfVSTestTaskWithParameter" />
             <Message Importance="high" Text="Passed! Total: 1 of $(Configuration) marked '$(Marked)' in '$(Flavor)' at $(TargetPath)" />
+          </Target>
+        </Project>
+        """;
+
+    /// <summary>
+    /// A test project of the tests' own, which they run with dotnet test for themselves where the variable RUNSOWN names
+    /// it: its target of that name builds it first, as the leg's project does, and says that one test of its own passed,
+    /// for no task of the SDK's can run tests here. It stands in a directory of its own, apart from the tree, where nothing
+    /// the leg builds is, and it calls none of the SDK's targets of the tests.
+    /// </summary>
+    private const string OwnTests = """
+        <Project>
+          <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+          <PropertyGroup>
+            <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+            <UseAppHost>false</UseAppHost>
+            <NuGetAudit>false</NuGetAudit>
+            <IsTestProject>true</IsTestProject>
+          </PropertyGroup>
+          <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+          <Target Name="BuildFirst" Condition="'$(VSTestNoBuild)' != 'true'">
+            <CallTarget Targets="Build" />
+          </Target>
+          <Target Name="VSTest" DependsOnTargets="BuildFirst">
+            <Error Condition="!Exists('$(TargetPath)')" Text="nothing is built at $(TargetPath)" />
+            <Message Importance="high" Text="One test of the tests' own passed, at $(TargetPath)" />
           </Target>
         </Project>
         """;
@@ -366,6 +394,94 @@ public sealed class DotnetTestEndToEndTests
             Assert.Equal("failed", rebuilt.GetProperty("verdict").GetString());
             Assert.Contains("dssharness: dotnet test would build or clean App in its leg's own build", why, StringComparison.Ordinal);
             Assert.Equal(new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc), File.GetLastWriteTimeUtc(made));
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// A leg whose tests stand in for the SDK's test task and run dotnet test on a test project of their own comes out as
+    /// one whose tests only stand in does: unwitnessed, naming the project of the leg's alone, though the tests' own run
+    /// built its project and passed. What the tests run for themselves is none of the leg's, though it starts with every
+    /// variable its tests do, for the property that turns the targets on is given on the command line of the leg's own
+    /// builds and never as a variable: so the tests' own run writes nothing into the leg's tested directory. Were it a
+    /// variable, that run would enter the leg's tests as a project of its own, and the leg's reason would name it beside
+    /// the leg's project.
+    /// </summary>
+    [Fact]
+    public async Task ATestsOwnDotnetTest_SaysNothingOfTheLeg_ThoughItStartsWithEverythingItsTestsDo()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a real .NET build", "dotnet");
+
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        using var clock = new ClockWatch();
+
+        // A test project of the tests' own, apart from the tree, where nothing the leg builds is.
+        var own = elsewhere.WriteFile(Path.Combine("own", "OwnTests.csproj"), OwnTests);
+
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["shipped"] = new BuildConfiguration { DotnetConfiguration = "Release" } },
+            Projects =
+            {
+                new ProjectConfig
+                {
+                    Name = "main",
+                    Type = "dotnet",
+                    Path = "App.csproj",
+                    BuildOutputs = [$"bin/App/{BuildOutput.ConfigDirectoryPlaceholder}/App.dll"],
+                },
+            },
+        };
+
+        // As the tests of a leg whose tests only stand in do, and besides that they run dotnet test on the project of their own.
+        config.Legs["itsown"] = new LegConfig
+        {
+            Os = harness.Platform.PlatformKey,
+            Processor = harness.Platform.Processor,
+            Project = "main",
+            Config = "shipped",
+            Test = Testing(
+                ["test", .. DotnetTest.OnTheLegsBuild("App.csproj", testingPlatform: false)],
+                ("STANDSIN", "true"),
+                ("RUNSOWN", own)),
+        };
+
+        await harness.InitializeHarnessAsync(temp.Path, token, config);
+
+        temp.WriteFile("App.csproj", Project);
+        temp.WriteFile("App.cs", "public static class App { public static void Main() { } }\n");
+        File.AppendAllText(temp.Combine(".gitignore"), "build/\n");
+        await harness.CommitAllAsync(temp.Path, "a project whose tests stand in and run tests of their own", token);
+
+        var tested = await CliRunner.RunAsync(["test", "--legs", "itsown", "--json", "-C", temp.Path], token);
+
+        try
+        {
+            Assert.True(tested.ExitCode == LegExit.Unwitnessed, tested.StandardError + tested.StandardOutput);
+
+            using var document = JsonDocument.Parse(tested.StandardOutput);
+            var leg = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray()).Clone();
+            var ran = await File.ReadAllTextAsync(
+                Path.Combine(document.RootElement.GetProperty("runDirectory").GetString()!, "itsown", "test.log"), token);
+
+            var made = Path.Combine(
+                VariantKey.For(config, config.Legs["itsown"], harness.Platform.PlatformKey).DirectoryUnder(temp.Path), "bin", "App", "release", "App.dll");
+
+            Assert.Contains($"Passed! Total: 1 of Release marked '' in '' at {made}", ran, StringComparison.Ordinal);
+            Assert.True(Directory.Exists(elsewhere.Combine("own", "bin")), "The tests ran no dotnet test of their own, so this says nothing.");
+            Assert.Equal("unwitnessed", leg.GetProperty("verdict").GetString());
+            Assert.Equal(
+                $"its tests passed, and prove nothing of this leg: dotnet test ran a target of {temp.Combine("App.csproj")} that is no "
+                + "test task of the SDK's or of Microsoft.Testing.Platform's: a project or a file it imports defines VSTest or "
+                + "InvokeTestingPlatform, or names another in InnerVSTestTargets, so nothing says which tests it ran; remove it there",
+                leg.GetProperty("detail").GetString());
         }
         catch (Exception ex) when (clock.Explains(ex))
         {

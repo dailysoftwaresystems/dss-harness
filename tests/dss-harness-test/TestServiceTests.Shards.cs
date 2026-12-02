@@ -43,6 +43,32 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// A split dotnet test on Microsoft.Testing.Platform runs each shard's applications one at a time where the configuration
+    /// file beside one the leg's build made turns xUnit v3's own report on, as a run of them whole does: MSBuild said which
+    /// applications the build made, and what each reads beside it is read as each shard is started. Where none does, a
+    /// shard is given nothing of it.
+    /// </summary>
+    /// <param name="configured">Whether the file beside <c>U.dll</c> turns the report on.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASplitDotnetTest_WhoseApplicationsConfigurationAsksForXunitsReport_RunsEachShardsOneAtATime(bool configured)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var kit = ASplitDotnet(temp, factory, unit => [(unit == "T" ? "T.dll" : "U.dll", PlatformArguments)], selection: "--filter-uid");
+
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+        File.WriteAllText(Output(temp, "U.testconfig.json"), $$"""{ "commandLineOptions": { "report-xunit-trx": {{(configured ? "true" : "false")}} } }""");
+
+        _ = await kit.RunAsync(new Filtering("--filter-uid", Units("T", "U")), new ShardSplit(2));
+
+        Assert.Equal(
+            [configured, configured],
+            kit.Runner.ShardCommands.Select(arguments => DotnetOptions.Values(DotnetOptions.Parts(arguments).Own, DotnetTest.ParallelApplicationsOption).SequenceEqual(["1"])));
+    }
+
+    /// <summary>
     /// Shards that between them ran nothing of a test project the leg's build made prove nothing, though each passed: the
     /// listing alone shows what there was, and the shards together are held to it.
     /// </summary>
@@ -208,6 +234,41 @@ public sealed partial class TestServiceTests
         Assert.All(before, file => Assert.True(File.Exists(file), file));
     }
 
+    /// <summary>
+    /// What an earlier run left in the leg's own record is never read by a run that readied none of it: where every process
+    /// of the leg's tests names another record - another project's, given last, so it is the one MSBuild obeys - the leg's own
+    /// record keeps whatever an earlier run of it said, and nothing of this run wrote into it. The run is judged by what this
+    /// run readied, which is nothing - in shards or not - and never by those words.
+    /// </summary>
+    /// <param name="split">Whether the tests run in shards.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhatAnEarlierRunLeftInTheLegsOwnRecord_IsNeverReadByARunThatReadiedNone(bool split)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var kit = ASplitDotnet(temp, factory, unit => [(unit == "T" ? "T.dll" : "U.dll", "VSTestTestCaseFilter")]);
+
+        // The leg's own record, as an earlier run of it left it: both test projects ran, and nothing leaves tests out.
+        var own = MSBuildWords.In(Output(temp), MSBuildWitness.TestedArgument(Built.Project, "test"));
+
+        MSBuildWords.Say(own, Path.GetFullPath("/tree/App.csproj"), Output(temp, "T.dll"));
+        MSBuildWords.Say(own, Path.GetFullPath("/tree/App.csproj"), Output(temp, "U.dll"));
+        Assert.NotEmpty(Directory.GetFiles(own, "*", SearchOption.AllDirectories));
+
+        // Another project's record, named last.
+        var named = MSBuildWitness.TestedArgument(Path.GetFullPath("/tree/Other.csproj"), "test");
+
+        var result = await kit.RunAsync(new Filtering("--filter", Units("T", "U")), split ? new ShardSplit(2) : null, after: [named]);
+
+        Assert.Equal(
+            (LegVerdict.Unwitnessed, $"its tests passed, and prove nothing of this leg: dotnet test ran nothing of {Output(temp, "T.dll")}, {Output(temp, "U.dll")}, "
+                + "which the leg's build made as a test project: one of its options, or a variable or a response file that only one of the two reads, leaves it out; "
+                + "to run fewer tests, filter them, name one --framework, or have the leg build a solution filter or a project that holds no others"),
+            (result.Verdict.Verdict, result.Verdict.Detail));
+    }
+
     /// <summary>Two classes of one test each: the units of a split dotnet test.</summary>
     private static IReadOnlyList<TestUnit> Units(params string[] classes)
         => [.. classes.Select(name => new TestUnit(name, [new($"{name}.One", $"{name}.One")]))];
@@ -252,8 +313,8 @@ public sealed partial class TestServiceTests
         /// <summary>Its runner: what each process said and reported.</summary>
         public Witnessing Runner { get; } = runner;
 
-        /// <summary>Runs the leg's tests as <paramref name="strategy"/> splits them, its own args filtering them where <paramref name="legFilters"/> says, and given <paramref name="before"/> and <paramref name="after"/> around what its build is given.</summary>
-        public async Task<TestLegResult> RunAsync(ITestShardStrategy strategy, ShardSplit split, bool legFilters = false, string[]? before = null, string[]? after = null)
+        /// <summary>Runs the leg's tests as <paramref name="strategy"/> splits them - or whole, where <paramref name="split"/> is <see langword="null"/> - its own args filtering them where <paramref name="legFilters"/> says, and given <paramref name="before"/> and <paramref name="after"/> around what its build is given.</summary>
+        public async Task<TestLegResult> RunAsync(ITestShardStrategy strategy, ShardSplit? split, bool legFilters = false, string[]? before = null, string[]? after = null)
             => await TestServiceTests.Service(factory, Runner, strategies: [strategy]).RunAsync(
                 TestServiceTests.Config(),
                 TestServiceTests.Request(
@@ -334,6 +395,9 @@ public sealed partial class TestServiceTests
         /// <summary>The tests each process reported, in the order they were given.</summary>
         public List<string> Reports { get; } = [];
 
+        /// <summary>What each shard's process was started with, in the order they were.</summary>
+        public List<IReadOnlyList<string>> ShardCommands { get; } = [];
+
         /// <summary>How many times the listing was asked.</summary>
         public int Asked { get; private set; }
 
@@ -363,10 +427,15 @@ public sealed partial class TestServiceTests
                     Said(output, gives);
                 }
             }
-            else
+            else if (request.Arguments.LastOrDefault(argument => argument.EndsWith(".given", StringComparison.Ordinal) && File.Exists(argument)) is { } given)
             {
-                var given = request.Arguments[^1];
+                // A shard's process: known by the file of the tests it is given, wherever the harness's own arguments leave it.
                 var tests = await File.ReadAllLinesAsync(given, cancellationToken).ConfigureAwait(false);
+
+                lock (ShardCommands)
+                {
+                    ShardCommands.Add(request.Arguments);
+                }
 
                 Reports.AddRange(tests);
 
@@ -379,6 +448,14 @@ public sealed partial class TestServiceTests
                     Path.Combine(given[..^".given".Length], "report.xml"),
                     $"<testsuites><testsuite name=\"all\">{string.Concat(tests.Select(test => $"<testcase name=\"{test}\" />"))}</testsuite></testsuites>\n",
                     cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                // The whole command of a leg that was not split: it says what the listing said dotnet test would run.
+                foreach (var (output, gives) in listing[^1])
+                {
+                    Said(output, gives);
+                }
             }
 
             request.OnOutputLine?.Invoke("tests passed");

@@ -1,7 +1,5 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
-using DssHarness.Core.Build;
-using DssHarness.Core.Projects;
 using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 
@@ -33,7 +31,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     private static readonly string[] OwnValues =
     [
         "--project", "--solution", "--test-modules", "--root-directory", DotnetOptions.ResultsDirectory, "--results-directory-layout",
-        "--diagnostic-output-directory", "--max-parallel-test-modules", DotnetOptions.MinimumExpected, "--maximum-failed-tests", "--timeout",
+        "--diagnostic-output-directory", DotnetTest.ParallelApplicationsOption, DotnetOptions.MinimumExpected, "--maximum-failed-tests", "--timeout",
         "--environment", "-e", "--configuration", "-c", "--framework", "-f", "--runtime", "-r", "--arch", "-a", "--os", "--verbosity",
         "-verbosity", "-v", "--artifacts-path", "--output", "--device", "--property",
     ];
@@ -65,7 +63,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        return tests.Invocation.RunsTestsOf(DotnetAdapter.ProgramName) && DotnetTestPlatform.IsTestingPlatformFrom(tests.Files, tests.Start);
+        return DotnetTest.IsOnTheTestingPlatform(tests.Invocation, tests.Files, tests.Start);
     }
 
     /// <inheritdoc/>

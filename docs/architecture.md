@@ -5201,8 +5201,15 @@ session's start. A visit an update ended waits on
 nothing and is counted ended by the engine and the status alike, by the engine's own rule of what is left
 (`FlowInstance.IsLeft`, over `FlowInstance.IsStoppedForAnUpdate`; read by `Unended` and by `FlowStatus.IsLeft`), where one
 a pause or a stop stopped is left, to run again at the resume. Every instance of the group is of one kind, and the step
-its kind names runs in the place of the one `whenAddScope` names - under its name, with its dependencies and its `when` (`FlowCoordinator.DrawWorkItemPlace`) - the
-other two alternatives skipped in its instance, saying why; a read of the add step (`{add.latest}`) or a resume of it
+its kind names runs in the place of the one `whenAddScope` names - under its name, with its dependencies and its `when` (`FlowCoordinator.DrawWorkItemPlace`) - every
+other alternative but the add step skipped in its instance, saying why. A place the run never runs - its group took a
+failure, the run stopped, a failure it depends on blocks it, its `when` is unreadable or false, its loop decided, or an
+update withdrew its instance or ended it - is those same steps under the same names, each saying why it never ran, and
+never a record of the add step's own beside the carrier's (`FlowCoordinator.DrawPlace`, which every sweep that ends what
+is left undrawn draws a place through: `FlowCoordinator.DrawUndrawn`). The place is drawn once: a resume that reads the
+carrier's record back under the add step's name holds the place drawn and runs nothing of it again
+(`FlowCoordinator.Create`), and a place a stop left is drawn again whole by the session that takes the run up, its
+carrier held under the add step's name and waiting on what the add step waits on (`FlowCoordinator.RedrawWhatTheStopLeft`). A read of the add step (`{add.latest}`) or a resume of it
 follows whichever ran (`FlowCoordinator.EndedDoneLastOf`, which `<step>.latest` reads for every step that goes on with
 another's work: the newest answer among the step and every visit whose `resume`, resolved in its own scope or one
 around it as its conversation is, reaches it, directly or through another step that does - wherever that step is
@@ -11913,6 +11920,9 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   filter that goes with none of them, and every name is read as itself; else by id. An id is made of a theory's data, so
   where ids are given each application is listed twice, and a test whose id changed is refused by name; a shard that
   reports fewer tests than it was dealt says what of a theory may have done it (`TestListing.MayBeGone`).
+  Each shard's applications write a report - the command's own, else xUnit v3's where every one of them
+  writes it, else the TRX extension's - and where it is xUnit v3's they run one at a time, for it names
+  each application's report by the microsecond it started in (see "Results digested").
 - **xUnit v3's own executable** (`XunitShards`) is known by the options only it takes, and is listed and given its tests
   on whichever of its two command lines those options are of. Its own runner's listing says which tests its code skips
   and which are explicit.
@@ -13148,6 +13158,54 @@ which refuses VSTest's `--logger` as an argument it cannot read (exit 5, before 
 framework's own option (`--report-trx` with Microsoft's TRX extension, xUnit v3's
 `--report-xunit-trx`), every test application of the solution is given the same arguments, and one
 that does not know the option fails the run - so a repository whose test projects share one adds it.
+xUnit v3 names its own report (`--report-xunit-trx`, and every option that begins `--report-xunit-`)
+by the user, the machine and the moment its process first read the clock, to the microsecond - never
+by the application - in the one results directory `dotnet test` gives every application of the run,
+which it starts side by side: two that read the clock in the same microsecond write one file, and one
+of the two reports is lost, so a shard's tests read as unreported (a wrong failure) and a run's digest
+misses what that report said. Measured with xUnit v3 4.0.2 and two applications on a quiet machine,
+the .NET SDK 10.0.115 left one TRX in 1 of 6 runs, named alike by both and listed twice by `dotnet
+test`; one at a time, the second read the clock after the first's run had finished in each of 7 runs,
+with 10.0.115 and 11.0.100. So a `dotnet test` on Microsoft.Testing.Platform whose applications write
+it - asked for by the leg's args, by a shard form's, or by the harness for a shard - is started to run
+them one at a time, `--max-parallel-test-modules 1` last of its own arguments, in a run as in each
+shard; another value of that option, or none, is refused naming it, before the build where the leg's
+args ask for the report and after the listing where a shard's does (`DotnetTest.OneApplicationAtATime`,
+the one owner, which `TestService` asks of every command of a leg's tests and `ShardedTests` of each
+shard's, and of the whole command they are held to, whatever strategy gave it - a shard form's among
+them). What asks for it is read wherever it is (`DotnetTest.Asked`): the command's arguments; in the
+place of one that names a response file after `@`, the lines that file holds, read as `dotnet`'s own
+command line reads one (the SDK's `Parser.TokenPerLine`, read of 10.0.115) and each application does -
+by the one reader of them, `TestingPlatformConfiguration.ResponseFileLines`, which the witness reads a
+response file a project gives its application by too - from where the command starts, one that is not
+there giving nothing, as `dotnet` refuses it before any test runs; and each option the configuration
+file of a test application turns on, by its name in any case - the one `--config-file` names, which is
+read before the build, or else the one beside each test application the leg's build made, as MSBuild
+said them as each project's build ended (`MSBuildWitness.TestApplications`), which is read as the
+tests start, a run of them whole as each shard - by the one reader of that file
+(`TestingPlatformConfiguration.Entries`), through no link; one that cannot be read is refused, for
+nothing could say what it asks. VSTest's `dotnet test` hands that option to MSBuild, which refuses it
+(MSB1001, measured with 10.0.115), and is never given it.
+
+A report the leg's tests name one file for - on Microsoft.Testing.Platform an option that begins
+`--report-` and ends `-filename`, xUnit v3's for each format and the TRX extension's, and on VSTest a
+logger's `LogFileName` - wherever it is asked (`DotnetTest.OneFileReports`, over what
+`DotnetTest.Asked` reads; in shards over what `DotnetTest.Given` reads of the args and their response
+files, a configuration file that names it being refused there for any number of applications), is
+written by each test application over the one before it where they
+share a results directory: VSTest's TRX logger writes over whatever is there, with a warning nothing
+reads (read of its `AcquireTrxFileNamePath` in the SDK's 10.0.115 and 11.0.100). In
+shards, whose every report the harness reads, it is refused over several assemblies, naming the
+option (`DotnetOptions.RefuseOneReportOf`); in a run whole it is refused before the tests start where
+the run's `results` are read from that file, which would then say one application's tests alone, and
+said on the leg's line where they are not (`DotnetTest.OneReportFile`, over the test applications the
+witness says the build made, and `DeclaredFiles.Names`, which tells what `results` would read the
+way `DeclaredFiles.Find` finds it). Nothing is said where one application runs, or where no
+`--results-directory` is given them to share. Given no name, VSTest's TRX logger loses nothing: it
+names its file by the user, the machine and the second, and makes it new, taking the next name -
+`[1]` after it, and so on - where another process made that one first, as `LogFilePrefix` takes the
+next second (`ReserveTrxFilePath`, read of 10.0.115 and 11.0.100); so the projects of one run that
+end in one second each keep their own, and no run on VSTest is held to one project at a time.
 
 Where a digest goes (`LegStepRunner.Output`, `Execution\LedgerReport.cs`, `Orchestration\Flow\FlowChecks.cs`): every
 red entry of a leg step's output carries one, in `digest`, said for a model - the first error whole with its stack

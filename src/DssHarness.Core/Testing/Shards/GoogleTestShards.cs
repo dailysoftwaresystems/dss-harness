@@ -16,13 +16,15 @@ namespace DssHarness.Core.Testing.Shards;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Read from the source of GoogleTest 1.17.0, and of some of 1.18.0; not measured. A listing is of what its filter chooses,
-/// its disabled tests among them, whatever shard it is told it is; the report of a run is of those its filter chooses too,
-/// a disabled one told apart. Asked for an XML report as it lists, it writes the list as one, which is read in place of what
-/// it prints, where its program's own lines may stand too; but it prints its list all the same, and the two must hold the
-/// same tests, each as often: where its command starts several programs, each writes over the list of the one before it,
-/// and what it printed shows the tests the written list leaves out. One that writes none is read by what it prints, each
-/// line of which must be one of a list's. Of one option given twice it takes the last. An option it does not know, and one whose
+/// Read from the source of GoogleTest 1.17.0, and of some of 1.18.0; measured end to end with 1.18.0 on Windows - the
+/// listing of a project of tests, the filter each shard is given and the report each wrote, held to the run that was
+/// not split - and the rest was not. A listing is of what its filter chooses, its disabled tests among them, whatever
+/// shard it is told it is; the report of a run is of those its filter chooses too, a disabled one told apart. Asked for
+/// an XML report as it lists, it writes the list as one, which is read in place of what it prints, where its program's
+/// own lines may stand too; but it prints its list all the same, and the two must hold the same tests, each as often:
+/// where its command starts several programs, each writes over the list of the one before it, and what it printed shows
+/// the tests the written list leaves out. One that writes none is read by what it prints, each line of which must be
+/// one of a list's. Of one option given twice it takes the last. An option it does not know, and one whose
 /// value is not joined to it, has it print its help, run nothing and exit 0.
 /// </para>
 /// <para>

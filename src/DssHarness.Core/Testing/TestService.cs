@@ -414,6 +414,30 @@ public sealed class TestService(
         // The leg's environment, whole: what the witness judges of, never a shard's, which sets the codes the tests pass over.
         IReadOnlyDictionary<string, string?> environment = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, command.Environment);
 
+        // The test applications the leg's build made, as MSBuild said them, where the witness hears it: what each reads beside
+        // it is read too as its tests are started - whole, as here, or in shards (DotnetTest.Started).
+        var applications = witness?.TestApplications() ?? [];
+
+        if (sharded is null)
+        {
+            command = DotnetTest.Started(command, invocation, _fileSystem, working, request.TreeRoot, applications, HarnessExit.CommandFailed);
+
+            // A report each application would write over the one before it: refused where the results are read from it, said
+            // on the leg's line where nothing of the harness reads it.
+            if (DotnetTest.OneReportFile(
+                    command,
+                    invocation,
+                    _fileSystem,
+                    working,
+                    request.TreeRoot,
+                    applications,
+                    file => DeclaredFiles.Names(invocation.Results ?? [], paths, paths.ResultsDirectory!, file, "test.results"),
+                    HarnessExit.CommandFailed) is { } overwritten)
+            {
+                _output.Warn(CommandName, $"{request.Leg}: {overwritten}");
+            }
+        }
+
         // One phase of the tests, started as every other is, with what has MSBuild say what dotnet test runs - into a record of
         // this process's own, readied here before anything is started into it, so nothing an earlier run said is read - and
         // with the response files MSBuild will read for it read before it starts.
@@ -470,6 +494,7 @@ public sealed class TestService(
                         Split = request.Split!,
                         Strategy = ShardedTests.StrategyFor(_strategies, request.Leg, tests, request.Split!),
                         Tests = tests,
+                        Applications = applications,
                         Results = paths.ResultsDirectory!,
                         Command = resultsIn,
                         Cores = cores.Value,
@@ -697,9 +722,12 @@ public sealed class TestService(
         IReadOnlyList<string> remote = request.InCopy ? invocation.RemoteExcludes ?? [] : [];
 
         // A process whose results go to a directory of their own - a listing's, a shard's, of the whole command's - says what
-        // dotnet test ran in a record of its own too (MSBuildWitness), named for where they go.
+        // dotnet test ran in a record of its own too (MSBuildWitness), named for where they go. Each as it is started: on
+        // Microsoft.Testing.Platform, one test application at a time where xUnit v3 writes its own report - another number
+        // refused before the build.
         TestCommand Given(IReadOnlyList<string> excludes, int? on = null, string? results = null)
-            => TestInvocationResolver.CommandFor(
+        {
+            var made = TestInvocationResolver.CommandFor(
                 invocation,
                 on ?? cores.Value,
                 request.Filters,
@@ -715,6 +743,16 @@ public sealed class TestService(
                     },
                 request.Labels,
                 _fileSystem);
+
+            return DotnetTest.Started(
+                made,
+                invocation,
+                _fileSystem,
+                TestInvocationResolver.StartDirectory(made.WorkingDirectory, request.TreeRoot),
+                request.TreeRoot,
+                [],
+                HarnessExit.UsageError);
+        }
 
         TestCommand command;
 

@@ -27,6 +27,12 @@ internal sealed record ShardedLeg
     /// <summary>Its tests as the strategy reads them, listed into a directory of their own.</summary>
     public required SplitTests Tests { get; init; }
 
+    /// <summary>
+    /// The test applications the leg's build made, whole, where MSBuild said them (<see cref="Build.MSBuildWitness.TestApplications"/>):
+    /// what each reads beside it is read as each process is started (<see cref="DotnetTest.Started"/>). None where nothing said them.
+    /// </summary>
+    public IReadOnlyList<string> Applications { get; init; } = [];
+
     /// <summary>The phase's own results directory, which the listing's and each process's are under.</summary>
     public required string Results { get; init; }
 
@@ -281,7 +287,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         bool Alone(TestUnit unit) => oneAtATime is not null || (unit.Alone && shards.Count > 1);
 
         Part Given(IEnumerable<TestUnit> chosen, Func<ShardRun> next)
-            => chosen.ToList() is { Count: > 0 } units ? new Part(units, leg.Strategy.Give(tests, listing, units, next)) : new Part([], []);
+            => chosen.ToList() is { Count: > 0 } units ? new Part(units, [.. leg.Strategy.Give(tests, listing, units, next).Select(run => Started(leg, run))]) : new Part([], []);
 
         LegShards Fact(IEnumerable<LegShard> ran, LegWhole? whole)
             => new(leg.Split.Shards, leg.Split.Shard, listing.Units.Count, [.. ran], ShardDealer.FingerprintOf(listing.Units), oneAtATime, whole);
@@ -344,6 +350,17 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// (<see cref="RunnerStart.Reread"/>): neither a listing nor a shard's process is ever started with it.
     /// </summary>
     private static void RefuseReread(ShardedLeg leg, TestCommand command) => RunnerStart.RefuseReread(command, leg.Tests.Platform, HarnessExit.CommandFailed);
+
+    /// <summary>
+    /// <paramref name="run"/> as it is started, whatever strategy gave it: a <c>dotnet test</c> on Microsoft.Testing.Platform
+    /// whose test applications write xUnit v3's own report - the one a listing chose, the command's, a shard form's - runs
+    /// them one at a time, and another number of them at once is refused before any test runs (<see cref="DotnetTest.Started"/>).
+    /// </summary>
+    private static ShardRun Started(ShardedLeg leg, ShardRun run)
+        => run with
+        {
+            Command = DotnetTest.Started(run.Command, leg.Tests.Invocation, leg.Tests.Files, leg.Tests.Start, leg.Tests.Tree, leg.Applications, HarnessExit.CommandFailed),
+        };
 
     /// <summary>
     /// How many of its shards the machine that dispatched <paramref name="leg"/> lets run at once, of
@@ -549,8 +566,10 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
         _fileSystem.CreateDirectory(results);
 
-        var run = leg.Strategy.Whole(leg.Tests, new ShardRun(leg.Command(results, leg.Cores), results))
-            ?? throw new InvalidOperationException("Shards are held to a whole command only where their strategy has one.");
+        var run = Started(
+            leg,
+            leg.Strategy.Whole(leg.Tests, new ShardRun(leg.Command(results, leg.Cores), results))
+                ?? throw new InvalidOperationException("Shards are held to a whole command only where their strategy has one."));
 
         RefuseReread(leg, run.Command);
 

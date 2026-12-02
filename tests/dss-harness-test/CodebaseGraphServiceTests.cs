@@ -697,7 +697,7 @@ public sealed class CodebaseGraphServiceTests
         await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => graph.SyncAsync()));
 
         Assert.Equal(1, most);
-        Assert.Equal(4, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ListIndexAsync) && call.GetArguments().Length == 2));
+        Assert.Equal(4, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ListIndexAsync) && ListsWhole(call)));
         Assert.Equal(4, graph.SyncLines().Count);
         Assert.Equal(2, graph.Extracts().Count);
         Assert.NotNull(graph.Manifest());
@@ -2604,8 +2604,8 @@ public sealed class CodebaseGraphServiceTests
         var synced = await graph.WithGit(git).SyncAsync();
 
         Assert.Equal(451, synced.Extracted);
-        Assert.Equal(2, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ListIndexAsync) && call.GetArguments().Length == 2));
-        Assert.DoesNotContain(git.ReceivedCalls(), call => call.GetMethodInfo().Name is nameof(IGitClient.ListIndexAsync) or nameof(IGitClient.ListWorkingFilesAsync) && call.GetArguments().Length == 3);
+        Assert.Equal(2, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ListIndexAsync) && ListsWhole(call)));
+        Assert.DoesNotContain(git.ReceivedCalls(), ListsPaths);
         Assert.Equal(1, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ResolveCommitAsync)));
     }
 
@@ -2643,7 +2643,7 @@ public sealed class CodebaseGraphServiceTests
         var synced = (await graph.WithGit(git).SyncPathsAsync(paths))!;
 
         Assert.Equal((450, 450), (synced.Listed, synced.Extracted));
-        Assert.DoesNotContain(git.ReceivedCalls(), call => call.GetMethodInfo().Name is nameof(IGitClient.ListIndexAsync) or nameof(IGitClient.ListWorkingFilesAsync) && call.GetArguments().Length == 2);
+        Assert.DoesNotContain(git.ReceivedCalls(), ListsWhole);
         Assert.DoesNotContain("locked.toy", graph.Manifest().Files.Keys);
     }
 
@@ -2866,6 +2866,19 @@ public sealed class CodebaseGraphServiceTests
 
         Assert.Equal(CodeFileStates.Link, graph.Manifest().Files["kept/four.toy"].State);
     }
+
+    /// <summary>
+    /// Whether <paramref name="call"/> lists the whole tree - the index or its working files - rather than paths it names: told
+    /// by what the listing is given second, never by how many arguments it took, which an optional one changes.
+    /// </summary>
+    private static bool ListsWhole(NSubstitute.Core.ICall call)
+        => call.GetMethodInfo() is { Name: nameof(IGitClient.ListIndexAsync) or nameof(IGitClient.ListWorkingFilesAsync) } listing
+            && listing.GetParameters()[1].ParameterType == typeof(CancellationToken);
+
+    /// <summary>Whether <paramref name="call"/> lists the paths it names - of the index or of the working files - and not the whole tree.</summary>
+    private static bool ListsPaths(NSubstitute.Core.ICall call)
+        => call.GetMethodInfo() is { Name: nameof(IGitClient.ListIndexAsync) or nameof(IGitClient.ListWorkingFilesAsync) } listing
+            && listing.GetParameters()[1].ParameterType == typeof(IReadOnlyList<string>);
 
     /// <summary>A git client that hands every call a sync makes to <paramref name="real"/>, for a test to answer otherwise in part.</summary>
     private static IGitClient Forwarding(IGitClient real)

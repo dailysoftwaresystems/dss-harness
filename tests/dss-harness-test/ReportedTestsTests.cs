@@ -150,7 +150,8 @@ public sealed class ReportedTestsTests
     /// jest's report, which vitest writes too, names each test of each file by its whole name, with the file; one that did
     /// not run - left out by a name, or still to be written - took no time, and one that ran and says none is not timed.
     /// Each file is told too, with what it took beside its tests, which may be nothing, and so is one whose tests are none:
-    /// it could not be loaded. The form is the one jest 30.5.2's source and vitest 4.1.12's write; no capture is here yet.
+    /// it could not be loaded. The form is the one jest 30.5.2's source and vitest 4.1.12's write; what each wrote of a
+    /// project's whole run is read in <see cref="ShardCapturesTests"/>.
     /// </summary>
     [Fact]
     public void A_jest_report_names_each_test_and_each_file()
@@ -176,7 +177,8 @@ public sealed class ReportedTestsTests
     /// <summary>
     /// Playwright's report names each test of each of its projects, by its titles, with its project and its file below
     /// where the report says its files are; each try adds to its time, and one that was never started - with no try, as in a
-    /// listing - is not reported. The form is the one Playwright 1.65.1's source writes; no capture is here yet.
+    /// listing - is not reported. The form is the one Playwright 1.65.1's source writes; what it wrote of a project's whole
+    /// run is read in <see cref="ShardCapturesTests"/>.
     /// </summary>
     [Fact]
     public void A_playwright_report_names_each_test_of_each_project_that_started()

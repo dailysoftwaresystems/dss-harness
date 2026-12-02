@@ -508,7 +508,7 @@ internal sealed partial class MSBuildWitness
     /// is one argument: an option, as the platform reads one (<see cref="IsOption"/>), by its name, counted but where it
     /// leaves no test out (<see cref="OptionChooses"/>), and what follows it its values; a value no option is given, which
     /// is counted, as are words that cannot be told so; a run settings file or a configuration file an option names, read
-    /// for what it holds; and a response file, read by its lines (<see cref="ResponseFileLines"/>) for the arguments it
+    /// for what it holds; and a response file, read by its lines (<see cref="TestingPlatformConfiguration.ResponseFileLines"/>) for the arguments it
     /// holds, of which a file is read only where MSBuild hashed it as well, and a response file never. And whether any of
     /// them names a configuration file, which the application then reads in place of the one beside it.
     /// </summary>
@@ -531,7 +531,7 @@ internal sealed partial class MSBuildWitness
             // The platform reads a response file by its lines, and skips one that is blank or starts with a #.
             if (inFile)
             {
-                text = string.Join('\n', ResponseFileLines(text));
+                text = string.Join('\n', TestingPlatformConfiguration.ResponseFileLines(text));
             }
 
             if (!PlainText.IsMatch(text))
@@ -648,14 +648,6 @@ internal sealed partial class MSBuildWitness
     /// the option before them is given, or a value no option is given; so is any word that starts with no dash.
     /// </summary>
     private static bool IsOption(string word) => word.Length > 1 && word[0] == '-' && (word[1] != '-' || (word.Length > 2 && word[2] != '-'));
-
-    /// <summary>
-    /// The lines a test application of Microsoft.Testing.Platform reads a response file as: parted at each line's end, each
-    /// trimmed, and none that is blank or starts with a <c>#</c>.
-    /// </summary>
-    private static IEnumerable<string> ResponseFileLines(string held)
-        => held.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n').Select(line => line.Trim())
-            .Where(line => line.Length > 0 && line[0] != '#');
 
     /// <summary>
     /// What in the run settings file that <paramref name="property"/> of <paramref name="said"/> names leaves tests out, each

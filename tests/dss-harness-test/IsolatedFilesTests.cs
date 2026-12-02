@@ -410,6 +410,44 @@ public sealed class IsolatedFilesTests
     }
 
     /// <summary>
+    /// What a link names is read of the link the walk holds, by its handle in the directory it is in, as git stores it -
+    /// never of the path again: one outside every hidden place names its target though that target is hidden, and one in a
+    /// hidden place, or reached through one, names nothing, where with nothing hidden each names its own.
+    /// </summary>
+    [Fact]
+    public void WhatALinkNames_IsReadOfTheLinkTheWalkHolds_AndOneInAHiddenPlaceNamesNothing()
+    {
+        using var temp = new TempDirectory();
+        var (way, inside, through) = (temp.Combine("way"), temp.Combine("secrets", "out"), temp.Combine("door", "out"));
+        var said = temp.Combine("plain", "said");
+
+        temp.WriteFile(Path.Combine("secrets", "key.env"), "key");
+        temp.WriteFile(Path.Combine("plain", "x"), "plain");
+        TestLinks.OrSkip(() =>
+        {
+            File.CreateSymbolicLink(way, Path.Combine("secrets", "key.env"));
+            File.CreateSymbolicLink(inside, Path.Combine("..", "plain", "x"));
+        });
+        TestLinks.DirectoryLink(temp.Combine("door"), temp.Combine("secrets"));
+
+        var files = new HarnessFactory().FileSystem;
+        var saying = new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), new Saying(way, said)));
+
+        Assert.Equal<(string?, string?, string?)>(
+            ("secrets/key.env", "../plain/x", "../plain/x"),
+            (files.SymbolicLinkTarget(way), files.SymbolicLinkTarget(inside), files.SymbolicLinkTarget(through)));
+
+        using var held = TestIsolation.Hiding(temp.Combine("secrets"));
+
+        Assert.Equal<(string?, string?, string?)>(
+            ("secrets/key.env", null, null),
+            (files.SymbolicLinkTarget(way), files.SymbolicLinkTarget(inside), files.SymbolicLinkTarget(through)));
+
+        // The handle the walk holds says another target than the disk: what it says is the answer.
+        Assert.Equal(OperatingSystem.IsWindows() ? said.Replace('\\', '/') : said, saying.SymbolicLinkTarget(way));
+    }
+
+    /// <summary>
     /// On Linux and macOS, how a link stands, and when it was made, are the same whether what it leads to in a hidden place
     /// is a directory, a file or nothing: nobody learns from the link which it is.
     /// </summary>
