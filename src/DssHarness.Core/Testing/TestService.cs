@@ -697,9 +697,12 @@ public sealed class TestService(
         IReadOnlyList<string> remote = request.InCopy ? invocation.RemoteExcludes ?? [] : [];
 
         // A process whose results go to a directory of their own - a listing's, a shard's, of the whole command's - says what
-        // dotnet test ran in a record of its own too (MSBuildWitness), named for where they go.
+        // dotnet test ran in a record of its own too (MSBuildWitness), named for where they go. Each as it is started: on
+        // Microsoft.Testing.Platform, one test application at a time where xUnit v3 writes its own report - another number
+        // refused before the build.
         TestCommand Given(IReadOnlyList<string> excludes, int? on = null, string? results = null)
-            => TestInvocationResolver.CommandFor(
+        {
+            var made = TestInvocationResolver.CommandFor(
                 invocation,
                 on ?? cores.Value,
                 request.Filters,
@@ -715,6 +718,9 @@ public sealed class TestService(
                     },
                 request.Labels,
                 _fileSystem);
+
+            return DotnetTest.Started(made, invocation, _fileSystem, TestInvocationResolver.StartDirectory(made.WorkingDirectory, request.TreeRoot), HarnessExit.UsageError);
+        }
 
         TestCommand command;
 

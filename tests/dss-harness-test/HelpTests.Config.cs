@@ -24,6 +24,8 @@ using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Sync;
+using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
@@ -126,6 +128,45 @@ public sealed partial class HelpTests
                 + "test application of the solution is given the same arguments - a repository whose test projects share one "
                 + "adds it, with the files it writes.",
             said,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config and shards topics, the README and the architecture each say that a dotnet test on Microsoft.Testing.Platform
+    /// whose applications write xUnit v3's own report runs them one at a time, and why - in a run as in each shard - and
+    /// that another value of the option is refused: the rule is DotnetTest's, and each says the option it owns.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysThePlatformsApplicationsRunOneAtATime_WhereXunitWritesItsReport()
+    {
+        var option = DotnetTest.ParallelApplicationsOption;
+
+        Assert.Contains(
+            $"Where they write xUnit v3's own report (--report-xunit-trx, or any option that begins {DotnetTest.XunitReports}), which "
+                + "xUnit v3 names by the user, the machine and the microsecond each application started in - never by the "
+                + "application - in the one results directory they all write to, dotnet test there is started to run them one "
+                + $"at a time - {option} 1, last of its own arguments, in a run as in each of its shards - so two never write "
+                + "one file and lose a report; another value of that option, or none, is refused, naming it.",
+            Prose.Words(HelpText.Of("config").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "xUnit v3 names its report by the microsecond an application started in, so dotnet test is given "
+                + $"{option} 1 and runs them one at a time, and another value of that option is refused ('help config').",
+            Prose.Words(HelpText.Of("shards").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"`dotnet test` is started to run them one at a time - `{option} 1`, in a run as in each of its shards - so two "
+                + "never write one file and lose a report; another value of that option is refused.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"is started to run them one at a time, `{option} 1` last of its own arguments, in a run as in each shard; another "
+                + "value of that option, or none, is refused naming it, before the build where the leg's args ask for the report "
+                + $"and after the listing where a shard's does (`{nameof(DotnetTest)}.{nameof(DotnetTest.OneApplicationAtATime)}`, "
+                + $"the one owner, which `{nameof(TestService)}` asks of every command of a leg's tests and "
+                + $"`{nameof(ShardedTests)}` of each shard's, and of the whole command they are held to, whatever strategy gave it - "
+                + "a shard form's among them).",
+            Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
 

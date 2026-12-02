@@ -10,13 +10,14 @@ namespace DssHarness.Core.Testing.Shards;
 /// <c>--runTestsByPath</c>, and read back from its JSON report.
 /// </summary>
 /// <remarks>
-/// Read from the documentation and the source of jest 30.5.2, and the documentation of 29.7; not measured. A path given to
-/// jest is a regular expression whose case is ignored, found anywhere in a file's path, and one that is no expression has
-/// it run every test; <c>--runTestsByPath</c> takes each as the path it is, of the files its configuration holds, and
-/// passes over any other without a word, which is caught by what it reports. It reads no file of them. What chooses tests
-/// by what changed, or by what they import, is asked before the paths and has them passed over. A listing keeps what the
-/// command's own paths, its filter module and its projects choose, and jest 30 writes one to <c>--outputFile</c>. A file
-/// that two projects hold is listed once, and reported by each.
+/// Read from the documentation and the source of jest 30.5.2, and the documentation of 29.7; what 30.5.2 lists and
+/// reports of a project's whole run was measured, on Node.js 22.12.0, and the rest was not. A path given to jest is a
+/// regular expression whose case is ignored, found anywhere in a file's path, and one that is no expression has it run
+/// every test; <c>--runTestsByPath</c> takes each as the path it is, of the files its configuration holds, and passes
+/// over any other without a word, which is caught by what it reports. It reads no file of them. What chooses tests by
+/// what changed, or by what they import, is asked before the paths and has them passed over. A listing keeps what the
+/// command's own paths, its filter module and its projects choose, and jest 30 writes one to <c>--outputFile</c>. A
+/// file that two projects hold is listed once, and reported by each.
 /// </remarks>
 public sealed class JestShards : ITestShardStrategy
 {

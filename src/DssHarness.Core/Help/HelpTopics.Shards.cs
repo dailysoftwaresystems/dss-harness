@@ -4,6 +4,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Help;
@@ -84,6 +85,12 @@ public static partial class HelpTopics
         builder.AppendLine("filter that goes with neither; else it is given their ids. A theory whose data is");
         builder.AppendLine("made anew in each process - of a new GUID, the time, a random value - has other ids");
         builder.AppendLine("in each, so where ids are what is given it is refused, by name.");
+        builder.AppendLine();
+        builder.AppendLine("On Microsoft.Testing.Platform, a shard's applications each write a report: the");
+        builder.AppendLine("command's own, or xUnit v3's where every one of them writes it, else the TRX");
+        builder.AppendLine("extension's. xUnit v3 names its report by the microsecond an application started");
+        builder.AppendLine($"in, so dotnet test is given {DotnetTest.ParallelApplicationsOption} 1 and runs them one at a");
+        builder.AppendLine("time, and another value of that option is refused ('help config').");
         builder.AppendLine();
         builder.AppendLine("How a runner is started");
         builder.AppendLine();
