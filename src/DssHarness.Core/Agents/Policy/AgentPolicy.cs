@@ -362,8 +362,9 @@ public sealed partial class AgentPolicy
     /// configuration, remotes, the records of its worktrees - or what their command line names. Over a tree an isolated
     /// agent works over each runs over the mirror of the tree and its git directory as a writer does, what it did there
     /// carried back once it has run (<see cref="Git.GitMirrors"/>) - but a verb of worktrees that writes their records, run
-    /// where it is asked with the tree's pinned git directories, whose records the isolation seals, and <c>init</c>, run where
-    /// it is asked, as it makes a repository there, which a mirror's git directory given to it would stand in for. Each with what it opens;
+    /// where it is asked with the tree's pinned git directories, whose records the isolation seals; <c>init</c> runs in the
+    /// mirror with no git directory given, which it would take for the one it makes, the repository it made carried into the
+    /// tree. Each with what it opens;
     /// every state-writing verb (<see cref="GitStateVerbs"/>) is here or among <see cref="GitTreeWriters"/>.
     /// </summary>
     public static IReadOnlyList<string> GitTreelessVerbs { get; } =
@@ -378,7 +379,7 @@ public sealed partial class AgentPolicy
         "remote", // the configuration
         "fetch", // remotes, refs, objects
         "push", // refs, objects, a remote
-        "init", // the git directory it makes, where it is asked
+        "init", // the repository it makes, where it is asked
         "worktree", // the records of the worktrees, and a tree its command line names
         "merge-file", // the three files its command line names
         "unpack-file", // objects, and a file of its own where it runs

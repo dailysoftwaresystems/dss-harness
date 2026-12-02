@@ -352,44 +352,84 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
-    /// An init makes a repository where it is asked, which a mirror's git directory given to it would stand in for: below a
-    /// pinned tree it runs there, as it always did, with no git directory given and no mirror made; at the root of a
-    /// repository whose git directory the work writes - which it would make again as it stands - it is refused, said, and
-    /// runs nowhere.
+    /// An init below a pinned tree never runs in the tree, which the work could write: it runs in the mirror, which the
+    /// isolation seals, with no git directory given - which it would take for the one it makes - and the repository it made
+    /// is carried into the tree by the way back, its git directory's files by git's own lock protocol, so one whose lock a git
+    /// of the work's took meanwhile is not carried, its lock left as it was, and said; over the real git, the repository made
+    /// is the tree's own there. Where the repository it makes would be anywhere but below the tree's root - the root, whose
+    /// git directory it would make again; a place outside the tree, or named from the root of the file system; a git directory
+    /// made elsewhere; a template, read from a place the work could have written; a word of none of these - it is refused,
+    /// naming the place, and runs nowhere.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
-    public async Task AnInit_RunsWhereItIsAsked_ButAtTheRootOfAGitDirectoryTheWorkWrites()
+    public async Task AnInit_BelowAPinnedTree_IsMadeInTheMirror_AndCarriedIntoTheTreeByGitsLocks_OverTheRealGit()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
 
         using var temp = new TempDirectory();
-        var (tree, gitDirectory, pins) = Pinned(temp);
-        var made = Path.Combine(tree, "made");
-        var own = Path.Combine(tree, "own");
-        Directory.CreateDirectory(made);
-        Directory.CreateDirectory(Path.Combine(own, ".git"));
-        var output = Substitute.For<IHarnessOutput>();
-        var (git, requests) = Scripted(pins, output);
+        var harness = new HarnessFactory();
         var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var git = Path.Combine(tree, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git);
+        var made = Directory.CreateDirectory(Path.Combine(tree, "made")).FullName;
+        var held = Directory.CreateDirectory(Path.Combine(tree, "held")).FullName;
+        var free = Directory.CreateDirectory(Path.Combine(tree, "free")).FullName;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new Gated(harness.ProcessRunner, "init", entered, gate.Task);
+        var output = Substitute.For<IHarnessOutput>();
+        var client = new GitClient(runner, output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
 
-        await git.RunAsync(made, ["init", "--quiet"], cancellationToken: token);
+        // Under way in the mirror, the init waits while a git of the work's takes the lock of the HEAD it writes, in the tree.
+        var holding = client.RunAsync(held, ["init", "--quiet", "--template="], cancellationToken: token);
 
-        var asked = Assert.Single(requests);
-        Assert.Equal(made, asked.WorkingDirectory);
-        Assert.Null(asked.Environment!["GIT_DIR"]);
-        Assert.False(Directory.Exists(Path.Combine(gitDirectory, GitMirrors.PlaceName)));
+        Assert.Same(entered.Task, await Task.WhenAny(entered.Task, holding));
 
-        requests.Clear();
-        var said = $"'git init --quiet' is refused in '{own}', a tree an isolated agent works over: it would make again the git directory "
-            + "the work writes, as it stands";
+        Directory.CreateDirectory(Path.Combine(held, ".git"));
+        File.WriteAllText(Path.Combine(held, ".git", "HEAD.lock"), "the work's\n");
+        gate.SetResult();
 
-        var answered = await git.RunAsync(own, ["init", "--quiet"], cancellationToken: token);
+        Assert.Equal(0, (await holding).ExitCode);
+        Assert.Equal((false, true, "the work's\n"), (File.Exists(Path.Combine(held, ".git", "HEAD")), File.Exists(Path.Combine(held, ".git", "config")), File.ReadAllText(Path.Combine(held, ".git", "HEAD.lock"))));
+        output.Received(1).Warn(
+            "git",
+            $"'held/.git/HEAD' of '{tree}' is left as it is, not as git left it over the mirror: 'HEAD.lock' is there: a git of the "
+                + "work's holds the lock, or the work put something in its place, and git's own protocol carries nothing over it");
 
-        Assert.Equal(128, answered.ExitCode);
-        Assert.Equal(said, answered.StandardError);
-        output.Received(1).Warn("git", said);
-        Assert.Empty(requests);
+        var answered = await client.RunAsync(made, ["init", "--quiet"], cancellationToken: token);
+        var asked = runner.Asked.Last();
+        var own = await harness.GitClient.RunAsync(made, ["rev-parse", "--absolute-git-dir"], cancellationToken: token);
+
+        Assert.Equal(0, answered.ExitCode);
+        Assert.Equal((Path.Combine(git, GitMirrors.PlaceName, "tree", "made"), (string?)null, (string?)null), (asked.Directory, asked.GitDirectory, asked.WorkTree));
+        Assert.Equal(Path.TrimEndingDirectorySeparator(harness.FileSystem.ResolveLinks(Path.Combine(made, ".git"))), own.StandardOutput.Trim());
+
+        foreach (var (arguments, why) in new (string[], string)[]
+        {
+            (["init"], $"'{tree}' is the tree's root, whose git directory it would make again"),
+            (["init", "../.."], $"'{Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(free, "../..")))}' is outside the tree"),
+            (["init", "/elsewhere"], "'/elsewhere' names it from the root of the file system, where no mirror stands in for the tree"),
+            (["init", "--separate-git-dir=elsewhere"], "--separate-git-dir would make its git directory outside the mirror"),
+            (["init", "--template", "t"], "--template names 't', a place the work could have written, whose files it would copy"),
+            (["init", "--bogus"], "'--bogus' is no option of git init the tool knows"),
+            (["init", "a", "b"], "'b' is a second place to make it"),
+        })
+        {
+            var at = arguments.Length == 1 ? tree : free;
+            var said = $"'git {string.Join(' ', arguments)}' is refused in '{at}', a tree an isolated agent works over: a repository is "
+                + $"made there in the tree's mirror, which the isolation seals, and carried into the tree, and {why}";
+
+            var refused = await client.RunAsync(at, arguments, cancellationToken: token);
+
+            Assert.Equal((128, said), (refused.ExitCode, refused.StandardError));
+            output.Received(1).Warn("git", said);
+        }
+
+        Assert.Equal(2, runner.Verbs.Count(verb => verb == "init"));
+        Assert.False(Directory.Exists(Path.Combine(free, ".git")), free);
     }
 
     /// <summary>
@@ -1637,11 +1677,17 @@ public sealed class GitMirrorTests
 
         public string[] Errors => [.. _errors];
 
+        /// <summary>Where each git ran, and the git directory and work tree it was given: null where none.</summary>
+        public (string? Directory, string? GitDirectory, string? WorkTree)[] Asked => [.. _asked];
+
+        private readonly System.Collections.Concurrent.ConcurrentQueue<(string?, string?, string?)> _asked = new();
+
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
             var at = GitGlobalOptions.SubcommandAt(request.Arguments);
             var asked = at >= 0 && at < request.Arguments.Count ? request.Arguments[at] : string.Empty;
             _verbs.Enqueue(asked);
+            _asked.Enqueue((request.WorkingDirectory, request.Environment.GetValueOrDefault("GIT_DIR"), request.Environment.GetValueOrDefault("GIT_WORK_TREE")));
 
             if (asked == verb)
             {

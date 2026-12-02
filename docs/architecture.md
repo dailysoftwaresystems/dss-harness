@@ -4543,10 +4543,16 @@ work writes it, what it wrote (refs, objects) carried back - but a verb of workt
 name the git directory each worktree's `.git` leads to: where the isolation seals them it runs where it is asked with the
 tree's pinned git directories, as over the mirror a worktree it made would name the mirror's; where the work writes them
 it is refused, as the tool mirrors no linked worktree of such a repository, the records of its linked worktrees are the
-work's and its mirror leaves them out, and a listing of them is answered there only while it records none; and an
-`init`, which makes a repository where it is asked - a mirror's git directory given to it would stand in for that one -
-runs there, as it always did, but at the root of a tree whose git directory the work writes, which it would make again
-as it stands, where it is refused. Where a `.git` the tool neither made nor pinned stands between, it is refused as a
+work's and its mirror leaves them out, and a listing of them is answered there only while it records none. An `init`
+never runs in the tree, which the work could write: it runs in the mirror, which the isolation seals, as a writer, with
+no git directory, work tree or index given (`GitOver.Makes`) - a mirror's given would stand in for the one it makes -
+and the repository it makes is carried into the tree by the way back, the files of a git directory the work tree holds
+by git's own lock protocol (`TreeMirror` `InNestedGit`, the `NestedGit*` steps, `AppliedByLocks`), after the work
+tree's; it is refused, naming the place, where the repository would be made anywhere but strictly below the tree's root -
+the root, whose git directory it would make again, a place outside the tree or named from the root of the file system,
+a git directory made elsewhere (`--separate-git-dir`) - from a template other than the empty one, read from a place the
+work could have written, or with a word of none of these (`GitMirrors.Unmade`). Where a `.git` the tool neither made nor
+pinned stands between, it is refused as a
 question is. Every answer of a git over a
 mirror names the tree and its git directories, never the mirror (`GitAnswered.Of`): each mention of the mirror's work
 tree, of the mirror of the common directory and of the mirror of the tree's own git directory, by the path the tool made
@@ -4581,7 +4587,7 @@ again, each name by its bytes where git made one that is no UTF-8 (`HeldName.Byt
 directories, never through a link, and only where the tree still holds what it held
 at the baseline: an entry the work changed meanwhile, or one the mirror leaves out, is left as the tree holds it and
 said, as is every entry left out, which git never met. The git directory's are carried by git's own lock protocol
-(`TreeMirror` `PlannedGit`, `AppliedToGit`), so a git of the work's and the tool's way back
+(`TreeMirror` `PlannedGit`, `AppliedByLocks`), so a git of the work's and the tool's way back
 exclude each other as two gits do: a file git locks to write - a ref, `HEAD`, `packed-refs`, the index, a reflog git
 made - is hard-linked from the mirror as its lock, `<name>.lock`, which the system makes where nothing is there alone, so
 a lock a git of the work's holds keeps it from being carried, said; then weighed against the baseline, where the git

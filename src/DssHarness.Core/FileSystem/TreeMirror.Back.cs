@@ -253,11 +253,12 @@ internal sealed partial class TreeMirror
         {
             var now = Listed(CancellationToken.None, baseline.HasTree);
             var links = new List<LeftOutOf>();
-            List<BackStep> steps = [.. baseline.HasTree ? Planned(baseline.Entries, now.Entries) : new List<BackStep>(), .. PlannedGit(baseline.Git, now.Git, links)];
+            var treeLinks = new List<LeftOutOf>();
+            List<BackStep> steps = [.. baseline.HasTree ? Planned(baseline.Entries, now.Entries, treeLinks) : new List<BackStep>(), .. PlannedGit(baseline.Git, now.Git, links)];
 
             // A file the tool made that git rewrote or removed is the tool's, never carried, and said.
             var said = Roots.GitSaid;
-            List<LeftOutOf> left = [.. MadeChanged(baseline.Made, now.Made, string.Empty), .. MadeChanged(baseline.GitMade, now.GitMade, said), .. links.Select(one => one with { Path = System.IO.Path.Join(said, one.Path) })];
+            List<LeftOutOf> left = [.. MadeChanged(baseline.Made, now.Made, string.Empty), .. MadeChanged(baseline.GitMade, now.GitMade, said), .. links.Select(one => one with { Path = System.IO.Path.Join(said, one.Path) }), .. treeLinks];
 
             if (steps.Count > 0)
             {
@@ -293,12 +294,19 @@ internal sealed partial class TreeMirror
     /// the deepest first - an entry git removed, or one whose kind it changed - then what git made, the shallowest first - a
     /// directory, a regular file of another inode or none before, a link - so a directory is emptied before it is removed
     /// and made before anything goes into it. A regular file of the same inode is none: git wrote it through its link, or did
-    /// not touch it. Each says what the tree held at the baseline, so a step is applied only where the tree still does.
+    /// not touch it. Each says what the tree held at the baseline, so a step is applied only where the tree still does. What
+    /// git made inside a git directory the work tree holds - the repository an init made in the mirror - is carried last, as a
+    /// git directory's is, by git's own lock protocol (<see cref="InNestedGit"/>): its directories, the shallowest first, what
+    /// git writes once, then every other file through its lock; a link git made there, which it writes none of, not at all,
+    /// said in <paramref name="links"/>.
     /// </summary>
-    private static List<BackStep> Planned(IReadOnlyDictionary<string, MirrorEntry> baseline, IReadOnlyDictionary<string, MirrorEntry> now)
+    private static List<BackStep> Planned(IReadOnlyDictionary<string, MirrorEntry> baseline, IReadOnlyDictionary<string, MirrorEntry> now, List<LeftOutOf> links)
     {
         var removed = new List<BackStep>();
         var made = new List<BackStep>();
+        var nestedDirectories = new List<BackStep>();
+        var nestedOnce = new List<BackStep>();
+        var nestedLocked = new List<BackStep>();
 
         foreach (var (key, was) in baseline)
         {
@@ -312,6 +320,30 @@ internal sealed partial class TreeMirror
         {
             var had = baseline.TryGetValue(key, out var was) && was.Kind == stands.Kind;
             var path = Unkeyed(key);
+
+            if (InNestedGit(path) is { } inGit)
+            {
+                switch (stands.Kind)
+                {
+                    case PathKind.Directory when !had:
+                        nestedDirectories.Add(new BackStep(BackAct.NestedGitMake, path, stands.Bytes, PathKind.None, null, null));
+                        break;
+
+                    case PathKind.File when (!had || !Same(was.Identity, stands.Identity)) && Carried(inGit) == GitCarried.Once:
+                        nestedOnce.Add(new BackStep(BackAct.NestedGitOnce, path, stands.Bytes, PathKind.None, null, stands.Identity));
+                        break;
+
+                    case PathKind.File when (!had || !Same(was.Identity, stands.Identity)) && Carried(inGit) == GitCarried.Locked:
+                        nestedLocked.Add(new BackStep(BackAct.NestedGitPut, path, stands.Bytes, had ? PathKind.File : PathKind.None, had ? was.TreeIdentity : null, stands.Identity));
+                        break;
+
+                    case PathKind.Link when !had || !Same(was.Identity, stands.Identity):
+                        links.Add(new LeftOutOf(path, GitLinkNotCarried));
+                        break;
+                }
+
+                continue;
+            }
 
             switch (stands.Kind)
             {
@@ -333,7 +365,29 @@ internal sealed partial class TreeMirror
         [
             .. removed.OrderByDescending(step => Depth(step.Path)).ThenBy(step => step.Path, StringComparer.Ordinal),
             .. made.OrderBy(step => Depth(step.Path)).ThenBy(step => step.Path, StringComparer.Ordinal),
+            .. nestedDirectories.OrderBy(step => Depth(step.Path)).ThenBy(step => step.Path, StringComparer.Ordinal),
+            .. nestedOnce.OrderBy(step => step.Path, StringComparer.Ordinal),
+            .. nestedLocked.OrderBy(step => step.Path, StringComparer.Ordinal),
         ];
+    }
+
+    /// <summary>
+    /// The path of the work tree's entry <paramref name="path"/> - its names parted by <c>/</c> - inside the git directory of
+    /// a repository the work tree holds, the <c>.git</c> directory it is below; null where it is below none.
+    /// </summary>
+    private static string? InNestedGit(string path)
+    {
+        var parts = path.Split('/');
+
+        for (var at = 0; at < parts.Length - 1; at++)
+        {
+            if (Names.Equals(parts[at], GitFile.Name))
+            {
+                return string.Join('/', parts[(at + 1)..]);
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -450,14 +504,21 @@ internal sealed partial class TreeMirror
     }
 
     /// <summary>
-    /// Applies <paramref name="step"/>: to the tree from the mirror's work tree (<see cref="AppliedToTree"/>), or to the
-    /// common directory from its mirror (<see cref="AppliedToGit"/>), as the step's act says.
+    /// Applies <paramref name="step"/>: to the tree from the mirror's work tree (<see cref="AppliedToTree"/>); to the
+    /// common directory from its mirror, or to a git directory the tree holds from the mirror's work tree, by git's own lock
+    /// protocol (<see cref="AppliedByLocks"/>), as the step's act says.
     /// </summary>
     /// <returns>Why it was not applied; null where it was, or was already.</returns>
     private static LeftOutOf? Applied(IHeldNative native, BackRoots roots, BackStep step)
-        => step.Act is BackAct.GitMake or BackAct.GitOnce or BackAct.GitPut or BackAct.GitRemove
-            ? AppliedToGit(native, roots, step)
-            : AppliedToTree(native, roots.Tree, roots.Work, step);
+        => step.Act switch
+        {
+            BackAct.GitMake or BackAct.GitOnce or BackAct.GitPut or BackAct.GitRemove
+                => roots.Common is { } common
+                    ? AppliedByLocks(native, common, roots.GitWork, step, why => GitNotApplied(roots, step, why))
+                    : GitNotApplied(roots, step, "the mirror's place names no git directory, as an earlier version left it: what git wrote over the mirror of it may not all be there"),
+            BackAct.NestedGitMake or BackAct.NestedGitOnce or BackAct.NestedGitPut => AppliedByLocks(native, roots.Tree, roots.Work, step, why => NotApplied(step, why)),
+            _ => AppliedToTree(native, roots.Tree, roots.Work, step),
+        };
 
     /// <summary>
     /// Applies <paramref name="step"/> to <paramref name="tree"/> from the mirror's work tree <paramref name="work"/>, each
@@ -533,7 +594,9 @@ internal sealed partial class TreeMirror
     }
 
     /// <summary>
-    /// Applies <paramref name="step"/> to the common directory from its mirror, each directory held from its root by its
+    /// Applies <paramref name="step"/> to a git directory below <paramref name="intoRoot"/> from its mirror below
+    /// <paramref name="fromRoot"/> - the common directory from its mirror, or a git directory the tree holds, an init's, from
+    /// the mirror's work tree - each directory held from its root by its
     /// handle, name by name, never through a link, by git's own lock protocol, so a git of the work's and the tool's way back
     /// exclude each other as two gits do: a file git locks to write is hard-linked from the mirror as its lock -
     /// <c>&lt;name&gt;.lock</c>, made where nothing is there alone, so a lock the work's git holds, or anything put there, keeps
@@ -544,31 +607,27 @@ internal sealed partial class TreeMirror
     /// the inode it is a link of, and the step finished; done already where the git directory holds what the step makes, so
     /// a journal applied again repeats nothing. Each path said from the tree (<see cref="BackRoots.GitSaid"/>).
     /// </summary>
+    /// <param name="notApplied">Says a step not applied, from why.</param>
     /// <returns>Why it was not applied; null where it was, or was already.</returns>
-    private static LeftOutOf? AppliedToGit(IHeldNative native, BackRoots roots, BackStep step)
+    private static LeftOutOf? AppliedByLocks(IHeldNative native, string intoRoot, string fromRoot, BackStep step, Func<string, LeftOutOf> notApplied)
     {
-        if (roots.Common is not { } common)
-        {
-            return GitNotApplied(roots, step, "the mirror's place names no git directory, as an earlier version left it: what git wrote over the mirror of it may not all be there");
-        }
-
         var names = Named(step.Bytes);
         var entry = names[^1];
 
         if (names.Any(name => !name.Told))
         {
-            return GitNotApplied(roots, step, "a name that is no UTF-8, which git gives none of its files");
+            return notApplied("a name that is no UTF-8, which git gives none of its files");
         }
 
         HeldDirectory? into = null;
 
         try
         {
-            into = Along(native, common, names);
+            into = Along(native, intoRoot, names);
 
             switch (step.Act)
             {
-                case BackAct.GitMake:
+                case BackAct.GitMake or BackAct.NestedGitMake:
                     var kind = into.KindOf(entry);
 
                     if (kind == PathKind.Directory)
@@ -578,27 +637,27 @@ internal sealed partial class TreeMirror
 
                     if (kind != PathKind.None)
                     {
-                        return GitNotApplied(roots, step, ChangedMeanwhile);
+                        return notApplied(ChangedMeanwhile);
                     }
 
                     into.MakeBelow(entry);
                     return null;
 
                 case BackAct.GitRemove:
-                    return Unlinked(into, entry, step) is { } kept ? GitNotApplied(roots, step, kept) : null;
+                    return Unlinked(into, entry, step) is { } kept ? notApplied(kept) : null;
 
                 default:
-                    using (var from = Along(native, roots.GitWork, names))
+                    using (var from = Along(native, fromRoot, names))
                     {
-                        var why = step.Act == BackAct.GitOnce ? Once(from, into, entry, step) : Locked(from, into, entry, step);
+                        var why = step.Act is BackAct.GitOnce or BackAct.NestedGitOnce ? Once(from, into, entry, step) : Locked(from, into, entry, step);
 
-                        return why is null ? null : GitNotApplied(roots, step, why);
+                        return why is null ? null : notApplied(why);
                     }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return GitNotApplied(roots, step, $"it could not be written: {ex.Message.TrimEnd('.')}");
+            return notApplied($"it could not be written: {ex.Message.TrimEnd('.')}");
         }
         finally
         {
@@ -1062,6 +1121,15 @@ internal enum BackAct
 
     /// <summary>Removes the git directory's file through its lock.</summary>
     GitRemove,
+
+    /// <summary>Makes a directory in a git directory the tree holds: an init's, made in the mirror's work tree.</summary>
+    NestedGitMake,
+
+    /// <summary>Links into a git directory the tree holds a file git writes once, named by what it holds, where nothing is there.</summary>
+    NestedGitOnce,
+
+    /// <summary>Puts the mirror's file in a git directory the tree holds through its lock.</summary>
+    NestedGitPut,
 }
 
 /// <summary>How a file of a git directory is carried back (<see cref="TreeMirror"/>), as git writes it.</summary>

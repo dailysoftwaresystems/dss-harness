@@ -1886,7 +1886,11 @@ protocol (each file through its `.lock`, so a git of the work's and the tool's w
 each other; an object linked in once), an entry the work changed meanwhile, a lock held, or what
 the mirror leaves out, left as it is and said; nothing it stages is an entry left out. A command of
 worktrees that writes their records runs where it is asked with the sealed git directories, and is
-refused where the work writes them; an init runs where it is asked, as it makes a repository there.
+refused where the work writes them. An init runs in the mirror, never in the tree, which the work
+could write, with no git directory given, and the repository it makes is carried into the tree as a
+writer's work is, its git directory's files by git's own lock protocol; it is refused, naming the
+place, where the repository would be made anywhere but below the tree's root - the root itself, a
+place outside the tree, a git directory made elsewhere - or from a template of files.
 A question there answers no entry the mirror leaves out as gone - git
 leaves each unexamined, as the tree's index holds it - and says what is left out, by name. A git of the tool's whose verb it has not classed by what it opens is
 refused over such a tree, said, and no hook runs over a mirror. None of them runs a submodule's own configuration - a repository an agent
