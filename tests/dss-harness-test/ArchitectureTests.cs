@@ -452,6 +452,7 @@ public sealed class ArchitectureTests
         [@"DssHarness.Core\Agents\ClaudeApi\ClaudeApiRequest.cs|MostLeastItems"] = "E10: Claude's structured outputs take minItems 0 or 1 and no maxItems",
         [@"DssHarness.Core\Codebase\Languages\CFamilyLexer.cs|MostRawDelimiter"] = "E1: the C++ raw-string delimiter is at most 16 characters",
         [@"DssHarness.Core\Codebase\Languages\MarkupText.cs|MostCharacters"] = "AngleSharp's buffered source is held whole, so a markup text over int.MaxValue characters is unread",
+        [@"DssHarness.Core\Codebase\Languages\MarkdownInlines.cs|MostLabel"] = "CommonMark: a link label holds at most 999 characters between its brackets",
         [@"DssHarness.Core\Execution\ILineMask.cs|MostReference"] = "E6: WHATWG's longest named character reference is 32 characters with its semicolon",
         [@"DssHarness.Core\Git\GitMerge.cs|MostConflictsCounted"] = "E5: git-merge-file's exit code is truncated at 127, so the conflicts are counted in the text",
         [@"DssHarness.Core\Json\JsonPathParser.cs|MostInteger"] = "E7: JSON and JSONPath integers are exact only up to 2^53-1 (I-JSON)",
@@ -513,6 +514,11 @@ public sealed class ArchitectureTests
         [@"DssHarness.Core\Pages\Pieces.cs|Least"] = "paging: the room the least piece of an entry takes, which a head given again leaves so no page passes its room",
         [@"DssHarness.Core\Sync\SyncServe.cs|MostFilesInABatch"] = "partition: files cross in batches, every one of them",
         [@"DssHarness.Core\Web\Index\SitemapFill.cs|MostStaleLines"] = "compaction: fill.jsonl is written anew once its stale lines outnumber those kept, never emptied",
+
+        // The longest of what is read: what is longer is none of it, so nothing that is read is left out.
+        [@"DssHarness.Core\Codebase\Languages\CSharpPaths.cs|MostNames"] = "the longest name read, System.IO's classes by their whole names: a longer chain names none of them",
+        [@"DssHarness.Core\Codebase\Languages\Scanning\ScanPaths.cs|MostNames"] = "the longest value any language names, C++'s std::experimental::filesystem::path::preferred_separator: a longer chain names none of them",
+        [@"DssHarness.Core\Codebase\Languages\PyprojectFiles.cs|MostKeys"] = "the most keys a value read stands under, a Hatch target's custom hook: a value under more is none of them",
 
         // A floor, not a cap: the least a wait is, which only ever waits longer and keeps a verdict from resting on a busy
         // machine's own delay; nothing is cut or left out by it.

@@ -76,7 +76,7 @@ internal sealed class XmlReferences(XmlKind kind, FileLinks links)
     private static readonly Regex Href = LinearRegex.Compile("""(?:^|\s)href\s*=\s*(?<quoted>"[^"]*"|'[^']*')""");
 
     /// <summary>A value a WiX compiler or binder puts in a path: <c>$(var.Name)</c>, <c>!(bindpath.Name)</c>.</summary>
-    private static readonly Regex Bound = LinearRegex.Compile(@"[$!]\([^)]*\)");
+    private static readonly Regex WixValue = LinearRegex.Compile(@"[$!]\([^)]*\)");
 
     /// <summary>A value NuGet puts in a path: <c>$configuration$</c>.</summary>
     private static readonly Regex Token = LinearRegex.Compile(@"\$[^$\s]+\$");
@@ -99,7 +99,7 @@ internal sealed class XmlReferences(XmlKind kind, FileLinks links)
         }
         else if (target == "include" && kind == XmlKind.Installer)
         {
-            Path(Bound.Replace(data.Trim().Trim('"', '\''), PathText.Unseen), line);
+            Path(WixValue.Replace(data.Trim().Trim('"', '\''), PathText.Unseen), line);
         }
     }
 
@@ -155,7 +155,7 @@ internal sealed class XmlReferences(XmlKind kind, FileLinks links)
                 break;
 
             case XmlKind.Installer:
-                Path(Bound.Replace(reader.GetAttribute("Source") ?? reader.GetAttribute("SourceFile") ?? string.Empty, PathText.Unseen), line);
+                Path(WixValue.Replace(reader.GetAttribute("Source") ?? reader.GetAttribute("SourceFile") ?? string.Empty, PathText.Unseen), line);
                 break;
         }
     }
