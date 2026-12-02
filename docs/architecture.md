@@ -6212,7 +6212,10 @@ place), reads a step's
 local `uses:` as an import of its `action.yml` and a job's as an import of the workflow file it names, each `uses:` once
 on the line it is written on, reads what its other formats name so too - an include tag, a schema comment, and the files
 Kustomize, Helm, GitLab, Compose, Azure Pipelines, Ansible and Symfony say where each says them (`YamlReferences`) -
-and keeps what it read before the place it stops reading, marked. An empty JSON or YAML
+and keeps what it read before the place it stops reading, marked. One stop is the YAML reader's own, in YamlDotNet
+18.1.0 - the newest release: it reads `{ x: &x w }` since its fix #964 (v16.1.0) guards the `}` after an anchored scalar,
+but stops at an anchored scalar written as a flow mapping's value before another entry, `{ x: &x w, y: z }`, which is valid
+YAML; the `broken-yaml` limit names it where it is seen, and its root fix is upstream. An empty JSON or YAML
 file, or one of comments alone, is no stop. `xml` (`.xml`, `.config`, `.props`, `.targets`, `.resx`, `.xaml`, `.axaml`, `.manifest`, `.nuspec`, `.xsd`, `.xsl`,
 `.xslt`, `.rng`, `.wsdl`, `.wxs`, `.wxi`, but the MSBuild projects and solutions `msbuild` keeps) reads every element however deep, makes its root a section, an element with an id-like
 attribute (`name`, `key`, `id`, `x:Name`) an element named by its path and that attribute - the path told only where a
