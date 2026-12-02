@@ -12236,9 +12236,12 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   configuration names alone, so `--helper` and `--require` are refused, and a shard that defines a spec its listing does
   not name is red, naming it (`Otherwise`).
 - **`node --test`** (`NodeTestShards`) lists nothing: its files are found by the names Node takes - a `.js`, `.cjs` or
-  `.mjs` file below a directory named `test`, or named `test`, `test-*` or `*[._-]test` - each file a unit, and a
-  shard's files are given in as many runs as one command line holds (`GivenText`); its console keeps Node's TAP
-  reporter beside this tool's. **Cypress** (`CypressShards`) lists nothing either: its spec files are found by the
+  `.mjs` file below a directory named `test`, or named `test`, `test-*` or `*[._-]test`, and a `.ts`, `.mts` or `.cts`
+  one so named where Node strips TypeScript's types - each file a unit, and a shard's files are given in as many runs as
+  one command line holds (`GivenText`); its console keeps Node's TAP reporter beside this tool's. Whether Node strips
+  types is what its runner's source reads (`--experimental-strip-types`): the last of that flag, the flag that implies
+  it and its `no-` form, in `NODE_OPTIONS` before the command line; where none is given, the version `node --version`
+  says, from 22.18.0 of 22 and from 23.6.0 on (`NodeTestShards.TypedAsync`). **Cypress** (`CypressShards`) lists nothing either: its spec files are found by the
   `specPattern` its configuration's `e2e` block writes plainly - read by JavaScript's rules, never from a comment or the
   component block - or Cypress's default where it writes none, each a run of its own, whose JUnit report is read as of
   the spec it was given (`ShardRun.Source`) - written from its documentation alone, as it says.

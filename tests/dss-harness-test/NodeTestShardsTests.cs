@@ -34,11 +34,11 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
         => Assert.Equal(matches, _strategy.Matches(Tests(command)));
 
     /// <summary>
-    /// Where its command names no file, the files are found as Node 22 finds them (<c>**/{test,test/**/*,test-*,*[._-]test}.?(c|m)js</c>):
+    /// Where its command names no file, the files are found as Node 22.12.0 finds them (<c>**/{test,test/**/*,test-*,*[._-]test}.{js,mjs,cjs}</c>):
     /// a <c>.js</c>, <c>.cjs</c> or <c>.mjs</c> file named <c>test</c>, <c>test-</c> and more, or more and <c>.test</c>,
     /// <c>_test</c> or <c>-test</c>, anywhere, and every one below a directory named <c>test</c>, never below
     /// <c>node_modules</c>; a name that merely holds <c>test</c>, a directory of another name, and a file of another
-    /// language are none. Each is a unit named from where the tests start.
+    /// language - TypeScript's, where Node strips no types - are none. Each is a unit named from where the tests start.
     /// </summary>
     [Fact]
     public async Task The_files_node_would_take_by_their_names_are_the_units()
@@ -61,6 +61,57 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
             ],
             listing.Units.Select(unit => unit.Name));
         Assert.All(listing.Units, unit => Assert.Equal((unit.Name, unit.Name), (unit.Source, unit.Given)));
+    }
+
+    /// <summary>
+    /// Where Node strips TypeScript's types its runner takes a <c>.ts</c>, <c>.mts</c> and <c>.cts</c> file of a test's name
+    /// too. The last flag that says so says, those of <c>NODE_OPTIONS</c> - its words as Node reads them, apart at a blank
+    /// outside quotes - before the command's; where none does, the version of the Node that runs, asked of it: from 22.18.0
+    /// of 22, and from 23.6.0 on, it strips them of itself.
+    /// </summary>
+    [Theory]
+    [InlineData("node|--test", null, "v22.12.0", false)]
+    [InlineData("node|--test", null, "v22.17.1", false)]
+    [InlineData("node|--test", null, "v22.18.0", true)]
+    [InlineData("node|--test", null, "v23.5.0", false)]
+    [InlineData("node|--test", null, "v23.6.0", true)]
+    [InlineData("node|--test", null, "v24.1.0", true)]
+    [InlineData("node|--experimental-strip-types|--test", null, null, true)]
+    [InlineData("node|--experimental-transform-types|--test", null, null, true)]
+    [InlineData("node|--no-experimental-strip-types|--test", null, null, false)]
+    [InlineData("node|--experimental-strip-types|--no-experimental-strip-types|--test", null, null, false)]
+    [InlineData("node|--test", "--max-old-space-size=4096 --experimental-strip-types", null, true)]
+    [InlineData("node|--test", "\"--no-experimental-strip-types\"", null, false)]
+    [InlineData("node|--experimental-strip-types|--test", "--no-experimental-strip-types", null, true)]
+    [InlineData("node|--test", "--title=\"--experimental-strip-types x\"", "v22.12.0", false)]
+    public async Task TypeScripts_files_are_tests_where_the_node_that_runs_strips_types(string command, string? options, string? version, bool typed)
+    {
+        foreach (var file in (string[])["test/a.test.mjs", "src/x.test.ts", "src/y.test.mts", "src/z.test.cts", "src/types.ts", "test/helper.ts"])
+        {
+            _temp.WriteFile(file, string.Empty);
+        }
+
+        var answers = new Answers((_, _) => new ShardAnswer(0, $"{version ?? throw new InvalidOperationException("Nothing is asked.")}\n", string.Empty));
+        var tests = Tests(command, answers) with { Variable = name => name == "NODE_OPTIONS" ? options : null };
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            typed ? (string[])["src/x.test.ts", "src/y.test.mts", "src/z.test.cts", "test/a.test.mjs", "test/helper.ts"] : ["test/a.test.mjs"],
+            listing.Units.Select(unit => unit.Name));
+        Assert.Equal(version is null ? Array.Empty<string>() : ["node --version"], answers.Asked.Select(Line));
+    }
+
+    /// <summary>A Node that does not say its version, where it decides which files are tests, is refused, and no test is run.</summary>
+    [Fact]
+    public async Task A_node_that_does_not_say_its_version_where_it_decides_is_refused()
+    {
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => _strategy.ListAsync(Tests("node|--test", new Answers((_, _) => new ShardAnswer(9, string.Empty, "node: bad option: --version"))), TestContext.Current.CancellationToken));
+
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(
+            "node did not say which version it is - it exited 9: node: bad option: --version - which says whether it takes TypeScript's files as tests. No test was run.",
+            refused.Message);
     }
 
     /// <summary>The files the command names are the units, as they are given; one that is no file is refused, and a pattern is refused before anything is built.</summary>
@@ -120,8 +171,8 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
     }
 
     /// <summary>
-    /// What has Node choose tests among a file's, split them, not end, run every file in one process, name a reporter, or take
-    /// TypeScript's files by patterns of its own where the command names none, is refused before anything is built.
+    /// What has Node choose tests among a file's, split them, not end, run every file in one process, or name a reporter, is
+    /// refused before anything is built; what has it strip TypeScript's types is not.
     /// </summary>
     [Theory]
     [InlineData("node|--test|--test-only", "its args give '--test-only', with which it runs only the tests marked only, and a shard is given whole files")]
@@ -134,7 +185,7 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
     [InlineData("node|--test|--test-reporter-destination=out.tap", "its args give '--test-reporter-destination', with which it names where its reporter writes, and each shard is given its own")]
     [InlineData("node|--test|--test-concurrency=2|test", null)]
     [InlineData("node|--test|--no-warnings", null)]
-    [InlineData("node|--experimental-strip-types|--test", "its args give '--experimental-strip-types', with which Node takes TypeScript's files as tests too, by patterns not measured here: give the files, or leave it out")]
+    [InlineData("node|--experimental-strip-types|--test", null)]
     [InlineData("node|--experimental-strip-types|--test|test/a.test.ts", null)]
     public void What_node_would_do_otherwise_is_refused(string command, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests(command)));
@@ -170,10 +221,11 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
 
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
 
-    private SplitTests Tests(string command)
+    /// <summary>The leg's tests of <paramref name="command"/>, its words apart at <c>|</c>; a Node that says it is 22.12.0, where it is asked, unless <paramref name="answers"/> say otherwise.</summary>
+    private SplitTests Tests(string command, Answers? answers = null)
     {
         var words = command.Split('|');
 
-        return Shards.Tests(_temp.Path, words[0], _ => words[1..], new Answers((_, _) => throw new InvalidOperationException("Nothing is asked.")));
+        return Shards.Tests(_temp.Path, words[0], _ => words[1..], answers ?? new Answers((_, _) => new ShardAnswer(0, "v22.12.0\n", string.Empty)));
     }
 }

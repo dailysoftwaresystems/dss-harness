@@ -1,5 +1,7 @@
+using System.Text.RegularExpressions;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
+using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
 
@@ -11,15 +13,14 @@ namespace DssHarness.Core.Testing.Shards;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Measured with Node.js 22.12.0 (<c>fixtures/shards/node</c>); its default patterns read from its documentation. Node lists
-/// nothing without running: where its command names no file it takes every <c>.js</c>, <c>.cjs</c> and <c>.mjs</c> below
-/// where it starts named <c>test</c>, or whose name ends in <c>.test</c>, <c>-test</c> or <c>_test</c> or begins with
-/// <c>test-</c>, or that lies at any depth below a directory named <c>test</c> - a helper there is a test file too - and never
-/// below <c>node_modules</c>. The files are found here by the same names; a file named on the command line is taken as it
-/// is, and a pattern is refused, for it would be guessed at, as is a flag that has Node take TypeScript's files too
-/// (<c>--experimental-strip-types</c>, <c>--experimental-transform-types</c>) where the command names none, by patterns not
-/// measured here. Each file runs in a process of its own, and a file that holds no test is reported as one test named by
-/// the file, which is the file's.
+/// Measured with Node.js 22.12.0 (<c>fixtures/shards/node</c>); its default patterns read from its documentation and its
+/// source. Node lists nothing without running: where its command names no file it takes every <c>.js</c>, <c>.cjs</c> and
+/// <c>.mjs</c> below where it starts named <c>test</c>, or whose name ends in <c>.test</c>, <c>-test</c> or <c>_test</c> or
+/// begins with <c>test-</c>, or that lies at any depth below a directory named <c>test</c> - a helper there is a test file
+/// too - and never below <c>node_modules</c>; and a <c>.ts</c>, <c>.mts</c> and <c>.cts</c> of those names too where it
+/// strips TypeScript's types (<see cref="TypedAsync"/>). The files are found here by the same names; a file named on the
+/// command line is taken as it is, and a pattern is refused, for it would be guessed at. Each file runs in a process of its
+/// own, and a file that holds no test is reported as one test named by the file, which is the file's.
 /// </para>
 /// <para>
 /// No reporter of Node's names a test's file - the <c>junit</c> reporter's class is <c>test</c> for every test, TAP's top
@@ -62,8 +63,23 @@ public sealed class NodeTestShards : ITestShardStrategy
 
     private static readonly string[] Endings = [".js", ".cjs", ".mjs"];
 
-    /// <summary>What has Node take TypeScript's files as tests too, by patterns of its own: refused where the files are found here.</summary>
+    /// <summary>What Node's runner takes beside <see cref="Endings"/> where Node strips TypeScript's types.</summary>
+    private static readonly string[] TypeScriptEndings = [".ts", ".mts", ".cts"];
+
+    /// <summary>What has Node strip TypeScript's types, and so take its files as tests too: the second implies the first.</summary>
     private static readonly string[] TypeScript = ["--experimental-strip-types", "--experimental-transform-types"];
+
+    /// <summary>What has Node strip no types, and so take no TypeScript file as a test.</summary>
+    private const string NoTypeScript = "--no-experimental-strip-types";
+
+    /// <summary>The first Node of the 22 line that strips TypeScript's types where it is told nothing of it.</summary>
+    private static readonly Version StripsIn22 = new(22, 18, 0);
+
+    /// <summary>The first Node past the 22 line that strips TypeScript's types where it is told nothing of it, and every one after.</summary>
+    private static readonly Version Strips = new(23, 6, 0);
+
+    /// <summary>What <c>node --version</c> says.</summary>
+    private static readonly Regex VersionLine = LinearRegex.Compile(@"^v(?<version>\d+\.\d+\.\d+)$");
 
     private static readonly IReadOnlySet<string> NodeFlags = RunnerOptions.Set(
         "--test --no-warnings --warnings --enable-source-maps --source-maps --experimental-vm-modules --experimental-strip-types "
@@ -122,20 +138,20 @@ public sealed class NodeTestShards : ITestShardStrategy
 
         return words.UnclearProblem
             ?? words.Refused(Refused)
-            ?? (pattern is null ? null : $"its args name the pattern '{pattern}', and the files are found here by name as Node finds them: give the files, or none")
-            ?? (words.Targets.Count == 0 && TypeScript.FirstOrDefault(flag => words.Gives(flag)) is { } typed
-                ? $"its args give '{typed}', with which Node takes TypeScript's files as tests too, by patterns not measured here: give the files, or leave it out"
-                : null);
+            ?? (pattern is null ? null : $"its args name the pattern '{pattern}', and the files are found here by name as Node finds them: give the files, or none");
     }
 
     /// <inheritdoc/>
-    public Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
+    public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         var words = StartOf(tests.Command)!;
+        var files = words.Targets.Count > 0
+            ? Named(tests, words.Targets)
+            : Found(tests, await TypedAsync(tests, words, cancellationToken).ConfigureAwait(false) ? [.. Endings, .. TypeScriptEndings] : Endings);
 
-        return Task.FromResult(new TestListing(new SourceFiles(tests.Files, tests.Start).Units(words.Targets.Count > 0 ? Named(tests, words.Targets) : Found(tests))));
+        return new TestListing(new SourceFiles(tests.Files, tests.Start).Units(files));
 
         // The files the command names, each as it is given, where it is a file.
         static IReadOnlyList<string> Named(SplitTests tests, IReadOnlyList<string> targets)
@@ -152,19 +168,20 @@ public sealed class NodeTestShards : ITestShardStrategy
         }
 
         // Every file Node would take by its names, below where the tests start and never below node_modules.
-        static IReadOnlyList<string> Found(SplitTests tests)
+        static IReadOnlyList<string> Found(SplitTests tests, IReadOnlyList<string> endings)
             => [.. tests.Files.EnumerateFiles(tests.Start, recursive: true)
                 .Select(file => Path.GetRelativePath(tests.Start, file).Replace('\\', '/'))
-                .Where(file => !file.Split('/').Contains(Modules, StringComparer.Ordinal) && IsTestFile(file))
+                .Where(file => !file.Split('/').Contains(Modules, StringComparer.Ordinal) && IsTestFile(file, endings))
                 .Order(StringComparer.Ordinal)];
 
-        // Node's default: **/{test,test/**/*,test-*,*[._-]test}.?(c|m)js, of a file's path below where it starts.
-        static bool IsTestFile(string file)
+        // Node's default: **/{test,test/**/*,test-*,*[._-]test}.{js,mjs,cjs}, and ts, mts, cts where it strips types, of a file's
+        // path below where it starts.
+        static bool IsTestFile(string file, IReadOnlyList<string> endings)
         {
             var parts = file.Split('/');
             var name = parts[^1];
 
-            if (Endings.FirstOrDefault(ending => name.EndsWith(ending, StringComparison.Ordinal)) is not { } ending)
+            if (endings.FirstOrDefault(ending => name.EndsWith(ending, StringComparison.Ordinal)) is not { } ending)
             {
                 return false;
             }
@@ -175,6 +192,90 @@ public sealed class NodeTestShards : ITestShardStrategy
                 || stem == TestName
                 || stem.StartsWith($"{TestName}-", StringComparison.Ordinal)
                 || (stem.Length > TestName.Length && stem.EndsWith(TestName, StringComparison.Ordinal) && stem[^(TestName.Length + 1)] is '.' or '_' or '-');
+        }
+    }
+
+    /// <summary>
+    /// Whether Node takes TypeScript's files as tests too, as its runner's default pattern does where it strips their types
+    /// (<c>lib/internal/test_runner/utils.js</c>, read in 22.12.0: <c>.ts</c>, <c>.mts</c> and <c>.cts</c> beside the others,
+    /// where <c>--experimental-strip-types</c> holds). The last of <see cref="TypeScript"/> and <see cref="NoTypeScript"/>
+    /// given says - in <c>NODE_OPTIONS</c>, which Node reads before its command line, then on the line; where none is, the
+    /// Node that runs says by its version, asked of it: it strips types of itself from 22.18.0 of the 22 line and from 23.6.0
+    /// on, read from Node's releases, not measured.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="words">Its command, read as Node's.</param>
+    /// <param name="cancellationToken">Stops the asking.</param>
+    /// <exception cref="HarnessException">Node did not say its version where it decides.</exception>
+    private static async Task<bool> TypedAsync(SplitTests tests, RunnerWords words, CancellationToken cancellationToken)
+    {
+        bool? said = null;
+
+        foreach (var option in EnvironmentOptions(tests.Variable("NODE_OPTIONS")).Concat(words.Options.Select(option => option.Name)))
+        {
+            said = TypeScript.Contains(option, StringComparer.Ordinal) ? true : option == NoTypeScript ? false : said;
+        }
+
+        if (said is { } given)
+        {
+            return given;
+        }
+
+        var answer = await tests.Ask(tests.Command with { Arguments = ["--version"] }, cancellationToken).ConfigureAwait(false);
+
+        if (answer.ExitCode != 0 || VersionLine.Match(answer.Output.Trim()) is not { Success: true } line)
+        {
+            throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"node did not say which version it is - {answer.Said} - which says whether it takes TypeScript's files as tests. No test was run.");
+        }
+
+        var version = Version.Parse(line.Groups["version"].Value);
+
+        return version >= Strips || (version.Major == StripsIn22.Major && version >= StripsIn22);
+    }
+
+    /// <summary>
+    /// The words of <c>NODE_OPTIONS</c>, as Node reads them: apart where a blank stands outside quotes, a <c>"</c> beginning
+    /// and ending what is quoted, and a backslash within quotes giving the character after it.
+    /// </summary>
+    /// <param name="options">What the variable holds; none where it is not set.</param>
+    private static IEnumerable<string> EnvironmentOptions(string? options)
+    {
+        var word = new System.Text.StringBuilder();
+        var (quoted, begun) = (false, false);
+
+        for (var at = 0; at < (options?.Length ?? 0); at++)
+        {
+            var character = options![at];
+
+            if (character == '\\' && quoted && at + 1 < options.Length)
+            {
+                character = options[++at];
+            }
+            else if (character == ' ' && !quoted)
+            {
+                if (begun)
+                {
+                    yield return word.ToString();
+                    (word, begun) = (new System.Text.StringBuilder(), false);
+                }
+
+                continue;
+            }
+            else if (character == '"')
+            {
+                quoted = !quoted;
+                continue;
+            }
+
+            word.Append(character);
+            begun = true;
+        }
+
+        if (begun)
+        {
+            yield return word.ToString();
         }
     }
 

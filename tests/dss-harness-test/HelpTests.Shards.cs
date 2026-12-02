@@ -87,7 +87,9 @@ public sealed partial class HelpTests
                 + "which it passes whatever its tests came to. No report of its says what a test took: its tests are dealt by how many they are.",
             "so spec files, --helper and --require named on its command line are refused, and a shard that defines a spec its listing did not "
                 + "name is red, naming it.",
-            "a pattern on its command line is refused, for it would be guessed at, and so is a TypeScript option where it names no file.",
+            "a pattern on its command line is refused, for it would be guessed at. TypeScript's files are among them where Node strips their "
+                + "types: as --experimental-strip-types and its 'no-' form say, in NODE_OPTIONS or on the command line, and where neither does, "
+                + "as the version of the node that runs says, which strips them from 22.18.0 of 22 and from 23.6.0 on.",
             "doctest, Boost.Test, mocha and jasmine print no summary of a shard's, for its report takes its place: a process of theirs whose "
                 + "report was read whole and names every test it was dealt is held to that and to its exit, and not to successPattern.",
             "Its file's class is found by Pest's own rule from the files below its test directory: one it lists that no file there is named "

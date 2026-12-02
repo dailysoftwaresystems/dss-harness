@@ -210,8 +210,10 @@ public static partial class HelpTopics
         builder.AppendLine("runs a reporter of this tool's through the runner's own reporter option, and unittest");
         builder.AppendLine("a program of this tool's that calls unittest's own main with the command's arguments.");
         builder.AppendLine("node --test's files are found as Node finds them, by their names; a pattern on its");
-        builder.AppendLine("command line is refused, for it would be guessed at, and so is a TypeScript option");
-        builder.AppendLine("where it names no file.");
+        builder.AppendLine("command line is refused, for it would be guessed at. TypeScript's files are among");
+        builder.AppendLine("them where Node strips their types: as --experimental-strip-types and its 'no-' form");
+        builder.AppendLine("say, in NODE_OPTIONS or on the command line, and where neither does, as the version");
+        builder.AppendLine("of the node that runs says, which strips them from 22.18.0 of 22 and from 23.6.0 on.");
         builder.AppendLine();
         builder.AppendLine("pytest is given its shard's node ids, which must be of files below where its tests");
         builder.AppendLine("start, and its report is read by the names pytest reports them by; the command's own");
