@@ -5,6 +5,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -80,6 +81,50 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
     public string Runner => "GoogleTest";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.GoogleTest];
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A test of one suite, both named whole: the unit <c>Suite.Test</c>; and of a test a runner makes cases of - typed or
+    /// parameterized - every unit its listing prints for it, <c>[prefix/]Suite[/n].Test[/n or name]</c>: the name split at
+    /// its first dot, the suite one of the parts before it and the test the first part after it, by <c>/</c>. None where
+    /// code makes the suite's name or the test's.
+    /// </remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(test);
+
+        if (test is not { Groups: [{ } suite], Name: { } name })
+        {
+            return [];
+        }
+
+        var unit = $"{suite}.{name}";
+
+        return test.Cases ? ListingIndex.Keyed(listing, nameof(GoogleTestShards), CasesOf, unit) : ListingIndex.Named(listing, unit);
+    }
+
+    /// <summary>
+    /// What a listed unit is a case of: <c>Suite.Test</c> for each part of its name before its first dot as the suite, with the
+    /// first part after it as the test - so <c>Typed/0.Holds</c>, <c>Some/ByValue.Holds/0</c> and <c>Mine/TypedP/0.Shrinks</c>
+    /// are each found by their own suite's and test's names.
+    /// </summary>
+    private static IEnumerable<string> CasesOf(TestUnit unit)
+    {
+        var dot = unit.Name.IndexOf('.', StringComparison.Ordinal);
+
+        if (dot < 0)
+        {
+            return [];
+        }
+
+        var test = unit.Name[(dot + 1)..].Split('/')[0];
+
+        return unit.Name[..dot].Split('/').Select(suite => $"{suite}.{test}");
+    }
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -89,6 +134,10 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
 
     /// <inheritdoc/>
     bool IOwnOptions.IsOwn(string argument) => IsOwnOption(argument);
+
+    /// <inheritdoc/>
+    /// <remarks>None: GoogleTest's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
+    public bool Reads(string program) => false;
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

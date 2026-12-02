@@ -324,11 +324,16 @@ so one slot of each is enough for every command to end. A heavy program a leg ru
 slots too, for exactly its run - each phase of its build, its tests where they are not split, a runner's step
 and a set-up's line whose program builds or runs tests, and a mutation sweep's builds and runs; a leg in a WSL
 distribution asks this machine for each - and so does a command an agent runs whose program builds or runs
-tests, read through `sh -c`, `pwsh -c`, `cmd /c` and the wrappers the policy strips. `dotnet run` and
+tests, read through `sh -c`, `pwsh -c`, `cmd /c`, `cmake -E env`, `time` and `chdir` and the wrappers the
+policy strips. What that reading cannot tell - a script it cannot parse, a word the shell fills in among a
+build tool's or a test runner's - is heavy by the program's name, a wait at most; a program only asked its
+version or its help is not heavy. `dotnet run` and
 `dotnet watch` build first, and are heavy but with `--no-build`. This tool takes its own slots, however it is
 spelt (`dotnet tool run`, `dotnet tool exec`, `dnx`, `dotnet dssharness`), and a command, step or line
-running both is refused. `up` and `down` hold one too for a set-up's line whose program is heavy, as a
-leg's line does: given none in `maxWaitMinutes`, they are `not-admitted`, exit 7, and nothing ran.
+running both is refused. `up` holds one too for a set-up's up line whose program is heavy, as a
+leg's line does: given none in `maxWaitMinutes`, it is `not-admitted`, exit 7, and nothing ran. A down line -
+a leg's, or `down`'s - never waits for one, nor is refused one: bringing a set-up down lowers the load, so it
+takes one free at once, or runs without one, saying so.
 .NET's listings do not say which tests may not
 run beside each other, so those can overlap across shards. Run `dssharness help shards` for the rules.
 

@@ -5,6 +5,7 @@ using DssHarness.Core.Mutations;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 
 namespace DssHarness.Core.Testing.Shards;
 
@@ -119,6 +120,37 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
     public string Runner => "Catch2";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Catch2];
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The test case of its name - a scenario's with what Catch2 puts before it, as the graph says it - and of a template test
+    /// case every one Catch2 lists for it, <c>name - type</c>. Its tags are no part of its name. None where code makes its
+    /// name, or it may be doctest's as well, which prints it otherwise.
+    /// </remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(test);
+
+        if (test.Name is not { } name)
+        {
+            return [];
+        }
+
+        return test.Cases ? ListingIndex.Keyed(listing, nameof(Catch2Shards), TemplateOf, name) : ListingIndex.Named(listing, name);
+    }
+
+    /// <summary>What a listed test case may be a template test case's case of: what its name holds before each <c> - </c> in it.</summary>
+    private static IEnumerable<string> TemplateOf(TestUnit unit)
+    {
+        for (var at = unit.Name.IndexOf(" - ", StringComparison.Ordinal); at >= 0; at = unit.Name.IndexOf(" - ", at + 1, StringComparison.Ordinal))
+        {
+            yield return unit.Name[..at];
+        }
+    }
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -129,6 +161,10 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
     /// <inheritdoc/>
     bool IOwnOptions.IsOwn(string argument)
         => argument.Contains(ReporterOut, StringComparison.Ordinal) || OwnOptions.Contains(argument.Split('=', ':')[0]);
+
+    /// <inheritdoc/>
+    /// <remarks>None: Catch2's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
+    public bool Reads(string program) => false;
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

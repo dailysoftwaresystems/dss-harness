@@ -33,7 +33,7 @@ public sealed partial class MutationLegRunnerTests
         var entry = await sweep.RunAsync([ChargeBound, DepthType]);
 
         Assert.Equal(LegVerdict.Passed, entry.Verdict);
-        Assert.Equal([.. slots.Select(UnitAdmission.HeavyProgram)], sweep.Admissions.Where(unit => unit.Class == DispatchClassName.Process));
+        Assert.Equal([.. slots.Select(slot => UnitAdmission.HeavyProgram(slot))], sweep.Admissions.Where(unit => unit.Class == DispatchClassName.Process));
         Assert.Subset(
             new HashSet<string>(slots, StringComparer.Ordinal),
             new HashSet<string>(StringComparer.Ordinal)

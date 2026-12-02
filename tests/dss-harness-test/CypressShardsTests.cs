@@ -179,12 +179,15 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
     /// <inheritdoc/>
     /// <remarks>The fixture's spec files are found by its configuration's pattern; Cypress itself is never asked, nor run.</remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
     {
-        AffectedProjects.CopyTo(project, _temp);
+        AffectedProjects.CopyTo(AffectedProjects.Folder(nameof(CypressShards)), _temp);
 
         return _strategy.ListAsync(Tests("cypress|run"), cancellationToken);
     }
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(CypressShards));
 
     private static TestUnit Unit(string path) => new(path, []) { Source = path, Given = path };
 

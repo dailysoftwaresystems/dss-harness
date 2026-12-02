@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -28,6 +29,13 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     public string Runner => "dotnet test on Microsoft.Testing.Platform";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => DotnetClasses.Frameworks;
+
+    /// <inheritdoc/>
+    /// <remarks>The class that runs it, by the name its listing gives a class (<see cref="DotnetClasses.Holding"/>).</remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => DotnetClasses.Holding(listing, test);
+
+    /// <inheritdoc/>
     public string Reports => "*.trx";
 
     /// <inheritdoc/>
@@ -46,6 +54,10 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
         return DotnetTest.IsOnTheTestingPlatform(tests.Invocation, tests.Files, tests.Start);
     }
+
+    /// <inheritdoc/>
+    /// <remarks>dotnet, whose test command runs the testing platform.</remarks>
+    public bool Reads(string program) => Build.BuildAdapters.Is(program, Build.DotnetAdapter.ProgramName);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

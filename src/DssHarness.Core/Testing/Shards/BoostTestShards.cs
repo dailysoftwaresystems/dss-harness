@@ -115,6 +115,12 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions
     public bool PrintsItsSummary => false;
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Boost];
+
+    /// <inheritdoc/>
+    public int? NoTests => 200;
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -124,6 +130,10 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions
 
     /// <inheritdoc/>
     bool IOwnOptions.IsOwn(string argument) => IsOwnOption(argument);
+
+    /// <inheritdoc/>
+    /// <remarks>None: Boost.Test's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
+    public bool Reads(string program) => false;
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

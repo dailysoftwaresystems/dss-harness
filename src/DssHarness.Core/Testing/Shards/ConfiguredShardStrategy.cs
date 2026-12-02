@@ -51,6 +51,10 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
         return tests.Invocation.Shard is not null;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>None: the invocation's own shard form says its runs, whatever program it starts.</remarks>
+    public bool Reads(string program) => false;
+
     /// <summary>
     /// What is wrong with the form <paramref name="invocation"/> declares, as the configuration's reader says it: a form
     /// that could not list its tests, or give a shard its own, or say where a shard's report goes; and a name nothing
@@ -212,12 +216,7 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
     /// file. A form whose list leaves any test's file unnamed holds no test - that test may be of any file, and its unit
     /// hold a test of a file only others' lines name - a doubt the selection runs the whole leg for, never a wrong pass.
     /// </remarks>
-    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
-    {
-        ArgumentNullException.ThrowIfNull(test);
-
-        return Holding(listing, test.Path);
-    }
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 
     /// <summary>The units that hold a test the graph places in the file at <paramref name="path"/>: each a line of which names that file.</summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
@@ -227,7 +226,7 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(path);
 
-        return listing.Units.Where(unit => unit.Sources.Any(source => SourceFiles.Holds(source, path)));
+        return ListingIndex.OfFile(listing, path);
     }
 
     /// <summary>

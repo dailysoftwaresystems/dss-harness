@@ -190,6 +190,9 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
     public bool PrintsItsSummary => false;
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Doctest];
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -280,6 +283,10 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
 
         yield return pattern.ToString();
     }
+
+    /// <inheritdoc/>
+    /// <remarks>None: doctest's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
+    public bool Reads(string program) => false;
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

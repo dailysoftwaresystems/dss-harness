@@ -140,6 +140,9 @@ public sealed partial class AgentToolRuntime
             ProcessSlot = heavy is { } named && _host.CommandSlots is { } slots
                 ? async token => slot = await SlotAsync(slots, named, directory, token).ConfigureAwait(false)
                 : null,
+
+            // Said once its slot is the phase runner's to give back, however the saying ends.
+            Starting = heavy is { } waiting ? (given, _) => WaitedAsync(given, waiting) : null,
         };
 
         PhaseResult result;
@@ -207,30 +210,37 @@ public sealed partial class AgentToolRuntime
 
     /// <summary>
     /// Takes one of this machine's process slots for <paramref name="heavy"/>, which a command of the run starts in
-    /// <paramref name="directory"/>: where it waits, the wait is said where the running operation says every wait, as it
-    /// waits, and once in the run's stream as it is given the slot.
+    /// <paramref name="directory"/>, and hands it straight to the phase runner, which gives it back however the phase ends:
+    /// nothing is done between, so nothing can keep it. Where it waits, the wait is said where the running operation says
+    /// every wait, as it waits; and once in the run's stream as its program starts (<see cref="WaitedAsync"/>).
     /// </summary>
-    private async Task<Admission?> SlotAsync(CommandSlots slots, string heavy, string directory, CancellationToken cancellationToken)
+    private Task<Admission?> SlotAsync(CommandSlots slots, string heavy, string directory, CancellationToken cancellationToken)
+        => slots.TakeAsync(
+            Path.GetFileName(Path.TrimEndingDirectorySeparator(_run.Workspace.RunDirectory)),
+            AgentTools.RunCommand,
+            $"{CommandLeg}/{heavy}",
+            directory,
+            _run.Workspace.MainCheckout,
+            waits: true,
+            line => Waits.Told(new WaitTold(SlotFor(heavy), TimeSpan.Zero, null, line)),
+            cancellationToken);
+
+    /// <summary>
+    /// Says in the run's stream how long the command's program <paramref name="heavy"/> waited for the process slot it was
+    /// <paramref name="given"/>, where it waited a second or more, as its program is about to start
+    /// (<see cref="PhaseRequest.Starting"/>): the slot is the phase runner's by then, given back whatever the saying meets
+    /// - a run stopped while its stream is full, a stream that cannot be written.
+    /// </summary>
+    private async Task WaitedAsync(Admission? given, string heavy)
     {
-        var subject = $"one of this machine's process slots for {AgentTools.RunCommand} '{heavy}'";
-        var taken = await slots
-            .TakeAsync(
-                Path.GetFileName(Path.TrimEndingDirectorySeparator(_run.Workspace.RunDirectory)),
-                AgentTools.RunCommand,
-                $"{CommandLeg}/{heavy}",
-                directory,
-                _run.Workspace.MainCheckout,
-                line => Waits.Told(new WaitTold(subject, TimeSpan.Zero, null, line)),
-                cancellationToken)
-            .ConfigureAwait(false);
-
-        if (taken is { Fact: { Admitted: true, WaitedSeconds: >= 1 } fact })
+        if (given is { Fact: { Admitted: true, WaitedSeconds: >= 1 } fact })
         {
-            await _events.EmitAsync(new Notice($"{AgentTools.RunCommand} waited {fact.WaitedSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s for {subject}")).ConfigureAwait(false);
+            await _events.EmitAsync(new Notice($"{AgentTools.RunCommand} waited {fact.WaitedSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s for {SlotFor(heavy)}")).ConfigureAwait(false);
         }
-
-        return taken;
     }
+
+    /// <summary>What a command's heavy program <paramref name="heavy"/> waits for, as its wait is said.</summary>
+    private static string SlotFor(string heavy) => $"one of this machine's process slots for {AgentTools.RunCommand} '{heavy}'";
 
     /// <summary>
     /// A command's output whole, its lines read back from its log while they fit one page of a call's answer

@@ -395,6 +395,8 @@ public sealed partial class TestServiceTests
 
         public bool Matches(SplitTests tests) => true;
 
+        public bool Reads(string program) => false;
+
         public string? Problem(SplitTests tests) => null;
 
         public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)

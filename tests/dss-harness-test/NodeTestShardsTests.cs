@@ -208,12 +208,15 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
 
     /// <inheritdoc/>
     /// <remarks>Node finds the fixture's files by its default patterns, as where they were measured.</remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
     {
-        AffectedProjects.CopyTo(project, _temp);
+        AffectedProjects.CopyTo(AffectedProjects.Folder(nameof(NodeTestShards)), _temp);
 
         return _strategy.ListAsync(Tests("node|--test"), cancellationToken);
     }
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(NodeTestShards));
 
     private static TestUnit Unit(string path) => new(path, []) { Source = path, Given = path };
 

@@ -164,7 +164,7 @@ public sealed class JasmineShardsTests : IDisposable, IListsItsFixture<JasmineSh
     [Fact]
     public async Task A_graph_test_is_held_by_the_unit_of_its_full_name()
     {
-        var listing = await ((IListsItsFixture)this).ListedAsync(_temp.Path, TestContext.Current.CancellationToken);
+        var listing = await ((IListsItsFixture)this).ListedAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["cart adds"], Named(_strategy.Holding(listing, ["cart"], "adds")));
         Assert.Equal(["pending a pending group never runs"], Named(_strategy.Holding(listing, ["pending", "a pending group"], "never runs")));
@@ -175,8 +175,11 @@ public sealed class JasmineShardsTests : IDisposable, IListsItsFixture<JasmineSh
 
     /// <inheritdoc/>
     /// <remarks>jasmine enumerates the fixture's specs as its capture shows, wherever its project is.</remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
         => _strategy.ListAsync(Tests("jasmine", Saying([])), cancellationToken);
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(JasmineShards));
 
     private static TestUnit Unit(string name) => new(name, [new ListedTest(name, name)]) { Given = name };
 

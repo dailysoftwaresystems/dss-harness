@@ -36,14 +36,23 @@ public interface IBuildAdapter
 
     /// <summary>
     /// Whether <paramref name="program"/> given <paramref name="arguments"/> is a build of this kind - its own program as its
-    /// phases start it, or a build tool its builds run - which holds one of its machine's process slots for its run where
-    /// something other than its own phases starts it: a runner's step, a set-up's line, a command an agent runs
-    /// (<see cref="HeavyCommands"/>). One that only asks its version or its help builds nothing
-    /// (<see cref="BuildAdapters.OnlyAsks"/>).
+    /// phases start it, or a build tool its builds run (<see cref="Reads"/>) - which holds one of its machine's process slots
+    /// for its run where something other than its own phases starts it: a runner's step, a set-up's line, a command an agent
+    /// runs (<see cref="HeavyCommands"/>). Its name is asked first, its arguments read only where it is one of those. A run
+    /// that only asks a program its version or its help is told apart before any adapter is asked
+    /// (<see cref="HeavyCommands.OnlyAsks"/>).
     /// </summary>
     /// <param name="program">The program by its name: its last segment, a Windows program's end folded away.</param>
     /// <param name="arguments">Its arguments.</param>
     bool Builds(string program, IReadOnlyList<string> arguments);
+
+    /// <summary>
+    /// Whether <paramref name="program"/>, by its name in any case, is one <see cref="Builds"/> reads the arguments of: this
+    /// adapter's own program, or a build tool its builds run. Where a word it is given is one the shell fills in, which may be
+    /// any of its commands, such a program is heavy by its name, the safe side (<see cref="HeavyCommands.Read"/>).
+    /// </summary>
+    /// <param name="program">The program by its name: its last segment, a Windows program's end folded away.</param>
+    bool Reads(string program);
 
     /// <summary>
     /// The kinds of file whose content can change what this project type builds: extensions and
@@ -304,20 +313,6 @@ public static class BuildAdapters
     /// <summary>Every adapter this build knows, in the order help lists them.</summary>
     public static IReadOnlyList<IBuildAdapter> All => Known;
 
-    /// <summary>How a build tool is asked its version or its help, by cmake, ninja, make, MSBuild and nmake alike.</summary>
-    private static readonly HashSet<string> Questions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "--version", "-version", "/version", "-ver", "/ver", "--help", "-help", "/help", "-h", "/h", "-?", "/?",
-    };
-
-    /// <summary>
-    /// Whether <paramref name="arguments"/> only ask a build tool what it is - its version or its help, CMake's
-    /// <c>--help-*</c> among them - and build nothing: at least one, and every one such a question.
-    /// </summary>
-    /// <param name="arguments">The tool's arguments.</param>
-    internal static bool OnlyAsks(IReadOnlyList<string> arguments)
-        => arguments.Count > 0 && arguments.All(argument => Questions.Contains(argument) || argument.StartsWith("--help-", StringComparison.Ordinal));
-
     /// <summary>Whether <paramref name="program"/> is <paramref name="name"/>, without regard to case, as a program's name is read.</summary>
     internal static bool Is(string program, string name) => string.Equals(program, name, StringComparison.OrdinalIgnoreCase);
 
@@ -473,18 +468,21 @@ public sealed class CMakeAdapter : IBuildAdapter
 
     /// <inheritdoc/>
     /// <remarks>
-    /// <c>cmake</c> configuring, building or running a preset's workflow, and any of its generators' tools, but where it only
-    /// asks; never with no arguments, which only says how it is used.
+    /// <c>cmake</c> configuring, building or running a preset's workflow, and any of its generators' tools; never cmake with
+    /// no arguments, which only says how it is used.
     /// </remarks>
     public bool Builds(string program, IReadOnlyList<string> arguments)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
-        return !BuildAdapters.OnlyAsks(arguments)
-            && (BuildAdapters.Is(program, Program)
-                ? arguments.Count > 0 && !arguments.Any(argument => BuildsNothing.Contains(argument, StringComparer.Ordinal))
-                : GeneratorTools.Any(tool => BuildAdapters.Is(program, tool)));
+        return Reads(program)
+            && (!BuildAdapters.Is(program, Program)
+                || (arguments.Count > 0 && !arguments.Any(argument => BuildsNothing.Contains(argument, StringComparer.Ordinal))));
     }
+
+    /// <inheritdoc/>
+    /// <remarks><c>cmake</c>, and its generators' tools.</remarks>
+    public bool Reads(string program) => BuildAdapters.Is(program, Program) || GeneratorTools.Any(tool => BuildAdapters.Is(program, tool));
 
     /// <inheritdoc/>
     /// <remarks>
@@ -821,13 +819,21 @@ public sealed class DotnetAdapter : IBuildAdapter
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
+        if (!Reads(program))
+        {
+            return false;
+        }
+
         List<string> own = [.. arguments.TakeWhile(argument => argument != "--")];
 
-        return BuildAdapters.Is(program, Program)
-            && own.FirstOrDefault(argument => !argument.StartsWith('-')) is { } command
+        return own.FirstOrDefault(argument => !argument.StartsWith('-')) is { } command
             && (Building.Contains(command, StringComparer.Ordinal)
                 || (BuildingFirst.Contains(command, StringComparer.Ordinal) && !own.Contains("--no-build", StringComparer.Ordinal)));
     }
+
+    /// <inheritdoc/>
+    /// <remarks><c>dotnet</c>.</remarks>
+    public bool Reads(string program) => BuildAdapters.Is(program, Program);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -1138,10 +1144,13 @@ public sealed class DartAdapter : IBuildAdapter
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
-        List<string> commands = [.. arguments.Where(argument => !argument.StartsWith('-')).Take(2)];
-
-        return BuildAdapters.Is(program, Program) && commands is ["compile", ..] or ["pub", "get"] or ["run", ..];
+        return Reads(program)
+            && arguments.Where(argument => !argument.StartsWith('-')).Take(2).ToList() is ["compile", ..] or ["pub", "get"] or ["run", ..];
     }
+
+    /// <inheritdoc/>
+    /// <remarks><c>dart</c>.</remarks>
+    public bool Reads(string program) => BuildAdapters.Is(program, Program);
 
     /// <inheritdoc/>
     /// <remarks>

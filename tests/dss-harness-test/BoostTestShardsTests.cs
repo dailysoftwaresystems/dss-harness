@@ -128,7 +128,7 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
     [Fact]
     public async Task A_graph_test_is_held_by_the_unit_of_its_path()
     {
-        var listing = await ((IListsItsFixture)this).ListedAsync(_temp.Path, TestContext.Current.CancellationToken);
+        var listing = await ((IListsItsFixture)this).ListedAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["shop/adds"], Named(_strategy.Holding(listing, ["shop"], "adds", cases: false)));
         Assert.Equal(["shop/cart/holds"], Named(_strategy.Holding(listing, ["shop", "cart"], "holds", cases: false)));
@@ -182,8 +182,11 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
 
     /// <inheritdoc/>
     /// <remarks>The program of the fixture lists itself as its capture shows, wherever its project is.</remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
         => _strategy.ListAsync(Tests("units", Writing([])), cancellationToken);
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(BoostTestShards));
 
     private static TestUnit Unit(string path) => new(path, [new ListedTest(path, path)]) { Given = path };
 
