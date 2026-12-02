@@ -4826,13 +4826,13 @@ public static class CodeGraphLinker
         /// the first root that matches it (<see cref="RootsOf"/>) whose directory, or what follows its prefix in the address, is a file of the tree.
         /// </summary>
         private string? Addressed(string path, string address)
-            => RootsOf(path, address).Select(root => CodeGraphIds.Normalize(root.Whole ? root.Directory : $"{root.Directory}/{address[root.Prefix.Length..]}")).FirstOrDefault(IsFile);
+            => RootsOf(path, address).Select(root => CodeGraphIds.Normalize(root.Whole ? root.Directory : $"{root.Directory}/{address[root.Prefix.Length..]}")).FirstOrDefault(addressed => addressed is not null && IsFile(addressed));
 
         /// <summary>
         /// The files a reference <paramref name="target"/> of the file at <paramref name="path"/>, read from the file's own
         /// address, names (<see cref="CodeImportForms.RelativeAddress"/>): one, the first of the file's whole roots the
         /// reference comes to a file by. The reference is walked from the place of that root (<see cref="_places"/>) by its own
-        /// segments alone (<see cref="Relative"/>, <see cref="Reached"/>): the file's address is split once, with every other,
+        /// segments alone (<see cref="Relative"/>, <see cref="ReachedBy"/>): the file's address is split once, with every other,
         /// and never walked again for a reference, nor is a whole address made for one. The file's own address names nothing,
         /// as a file's own name does. Where a prefix root could begin a web address (<see cref="_webPrefixRoots"/>), or a
         /// reference cannot be read by segments alone, <see cref="Uri"/> reads it from the whole address (<see cref="Whole"/>).
@@ -4870,7 +4870,7 @@ public static class CodeGraphLinker
             foreach (var root in own)
             {
                 // The file's own address names nothing else, whatever else is said to stand there.
-                if (Reached(root, relative) is { } reached && reached != _places[root] && FileAt(reached, path) is { } file)
+                if (ReachedBy(root, relative) is { } reached && reached != _places[root] && FileAt(reached, path) is { } file)
                 {
                     return [file];
                 }
@@ -4888,7 +4888,7 @@ public static class CodeGraphLinker
         /// </summary>
         /// <param name="root">The file's own whole root: the address the reference is read from.</param>
         /// <param name="relative">The reference by its own segments (<see cref="Relative"/>).</param>
-        private AddressNode? Reached(AddressRoot root, (int Climbs, string[] Names, bool Directory, bool FromRoot) relative)
+        private AddressNode? ReachedBy(AddressRoot root, (int Climbs, string[] Names, bool Directory, bool FromRoot) relative)
         {
             AddressNode? at;
 
@@ -5022,7 +5022,7 @@ public static class CodeGraphLinker
                 names.Add(escaped);
             }
 
-            return (clims, [.. names], directory, false);
+            return (climbs, [.. names], directory, false);
         }
 
         /// <summary>Whether <paramref name="name"/> is dots alone, some of them percent-encoded: what <see cref="Uri"/> may read as <c>.</c> or <c>..</c>, which by segments it is not.</summary>
