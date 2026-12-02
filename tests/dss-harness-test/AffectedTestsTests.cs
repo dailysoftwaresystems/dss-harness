@@ -561,6 +561,8 @@ public sealed class AffectedTestsTests
 
         public bool Matches(SplitTests tests) => false;
 
+        public bool Reads(string program) => false;
+
         public string? Problem(SplitTests tests) => null;
 
         public Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken) => throw new NotSupportedException("Nothing is listed here.");
@@ -582,6 +584,8 @@ public sealed class AffectedTestsTests
         public string Runner => AffectedTestsTests.Runner;
 
         public bool Matches(SplitTests tests) => false;
+
+        public bool Reads(string program) => false;
 
         public string? Problem(SplitTests tests) => null;
 
