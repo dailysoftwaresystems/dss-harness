@@ -778,6 +778,30 @@ public sealed class FlowItemsTests
     }
 
     /// <summary>
+    /// An earlier release's item given a piece of a plan update is told by the instance its record says it visits again
+    /// before it is told by its name: where that instance is not the newest before it named alike, it is the one it visits
+    /// again that it is one item with - a name alone tells it only where the record says nothing.
+    /// </summary>
+    [Fact]
+    public void AnEarlierReleasesItemGivenAPiece_IsToldByTheInstanceItVisitsAgain_BeforeItsName()
+    {
+        var items = FlowItems.Of(Flow(
+        [
+            Loop("items"),
+            Of("items[0]", Item("one", "1")),
+            Worked("items[0]"),
+            Of("items[1]", Item("one", "done again")),
+            Worked("items[1]"),
+            Loop("items+2"),
+            Of("items+2[0]", Item("one", "1")) with { PieceOf = "u1", AgainOf = "items[0]" },
+            Worked("items+2[0]"),
+        ]));
+
+        Assert.Equal("items[0]", items.ItemOf("items+2[0]"));
+        Assert.Null(items.OwnerNamed("items+2[0]"));
+    }
+
+    /// <summary>
     /// What an item is known to have done counts as its own whichever instance carried it: the sweep of its own arms takes
     /// its newest commit, though an earlier instance's step folded it, and one of an item that may be it is taken too. A
     /// commit counts as its own touch of a home only where it is known to be.
