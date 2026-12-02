@@ -41,13 +41,17 @@ namespace DssHarness.Core.Codebase.Languages;
 /// </para>
 /// <para>
 /// Each item, exclusion and removal is found by where it begins (<see cref="Placed{T}"/>) - a file by its path, a glob
-/// by the directory its wildcards begin in - so only what may name a file another does is held against it. What the
-/// items of one element leave out is kept once, for all of them (<see cref="Origin"/>), and those of its items that give
-/// their files alike are one, with their templates and what is left out of them said once. What still grows with two
-/// things the file writes is what it says of each of one for each of the other: the globs that begin in one directory,
-/// or one above another, with the exclusions, removals and updates that may name a file of theirs; each element with
-/// every exclusion and removal that may, since each element's items say what is left out of them; and each element that
-/// names one list with that list's entries.
+/// by the directory its wildcards begin in - so only what may name a file another does is held against it; and of the
+/// globs that begin in one place, only those whose text before their first wildcard a path goes on with are matched
+/// against it (<see cref="Placed{T}.Last"/>), the last of them first, none before the one that holds it: an inclusion,
+/// an update or a removal of a file is asked of the globs that hold it once, however many of one element there are, and
+/// of those that leave it out or take it out only while each begins as the file does. What the items of one element
+/// leave out is kept once, for all of them (<see cref="Origin"/>), and those of its items that give their files alike
+/// are one, with their templates and what is left out of them said once. What still grows with two things the file
+/// writes is what it says of each of one for each of the other: a glob's update or removal, said of every item that
+/// begins below its directory, each asked once, since each is said of; each element with every exclusion and removal
+/// that begins where its items do or below, since each element's items say what is left out of them; and each element
+/// that names one list with that list's entries.
 /// </para>
 /// <para>
 /// Whether a type's items are files is told by what their element says of them - a place or a name - and else by the
@@ -606,7 +610,10 @@ internal sealed class MsbuildItems
         bool Excludes(Origin origin) => excluded.TryGetValue(origin, out var held) ? held : excluded[origin] = origin.Excluded.Holds(files);
 
         var removed = of.Removed.Last(files);
-        var from = of.Items.Above(files.Directory, 0).Where(item => item.Holds(files, removed, Excludes)).MaxBy(item => item.Order);
+
+        // The last of those that hold it, asked of the globs that may name it from the last of each head, none before the one
+        // that holds (<see cref="Placed{T}.Last"/>).
+        var from = of.Items.Last(files, item => item.Holds(files, removed, Excludes));
 
         if (from is null && removed >= 0)
         {
@@ -1328,6 +1335,22 @@ internal sealed class MsbuildItems
         /// <summary>The directory it begins with: its names before the first that holds a wildcard, or before its last.</summary>
         public string Directory { get; } = CodeFileSet.Begins(whole);
 
+        /// <summary>
+        /// The text it goes on with from <see cref="Directory"/>, up to its first wildcard: a path it names goes on with it
+        /// too, so of the globs that begin in one directory a path is matched only against those whose head it goes on with
+        /// (<see cref="Placed{T}.Last"/>).
+        /// </summary>
+        public string Head { get; } = HeadOf(whole);
+
+        private static string HeadOf(string path)
+        {
+            var directory = CodeFileSet.Begins(path).Length;
+            var text = path.AsSpan(directory == 0 ? 0 : directory + 1);
+            var end = text.IndexOfAny('*', '?');
+
+            return (end < 0 ? text : text[..end]).ToString();
+        }
+
         /// <summary>How many directories deep that is.</summary>
         public int Depth => Parts(Directory).Length;
 
@@ -1357,12 +1380,17 @@ internal sealed class MsbuildItems
     /// <summary>
     /// What names files, found by where it begins - a file by its path, a glob by the directory it begins with - in a
     /// tree of the names of those paths, so what may name a file another does is reached by that one's own names, and
-    /// nothing else is looked at.
+    /// nothing else is looked at; and, of the globs that begin at one place, by the text each goes on with before its
+    /// first wildcard (<see cref="Heads"/>, <see cref="Files.Head"/>), so of those a path is read along once and only
+    /// the ones that go on as it does are matched whole (<see cref="Last"/>).
     /// </summary>
     private sealed class Placed<T>
         where T : Named
     {
         private readonly Place _root = new();
+
+        /// <summary>Those <see cref="Below"/> took out of the places' globs, which the heads they were put in still hold.</summary>
+        private readonly HashSet<T> _left = [];
 
         /// <summary>Adds <paramref name="one"/>, which is made after every one added before it.</summary>
         public void Add(T one)
@@ -1376,32 +1404,117 @@ internal sealed class MsbuildItems
                 at.Last = one.Order;
             }
 
-            (one.Files.Glob is null ? at.Files : at.Globs).Add(one);
+            if (one.Files.Glob is null)
+            {
+                at.Files.Add(one);
+                return;
+            }
+
+            at.Globs.Add(one);
+
+            var heads = at.Heads ??= new();
+
+            foreach (var character in one.Files.Head)
+            {
+                heads = heads.Of(character);
+            }
+
+            (heads.Ends ??= []).Add(one);
         }
 
         /// <summary>Those of the file at <paramref name="path"/>; <see langword="null"/> where nothing begins there or below it.</summary>
         public List<T>? At(string path) => Find(path)?.Files;
 
-        /// <summary>The globs that begin at <paramref name="directory"/> or at one above it, which alone may name what stands there: each whose order is <paramref name="first"/> or later.</summary>
-        public IEnumerable<T> Above(string directory, int first)
+        /// <summary>
+        /// The last by order of those that may name all <paramref name="files"/> names and of which <paramref name="holds"/>
+        /// says so; <see langword="null"/> where none does. They are the globs that begin at its directory or at one above
+        /// it, which alone may name what stands there; the path is read once along the heads of each of those places from
+        /// where that directory ends, and only the globs whose head it has read may name it, matched whole from the last of
+        /// a head. Once one holds, none before it is asked - nor, anywhere else, one whose order is below the one that
+        /// holds - for the last is what is asked for, so a file that many globs of one element hold is asked of the last
+        /// that does alone, and of those that leave it out only while each begins as the file does.
+        /// </summary>
+        /// <param name="files">What is named: a file, or the files of a glob, whose wildcards are read as characters.</param>
+        /// <param name="holds">Whether one that may name it does, all of it.</param>
+        public T? Last(Files files, Func<T, bool> holds)
         {
+            T? last = null;
+            var order = -1;
+            var whole = files.Whole;
+            var names = Parts(files.Directory);
             var at = _root;
-            var names = Parts(directory);
+            var from = 0;
 
             for (var next = 0; ; next++)
             {
-                foreach (var glob in Since(at.Globs, first))
+                if (at.Heads is { } heads)
                 {
-                    yield return glob;
+                    Asked(heads, from);
                 }
 
                 if (next == names.Length || !at.Below.TryGetValue(names[next], out var below))
                 {
-                    yield break;
+                    return last;
                 }
 
                 at = below;
+                from += names[next].Length + 1;
             }
+
+            void Asked(Heads node, int start)
+            {
+                for (var read = start; ; read++)
+                {
+                    Work.Step();
+
+                    if (node.Ends is { } ends)
+                    {
+                        // From the last: the one that holds ends it, and none below the one found elsewhere is asked at all.
+                        for (var one = ends.Count - 1; one >= 0 && ends[one].Order > order; one--)
+                        {
+                            Work.Step();
+
+                            if (!_left.Contains(ends[one]) && holds(ends[one]))
+                            {
+                                (last, order) = (ends[one], ends[one].Order);
+                                break;
+                            }
+                        }
+                    }
+
+                    if (read == whole.Length || node.Next(whole[read]) is not { } on)
+                    {
+                        return;
+                    }
+
+                    node = on;
+                }
+            }
+        }
+
+        /// <summary>
+        /// The globs that begin at one place by the text each goes on with before its first wildcard (<see cref="Files.Head"/>),
+        /// as a tree of its characters: a path is read along it once from where that directory ends, and at each character
+        /// read the globs whose head is what it read may name it. No other can, for a glob's head is its text as written,
+        /// matched character for character, so those that begin otherwise are never asked.
+        /// </summary>
+        private sealed class Heads
+        {
+            private Dictionary<char, Heads>? _next;
+
+            /// <summary>Those whose head is the text read to here, in order.</summary>
+            public List<T>? Ends { get; private set; }
+
+            /// <summary>The place <paramref name="character"/> after this goes to, made where it is not yet.</summary>
+            public Heads Of(char character)
+            {
+                _next ??= [];
+
+                return _next.TryGetValue(character, out var on) ? on : _next[character] = new();
+            }
+
+            /// <summary>The place <paramref name="character"/> after this goes to, where it has one.</summary>
+            public Heads? Next(char character) => _next?.GetValueOrDefault(character);
         }
 
         /// <summary>Keeps, of those that begin at <paramref name="directory"/> or below it, the ones <paramref name="keeps"/> says to, each asked of once; a place where nothing is left is looked at no more.</summary>
@@ -1416,6 +1529,18 @@ internal sealed class MsbuildItems
             var open = new Stack<(Place At, Place? Holder, string Name, bool Seen)>();
             open.Push((first, null, string.Empty, false));
 
+            // A glob taken out of its place's list stays in the heads it was put in, where it is passed over (<see cref="Last"/>).
+            bool Out(T one)
+            {
+                if (keeps(one))
+                {
+                    return false;
+                }
+
+                _left.Add(one);
+                return true;
+            }
+
             while (open.TryPop(out var next))
             {
                 var (at, holder, name, seen) = next;
@@ -1423,7 +1548,7 @@ internal sealed class MsbuildItems
                 if (!seen)
                 {
                     at.Files.RemoveAll(one => !keeps(one));
-                    at.Globs.RemoveAll(one => !keeps(one));
+                    at.Globs.RemoveAll(Out);
                     open.Push((at, holder, name, true));
 
                     foreach (var (below, place) in at.Below)
@@ -1539,6 +1664,9 @@ internal sealed class MsbuildItems
 
             public List<T> Globs { get; } = [];
 
+            /// <summary>The globs that begin there by their heads (<see cref="Heads"/>), made with the first of them.</summary>
+            public Heads? Heads { get; set; }
+
             public Dictionary<string, Place> Below { get; } = new(StringComparer.Ordinal);
 
             /// <summary>The order of the last that was added there or below.</summary>
@@ -1556,12 +1684,16 @@ internal sealed class MsbuildItems
 
         public void Add(Files files) => _placed.Add(new Named(files, Count++));
 
-        /// <summary>The order of the last that names all <paramref name="files"/> does; below zero where none does.</summary>
+        /// <summary>
+        /// The order of the last that names all <paramref name="files"/> does; below zero where none does. Of the globs that may,
+        /// the last that does is found alone (<see cref="Placed{Named}.Last"/>), none before it asked.
+        /// </summary>
         public int Last(Files files)
         {
             var same = _placed.At(files.Whole) is [.., var last] ? last.Order : -1;
+            var glob = _placed.Last(files, one => one.Files.Covers(files));
 
-            return _placed.Above(files.Directory, 0).Where(glob => glob.Files.Covers(files)).Select(glob => glob.Order).Append(same).Max();
+            return glob is null ? same : Math.Max(same, glob.Order);
         }
 
         /// <summary>Whether all <paramref name="files"/> names is left out.</summary>

@@ -378,25 +378,29 @@ public sealed class MsbuildItemsTests
 
     /// <summary>
     /// An update of a file that many globs of one element hold asks once whether what the element leaves out holds it,
-    /// not once for each of those globs: a thousand updates of what a thousand globs hold, which leave out a thousand
-    /// more, are read in a time of their pairs.
+    /// not once for each of those globs, and of the globs that hold it the last that does alone: a thousand updates of
+    /// what a thousand globs hold, which leave out a thousand more, are read in work linear in what the file writes, by
+    /// counted steps (<see cref="LinearWork"/>), never by a clock.
     /// </summary>
     [Fact]
     public void UpdatesOfWhatManyGlobsOfOneElementHold_AskWhatItLeavesOutOnceEach()
     {
-        const int Many = 1_000;
+        // Each glob is the name with some of its letters any letter, so every one holds every file updated; each one left
+        // out begins with a letter none of them does, so none of them is asked of any file at all.
+        static (List<string> Globs, List<string> Excluded, List<string> Updated) Lists(int many)
+            => (
+                [.. Enumerable.Range(0, many).Select(at => $"d/{string.Concat("abcdefghij".Select((letter, place) => ((at >> place) & 1) == 1 ? '?' : letter))}*.txt")],
+                [.. Enumerable.Range(0, many).Select(at => $"d/z{at}*.txt")],
+                [.. Enumerable.Range(0, many).Select(at => $"d/abcdefghij{at}.txt")]);
 
-        // Each glob is the name with some of its letters any letter, so every one holds every file updated.
-        List<string> globs = [.. Enumerable.Range(0, Many).Select(at => $"d/{string.Concat("abcdefghij".Select((letter, place) => ((at >> place) & 1) == 1 ? '?' : letter))}*.txt")];
-        List<string> excluded = [.. Enumerable.Range(0, Many).Select(at => $"d/z{at}*.txt")];
-        List<string> updated = [.. Enumerable.Range(0, Many).Select(at => $"d/abcdefghij{at}.txt")];
-        var text = $"<ItemGroup><None Include=\"{string.Join(';', globs)}\" Exclude=\"{string.Join(';', excluded)}\" />{string.Concat(updated.Select(file => $"<None Update=\"{file}\" CopyToOutputDirectory=\"Always\" />"))}</ItemGroup>";
+        static string Text((List<string> Globs, List<string> Excluded, List<string> Updated) lists)
+            => $"<ItemGroup><None Include=\"{string.Join(';', lists.Globs)}\" Exclude=\"{string.Join(';', lists.Excluded)}\" />{string.Concat(lists.Updated.Select(file => $"<None Update=\"{file}\" CopyToOutputDirectory=\"Always\" />"))}</ItemGroup>";
 
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var items = Items(text);
+        LinearWork.Holds(many => () => Items(Text(Lists(many))), 100);
 
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"it took {watch.Elapsed}");
-        Assert.Equal([$"2: {string.Join(", ", globs)} - {string.Join(", ", excluded)}", $"2: {string.Join(", ", updated)} copied"], items);
+        var (globs, excluded, updated) = Lists(1_000);
+
+        Assert.Equal([$"2: {string.Join(", ", globs)} - {string.Join(", ", excluded)}", $"2: {string.Join(", ", updated)} copied"], Items(Text((globs, excluded, updated))));
     }
 
     /// <summary>
