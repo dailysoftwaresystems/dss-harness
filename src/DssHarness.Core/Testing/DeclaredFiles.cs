@@ -173,6 +173,55 @@ internal sealed record DeclaredFiles(
     }
 
     /// <summary>
+    /// Whether <paramref name="declared"/> name <paramref name="file"/>, as <see cref="Find"/> would find it under
+    /// <paramref name="directory"/> were it there: a plain entry that is it, or a directory that holds it, or a pattern it
+    /// matches. Nothing is listed or read: for what is to be written there, before it is.
+    /// </summary>
+    /// <param name="declared">The entries, as the invocation declares them.</param>
+    /// <param name="paths">The leg's directories, which fill the names an entry may use.</param>
+    /// <param name="directory">The directory every entry is relative to.</param>
+    /// <param name="file">The file, whole.</param>
+    /// <param name="setting">What to call the setting where an entry's name is filled in.</param>
+    public static bool Names(IReadOnlyList<string> declared, LegPaths paths, string directory, string file, string setting)
+    {
+        ArgumentNullException.ThrowIfNull(declared);
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+
+        directory = Path.TrimEndingDirectorySeparator(SpeltPath.ByName(directory));
+
+        if (!Within(directory, file, out var relative))
+        {
+            return false;
+        }
+
+        foreach (var entry in declared)
+        {
+            string expanded;
+
+            try
+            {
+                expanded = LegPathNames.Expand(entry, paths, setting);
+            }
+            catch (HarnessException)
+            {
+                continue;
+            }
+
+            if (Within(directory, expanded, out var named)
+                && (GlobPattern.IsPattern(named)
+                    ? GlobPattern.Parse(named).Matches(relative)
+                    : relative == named || relative.StartsWith(named + "/", StringComparison.Ordinal)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Whether <paramref name="expanded"/> names something under <paramref name="directory"/>, and what it names there, in
     /// the one spelling both sides agree on; false for the directory itself, which no entry names, and for an absolute path
     /// on another root, which names nothing under this one however it is spelled.

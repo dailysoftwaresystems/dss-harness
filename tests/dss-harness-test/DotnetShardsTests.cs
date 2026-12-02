@@ -409,10 +409,43 @@ public sealed class DotnetShardsTests : IDisposable
 
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal(
-            "The leg's tests are in 2 assemblies, and its args have each write its TRX to 'r.trx', over the one before it, so nothing "
-            + "would say which tests a shard ran. No test was run. Leave the file's name out, and each writes one of its own.",
+            "The leg's tests are in 2 assemblies, and its args have each write its TRX to 'r.trx', as the LogFileName of '--logger' "
+            + "names it, over the one before it, so nothing would say which tests a shard ran. No test was run. Leave the file's name "
+            + "out, and each writes one of its own.",
             refused.Message);
         Assert.Single((await new VstestShards().ListAsync(one, TestContext.Current.CancellationToken))!.Units);
+    }
+
+    /// <summary>
+    /// A TRX's one name is seen wherever it is asked: a response file the args name, as dotnet reads one - on VSTest, before
+    /// <c>--</c> - or as each application does - on the platform, after it. Over several assemblies it is refused, naming the
+    /// option and the file it is in.
+    /// </summary>
+    /// <param name="platform">Whether the tests run on Microsoft.Testing.Platform.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_trx_named_once_by_a_response_file_is_refused_over_several_assemblies(bool platform)
+    {
+        File.WriteAllText(
+            Path.Combine(_temp.Path, "a.rsp"),
+            platform ? "--report-xunit-trx\n--report-xunit-trx-filename\nr.trx\n" : "# its logger\n--logger\ntrx;LogFileName=r.trx\n");
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => platform
+            ? new TestingPlatformShards().ListAsync(
+                PlatformTests(Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt")), ["--no-build", "--", "@a.rsp"]),
+                TestContext.Current.CancellationToken)
+            : new VstestShards().ListAsync(
+                Tests(Vstest("Test run for a.dll (x)\nTest run for b.dll (x)\n    1\n", _ => "A.B.C\n"), ["@a.rsp"]),
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                "The leg's tests are in 2 assemblies, and its args have each write its TRX to 'r.trx', as "
+                    + (platform ? "'--report-xunit-trx-filename' in 'a.rsp'" : "the LogFileName of '--logger'")
+                    + " names it, over the one before it, so nothing would say which tests a shard ran. No test was run. Leave the "
+                    + "file's name out, and each writes one of its own."),
+            (refused.ExitCode, refused.Message));
     }
 
     // ---- Microsoft.Testing.Platform.

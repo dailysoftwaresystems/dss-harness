@@ -43,6 +43,32 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// A split dotnet test on Microsoft.Testing.Platform runs each shard's applications one at a time where the configuration
+    /// file beside one the leg's build made turns xUnit v3's own report on, as a run of them whole does: MSBuild said which
+    /// applications the build made, and what each reads beside it is read as each shard is started. Where none does, a
+    /// shard is given nothing of it.
+    /// </summary>
+    /// <param name="configured">Whether the file beside <c>U.dll</c> turns the report on.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASplitDotnetTest_WhoseApplicationsConfigurationAsksForXunitsReport_RunsEachShardsOneAtATime(bool configured)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var kit = ASplitDotnet(temp, factory, unit => [(unit == "T" ? "T.dll" : "U.dll", PlatformArguments)], selection: "--filter-uid");
+
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+        File.WriteAllText(Output(temp, "U.testconfig.json"), $$"""{ "commandLineOptions": { "report-xunit-trx": {{(configured ? "true" : "false")}} } }""");
+
+        _ = await kit.RunAsync(new Filtering("--filter-uid", Units("T", "U")), new ShardSplit(2));
+
+        Assert.Equal(
+            [configured, configured],
+            kit.Runner.ShardCommands.Select(arguments => DotnetOptions.Values(DotnetOptions.Parts(arguments).Own, DotnetTest.ParallelApplicationsOption).SequenceEqual(["1"])));
+    }
+
+    /// <summary>
     /// Shards that between them ran nothing of a test project the leg's build made prove nothing, though each passed: the
     /// listing alone shows what there was, and the shards together are held to it.
     /// </summary>
@@ -369,6 +395,9 @@ public sealed partial class TestServiceTests
         /// <summary>The tests each process reported, in the order they were given.</summary>
         public List<string> Reports { get; } = [];
 
+        /// <summary>What each shard's process was started with, in the order they were.</summary>
+        public List<IReadOnlyList<string>> ShardCommands { get; } = [];
+
         /// <summary>How many times the listing was asked.</summary>
         public int Asked { get; private set; }
 
@@ -398,11 +427,15 @@ public sealed partial class TestServiceTests
                     Said(output, gives);
                 }
             }
-            else if (File.Exists(request.Arguments[^1]))
+            else if (request.Arguments.LastOrDefault(argument => argument.EndsWith(".given", StringComparison.Ordinal) && File.Exists(argument)) is { } given)
             {
-                // A shard's process: known by the file of the tests it is given, its last argument.
-                var given = request.Arguments[^1];
+                // A shard's process: known by the file of the tests it is given, wherever the harness's own arguments leave it.
                 var tests = await File.ReadAllLinesAsync(given, cancellationToken).ConfigureAwait(false);
+
+                lock (ShardCommands)
+                {
+                    ShardCommands.Add(request.Arguments);
+                }
 
                 Reports.AddRange(tests);
 

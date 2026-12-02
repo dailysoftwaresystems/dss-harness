@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text;
+using System.Text.Json;
 using DssHarness.Core.Build;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -89,28 +91,144 @@ internal static class DotnetTest
     /// <summary>
     /// <paramref name="command"/>, a command of <paramref name="invocation"/>, as it is started: where it runs <c>dotnet
     /// test</c> on Microsoft.Testing.Platform, with its test applications one at a time wherever xUnit v3 writes its own
-    /// report (<see cref="OneApplicationAtATime"/>); as it is otherwise.
+    /// report, asked wherever it is (<see cref="Asked"/>, <see cref="OneApplicationAtATime"/>); as it is otherwise.
     /// </summary>
     /// <param name="command">The command.</param>
     /// <param name="invocation">The invocation it is of, merged for one operating system.</param>
-    /// <param name="fileSystem">What <c>global.json</c> is read through.</param>
+    /// <param name="fileSystem">What <c>global.json</c>, a response file and a configuration file are read through.</param>
     /// <param name="start">Where the command starts.</param>
+    /// <param name="tree">The tree of the leg whose tests these are, whole.</param>
+    /// <param name="applications">The test applications the command runs, whole, where they are known: none before the build.</param>
     /// <param name="refusedWith">What another number of applications at once is refused with.</param>
-    /// <exception cref="HarnessException">The command gives <see cref="ParallelApplicationsOption"/> another value, or none.</exception>
-    public static TestCommand Started(TestCommand command, ResolvedTestInvocation invocation, IFileSystem fileSystem, string start, int refusedWith)
+    /// <exception cref="HarnessException">
+    /// The command gives <see cref="ParallelApplicationsOption"/> another value, or none; or a configuration file could not be read.
+    /// </exception>
+    public static TestCommand Started(
+        TestCommand command,
+        ResolvedTestInvocation invocation,
+        IFileSystem fileSystem,
+        string start,
+        string tree,
+        IReadOnlyList<string> applications,
+        int refusedWith)
     {
         ArgumentNullException.ThrowIfNull(command);
 
         return IsOnTheTestingPlatform(invocation, fileSystem, start)
-            ? command with { Arguments = OneApplicationAtATime(command.Arguments, refusedWith) }
+            ? command with { Arguments = OneApplicationAtATime(command.Arguments, Asked(command.Arguments, fileSystem, start, tree, applications, refusedWith), refusedWith) }
             : command;
+    }
+
+    /// <summary>
+    /// What a <c>dotnet test</c> on Microsoft.Testing.Platform and its test applications are asked, wherever it is asked: what
+    /// <paramref name="arguments"/> give (<see cref="Given"/>); then each option the configuration file of each of
+    /// <paramref name="applications"/> turns on - the one <see cref="TestingPlatformConfiguration.Option"/> names, or else the
+    /// one beside it - as the platform reads that file (<see cref="TestingPlatformConfiguration.Entries"/>), through no link.
+    /// </summary>
+    /// <param name="arguments">The command's arguments.</param>
+    /// <param name="fileSystem">What the files are read through.</param>
+    /// <param name="start">Where the command starts.</param>
+    /// <param name="tree">The tree of the leg whose tests these are, whole.</param>
+    /// <param name="applications">The test applications the command runs, whole, where they are known.</param>
+    /// <param name="refusedWith">What a configuration file that could not be read is refused with.</param>
+    /// <exception cref="HarnessException">A configuration file could not be read.</exception>
+    public static IReadOnlyList<AskedArgument> Asked(
+        IReadOnlyList<string> arguments,
+        IFileSystem fileSystem,
+        string start,
+        string tree,
+        IReadOnlyList<string> applications,
+        int refusedWith)
+    {
+        ArgumentNullException.ThrowIfNull(applications);
+
+        var asked = new List<AskedArgument>(Given(arguments, fileSystem, start));
+        var named = DotnetOptions.Values([.. asked.Select(word => word.Text)], TestingPlatformConfiguration.Option).LastOrDefault();
+        var comparison = PathCase.ComparisonOf(PathCase.In(fileSystem, tree));
+        IEnumerable<string> files = named is null ? applications.Select(TestingPlatformConfiguration.Beside) : [named];
+
+        foreach (var file in files.Select(file => Path.GetFullPath(file, start)).Distinct(StringComparer.FromComparison(comparison)).Where(fileSystem.FileExists))
+        {
+            try
+            {
+                // Each option it turns on, and what it says of it after it, as a command line would give its value.
+                asked.AddRange(TestingPlatformConfiguration.Entries(TestingPlatformConfiguration.Read(fileSystem, tree, file, comparison))
+                    .Where(entry => entry.On && string.Equals(entry.Section, TestingPlatformConfiguration.OptionsSection, StringComparison.OrdinalIgnoreCase))
+                    .SelectMany(entry => Configured(entry, file)));
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+            {
+                throw new HarnessException(
+                    refusedWith,
+                    $"'{file}', the configuration of the leg's test applications, could not be read: {ex.Message.TrimEnd('.')}. No test was "
+                    + "run: nothing could say what it has them write.");
+            }
+        }
+
+        return asked;
+
+        static IEnumerable<AskedArgument> Configured(TestingPlatformConfiguration.Entry entry, string file)
+        {
+            yield return new AskedArgument($"--{entry.Name}", file, Own: false, AnyCase: true);
+
+            if (entry.Scalar is { } value)
+            {
+                yield return new AskedArgument(value, file, Own: false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// What <paramref name="arguments"/> of a <c>dotnet test</c> give it and its test applications: each of them, and in the
+    /// place of one that names a response file after <c>@</c> the arguments that file holds, read as both read one
+    /// (<see cref="TestingPlatformConfiguration.ResponseFileLines"/>) from where the command starts - one that is not there
+    /// gives nothing, as <c>dotnet</c> refuses it before any test runs, and one the file names in turn is not read.
+    /// </summary>
+    /// <param name="arguments">The command's arguments, or those its applications are given.</param>
+    /// <param name="fileSystem">What a response file is read through.</param>
+    /// <param name="start">Where the command starts.</param>
+    public static IReadOnlyList<AskedArgument> Given(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        var given = new List<AskedArgument>();
+        var own = true;
+
+        foreach (var argument in arguments)
+        {
+            foreach (var (text, file) in argument.Length > 1 && argument[0] == '@' && ResponseFile(argument[1..]) is { } held
+                ? held.Select(line => (line, (string?)argument[1..]))
+                : [(argument, null)])
+            {
+                own &= text != DotnetOptions.Ends;
+                given.Add(new AskedArgument(text, file, own && text != DotnetOptions.Ends));
+            }
+        }
+
+        return given;
+
+        IReadOnlyList<string>? ResponseFile(string spelt)
+        {
+            var file = Path.GetFullPath(spelt, start);
+
+            if (!fileSystem.FileExists(file))
+            {
+                return null;
+            }
+
+            using var text = new StreamReader(fileSystem.OpenRead(file), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+
+            return [.. TestingPlatformConfiguration.ResponseFileLines(text.ReadToEnd())];
+        }
     }
 
     /// <summary>
     /// <paramref name="arguments"/> of a <c>dotnet test</c> on Microsoft.Testing.Platform, with its test applications run one
     /// at a time - <see cref="ParallelApplicationsOption"/> 1, last of its own arguments - wherever any of them has xUnit v3
-    /// write a report of its own (<see cref="XunitReports"/>), before <c>--</c> or after it, given by the leg's args or by the
-    /// harness to a shard; as they are otherwise. xUnit v3 names that report by the user, the machine and the moment its
+    /// write a report of its own (<see cref="XunitReports"/>), asked wherever it is (<paramref name="asked"/>): before
+    /// <c>--</c> or after it, by the leg's args, a response file they name, or an application's configuration file, or by
+    /// the harness to a shard; as they are otherwise. xUnit v3 names that report by the user, the machine and the moment its
     /// process first read the clock, to the microsecond - never by the application - in the one results directory each
     /// application of the run is given, and <c>dotnet test</c> starts them side by side: two that read the clock in the same
     /// microsecond write one file, and one of the two reports is lost, so a shard's tests read as unreported and a run's
@@ -126,18 +244,20 @@ internal static class DotnetTest
     /// (MSB1001), so it is given on Microsoft.Testing.Platform alone.
     /// </remarks>
     /// <param name="arguments">The arguments.</param>
-    /// <param name="refusedWith">What another number of applications at once is refused with: before the build, or after a listing.</param>
+    /// <param name="asked">What they and the applications are asked, wherever it is asked (<see cref="Asked"/>).</param>
+    /// <param name="refusedWith">What another number of applications at once is refused with: before the build, or after it.</param>
     /// <exception cref="HarnessException">They give <see cref="ParallelApplicationsOption"/> another value, or none.</exception>
-    public static IReadOnlyList<string> OneApplicationAtATime(IReadOnlyList<string> arguments, int refusedWith)
+    public static IReadOnlyList<string> OneApplicationAtATime(IReadOnlyList<string> arguments, IReadOnlyList<AskedArgument> asked, int refusedWith)
     {
         ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(asked);
 
-        if (arguments.FirstOrDefault(argument => argument.StartsWith(XunitReports, StringComparison.Ordinal)) is not { } report)
+        if (asked.FirstOrDefault(word => word.Begins(XunitReports)) is not { } report)
         {
             return arguments;
         }
 
-        var (own, _) = DotnetOptions.Parts(arguments);
+        IReadOnlyList<string> own = [.. asked.Where(word => word.Own).Select(word => word.Text)];
         var given = own.Count(argument => DotnetOptions.Is(argument, ParallelApplicationsOption));
 
         if (given == 0)
@@ -155,9 +275,140 @@ internal static class DotnetTest
         throw new HarnessException(
             refusedWith,
             $"The leg's dotnet test gives {ParallelApplicationsOption} {(values.Count == given ? $"'{string.Join("', '", values)}'" : "no value")} "
-            + $"while its test applications write xUnit v3's own report ('{report}'), which xUnit v3 names by the microsecond "
+            + $"while its test applications write xUnit v3's own report ({report.Said}), which xUnit v3 names by the microsecond "
             + "each application started in, in the one results directory they share: two started together write one file, and "
             + "the report of one of them is lost. No test was run; give it 1, or leave it out, and they run one at a time.");
+    }
+
+    /// <summary>
+    /// What a VSTest logger is given, after its name and a <c>;</c> each, that names the one file its report is written
+    /// to: whatever is there then is written over, a warning said that nothing reads (read of the TRX logger of the .NET SDK
+    /// 10.0.115 and 11.0.100, <c>AcquireTrxFileNamePath</c>). Where it is not given, the TRX logger names its
+    /// file by the user, the machine and the second, and has it made new, taking the next name - <c>[1]</c> after it, and
+    /// so on - where another process made that one first; and <c>LogFilePrefix</c> adds the second to its name, and the
+    /// next second where that one is there: no two processes write one file (<c>ReserveTrxFilePath</c>).
+    /// </summary>
+    public const string LoggerFileName = "LogFileName";
+
+    /// <summary>The options of <c>dotnet test</c> on VSTest that give it a logger.</summary>
+    public static IReadOnlyList<string> Loggers { get; } = ["--logger", "-l"];
+
+    /// <summary>What <paramref name="logger"/>, as <see cref="Loggers"/> give one, is given as <paramref name="parameter"/>, in any case; null where it is not.</summary>
+    /// <param name="logger">The logger: its name, then each parameter after a <c>;</c>.</param>
+    /// <param name="parameter">The parameter's name.</param>
+    public static string? LoggerParameter(string logger, string parameter)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+
+        return logger.Split(';')
+            .Skip(1)
+            .Select(part => part.Split('=', 2))
+            .FirstOrDefault(part => part is [var key, _] && string.Equals(key.Trim(), parameter, StringComparison.OrdinalIgnoreCase))?[1];
+    }
+
+    /// <summary>
+    /// The reports <paramref name="asked"/> name one file for, which each test application of a run then writes alike: on
+    /// Microsoft.Testing.Platform an option whose name begins <c>--report-</c> and ends <c>-filename</c>, by its value -
+    /// xUnit v3's and Microsoft's TRX extension's, each format's - and on VSTest a logger's <see cref="LoggerFileName"/>.
+    /// Each with the option it is named by, as a message says it.
+    /// </summary>
+    /// <param name="asked">What a <c>dotnet test</c> and its applications are asked, wherever it is (<see cref="Asked"/>).</param>
+    public static IReadOnlyList<(AskedArgument Option, string Name, string Said)> OneFileReports(IReadOnlyList<AskedArgument> asked)
+    {
+        ArgumentNullException.ThrowIfNull(asked);
+
+        var named = new List<(AskedArgument, string, string)>();
+
+        for (var at = 0; at < asked.Count; at++)
+        {
+            var word = asked[at];
+            var split = word.Text.IndexOfAny(['=', ':']);
+            var option = split < 0 ? word.Text : word.Text[..split];
+            var value = split >= 0 ? word.Text[(split + 1)..] : at + 1 < asked.Count ? asked[at + 1].Text : null;
+
+            if (value is null)
+            {
+                continue;
+            }
+
+            if (word.Begins("--report-") && option.EndsWith("-filename", word.AnyCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                named.Add((word with { Text = option }, value, (word with { Text = option }).Said));
+            }
+            else if (Loggers.Contains(option, StringComparer.Ordinal) && LoggerParameter(value, LoggerFileName) is { } file)
+            {
+                named.Add((word with { Text = option }, file, $"the {LoggerFileName} of {(word with { Text = option }).Said}"));
+            }
+        }
+
+        return named;
+    }
+
+    /// <summary>
+    /// A report that <paramref name="command"/>'s every test application would write to one file, wherever that file is named
+    /// (<see cref="OneFileReports"/>), where the leg's build made several of them (<paramref name="applications"/>): each
+    /// writes its own over the one before it, and one is left there. Refused where the run's results are read from that file
+    /// (<paramref name="read"/>), which would then say one application's tests alone, naming the option; and said, for a note
+    /// on the leg's line, where nothing of the harness reads it. Nothing where one application runs, or nothing is known of
+    /// them, or where the file is named under no directory they share - with no <c>--results-directory</c>, each writes
+    /// beside its own.
+    /// </summary>
+    /// <param name="command">The run's command.</param>
+    /// <param name="invocation">The invocation it is of, merged for one operating system.</param>
+    /// <param name="fileSystem">What a response file and a configuration file are read through.</param>
+    /// <param name="start">Where the command starts.</param>
+    /// <param name="tree">The tree of the leg whose tests these are, whole.</param>
+    /// <param name="applications">The test applications the leg's build made, whole.</param>
+    /// <param name="read">Whether the run's results are read from a file, whole.</param>
+    /// <param name="refusedWith">What it is refused with.</param>
+    /// <returns>What a note on the leg's line says, to follow its name; null where there is nothing to say.</returns>
+    /// <exception cref="HarnessException">The run's results are read from that file.</exception>
+    public static string? OneReportFile(
+        TestCommand command,
+        ResolvedTestInvocation invocation,
+        IFileSystem fileSystem,
+        string start,
+        string tree,
+        IReadOnlyList<string> applications,
+        Func<string, bool> read,
+        int refusedWith)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(invocation);
+        ArgumentNullException.ThrowIfNull(applications);
+        ArgumentNullException.ThrowIfNull(read);
+
+        if (applications.Count < 2 || !invocation.RunsTestsOf(DotnetAdapter.ProgramName))
+        {
+            return null;
+        }
+
+        var asked = Asked(command.Arguments, fileSystem, start, tree, applications, refusedWith);
+        var directory = DotnetOptions.Values([.. asked.Where(word => word.Own).Select(word => word.Text)], DotnetOptions.ResultsDirectory).LastOrDefault();
+
+        foreach (var (_, name, said) in OneFileReports(asked))
+        {
+            var file = Path.IsPathFullyQualified(name) ? name : directory is null ? null : Path.GetFullPath(name, Path.GetFullPath(directory, start));
+
+            if (file is null)
+            {
+                continue;
+            }
+
+            var written = $"{applications.Count} test applications each write their report to '{name}', as {said} names it, over the one before it";
+
+            if (read(file))
+            {
+                throw new HarnessException(
+                    refusedWith,
+                    $"The leg's {written}, and its results are read from that file, which would say one application's tests alone. "
+                    + "No test was run. Leave the file's name out, and each writes one of its own.");
+            }
+
+            return $"its {written}: one of them is left there. Leave the file's name out, and each writes one of its own.";
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -258,4 +509,19 @@ internal static class DotnetTest
 
         return tested.Concat(modules).Any(argument => LegPathNames.BuiltNamesIn([argument, invocation.WorkingDirectory]).Count > 0);
     }
+}
+
+/// <summary>One argument a <c>dotnet test</c> on Microsoft.Testing.Platform or its test applications read, and where it is asked.</summary>
+/// <param name="Text">The argument, as it is read: an option a configuration file turns on by its name, two dashes before it.</param>
+/// <param name="In">The file it is in - a response file as the command names it, an application's configuration file whole - or <see langword="null"/> where it is one of the command's own.</param>
+/// <param name="Own">Whether it is <c>dotnet test</c>'s own: before any <c>--</c>, and of no application's configuration file.</param>
+/// <param name="AnyCase">Whether its name is read in any case, as the platform reads a configuration file's.</param>
+internal sealed record AskedArgument(string Text, string? In, bool Own, bool AnyCase = false)
+{
+    /// <summary>The argument as a message names it, with the file it is in.</summary>
+    public string Said => In is null ? $"'{Text}'" : $"'{Text}' in '{In}'";
+
+    /// <summary>Whether it begins with <paramref name="start"/>, as what reads it reads its name.</summary>
+    /// <param name="start">What an option's name begins with, its dashes among it.</param>
+    public bool Begins(string start) => Text.StartsWith(start, AnyCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 }

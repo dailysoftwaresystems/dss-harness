@@ -8,7 +8,7 @@ namespace DssHarness.Core.Testing;
 /// <summary>
 /// The configuration file of a test application of Microsoft.Testing.Platform, as the platform reads it: the one
 /// <see cref="Option"/> names, or else the one beside the application (<see cref="Beside"/>). The one reader of it, for
-/// whatever reads what it gives an application.
+/// whatever reads what it gives an application; and of a response file it is given (<see cref="ResponseFileLines"/>).
 /// </summary>
 /// <remarks>
 /// The platform reads it as JSON with comments and trailing commas, an object whose sections and names it reads in any case;
@@ -74,6 +74,21 @@ internal static class TestingPlatformConfiguration
         stream.CopyTo(copy);
 
         return copy.ToArray();
+    }
+
+    /// <summary>
+    /// The arguments a response file holds - one named after <c>@</c> - as <c>dotnet</c>'s own command line reads one (the .NET
+    /// SDK's <c>Parser.TokenPerLine</c>, read of 10.0.115) and a test application of the platform does: parted at each line's
+    /// end, each line trimmed and one argument whole, and none that is blank or starts with a <c>#</c>. The one reader of
+    /// them, for whatever reads what a response file gives <c>dotnet test</c> or an application.
+    /// </summary>
+    /// <param name="held">What the file holds, decoded.</param>
+    public static IEnumerable<string> ResponseFileLines(string held)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+
+        return held.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n').Select(line => line.Trim())
+            .Where(line => line.Length > 0 && line[0] != '#');
     }
 
     /// <summary>Every entry of each section of <paramref name="held"/> that is an object, in the order the file has them.</summary>

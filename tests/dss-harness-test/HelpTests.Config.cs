@@ -142,7 +142,10 @@ public sealed partial class HelpTests
         var option = DotnetTest.ParallelApplicationsOption;
 
         Assert.Contains(
-            $"Where they write xUnit v3's own report (--report-xunit-trx, or any option that begins {DotnetTest.XunitReports}), which "
+            $"Where they write xUnit v3's own report (--report-xunit-trx, or any option that begins {DotnetTest.XunitReports}) - asked "
+                + "by the args, by a response file they name after @, read by its lines as dotnet and each application read it, or by "
+                + $"an application's configuration file, the one {TestingPlatformConfiguration.Option} names or else the one beside each "
+                + "application the leg's build made - which "
                 + "xUnit v3 names by the user, the machine and the microsecond each application started in - never by the "
                 + "application - in the one results directory they all write to, dotnet test there is started to run them one "
                 + $"at a time - {option} 1, last of its own arguments, in a run as in each of its shards - so two never write "
@@ -155,8 +158,11 @@ public sealed partial class HelpTests
             Prose.Words(HelpText.Of("shards").StandardOutput),
             StringComparison.Ordinal);
         Assert.Contains(
-            $"`dotnet test` is started to run them one at a time - `{option} 1`, in a run as in each of its shards - so two "
-                + "never write one file and lose a report; another value of that option is refused.",
+            "- asked by the args, by a response file they name (`@file`), or by an application's configuration file (the one "
+                + $"`{TestingPlatformConfiguration.Option}` names, or else its `<application>.testconfig.json`) - which xUnit v3 names "
+                + "by the user, the machine and the microsecond each application started in, in the one results directory they all "
+                + $"write to, `dotnet test` is started to run them one at a time - `{option} 1`, in a run as in each of its shards - so "
+                + "two never write one file and lose a report; another value of that option is refused.",
             Prose.Document("README.md"),
             StringComparison.Ordinal);
         Assert.Contains(
@@ -166,6 +172,55 @@ public sealed partial class HelpTests
                 + $"the one owner, which `{nameof(TestService)}` asks of every command of a leg's tests and "
                 + $"`{nameof(ShardedTests)}` of each shard's, and of the whole command they are held to, whatever strategy gave it - "
                 + "a shard form's among them).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"What asks for it is read wherever it is (`{nameof(DotnetTest)}.{nameof(DotnetTest.Asked)}`): the command's arguments; in "
+                + "the place of one that names a response file after `@`, the lines that file holds, read as `dotnet`'s own command line "
+                + "reads one (the SDK's `Parser.TokenPerLine`, read of 10.0.115) and each application does - by the one reader of them, "
+                + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.ResponseFileLines)}`, which the witness "
+                + "reads a response file a project gives its application by too - from where the command starts, one that is not there "
+                + "giving nothing, as `dotnet` refuses it before any test runs; and each option the configuration file of a test "
+                + $"application turns on, by its name in any case - the one `{TestingPlatformConfiguration.Option}` names, which is read "
+                + "before the build, or else the one beside each test application the leg's build made, as MSBuild said them as each "
+                + $"project's build ended (`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.TestApplications)}`), which is read as the "
+                + "tests start, a run of them whole as each shard - by the one reader of that file "
+                + $"(`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.Entries)}`), through no link; one "
+                + "that cannot be read is refused, for nothing could say what it asks.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config topic, the README and the architecture each say that a report given one file's name - an option that ends
+    /// -filename, a VSTest logger's LogFileName - is written over by each application: refused where the results read it,
+    /// said on the leg's line where they do not; and the architecture says why VSTest's TRX logger, given no name, loses none.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysAReportOfOneFileIsWrittenOverByEachApplication()
+    {
+        const string Rule = "A report they are given one file's name for - an option that begins --report- and ends -filename, or a "
+            + "VSTest logger's LogFileName - each application writes over the one before it, where they share a results directory: "
+            + "refused before the tests run where the run's results are read from that file, and said on the leg's line where they "
+            + "are not.";
+
+        Assert.Contains(Rule, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(
+            Rule.Replace("--report- and ends -filename", "`--report-` and ends `-filename`", StringComparison.Ordinal)
+                .Replace(DotnetTest.LoggerFileName, $"`{DotnetTest.LoggerFileName}`", StringComparison.Ordinal),
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"refused over several assemblies, naming the option (`{nameof(DotnetOptions)}.{nameof(DotnetOptions.RefuseOneReportOf)}`); "
+                + "in a run whole it is refused before the tests start where the run's `results` are read from that file, which would "
+                + "then say one application's tests alone, and said on the leg's line where they are not "
+                + $"(`{nameof(DotnetTest)}.{nameof(DotnetTest.OneReportFile)}`, over the test applications the witness says the build "
+                + $"made, and `{nameof(DeclaredFiles)}.{nameof(DeclaredFiles.Names)}`",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Given no name, VSTest's TRX logger loses nothing: it names its file by the user, the machine and the second, and makes "
+                + "it new, taking the next name - `[1]` after it, and so on - where another process made that one first",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }

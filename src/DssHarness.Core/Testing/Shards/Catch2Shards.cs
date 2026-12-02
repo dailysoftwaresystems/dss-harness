@@ -15,15 +15,18 @@ namespace DssHarness.Core.Testing.Shards;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Read from the source and the documentation of Catch2 3.16.1; not measured. A listing is of what the command's own specs
-/// choose, its hidden tests only where one chooses them, whatever shard it is told it is, and Catch2's XML reporter writes
-/// it as XML: to a file, which is read, and printed beside it, where one program prints one. Where the command starts
-/// several programs, each writes over the file the one before it wrote, and as many are printed. Only on Windows does it
-/// read a spec that begins with <c>/</c> as an option. A name is matched whatever its case and the blanks around it, so names that differ in those alone run
-/// together. Two specs given apart are read as one that both must match, a file of them as ones any of which may; so each
-/// shard is given its names in such a file, in place of the command's own specs and file. There each is in quotes, with
-/// <c>\</c> before the characters Catch2 reads as its own in them; a <c>*</c> at either end of a name, <c>exclude:</c> at
-/// its start, and an empty name are read as its own there too, so a test named so can be given no way.
+/// Read from the source and the documentation of Catch2 3.16.1; measured end to end with 3.16.1, of its two-file form,
+/// on Windows - the listing of a project of tests, the file of names each shard is given and the report each wrote,
+/// held to the run that was not split - and the rest was not. A listing is of what the command's own specs choose, its
+/// hidden tests only where one chooses them, whatever shard it is told it is, and Catch2's XML reporter writes it as
+/// XML: to a file, which is read, and printed beside it, where one program prints one. Where the command starts several
+/// programs, each writes over the file the one before it wrote, and as many are printed. Only on Windows does it read a
+/// spec that begins with <c>/</c> as an option. A name is matched whatever its case and the blanks around it, so names
+/// that differ in those alone run together. Two specs given apart are read as one that both must match, a file of them
+/// as ones any of which may; so each shard is given its names in such a file, in place of the command's own specs and
+/// file. There each is in quotes, with <c>\</c> before the characters Catch2 reads as its own in them; a <c>*</c> at
+/// either end of a name, <c>exclude:</c> at its start, and an empty name are read as its own there too, so a test named
+/// so can be given no way.
 /// </para>
 /// <para>
 /// Its JUnit report holds a case for each section that asserts something, and none of a test that asserts nothing, so it

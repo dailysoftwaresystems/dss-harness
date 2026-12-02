@@ -627,6 +627,26 @@ internal sealed partial class MSBuildWitness
     /// </summary>
     public string? MadeOfAnother() => Why(Shared);
 
+    /// <summary>
+    /// The test applications the last build of the project made, whole, each once, in the order paths compare in, as MSBuild
+    /// said each project's that holds tests as its build ended: what each of them reads beside it is read as its tests are
+    /// started (<see cref="Testing.DotnetTest.Asked"/>). None where no build that finished here says what it made, or what
+    /// it said cannot be read - which the tests' own judgement then says (<see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?})"/>).
+    /// </summary>
+    public IReadOnlyList<string> TestApplications()
+    {
+        var paths = PathCase.In(_fileSystem, _buildDirectory);
+
+        try
+        {
+            return _fileSystem.FileExists(Whole) ? [.. PathsOf(Read(Made).Where(said => said.Tests), paths).Order(paths)] : [];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
     private string? Why(Func<IReadOnlyList<Said>, IReadOnlyList<(string Place, string Project)>, StringComparer, string?> rule)
     {
         try
