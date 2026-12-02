@@ -425,6 +425,9 @@ public sealed class ArchitectureTests
         [@"DssHarness.Core\Codebase\Languages\JsonOutline.cs"] = "a Utf8JsonReader over a JSON file's bytes, its state made of JsonDepth.Reader",
         [@"DssHarness.Core\Json\JsonTokens.cs"] = "a Utf8JsonReader over each block a stream gives, its state made of JsonDepth.Reader",
 
+        // One value parsed from where a reader made of JsonDepth.Reader stands: the document takes the reader's options.
+        [@"DssHarness.Core\Testing\Shards\TestApplications.cs"] = "JsonDocument.ParseValue of a Utf8JsonReader made of JsonDepth.Reader, which reads a runner's listing whatever follows it",
+
         // A digest's input: four flat strings, one array, nothing that can nest.
         [@"DssHarness.Core\Web\Index\SitemapSettings.cs"] = "the writing of four flat strings whose bytes are hashed",
     };
