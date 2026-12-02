@@ -433,6 +433,69 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// The person's configuration of a git directory the isolation seals, its conditional includes on the git directory of
+    /// every shape, reads over the mirror as it reads where it stands, over the real git: every key of the repository's own
+    /// scope that <c>git config --list --show-origin --show-scope</c> lists, its value the same - an include's own key aside,
+    /// which the tool writes with no condition where the condition matches and leaves out where it does not - each file a
+    /// condition lets in read, an exact git directory, a directory above it, a name at any depth and one folded among them,
+    /// and none it keeps out, the configuration's own directory and one that names no git directory; and the includes on the
+    /// branch and on a remote's address, which git weighs over the mirror as it does where it stands, read alike.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task AConfigurationsConditionsOnTheGitDirectory_ReadOverTheMirrorAsWhereItStands_OverTheRealGit()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var git = Path.Combine(tree, ".git");
+        var branch = (await harness.GitClient.RunAsync(tree, ["branch", "--show-current"], cancellationToken: token)).StandardOutput.Trim();
+        await harness.RunGitAsync(tree, ["remote", "add", "origin", "https://example.com/r.git"], token);
+        var conditions = new (string Condition, string Name)[]
+        {
+            ($"gitdir:{git}", "exact"), ($"gitdir:{tree}/", "above"), ("gitdir:.git", "anydepth"), ($"gitdir/i:{git.ToUpperInvariant()}", "folded"),
+            ("gitdir:./", "own"), ($"gitdir:{git}x", "never"), ($"onbranch:{branch}", "branch"), ("hasconfig:remote.*.url:https://example.com/**", "remote"),
+        };
+        var text = new StringBuilder();
+
+        foreach (var (condition, name) in conditions)
+        {
+            var file = Path.Combine(elsewhere.Path, name + ".inc");
+            File.WriteAllText(file, $"[test]\n\t{name} = 1\n");
+            text.Append($"[includeIf \"{condition}\"]\n\tpath = {file}\n");
+        }
+
+        File.AppendAllText(Path.Combine(git, "config"), text.ToString());
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git);
+        var client = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+        string[] arguments = ["config", "--list", "--show-origin", "--show-scope"];
+
+        var real = Local((await harness.GitClient.RunAsync(tree, arguments, cancellationToken: token)).StandardOutput);
+        var mirrored = Local((await client.RunAsync(tree, arguments, cancellationToken: token)).StandardOutput);
+
+        Assert.Equal(real, mirrored);
+        Assert.Equal(
+            ["test.above=1", "test.anydepth=1", "test.branch=1", "test.exact=1", "test.folded=1", "test.remote=1"],
+            real.Where(line => line.StartsWith("test.", StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToArray());
+
+        // Each key of the repository's own scope and its value, as listed, where it was read from aside, and no include's own.
+        static string[] Local(string listing)
+            =>
+            [
+                .. listing.Split('\n')
+                    .Select(line => line.Split('\t'))
+                    .Where(parts => parts.Length == 3 && (parts[0] == "local" || parts[1] == "local"))
+                    .Select(parts => parts[2])
+                    .Where(line => !line.StartsWith("include.", StringComparison.Ordinal) && !line.StartsWith("includeif.", StringComparison.Ordinal)),
+            ];
+    }
+
+    /// <summary>
     /// The files of a repository nested in a pinned tree, listed by the tree's git over a copy of its index
     /// (<see cref="NestedRepository"/>), are listed over the mirror: its work tree as the mirror holds it, the copy named,
     /// the mirror of the tree's own git directories - so the pipe the agent planted as its <c>.gitignore</c> holds nothing git

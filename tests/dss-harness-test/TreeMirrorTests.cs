@@ -357,8 +357,9 @@ public sealed class TreeMirrorTests
     /// The person's configuration of a git directory the isolation seals is kept whole, and where it includes a file by a
     /// path from its own directory - which git over the mirror would read from the mirror's - the tool makes it with each such
     /// path whole from the real git directory and nothing else changed (<see cref="GitMirrorSettings.Whole"/>): an include
-    /// by a whole path kept as written, a conditional include that names the git directory from the configuration's own said,
-    /// as git weighs it against the mirror of the git directory; the file included held by its inode.
+    /// by a whole path kept as written, each conditional include on the git directory weighed as git weighs it against the
+    /// git directory itself - one that matches kept with no condition, one that does not, as the configuration's own
+    /// directory with a slash after it is no git directory's start, left out - nothing said; the file included held by its inode.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -370,7 +371,7 @@ public sealed class TreeMirrorTests
         var (tree, place) = Scene(temp);
         var real = Path.Combine(tree, ".git");
         Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
-        Write(temp, ".git/config", "[core]\n\tbare = false\n[include]\n\tpath = more.inc\n[includeIf \"gitdir:./\"]\n\tpath = /whole.inc\n");
+        Write(temp, ".git/config", $"[core]\n\tbare = false\n[include]\n\tpath = more.inc\n[includeIf \"gitdir:./\"]\n\tpath = /whole.inc\n[includeIf \"gitdir:{real}\"]\n\tpath = /match.inc\n");
         Write(temp, ".git/more.inc", "[user]\n\tname = N\n");
         string named;
 
@@ -383,17 +384,12 @@ public sealed class TreeMirrorTests
         mirror.SyncGit(Token);
 
         Assert.Equal(
-            $"[core]\n\tbare = \"false\"\n[include]\n\tpath = \"{Path.Combine(named, "more.inc")}\"\n[includeif \"gitdir:./\"]\n\tpath = \"/whole.inc\"\n",
+            $"[core]\n\tbare = \"false\"\n[include]\n\tpath = \"{Path.Combine(named, "more.inc")}\"\n[include]\n\tpath = \"/match.inc\"\n",
             File.ReadAllText(Path.Combine(place, "git", "config")));
         Assert.Equal(Identity(real, "more.inc"), Identity(Path.Combine(place, "git"), "more.inc"));
         Assert.True(mirror.ConfigurationMade);
         Assert.Empty(mirror.LeftOut);
-        Assert.Equal(
-            [
-                (".git/config", "includeIf.gitdir:./.path '/whole.inc' (a conditional include whose condition names the git directory from the configuration's own "
-                    + "directory, which git over the mirror weighs against the mirror of the git directory)"),
-            ],
-            Sorted(mirror.Narrowed));
+        Assert.Empty(mirror.Narrowed);
     }
 
     /// <summary>

@@ -4523,9 +4523,17 @@ it passed in silence. A `.git` file below such a repository is refused (`GitDire
 no submodule or linked worktree of one. A git directory the isolation seals from the work is held the same way, its
 policy by entry as the work writes it (`TreeMirror` `Passed`, `Walking.Met`): its configuration the person's own, kept
 whole - the very file, and where it includes another by a path from its own directory, which git over the mirror would
-read from the mirror's, a file the tool makes of it with each such path whole and nothing else changed
-(`GitMirrorSettings.Whole`, each key written by `GitConfigText.Entry`), a conditional include whose condition names the
-git directory from the configuration's own said - and a `config.worktree` the same, in it and in each linked worktree's
+read from the mirror's, or includes one on a condition on the git directory (`gitdir:`, `gitdir/i:`), which git over
+the mirror would weigh against the mirror of the git directory, a file the tool makes of it with each such path whole,
+each such condition weighed as git's `include_by_gitdir` weighs it against the tree's own git directory as named and
+whole (`GitMirrorSettings.GitDirectoryMatches`, git's wildmatch with names parted by slashes in `GitWildmatch`, an
+automaton's states stepped a byte at a time: `~` from `HOME`, `./` from the configuration's directory whole and matched
+byte for byte, `**/` before a pattern not from the root, `**` after a trailing slash, folded for `/i`), an include it
+lets in kept with no condition and one it keeps out left out, one from another user's home or git's prefix kept and
+said, every other condition kept, as git over the mirror weighs `onbranch:` against the same `HEAD` and
+`hasconfig:remote.*.url:` against the same configuration, and nothing else changed (`GitMirrorSettings.Whole`, each
+key written by `GitConfigText.Entry`; the tree's git directory named and whole and the configuration's directory whole
+given by `TreeMirror`) - and a `config.worktree` the same, in it and in each linked worktree's
 record; its `modules/` and its own `commondir` passed in silence, as a question in a submodule is asked over that one's
 mirror and git over the mirror is given its common directory; the records of its linked worktrees held as data, which
 git reads to tell which branch each holds; its alternates kept as a copy where each directory they name is a pinned

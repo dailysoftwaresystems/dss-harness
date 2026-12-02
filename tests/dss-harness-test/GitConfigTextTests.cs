@@ -172,14 +172,20 @@ public sealed class GitConfigTextTests
         Assert.Equal(GitTransport.Safe.Contains(transport, StringComparer.Ordinal), GitTransport.Refused(address) is null);
     }
 
+    /// <summary>The git directory a whole configuration's conditions are weighed against: <c>/r/.git</c>, its configuration there, the home <c>/home/u</c>.</summary>
+    private static readonly GitDirectoryNames Names = new("/r/.git", "/r/.git", "/r/.git", "/home/u");
+
     /// <summary>
     /// The person's configuration of a git directory the isolation seals, made whole for git over the mirror
     /// (<see cref="GitMirrorSettings.Whole"/>): each include that names a file from the configuration's own directory - an
     /// include and a conditional one - made whole from it, an include by a whole path or from the home directory kept as
     /// written, and every other key as it is, in order, each written as the real git lists it back
-    /// (<see cref="GitConfigText.Entry"/>) - a key with no value as one with none; a conditional include whose condition
-    /// names the git directory from the configuration's own said; none made where nothing names a file or the git directory
-    /// from its own directory, or where a key stands before any section, as the tool writes no key under no header.
+    /// (<see cref="GitConfigText.Entry"/>) - a key with no value as one with none; each conditional include on the git
+    /// directory weighed as git weighs it (<see cref="GitMirrorSettings.GitDirectoryMatches"/>): one that matches - the git
+    /// directory itself, folded, at any depth - kept with no condition, one that does not - the configuration's own directory
+    /// with a slash after it, a place from the home directory - left out, and one from another user's home kept and said;
+    /// any other condition kept as it is. None made where nothing names a file from its own directory nor weighs the git
+    /// directory, or where a key stands before any section, as the tool writes no key under no header.
     /// </summary>
     [Fact]
     public async Task ThePersonsConfiguration_IsMadeWhole_EachPathFromItsOwnDirectoryWhole_NothingElseChanged()
@@ -188,27 +194,32 @@ public sealed class GitConfigTextTests
         var directory = temp.Combine(".git");
         var entries = GitConfigText.Read(
             "[core]\n\tbare = false\n\tFileMode\n[include]\n\tpath = more.inc\n\tpath = /whole.inc\n\tpath = ~/home.inc\n"
-            + "[includeIf \"gitdir:./\"]\n\tpath = ../up.inc\n[remote \"o\\\"r\"]\n\turl = a b\n");
+            + "[includeIf \"gitdir:./\"]\n\tpath = ../up.inc\n[includeIf \"gitdir:/r/.git\"]\n\tpath = exact.inc\n"
+            + "[includeIf \"gitdir/i:/R/.GIT\"]\n\tpath = /folded.inc\n[includeIf \"gitdir:.git\"]\n\tpath = /any.inc\n"
+            + "[includeIf \"gitdir:~/elsewhere/\"]\n\tpath = /never.inc\n[includeIf \"gitdir:~other/\"]\n\tpath = /other.inc\n"
+            + "[includeIf \"onbranch:main\"]\n\tpath = /branch.inc\n[remote \"o\\\"r\"]\n\turl = a b\n");
 
-        var whole = GitMirrorSettings.Whole(entries, directory);
+        var whole = GitMirrorSettings.Whole(entries, directory, Names);
 
         Assert.NotNull(whole);
         Assert.Equal(
             [
-                "includeIf.gitdir:./.path '../up.inc' (a conditional include whose condition names the git directory from the configuration's own "
-                    + "directory, which git over the mirror weighs against the mirror of the git directory)",
+                "includeIf.gitdir:~other/.path '/other.inc' (a conditional include on the git directory from another user's home or git's own prefix, "
+                    + "which the tool cannot weigh as git does, and git over the mirror weighs against the mirror of the git directory)",
             ],
             whole.NotCarried);
         Assert.Equal(
             new (string, string?)[]
             {
                 ("core.bare", "false"), ("core.filemode", null), ("include.path", Path.GetFullPath("more.inc", directory)), ("include.path", "/whole.inc"),
-                ("include.path", "~/home.inc"), ("includeif.gitdir:./.path", Path.GetFullPath("../up.inc", directory)), ("remote.o\"r.url", "a b"),
+                ("include.path", "~/home.inc"), ("include.path", Path.GetFullPath("exact.inc", directory)), ("include.path", "/folded.inc"),
+                ("include.path", "/any.inc"), ("includeif.gitdir:~other/.path", "/other.inc"), ("includeif.onbranch:main.path", "/branch.inc"),
+                ("remote.o\"r.url", "a b"),
             },
             await ListedAsync(whole.Text));
 
-        Assert.Null(GitMirrorSettings.Whole(GitConfigText.Read("[core]\n\tbare = false\n[include]\n\tpath = /whole.inc\n\tpath = ~/home.inc\n"), directory));
-        Assert.Null(GitMirrorSettings.Whole(GitConfigText.Read("k = v\n[include]\n\tpath = more.inc\n"), directory));
+        Assert.Null(GitMirrorSettings.Whole(GitConfigText.Read("[core]\n\tbare = false\n[include]\n\tpath = /whole.inc\n\tpath = ~/home.inc\n[includeIf \"onbranch:x\"]\n\tpath = /b.inc\n"), directory, Names));
+        Assert.Null(GitMirrorSettings.Whole(GitConfigText.Read("k = v\n[include]\n\tpath = more.inc\n"), directory, Names));
         Assert.Throws<ArgumentException>(() => GitConfigText.Entry(new GitConfigEntry(string.Empty, null, "k", "v")));
         Assert.Equal("[a \"b\\\"c\"]\n\tk\n", GitConfigText.Entry(new GitConfigEntry("a", "b\"c", "k", null)));
     }

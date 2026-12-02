@@ -46,7 +46,9 @@ namespace DssHarness.Core.FileSystem;
 /// tree, as the tool mirrors no submodule or linked worktree of such a repository (<see cref="OthersOut"/>). Where the
 /// isolation seals it from the work, the configuration is the person's own, kept whole: the file itself, by its inode, or,
 /// where it includes another by a path from its own directory - which git over the mirror would read from the mirror's -
-/// made by the tool with each such path whole and nothing else changed (<see cref="GitMirrorSettings.Whole"/>), as is a
+/// or holds a conditional include on the git directory - which git over the mirror would weigh against the mirror's -
+/// made by the tool with each such path whole, each such condition weighed as git weighs it against the git directory
+/// itself, and nothing else changed (<see cref="GitMirrorSettings.Whole"/>), as is a
 /// worktree's own <c>config.worktree</c>; its submodules' git directories and its own <c>commondir</c> passed in silence,
 /// as no git over the mirror reads them; and the records of its linked worktrees held as data, which git reads to tell
 /// which branch each holds.
@@ -1019,6 +1021,9 @@ internal sealed partial class TreeMirror : IDisposable
             }
         }
 
+        /// <summary>The home directory git reads a <c>~</c> as, from <c>HOME</c>; null where none is set.</summary>
+        private static string? Home => Environment.GetEnvironmentVariable("HOME") is { Length: > 0 } home ? home : null;
+
         /// <summary>
         /// Whether the configuration <paramref name="name"/> of a git directory the isolation seals, at <paramref name="inGit"/>
         /// from it, is the person's, kept whole (<see cref="WholeConfiguration"/>): its <c>config</c> and <c>config.worktree</c>,
@@ -1032,8 +1037,10 @@ internal sealed partial class TreeMirror : IDisposable
         /// the person's own, kept whole: the very file, hard-linked as any of git's, where git over the mirror reads it as it
         /// would where it stands - every key the same, and each file it includes by a whole path or from the home directory
         /// read from there; and where it includes one by a path from its own directory, which git over the mirror would read
-        /// from the mirror's, a file the tool makes of it with each such path whole and nothing else changed
-        /// (<see cref="GitMirrorSettings.Whole"/>), what that cannot carry said (<see cref="Known.Narrowed"/>). One the tool cannot
+        /// from the mirror's, or holds a conditional include on the git directory, which git over the mirror would weigh against
+        /// the mirror's, a file the tool makes of it with each such path whole, each such condition weighed as git weighs it
+        /// against the tree's own git directory, and nothing else changed (<see cref="GitMirrorSettings.Whole"/>), what that
+        /// cannot carry said (<see cref="Known.Narrowed"/>). One the tool cannot
         /// read as git does is kept as it is: git reads it as it reads it where it stands. Its directory is listed at each sync,
         /// as a file made of it can change with nothing of the directory's times.
         /// </summary>
@@ -1055,7 +1062,11 @@ internal sealed partial class TreeMirror : IDisposable
 
                 try
                 {
-                    whole = GitMirrorSettings.Whole(GitConfigText.Read(StrictUtf8.GetString(bytes)), System.IO.Path.GetDirectoryName(path)!);
+                    // A condition on the git directory weighed as git weighs it where it stands: the tree's own git directory as
+                    // named and whole, this file's directory whole, the home directory git reads.
+                    using var own = HeldDirectory.Hold(owner._native, owner._gitDirectory, owner._gitDirectory, make: false);
+                    var names = new GitDirectoryNames(System.IO.Path.TrimEndingDirectorySeparator(owner._gitDirectory), own.FinalPath(), real.FinalPath(), Home);
+                    whole = GitMirrorSettings.Whole(GitConfigText.Read(StrictUtf8.GetString(bytes)), System.IO.Path.GetDirectoryName(path)!, names);
                 }
                 catch (Exception ex) when (ex is FormatException or DecoderFallbackException)
                 {
@@ -1172,7 +1183,7 @@ internal sealed partial class TreeMirror : IDisposable
                 if (included.StartsWith("~/", StringComparison.Ordinal))
                 {
                     // As git expands it, from HOME.
-                    included = Environment.GetEnvironmentVariable("HOME") is { Length: > 0 } home
+                    included = Home is { } home
                         ? System.IO.Path.Join(home, included[2..])
                         : throw new FormatException($"'{path}' includes '{included}', from a home directory, and none is set");
                 }
