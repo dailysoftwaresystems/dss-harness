@@ -37,7 +37,8 @@ public sealed partial class HelpTests
             "So are a GoogleTest program, by any option that begins with --gtest_, and a Catch2 one, by a reporter given its own file, as "
                 + "xml::out=r.xml, or by an option such as --rng-seed or --allow-running-no-tests:",
             "So are a doctest program, by an option only doctest takes, with its dt- prefix or without, as --test-case=* or --no-skip, and a "
-                + "Boost.Test one, by one only Boost.Test takes, as --run_test or --log_level.",
+                + "Boost.Test one, by one only Boost.Test takes, as --log_level or --report_level. None of them is a command another runner below "
+                + "is known by from how it starts.",
             "dotnet is known by its test command. For the rest, see 'How a runner is started'.",
             "Any other runner is refused, 10, before anything is built. So are one that may be either of two, and a command that could not be split "
                 + "as it stands, naming what to change:",
@@ -69,8 +70,23 @@ public sealed partial class HelpTests
             "Neither jasmine nor node --test writes a report that names each test's file, so each shard of theirs runs a reporter of this "
                 + "tool's through the runner's own reporter option, and unittest a program of this tool's that calls unittest's own main with "
                 + "the command's arguments.",
-            "pytest is given its shard's node ids, and -o junit_family=xunit1 so that its report names each test's file;",
-            "Cypress is the one runner whose way rests on its documentation alone: nothing of it was measured.",
+            "pytest is given its shard's node ids, which must be of files below where its tests start, and its report is read by the names "
+                + "pytest reports them by;",
+            "and --basetemp, which each pytest empties as it starts: leave it out, and each has a directory of its own.",
+            "unittest is given its shard's test ids, of discover too.",
+            "Cypress is the one runner whose way rests on its documentation alone: nothing of it was measured. Its spec files are found by the "
+                + "specPattern its configuration's e2e block writes plainly, or by Cypress's default where it writes none, and each is a run of "
+                + "its own, read back from the report of the junit reporter as of the one spec it was given. A pattern computed, or holding [ ] ( ) "
+                + "or !, is refused, as are --component and --project.",
+            "doctest's filter is a wildcard matched byte by byte, the case of ASCII letters aside,",
+            "--quiet, with which it writes none, is refused.",
+            "Its listing lists every test whatever the command's own --run_test chooses, so one is refused, and so is --result_code=no, with "
+                + "which it passes whatever its tests came to. No report of its says what a test took: its tests are dealt by how many they are.",
+            "so spec files, --helper and --require named on its command line are refused, and a shard that defines a spec its listing did not "
+                + "name is red, naming it.",
+            "a pattern on its command line is refused, for it would be guessed at, and so is a TypeScript option where it names no file.",
+            "doctest, Boost.Test, mocha and jasmine print no summary of a shard's, for its report takes its place: a process of theirs whose "
+                + "report was read whole and names every test it was dealt is held to that and to its exit, and not to successPattern.",
             "Its file's class is found by Pest's own rule from the files below its test directory: one it lists that no file there is named "
                 + "as fails its leg.",
             "Each file below {resultsDir} is read as a report of every test its process met: a TRX, JUnit XML, the XML of Catch2, doctest or "
@@ -106,7 +122,8 @@ public sealed partial class HelpTests
             "Each writes it once it was shown to hold, as below, on every leg that would use it: each that takes the same test settings, with the "
                 + "same runner, args and working directory, on a system of one it was built for.",
             "A line is one test, by the name its report gives it; or its unit's name, a tab and that name, and then may be a tab and the "
-                + "test's file, from where the tests start, which says which unit holds a test a change reaches. Nothing is filled in here",
+                + "test's file, from where the tests start, which says which unit holds a test a change reaches where every line names one. "
+                + "A name holds no tab. Nothing is filled in here",
             $"{{{ConfiguredShardStrategy.UnitsName}}} is the path of a file that holds the names of the shard's units, one to a line; "
                 + $"{{{ConfiguredShardStrategy.ShardName}}} is which shard it is, from 1; and {{{ConfiguredShardStrategy.ShardsName}}} how many there are",
             "list is always given. {units} is in run or in env; and {resultsDir} in args, in report, or in a value of env that does not hold {units}. "
@@ -130,10 +147,11 @@ public sealed partial class HelpTests
             "A number above --shards is refused, 10, before the build;",
             "so a shard they do not reach fails its leg after it, before any test runs",
             "a RUN_SERIAL test runs once every other shard's tests have ended, one process at a time.",
-            "A ctest entry runs a program, and which tests it holds is that program's to say: as ctest's tests are listed, each entry whose "
-                + "command a strategy above knows by its own options, as --gtest_filter=... or --test-case=..., lists itself, once for each "
-                + "command, and nothing else of it runs. An entry whose command names no such option - the bare program, a script, a program "
-                + "of its own environment - is known to none, and then no entry is said to hold a test a change reaches: the leg's tests run whole.",
+            "A ctest entry runs a program, and which tests it holds is that program's to say, asked only where the tests a change reaches are "
+                + "chosen: then each entry whose command a strategy above knows by its own options, as --gtest_filter=... or --test-case=..., and "
+                + "no other strategy by how it starts, lists itself, once for each command, and nothing else of it runs. A shards run lists ctest "
+                + "alone. An entry whose command names no such option - the bare program, a script, a program of its own environment - or whose "
+                + "listing fails, is known to none, and then no entry is said to hold a test a change reaches: the leg's tests run whole.",
             "Nothing of the kind is kept for .NET, whose listings do not say which tests may not run beside each other.",
             "are kept apart within one process only: in different shards they can overlap.",
             "So do those of GoogleTest, Catch2 and PHPUnit, which run one at a time in one process,",
@@ -237,8 +255,9 @@ public sealed partial class HelpTests
                 + "most shards any step asks of them;"),
             (architecture, "each test it chooses on a line, by the name its report gives it, or by its unit, a tab and that name, and then may give a "
                 + "tab and the test's file from where the tests start: every file a unit's lines name is the unit's (`TestUnit.Sources`), and a test "
-                + "a change reaches is held by the units of its file (`Holding`), as no name of a form's could say; a form whose list names no "
-                + "file holds none, and its leg runs whole. A line of more columns is refused."),
+                + "a change reaches is held by the units of its file (`Holding`), as no name of a form's could say; a form whose list leaves any "
+                + "test's file unnamed holds none, and its leg runs whole. A line's tabs part its columns, so a name holds none, and a line of "
+                + "more columns is refused."),
             (architecture, "A form they know nothing of, and a test its list leaves out is in no shard, while every shard passes."),
             (architecture, "units so large would let a form that splits nothing pass for one that does."),
             (architecture, "What the whole command came to is a part of the leg's verdict, its time and its digest as each shard is (`TestsRan`), and no part of its count."),
@@ -262,6 +281,13 @@ public sealed partial class HelpTests
             (architecture, "(`OptionValues`, the one owner of how an option is given one)"),
             (readme, "is declared with the `=` that ends it, and refused without it."),
             (readme, "A shard whose reports lack a test it was dealt, or hold one it was not, is red, its units and tests named, whatever it exited."),
+            (readme, "A shard of doctest, Boost.Test, mocha or jasmine, whose report takes the place of the summary its runner prints, is held to "
+                + "that report and its exit in place of `successPattern`."),
+            (readme, "and Boost.Test's by how many there are, for no report of its says what a test took."),
+            (architecture, "which never takes a command another strategy knows by how it starts, nor a ctest or `dotnet test` one, so no two "
+                + "strategies claim one command by an option's name."),
+            (architecture, "`--basetemp`, which each pytest empties as it starts, is refused."),
+            (architecture, "No report says what a test took, so its units are dealt by how many they are."),
             (readme, "A runner started by `npx`, `npm`, `pnpm`, `yarn` or Composer, or by a script of the project's, or `dart run test` or fvm, is known where what a shard is given is sure to reach it."),
             (readme, "a test for ctest, GoogleTest, Catch2 3, doctest, Boost.Test, mocha, jasmine, pytest and unittest; a test class for `dotnet test`, on VSTest or on Microsoft.Testing.Platform, for xUnit v3's own executable and for PHPUnit; a source file for jest, vitest, Playwright, Pest, `node --test`, Cypress, `dart test` and `flutter test` - is dealt to one shard"),
             (readme, "Pest is known where PHP is given its file or its own program is started, `node --test` where Node is given `--test` before any file, pytest where it is started itself or by `python -m pytest`, and unittest by `python -m unittest`, and in no other way."),

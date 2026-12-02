@@ -249,6 +249,39 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A process of a runner whose report takes the place of the summary its console would print - which the success pattern
+    /// is read from - is held to its report in its place: where it ended well and its report, read whole, names every test it
+    /// was dealt, it passes though nothing printed the pattern, a shard run alone too. One that names fewer, or ended
+    /// otherwise, is what it is; and a runner whose console says its summary is held to the pattern as ever.
+    /// </summary>
+    [Theory]
+    [InlineData(false, null, "", "", 0, LegVerdict.Passed, "")]
+    [InlineData(false, 2, "", "", 0, LegVerdict.Passed, "")]
+    [InlineData(false, null, "", "B.1", 0, LegVerdict.Passed, "")]
+    [InlineData(false, null, "", "", 3, LegVerdict.Failed, "test.s2of2 exited 3")]
+    [InlineData(true, null, "", "", 0, LegVerdict.Unwitnessed, "test.s1of2 exited 0 and its success pattern never matched its output")]
+    public async Task AProcessWhoseReportTakesTheSummarysPlace_IsHeldToItsReport(
+        bool prints,
+        int? only,
+        string says,
+        string skipped,
+        int exit,
+        LegVerdict verdict,
+        string detail)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Strategy.PrintsItsSummary = prints;
+        kit.Says = process => says.Split(' ').Contains(process);
+        kit.Skips = test => skipped.Split(' ').Contains(test);
+        kit.Exits = process => process == "s2of2" ? exit : 0;
+
+        var result = await kit.RunAsync(new ShardSplit(2, only));
+
+        Assert.Equal((verdict, detail), (result.Entry.Verdict, result.Entry.Detail));
+    }
+
+    /// <summary>
     /// A process whose runner ends with the code it has for no test found passes, where its whole report names what it was
     /// dealt and none that ran, and another process of the run here did find some: the leg's whole run ends as one that
     /// passed. Any other code is what it is, and so is that one where a test of it ran, where no other process here found
@@ -1944,6 +1977,9 @@ public sealed class ShardedTestsTests
         public Func<ShardRun, ShardRun> Made { get; set; } = run => run;
 
         public int? NoTests { get; set; }
+
+        /// <summary>Whether its runner's console says its summary, which a success pattern is read from.</summary>
+        public bool PrintsItsSummary { get; set; } = true;
 
         /// <summary>Why no two of its runs may run at once.</summary>
         public string? OneAtATime { get; set; }

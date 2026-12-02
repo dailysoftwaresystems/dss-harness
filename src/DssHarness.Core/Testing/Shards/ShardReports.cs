@@ -62,7 +62,8 @@ internal static class ShardReports
         // What its runner merged the reports into repeats every test among them: no report of a process's own.
         string? merge = merged is null ? null : Path.GetFullPath(Path.Combine(run.Results, merged));
 
-        void Named(ReportedTest test) => each(test.Source is { } source ? test with { Source = sources.Name(source) } : test);
+        // A test of a run given one file alone is of that file, where its report names none (ShardRun.Source).
+        void Named(ReportedTest test) => each((test.Source ?? run.Source) is { } source ? test with { Source = sources.Name(source) } : test);
 
         try
         {

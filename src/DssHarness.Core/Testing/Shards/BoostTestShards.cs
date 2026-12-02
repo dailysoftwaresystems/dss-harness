@@ -8,7 +8,8 @@ namespace DssHarness.Core.Testing.Shards;
 /// <summary>
 /// A Boost.Test program's tests in shards, each test case a unit, by its path from the master suite: listed by its
 /// <c>--list_content</c>, given by their paths through <c>--run_test=</c>, and read back from its XML report. It is known
-/// by the options only Boost.Test's programs take (<see cref="Own"/>).
+/// by the parameters only Boost.Test's programs take (<see cref="Own"/>), never by one another runner takes too
+/// (<c>--random</c>, <c>--logger</c>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -17,15 +18,19 @@ namespace DssHarness.Core.Testing.Shards;
 /// suite, the master suite left out, a star after a unit enabled by default and a blank after a disabled one, and a
 /// description after a colon where one is given. A data test is a suite named for the test holding a case a sample, named
 /// by its index (<c>prices/_0</c>); a template test's cases carry their type (<c>sizes&lt;int&gt;</c>). A test case is a line
-/// no line lies deeper under; an empty suite reads as one.
+/// no line lies deeper under. What a unit's mark says is its own status as the program set it up, a case under a disabled
+/// suite inheriting it, and a suite with no enabled case - an empty one, a data test of no sample - disabled
+/// (<c>finalize_default_run_status</c>, Boost's source).
 /// </para>
 /// <para>
 /// Boost itself changes every test unit's name: a leading <c>&amp;</c> is dropped, the blanks at its ends are cut, and each
 /// of <c>: * @ + ! / ,</c> becomes an underscore, so a path is always expressible and the strategy normalizes what the
 /// graph lists the same way. Of several <c>--run_test=</c> the tests of all run, and a colon separates alternatives in one;
 /// the shard's is the only one on its command line. A disabled unit named by its path RUNS, so a unit the listing shows as
-/// disabled is never dealt. A suite named alone selects nothing. A run that selects nothing, or names a disabled unit,
-/// ends with 200 (<see cref="NoTests"/>); a failure with 201.
+/// disabled is no unit: the whole run runs none of it, and no shard is given it. <c>--list_content</c> lists every unit
+/// whatever the command's own <c>--run_test</c> chooses, and nothing here reads Boost's filters, so a command that gives one
+/// is refused - the shards would run what it leaves out. A suite named alone selects nothing. A run that selects nothing
+/// ends with 200, which is every setup error's too, so no shard is taken to have passed by it; a failure ends with 201.
 /// </para>
 /// <para>
 /// The read-back is the XML report (<c>--report_format=XML --report_level=detailed</c>), which names each unit that ran once
@@ -33,7 +38,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// run too, and changes names further, so it is not read.
 /// </para>
 /// </remarks>
-public sealed class BoostTestShards : ITestShardStrategy
+public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions
 {
     /// <summary>What a run's report is called where the leg's command names none of its own.</summary>
     public const string ReportName = "boost-report.xml";
@@ -52,11 +57,15 @@ public sealed class BoostTestShards : ITestShardStrategy
 
     private const string Waits = "with which it does not end";
 
-    /// <summary>The parameters only a Boost.Test program takes, as its help names them; a boolean one may be written <c>no_</c> too. The names every program may take (<c>--help</c>, <c>--version</c>) are left out: they tell nothing.</summary>
+    /// <summary>
+    /// The parameters only a Boost.Test program takes, as its help names them; a boolean one may be written <c>no_</c> too. The
+    /// names another program may take as well (<c>--help</c>, <c>--version</c>, <c>--usage</c>, <c>--random</c>,
+    /// <c>--logger</c>) are left out: they tell nothing.
+    /// </summary>
     private static readonly IReadOnlySet<string> Own = RunnerOptions.Set(
         "auto_start_dbg break_exec_path build_info catch_system_errors color_output detect_fp_exceptions detect_memory_leaks "
-        + "list_content list_labels log_format log_level log_sink logger output_format random report_format report_level "
-        + "report_memory_leaks_to report_sink result_code run_test save_pattern show_progress usage use_alt_stack "
+        + "list_content list_labels log_format log_level log_sink output_format report_format report_level "
+        + "report_memory_leaks_to report_sink result_code run_test save_pattern show_progress use_alt_stack "
         + "wait_for_debugger");
 
     private static readonly RunnerOptions Options = new()
@@ -82,7 +91,12 @@ public sealed class BoostTestShards : ITestShardStrategy
         ["auto_start_dbg"] = Waits,
         ["logger"] = "with which it names the log and the report together, and each shard is given a report of its own",
         ["output_format"] = "with which it names the log and the report together, and each shard is given a report of its own",
+        [Filter] = "with which it chooses its tests again in each shard, and its listing lists every test whatever that chooses: "
+            + "the shards would run what it leaves out",
     };
+
+    /// <summary>What a boolean parameter is given where it is said no to.</summary>
+    private static readonly IReadOnlySet<string> No = RunnerOptions.Set("no false n 0 off");
 
     /// <summary>The environment variables Boost.Test reads as its options, which each shard would inherit over its own.</summary>
     private static readonly string[] Environments =
@@ -97,15 +111,19 @@ public sealed class BoostTestShards : ITestShardStrategy
     public string Runner => "Boost.Test";
 
     /// <inheritdoc/>
-    public int? NoTests => 200;
+    /// <remarks>Its console prints no summary of a shard's: the report it is given is written where its results reporter would print it.</remarks>
+    public bool PrintsItsSummary => false;
 
     /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        return OwnProgram.Takes(tests, IsOwn);
+        return OwnProgram.Takes(tests, this);
     }
+
+    /// <inheritdoc/>
+    bool IOwnOptions.IsOwn(string argument) => IsOwnOption(argument);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -116,12 +134,18 @@ public sealed class BoostTestShards : ITestShardStrategy
 
         return words.UnclearProblem
             ?? words.Refused(Refused)
-            ?? (words.Values(Filter).FirstOrDefault(value => value.IndexOfAny(['@', '!']) >= 0) is { } byOther
-                ? $"its args give '{Filter}' as '{byOther}', which chooses by label or excludes a unit, and each shard is given whole paths"
+            ?? (words.Options.FirstOrDefault(option => option.Name == "result_code" && SaysNo(option)) is { } passes
+                ? $"its args give '{passes.Arguments[0]}', with which it ends as one that passed, whatever its tests came to"
                 : null)
+            ?? words.Values("log_sink").Where(sink => sink is not ("stdout" or "stderr")).Select(sink => ShardReports.Apart(tests, sink)).FirstOrDefault(problem => problem is not null)
             ?? (Environments.FirstOrDefault(variable => tests.Variable(variable) is { Length: > 0 }) is { } set
                 ? $"its environment sets {set}, which each shard would read over the report and the choice it is given: unset it, or give the option in args"
                 : null);
+
+        // A boolean parameter said no to: by its no_ spelling, or by its value.
+        static bool SaysNo(RunnerWord option)
+            => (option.Arguments is [var given, ..] && given.TrimStart('-').StartsWith("no_", StringComparison.Ordinal))
+                || (option.Values is [var value] && No.Contains(value.ToLowerInvariant()));
     }
 
     /// <inheritdoc/>
@@ -145,10 +169,7 @@ public sealed class BoostTestShards : ITestShardStrategy
 
         var units = Units(tests.Files.ReadAllText(list));
 
-        return new TestListing([.. units.Select(unit => unit.Unit)], [.. units.Select(unit => unit.Path)])
-        {
-            MayBeGone = "a unit Boost.Test disables is listed, and runs where it is named by its path",
-        };
+        return new TestListing([.. units.Select(unit => unit.Unit)], [.. units.Select(unit => unit.Path)]);
 
         static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"Boost.Test {why}. No test was run.");
     }
@@ -167,7 +188,7 @@ public sealed class BoostTestShards : ITestShardStrategy
             unit => unit.Given!,
             GivenText.RoomOf(tests.Command),
             paths => Reported(tests, next(), string.Join(':', paths)),
-            path => path.Length + 1);
+            path => GivenText.LengthWithin($"{path}:"));
     }
 
     /// <inheritdoc/>
@@ -289,7 +310,7 @@ public sealed class BoostTestShards : ITestShardStrategy
 
     /// <summary>Whether <paramref name="argument"/> gives a parameter only Boost.Test's programs take.</summary>
     /// <param name="argument">The argument.</param>
-    private static bool IsOwn(string argument)
+    private static bool IsOwnOption(string argument)
         => argument.StartsWith("--", StringComparison.Ordinal) && Own.Contains(Named(argument.Split('=', 2)[0]));
 
     /// <summary>A parameter by the name its help gives it: its dashes and a <c>no_</c> taken off.</summary>
@@ -302,8 +323,10 @@ public sealed class BoostTestShards : ITestShardStrategy
     }
 
     /// <summary>
-    /// The test units of a listing, as <c>--list_content</c> writes them: a line a unit, a suite one a deeper line lies
-    /// under, a test case the last of a branch. A line that is no unit refuses the listing.
+    /// The test cases of a listing the whole run runs, as <c>--list_content</c> writes them: a line a unit, a suite one a deeper
+    /// line lies under, a test case the last of a branch - an enabled one alone, for a disabled one runs in no whole run and
+    /// would run in a shard that named it, and a suite of no enabled case is disabled too. A line that is no unit refuses the
+    /// listing.
     /// </summary>
     /// <param name="text">The listing.</param>
     private static IReadOnlyList<(TestUnit Unit, string Path)> Units(string text)
@@ -329,7 +352,10 @@ public sealed class BoostTestShards : ITestShardStrategy
                 continue;
             }
 
-            units.Add((new TestUnit(path, [new ListedTest(path, path) { Off = !enabled }]) { Given = path }, path));
+            if (enabled)
+            {
+                units.Add((new TestUnit(path, [new ListedTest(path, path)]) { Given = path }, path));
+            }
         }
 
         return units;

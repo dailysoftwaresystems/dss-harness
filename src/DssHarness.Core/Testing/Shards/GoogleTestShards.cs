@@ -36,7 +36,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// tests each shard is to run.
 /// </para>
 /// </remarks>
-public sealed class GoogleTestShards : ITestShardStrategy
+public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions
 {
     /// <summary>What a run's report is called where the leg's command names none of its own.</summary>
     public const string ReportName = "gtest.xml";
@@ -84,8 +84,11 @@ public sealed class GoogleTestShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        return OwnProgram.Takes(tests, IsOwn);
+        return OwnProgram.Takes(tests, this);
     }
+
+    /// <inheritdoc/>
+    bool IOwnOptions.IsOwn(string argument) => IsOwnOption(argument);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -145,7 +148,7 @@ public sealed class GoogleTestShards : ITestShardStrategy
                 .Select(same => new TestUnit(same.Key, [.. same.Select(test => new ListedTest(same.Key, same.Key) { Off = off && (IsDisabled(test.Suite) || IsDisabled(test.Name)) })])),
         ];
 
-        return units.Sum(unit => (long)unit.Name.Length + 1) > GivenText.RoomOf(tests.Command) && await ReadsAFileAsync().ConfigureAwait(false)
+        return units.Sum(unit => (long)GivenText.LengthWithin($"{unit.Name}:")) > GivenText.RoomOf(tests.Command) && await ReadsAFileAsync().ConfigureAwait(false)
             ? new TestListing(units, FlagFile)
             : new TestListing(units);
 
@@ -212,7 +215,7 @@ public sealed class GoogleTestShards : ITestShardStrategy
                 unit => unit.Name,
                 GivenText.RoomOf(tests.Command),
                 names => Reported(tests, next(), $"{Filter}={string.Join(':', names)}"),
-                name => name.Length + 1);
+                name => GivenText.LengthWithin($"{name}:"));
         }
 
         var run = next();
@@ -230,7 +233,7 @@ public sealed class GoogleTestShards : ITestShardStrategy
         return test.Fulls;
     }
 
-    private static bool IsOwn(string argument) => argument.StartsWith(Own, StringComparison.Ordinal);
+    private static bool IsOwnOption(string argument) => argument.StartsWith(Own, StringComparison.Ordinal);
 
     /// <summary>Whether a suite or a test of this name is disabled, as GoogleTest's own filter of them reads it.</summary>
     private static bool IsDisabled(string name) => name.StartsWith(Disabled, StringComparison.Ordinal) || name.Contains($"/{Disabled}", StringComparison.Ordinal);
@@ -242,7 +245,7 @@ public sealed class GoogleTestShards : ITestShardStrategy
     private static TestCommand With(TestCommand command, IReadOnlyList<string> options)
     {
         var arguments = command.Arguments;
-        var after = Enumerable.Range(0, arguments.Count).LastOrDefault(at => IsOwn(arguments[at]), arguments.Count - 1) + 1;
+        var after = Enumerable.Range(0, arguments.Count).LastOrDefault(at => IsOwnOption(arguments[at]), arguments.Count - 1) + 1;
 
         return command with { Arguments = [.. arguments.Take(after), .. options, .. arguments.Skip(after)] };
     }

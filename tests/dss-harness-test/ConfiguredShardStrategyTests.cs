@@ -16,8 +16,8 @@ public sealed class ConfiguredShardStrategyTests : IDisposable, IListsItsFixture
 
     /// <summary>
     /// Each line of its list that is not blank is one test, by its own name, or the unit it can be run in and its name, and
-    /// then may be the test's file: a third column, after a second tab. It is asked by the whole command and the list's
-    /// arguments after it, with nothing of what a run is given.
+    /// then may be the test's file: a third column, after a second tab, which is its unit's only where every line names one.
+    /// It is asked by the whole command and the list's arguments after it, with nothing of what a run is given.
     /// </summary>
     [Fact]
     public async Task Each_line_of_its_list_is_a_test_or_its_unit_and_the_test()
@@ -26,7 +26,7 @@ public sealed class ConfiguredShardStrategyTests : IDisposable, IListsItsFixture
         var listing = await _strategy.ListAsync(Tests(answers), TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            [" adds, twice: [ adds, twice] ()", "units.py: [first][third] (of it)", "second: [second][second] ()"],
+            [" adds, twice: [ adds, twice] ()", "units.py: [first][third] ()", "second: [second][second] ()"],
             listing.Units.Select(unit => $"{unit.Name}: {string.Concat(unit.Tests.Select(test => $"[{test.Name}]"))} ({string.Join(' ', unit.Sources)})"));
         Assert.Equal("what its shard form's list prints for a test must be the name its report gives it", listing.MayBeGone);
 
@@ -39,25 +39,31 @@ public sealed class ConfiguredShardStrategyTests : IDisposable, IListsItsFixture
     /// <summary>
     /// Every file a unit's lines name is the unit's, each once, by its path from where the tests start however the list wrote
     /// it, and a test the graph places in one of them - by its path from the tree's root, which may begin above where the
-    /// tests start - is held by each such unit and no other. A unit whose lines name no file holds none, which is a doubt:
-    /// its leg runs whole. A form's unit keeps no one file of its own, so a shard of it is held to its tests as before.
+    /// tests start - is held by each such unit and no other; a file no line names, by none, which is a doubt: its leg runs
+    /// whole. A list that leaves any test's file unnamed gives no unit a file - that test may be of any, and its unit hold a
+    /// test of a file only another's lines name - so it holds none. A form's unit keeps no one file of its own, so a shard
+    /// of it is held to its tests as before.
     /// </summary>
     [Fact]
     public async Task A_line_may_name_its_tests_file_and_a_graph_test_is_held_by_the_units_of_its_file()
     {
         var whole = Path.Combine(_temp.Path, "tests", "whole.py");
         var listing = await _strategy.ListAsync(
-            Tests(Printing($"Cart\tadds\ttests/cart.py\nCart\tholds\ttests/cart_more.py\nCart\tremoves\ttests/cart.py\nOrder\tkeeps\ttests/order.py\nWhole\tw\t{whole}\nloose\n")),
+            Tests(Printing($"Cart\tadds\ttests/cart.py\nCart\tholds\ttests/cart_more.py\nCart\tremoves\ttests/cart.py\nOrder\tkeeps\ttests/order.py\nWhole\tw\t{whole}\n")),
             TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            [("Cart", "tests/cart.py tests/cart_more.py"), ("Order", "tests/order.py"), ("Whole", "tests/whole.py"), ("loose", string.Empty)],
+            [("Cart", "tests/cart.py tests/cart_more.py"), ("Order", "tests/order.py"), ("Whole", "tests/whole.py")],
             listing.Units.Select(unit => (unit.Name, string.Join(' ', unit.Sources))));
         Assert.All(listing.Units, unit => Assert.Null(unit.Source));
         Assert.Equal(["Cart"], _strategy.Holding(listing, "tests/cart_more.py").Select(unit => unit.Name));
         Assert.Equal(["Order"], _strategy.Holding(listing, "app/tests/order.py").Select(unit => unit.Name));
         Assert.Empty(_strategy.Holding(listing, "tests/other.py"));
-        Assert.Empty(_strategy.Holding(listing, "loose"));
+
+        var unnamed = await _strategy.ListAsync(Tests(Printing("Cart\tadds\ttests/cart.py\nOther\tholds\nOrder\tkeeps\ttests/order.py\n")), TestContext.Current.CancellationToken);
+
+        Assert.All(unnamed.Units, unit => Assert.Empty(unit.Sources));
+        Assert.Empty(_strategy.Holding(unnamed, "tests/cart.py"));
     }
 
     /// <summary>A list of no test is one: that its command chooses none is for whoever deals them to say.</summary>

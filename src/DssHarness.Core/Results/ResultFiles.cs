@@ -15,7 +15,9 @@ namespace DssHarness.Core.Results;
 /// can be asked to leave behind - a TRX (<c>dotnet test --logger trx</c>, Microsoft's TRX extension's <c>--report-trx</c>, xUnit v3's <c>--report-xunit-trx</c>), the JUnit XML
 /// family (ctest <c>--output-junit</c>, gtest <c>--gtest_output=xml</c>, Catch2, jest-junit, vitest), Dart's
 /// <c>--reporter json</c> stream, and a SARIF log (csc <c>-errorlog</c> in its 1.0 and 2.1 forms, gcc 13 and later
-/// <c>-fdiagnostics-format=sarif-file</c>, clang <c>-fdiagnostics-format=sarif</c>). A file a tool wrote as data is
+/// <c>-fdiagnostics-format=sarif-file</c>, clang <c>-fdiagnostics-format=sarif</c>); and, of the tests a run reported
+/// alone (<see cref="ReadTests"/>), Catch2's and doctest's own XML, Boost.Test's XML report, and the JSON of jest, vitest,
+/// Playwright and Mocha. A file a tool wrote as data is
 /// gathered ahead of the phase's log, for what a file holds is typed already, and the log is read beside it for what it
 /// lacks (<see cref="PhaseDigest"/>); what a JUnit case's own test printed - its failure's body, its <c>system-out</c> and
 /// <c>system-err</c> - is read by the phase's parsers, a stack by its runtime's own form (<see cref="JUnitFailures"/>).
@@ -61,8 +63,9 @@ public static partial class ResultFiles
     /// <summary>
     /// Reads every test the report <paramref name="open"/> opens names - passed, red, skipped or disabled alike - by the
     /// report's own shape: a TRX, whose definitions say the class and the method each of its results is of; a JUnit
-    /// report; Catch2's own XML; or JSON, jest's and vitest's, Playwright's, or Dart's stream. Each is told as it is read, so
-    /// a file a crash cut short gives what stands before the break.
+    /// report; Catch2's own XML, doctest's own XML or Boost.Test's XML report; or JSON, jest's and vitest's, Playwright's,
+    /// Mocha's, or Dart's stream. Each is told as it is read, so a file a crash cut short gives what stands before the
+    /// break.
     /// </summary>
     /// <param name="open">Opens the file; opened again where it is JSON, or is no XML that reads.</param>
     /// <param name="each">Told each test, once for each result it has.</param>
@@ -241,6 +244,8 @@ public static partial class ResultFiles
     /// How a JUnit case is named: whole, and split at its class. A case whose class is its own name - CTest names each test
     /// so, a name that holds a dot as much as one that does not - is named once, with no class: the report's reader keeps
     /// the case's id as an arm declares it (<c>classname.name</c>), and the test is named as the person who wrote it does.
+    /// Where the case names its class itself (<see cref="JUnitCase.Owner"/>), its id is split where that class ends, so a
+    /// name with a dot of its own - a Pest test's description - keeps it; else at its last dot.
     /// </summary>
     private static (string Named, string Name, string? Class) Named(JUnitCase @case)
     {
@@ -250,6 +255,11 @@ public static partial class ResultFiles
         if (half > 0 && id.Length % 2 == 1 && id[half] == '.' && id.AsSpan(0, half).SequenceEqual(id.AsSpan(half + 1)))
         {
             return (id[..half], id[..half], null);
+        }
+
+        if (@case.Owner?.Replace('\\', '.') is { Length: > 0 } owner && id.Length > owner.Length + 1 && id.StartsWith(owner, StringComparison.Ordinal) && id[owner.Length] == '.')
+        {
+            return (id, id[(owner.Length + 1)..], owner);
         }
 
         var split = id.LastIndexOf('.');

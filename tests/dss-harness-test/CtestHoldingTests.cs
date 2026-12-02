@@ -54,6 +54,46 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     }
 
     /// <summary>
+    /// A listing only to deal the tests to shards starts ctest alone - its version, and its description of the entries - and
+    /// nothing of any entry's program, which only the selection reads: it names no program, so the selection, were it asked,
+    /// would answer no entry - a doubt, never a wrong pass.
+    /// </summary>
+    [Fact]
+    public async Task A_listing_to_deal_the_tests_starts_nothing_of_an_entrys()
+    {
+        var asked = new List<TestCommand>();
+        var listing = await _strategy.ListAsync(
+            Tests(ShardFixtures.Text("ctest", "programs-show-only.json"), asked) with { ForSelection = false },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["4.3.2"], listing.About);
+        Assert.Empty(listing.Programs);
+        Assert.Equal(["--version", $"--test-dir build {CtestEntries.ShowOnly}"], asked.Select(command => string.Join(' ', command.Arguments)));
+        Assert.Equal(11, listing.Units.Count);
+        Assert.Empty(_strategy.Holding(listing, Doctest("adds")));
+    }
+
+    /// <summary>
+    /// An entry whose program's listing fails however it does - here the file it writes cannot be written - is one whose
+    /// program no strategy can say, as any other unknown entry is: the listing still lists every entry, and names it.
+    /// </summary>
+    [Fact]
+    public async Task An_entry_whose_listing_fails_in_any_way_is_unknown()
+    {
+        var listing = await _strategy.ListAsync(
+            Tests(ShardFixtures.Text("ctest", "programs-show-only.json"), [], fails: "--test-case=fails"),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [
+                "4.3.2", $"{CtestShards.Unknown}doc", $"{CtestShards.Unknown}doc_no_run", $"{CtestShards.Unknown}plain", $"{CtestShards.Unknown}script",
+                $"{CtestShards.Unknown}fails", $"{CtestShards.Unknown}python",
+            ],
+            listing.About);
+        Assert.Equal(["doc_one", "doc_none", "from_a_directory", "disabled", "will_fail"], Entries(listing.Programs.Keys));
+    }
+
+    /// <summary>
     /// Where every entry's program is known, an entry holds a test where its program's own strategy says what it listed
     /// holds it - doctest's, by the test's name - and a test no program lists is held by none, which is a doubt. The entry
     /// is the capture's <c>doc</c>, given an option of doctest's own that chooses nothing (<c>--no-colors</c>), so its
@@ -106,10 +146,11 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     }
 
     /// <summary>
-    /// ctest's leg, answering ctest as 4.3.2 did and the entries' doctest program as it listed itself, its listing written where
-    /// it is asked to; every other command is no question it was measured to answer.
+    /// ctest's leg listed for the selection, answering ctest as 4.3.2 did and the entries' doctest program as it listed itself,
+    /// its listing written where it is asked to - but where its arguments hold <paramref name="fails"/>, which fails as a file
+    /// that cannot be written does; every other command is no question it was measured to answer.
     /// </summary>
-    private SplitTests Tests(string described, List<TestCommand> asked)
+    private SplitTests Tests(string described, List<TestCommand> asked, string? fails = null)
         => Shards.Tests(
             _temp.Path,
             Ctest.Program,
@@ -126,8 +167,14 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
                 }
 
                 Assert.Equal("doc_units.exe", Path.GetFileName(command.Program));
+
+                if (fails is not null && command.Arguments.Contains(fails))
+                {
+                    throw new IOException("The process cannot access the file because it is being used by another process.");
+                }
+
                 File.WriteAllText(command.Arguments.Single(argument => argument.StartsWith("--out=", StringComparison.Ordinal))["--out=".Length..], ShardFixtures.Text("ctest", "doc-list.xml"));
 
                 return new ShardAnswer(0, string.Empty, string.Empty);
-            }));
+            })) with { ForSelection = true };
 }

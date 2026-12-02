@@ -137,12 +137,15 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
         }
 
         // A unit's files are each that a line of it names, once; its one Source is left to the runners whose unit is a file,
-        // so a form's units are held to their tests as before, and its files say only which unit holds a test (Holding).
+        // so a form's units are held to their tests as before, and its files say only which unit holds a test (Holding). A
+        // line that names no file leaves its test's file unknown, which may be any unit's: then no unit is given one.
+        var placed = listed.TrueForAll(test => test.Source is not null);
+
         return new TestListing([.. listed
             .GroupBy(test => test.Unit, StringComparer.Ordinal)
             .Select(unit => new TestUnit(unit.Key, [.. unit.Select(test => new ListedTest(test.Test, test.Test))])
             {
-                Sources = [.. unit.Select(test => test.Source).OfType<string>().Distinct(StringComparer.Ordinal)],
+                Sources = placed ? [.. unit.Select(test => test.Source!).Distinct(StringComparer.Ordinal)] : [],
             })])
         {
             MayBeGone = $"what its {Key} form's list prints for a test must be the name its report gives it",
@@ -206,7 +209,8 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
     /// <inheritdoc/>
     /// <remarks>
     /// By the file a test is in, which the graph and the form's list both know: the units any of whose lines name the test's
-    /// file. A form whose list names no file holds no test, a doubt the selection runs the whole leg for, never a wrong pass.
+    /// file. A form whose list leaves any test's file unnamed holds no test - that test may be of any file, and its unit
+    /// hold a test of a file only others' lines name - a doubt the selection runs the whole leg for, never a wrong pass.
     /// </remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
     {

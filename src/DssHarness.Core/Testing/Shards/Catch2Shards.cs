@@ -37,7 +37,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// <c>--shard-index</c>, is never used: nothing would say which tests each shard is to run.
 /// </para>
 /// </remarks>
-public sealed class Catch2Shards : ITestShardStrategy
+public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions
 {
     /// <summary>What a run's report is called.</summary>
     public const string ReportName = "catch2-shard.xml";
@@ -123,8 +123,12 @@ public sealed class Catch2Shards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        return OwnProgram.Takes(tests, argument => argument.Contains(ReporterOut, StringComparison.Ordinal) || OwnOptions.Contains(argument.Split('=', ':')[0]));
+        return OwnProgram.Takes(tests, this);
     }
+
+    /// <inheritdoc/>
+    bool IOwnOptions.IsOwn(string argument)
+        => argument.Contains(ReporterOut, StringComparison.Ordinal) || OwnOptions.Contains(argument.Split('=', ':')[0]);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

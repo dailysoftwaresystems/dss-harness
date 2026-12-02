@@ -1,4 +1,7 @@
 using System.Text.RegularExpressions;
+using DssHarness.Core.Codebase;
+using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.Codebase.Languages.Scanning;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
@@ -7,28 +10,35 @@ using DssHarness.Core.Text;
 namespace DssHarness.Core.Testing.Shards;
 
 /// <summary>
-/// Cypress's tests in shards, each spec file a unit: the files are found by their names as Cypress's configuration's
-/// <c>specPattern</c> says (its default where no configuration names one), given one run a file through <c>--spec</c>, and read
-/// back from the JSON of its Mocha reporter. <b>Nothing of this was measured: Cypress is not downloaded</b>, and every fact
-/// here rests on Cypress's official documentation alone. Where its report names no file, a shard is red and says so, never a
-/// wrong pass.
+/// Cypress's tests in shards, from its official documentation alone - <b>nothing of this was measured: Cypress is not
+/// downloaded</b>: each spec file a unit, found by its name as the configuration's <c>e2e</c> testing type's
+/// <c>specPattern</c> says (its default where that names none), given one run a file through <c>--spec</c>, and read back
+/// from the JUnit report of the <c>junit</c> reporter Cypress bundles.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Documented, not measured. <c>cypress run</c> takes <c>--spec</c> as a comma-separated list of spec files, each of which must
-/// also match the configuration's <c>specPattern</c> to run; the default is <c>cypress/e2e/**/*.cy.{js,jsx,ts,tsx}</c>. Cypress
-/// has no way to list its specs without running them, so they are found here by name: from the pattern where the configuration
-/// file writes it as a literal, a string or an array of strings, and from the default where there is no configuration file. A
-/// configuration that computes its pattern refuses the leg, naming why. The documentation does not say that its reports name a
-/// test's file, so each unit is given a run of its own - every test a run's report names is of the one spec it was given - and
-/// the report is the JSON of Mocha's reporter (<c>--reporter json</c>), which the harness reads where it names each test's file
-/// and holds red where it names none.
+/// Documented, not measured. <c>cypress run</c> runs the end-to-end testing type unless told <c>--component</c>, which is
+/// refused here, and takes <c>--spec</c> as a comma-separated list of spec files, each of which must also match the type's
+/// <c>specPattern</c> to run; the default is <c>cypress/e2e/**/*.cy.{js,jsx,ts,tsx}</c>, and a run reads its project from a
+/// configuration file, <c>cypress.config.js</c>, <c>.mjs</c>, <c>.cjs</c> or <c>.ts</c>, without which it runs none. Cypress
+/// has no way to list its specs without running them, so they are found here by name: from the <c>specPattern</c> and the
+/// <c>excludeSpecPattern</c> the configuration's <c>e2e</c> block writes as a literal - a string or an array of strings - and
+/// from the default where that block writes no <c>specPattern</c>; never from its component block, nor from a comment. Its
+/// file is read by JavaScript's and TypeScript's rules (<see cref="JsLexer"/>): the <c>e2e</c> key of the object a
+/// configuration exports or gives to <c>defineConfig</c>. A configuration that computes either - a name, a call, a template
+/// with a hole, a spread into the block - refuses the leg, naming why, as does a pattern that holds what is read here as
+/// nothing but itself and Cypress's patterns read otherwise (<c>[ ] ( ) !</c>).
+/// </para>
+/// <para>
+/// The documentation shows the <c>junit</c> reporter given its file by <c>--reporter-options mochaFile=</c>, and a JUnit
+/// report names each test, not its file: each unit is given a run of its own, whose report is of the one spec it was given
+/// (<see cref="ShardRun.Source"/>).
 /// </para>
 /// </remarks>
 public sealed class CypressShards : ITestShardStrategy
 {
-    /// <summary>What a run's report is called where the leg's command names none of its own.</summary>
-    public const string ReportName = "cypress.json";
+    /// <summary>What a run's report is called.</summary>
+    public const string ReportName = "cypress.xml";
 
     private const string Program = "cypress";
 
@@ -36,19 +46,44 @@ public sealed class CypressShards : ITestShardStrategy
 
     private const string Spec = "--spec";
 
-    /// <summary>The default pattern of the documented configuration.</summary>
+    private const string SpecPattern = "specPattern";
+
+    private const string ExcludeSpecPattern = "excludeSpecPattern";
+
+    /// <summary>The default pattern of the documented end-to-end testing type.</summary>
     private const string DefaultPattern = "cypress/e2e/**/*.cy.{js,jsx,ts,tsx}";
+
+    /// <summary>What a pattern holds that Cypress reads as more than itself, and is read here as nothing but itself.</summary>
+    private const string Unread = "[]()!";
 
     private static readonly string[] Modules = ["node_modules/cypress/bin/cypress"];
 
     /// <summary>The configuration files Cypress reads, in the order it reads them.</summary>
     private static readonly string[] Configurations = ["cypress.config.js", "cypress.config.mjs", "cypress.config.cjs", "cypress.config.ts"];
 
+    /// <summary>Each option by its whole name, of the letters its documentation gives some.</summary>
+    private static readonly Dictionary<string, string> Whole = new(StringComparer.Ordinal)
+    {
+        ["-b"] = "--browser",
+        ["-c"] = "--config",
+        ["-C"] = "--config-file",
+        ["-e"] = "--env",
+        ["-k"] = "--key",
+        ["-p"] = "--port",
+        ["-P"] = "--project",
+        ["-q"] = "--quiet",
+        ["-r"] = "--reporter",
+        ["-o"] = "--reporter-options",
+        ["-s"] = Spec,
+        ["-t"] = "--tag",
+    };
+
     private static readonly RunnerOptions Options = new()
     {
         Valued = RunnerOptions.Set("--config --config-file --browser --spec --reporter --reporter-options --tag --key --ci-build-id --group --env --port --host --project"),
-        Flags = RunnerOptions.Set("--headed --no-exit --dev --headless --record --parallel --quiet"),
+        Flags = RunnerOptions.Set("--headed --no-exit --dev --headless --record --parallel --quiet --e2e --component"),
         Lists = RunnerOptions.Set("--env"),
+        Named = option => Whole.GetValueOrDefault(option, option),
     };
 
     private static readonly Dictionary<string, string> Refused = new(StringComparer.Ordinal)
@@ -56,6 +91,8 @@ public sealed class CypressShards : ITestShardStrategy
         [Spec] = "with which it chooses its spec files again in each shard",
         ["--config"] = "with which it changes the pattern its spec files are found by, and the files are found here from the configuration's",
         ["--config-file"] = "with which it names another configuration, whose pattern the files are found here without",
+        ["--project"] = "with which it reads its project, and finds its spec files, in another directory than its tests start in: start them there",
+        ["--component"] = "with which it runs its component specs, and only its end-to-end specs are found here",
         ["--parallel"] = "with which Cypress's service splits the spec files itself",
         ["--record"] = "with which it sends its run to Cypress's service",
         ["--group"] = "with which Cypress's service splits the spec files itself",
@@ -64,11 +101,6 @@ public sealed class CypressShards : ITestShardStrategy
         ["--reporter-options"] = "with which it names what its reporter writes, and each shard names its own",
         ["--headed"] = "with which it opens a browser window, and a leg's tests are run where no one watches",
     };
-
-    private static readonly Regex Literal = LinearRegex.Compile(
-        @"\b(?<key>specPattern|excludeSpecPattern)\s*:\s*(?:'(?<one>[^'\r\n]*)'|""(?<two>[^""\r\n]*)""|\[(?<many>[^\]]*)\])");
-
-    private static readonly Regex Quoted = LinearRegex.Compile(@"'(?<one>[^'\r\n]*)'|""(?<two>[^""\r\n]*)""");
 
     /// <inheritdoc/>
     public string Runner => "Cypress";
@@ -100,9 +132,7 @@ public sealed class CypressShards : ITestShardStrategy
                 null => $"its args give cypress no command, and it runs its specs given '{Run}' alone",
                 var first => $"its args have cypress run '{first}', and not its specs alone: give '{Run}'",
             })
-            ?? (Configuration(tests) is { } file && Literals(tests.Files.ReadAllText(Path.Combine(tests.Start, file)), "specPattern") is not { Count: > 0 }
-                ? $"'{file}' writes its specPattern in a way that cannot be read as text, and the spec files are found by it: write the pattern as a string or an array of strings"
-                : null);
+            ?? PatternsOf(tests).Unread;
     }
 
     /// <inheritdoc/>
@@ -110,9 +140,13 @@ public sealed class CypressShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var text = Configuration(tests) is { } file ? tests.Files.ReadAllText(Path.Combine(tests.Start, file)) : null;
-        IReadOnlyList<string> patterns = text is null ? [DefaultPattern] : Literals(text, "specPattern");
-        IReadOnlyList<string> leftOut = text is null ? [] : Literals(text, "excludeSpecPattern");
+        var (patterns, leftOut, unread) = PatternsOf(tests);
+
+        if (unread is not null)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"Cypress's spec files could not be found: {unread}. No test was run.");
+        }
+
         var pattern = patterns.Select(one => LinearRegex.Compile(Glob.Of(one))).ToList();
         var exclude = leftOut.Select(one => LinearRegex.Compile(Glob.Of(one))).ToList();
         var files = tests.Files.EnumerateFiles(tests.Start, recursive: true)
@@ -132,7 +166,7 @@ public sealed class CypressShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(next);
         ArgumentOutOfRangeException.ThrowIfZero(units.Count);
 
-        // One run a unit: a run's report is of the one spec it was given, whatever it names of files.
+        // One run a unit: a run's report is of the one spec it was given, which its JUnit report does not name.
         return
         [
             .. units.Select(unit =>
@@ -147,8 +181,9 @@ public sealed class CypressShards : ITestShardStrategy
                 // spec is given by its option.
                 return run with
                 {
-                    Command = start.Giving(run.Command, [.. words.Targets, .. words.With([Spec, unit.Given!, "--reporter", "json", "--reporter-options", $"output={report}"], [])]),
+                    Command = start.Giving(run.Command, [.. words.Targets, .. words.With([Spec, unit.Given!, "--reporter", "junit", "--reporter-options", $"mochaFile={report}"], [])]),
                     Report = ShardReports.At(tests, report, tests.Start),
+                    Source = unit.Given,
                 };
             }),
         ];
@@ -183,25 +218,168 @@ public sealed class CypressShards : ITestShardStrategy
 
     private static RunnerStart? StartOf(SplitTests tests, TestCommand command) => RunnerStart.OfNode(tests, command, Program, Modules);
 
-    /// <summary>The configuration file Cypress reads below where the tests start, the first of its names there.</summary>
+    /// <summary>
+    /// The patterns the spec files are found by, and those that leave some out, as the configuration Cypress reads below where
+    /// the tests start says; or why they cannot be known, to end a sentence that names the leg's tests.
+    /// </summary>
     /// <param name="tests">The leg's tests.</param>
-    private static string? Configuration(SplitTests tests) => Configurations.FirstOrDefault(name => tests.Files.FileExists(Path.Combine(tests.Start, name)));
+    private static (IReadOnlyList<string> Patterns, IReadOnlyList<string> LeftOut, string? Unread) PatternsOf(SplitTests tests)
+    {
+        if (Configurations.FirstOrDefault(name => tests.Files.FileExists(Path.Combine(tests.Start, name))) is not { } file)
+        {
+            return ([], [], $"no configuration file of Cypress's ({string.Join(", ", Configurations)}) is where its tests start, and Cypress runs none without one");
+        }
 
-    /// <summary>The literals a configuration writes for <paramref name="key"/>: a string, or each string of an array of them.</summary>
-    /// <param name="text">The configuration's text.</param>
-    /// <param name="key">The key.</param>
-    private static IReadOnlyList<string> Literals(string text, string key)
-        =>
-        [
-            .. Literal.Matches(text).Where(match => match.Groups["key"].Value == key).SelectMany(match => match.Groups["many"].Value is { Length: > 0 } many
-                ? Quoted.Matches(many).Select(inner => inner.Groups["one"].Value is { Length: > 0 } one ? one : inner.Groups["two"].Value)
-                : [match.Groups["one"].Value is { Length: > 0 } one ? one : match.Groups["two"].Value]),
-        ];
+        using var text = CodeText.Of(tests.Files.ReadAllText(Path.Combine(tests.Start, file)));
+        var read = E2e.Read(JsLexer.Scan(text, markup: false).Scan);
+
+        if (read.Unread is { } why)
+        {
+            return ([], [], $"'{file}' {why}, and the spec files are found by it: write it as a string or an array of strings in its e2e block");
+        }
+
+        IReadOnlyList<string> patterns = read.Patterns ?? [DefaultPattern];
+        IReadOnlyList<string> leftOut = read.LeftOut ?? [];
+
+        return patterns.Concat(leftOut).FirstOrDefault(pattern => pattern.AsSpan().IndexOfAny(Unread) >= 0) is { } unread
+            ? ([], [], $"'{file}' writes the pattern '{unread}', whose {string.Join(", ", Unread.Where(character => unread.Contains(character, StringComparison.Ordinal)).Select(character => $"'{character}'"))} Cypress reads as more than a character, and the spec files are found here by '*', '**', '?' and '{{a,b}}' alone: write it with those")
+            : (patterns, leftOut, null);
+    }
+
+    /// <summary>What a configuration's <c>e2e</c> block writes of the patterns its spec files are found by.</summary>
+    private static class E2e
+    {
+        /// <summary>
+        /// Reads the <c>e2e</c> key of the object a configuration exports or gives a call - one whose brace follows a
+        /// <c>(</c>, a <c>=</c> or <c>default</c> - and of it the patterns: each <see langword="null"/> where the block writes no
+        /// such key, and why they cannot be read where it computes the block or either of them.
+        /// </summary>
+        /// <param name="scan">The configuration's tokens.</param>
+        public static (IReadOnlyList<string>? Patterns, IReadOnlyList<string>? LeftOut, string? Unread) Read(ScannedText scan)
+        {
+            var opened = new Stack<int>();
+            var found = new List<int>();
+
+            for (var at = 0; at < scan.Count; at++)
+            {
+                if (scan.Opens(at))
+                {
+                    opened.Push(at);
+                }
+                else if ((scan.Is(at, "}") || scan.Is(at, ")") || scan.Is(at, "]")) && opened.Count > 0)
+                {
+                    opened.Pop();
+                }
+                else if (Key(scan, at) == "e2e" && opened.TryPeek(out var open) && scan.Is(open, "{") && Exported(scan, open))
+                {
+                    found.Add(at);
+                }
+            }
+
+            return found switch
+            {
+                [] => (null, null, null),
+                [var key] => scan.Is(key + 2, "{")
+                    ? Block(scan, key + 2)
+                    : (null, null, "computes its e2e block, where its spec files' pattern is"),
+                _ => (null, null, "writes its e2e block more than once"),
+            };
+        }
+
+        /// <summary>Whether the object whose brace is at <paramref name="open"/> is one a configuration exports or gives a call.</summary>
+        private static bool Exported(ScannedText scan, int open)
+            => scan.Previous(open) is var before and >= 0 && (scan.Is(before, "(") || scan.Is(before, "=") || scan.Is(before, "default"));
+
+        /// <summary>The name of the key at <paramref name="at"/>, written as a name or a plain string and followed by <c>:</c>; null where it is none.</summary>
+        private static string? Key(ScannedText scan, int at)
+            => scan.Is(at + 1, ":") && (scan.IsName(at) ? scan.Text(at) : scan.Value(at)) is { } name ? name : null;
+
+        /// <summary>The patterns of the block whose brace is at <paramref name="open"/>.</summary>
+        private static (IReadOnlyList<string>? Patterns, IReadOnlyList<string>? LeftOut, string? Unread) Block(ScannedText scan, int open)
+        {
+            var close = Math.Min(scan.Past(open) - 1, scan.Count);
+            IReadOnlyList<string>? patterns = null, leftOut = null;
+
+            for (var at = open + 1; at < close; at = Next(scan, at, close) + 1)
+            {
+                if (scan.Is(at, "..."))
+                {
+                    return (null, null, "spreads another object into its e2e block, which may give its spec files' pattern");
+                }
+
+                var key = Key(scan, at) ?? (scan.IsName(at) ? scan.Text(at) : null);
+
+                if (key is not (SpecPattern or ExcludeSpecPattern))
+                {
+                    continue;
+                }
+
+                if (!scan.Is(at + 1, ":") || Strings(scan, at + 2, Next(scan, at, close)) is not { } values)
+                {
+                    return (null, null, $"computes its {key}");
+                }
+
+                if (key == SpecPattern)
+                {
+                    patterns = values;
+                }
+                else
+                {
+                    leftOut = values;
+                }
+            }
+
+            return (patterns, leftOut, null);
+        }
+
+        /// <summary>Where the entry of the block that begins at <paramref name="at"/> ends: its <c>,</c>, or the block's end.</summary>
+        private static int Next(ScannedText scan, int at, int close)
+        {
+            while (at < close && !scan.Is(at, ","))
+            {
+                at = scan.Opens(at) ? scan.Past(at) : at + 1;
+            }
+
+            return at;
+        }
+
+        /// <summary>
+        /// The strings of the value from <paramref name="at"/> to <paramref name="end"/>: one plain string, or an array of
+        /// them; null where it is anything else.
+        /// </summary>
+        private static IReadOnlyList<string>? Strings(ScannedText scan, int at, int end)
+        {
+            if (end == at + 1)
+            {
+                return scan.Value(at) is { } one ? [one] : null;
+            }
+
+            if (!scan.Is(at, "[") || scan.Past(at) != end)
+            {
+                return null;
+            }
+
+            var values = new List<string>();
+
+            for (var item = at + 1; item < end - 1; item += 2)
+            {
+                if (scan.Value(item) is not { } value || !(scan.Is(item + 1, ",") || item + 1 == end - 1))
+                {
+                    return null;
+                }
+
+                values.Add(value);
+            }
+
+            return values;
+        }
+    }
 
     /// <summary>
     /// A pattern as Cypress's documentation writes one, as the regular expression that reads the same paths: <c>**</c> any
     /// depth of directories, <c>*</c> within a name, <c>?</c> one character of a name, <c>{a,b}</c> one of the two, and every
-    /// other character itself. Documented shapes alone; nothing here was measured.
+    /// other character itself - one Cypress reads otherwise is refused first (<see cref="PatternsOf"/>). Documented shapes
+    /// alone; nothing here was measured.
     /// </summary>
     private static class Glob
     {

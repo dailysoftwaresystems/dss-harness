@@ -25,8 +25,9 @@ public static partial class ResultFiles
 
     /// <summary>
     /// The JSON reports of each test, told apart by what they begin with or hold: Dart's stream, whose first event says
-    /// its protocol; Playwright's, which begins with its configuration; and jest's, which vitest writes too, a source file
-    /// held at a time.
+    /// its protocol; Playwright's, which begins with its configuration; Mocha's, whose tests and pending ones are lists of
+    /// their own; and jest's, which vitest and the reporter given <c>node --test</c> write too, a source file held at a
+    /// time.
     /// </summary>
     private static string? JsonTests(TextReader text, Func<Stream> open, Action<ReportedTest> each)
     {

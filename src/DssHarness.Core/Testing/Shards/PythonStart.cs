@@ -22,7 +22,9 @@ internal static class PythonStart
     /// <summary>
     /// How <paramref name="command"/> starts the module <paramref name="module"/>: Python's program, its own options up to and
     /// including <c>-m module</c>, and the module's arguments; null where its program is another, where no <c>-m</c> names the
-    /// module, or where an argument before it no set names (nothing says whether what follows is the module's).
+    /// module, or where anything before it is no option of those Python is known by here to take and go on to the module with:
+    /// a script, whose arguments <c>-m</c> would be, or an option that runs something else or stops - <c>-c</c>, <c>-V</c>,
+    /// <c>-h</c>, <c>-i</c> - or one nothing says takes what follows it.
     /// </summary>
     /// <param name="command">The command.</param>
     /// <param name="module">The module: <c>pytest</c>, <c>unittest</c>.</param>
@@ -42,7 +44,8 @@ internal static class PythonStart
         var before = command.Arguments.ToList().FindIndex(argument => argument == "-m");
 
         return before >= 0 && command.Arguments.ElementAtOrDefault(before + 1) == module
-            && Options.Read([.. command.Arguments.Take(before)]) is { Unclear: null, Ended: false }
+            && Options.Read([.. command.Arguments.Take(before)]) is { Unclear: null, Ended: false, Targets.Count: 0 } read
+            && read.Options.All(option => Options.Flags.Contains(option.Name) || Options.Valued.Contains(option.Name))
             ? new RunnerStart { Program = command.Program, Before = [.. command.Arguments.Take(before + 2)], Own = [.. command.Arguments.Skip(before + 2)] }
             : null;
     }

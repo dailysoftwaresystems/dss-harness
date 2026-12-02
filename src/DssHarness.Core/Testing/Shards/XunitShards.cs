@@ -21,7 +21,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// or refused, so everything it is given is in the file. 4.0.2 says <c>-trx</c> goes with the next major version and takes
 /// <c>-result-trx</c>, which 3.2.2 does not know. It exits 0 where it ran no test, which is caught by what it reported.
 /// </remarks>
-public sealed class XunitShards : ITestShardStrategy
+public sealed class XunitShards : ITestShardStrategy, IOwnOptions
 {
     /// <summary>What a run's report is called where the leg's command names none of its own.</summary>
     public const string ReportName = "xunit.trx";
@@ -62,8 +62,11 @@ public sealed class XunitShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        return Says(tests, [.. OwnOptions, .. PlatformOptions]);
+        return OwnProgram.Takes(tests, this);
     }
+
+    /// <inheritdoc/>
+    bool IOwnOptions.IsOwn(string argument) => DotnetOptions.Is(argument, OwnOptions) || DotnetOptions.Is(argument, PlatformOptions);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -164,9 +167,7 @@ public sealed class XunitShards : ITestShardStrategy
     public IEnumerable<string> ListedAs(ReportedTest test) => DotnetOptions.ListedAs(test);
 
     /// <summary>Whether it reads the platform's command line, as an option only it adds there says.</summary>
-    private static bool OnPlatform(SplitTests tests) => Says(tests, PlatformOptions);
-
-    private static bool Says(SplitTests tests, IReadOnlyList<string> options) => OwnProgram.Takes(tests, argument => DotnetOptions.Is(argument, options));
+    private static bool OnPlatform(SplitTests tests) => OwnProgram.Given(tests, argument => DotnetOptions.Is(argument, PlatformOptions));
 
     /// <summary>What starts the executable before its own arguments - the assembly, where it is started through <c>dotnet</c> - and those.</summary>
     private static (IReadOnlyList<string> Before, IReadOnlyList<string> Own) Parts(TestCommand command)

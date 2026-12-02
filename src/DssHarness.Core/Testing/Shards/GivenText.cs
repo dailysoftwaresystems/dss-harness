@@ -42,7 +42,20 @@ internal static class GivenText
     {
         ArgumentNullException.ThrowIfNull(argument);
 
-        return argument.Length + 11 + (3 * argument.Count(character => EscapedForAShell.Contains(character, StringComparison.Ordinal)));
+        return LengthWithin(argument) + 11;
+    }
+
+    /// <summary>
+    /// How much of a line <paramref name="part"/> takes where it is part of an argument - one test of several a filter joins -
+    /// as a shell may be given it: each character npm escapes for cmd.exe three more (<see cref="LengthOf"/>, which adds an
+    /// argument's own blank and quotes to it).
+    /// </summary>
+    /// <param name="part">The part, with what joins it to the next.</param>
+    public static int LengthWithin(string part)
+    {
+        ArgumentNullException.ThrowIfNull(part);
+
+        return part.Length + (3 * part.Count(character => EscapedForAShell.Contains(character, StringComparison.Ordinal)));
     }
 
     /// <summary><paramref name="units"/> in parts that each must be whole in one run: those that run together, and every other alone.</summary>

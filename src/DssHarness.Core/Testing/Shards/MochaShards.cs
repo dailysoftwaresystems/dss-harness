@@ -109,6 +109,10 @@ public sealed class MochaShards : ITestShardStrategy
     public string Runner => "mocha";
 
     /// <inheritdoc/>
+    /// <remarks>mocha has one reporter, the <c>json</c> one a shard's report is written by: its console holds no summary.</remarks>
+    public bool PrintsItsSummary => false;
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -178,7 +182,7 @@ public sealed class MochaShards : ITestShardStrategy
             unit => unit.Tests[0].Given,
             GivenText.RoomOf(tests.Command, StartOf(tests, tests.Command)!.ByShell),
             titles => Reported(tests, next(), titles),
-            title => Regex.Escape(title).Length + 1);
+            title => GivenText.LengthWithin($"{Regex.Escape(title)}|"));
     }
 
     /// <inheritdoc/>

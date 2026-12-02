@@ -24,6 +24,11 @@ public sealed class GivenTextTests
         Assert.Equal(GivenText.LengthOf("abcd"), GivenText.LengthOf("ab") + 2);
         Assert.InRange(GivenText.LengthOf(string.Empty), 3, 20);
         Assert.Equal(GivenText.LengthOf("abc") + (" !%^&()<>|\"".Length * 3), GivenText.LengthOf("abc !%^&()<>|\"") - " !%^&()<>|\"".Length);
+
+        // A part of an argument - a name among those one filter joins - takes its shell's escapes and nothing around it.
+        Assert.Equal(3, GivenText.LengthWithin("abc"));
+        Assert.Equal(" !%^&()<>|\"".Length * 4, GivenText.LengthWithin(" !%^&()<>|\""));
+        Assert.Equal(GivenText.LengthWithin("a b") + GivenText.LengthOf(string.Empty), GivenText.LengthOf("a b"));
     }
 
     /// <summary>The units that must run together are one part, where the first of them stood, and every other is one alone.</summary>

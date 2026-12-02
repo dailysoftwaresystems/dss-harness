@@ -816,6 +816,12 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
                 shard.Ran[at] = process with { Phase = phase, NoneRan = true };
             }
+            else if (problem is null && named && !leg.Strategy.PrintsItsSummary && phase.Witnessed == false)
+            {
+                // What the pattern would be matched on went to the run's report, which was read whole: that report, every
+                // test it was dealt in it, stands for what its console would have said.
+                shard.Ran[at] = process with { Phase = phase with { Witnessed = null } };
+            }
 
             problem ??= leg.Strategy.Otherwise(leg.Tests, listing, run);
             unread ??= problem is null ? null : $"of {leg.Phase}.{Path.GetFileName(run.Results)}, {problem}";

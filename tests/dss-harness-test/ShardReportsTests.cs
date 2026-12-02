@@ -104,6 +104,28 @@ public sealed class ShardReportsTests : IDisposable
     }
 
     /// <summary>
+    /// A test of a run given one file alone, whose report names no test's file, is of that file, named as the leg's are; a
+    /// test its report names a file of keeps its own.
+    /// </summary>
+    [Fact]
+    public void ATestOfARunGivenOneFile_IsOfThatFile_WhereItsReportNamesNone()
+    {
+        var named = new List<string?>();
+
+        _temp.WriteFile(
+            "results/cypress.xml",
+            """<testsuites><testsuite name="Root Suite"><testcase name="adds" classname="adds"/><testcase name="placed" file="src/other.cy.js"/></testsuite></testsuites>""");
+
+        Assert.Null(ShardReports.Read(
+            _harness.FileSystem,
+            Run() with { Source = "./cypress/e2e/a.cy.js" },
+            "*.xml",
+            new SourceFiles(_harness.FileSystem, _temp.Path),
+            test => named.Add(test.Source)));
+        Assert.Equal(["cypress/e2e/a.cy.js", "src/other.cy.js"], named);
+    }
+
+    /// <summary>
     /// A report is each shard's own only under the results directory, from where the tests start or where its runner reads
     /// a relative path; where it is, is said whole.
     /// </summary>

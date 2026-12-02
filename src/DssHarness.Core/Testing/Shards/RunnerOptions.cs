@@ -31,6 +31,12 @@ internal sealed record RunnerOptions
     /// <summary>Whether an option takes the argument after it even where that looks like an option.</summary>
     public bool TakesOptions { get; init; }
 
+    /// <summary>
+    /// Whether its options end at the first argument that is none, as a program's own do before what it runs: that one and
+    /// every argument after it is what it is told to test, an option's spelling among them.
+    /// </summary>
+    public bool EndsAtTarget { get; init; }
+
     /// <summary>How an option is named, of every way the runner reads it spelled.</summary>
     public Func<string, string> Named { get; init; } = option => option;
 
@@ -96,6 +102,11 @@ internal sealed record RunnerOptions
 
             if (!IsOption(argument))
             {
+                if (EndsAtTarget)
+                {
+                    return new RunnerWords(options, [.. targets, .. arguments.Skip(at)], unclear);
+                }
+
                 targets.Add(argument);
                 continue;
             }
@@ -127,7 +138,8 @@ internal sealed record RunnerOptions
             }
             else
             {
-                var together = Short(argument);
+                // An option the runner spells with several letters after one dash is that option, never letters read apart.
+                var together = Flags.Contains(name) ? null : Short(argument);
                 var known = together is not null || Flags.Contains(name) || name.StartsWith("--no-", StringComparison.Ordinal);
 
                 options.AddRange(together ?? [new RunnerWord([argument], name, [])]);

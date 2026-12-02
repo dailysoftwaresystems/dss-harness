@@ -12101,13 +12101,15 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   or cleaned up, a dependency, a `RESOURCE_LOCK`, `RESOURCE_GROUPS`. `RUN_SERIAL` is kept across them (`TestUnit.Alone`):
   such a test runs once every other shard's have ended, one process at a time. Four ctests in one build directory
   reported rightly and left its `CTestCostData.txt` corrupt, so what a test takes is read from the reports. Which entry
-  holds a test a change reaches is its program's to say (`TestListing.Programs`): as ctest is listed, each entry whose
-  command one other strategy knows by its own options is listed by that strategy, once for each command and directory,
-  and holds a test where that strategy's `Holding` says so. An entry whose command names no framework's option - the
-  bare program `add_test` usually declares - may hold any test, and asking it another framework's listing option would
-  run it (doctest runs its tests given an option it does not know), so it is known to none: then no entry is said to
-  hold any test, and the leg runs whole. Which program was built from which sources is the build's to record, and no
-  strategy reads CMake's model of it.
+  holds a test a change reaches is its program's to say (`TestListing.Programs`), which only the selection asks
+  (`SplitTests.ForSelection`): a listing to deal the tests starts ctest alone, as it did before any entry was asked. For
+  the selection, each entry whose command one other strategy knows by its own options, and no strategy by how it starts
+  (`OwnProgram`), is listed by that strategy, once for each command and directory, and holds a test where that
+  strategy's `Holding` says so; a program several entries start alike is asked that once. An entry whose command names
+  no framework's option - the bare program `add_test` usually declares - may hold any test, and asking it another
+  framework's listing option would run it (doctest runs its tests given an option it does not know), so it is known to
+  none, as is one whose listing failed in any way: then no entry is said to hold any test, and the leg runs whole. Which
+  program was built from which sources is the build's to record, and no strategy reads CMake's model of it.
 - **`dotnet test` on VSTest** (`VstestShards`) shows a test by its display name, which need say neither its class nor
   its method, so each assembly it names is asked again, by itself, through `dotnet vstest --ListFullyQualifiedTests`,
   so one of whose tests none is named is known. Each is asked with what its own project gives VSTest - its framework,
@@ -12189,31 +12191,44 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
 - **doctest** (`DoctestShards`) is a program known by an option only doctest takes, with its `dt-` prefix or without. It
   lists its test cases by `--list-test-cases` as its XML reporter writes them, and is given a shard's names in one
   `--test-case=`, a comma and a backslash escaped: of several it reads the last, so the shard's takes the place of the
-  command's. Its filters are wildcards matched without regard to case, so the tests one name would choose beside its own
-  are tied to it in one shard (`Ties`). Its own XML report is read back, which names every test case of the program, the
-  ones a shard was not given as skipped with no results: those are read as loaded, not run. A name written across two
-  lines comes back from the listing with a blank for the break, so a shard dealt it runs nothing of it and is red.
+  command's. Its filters are wildcards matched as doctest matches them, byte by byte of a name's UTF-8 with the case of
+  its ASCII letters aside, so the tests one name would choose beside its own are tied to it in one shard (`Ties`): found
+  by one table of the names and, for a wildcard, among those that begin as it does - never every name against every
+  other. Its own XML report is read back, given `--duration=true` so that it says what each case took, which names every
+  test case of the program, the ones a shard was not given as skipped with no results: those are read as loaded, not run.
+  A name written across two lines comes back from the listing with a blank for the break, so a shard dealt it runs
+  nothing of it and is red. `--quiet`, with which it writes no report, is refused.
 - **Boost.Test** (`BoostTestShards`) is a program known by an option only Boost.Test takes. It lists its tests by
-  `--list_content` to its report sink, each test case a unit by its path from the master suite, and is given a shard's
-  paths in one `--run_test`. Boost itself makes every name expressible as a path. A unit it lists as disabled is dealt to
-  no shard, for one named by its path runs. A test case that depends on another has that one run first in its own shard,
-  which the listing does not say, so a shard whose XML report names a listed test it was not given is red, naming it
-  (`Otherwise`). Its XML report is read back; its JUnit log names every unit, the ones not run too, and is not.
+  `--list_content` to its report sink, each enabled test case a unit by its path from the master suite, and is given a
+  shard's paths in one `--run_test`. Boost itself makes every name expressible as a path. A unit it lists as disabled - a
+  suite of no enabled case among them - is no unit, for one named by its path runs. Its listing lists every unit whatever
+  the command's own `--run_test` chooses, so that is refused, as is `--result_code=no`. A test case that depends on
+  another has that one run first in its own shard, which the listing does not say, so a shard whose XML report names a
+  listed test it was not given is red, naming it (`Otherwise`). Its XML report is read back; its JUnit log names every
+  unit, the ones not run too, and is not. No report says what a test took, so its units are dealt by how many they are.
 - **mocha** (`MochaShards`) lists by a dry run as its `json` reporter writes it, each test a unit by its full title with
   its file, and is given a shard's titles in one anchored, escaped `--grep`, its JSON report written by
   `--reporter-option output=`. **jasmine** (`JasmineShards`) lists by its `enumerate` command, told its configuration by
   `JASMINE_CONFIG_PATH`, each spec a unit by its full name, and is given them in one anchored `--filter`. A command's own
-  `--grep` or `--filter` is refused, for of several the last alone is read.
-- **`node --test`** (`NodeTestShards`) lists nothing: its files are found by the names Node takes, each file a unit.
-  **Cypress** (`CypressShards`) lists nothing either: its spec files are found by its configuration's `specPattern`
-  where that is written plainly, each a run of its own - written from its documentation alone, as it says.
+  `--grep` or `--filter` is refused, for of several the last alone is read. jasmine's listing loads what its
+  configuration names alone, so `--helper` and `--require` are refused, and a shard that defines a spec its listing does
+  not name is red, naming it (`Otherwise`).
+- **`node --test`** (`NodeTestShards`) lists nothing: its files are found by the names Node takes - a `.js`, `.cjs` or
+  `.mjs` file below a directory named `test`, or named `test`, `test-*` or `*[._-]test` - each file a unit, and a
+  shard's files are given in as many runs as one command line holds (`GivenText`); its console keeps Node's TAP
+  reporter beside this tool's. **Cypress** (`CypressShards`) lists nothing either: its spec files are found by the
+  `specPattern` its configuration's `e2e` block writes plainly - read by JavaScript's rules, never from a comment or the
+  component block - or Cypress's default where it writes none, each a run of its own, whose JUnit report is read as of
+  the spec it was given (`ShardRun.Source`) - written from its documentation alone, as it says.
 - **Pest** (`PestShards`) lists by PHPUnit's `--list-tests-xml`, each test file a unit by the class Pest makes of it,
   whose file is found by Pest's own rule from the files below its test directory; a shard is given its classes in one
   `--filter`, as Pest reads a test's name. It was measured with its plugins registered and without, alike.
-- **pytest** (`PytestShards`) lists by `--collect-only -q`, each node id a unit, and is given a shard's ids as its
-  arguments, with `-o junit_family=xunit1` so that its JUnit report names each test's file. **unittest**
-  (`UnittestShards`) is listed by its own loader through its `main`, given a runner that lists and runs nothing, and is
-  given a shard's ids.
+- **pytest** (`PytestShards`) lists by `--collect-only` at `--verbosity=-1`, read as UTF-8, each node id a unit, and is
+  given a shard's ids as its arguments; a test its JUnit report names is read by the name pytest makes of its node id
+  (`PytestShards.Reported`). An id of a file not below where its tests start, which a shard could not be given, refuses
+  the listing; `--basetemp`, which each pytest empties as it starts, is refused. **unittest** (`UnittestShards`) is
+  listed by its own loader through its `main`, given a runner of this tool's that writes their ids to a file and runs
+  none, and is given a shard's ids, the start directory of `discover` kept for their imports.
 - No report of jasmine's or of `node --test`'s names each test's file, and `python -m unittest` writes none, so a shard
   of theirs runs a reporter of this tool's through the runner's own hook - jasmine's `--reporter=`, Node's
   `--test-reporter`, unittest's `main` - embedded in the tool and written beside the shard's results (`ShardReporters`,
@@ -12221,7 +12236,9 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
 - doctest's XML report, Boost.Test's XML report and mocha's JSON report are read as any report is, each by its own shape
   (`ResultFiles.ReadTests`).
 
-A GoogleTest, Catch2, doctest or Boost.Test program is told as xUnit v3's own executable is, by one rule (`OwnProgram`).
+A GoogleTest, Catch2, doctest or Boost.Test program is told as xUnit v3's own executable is, by one rule (`OwnProgram`),
+which never takes a command another strategy knows by how it starts, nor a ctest or `dotnet test` one, so no two
+strategies claim one command by an option's name.
 What starts jest, vitest, Playwright, mocha, jasmine, Cypress, PHPUnit or Dart's tests is read by another (`RunnerStart`):
 its own program, `node` or `php` and its
 file, `npx`, `npm`, `pnpm`, `yarn`, Composer, `dart run` or `fvm`, or a project's script that is one command of plain
@@ -12263,8 +12280,9 @@ what a project sets is, as of any run.
 may say it in that runner's terms (`ShardForm`, its `shard`). `list` follows the whole command, and prints each test it
 chooses on a line, by the name its report gives it, or by its unit, a tab and that name, and then may give a tab and the
 test's file from where the tests start: every file a unit's lines name is the unit's (`TestUnit.Sources`), and a test a
-change reaches is held by the units of its file (`Holding`), as no name of a form's could say; a form whose list names no
-file holds none, and its leg runs whole. A line of more columns is refused. `run` and `env` give a shard its
+change reaches is held by the units of its file (`Holding`), as no name of a form's could say; a form whose list leaves any
+test's file unnamed holds none, and its leg runs whole. A line's tabs part its columns, so a name holds none, and a line of
+more columns is refused. `run` and `env` give a shard its
 units in a file (`{units}`), which holds any number of them, and say which shard of how many it is. `report` has the
 report written below `{resultsDir}`, every file of which is read. The strategy is told by the form and never by the
 runner, and is the one owner of what a form may say (`Misread`): the configuration's reader asks it, and so does what is

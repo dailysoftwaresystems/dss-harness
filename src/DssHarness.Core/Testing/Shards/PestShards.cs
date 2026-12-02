@@ -308,31 +308,22 @@ public sealed class PestShards : ITestShardStrategy
                     About = [ShardReports.At(tests, log), .. classes.SelectMany(given => (string[])[Regex.Unescape(given), $"{Prefix}{Regex.Unescape(given)}"])],
                 };
             },
-            given => given.Length + 1);
+            given => GivenText.LengthWithin($"{given}|"));
     }
 
     /// <inheritdoc/>
     /// <remarks>
-    /// A reported test is of the class the report gives it, which is the unit's name with its backslashes as dots, and its name
-    /// is the description, which may hold a dot of its own: so each class its whole dotted name may begin with is told, the
-    /// longest first, with Pest's prefix and without it, and the listing says which is a unit. A class's name holds no dot.
+    /// A reported test is of the class the report's <c>class</c> attribute names, Pest's prefix left out, which the reader
+    /// splits the test's whole name by (<see cref="Mutations.JUnitCase.Owner"/>): its name is the description, which may hold a
+    /// dot of its own, and the class is told whole, with Pest's prefix and without it, the listing saying which is a unit. A
+    /// report that named no class would be split at its last dot, and a description with a dot would then name no unit: red,
+    /// never another unit's.
     /// </remarks>
     public IEnumerable<string> ListedAs(ReportedTest test)
     {
         ArgumentNullException.ThrowIfNull(test);
 
-        return Owners(test.Full);
-
-        static IEnumerable<string> Owners(string full)
-        {
-            for (var at = full.LastIndexOf('.'); at > 0; at = full.LastIndexOf('.', at - 1))
-            {
-                var owner = Dotted(full[..at]);
-
-                yield return $"{Prefix}{owner}";
-                yield return owner;
-            }
-        }
+        return test.Class is { } owner ? [$"{Prefix}{Dotted(owner)}", Dotted(owner)] : [];
     }
 
     /// <inheritdoc/>
@@ -351,9 +342,10 @@ public sealed class PestShards : ITestShardStrategy
         }
 
         // The log names a dependency as PHPUnit does, by the class and the method; the listing kept them so.
-        var listed = listing.About.Where(entry => entry.StartsWith(Method, StringComparison.Ordinal)).Select(entry => entry[Method.Length..]).ToHashSet(StringComparer.Ordinal);
+        var classes = listing.Units.Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
+        var methods = listing.About.Where(entry => entry.StartsWith(Method, StringComparison.Ordinal)).Select(entry => entry[Method.Length..]).ToHashSet(StringComparer.Ordinal);
 
-        return DependenceSkips.Problem("Pest", wanted, listed, log);
+        return DependenceSkips.Problem("Pest", wanted, classes, methods, log);
     }
 
     /// <inheritdoc/>

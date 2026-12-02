@@ -1,5 +1,7 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
@@ -30,6 +32,10 @@ namespace DssHarness.Core.Testing.Shards;
 /// resources. A fixture's are told by its own properties, though both list them among the dependencies too: an older
 /// ctest was not measured. <c>RUN_SERIAL</c> is honoured across the shards. Shards run at once in one build directory each report
 /// rightly, and write over each other's <c>CTestCostData.txt</c>, so what a test takes is read from the reports alone.
+/// </para>
+/// <para>
+/// A listing to deal the tests starts ctest alone - its version, and <c>--show-only=json-v1</c> - and nothing of an entry's.
+/// Only one for the affected-tests selection (<see cref="SplitTests.ForSelection"/>) lists what each entry's program holds.
 /// </para>
 /// </remarks>
 public sealed class CtestShards : ITestShardStrategy
@@ -104,7 +110,10 @@ public sealed class CtestShards : ITestShardStrategy
             throw Unlisted(read.Why!);
         }
 
-        var (programs, unknown) = await ProgramsAsync(tests, listed, cancellationToken).ConfigureAwait(false);
+        // What each entry's program holds only the selection reads, so only a listing for it asks: dealing the tests starts nothing of theirs.
+        var (programs, unknown) = tests.ForSelection
+            ? await ProgramsAsync(tests, listed, cancellationToken).ConfigureAwait(false)
+            : (new Dictionary<string, IReadOnlyList<ProgramListing>>(StringComparer.Ordinal), Array.Empty<string>());
 
         return new TestListing(UnitsOf(listed), [version.ToString(), .. unknown.Select(name => $"{Unknown}{name}")]) { Programs = programs };
 
@@ -118,7 +127,9 @@ public sealed class CtestShards : ITestShardStrategy
     /// name (<see cref="TestListing.Programs"/>): an entry holds a test where that strategy's <c>Holding</c> answers any unit
     /// of what it listed of the entry's command. Where any entry's program is known to no strategy - a command that names no
     /// framework's own option, a script, an entry of an environment of its own - that entry may hold any test, so none is
-    /// answered for any: a doubt, and the leg runs whole; which entries those are the listing keeps.
+    /// answered for any: a doubt, and the leg runs whole; which entries those are the listing keeps. So is every entry of a
+    /// listing not made for the selection, which lists no program (<see cref="SplitTests.ForSelection"/>). A program several
+    /// entries start alike is asked once.
     /// </remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
     {
@@ -130,7 +141,19 @@ public sealed class CtestShards : ITestShardStrategy
             return [];
         }
 
-        return listing.Units.Where(unit => listing.Programs[unit.Name].Any(program => program.Strategy.Holding(program.Listing, test).Any()));
+        var holds = new Dictionary<ProgramListing, bool>(ReferenceEqualityComparer.Instance);
+
+        return [.. listing.Units.Where(unit => listing.Programs[unit.Name].Any(Holds))];
+
+        bool Holds(ProgramListing program)
+        {
+            if (!holds.TryGetValue(program, out var held))
+            {
+                holds[program] = held = program.Strategy.Holding(program.Listing, test).Any();
+            }
+
+            return held;
+        }
     }
 
     /// <summary>
@@ -138,7 +161,7 @@ public sealed class CtestShards : ITestShardStrategy
     /// entry's own command listed it - asked once for each command, by that strategy's own listing, which runs no test - and
     /// the names of the entries no strategy can say that of: one whose command no strategy, or more than one, knows; one it
     /// would refuse as it stands; one that sets its own environment or names no directory it starts in, which the listing
-    /// could not start as ctest does; and one whose listing failed.
+    /// could not start as ctest does; and one whose listing failed, however it did.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="listed">The entries ctest listed.</param>
@@ -151,6 +174,7 @@ public sealed class CtestShards : ITestShardStrategy
         var asked = new Dictionary<string, ProgramListing?>(StringComparer.Ordinal);
         var programs = new Dictionary<string, List<ProgramListing>>(StringComparer.Ordinal);
         var unknown = new List<string>();
+        var unknownNames = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var entry in listed)
         {
@@ -158,7 +182,7 @@ public sealed class CtestShards : ITestShardStrategy
 
             if (program is null)
             {
-                if (!unknown.Contains(entry.Name, StringComparer.Ordinal))
+                if (unknownNames.Add(entry.Name))
                 {
                     unknown.Add(entry.Name);
                 }
@@ -176,7 +200,7 @@ public sealed class CtestShards : ITestShardStrategy
 
         // A name one of whose entries is unknown is unknown whole: any of them may be the one that holds a test.
         return (
-            programs.Where(name => !unknown.Contains(name.Key, StringComparer.Ordinal)).ToDictionary(name => name.Key, name => (IReadOnlyList<ProgramListing>)name.Value, StringComparer.Ordinal),
+            programs.Where(name => !unknownNames.Contains(name.Key)).ToDictionary(name => name.Key, name => (IReadOnlyList<ProgramListing>)name.Value, StringComparer.Ordinal),
             unknown);
     }
 
@@ -216,9 +240,10 @@ public sealed class CtestShards : ITestShardStrategy
             {
                 found = new ProgramListing(strategy, await strategy.ListAsync(own, cancellationToken).ConfigureAwait(false));
             }
-            catch (HarnessException)
+            catch (Exception failed) when (failed is HarnessException or IOException or UnauthorizedAccessException or JsonException or XmlException or NotSupportedException)
             {
-                // A program whose listing failed says nothing of what it holds: its entry is unknown, and the leg runs whole.
+                // A program whose listing failed - refused, or unable to read or write what it reads - says nothing of what it
+                // holds: its entry is unknown, and the leg runs whole.
             }
         }
 

@@ -76,6 +76,23 @@ public sealed class MochaShardsTests : IDisposable, IListsItsFixture<MochaShards
     }
 
     /// <summary>
+    /// A title is weighed as its expression is written on a command line, with the escape a shell that reads it again puts
+    /// before each character of its own, so no run's expression is longer than one line holds: titles of many blanks are
+    /// given in more runs than their bare lengths would say.
+    /// </summary>
+    [Fact]
+    public void A_titles_length_is_weighed_with_a_shells_escapes()
+    {
+        var tests = Tests("mocha");
+        IReadOnlyList<TestUnit> units = [.. Enumerable.Range(0, 2000).Select(at => Unit($"cart adds a b c d e f g h {at}"))];
+        var runs = _strategy.Give(tests, new TestListing([]), units, Shards.Next(tests));
+
+        Assert.True(runs.Count > 1);
+        Assert.All(runs, run => Assert.InRange(GivenText.LengthOf(run.Command.Arguments.Single(argument => argument.StartsWith("--grep=", StringComparison.Ordinal))), 0, GivenText.Longest));
+        Assert.Equal(units.Count, runs.Sum(run => run.Command.Arguments.Single(argument => argument.StartsWith("--grep=", StringComparison.Ordinal)).Split('|').Length));
+    }
+
+    /// <summary>
     /// What has mocha choose its tests again, not end, run its files in workers, stop early, run a test again or report instead
     /// of running is refused, as is a report each shard would write over.
     /// </summary>

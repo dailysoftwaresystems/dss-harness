@@ -27,15 +27,26 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
     /// <inheritdoc/>
     public void Dispose() => _temp.Dispose();
 
-    /// <summary>doctest is known by the options only its programs take, with their prefix or without, and never by a name every program may take.</summary>
+    /// <summary>
+    /// doctest is known by the options only its programs take - any with its prefix, a filter of its own with its <c>=</c>, a
+    /// flag only it has by its long name - and never by a name another program may take, nor in a command another runner is
+    /// known by from how it starts.
+    /// </summary>
     [Theory]
     [InlineData("units|--test-case=in*", true)]
     [InlineData("units|--dt-list-test-cases", true)]
     [InlineData("units|-tc=in*", true)]
-    [InlineData("units|--no-run", true)]
+    [InlineData("units|-ts=math", true)]
+    [InlineData("units|--no-skip", true)]
+    [InlineData("units|--no-run", false)]
+    [InlineData("units|--no-colors|data.txt", false)]
+    [InlineData("units|--order-by=name", false)]
+    [InlineData("units|-rs=7", false)]
+    [InlineData("units|--random", false)]
     [InlineData("units|--help|--out=x.xml", false)]
     [InlineData("units", false)]
     [InlineData("ctest|--test-case=in*", false)]
+    [InlineData("pytest|--test-case=in*", false)]
     public void It_is_known_by_its_own_options_alone(string command, bool matches)
         => Assert.Equal(matches, _strategy.Matches(Tests(command)));
 
@@ -68,7 +79,8 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
     /// <summary>
     /// A shard is given its units by their names, escaped as a filter takes them - a comma and a backslash, and nothing else,
     /// for doctest reads a backslash before any other character as itself - and joined by the filter's separator, with the
-    /// command's own filter taken out - of several doctest reads the last alone - and its XML report below the shard's results.
+    /// command's own filter taken out - of several doctest reads the last alone - and its XML report below the shard's results,
+    /// which says what each test case took.
     /// </summary>
     [Fact]
     public async Task A_shards_tests_are_given_by_name_with_a_report_of_their_own()
@@ -83,7 +95,7 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
 
         Assert.Equal(Path.Combine(run.Results, DoctestShards.ReportName), run.Report);
         Assert.Equal(
-            $"units --no-colors --test-case=adds,with a\\, comma and \\\\ backslash,with : colons and / slashes --reporters=xml --out={run.Report}",
+            $"units --no-colors --test-case=adds,with a\\, comma and \\\\ backslash,with : colons and / slashes --duration=true --reporters=xml --out={run.Report}",
             Line(run.Command));
     }
 
@@ -98,8 +110,42 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
     [InlineData("units|--no-exitcode", "its args give 'no-exitcode', with which it ends as one that passed, whatever its tests came to")]
     [InlineData("units|--out=r.xml", "its args write a report to 'r.xml', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     [InlineData("units|--test-case=in*|--test-suite=math|--dt-out={results}/own.xml", null)]
+    [InlineData("units|--quiet", "its args give 'quiet', with which it writes nothing, the report each shard is read by among it")]
+    [InlineData("units|-q", "its args give 'quiet', with which it writes nothing, the report each shard is read by among it")]
+    [InlineData("units|-cs|-fc|--test-case=in*", null)]
     public void What_doctest_would_do_otherwise_is_refused(string command, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests(command)));
+
+    /// <summary>
+    /// The pairs of names one of which doctest's filter would run beside the other are read as doctest reads both, a byte of
+    /// UTF-8 at a time with the case of ASCII letters folded: names alike so; and each a name with a wildcard matches, a
+    /// <c>?</c> one byte - so <c>a??</c> matches <c>aé</c>, of three bytes - among the names that begin as it does and are of a
+    /// length it can match. Given <c>--case-sensitive</c>, names that differ in case are none.
+    /// </summary>
+    [Fact]
+    public void The_names_a_filter_would_run_together_are_read_as_doctest_reads_them()
+    {
+        Assert.Equal(
+            [("adds", "Adds"), ("a*", "a??"), ("a*", "abc"), ("a*", "aé"), ("a*", "adds"), ("a??", "abc"), ("a??", "aé")],
+            DoctestShards.Chosen(["adds", "Adds", "a??", "aé", "abc", "a*", "b?"], caseSensitive: false));
+        Assert.Empty(DoctestShards.Chosen(["adds", "Adds"], caseSensitive: true));
+    }
+
+    /// <summary>
+    /// The ties of a listing are found in steps linear in its names: by one table of them, and a name with a wildcard among
+    /// the names that begin as it does - never every name against every other.
+    /// </summary>
+    [Fact]
+    public void The_ties_of_a_listing_are_found_in_linear_work()
+        => LinearWork.Holds(
+            size =>
+            {
+                IReadOnlyList<string> names = [.. Enumerable.Range(0, size).SelectMany(at => new[] { $"case {at}", $"Case {at}", $"does {at} work?" })];
+
+                return () => _ = DoctestShards.Chosen(names, caseSensitive: false).Count();
+            },
+            200,
+            "doctest's ties");
 
     /// <summary>A listing that names no test case, or that doctest does not write, is refused and no test is read as none.</summary>
     [Fact]

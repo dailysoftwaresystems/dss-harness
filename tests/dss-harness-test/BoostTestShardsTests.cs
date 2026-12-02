@@ -10,10 +10,13 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTestShards>
 {
-    /// <summary>The paths Boost.Test's listing gives its test cases, in their order: a suite's children under its name, a data test's cases by their index.</summary>
+    /// <summary>
+    /// The paths Boost.Test's listing gives its enabled test cases, in their order: a suite's children under its name, a data
+    /// test's cases by their index. <c>shop/cart/sells</c>, which it lists as disabled, is none.
+    /// </summary>
     private static readonly string[] Paths =
     [
-        "shop/adds", "shop/cart/holds", "shop/cart/sells", "shop/cart/decorated", "sizes<int>", "sizes<char>", "fills<int>", "fills<char>",
+        "shop/adds", "shop/cart/holds", "shop/cart/decorated", "sizes<int>", "sizes<char>", "fills<int>", "fills<char>",
         "prices/_0", "prices/_1", "prices/_2", "pairs/_0", "pairs/_1", "totals/_0", "totals/_1", "named/_0", "named/_1", "expected", "fails",
         "outside_every_suite", "outer/inner/deep", "registered", "adds two", "Shop__sell", "with_value_0", "with_value_1", "grows<int>", "grows<long>",
         "a_ b _ c _ d _ e _ f _ g_ h",
@@ -26,33 +29,37 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
     /// <inheritdoc/>
     public void Dispose() => _temp.Dispose();
 
-    /// <summary>Boost.Test is known by the parameters only its programs take, and not by a name every program may take.</summary>
+    /// <summary>
+    /// Boost.Test is known by the parameters only its programs take, and not by a name another program may take, nor in a
+    /// command another runner is known by from how it starts.
+    /// </summary>
     [Theory]
     [InlineData("units|--run_test=shop/*", true)]
     [InlineData("units|--log_level=test_suite", true)]
     [InlineData("units|--list_content", true)]
     [InlineData("units|--no_color_output", true)]
     [InlineData("units|--help|--version", false)]
+    [InlineData("units|--random|--logger=HRF", false)]
     [InlineData("units", false)]
     [InlineData("dotnet|test|--run_test=x", false)]
+    [InlineData("pytest|--log_level=all", false)]
     public void It_is_known_by_its_own_parameters_alone(string command, bool matches)
         => Assert.Equal(matches, _strategy.Matches(Tests(command)));
 
     /// <summary>
-    /// A listing is asked of the command with its filters, written by the report sink to a file, and each test case is a unit
-    /// by its path from the master suite; a suite is no unit, a disabled one is listed and marked, and a test code added to
-    /// the master suite stands at the top level.
+    /// A listing is asked of the command, written by the report sink to a file, and each enabled test case is a unit by its
+    /// path from the master suite; a suite is no unit, and a test code added to the master suite stands at the top level. A
+    /// case it lists as disabled is no unit, for named by its path it would run, where the whole run runs none of it; so is a
+    /// suite with no enabled case, which it lists as disabled too.
     /// </summary>
     [Fact]
-    public async Task Each_test_case_boost_lists_is_a_unit_by_its_path()
+    public async Task Each_enabled_test_case_boost_lists_is_a_unit_by_its_path()
     {
         var asked = new List<string>();
         var listing = await _strategy.ListAsync(Tests("units|--log_level=test_suite", Writing(asked)), TestContext.Current.CancellationToken);
 
         Assert.Equal(Paths, listing.Units.Select(unit => unit.Name));
-        Assert.Equal(
-            [("shop/adds", false), ("shop/cart/sells", true), ("prices/_0", false), ("a_ b _ c _ d _ e _ f _ g_ h", false)],
-            listing.Units.Where(unit => unit.Name is "shop/adds" or "shop/cart/sells" or "prices/_0" or "a_ b _ c _ d _ e _ f _ g_ h").Select(unit => (unit.Name, unit.Tests[0].Off)));
+        Assert.All(listing.Units, unit => Assert.False(Assert.Single(unit.Tests).Off));
         Assert.Equal("units --log_level=test_suite --list_content --report_sink={list}", asked.Single());
         Assert.All(listing.Units, unit => Assert.Equal(unit.Name, unit.Given));
     }
@@ -64,23 +71,29 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
     [Fact]
     public void A_shards_tests_are_given_by_path_with_a_report_of_their_own()
     {
-        var tests = Tests("units|--run_test=shop|--report_level=no|--log_level=test_suite");
+        var tests = Tests("units|--report_level=no|--log_level=test_suite");
         var run = Assert.Single(_strategy.Give(tests, new TestListing([]), [Unit("shop/adds"), Unit("outer/inner/deep")], Shards.Next(tests)));
 
         Assert.Equal(Path.Combine(run.Results, BoostTestShards.ReportName), run.Report);
         Assert.Equal($"units --log_level=test_suite --run_test=shop/adds:outer/inner/deep --report_format=XML --report_level=detailed --report_sink={run.Report}", Line(run.Command));
     }
 
-    /// <summary>What has Boost.Test list or wait, choose by label, exclude, or name the log and the report together is refused, as is a variable of its environment each shard would read.</summary>
+    /// <summary>
+    /// What has Boost.Test list or wait, choose its tests - which its listing does not read - pass whatever its tests came to,
+    /// name the log and the report together, or write its log where every shard writes it, is refused.
+    /// </summary>
     [Theory]
     [InlineData("units|--list_content", "its args give 'list_content', with which it lists its tests and runs none")]
     [InlineData("units|--list_labels", "its args give 'list_labels', with which it lists its labels and runs none")]
     [InlineData("units|--version", "its args give 'version', with which it prints its version and runs none")]
     [InlineData("units|--wait_for_debugger", "its args give 'wait_for_debugger', with which it does not end")]
     [InlineData("units|--logger=HRF,all", "its args give 'logger', with which it names the log and the report together, and each shard is given a report of its own")]
-    [InlineData("units|--run_test=@slow", "its args give 'run_test' as '@slow', which chooses by label or excludes a unit, and each shard is given whole paths")]
-    [InlineData("units|--run_test=!shop/adds", "its args give 'run_test' as '!shop/adds', which chooses by label or excludes a unit, and each shard is given whole paths")]
-    [InlineData("units|--run_test=shop/adds:outer/inner/deep|--no_color_output", null)]
+    [InlineData("units|--run_test=shop/adds", "its args give 'run_test', with which it chooses its tests again in each shard, and its listing lists every test whatever that chooses: the shards would run what it leaves out")]
+    [InlineData("units|--run_test=@slow", "its args give 'run_test', with which it chooses its tests again in each shard, and its listing lists every test whatever that chooses: the shards would run what it leaves out")]
+    [InlineData("units|--result_code=no", "its args give '--result_code=no', with which it ends as one that passed, whatever its tests came to")]
+    [InlineData("units|--no_result_code", "its args give '--no_result_code', with which it ends as one that passed, whatever its tests came to")]
+    [InlineData("units|--log_sink=boost.log", "its args write a report to 'boost.log', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
+    [InlineData("units|--result_code=yes|--log_sink=stdout|--no_color_output", null)]
     public void What_boost_would_do_otherwise_is_refused(string command, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests(command)));
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Xml;
 using DssHarness.Core.Mutations;
@@ -17,7 +18,8 @@ public static partial class ResultFiles
     /// those left out by the filters or marked to skip as <c>skipped="true"</c> with no results: those are told as loaded, not
     /// run, so a shard is held to the tests it was given and not to the rest. A listing, whose root is the same
     /// <c>doctest</c>, holds its <c>TestCase</c> elements directly under it and names no test that ran. Each case is read
-    /// whole as its end is reached, so a report that breaks off gives every whole one before it.
+    /// whole as its end is reached, so a report that breaks off gives every whole one before it. What a case took is its
+    /// results' <c>duration</c>, in seconds, which doctest writes given <c>--duration=true</c>, as each shard is.
     /// </summary>
     /// <param name="reader">The report's reader, on its root.</param>
     /// <param name="each">Told each test.</param>
@@ -36,7 +38,9 @@ public static partial class ResultFiles
             var name = (string?)test.Attribute("name") ?? string.Empty;
             var results = test.Element("OverallResultsAsserts");
 
-            each(results is null ? new ReportedTest(name, null, null, Ran: false) { Loaded = true } : new ReportedTest(name, null, null));
+            each(results is null
+                ? new ReportedTest(name, null, null, Ran: false) { Loaded = true }
+                : new ReportedTest(name, null, double.TryParse((string?)results.Attribute("duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) ? seconds : null));
         });
 
         return ran ? null : "it is a listing of tests, and names none that ran";
@@ -83,28 +87,40 @@ public static partial class ResultFiles
 
     /// <summary>
     /// Mocha's JSON report: each test once by its full title, with its file; <c>tests</c> names them all, and <c>pending</c> and
-    /// <c>failures</c> name again those that did not run and those that failed. A test did not run where the pending list holds
-    /// one of its titles; a failed one ran, and its failure is the run's to tell. A report that breaks off after its tests names
-    /// those, as far as its pending ones were read, and the break is said.
+    /// <c>failures</c> name again those that did not run and those that failed. A test did not run where the pending list names
+    /// one of its file and full title, as many of them as it names so; a failed one ran, and its failure is the run's to tell.
+    /// A report that breaks off after its tests names those, as far as its pending ones were read, and the break is said.
     /// </summary>
     /// <param name="tests">The tests, as <c>tests</c> lists them.</param>
     /// <param name="pending">The pending ones, as <c>pending</c> lists them.</param>
     /// <param name="each">Told each test.</param>
     private static void MochaTests(IReadOnlyList<JsonNode> tests, IReadOnlyList<JsonNode> pending, Action<ReportedTest> each)
     {
-        var notRun = KeysOf(pending);
+        // How many tests of each file and full title did not run: two alike, one pending, are one run and one not.
+        var notRun = new Dictionary<(string File, string Full), int>();
+
+        foreach (var test in pending.OfType<JsonObject>())
+        {
+            var key = KeyOf(test);
+
+            notRun[key] = notRun.GetValueOrDefault(key) + 1;
+        }
 
         foreach (var test in tests.OfType<JsonObject>())
         {
-            var key = (TextOf(Member(test, "title")) ?? string.Empty, TextOf(Member(test, "fullTitle")) ?? string.Empty);
-            var skipped = notRun.Remove(key);
+            var key = KeyOf(test);
+            var skipped = notRun.TryGetValue(key, out var left) && left > 0;
+
+            if (skipped)
+            {
+                notRun[key] = left - 1;
+            }
+
             var seconds = NumberOf(Member(test, "duration")) / 1000 ?? (skipped ? 0 : (double?)null);
 
-            each(new ReportedTest(key.Item2, null, seconds, !skipped) { Source = TextOf(Member(test, "file")) });
+            each(new ReportedTest(key.Full, null, seconds, !skipped) { Source = TextOf(Member(test, "file")) });
         }
 
-        return;
-
-        static HashSet<(string Title, string Full)> KeysOf(IReadOnlyList<JsonNode> tests)            => [.. tests.OfType<JsonObject>().Select(test => (TextOf(Member(test, "title")) ?? string.Empty, TextOf(Member(test, "fullTitle")) ?? string.Empty))];
+        static (string File, string Full) KeyOf(JsonObject test) => (TextOf(Member(test, "file")) ?? string.Empty, TextOf(Member(test, "fullTitle")) ?? string.Empty);
     }
 }
