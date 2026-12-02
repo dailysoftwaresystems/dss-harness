@@ -742,7 +742,7 @@ public sealed partial class GitClient(
         // An index of this question's own, holding the commit's entry for each file asked about and nothing else: git then
         // compares each with the work tree as it would once the work tree's index held it, whatever that index holds now -
         // nothing, for a file never added. Its own name, so two questions at once never share one.
-        var index = Path.Combine(Path.GetTempPath(), $"dssharness-index-{Guid.NewGuid():N}");
+        var index = Path.Combine(_fileSystem.TemporaryDirectory, $"dssharness-index-{Guid.NewGuid():N}");
 
         try
         {
