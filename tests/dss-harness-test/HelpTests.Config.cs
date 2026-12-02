@@ -307,6 +307,40 @@ public sealed partial class HelpTests
                 + "is the one a digest was made of.",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
+        // How each option the platform's applications read is read, said wherever it is: each sentence the code holds to.
+        foreach (var sentence in new[]
+        {
+            "a response file before its `--` read as `dotnet` reads one, its lines in its place, a file a line names in turn, a `--` "
+                + "among them ending what `dotnet` keeps (`DotnetTest.Given`)",
+            "What the command gives the applications is read as each reads it (`DotnetTest.ApplicationsRead`): what `dotnet test` "
+                + "hands it, a response file it names by its words, and each option by one dash or two and in any case (`DotnetTest.IsOption`)",
+            "what `dotnet test` keeps for itself, by its own spelling, each of them from its one list (`DotnetTest.PropertyOptions`, "
+                + "`DotnetTest.VariableOptions` among `DotnetTest.OwnValues`), joined to its value or not.",
+            "by one dash or two and in any case, as `DotnetTest.OptionBegins` reads one)",
+            "each record with the strictest way its processes were to meet it, and each ask with whether the targets file read it (`DotnetTest.Lost`).",
+            "what it could not read, of a record nothing of which MSBuild refused, is why the tests prove nothing - of one it refused, "
+                + "it is said of none, as that process ran no test; said, a note on the leg's line.",
+            "word by word, a response file among them read as the application reads one (`DotnetTest.Handed`)",
+            "Elsewhere none of it is judged, before the tests or after them: what a project hands its applications - a property, a file "
+                + "one names, a variable it gives them - since no targets file is imported to read it; the configuration file beside "
+                + "each application, since nothing says which applications the build made; and in a run whole a report the args name "
+                + "one file for, since nothing says how many applications write it",
+            "in shards over what `DotnetTest.ApplicationGiven` reads of what each application is given and the response files it names",
+            "in a run whole every such report is judged, and the run is refused before the tests start where the run's `results` are "
+                + "read from any such file",
+            "compared as the directory's file system compares names, by which `Find` finds it there - asked once of the leg, of the "
+                + "nearest directory of the results directory that is made, as a run whole judges it before that one is: `PathCase.Nearest`).",
+            "The file is placed under the results directory the applications read, wherever they read it - a property, after `--`, in a "
+                + "response file, in any spelling - else the one `dotnet test`'s own arguments give them (`DotnetTest.WrittenUnder`).",
+            "read as each reader reads them (`TestApplications.Listing`, over `DotnetTest.Words`): `dotnet test`'s listing and each "
+                + "application's are given a response file that holds one as the words it holds but those, one that holds none as it is "
+                + "named, and a response file after a report's option is never taken for its value.",
+            "Every property is held to it after the run, whoever gave it, and a file a note before the run named is not said again.",
+        })
+        {
+            Assert.Contains(sentence, Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);
+        }
+
         Assert.Contains(
             "Given no name, VSTest's TRX logger loses nothing: it names its file by the user, the machine and the second, and makes "
                 + "it new, taking the next name - `[1]` after it, and so on - where another process made that one first",

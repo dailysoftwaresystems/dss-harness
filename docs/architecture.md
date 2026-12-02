@@ -12268,7 +12268,9 @@ is refused, and is told of the command's own arguments alone. What the command g
 reads it (`DotnetTest.ApplicationsRead`): what `dotnet test` hands it, a response file it names by its words, and each
 option by one dash or two and in any case (`DotnetTest.IsOption`) - its ids, a tree filter, a least count, the codes it
 passes over, its explicit tests, its filters, its results directory and a report's name; what `dotnet test` keeps for
-itself, by its own spelling. The witness asks the same of a configuration file the command names. Its `environmentVariables` section is refused whatever it
+itself, by its own spelling, each of them from its one list (`DotnetTest.PropertyOptions`,
+`DotnetTest.VariableOptions` among `DotnetTest.OwnValues`), joined to its value or not. The witness asks the same of a
+configuration file the command names. Its `environmentVariables` section is refused whatever it
 names and in any case of its name: the platform reads it from 2.3.3 on, and every variable in it reaches the process that
 runs the tests, which the leg's command alone is read of - a variable goes in the invocation's `env`. On 1.9.1 the section
 did nothing, and no version is kept, so it is refused there too, and the refusal says so. The file has one reader (`TestingPlatformConfiguration`),
@@ -13515,8 +13517,9 @@ refused it before any test started - which the leg's line says on every SDK, as 
 prove nothing - of one it refused, it is said of none, as that process ran no test; said, a note on the leg's line.
 What `dotnet test`'s own arguments give before the build is read with them, by the rule's own reading,
 first: one of those properties after any spelling the SDK gives that option - `--property`,
-`-property`, `/property`, `/p`, `-p`, `--p` (its `CommonOptions.PropertyOption`) - word by word
-(`DotnetTest.Handed`), and a variable after `-e` or `--environment`, over the leg's own; so the
+`-property`, `/property`, `/p`, `-p`, `--p` (its `CommonOptions.PropertyOption`) - word by word, a
+response file among them read as the application reads one (`DotnetTest.Handed`), and a variable after
+`-e` or `--environment`, over the leg's own; so the
 applications already run one at a time when the targets file looks, and it refuses nothing.
 
 All that MSBuild says is heard by the witness alone, which there is where the args name `{buildArgs}`
@@ -13539,13 +13542,17 @@ written by each test application over the one before it where they
 share a results directory: VSTest's TRX logger writes over whatever is there, with a warning nothing
 reads (read of its `AcquireTrxFileNamePath` in the SDK's 10.0.115 and 11.0.100). In
 shards, whose every report the harness reads, it is refused over several assemblies, naming the
-option (`DotnetOptions.RefuseOneReportOf`); in a run whole it is refused before the tests start where
-the run's `results` are read from that file, which would then say one application's tests alone, and
-said on the leg's line where they are not (`DotnetTest.OneReportFile`, over the test applications the
-witness says the build made, and `DeclaredFiles.Names`, which tells what `results` would read the
-way `DeclaredFiles.Find` finds it: a plain entry, or a directory, compared as the directory's file
-system compares names, by which `Find` finds it there). Nothing is said where one application runs, or where no
-`--results-directory` is given them to share. Given no name, VSTest's TRX logger loses nothing: it
+option (`DotnetOptions.RefuseOneReportOf`); in a run whole every such report is judged, and the run is
+refused before the tests start where the run's `results` are read from any such file, which would then
+say one application's tests alone, and each other is said on the leg's line (`DotnetTest.OneReportFile`,
+over the test applications the witness says the build made, and `DeclaredFiles.Names`, which tells what
+`results` would read the way `DeclaredFiles.Find` finds it: a plain entry, or a directory, compared as
+the directory's file system compares names, by which `Find` finds it there - asked once of the leg, of
+the nearest directory of the results directory that is made, as a run whole judges it before that one
+is: `PathCase.Nearest`). The file is placed under the results directory the applications read, wherever
+they read it - a property, after `--`, in a response file, in any spelling - else the one `dotnet
+test`'s own arguments give them (`DotnetTest.WrittenUnder`). Nothing is said where one application
+runs, or where no results directory is given them to share. Given no name, VSTest's TRX logger loses nothing: it
 names its file by the user, the machine and the second, and makes it new, taking the next name -
 `[1]` after it, and so on - where another process made that one first, as `LogFilePrefix` takes the
 next second (`ReserveTrxFilePath`, read of 10.0.115 and 11.0.100); so the projects of one run that
