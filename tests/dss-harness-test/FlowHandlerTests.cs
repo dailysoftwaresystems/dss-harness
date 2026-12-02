@@ -2691,6 +2691,69 @@ public sealed class FlowHandlerRecordsTests
     }
 
     /// <summary>
+    /// A resume beside an open question is not refused where the group handler it raises again, whose failure stopped the
+    /// run, has members that all end as they are drawn: the start makes the schedule's whole round over what it freed - the
+    /// members drawn and skipped by their when, the group ended, its ending settled - and what depends on the source, which
+    /// that ending frees, is a step that starts, as it is in every pass. A round that drew and never ended a group would
+    /// find nothing to start and refuse the run where it can go on.
+    /// </summary>
+    [Fact]
+    public async Task AResumeBesideAQuestion_WhoseRaisedAgainGroupEndsAsItIsDrawn_RunsWhatThatEndingFrees()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: asker
+                type: pause
+                question: what now?
+                options: [stay, go]
+              - name: build
+                type: orient
+              - name: fix
+                on: {step: build, outcome: failure}
+                onFailure: stop
+                steps:
+                  - name: attempt
+                    type: orient
+                    when: visit == 1
+              - name: after
+                type: orient
+                dependsOn: [build]
+            """);
+        var runner = new Runner()
+            .On("build", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)"))
+            .On("attempt", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "its own work ended failed"));
+        var (harness, layout, records, clock) = Records("r1", temp.Path, definition);
+
+        using (records)
+        {
+            // The first visit of the handler reads its visit 1, runs its attempt, and fails: the run stops beside the question.
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
+            _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(["build", "fix.attempt"], runner.Started);
+            Assert.Equal(FlowFailure.EndedRun, coordinator.Instances["fix"].Failure);
+            Assert.Equal("asker", Assert.Single(coordinator.OpenQuestions).Instance);
+        }
+
+        var taken = new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition);
+        var again = new Runner();
+
+        using (var resumedRecords = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition, startedAt: clock.GetUtcNow()), clock))
+        {
+            // The resume raises the handler again: its second visit's attempt is skipped as it is drawn, the visit ends, the
+            // failure is handled by it, and what depends on build runs beside the question still open.
+            var resumed = TestAdvice.Coordinator(definition, again, new RunnerFacts(), clock, records: resumedRecords, resume: taken);
+            _ = await resumed.RunAsync(TestContext.Current.CancellationToken);
+
+            Assert.Equal(["after"], again.Started);
+            Assert.Equal((FlowInstanceState.Skipped, "its when read false"), (resumed.Instances["fix+2.attempt"].State, resumed.Instances["fix+2.attempt"].SkippedBecause));
+            Assert.Equal((FlowInstanceState.Done, "fix"), (resumed.Instances["fix+2"].State, resumed.Instances["build"].HandledBy));
+            Assert.Equal("asker", Assert.Single(resumed.OpenQuestions).Instance);
+        }
+    }
+
+    /// <summary>
     /// The ending of a handler is rebuilt by the resume as any ending is: a handler whose failure its own handler takes
     /// has ended for its source only once that ending settles, so a stop while the second handler runs leaves both endings
     /// waiting, and the resume rebuilds each from its source's record - the second handler runs again, the first's

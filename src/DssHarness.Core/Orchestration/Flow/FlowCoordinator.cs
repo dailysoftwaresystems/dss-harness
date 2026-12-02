@@ -2474,9 +2474,11 @@ public sealed class FlowCoordinator
 
         // A failure that ended the run - nothing handled it, its policy stopped the run - runs again, as a new
         // attempt, as what a stop stopped does: the session it ended is over, and this one goes on where the run
-        // stood. A group runs again as a retry opens it, a new visit whole, its failed visit standing as it
-        // ended. One an answer fail ended stands, and the run stays stopped on it.
-        foreach (var failed in Standing(FlowFailure.EndedRun).Where(instance => instance.EndedByQuestion is null))
+        // stood. Its new attempt is admitted by its when read again, as a retry's is - never run past a when nobody
+        // read: false skips it, and unreadable fails it again, to its own policy (AdmitByItsWhen). A group runs again as a
+        // retry opens it, a new visit whole, its failed visit standing as it ended. One an answer fail ended stands, and
+        // the run stays stopped on it.
+        foreach (var failed in Standing(FlowFailure.EndedRun).Where(instance => instance.EndedByQuestion is null).ToList())
         {
             if (failed.Step.IsGroup)
             {
@@ -2492,6 +2494,7 @@ public sealed class FlowCoordinator
 
             NewAttempt(failed, reopenAnswered: false);
             Record(FlowChangeKind.Step, failed, from: FlowInstanceState.Failed, to: FlowInstanceState.NotStarted, attempt: failed.Attempt);
+            AdmitByItsWhen(failed);
         }
 
         _stopping = Standing(FlowFailure.EndedRun).Count > 0;
@@ -5116,8 +5119,8 @@ public sealed class FlowCoordinator
     /// <summary>
     /// <c>retry</c>, wherever it is answered: the step runs again as a new attempt. A step is admitted afresh, its
     /// <c>when</c> read again first - false skips it, unreadable fails it again - for an attempt never runs past a
-    /// when nobody read: the <c>when</c> it is drawn by (<see cref="WiredBy"/>), so the alternative that carries a work
-    /// item reads the add step's, as the place was drawn by it, never one of its own. A group is opened again whole, as a
+    /// when nobody read: the <c>when</c> it is drawn by (<see cref="AdmitByItsWhen"/>), so the alternative that carries a
+    /// work item reads the add step's, as the place was drawn by it, never one of its own. A group is opened again whole, as a
     /// new visit of it with fresh members, through what opened it - the schedule, by its dependencies and its when; for a
     /// handler, the ending it was raised for, which waits on the new visit in the place of the old (<see cref="RaiseAgain"/>)
     /// - and its failed visit stands, settled by the answer. A visit of the recovery is given the same failure again: the
@@ -5128,23 +5131,7 @@ public sealed class FlowCoordinator
         if (!instance.Step.IsGroup)
         {
             NewAttempt(instance);
-
-            if (WiredBy(instance).When is { } when && instance.DeclaredScope is { } declared)
-            {
-                var holds = Holds(when, declared, out var problem, reader: instance);
-
-                if (problem is not null)
-                {
-                    End(instance, FlowInstanceState.Failed, HarnessExit.ConfigInvalid, Unreadable("when", instance.Id, problem));
-                    HandleFailure(instance);
-                }
-                else if (!holds)
-                {
-                    SkippedByItsWhen(instance);
-                    End(instance, FlowInstanceState.Skipped, null, null);
-                }
-            }
-
+            AdmitByItsWhen(instance);
             return;
         }
 
@@ -5194,6 +5181,34 @@ public sealed class FlowCoordinator
     /// </summary>
     private static FlowInstance? RaisedSourceIn(Scope scope, FlowInstance? reader = null)
         => reader?.RaisedBy ?? RaisedGroupOf(scope)?.RaisedBy;
+
+    /// <summary>
+    /// Admits a new attempt of <paramref name="instance"/>, not yet started, by its <c>when</c> read again - false skips
+    /// it, unreadable fails it again - for an attempt never runs past a <c>when</c> nobody read: the <c>when</c> it is drawn
+    /// by (<see cref="WiredBy"/>), so the alternative that carries a work item reads the add step's, never one of its own.
+    /// The one owner of it, for a retry (<see cref="Retry"/>) and for a failure that ended the run, which the session that
+    /// goes on gives a new attempt (<see cref="GoOnWhereTheRunStood"/>); one that still reads true is left to start.
+    /// </summary>
+    private void AdmitByItsWhen(FlowInstance instance)
+    {
+        if (WiredBy(instance).When is not { } when || instance.DeclaredScope is not { } declared)
+        {
+            return;
+        }
+
+        var holds = Holds(when, declared, out var problem, reader: instance);
+
+        if (problem is not null)
+        {
+            End(instance, FlowInstanceState.Failed, HarnessExit.ConfigInvalid, Unreadable("when", instance.Id, problem));
+            HandleFailure(instance);
+        }
+        else if (!holds)
+        {
+            SkippedByItsWhen(instance);
+            End(instance, FlowInstanceState.Skipped, null, null);
+        }
+    }
 
     /// <summary>The nearest group around <paramref name="scope"/> an ending raised - a handler that is a group, a visit of the recovery - or null outside every one.</summary>
     private static FlowInstance? RaisedGroupOf(Scope scope)
@@ -5302,12 +5317,24 @@ public sealed class FlowCoordinator
     }
 
     /// <summary>
-    /// Everything the coordinator decides between two events, until nothing more follows: instantiate what its
-    /// dependencies freed, end what its members finished, carry failures to their policies, a stopping run's reach, the
-    /// issues named after another's the run went on without (<see cref="SettleNamedIssues"/>) and the fixes that waited for a visit no longer at work
-    /// (<see cref="DrainPendingFixes"/>) - and then draw what it all freed and the pass ends (<see cref="DrawFreed"/>).
+    /// Everything the coordinator decides between two events, until nothing more follows (<see cref="DecideWhatFollows"/>),
+    /// and then draw what it all freed and the pass ends (<see cref="DrawFreed"/>).
     /// </summary>
     private void Progress()
+    {
+        DecideWhatFollows();
+        DrawFreed();
+    }
+
+    /// <summary>
+    /// The schedule's round of decisions, made until nothing more follows: instantiate what its dependencies freed, end
+    /// what its members finished, carry failures to their policies, a stopping run's reach, the issues named after
+    /// another's the run went on without (<see cref="SettleNamedIssues"/>) and the fixes that waited for a visit no longer
+    /// at work (<see cref="DrainPendingFixes"/>). The one owner of what follows from an event: every pass makes it before it
+    /// draws (<see cref="Progress"/>), and so does a resume deciding whether anything goes on beside a question
+    /// (<see cref="NothingGoesOnBesideAQuestion"/>), so what the start freed is decided there as any pass decides it.
+    /// </summary>
+    private void DecideWhatFollows()
     {
         var changed = true;
 
@@ -5321,15 +5348,12 @@ public sealed class FlowCoordinator
             changed |= SettleNamedIssues();
             changed |= DrainPendingFixes();
         }
-
-        DrawFreed();
     }
 
     /// <summary>
     /// One round of the schedule's drawing: each scope in turn instantiates the declarations its dependencies freed
     /// (<see cref="Instantiate"/>) - a group opened there has its own steps drawn in the round after. Whether anything was
-    /// drawn. Every pass rounds it until nothing more follows (<see cref="Progress"/>), and so does a resume deciding whether
-    /// anything goes on beside a question (<see cref="NothingGoesOnBesideAQuestion"/>).
+    /// drawn. The schedule's round of decisions makes it first (<see cref="DecideWhatFollows"/>).
     /// </summary>
     private bool InstantiateEachScope()
     {
@@ -5346,30 +5370,28 @@ public sealed class FlowCoordinator
     /// <summary>
     /// Whether nothing of the run goes on beside an open question at a resume's start: no redirect the run owes can be
     /// made, no plan update under way moves on without a step, no open question still owes its recommendation, and no
-    /// step starts - once the schedule has drawn what the start freed (<see cref="InstantiateEachScope"/>), for what the
-    /// start runs again is not all drawn by the start itself: a group a failure's stop ended is opened again as a retry
-    /// opens it (<see cref="Retry"/>), by the schedule, and its steps are what starts. The schedule draws here only where
-    /// nothing else goes on; a start that goes on draws what it freed in its first pass, as every session does. The one
-    /// owner of the rule a resume beside a question is refused by.
+    /// step starts - once the schedule has made its round of decisions over what the start freed
+    /// (<see cref="DecideWhatFollows"/>), for what the start runs again is not all drawn by the start itself: a group a
+    /// failure's stop ended is opened again as a retry opens it (<see cref="Retry"/>), by the schedule, and its steps are
+    /// what starts - or, where they all end as they are drawn, its ending is, which frees what depends on it. The round is
+    /// made here only where nothing else goes on, and all four are asked again after it; a start that goes on makes it in
+    /// its first pass, as every session does. The one owner of the rule a resume beside a question is refused by.
     /// </summary>
     private bool NothingGoesOnBesideAQuestion()
     {
-        if (RedirectToMake() is not null
-            || (UnderWayUpdate is { } underWay && NextOfTheUpdate(underWay, PlannerOf(underWay)) != UpdateNext.Waits)
-            || OpenQuestions.Any(asked => OwesAdvice(asked) && _answerable.ContainsKey(asked.Id))
-            || NextIds().Count > 0)
+        if (GoesOn())
         {
             return false;
         }
 
-        var drew = true;
+        DecideWhatFollows();
+        return !GoesOn();
 
-        while (drew)
-        {
-            drew = InstantiateEachScope();
-        }
-
-        return NextIds().Count == 0;
+        bool GoesOn()
+            => RedirectToMake() is not null
+                || (UnderWayUpdate is { } underWay && NextOfTheUpdate(underWay, PlannerOf(underWay)) != UpdateNext.Waits)
+                || OpenQuestions.Any(asked => OwesAdvice(asked) && _answerable.ContainsKey(asked.Id))
+                || NextIds().Count > 0;
     }
 
     /// <summary>
@@ -6856,12 +6878,20 @@ public sealed class FlowCoordinator
     /// <summary>
     /// Takes a NotRun place-holder back out of its scope, so the schedule draws its declaration again under the same id:
     /// it never ran, holds nothing and wrote nothing, and its record is written over by the instance drawn in its place.
-    /// The place-holders it left its handlers go with it, and theirs with them, along the whole chain of <c>on</c>: walked
-    /// once on a stack of the walk's own (<see cref="Core.Walks.Walk.Visit"/>), each place-holder taken out once, however long the
-    /// chain of handlers of handlers runs.
+    /// A step of a work-item place goes with every step the same drawing of its place made (<see cref="DrawnWith"/>) - the
+    /// alternative skipped beside a carrier the stop caught before it started among them - so the place is drawn again as
+    /// one, under the same ids, never half of it as a new visit. The place-holders it left its handlers go with it, and
+    /// theirs with them, along the whole chain of <c>on</c>: walked once on a stack of the walk's own
+    /// (<see cref="Core.Walks.Walk.Visit"/>), each place-holder taken out once, however long the chain of handlers of
+    /// handlers runs. One a drawing taken out before it took out already is left as it is.
     /// </summary>
     private void Redraw(FlowInstance notRun)
     {
+        if (NameHeldBy(notRun) is null)
+        {
+            return;
+        }
+
         var scope = notRun.DeclaredScope!;
 
         // Who handles a step's ending, by the name its scope holds it under - read by the walk as HandlersOf reads it: one
@@ -6877,10 +6907,11 @@ public sealed class FlowCoordinator
                 .Where(follower => follower is { State: FlowInstanceState.NotRun, RaisedBy: null, RaisedByRecord: null })
                 .Select(follower => follower!)];
 
-        foreach (var drawn in Core.Walks.Walk.Visit([notRun], instance => instance.Id, FollowersOf).ToList())
+        foreach (var drawn in Core.Walks.Walk.Visit(DrawnWith(notRun), instance => instance.Id, FollowersOf).ToList())
         {
             // The step that carries a work item is held under the add step's name and marks its own drawn too (Create):
-            // both are taken out, so the place is drawn again as it was first.
+            // both are taken out, with every step beside it the same drawing made, so the place is drawn again as it was
+            // first.
             var name = drawn.HeldAs;
             _ = scope.Members.Remove(name);
             _ = scope.Instantiated.Remove(name);
@@ -6898,6 +6929,25 @@ public sealed class FlowCoordinator
                 _ = _created.Remove(drawn);
             }
         }
+    }
+
+    /// <summary>
+    /// The instances the drawing that drew <paramref name="instance"/> made: for a step of a work-item place, every step its
+    /// scope holds under the names the place holds its steps by (<see cref="WorkItemSteps.Drawn"/>,
+    /// <see cref="WorkItemSteps.HeldName"/>) - one drawing of the place, the carrier first, which is taken back as one; for
+    /// every other step, itself.
+    /// </summary>
+    private IReadOnlyList<FlowInstance> DrawnWith(FlowInstance instance)
+    {
+        if (instance.DeclaredScope is not { } scope
+            || WorkItemStepsOf(scope) is not { } three
+            || !three.All.Any(step => ReferenceEquals(step, instance.Step)))
+        {
+            return [instance];
+        }
+
+        var carrier = three.Carrier(KindOf(scope));
+        return [.. three.Drawn(carrier).Select(step => scope.Members.GetValueOrDefault(three.HeldName(step, carrier))).OfType<FlowInstance>()];
     }
 
     /// <summary>The reason a step a failed dependency blocks for ever is NotRun, as its record says it.</summary>
@@ -6920,7 +6970,8 @@ public sealed class FlowCoordinator
     /// among them does not run until the next session. A hard stop draws nothing at all: what it never reached is left
     /// undrawn, and the resume draws it. The three alternatives of the work-item group are drawn as one place: the
     /// instance's kind says which of them runs - in the add step's place, under its name, with its dependencies and
-    /// its <c>when</c> - and the other two are Skipped, saying why.
+    /// its <c>when</c> - and every other alternative but the add step is Skipped, saying why
+    /// (<see cref="DrawWorkItemPlace"/>).
     /// </summary>
     private bool Instantiate(Scope scope)
     {
@@ -6978,7 +7029,8 @@ public sealed class FlowCoordinator
             if (WorkItemStepsOf(scope) is { } three && three.All.Any(step => ReferenceEquals(step, declaration)))
             {
                 // The three alternatives at one place of the work-item group: nothing of the place is drawn until the
-                // add step's own wiring frees it, and then one runs and the other two are Skipped, in one moment.
+                // add step's own wiring frees it, and then the one the item's kind names runs and every other but the add
+                // step is Skipped, in one moment.
                 if (!DrawWorkItemPlace(scope, three))
                 {
                     continue;
@@ -7138,8 +7190,10 @@ public sealed class FlowCoordinator
     /// Draws the one place the three alternatives of the work-item group hold in <paramref name="scope"/>: the one the
     /// scope's kind carries runs - in the add step's place, under its name, with its dependencies and its
     /// <c>when</c> - and every other alternative but the add step is Skipped, saying why. A place drawn otherwise - never
-    /// run, failed for its <c>when</c>, or skipped by it - is drawn as the same steps under the same names
-    /// (<see cref="WorkItemSteps.Drawn"/>). Whether anything was drawn.
+    /// run, or skipped by its <c>when</c> - is drawn as the same steps under the same names
+    /// (<see cref="WorkItemSteps.Drawn"/>); one whose <c>when</c> cannot be read is drawn as it runs, its carrier failed
+    /// in place of running, so no step that is not the item's is ever failed - nor retried, nor run again at a resume.
+    /// Whether anything was drawn.
     /// </summary>
     /// <param name="scope">An item scope of the work-item group.</param>
     /// <param name="three">The three alternatives it holds.</param>
@@ -7184,27 +7238,17 @@ public sealed class FlowCoordinator
             return false;
         }
 
+        string? unreadable = null;
+
         if (three.Add.When is { } when)
         {
             var holds = Holds(when, scope, out var problem, drawing: scope.Visits.GetValueOrDefault(three.Add.Name) + 1);
 
             if (problem is not null)
             {
-                var unreadable = DrawPlace(scope, three, FlowInstanceState.Failed, failed =>
-                {
-                    failed.Exit = HarnessExit.ConfigInvalid;
-                    failed.Error = Unreadable("when", MemberId(scope, three.Add.Name), problem);
-                });
-
-                foreach (var unread in unreadable)
-                {
-                    HandleFailure(unread);
-                }
-
-                return true;
+                unreadable = problem;
             }
-
-            if (!holds)
+            else if (!holds)
             {
                 foreach (var skipped in DrawPlace(scope, three, FlowInstanceState.Skipped, SkippedByItsWhen))
                 {
@@ -7221,13 +7265,27 @@ public sealed class FlowCoordinator
         // in its place, and no record of its own is made: the carrier marks both names drawn (Create), so the place is
         // drawn once a visit (PlaceToDraw): a retry or a redirect that sends the run back to the carrier draws the place
         // again, a new visit of it whole. The carrier is drawn as any step the schedule frees (DrawToRun) - a group
-        // opened, a create-agent step visited again while its agent is live done with it.
+        // opened, a create-agent step visited again while its agent is live done with it. Where the place's when cannot be
+        // read the carrier alone fails, saying so - its failure the place's one, to its handlers and its policy once the
+        // place is drawn - and every other alternative is Skipped all the same: only the carrier is ever this item's step,
+        // so nothing a retry or a session that goes on runs again is one that is not.
         var drawn = PlaceToDraw(scope, three, carrier).ToList();
+        FlowInstance? failed = null;
 
         foreach (var step in drawn)
         {
             if (ReferenceEquals(step, carrier))
             {
+                if (unreadable is { } problem)
+                {
+                    failed = DrawInPlace(scope, three, carrier, FlowInstanceState.Failed, unread =>
+                    {
+                        unread.Exit = HarnessExit.ConfigInvalid;
+                        unread.Error = Unreadable("when", MemberId(scope, three.Add.Name), problem);
+                    });
+                    continue;
+                }
+
                 MarkCarriedBy(scope, DrawToRun(scope, carrier, three.HeldName(carrier, carrier)));
                 continue;
             }
@@ -7241,14 +7299,19 @@ public sealed class FlowCoordinator
             HandlersFollow(skipped, FlowInstanceState.Skipped);
         }
 
+        if (failed is not null)
+        {
+            HandleFailure(failed);
+        }
+
         return drawn.Count > 0;
     }
 
     /// <summary>
     /// The declaration whose dependencies and <c>when</c> <paramref name="instance"/> is drawn by: the add step for each
     /// alternative of the work-item group, which runs in its place, and its own for every other step. The one owner of
-    /// which <c>when</c> decides an instance: what admission says it waits on, the redraw a stop left, and a retry that
-    /// reads its <c>when</c> again (<see cref="Retry"/>) all read it.
+    /// which <c>when</c> decides an instance: what admission says it waits on, the redraw a stop left, and a new attempt
+    /// that reads its <c>when</c> again - a retry's, a failure's that ended the run (<see cref="AdmitByItsWhen"/>) - all read it.
     /// </summary>
     private WorkflowStep WiredBy(FlowInstance instance)
         => instance.DeclaredScope is { } scope && WorkItemStepsOf(scope) is { } three && three.All.Any(step => ReferenceEquals(step, instance.Step))

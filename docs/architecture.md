@@ -2932,7 +2932,8 @@ or it gives none; a blank unit, or a value that is no list of names, fails the s
 (`affected`), the entry under the key it fills is written to the run's `affected-tests.json` (`FlowAffectedTestsFile`,
 through `IFlowRecords.AffectedTests`) before its runner is asked - replaced by a later step under that key, removed
 for a work item a plan update takes back and for a step its `when` skips, wherever that `when` is read
-(`FlowCoordinator.SkippedByItsWhen`: as the step is drawn, as a retry admits it again, and as a work-item place its add
+(`FlowCoordinator.SkippedByItsWhen`: as the step is drawn, as a retry or the session that goes on after a failure
+that ended the run admits it again (`FlowCoordinator.AdmitByItsWhen`), and as a work-item place its add
 step's `when` skips is drawn) - and `run.affectedTests` reads every
 entry's units, each once (`FlowAffectedTestsFile.UnitsOf`), restored at a resume from the record alone; and a filter
 that reads no unit ends the step skipped with its `noTests`, its runner never asked. The runner gives the units to
@@ -5377,13 +5378,16 @@ nothing and is counted ended by the engine and the status alike, by the engine's
 a pause or a stop stopped is left, to run again at the resume. Every instance of the group is of one kind, and the step
 its kind names runs in the place of the one `whenAddScope` names - under its name, with its dependencies and its `when` (`FlowCoordinator.DrawWorkItemPlace`) - every
 other alternative but the add step skipped in its instance, saying why. A place the run never runs - its group took a
-failure, the run stopped, a step it depends on failed or never ran, its `when` is unreadable or false, its loop decided, or an
+failure, the run stopped, a step it depends on failed or never ran, its `when` is false, its loop decided, or an
 update withdrew its instance or ended it - is those same steps under the same names, each saying why it never ran, and
 never a record of the add step's own beside the carrier's (`FlowCoordinator.DrawPlace`, which every sweep that ends what
-is left undrawn draws a place through: `FlowCoordinator.DrawUndrawn`). The place is drawn once: a resume that reads the
+is left undrawn draws a place through: `FlowCoordinator.DrawUndrawn`). One whose `when` cannot be read is drawn as it
+runs, its carrier failed in place of running and every other alternative skipped as not the item's: only the carrier is
+ever the item's step, so no step that is not is ever failed, retried or run again at a resume. The place is drawn once: a resume that reads the
 carrier's record back under the add step's name holds the place drawn and runs nothing of it again
 (`FlowCoordinator.Create`), and a place a stop left is drawn again whole by the session that takes the run up, its
-carrier held under the add step's name and waiting on what the add step waits on (`FlowCoordinator.RedrawWhatTheStopLeft`).
+carrier held under the add step's name and waiting on what the add step waits on (`FlowCoordinator.RedrawWhatTheStopLeft`),
+the steps the same drawing made beside a carrier the stop caught before it started taken back with it, under the same ids.
 The carrier is drawn as any step the schedule frees (`FlowCoordinator.DrawToRun`: a group opened, a create-agent step that
 finds its place's agent live done with it), and wherever the run looks a step up by name it is found by the name its
 scope holds it under (`FlowInstance.HeldAs`): its ending raises, owes and leaves the add step's handlers
@@ -5928,8 +5932,11 @@ was given - the next id after the highest of any state, and what a configuration
 spent and every `more` a bound was granted counted again from the answers - and a step waits on each
 one still open. What was running or stopped runs again as a new attempt, and so does a failure that
 ended the run (its record's `failure` is `endedRun`) save one an answer `fail` ended, which stands and
-keeps the run stopped; what that stop left NotRun (`notRunCause` `RunEnded`, or `DependencyFailed`
-where the failure no longer blocks it) is drawn again under the same id, and a group stands open
+keeps the run stopped - its `when` read again first, as a retry reads it, so no attempt runs past a `when`
+nobody read: false skips it, unreadable fails it again (`FlowCoordinator.AdmitByItsWhen`); what that stop left
+NotRun (`notRunCause` `RunEnded`, or `DependencyFailed` where the failure no longer blocks it) is drawn again
+under the same id - a step of a work-item place with every step the same drawing of its place made, so the place
+is drawn again as one, never half of it as a new visit (`FlowCoordinator.DrawnWith`) - and a group stands open
 over such a member, never ended done over it. What the run owed is made before anything runs: a
 failure recorded `owed` - one that ended while a pause recorded what it left running, or before what
 decides it was written - an ending whose handlers its record holds `owed`, issues a step's record
@@ -6015,8 +6022,10 @@ takes it up before its session - over a step a pause or a stop stopped, which ru
 failure or a handler's raise owed to the next session. What the session's start writes is held, in the
 order made and each with the run as it stood, until it is known the session goes on: a resume beside
 an open question is refused only where nothing can run until a question is answered - no step that starts (once the
-schedule has drawn what the start freed, a group a failure's stop ended and the start opens again as a retry opens it
-among it: `FlowCoordinator.NothingGoesOnBesideAQuestion`), no redirect
+schedule has made its round of decisions over what the start freed, as every pass makes it before it draws - drawn
+it, ended the groups it ended, settled what it settled: `FlowCoordinator.DecideWhatFollows` - a group a failure's
+stop ended and the start opens again as a retry opens it among it, and a step that group's ending frees where its
+members all end as they are drawn: `FlowCoordinator.NothingGoesOnBesideAQuestion`), no redirect
 owed that can be made, no plan update under way that moves on without a step (its planning step raised where a crash
 cut the raise off, its end, its `then`, or its pieces placed where its plan stands, `FlowCoordinator.NextOfTheUpdate`,
 the one owner of when an update moves on, which `SettleUpdates` carries out) - and then it has
