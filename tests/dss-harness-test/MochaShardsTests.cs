@@ -159,6 +159,26 @@ public sealed class MochaShardsTests : IDisposable, IListsItsFixture<MochaShards
 
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
 
+    /// <summary>
+    /// A dry run whose JSON names a test by a string that is no Unicode text - half of a surrogate pair escaped alone, as
+    /// JavaScript writes a lone one - is no listing, refused as any listing that is no JSON is, and nothing is thrown.
+    /// </summary>
+    [Fact]
+    public async Task A_listing_that_names_a_test_by_no_unicode_text_is_refused()
+    {
+        var answers = new Answers((command, _) =>
+        {
+            File.WriteAllText(command.Arguments.Last()["output=".Length..], ShardFixtures.Text("mocha", "list.json").Replace("\"title\": \"adds\"", "\"title\": \"adds \\ud800\"", StringComparison.Ordinal));
+
+            return new ShardAnswer(0, string.Empty, string.Empty);
+        });
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => _strategy.ListAsync(Tests("mocha|--recursive", answers) with { Start = Root, Tree = Root }, TestContext.Current.CancellationToken));
+
+        Assert.Equal("mocha did not list the tests it would run as one JSON document: it exited 0 and said nothing. No test was run.", refused.Message);
+    }
+
     /// <summary>Says what mocha says of its dry run: writes the capture where it is asked to, exits 0, and keeps the command's line with the listing's path taken out.</summary>
     private Answers Writing(List<string> asked)
         => new((command, _) =>

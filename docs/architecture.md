@@ -12268,7 +12268,10 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   (`ResultFiles.ReadTests`). A report in JSON is read a token at a time (`JsonTokens`), and a string or member name of
   it that is no Unicode text - half of a surrogate pair escaped alone, as JavaScript writes a lone one, or a byte that is
   no UTF-8 - is a break of the document as any other is: the tests before it are given, the report is said by its path
-  as not read whole, and nothing is thrown.
+  as not read whole, and nothing is thrown. That rule has one owner, `JsonDepth.TextOf`, which every reading of JSON
+  goes through: the stream's tokens, and each node or document made (`JsonDepth.Parse*`), whose strings that escape or
+  hold more than ASCII are read once as it is made - so a runner's listing, Dart's lines, an agent's stream and a flow's
+  records each meet such a string as JSON that is none, where they read it, and never as a throw from where it is used.
 
 A GoogleTest, Catch2, doctest or Boost.Test program is told as xUnit v3's own executable is, by one rule (`OwnProgram`),
 which never takes a command another strategy knows by how it starts, nor a ctest or `dotnet test` one, so no two
