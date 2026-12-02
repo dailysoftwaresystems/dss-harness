@@ -139,15 +139,16 @@ public interface ICodebaseGraphService
     /// file one that was not compared, with why.
     /// </summary>
     /// <remarks>
-    /// Where <paramref name="reach"/> asks and the changes took a declaration or a whole file out of the request's tree -
-    /// nothing in it declares it any more - what reached each and what it reached is told too: the tree's view is synced
-    /// whole, then linked again in memory with every file compared put back as it was, and nothing of that link is written.
-    /// Where the run has no graph, or its view cannot be synced, that is said (<see cref="CodebaseGraphCompared.Unreached"/>)
-    /// and the changes stand; no graph is ever made for it. Where it does not ask, no gate is taken and nothing is synced.
+    /// Where <paramref name="reach"/> asks and a file a graph lists was compared, what the changes changed was before them
+    /// is told too, of all of them together (<see cref="CodebaseGraphCompared.Before"/>, <see cref="CodebaseAffected.Before"/>):
+    /// the request's tree's view is synced whole, then linked again in memory with every file compared put back as it was,
+    /// and the two views are held to each other; nothing of that link is written. Where the run has no graph, or its view
+    /// cannot be synced, that is said (<see cref="CodebaseGraphCompared.Unheld"/>) and the changes stand; no graph is ever
+    /// made for it. Where it does not ask, no gate is taken and nothing is synced.
     /// </remarks>
     /// <param name="request">The tree the changes were made in, and how the workflow shapes its graph.</param>
     /// <param name="files">Each file's sides, each path once.</param>
-    /// <param name="reach">Whether what reached what the changes took out is told.</param>
+    /// <param name="reach">Whether what the changes changed was before them is told: what reached what they took out, and all else no later view says.</param>
     /// <param name="cancellationToken">Stops the reads, and the sync.</param>
     /// <exception cref="HarnessException">
     /// git could not be started (<see cref="HarnessExit.ToolMissing"/>), or could not read the blobs
@@ -2670,18 +2671,24 @@ public sealed class CodebaseGraphService(
             compared.Add(told);
         }
 
-        var taken = compared.SelectMany(file => file.Nodes).Where(node => node.Change == CodeChanges.Removed).Select(node => node.Id)
-            .Concat(compared.Where(file => file.Own is (CodeChanges.Removed, not CodeFileChanges.Unlisted)).Select(file => CodeGraphIds.FileId(file.Path)))
-            .ToHashSet(StringComparer.Ordinal);
+        // Every change of them in the graph's words: each file a graph lists that was compared - so a change no side's bytes
+        // tell, such as whether it can be run, is named too - and each declaration it tells. None of a file that was not
+        // compared, whose change is not known.
+        List<GraphAffecting> changes =
+        [
+            .. compared
+                .Where(file => were.ContainsKey(file.Path))
+                .SelectMany(file => file.Nodes.Select(node => new GraphAffecting(node.Path) { Id = node.Id }).Prepend(new GraphAffecting(file.Path))),
+        ];
 
-        if (!reach || taken.Count == 0)
+        if (!reach || changes.Count == 0)
         {
-            return new CodebaseGraphCompared(compared, []);
+            return new CodebaseGraphCompared(compared);
         }
 
-        var (reached, why) = await ReachedAsync(request, were, taken, cancellationToken).ConfigureAwait(false);
+        var (before, why) = await BeforeAsync(request, were, changes, cancellationToken).ConfigureAwait(false);
 
-        return new CodebaseGraphCompared(compared, reached) { Unreached = why };
+        return new CodebaseGraphCompared(compared) { Before = before, Unheld = why };
     }
 
     /// <summary>
@@ -2764,24 +2771,24 @@ public sealed class CodebaseGraphService(
     }
 
     /// <summary>
-    /// Each edge of the request's tree, as it stood before the changes that took <paramref name="taken"/> out of it, that
-    /// touched one of them nothing in the tree declares now - or why it could not be told. The tree's view is synced
-    /// whole, as at a step's start, and linked again from what this process holds of its link, or from its extracts, with
-    /// each file of <paramref name="were"/> as it was: in memory alone.
+    /// What <paramref name="changes"/> changed was before them (<see cref="CodebaseAffected.Before"/>), told by the request's
+    /// tree's view as it is and as it was before them - or why it could not be. The view is synced whole, as at a step's
+    /// start, and linked again from what this process holds of its link, or from its extracts, with each file of
+    /// <paramref name="were"/> as it was: in memory alone.
     /// </summary>
     /// <param name="request">The tree.</param>
     /// <param name="were">Each file the changes were compared in, as it was before them.</param>
-    /// <param name="taken">The ids of what they took out of their files.</param>
+    /// <param name="changes">The changes, in the graph's words.</param>
     /// <param name="cancellationToken">Stops the sync.</param>
-    private async Task<(IReadOnlyList<CodeReach> Reached, string? Why)> ReachedAsync(
+    private async Task<(GraphBefore? Before, string? Why)> BeforeAsync(
         CodebaseGraphSync request,
         IReadOnlyDictionary<string, SideRead> were,
-        IReadOnlySet<string> taken,
+        IReadOnlyList<GraphAffecting> changes,
         CancellationToken cancellationToken)
     {
         if (!_fileSystem.FileExists(request.Run.GraphManifestFile))
         {
-            return ([], "the run has no codebase graph");
+            return (null, "the run has no codebase graph");
         }
 
         var graph = GraphOf(request.Run);
@@ -2793,10 +2800,11 @@ public sealed class CodebaseGraphService(
                 {
                     var tree = await WholeHeldAsync(graph, request, cancellationToken).ConfigureAwait(false);
                     var now = tree is { Files: not null, Linked: not null } ? tree : LinkedTree(request.Run, tree.Name, tree.Path, tree.Entries, tree.Base, request.Shape.KeyNaming);
-                    var still = now.Linked!.Symbols.Select(symbol => symbol.Id).ToHashSet(StringComparer.Ordinal);
-                    var gone = taken.Where(id => !still.Contains(id)).ToHashSet(StringComparer.Ordinal);
+                    var then = Was(now, were, request.Shape.KeyNaming);
 
-                    return ((IReadOnlyList<CodeReach>)(gone.Count == 0 ? [] : Touched(now, were, request.Shape.KeyNaming, gone)), (string?)null);
+                    return (
+                        (GraphBefore?)CodebaseAffected.Before(new CodebaseGraphQueries(ReadOf(request.Run, then, EmptyExtracts)), new CodebaseGraphQueries(ReadOf(request.Run, now, EmptyExtracts)), changes),
+                        (string?)null);
                 },
                 this,
                 request.Run,
@@ -2804,17 +2812,18 @@ public sealed class CodebaseGraphService(
         }
         catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            return ([], ex.Message.TrimEnd('.'));
+            return (null, ex.Message.TrimEnd('.'));
         }
     }
 
     /// <summary>
-    /// Each edge that touches one of <paramref name="gone"/> in <paramref name="now"/> linked again with each file of
-    /// <paramref name="were"/> as it was - one that was not there left out - each once, in order.
+    /// <paramref name="now"/> as it was with each file of <paramref name="were"/> as it was - one that was not there left
+    /// out - linked again in memory from what <paramref name="now"/>'s link holds (<see cref="CodeGraphLinker.Relink"/>).
     /// </summary>
-    private static List<CodeReach> Touched(Tree now, IReadOnlyDictionary<string, SideRead> were, IReadOnlyList<string>? keyNaming, HashSet<string> gone)
+    private static Tree Was(Tree now, IReadOnlyDictionary<string, SideRead> were, IReadOnlyList<string>? keyNaming)
     {
         var files = new SortedDictionary<string, CodeGraphFile>(StringComparer.Ordinal);
+        var entries = new Dictionary<string, CodeGraphFileEntry>(now.Entries, StringComparer.Ordinal);
 
         foreach (var (path, file) in now.Files!)
         {
@@ -2826,32 +2835,16 @@ public sealed class CodebaseGraphService(
             if (was.Held)
             {
                 files[path] = new CodeGraphFile(path, was.Language, was.Text?.Extract);
+                entries[path] = was.Entry ?? throw new System.Diagnostics.UnreachableException($"'{path}' was compared as it was, and its side holds no entry.");
             }
             else
             {
                 files.Remove(path);
+                entries.Remove(path);
             }
         }
 
-        var then = CodeGraphLinker.Relink(now.Linked!, [.. files.Values], keyNaming);
-        var paths = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        foreach (var symbol in then.Symbols.Where(symbol => symbol.Paths.Count > 0))
-        {
-            _ = paths.TryAdd(symbol.Id, symbol.Paths[0]);
-        }
-
-        return
-        [
-            .. then.Edges
-                .Where(edge => gone.Contains(edge.From) || gone.Contains(edge.To))
-                .Select(edge => new CodeReach(edge.From, paths.GetValueOrDefault(edge.From), edge.To, paths.GetValueOrDefault(edge.To), edge.Kind, edge.Confidence))
-                .Distinct()
-                .OrderBy(edge => edge.From, StringComparer.Ordinal)
-                .ThenBy(edge => edge.To, StringComparer.Ordinal)
-                .ThenBy(edge => edge.Kind, StringComparer.Ordinal)
-                .ThenBy(edge => edge.Confidence, StringComparer.Ordinal),
-        ];
+        return now with { Entries = entries, Files = files, Linked = CodeGraphLinker.Relink(now.Linked!, [.. files.Values], keyNaming), Symbols = null };
     }
 
     /// <summary>
@@ -3038,12 +3031,13 @@ public sealed class CodebaseGraphService(
     /// </summary>
     private static SideRead SideOf(FileRead read, string digest)
         => read is { Stored: { } stored, Lines: { } lines } && !string.Equals(read.Entry.State, CodeFileStates.Generated, StringComparison.Ordinal)
-            ? new SideRead(Held: true) { Digest = digest, Text = new CodeFileRead(stored.Extract, lines), Language = read.Entry.Language }
+            ? new SideRead(Held: true) { Digest = digest, Text = new CodeFileRead(stored.Extract, lines), Language = read.Entry.Language, Entry = read.Entry }
             : new SideRead(Held: true)
             {
                 Digest = digest,
                 Why = Unextracted(read.Entry.State, read.Entry.Why),
                 Binary = string.Equals(read.Entry.State, CodeFileStates.Binary, StringComparison.Ordinal),
+                Entry = read.Entry,
             };
 
     /// <summary>Why a file in <paramref name="state"/> tells no declaration a change-first comparison can read: kept out as generated code, or what its entry says kept it unread.</summary>
@@ -3071,6 +3065,9 @@ public sealed class CodebaseGraphService(
 
         /// <summary>The implementation that read it; null where none did.</summary>
         public string? Language { get; init; }
+
+        /// <summary>Its entry as a sync of it would keep it, where its bytes were read for one; null otherwise.</summary>
+        public CodeGraphFileEntry? Entry { get; init; }
 
         /// <summary>Why it was not read; null where it was, or holds no file.</summary>
         public string? Why { get; init; }

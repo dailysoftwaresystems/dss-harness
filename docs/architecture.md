@@ -5437,16 +5437,21 @@ whole, lines outside every declaration or in one that only moved - `CodeUntoldLi
 line, `CodeHeldLines` -, a file that declares nothing,
 is no text or no graph lists, or its layout alone; `FlowOwnFile` adds whether it can be run and the registry the
 agent's rows change), and which of it is not proved to stand apart from what the main tree made of the file, and so may
-be either's. What reached anything it took
-out of the agent's tree, and what that reached, is told by linking the agent's view again in memory with the files
-put back as they were (`CodeGraphLinker.Relink`, so its cost is of what the change concerns): every edge that touched
-it - its callers, what it overrode and so what answers in its place. Nothing of that link is written. The agent's view
-is synced for it, and made where the run had made none; a graph never is, and a run without one has a doubt there.
+be either's. What its changes changed was before them (`CodebaseAffected.Before`, a `GraphBefore`: what reached
+anything they took out of the agent's tree - its callers, what it overrode and so what answers in its place - and all
+else no later view says) is told of all of them together, the changes in the graph's words: every file a graph lists
+that was compared, so a change no side's bytes tell is named too, and every declaration it tells - none of a file that
+was not compared, whose change is not known. The agent's view is synced whole for it, and made where the run had made
+none, then linked again in memory with every file compared put back as it was (`CodeGraphLinker.Relink`, so its cost
+is of what the change concerns), and the two views are held to each other. Nothing of that link is written. A graph is
+never made for it: a run without one, or whose view cannot be synced, keeps why instead (`FlowOwnChanges.Unheld`), and
+what led from each change of it before is not known.
 
 Each fold's changes are told from its dry run, outside the main tree's lock, and kept in `changes/<id>.json`
 (`FlowOwnChanges`, `OrchestratorLayout.OwnChangesFile`) before the entry that names them is written
 (`FlowFoldEntry.Told`, in one section of the run), so no entry names what is not there and `folds.json` stays as small
-as its paths; a fold that writes nothing has an entry too where its agent changed what the main tree holds already,
+as its paths - with what they changed was before them, one for the batch (`FlowOwnChanges.Before`), which no later view
+can say, so an item's changes are followed past its folds by what each of them kept (`ItemOwnChanges.Before`); a fold that writes nothing has an entry too where its agent changed what the main tree holds already,
 for that is shared from then on. They count once the write began (`FlowFoldEntry.Began`, which stands whatever became
 of it): an intent that never began leaves them to what the agent holds, and one cut off part way counts whole and is
 said to be so (`ItemDeclaration.Partly`), what it did not write told again from the agent. What it did write is told
@@ -7413,9 +7418,9 @@ that answer leaves; `fold` and
 (`FoldLedger.Ungraphed`, `FoldLedger.Changed`) - before each attempt does anything and after its apply - and record each
 fold it took (`graphed` in `folds.json`), so a sync that failed, was stopped or was cut off by a crash is owed until one
 goes through - a graph whose manifest does not read takes none of them, which is said with why, and they stay owed until a
-whole sync builds it again; `refresh` and `rebase` sync their target's view where it has one; a fold whose agent took a
-declaration or a file out, and a refresh or a rebase that takes such a change in, syncs that agent's view before it applies,
-making it where there is none, to tell what reached it (`ICodebaseGraphService.CompareAsync`); every one of these syncs but
+whole sync builds it again; `refresh` and `rebase` sync their target's view where it has one; a fold whose agent changed a file
+a graph lists, and a refresh or a rebase that takes such a change in, syncs that agent's view before it applies, making it
+where there is none, to tell what the change changed was before it (`ICodebaseGraphService.CompareAsync`); every one of these syncs but
 that last first drops the view of each agent that is no longer live, `delete-agent`'s own after its deletion among them, so
 a drop that failed is tried again. A sync of these that fails, for any cause but a stop, is said - a line of `sync.jsonl` that says why, where it
 names the view, and a warning that says what takes it up again - and never fails its step - nor does a reason step's repository that does not read where

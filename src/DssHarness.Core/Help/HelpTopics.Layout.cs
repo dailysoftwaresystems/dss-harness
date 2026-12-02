@@ -110,7 +110,8 @@ public static partial class HelpTopics
             + "of the run reads; taken away with the run's directory"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/<id>.json",
             "ignored; what one fold, refresh or rebase of a run took of its agent's own change - each declaration and "
-            + "file, both sides of each file by their digests, what reached anything it took out, and each doubt - written "
+            + "file, both sides of each file by their digests, what led from what it changed before it, as the graph told it "
+            + "or why it could not, and each doubt - written "
             + "before the entry of folds.json that names it and kept for the run's life"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl",
             "ignored; what the write of one fold of a run wrote into the main tree, written down as it goes: a line for "

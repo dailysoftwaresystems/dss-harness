@@ -62,7 +62,8 @@ public sealed class ItemSidesTests
 
         Assert.Equal(sides.Select(side => (side.Item1, side.Item2, side.Item3, (string?)"f1")), await SidesAsync(items, ItemSteps.One));
         var folded = await items.ChangesAsync(ItemSteps.One, sides: true);
-        Assert.Equal([new ItemDoubt(null, "what reached what it took out could not be told: the run has no codebase graph", "f1")], folded.Doubts);
+        Assert.Empty(folded.Doubts);
+        Assert.Equal([new ItemBefore(null, "the run has no codebase graph", "f1")], folded.Before);
         Assert.All(folded.Sides, side => Assert.Equal((true, false, false, "a1"), (side.OwnerKnown, side.Partly, side.Rows, side.Agent)));
         Assert.All(folded.Sides, side => Assert.Equal(side.After is { } after ? File.ReadAllBytes(after.File) : null, Held(kit.Main, side.Path)));
     }

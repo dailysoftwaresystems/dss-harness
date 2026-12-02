@@ -244,12 +244,13 @@ public sealed class ItemChangesTests
     }
 
     /// <summary>
-    /// A removal, of a run with a graph: what an item takes out is told with what reached it - its caller, and what it
-    /// overrode, which answers in its place - asked of its unfolded work, and kept with its fold for good, when no tree
-    /// holds it any more. Red where a fold kept what it changed and not what reached it.
+    /// A removal, of a run with a graph: what an item's change changed was before it is told with the change, by this build
+    /// of the graph - asked of its unfolded work, and kept with its fold for good - so when no tree holds what it took out
+    /// any more, the graph still follows it to what reached it: its caller, and what it overrode, which answers in its place.
+    /// Red where a fold kept what it changed and not what was before it.
     /// </summary>
     [Fact]
-    public async Task WhatAnItemTookOut_IsKeptWithWhatReachedIt_PastItsFold()
+    public async Task WhatAnItemTookOut_IsFollowedPastItsFold_ByWhatItsFoldKeptOfWhatWasBefore()
     {
         using var temp = new TempDirectory();
         var (kit, items) = await ReadyAsync(temp);
@@ -263,8 +264,10 @@ public sealed class ItemChangesTests
 
         var unfolded = await items.ChangesAsync(ItemSteps.One, reach: true);
 
-        Assert.Empty((await items.ChangesAsync(ItemSteps.One)).Reached);
-        Assert.Null(Reaching(unfolded, "Planner.Rank", CodeEdgeKinds.Calls, "src/Shop.cs").Fold);
+        Assert.Empty((await items.ChangesAsync(ItemSteps.One)).Before);
+        var asked = Assert.Single(unfolded.Before);
+        Assert.Equal(((string?)null, (string?)null), (asked.Fold, asked.Unheld));
+        Assert.NotNull(asked.Before);
 
         await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
         await kit.Harness.CommitAllAsync(kit.Main, "the item's work", Token);
@@ -272,20 +275,44 @@ public sealed class ItemChangesTests
         var folded = await items.ChangesAsync(ItemSteps.One);
 
         await EachOwnsAsync(items, mineSaid, []);
-        Assert.Equal("f1", Reaching(folded, "Planner.Rank", CodeEdgeKinds.Calls, "src/Shop.cs").Fold);
+        var kept = Assert.Single(folded.Before, before => before.Fold == "f1");
+        Assert.Null(kept.Unheld);
+        Assert.NotNull(kept.Before);
+        Assert.Equal(CodeGraphLinker.Revision, kept.Before.Revision);
+        Assert.Equal(GraphBefore.ThisBuild, kept.Before.Extractors);
 
-        var size = Assert.Single(folded.Declarations, node => node.Name == "Square.Size");
-        var overrode = Assert.Single(folded.Reached, reach => reach.Edge.Kind == CodeEdgeKinds.Overrides && reach.Edge.From == size.Id);
-        Assert.Equal(("src/Shapes.cs", "src/Shapes.cs", "f1"), (overrode.Edge.FromPath, overrode.Edge.ToPath, overrode.Fold));
-        Assert.DoesNotContain(folded.Declarations, node => node.Id == overrode.Edge.To);
+        // The tree holds neither now: what reached them is the record's alone to say.
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
+        var view = new CodebaseGraphQueries((await kit.Harness.CodebaseGraph.CheckAsync(BaseSync(kit), [], Token)).Read);
+        List<GraphAffecting> changes = [.. folded.Declarations.Where(node => node.Fold == "f1").Select(node => new GraphAffecting(node.Path) { Id = node.Id }).Distinct()];
+        var (rank, size) = (Taken("Planner.Rank"), Taken("Square.Size"));
+        var affected = CodebaseAffected.Of(view, changes, [kept.Before]);
+
+        Assert.Null(view.KindOfNode(rank.Id!));
+        Assert.Null(view.KindOfNode(size.Id!));
+        Assert.Contains("Shop.Open", affected.ReachedBy(rank).Select(step => step.Name));
+        Assert.Contains("Shape.Size", affected.ReachedBy(size).Select(step => step.Name));
+        Assert.DoesNotContain(affected.Doubts, doubt => doubt.Kind == GraphAffectedDoubts.Unheld);
+
+        // With none, what reached what changed is not known: each change is in doubt, and reaches nothing.
+        var alone = CodebaseAffected.Of(view, changes, []);
+        Assert.Equal(changes.Select(change => change.Id), alone.Doubts.Where(doubt => doubt.Kind == GraphAffectedDoubts.Unheld).Select(doubt => doubt.Id));
+        Assert.Empty(alone.ReachedBy(rank));
+
+        GraphAffecting Taken(string name)
+        {
+            var node = Assert.Single(folded.Declarations, node => node.Name == name && node.Fold == "f1");
+            Assert.Equal(CodeChanges.Removed, node.Change);
+            return Assert.Single(changes, change => change.Id == node.Id);
+        }
     }
 
     /// <summary>
-    /// A removal, of a run with no graph: the fold goes on, what reached what it took out is a doubt, and no graph is made
-    /// for it.
+    /// A removal, of a run with no graph: the fold goes on, its record says why what its change changed was before it could
+    /// not be told - which is no doubt of what changed - and no graph is made for it.
     /// </summary>
     [Fact]
-    public async Task ARunWithNoGraph_DoubtsWhatReachedWhatWasTakenOut_AndMakesNone()
+    public async Task ARunWithNoGraph_KeepsWhyWhatWasBeforeItsChangeIsNotKnown_AndMakesNone()
     {
         using var temp = new TempDirectory();
         var (kit, items) = await ReadyAsync(temp);
@@ -294,9 +321,8 @@ public sealed class ItemChangesTests
 
         await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
 
-        Assert.Equal(
-            ["removed Planner.Rank | src/Planner.cs", "doubt : what reached what it took out could not be told: the run has no codebase graph"],
-            await items.SaidAsync(ItemSteps.One));
+        Assert.Equal(["removed Planner.Rank | src/Planner.cs"], await items.SaidAsync(ItemSteps.One));
+        Assert.Equal(new ItemBefore(null, "the run has no codebase graph", "f1"), Assert.Single((await items.ChangesAsync(ItemSteps.One)).Before));
         Assert.False(File.Exists(kit.Layout.GraphManifestFile));
     }
 
@@ -2366,15 +2392,6 @@ public sealed class ItemChangesTests
             Assert.All(changes.Declarations, node => Assert.True(node.OwnerKnown, $"{item}: {node.Name}"));
             Assert.All(changes.Files, file => Assert.True(file.OwnerKnown, $"{item}: {file.Path}"));
         }
-    }
-
-    /// <summary>The one edge of <paramref name="kind"/> from a declaration of the file at <paramref name="from"/> to what <paramref name="changes"/> took out by the name <paramref name="taken"/>.</summary>
-    private static ItemReach Reaching(ItemOwnChanges changes, string taken, string kind, string from)
-    {
-        var node = Assert.Single(changes.Declarations, node => node.Name == taken);
-        Assert.Equal(CodeChanges.Removed, node.Change);
-
-        return Assert.Single(changes.Reached, reach => reach.Edge.Kind == kind && reach.Edge.To == node.Id && reach.Edge.FromPath == from);
     }
 
     /// <summary>A fold of <paramref name="agent"/> as a step of the run asks it.</summary>

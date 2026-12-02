@@ -178,19 +178,24 @@ public sealed class FoldLedgerTests
     [InlineData("weighedNone", "both sides of 'a.cs' were weighed to hold the same")]
     [InlineData("weighedNotInMain", "it says the main tree did not hold 'a.cs' alike, which it says by leaving it out")]
     [InlineData("weighedTwice", "it says what was weighed at 'a.cs' twice")]
-    [InlineData("edgeEnd", "what reached something taken out names no node at one end")]
-    [InlineData("edgePath", "a file of what reached something taken out, '/b.cs', is not a path relative to the tree, spelt with forward slashes")]
-    [InlineData("edgeKind", "'near' is not a kind of edge")]
-    [InlineData("edgeConfidence", "'perhaps' is not how sure an edge is")]
+    [InlineData("beforeAndUnheld", "it says both what its changes changed was before them and why that could not be told")]
+    [InlineData("unheldWhy", "it says what its changes changed was before them could not be told, and not why")]
+    [InlineData("beforePath", "a path of what its changes changed was before, '/a.cs', is not a path relative to the tree, spelt with forward slashes")]
+    [InlineData("beforeTwice", "it says what 'csharp:A.Go()' changed was before it twice")]
+    [InlineData("beforePlace", "what its changes changed was before them names a place by nothing")]
     [InlineData("doubtPath", "a path in doubt, '/a.cs', is not a path relative to the tree, spelt with forward slashes")]
     [InlineData("doubtWhy", "a doubt it names does not say why")]
     public void WhatAnAgentChangedItself_IsStrict(string wrong, string problem)
     {
         var sound = OwnChanges();
-        var (node, file, sides, edge, weighed) = (sound.Declarations[0], sound.Files[0], sound.Sides[0], sound.Reached[0], sound.Paths[0]);
+        var (node, file, sides, before, weighed) = (sound.Declarations[0], sound.Files[0], sound.Sides[0], sound.Before!, sound.Paths[0]);
+        var was = before.Changes[0];
 
         Assert.Null(sound.Problem());
-        Assert.Null((sound with { Owner = null, Reached = [edge with { FromPath = null, ToPath = null }] }).Problem());
+        Assert.Null((sound with { Owner = null, Before = null, Unheld = "the run has no codebase graph" }).Problem());
+
+        // What another build told is the graph's to keep as none: its shape alone is held here.
+        Assert.Null((sound with { Before = before with { Revision = 0, Extractors = [] } }).Problem());
         Assert.Null((sound with { Sides = [sides, sides with { Rows = true }, sides with { Path = "b.cs", Before = null, After = new FlowOwnSide(new string('3', 64), Link: true) }] }).Problem());
         Assert.Null((sound with { Paths = [weighed with { Before = null, InMain = null }, weighed with { Path = "b.cs", Before = new FlowOwnHeld(new string('3', 64), Link: true) }, weighed with { Path = "c.cs", After = null }] }).Problem());
         Assert.Null(FlowOwnChanges.None.Problem());
@@ -230,10 +235,11 @@ public sealed class FoldLedgerTests
             "weighedNone" => sound with { Paths = [weighed with { Before = null, After = null }] },
             "weighedNotInMain" => sound with { Paths = [weighed with { InMain = false }] },
             "weighedTwice" => sound with { Paths = [weighed, weighed with { After = null }] },
-            "edgeEnd" => sound with { Reached = [edge with { To = string.Empty }] },
-            "edgePath" => sound with { Reached = [edge with { ToPath = "/b.cs" }] },
-            "edgeKind" => sound with { Reached = [edge with { Kind = "near" }] },
-            "edgeConfidence" => sound with { Reached = [edge with { Confidence = "perhaps" }] },
+            "beforeAndUnheld" => sound with { Unheld = "the run has no codebase graph" },
+            "unheldWhy" => sound with { Before = null, Unheld = " " },
+            "beforePath" => sound with { Before = before with { Changes = [was with { Change = was.Change with { Path = "/a.cs" } }] } },
+            "beforeTwice" => sound with { Before = before with { Changes = [was, was with { Held = false }] } },
+            "beforePlace" => sound with { Before = before with { Steps = new Dictionary<string, IReadOnlyList<GraphStep>>(before.Steps) { [" "] = [] } } },
             "doubtPath" => sound with { Doubts = [new FlowOwnDoubt("/a.cs", "gone")] },
             "doubtWhy" => sound with { Doubts = [new FlowOwnDoubt(null, " ")] },
             _ => throw new ArgumentOutOfRangeException(nameof(wrong), wrong, "no such case"),
@@ -1443,10 +1449,17 @@ public sealed class FoldLedgerTests
             [new FlowOwnDeclaration("csharp:A.Go()", CodeNodeKinds.Member, "A.Go", CodeChanges.Removed, "a.cs", "csharp:A", OwnerUnknown: true)],
             [new FlowOwnFile("a.cs", CodeChanges.Changed, CodeFileChanges.Outside)],
             [new FlowOwnSides("a.cs", new FlowOwnSide(new string('1', 64), Executable: true), new FlowOwnSide(new string('2', 64)), OwnerUnknown: true)],
-            [new CodeReach("csharp:B.Run()", "b.cs", "csharp:A.Go()", "a.cs", CodeEdgeKinds.Calls, CodeConfidences.Exact)],
             [new FlowOwnDoubt("b.cs", "it could not be read")])
         {
             Paths = [new FlowOwnPath("a.cs", new FlowOwnHeld(Head, Executable: true), new FlowOwnHeld(new string('2', 64)), InMain: true)],
+            Before = new GraphBefore(
+                [new GraphWas(new GraphAffecting("a.cs") { Id = "csharp:A.Go()" }, Held: true, [new GraphStep("declaration csharp:B.Run()", GraphSide.In, CodeEdgeKinds.Calls, CodeConfidences.Exact) { Order = 1 }], [])],
+                new Dictionary<string, IReadOnlyList<GraphStep>> { ["type csharp:A"] = [new GraphStep("declaration csharp:A.Go()", GraphSide.Out, CodeEdgeKinds.Contains, CodeConfidences.Exact)] },
+                new Dictionary<string, GraphAffectedDoubt> { ["type csharp:A"] = new(GraphAffectedDoubts.Unlinked, "a.cs", "a container may make it") { Id = "csharp:A", Projects = ["msbuild:a.csproj"] } })
+            {
+                Revision = 13,
+                Extractors = ["csharp 5", "msbuild 6"],
+            },
         };
 
     /// <summary>A fold of <paramref name="instance"/> that wrote each of <paramref name="writes"/> into the tree at <paramref name="main"/>, settled applied.</summary>

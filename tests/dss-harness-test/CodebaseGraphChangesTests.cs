@@ -717,13 +717,14 @@ public sealed class CodebaseGraphChangesTests
     }
 
     /// <summary>
-    /// What reached what a change took out of the tree is told by the tree's own graph with each file put back as it was -
-    /// each edge that touched it, both ways, and none of a file the change added - and nothing of that graph is written;
-    /// what only moved to another file is still the tree's, and takes nothing with it. It is the same in a process begun
-    /// again.
+    /// What changes changed was before them is told of all of them together by the tree's own graph with each file put
+    /// back as it was, held to the graph as it is: just what the tree's views before and after them say
+    /// (<see cref="CodebaseAffected.Before"/>), made by this build, with every file compared and every declaration told among
+    /// its changes - and nothing of that graph is written. It is the same in a process begun again, and by it the graph
+    /// follows what was taken out to what reached it, which no view holds any more.
     /// </summary>
     [Fact]
-    public async Task WhatReachedWhatAChangeTookOut_IsTold_AndNothingOfItIsWritten()
+    public async Task WhatChangesChangedWasBefore_IsToldAsTheViewsSayIt_AndNothingOfItIsWritten()
     {
         using var tree = await CodebaseContextPackTests.TreeAsync(
             ("src/Base.cs", "public class Base\n{\n    public virtual int Size() => 1;\n}\n"),
@@ -737,6 +738,7 @@ public sealed class CodebaseGraphChangesTests
             ["src/Child.cs"] = (await tree.RunGitAsync("rev-parse", "HEAD:src/Child.cs")).Trim(),
             ["src/Mover.cs"] = (await tree.RunGitAsync("rev-parse", "HEAD:src/Mover.cs")).Trim(),
         };
+        var before = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
         tree.Write("src/Child.cs", "public class Child : Base\n{\n}\n");
         tree.Write("src/New.cs", "public static class New\n{\n    public static int Use(Child child) => child.Size();\n}\n");
         File.Move(Path.Combine(tree.Tree, "src", "Mover.cs"), Path.Combine(tree.Tree, "src", "Moved.cs"));
@@ -756,31 +758,34 @@ public sealed class CodebaseGraphChangesTests
         ];
 
         var compared = await tree.Service.CompareAsync(tree.Request(), sides, reach: true, _token);
+        var after = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
         var again = await tree.Restarted().Service.CompareAsync(tree.Request(), sides, reach: true, _token);
+        List<GraphAffecting> changes = [.. compared.Files.SelectMany(file => file.Nodes.Select(node => new GraphAffecting(node.Path) { Id = node.Id }).Prepend(new GraphAffecting(file.Path)))];
 
-        Assert.Null(compared.Unreached);
-        Assert.Equal(compared.Reached, again.Reached);
-        Assert.Equal(
-            [
-                ("csharp:Child", "src/Child.cs", "csharp:Child.Size()", "src/Child.cs", CodeEdgeKinds.Contains),
-                ("csharp:Child.Size()", "src/Child.cs", "csharp:Base.Size()", "src/Base.cs", CodeEdgeKinds.Overrides),
-                ("csharp:Child.Size()", "src/Child.cs", "csharp:Helper.Two()", "src/Helper.cs", CodeEdgeKinds.Calls),
-                ("csharp:User.Use(Child)", "src/User.cs", "csharp:Child.Size()", "src/Child.cs", CodeEdgeKinds.Calls),
-            ],
-            compared.Reached.Where(edge => edge.From.StartsWith("csharp:", StringComparison.Ordinal) && edge.To.StartsWith("csharp:", StringComparison.Ordinal))
-                .Select(edge => (edge.From, edge.FromPath, edge.To, edge.ToPath, edge.Kind)));
-        Assert.DoesNotContain(compared.Reached, edge => edge.From.Contains("Mover.Go", StringComparison.Ordinal) || edge.To.Contains("Mover.Go", StringComparison.Ordinal));
-        Assert.Contains(compared.Reached, edge => edge.From == CodeGraphIds.FileId("src/Mover.cs"));
+        Assert.Null(compared.Unheld);
+        Assert.NotNull(compared.Before);
+        Assert.Equal(paths, compared.Before.Changes.Where(was => was.Change.Id is null).Select(was => was.Change.Path));
+        Assert.Equal(Json(CodebaseAffected.Before(before, after, changes)), Json(compared.Before));
+        Assert.Equal(Json(compared.Before), Json(again.Before));
         Assert.Equal(symbols, File.ReadAllBytes(tree.Run.GraphSymbolsFile));
         Assert.Equal(extracts, tree.Extracts());
+
+        // What reached what was taken out is followed by what was kept, and by nothing else.
+        var size = new GraphAffecting("src/Child.cs") { Id = "csharp:Child.Size()" };
+        Assert.Contains(size, changes);
+        Assert.Contains("User.Use", CodebaseAffected.Of(after, changes, [compared.Before]).ReachedBy(size).Select(step => step.Name));
+        Assert.Empty(CodebaseAffected.Of(after, changes, []).ReachedBy(size));
+
+        static string Json(GraphBefore? made) => System.Text.Json.JsonSerializer.Serialize(made, DssHarness.Core.FileSystem.JsonStateFile.Options);
     }
 
     /// <summary>
-    /// What reached what a change took out is asked of a graph the run has: none is made where it has none, which is said,
-    /// and the changes stand. Where it is not asked, or nothing was taken out, nothing is synced.
+    /// What changes changed was before them is asked of a graph the run has: none is made where it has none, which is said,
+    /// and the changes stand. Where it is not asked, or no file a graph lists was compared, nothing is synced; a change of
+    /// any file a graph lists is told, though it took nothing out - one that is not text put back as it was too.
     /// </summary>
     [Fact]
-    public async Task WhatReachedWhatAChangeTookOut_MakesNoGraph_AndSyncsNothingUnasked()
+    public async Task WhatChangesChangedWasBefore_MakesNoGraph_AndSyncsNothingUnasked()
     {
         const string Two = "public static class Two\n{\n    public static int One() => 1;\n}\n";
         using var kept = new TempDirectory();
@@ -788,19 +793,30 @@ public sealed class CodebaseGraphChangesTests
         using var synced = await CodebaseContextPackTests.TreeAsync(("src/Two.cs", Two));
         var taken = new CodeFileSides("src/Gone.cs", Held(kept, Two.Replace("Two", "Gone", StringComparison.Ordinal)), CodeFileSide.Nothing);
         var changed = new CodeFileSides("src/Two.cs", Held(kept, Two), Held(kept, Two.Replace("=> 1;", "=> 2;", StringComparison.Ordinal)));
+        var unlisted = new CodeFileSides($"{HarnessLayout.SecretSlots[0]}/key", Held(kept, "TOKEN=1\n"), Held(kept, "TOKEN=2\n"));
         var lines = synced.SyncLines().Count;
 
         var none = await unsynced.Service.CompareAsync(unsynced.Request(), [taken], reach: true, _token);
         var unasked = await synced.Service.CompareAsync(synced.Request(), [taken], reach: false, _token);
-        var nothing = await synced.Service.CompareAsync(synced.Request(), [changed], reach: true, _token);
+        var unread = await synced.Service.CompareAsync(synced.Request(), [unlisted], reach: true, _token);
 
-        Assert.Equal("the run has no codebase graph", none.Unreached);
+        Assert.Equal(((GraphBefore?)null, "the run has no codebase graph"), (none.Before, none.Unheld));
         Assert.Equal(["Gone", "Gone.One"], Assert.Single(none.Files).Nodes.Select(node => node.Qualified));
-        Assert.Empty(none.Reached);
         Assert.False(File.Exists(unsynced.Run.GraphManifestFile));
-        Assert.Equal((null, 0), (unasked.Unreached, unasked.Reached.Count));
-        Assert.Equal((null, 0), (nothing.Unreached, nothing.Reached.Count));
+        Assert.Equal(((GraphBefore?)null, (string?)null), (unasked.Before, unasked.Unheld));
+        Assert.Equal(((GraphBefore?)null, (string?)null), (unread.Before, unread.Unheld));
+        Assert.Equal((CodeChanges.Changed, CodeFileChanges.Unlisted), Assert.Single(unread.Files).Own);
         Assert.Equal(lines, synced.SyncLines().Count);
+
+        var binary = new CodeFileSides("data/blob.bin", Held(kept, "\0one"), Held(kept, "\0two"));
+        var told = await synced.Service.CompareAsync(synced.Request(), [changed, binary], reach: true, _token);
+
+        Assert.Null(told.Unheld);
+        Assert.NotNull(told.Before);
+        Assert.Equal((CodeChanges.Changed, CodeFileChanges.Binary), told.Files[1].Own);
+        Assert.Equal(
+            [new GraphAffecting("src/Two.cs"), new GraphAffecting("src/Two.cs") { Id = "csharp:Two.One()" }, new GraphAffecting("data/blob.bin")],
+            told.Before.Changes.Select(was => was.Change));
     }
 
     /// <summary>A tree no graph was made of, read by every implementation of this build, that lists nothing under gen and keeps generated code out.</summary>

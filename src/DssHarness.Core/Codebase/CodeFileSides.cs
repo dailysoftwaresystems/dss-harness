@@ -1,5 +1,3 @@
-using System.Text.Json.Serialization;
-
 namespace DssHarness.Core.Codebase;
 
 /// <summary>What one side of a file's change holds: one of the five kinds below, and no other.</summary>
@@ -55,16 +53,24 @@ public sealed record CodeFileSides(string Path, CodeFileSide Before, CodeFileSid
     public static string AfterUnread(string why) => $"as the change made it, {why}";
 }
 
-/// <summary>What the changes of files given by their sides are, and what reached anything they took out.</summary>
+/// <summary>What the changes of files given by their sides are, and what they changed was before them.</summary>
 /// <param name="Files">Each file, in the order given.</param>
-/// <param name="Reached">
-/// Each edge that touched a declaration, or a whole file, the changes took out of the tree, as the tree stood before
-/// them: what reached it, and what it reached. None where nothing left the tree, or it was not asked.
-/// </param>
-public sealed record CodebaseGraphCompared(IReadOnlyList<CodeComparedFile> Files, IReadOnlyList<CodeReach> Reached)
+public sealed record CodebaseGraphCompared(IReadOnlyList<CodeComparedFile> Files)
 {
-    /// <summary>Why what reached what the changes took out could not be told; null where it was, where nothing was taken out, and where it was not asked.</summary>
-    public string? Unreached { get; init; }
+    /// <summary>
+    /// What the changes changed was before them, told of all of them together (<see cref="CodebaseAffected.Before"/>): what
+    /// reached what they took out, what a declaration they changed or a file they touched no longer reaches or is reached
+    /// by, and the doubts there were - what no later view of the tree can say. It names each declaration they told and each
+    /// file given that a graph lists and was compared. Null where none was, where it was not asked, and where it could not
+    /// be told (<see cref="Unheld"/>).
+    /// </summary>
+    public GraphBefore? Before { get; init; }
+
+    /// <summary>
+    /// Why <see cref="Before"/> could not be told, so that what reached each change before it is not known
+    /// (<see cref="GraphAffectedDoubts.Unheld"/>); null where it was, where nothing was compared, and where it was not asked.
+    /// </summary>
+    public string? Unheld { get; init; }
 }
 
 /// <summary>One file's change, told by its sides.</summary>
@@ -96,24 +102,6 @@ public sealed record CodeComparedFile(string Path)
     /// </summary>
     public bool OwnMayBeOthers { get; init; }
 }
-
-/// <summary>
-/// One edge of a codebase graph that touched a declaration, or a file, a change took out: no later graph of the tree
-/// holds it.
-/// </summary>
-/// <param name="From">The id of the node it left.</param>
-/// <param name="FromPath">A file that declared that node; null where no file did.</param>
-/// <param name="To">The id of the node it reached.</param>
-/// <param name="ToPath">A file that declared that node; null where no file did.</param>
-/// <param name="Kind">Its kind: one of <see cref="CodeEdgeKinds.All"/>.</param>
-/// <param name="Confidence">How sure it was: one of <see cref="CodeConfidences.All"/>.</param>
-public sealed record CodeReach(
-    string From,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? FromPath,
-    string To,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? ToPath,
-    string Kind,
-    string Confidence);
 
 /// <summary>What of a file's change no declaration tells: why the file itself is named as changed.</summary>
 public static class CodeFileChanges

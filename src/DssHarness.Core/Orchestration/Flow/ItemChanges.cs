@@ -47,7 +47,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// </remarks>
 /// <param name="store">Reads the run's record of its steps, its ledger and each agent's record.</param>
 /// <param name="agents">Weighs what an agent has not folded.</param>
-/// <param name="graph">Compares each file's sides, and tells what reached what was taken out.</param>
+/// <param name="graph">Compares each file's sides, and tells what the changes changed was before them.</param>
 /// <param name="git">Checks out what both trees held where a commit holds it.</param>
 /// <param name="fileSystem">Reads each side, and keeps it.</param>
 /// <param name="permissions">How a side is kept.</param>
@@ -69,8 +69,9 @@ public sealed class ItemChanges(
     /// <param name="context">The repository's context.</param>
     /// <param name="instance">The step's instance, or an item's own.</param>
     /// <param name="reach">
-    /// Whether what reached anything its unfolded changes took out is told too, which syncs the views of its agents that
-    /// took something out; what its folds took out is recorded with what reached it, and is told either way.
+    /// Whether what its unfolded changes changed was before them is told too (<see cref="ItemOwnChanges.Before"/>), which
+    /// syncs the view of each of its agents that changed a file a graph lists; what each of its folds changed was before it
+    /// is recorded with the fold, and is told either way.
     /// </param>
     /// <param name="sides">
     /// Whether both sides of each file it changed are given too (<see cref="ItemOwnChanges.Sides"/>): each content its
@@ -492,12 +493,14 @@ public sealed class ItemChanges(
         var sides = new List<FlowOwnSides>();
         var doubts = new List<FlowOwnDoubt>();
 
-        FlowOwnChanges Told(IReadOnlyList<CodeReach> reached)
+        FlowOwnChanges Told(GraphBefore? was = null, string? notWas = null)
         {
             // A copy that is gone is one doubt, whether it was compared, kept or both.
-            var told = new FlowOwnChanges(FlowOwnChanges.CurrentSchema, owner, declarations, files, sides, reached, [.. doubts.Distinct()])
+            var told = new FlowOwnChanges(FlowOwnChanges.CurrentSchema, owner, declarations, files, sides, [.. doubts.Distinct()])
             {
                 Paths = [.. (planned.Own ?? []).Where(path => !path.Unread).Select(FlowOwnPath.Of).Where(path => path.Before != path.After)],
+                Before = was,
+                Unheld = notWas,
             };
 
             // What no record could keep is a doubt of all of it, and stops no fold.
@@ -518,12 +521,12 @@ public sealed class ItemChanges(
         if (planned.Own is not { } own)
         {
             doubts.Add(new FlowOwnDoubt(null, "its fold did not say what it weighed as the agent's own"));
-            return Told([]);
+            return Told();
         }
 
         if (own.Count == 0)
         {
-            return Told([]);
+            return Told();
         }
 
         var weighed = own.Where(path => path.Untold is null).ToDictionary(path => path.Path, StringComparer.Ordinal);
@@ -555,11 +558,11 @@ public sealed class ItemChanges(
                 Doubt(path, unplaced!);
             }
 
-            return Told([]);
+            return Told();
         }
 
         var shared = new SharedCopies(fileSystem, permissions, layout, agent);
-        IReadOnlyList<CodeReach> reached = [];
+        var (before, unheld) = ((GraphBefore?)null, (string?)null);
 
         if (weighed.Count > 0)
         {
@@ -579,12 +582,8 @@ public sealed class ItemChanges(
                     }
                 }
 
-                if (compared.Unreached is { } unreached)
-                {
-                    doubts.Add(new FlowOwnDoubt(null, $"what reached what it took out could not be told: {unreached}"));
-                }
-
-                reached = compared.Reached;
+                // What reached a change before it is the graph's to say: told of the whole change, or why it could not be.
+                (before, unheld) = (compared.Before, compared.Unheld);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -607,7 +606,7 @@ public sealed class ItemChanges(
             }
         }
 
-        return Told(reached);
+        return Told(before, unheld);
     }
 
     /// <summary>Where the record of <paramref name="agent"/> places its worktree; or why that is not known, to follow a path.</summary>
@@ -626,8 +625,8 @@ public sealed class ItemChanges(
     }
 
     /// <summary>
-    /// Both sides of each of <paramref name="weighed"/> compared, with what reached what they took out where
-    /// <paramref name="reach"/> asks it; what the agent holds is kept as it is read where <paramref name="keep"/> is to keep it.
+    /// Both sides of each of <paramref name="weighed"/> compared, with what their changes changed was before them where
+    /// <paramref name="reach"/> asks it (<see cref="CodebaseGraphCompared.Before"/>); what the agent holds is kept as it is read where <paramref name="keep"/> is to keep it.
     /// </summary>
     private async Task<CodebaseGraphCompared> ComparedAsync(
         FlowRunPlace place,
@@ -736,9 +735,10 @@ internal sealed record ItemPartSides(ItemPart Part, FlowOwnSides Named, ItemSide
 /// folded: oldest first, what is not folded last. Every file changed has them, or a doubt at its path that says why not,
 /// but for one whose sides came to the same. Empty where they were not asked for.
 /// </param>
-/// <param name="Reached">
-/// What reached anything it took out, and what that reached, as the tree stood before: of its folds always, and of what it
-/// has not folded where that was asked.
+/// <param name="Before">
+/// What each part of it changed was before that part, or why that could not be told: of each fold that recorded it, and of
+/// what each agent has not folded where that was asked - oldest first, what is not folded last. One for each part that
+/// changed a file a graph lists; what <see cref="CodebaseAffected.Of"/> is given with the changes.
 /// </param>
 /// <param name="Doubts">What could not be told, each with why: it never means that nothing changed.</param>
 public sealed record ItemOwnChanges(
@@ -746,7 +746,7 @@ public sealed record ItemOwnChanges(
     IReadOnlyList<ItemDeclaration> Declarations,
     IReadOnlyList<ItemFile> Files,
     IReadOnlyList<ItemFileSides> Sides,
-    IReadOnlyList<ItemReach> Reached,
+    IReadOnlyList<ItemBefore> Before,
     IReadOnlyList<ItemDoubt> Doubts)
 {
     /// <summary>
@@ -793,7 +793,7 @@ public sealed record ItemOwnChanges(
                     known[one.Part].Has(one.Named),
                     one.Named.Rows == true)),
             ],
-            [.. parts.SelectMany(part => part.Told.Reached.Select(edge => new ItemReach(edge, part.Fold)))],
+            [.. parts.Where(part => part.Told.Before is not null || part.Told.Unheld is not null).Select(part => new ItemBefore(part.Told.Before, part.Told.Unheld, part.Fold))],
             [.. doubts, .. parts.SelectMany(part => part.Told.Doubts.Select(doubt => new ItemDoubt(doubt.Path, doubt.Why, part.Fold)))]);
     }
 
@@ -925,10 +925,14 @@ public sealed record ItemDeclaration(string Id, string Kind, string Name, string
 /// <param name="OwnerKnown">Whether the item is known to have made it, or some of it, as a declaration's says (<see cref="ItemDeclaration.OwnerKnown"/>).</param>
 public sealed record ItemFile(string Path, string Change, string Kind, string Why, string? Fold, bool Partly, bool OwnerKnown);
 
-/// <summary>One edge that touched something a work item took out, as the tree stood before it did.</summary>
-/// <param name="Edge">The edge.</param>
-/// <param name="Fold">The entry that took it out; null for what is not folded yet.</param>
-public sealed record ItemReach(CodeReach Edge, string? Fold);
+/// <summary>
+/// What one part of a work item's changes changed was before it, as it was told when that part was
+/// (<see cref="FlowOwnChanges.Before"/>), or why that could not be told.
+/// </summary>
+/// <param name="Before">What its changes changed was before them; null where it could not be told, and they are each held by none (<see cref="GraphAffectedDoubts.Unheld"/>).</param>
+/// <param name="Unheld">Why it could not be told; null where it was.</param>
+/// <param name="Fold">The entry of the run's ledger of its folds that took the part; null for what is not folded yet.</param>
+public sealed record ItemBefore(GraphBefore? Before, string? Unheld, string? Fold);
 
 /// <summary>Something of a work item's changes that could not be told.</summary>
 /// <param name="Path">The file it is of; null where it is of no one file, and any may have changed.</param>

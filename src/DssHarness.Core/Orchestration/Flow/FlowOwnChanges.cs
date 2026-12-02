@@ -24,7 +24,6 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// Both sides of each file it changed, once for each way it changed it: every path of its change has them, or a doubt at
 /// the path that says why not, but for one whose sides came to the same.
 /// </param>
-/// <param name="Reached">What reached anything it took out, and what that reached, before it did.</param>
 /// <param name="Doubts">What could not be told, each with why.</param>
 public sealed record FlowOwnChanges(
     int Schema,
@@ -32,11 +31,25 @@ public sealed record FlowOwnChanges(
     IReadOnlyList<FlowOwnDeclaration> Declarations,
     IReadOnlyList<FlowOwnFile> Files,
     IReadOnlyList<FlowOwnSides> Sides,
-    IReadOnlyList<CodeReach> Reached,
     IReadOnlyList<FlowOwnDoubt> Doubts)
 {
     /// <summary>The schema this build writes and reads.</summary>
     public const int CurrentSchema = 1;
+
+    /// <summary>
+    /// What it changed was before it, told of all of it together when it was told (<see cref="CodebaseAffected.Before"/>):
+    /// what reached what it took out, and all else of the tree as it stood before it that no later view can say - one for
+    /// the whole of it, naming the build of the graph that told it, which another build keeps as none. Null where it
+    /// changed nothing a graph lists, where it was not asked, and where it could not be told (<see cref="Unheld"/>).
+    /// </summary>
+    public GraphBefore? Before { get; init; }
+
+    /// <summary>
+    /// Why <see cref="Before"/> could not be told - the run has no graph, or its view could not be synced - so that what
+    /// reached each change of it before is not known (<see cref="GraphAffectedDoubts.Unheld"/>); null where it was, and
+    /// where it was not asked.
+    /// </summary>
+    public string? Unheld { get; init; }
 
     /// <summary>
     /// Each path of it with what both sides were weighed to hold, whatever was kept of them: none of one that was not
@@ -45,7 +58,7 @@ public sealed record FlowOwnChanges(
     public IReadOnlyList<FlowOwnPath> Paths { get; init; } = [];
 
     /// <summary>Nothing changed, and no doubt of it.</summary>
-    public static FlowOwnChanges None { get; } = new(CurrentSchema, null, [], [], [], [], []);
+    public static FlowOwnChanges None { get; } = new(CurrentSchema, null, [], [], [], []);
 
     /// <summary>This change as one that may be another's, every part of it: nobody is said to have made any.</summary>
     internal FlowOwnChanges MadeByNobodyKnown() => this with
@@ -65,18 +78,24 @@ public sealed record FlowOwnChanges(
             : Files.GroupBy(one => (one.Path, one.Kind)).FirstOrDefault(group => group.Count() > 1) is { } same ? $"it says '{same.Key.Path}' is {same.Key.Kind} twice"
             : Sides.Select(sides => sides.Problem()).FirstOrDefault(problem => problem is not null) is { } side ? side
             : Sides.GroupBy(one => (one.Path, one.Rows)).FirstOrDefault(group => group.Count() > 1) is { } again ? $"it keeps the sides of '{again.Key.Path}' twice"
-            : Reached.Select(ReachProblem).FirstOrDefault(problem => problem is not null) is { } reach ? reach
+            : BeforeProblem() is { } before ? before
             : Doubts.Select(doubt => doubt.Problem()).FirstOrDefault(problem => problem is not null) is { } unsound ? unsound
             : Paths.Select(path => path.Problem()).FirstOrDefault(problem => problem is not null) is { } path ? path
             : Paths.GroupBy(path => path.Path, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1) is { } repeated ? $"it says what was weighed at '{repeated.Key}' twice"
             : null;
 
-    /// <summary>What is wrong with one edge that touched something taken out; null when nothing is.</summary>
-    private static string? ReachProblem(CodeReach edge)
-        => string.IsNullOrWhiteSpace(edge.From) || string.IsNullOrWhiteSpace(edge.To) ? "what reached something taken out names no node at one end"
-            : new[] { edge.FromPath, edge.ToPath }.OfType<string>().Select(path => OrchestrationRules.RelativePathProblem(path, "a file of what reached something taken out")).FirstOrDefault(problem => problem is not null) is { } wrong ? wrong
-            : !CodeEdgeKinds.All.Contains(edge.Kind, StringComparer.Ordinal) ? $"'{edge.Kind}' is not a kind of edge"
-            : !CodeConfidences.All.Contains(edge.Confidence, StringComparer.Ordinal) ? $"'{edge.Confidence}' is not how sure an edge is"
+    /// <summary>
+    /// What is wrong with what it says its changes changed was before them; null when nothing is. Only its shape is held
+    /// here: what its places and steps name is the graph's to read, and a record another build told is kept as none there,
+    /// never refused here.
+    /// </summary>
+    private string? BeforeProblem()
+        => Before is not null && Unheld is not null ? "it says both what its changes changed was before them and why that could not be told"
+            : Unheld is not null && string.IsNullOrWhiteSpace(Unheld) ? "it says what its changes changed was before them could not be told, and not why"
+            : Before is not { } before ? null
+            : before.Changes.Select(was => OrchestrationRules.RelativePathProblem(was.Change.Path, "a path of what its changes changed was before")).FirstOrDefault(problem => problem is not null) is { } path ? path
+            : before.Changes.GroupBy(was => was.Change).FirstOrDefault(group => group.Count() > 1) is { } twice ? $"it says what '{twice.Key.Id ?? twice.Key.Path}' changed was before it twice"
+            : before.Steps.Keys.Concat(before.Doubts.Keys).Any(string.IsNullOrWhiteSpace) ? "what its changes changed was before them names a place by nothing"
             : null;
 }
 
