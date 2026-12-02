@@ -701,7 +701,7 @@ public sealed partial class ShardsEndToEndTests
     /// A repository of two .NET test projects in a solution, with one leg, tested as <paramref name="tests"/> makes of what
     /// init seeds. Their packages are restored here first, and only from what this machine keeps of them (<see cref="NuGetConfig"/>):
     /// one that can restore none lacks what the test needs and is skipped - or fails, where the machine says it is meant to
-    /// hold every test runner and that packages may be fetched (<see cref="BuildTools.LacksRunner"/>), as the runners' own
+    /// hold every test runner and that packages may be fetched (<see cref="BuildTools.LacksRunner(string)"/>), as the runners' own
     /// tests are - and nothing is ever fetched, save where the machine says so.
     /// </summary>
     /// <param name="temp">Where it is made.</param>

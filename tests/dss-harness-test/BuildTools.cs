@@ -46,6 +46,7 @@ internal static class BuildTools
 
     /// <inheritdoc cref="MayFetch(bool)"/>
     /// <param name="variable">What an environment variable holds, or <see langword="null"/>.</param>
+    /// <param name="aRunnerInstalls">Whether a test runner installs the project, as the runners' own tests have one do theirs.</param>
     public static bool MayFetch(Func<string, string?> variable, bool aRunnerInstalls = false)
         => Says(variable, RunnersVariable) || (!aRunnerInstalls && Says(variable, RequiredVariable));
 
