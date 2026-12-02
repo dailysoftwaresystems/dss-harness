@@ -107,10 +107,11 @@ public sealed class XunitShards : ITestShardStrategy
         }
 
         var answer = await AskAsync([.. own, "-list", "full/json"]).ConfigureAwait(false);
+        var (found, unread) = TestApplications.ReadXunit(answer.Output, named, DotnetOptions.Values(own, "-explicit").LastOrDefault());
 
-        if (answer.ExitCode != 0 || TestApplications.ReadXunit(answer.Output, named, DotnetOptions.Values(own, "-explicit").LastOrDefault()) is not { } found)
+        if (answer.ExitCode != 0 || found is null)
         {
-            throw Unlisted($"'{named}' could not list its tests as JSON: {answer.Said}");
+            throw Unlisted($"'{named}' could not list its tests as JSON: {answer.Said}{(unread is null ? string.Empty : $", which {unread}")}");
         }
 
         var units = TestApplications.UnitsOf(found, ById);

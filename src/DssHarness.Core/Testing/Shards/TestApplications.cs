@@ -182,13 +182,20 @@ internal static class TestApplications
         };
     }
 
-    /// <summary>The tests <paramref name="json"/> names as xUnit's own runner lists them, or null where it lists none so.</summary>
+    /// <summary>
+    /// The tests <paramref name="json"/> lists as xUnit's own runner lists them, or null where it is no such listing, with why
+    /// (<see cref="Unread"/>); <see langword="null"/> where it lists none.
+    /// </summary>
     /// <param name="json">What it wrote.</param>
     /// <param name="named">The application, as a refusal names it.</param>
     /// <param name="explicitly">The value its arguments give its option for explicit tests, where they do.</param>
     /// <exception cref="HarnessException">A test of it is of no class.</exception>
-    public static IReadOnlyList<ApplicationTest>? ReadXunit(string json, string named, string? explicitly)
-        => Read(json, root => OfXunit(root, explicitly)) is { } listed ? Classed(listed, named) : null;
+    public static (IReadOnlyList<ApplicationTest>? Listed, string? Unread) ReadXunit(string json, string named, string? explicitly)
+    {
+        var (listed, unread) = Read(json, root => OfXunit(root, explicitly));
+
+        return (listed is { } tests ? Classed(tests, named) : null, unread);
+    }
 
     /// <summary>The units of <paramref name="tests"/>: a class each, over every application it is in.</summary>
     /// <param name="tests">The tests of every application, each of a class.</param>
@@ -312,7 +319,7 @@ internal static class TestApplications
         var json = await AskAsync(tests, application, [.. listing, "--list-tests", "json"], cancellationToken).ConfigureAwait(false);
 
         // None chosen is an answer, which it exits 8 over, and a listing of none.
-        if (json.ExitCode is 0 or NoTests && Read(json.Output, OfPlatform) is { } listed)
+        if (json.ExitCode is 0 or NoTests && Read(json.Output, OfPlatform).Listed is { } listed)
         {
             return Classed(listed, application.Path);
         }
@@ -320,12 +327,14 @@ internal static class TestApplications
         // An older platform: xUnit's own runner lists every test of the application, and the platform's plain listing
         // says which of them are chosen.
         var own = await AskAsync(tests, application, ["-automated", "-list", "full", "-preEnumerateTheories"], cancellationToken).ConfigureAwait(false);
+        var (all, unread) = ReadXunit(own.Output, application.Path, DotnetOptions.Values(arguments, "--explicit").LastOrDefault());
 
-        if (own.ExitCode != 0 || ReadXunit(own.Output, application.Path, DotnetOptions.Values(arguments, "--explicit").LastOrDefault()) is not { } all)
+        if (own.ExitCode != 0 || all is null)
         {
             throw new HarnessException(
                 HarnessExit.CommandFailed,
-                $"'{application.Path}' cannot list its tests as JSON, which says the class each is of: {json.Said}. No test was run. "
+                $"'{application.Path}' cannot list its tests as JSON, which says the class each is of: {json.Said}. Asked of xUnit's own runner, {own.Said}"
+                + $"{(unread is null ? string.Empty : $", which {unread}")}. No test was run. "
                 + $"{ListsAsJson} can, and so can an xUnit v3 application's own runner.");
         }
 
@@ -455,19 +464,49 @@ internal static class TestApplications
                 $"'{named}' does not say the class its test '{classless.Shown}' is of, which its tests are split by. No test was run.")
             : tests;
 
-    /// <summary>What <paramref name="json"/> lists, or null where it is no listing of the form <paramref name="tests"/> reads.</summary>
-    private static IReadOnlyList<ApplicationTest>? Read(string json, Func<JsonElement, IEnumerable<ApplicationTest>?> tests)
+    /// <summary>
+    /// What <paramref name="json"/> lists, or null where it is no listing of the form <paramref name="tests"/> reads, and
+    /// then why (<see cref="Unread"/>): a listing is refused for what it is, never in silence.
+    /// </summary>
+    /// <param name="json">What a runner wrote, whole.</param>
+    /// <param name="tests">The form its listing has.</param>
+    private static (IReadOnlyList<ApplicationTest>? Listed, string? Unread) Read(string json, Func<JsonElement, IEnumerable<ApplicationTest>?> tests)
     {
         try
         {
             using var document = JsonDocument.Parse(json, JsonDepth.Document);
 
-            return tests(document.RootElement) is { } listed ? [.. listed] : null;
+            return tests(document.RootElement) is { } listed ? ([.. listed], null) : (null, "is no array of tests");
         }
         catch (Exception ex) when (ex is JsonException or FormatException)
         {
-            return null;
+            return (null, Unread(json, ex));
         }
+    }
+
+    /// <summary>
+    /// Why <paramref name="json"/> is none the reader takes, to follow "which": where the JSON reader stopped and what stands
+    /// there, so that an answer refused is an answer explained - a runner that says more than its listing is told of the line
+    /// it added.
+    /// </summary>
+    /// <param name="json">What the runner wrote, whole.</param>
+    /// <param name="ex">What the reader raised.</param>
+    private static string Unread(string json, Exception ex)
+    {
+        var said = ex.Message.TrimEnd('.');
+        var lines = json.Split('\n');
+
+        if (ex is JsonException broken && broken.LineNumber is { } line && line < lines.Length && !string.IsNullOrWhiteSpace(lines[line]))
+        {
+            var standing = lines[line].Trim();
+            var shown = standing[..Math.Min(80, standing.Length)];
+
+            return line == 0
+                ? $"is no JSON: it begins '{shown}', where the reader stopped ({said})"
+                : $"is no JSON whole: its line {line + 1} begins '{shown}', where the reader stopped ({said})";
+        }
+
+        return $"is no JSON the reader takes: {said}";
     }
 
     /// <summary>

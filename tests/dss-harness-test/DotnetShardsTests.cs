@@ -833,8 +833,9 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal(
             $"'{Work}\\T\\release\\T.dll' cannot list its tests as JSON, which says the class each is of: it exited 5: Option '--list-tests' from "
-            + "provider 'Platform command line provider' (UID: PlatformCommandLineProvider) expects no arguments. No test was run. "
-            + "Microsoft.Testing.Platform 2.5.1 can, and so can an xUnit v3 application's own runner.",
+            + "provider 'Platform command line provider' (UID: PlatformCommandLineProvider) expects no arguments. Asked of xUnit's own runner, it exited 0: not json, "
+            + "which is no JSON: it begins 'not json', where the reader stopped ('not json' is an invalid JSON literal. Expected the literal 'null'. LineNumber: 0 | "
+            + "BytePositionInLine: 1). No test was run. Microsoft.Testing.Platform 2.5.1 can, and so can an xUnit v3 application's own runner.",
             refused.Message);
 
         var classless = PlatformTests(
@@ -846,6 +847,43 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(
             $"'{Work}\\T\\release\\T.dll' does not say the class its test 'shown' is of, which its tests are split by. No test was run.",
             refused.Message);
+    }
+
+    /// <summary>
+    /// A listing refused is refused for what it is: the reader says where it stopped and what stands there - text that is no
+    /// JSON, a line said after the listing, a stream that said nothing - and says nothing of a listing read whole.
+    /// </summary>
+    [Fact]
+    public void A_listing_refused_says_where_the_reader_stopped()
+    {
+        var (listed, unread) = TestApplications.ReadXunit(ShardFixtures.Text("xunit-v3", "list-4.0.2.json"), "T.dll", null);
+
+        Assert.Null(unread);
+        Assert.Equal(15, listed!.Count);
+
+        var (none, nothing) = TestApplications.ReadXunit(string.Empty, "T.dll", null);
+
+        Assert.Null(none);
+        Assert.Equal(
+            "is no JSON the reader takes: The input does not contain any JSON tokens. Expected the input to start with a valid JSON token, when isFinalBlock "
+            + "is true. LineNumber: 0 | BytePositionInLine: 0",
+            nothing);
+
+        var (text, begun) = TestApplications.ReadXunit("not json", "T.dll", null);
+
+        Assert.Null(text);
+        Assert.Equal(
+            "is no JSON: it begins 'not json', where the reader stopped ('not json' is an invalid JSON literal. Expected the literal 'null'. LineNumber: 0 | "
+            + "BytePositionInLine: 1)",
+            begun);
+
+        var (more, added) = TestApplications.ReadXunit("[{\"ID\":\"1\",\"Class\":\"A\",\"Method\":\"B\",\"DisplayName\":\"A.B\"}]\nTotal: 1\n", "T.dll", null);
+
+        Assert.Null(more);
+        Assert.Equal(
+            "is no JSON whole: its line 2 begins 'Total: 1', where the reader stopped ('T' is invalid after a single JSON value. Expected end of data. "
+            + "LineNumber: 1 | BytePositionInLine: 0)",
+            added);
     }
 
     /// <summary>
