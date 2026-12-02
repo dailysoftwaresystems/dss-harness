@@ -7,13 +7,18 @@ namespace DssHarness.Core.Json;
 /// A JSON document read from a stream a token at a time, at any depth (<see cref="JsonDepth.Reader"/>), never held whole:
 /// the bytes held are the token being read and, where a reader takes one value whole (<see cref="TakeNode"/>) - one result
 /// of a large log - that value's alone. A document a stop cut short gives every token before the break, and the break
-/// is thrown as the reader's own <see cref="JsonException"/>.
+/// is thrown as the reader's own <see cref="JsonException"/>; so is a string, or a member's name, that is no Unicode text,
+/// which the framework's reader would throw on only as its text is taken, and as no <see cref="JsonException"/>. Every
+/// string of a value taken whole is read on the way past it, so none of its nodes holds such a string either.
 /// </summary>
 /// <param name="stream">The UTF-8 JSON, at the document's start; a byte order mark at its start is no part of it. Left open: its caller owns it.</param>
 public sealed class JsonTokens(Stream stream)
 {
     /// <summary>The bytes read at a time, and the room a buffer starts with: it grows only to hold one value taken whole.</summary>
     private const int Block = 16 << 10;
+
+    /// <summary>What a string that is no Unicode text is said as.</summary>
+    internal const string NoUnicode = "a string of it is no Unicode text: half of a surrogate pair stands alone in it, or a byte that is no UTF-8 does";
 
     private byte[] _buffer = new byte[Block];
     private int _start;
@@ -44,7 +49,7 @@ public sealed class JsonTokens(Stream stream)
                 TokenType = reader.TokenType;
                 CurrentDepth = reader.CurrentDepth;
                 _tokenStart = _start + (int)reader.TokenStartIndex;
-                _text = TokenType is JsonTokenType.PropertyName or JsonTokenType.String ? reader.GetString() : null;
+                _text = TokenType is JsonTokenType.PropertyName or JsonTokenType.String ? TextOf(ref reader) : null;
                 _start += (int)reader.BytesConsumed;
                 _state = reader.CurrentState;
                 return true;
@@ -61,6 +66,25 @@ public sealed class JsonTokens(Stream stream)
 
     /// <summary>The text of the token read last, where it is a member's name or a string; null for any other.</summary>
     public string? GetString() => _text;
+
+    /// <summary>
+    /// The text of the string or member name <paramref name="reader"/> read last. Its reader reads past a string whose bytes
+    /// or escapes are no Unicode text, and throws an <see cref="InvalidOperationException"/> only where its text is asked for:
+    /// such a string is no JSON text (RFC 8259 §8.1, §8.2), and is thrown as any other break of the document is.
+    /// </summary>
+    /// <param name="reader">The reader, on the token.</param>
+    /// <exception cref="JsonException">Half of a surrogate pair stands alone in it, or a byte that is no UTF-8 does.</exception>
+    private static string? TextOf(ref Utf8JsonReader reader)
+    {
+        try
+        {
+            return reader.GetString();
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new JsonException(NoUnicode, ex);
+        }
+    }
 
     /// <summary>
     /// Reads past the value whose first token was read last: an object's or an array's every token to its end, a single

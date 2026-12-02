@@ -157,6 +157,27 @@ public sealed class ShardReportsTests : IDisposable
         Assert.Equal("its report 'refused/a.xml' could not be read: Access is denied", problem);
     }
 
+    /// <summary>
+    /// A report one of whose strings is no Unicode text - half of a surrogate pair escaped alone, as JavaScript writes a lone
+    /// one - is said by its path, the tests before that string given, and nothing is thrown.
+    /// </summary>
+    [Fact]
+    public void AReportOfAStringThatIsNoUnicodeText_IsSaid_AndNothingIsThrown()
+    {
+        _temp.WriteFile(
+            "results/report.json",
+            """{"testResults":[{"name":"a","assertionResults":[{"fullName":"adds","status":"passed"}]},{"name":"b","assertionResults":[{"fullName":"adds \ud800","status":"passed"}]}]}""");
+
+        var tests = new List<string>();
+        var problem = ShardReports.Read(_harness.FileSystem, Run(), "*.json", new SourceFiles(_harness.FileSystem, _temp.Path), test => tests.Add(test.Name));
+
+        Assert.Equal(["adds", "a"], tests);
+        Assert.Equal(
+            "its report 'report.json' could not be read whole: it is no whole JSON document: a string of it is no Unicode text: half of a "
+                + "surrogate pair stands alone in it, or a byte that is no UTF-8 does",
+            problem);
+    }
+
     /// <summary>A directory that holds no report, and one that is gone, hold none of the tests that ran.</summary>
     [Fact]
     public void NoReport_OrNoDirectory_IsSaid()

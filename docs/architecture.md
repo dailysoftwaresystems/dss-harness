@@ -12256,7 +12256,10 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   `--test-reporter`, unittest's `main` - embedded in the tool and written beside the shard's results (`ShardReporters`,
   the one owner of them), each writing a form a reader already reads.
 - doctest's XML report, Boost.Test's XML report and mocha's JSON report are read as any report is, each by its own shape
-  (`ResultFiles.ReadTests`).
+  (`ResultFiles.ReadTests`). A report in JSON is read a token at a time (`JsonTokens`), and a string or member name of
+  it that is no Unicode text - half of a surrogate pair escaped alone, as JavaScript writes a lone one, or a byte that is
+  no UTF-8 - is a break of the document as any other is: the tests before it are given, the report is said by its path
+  as not read whole, and nothing is thrown.
 
 A GoogleTest, Catch2, doctest or Boost.Test program is told as xUnit v3's own executable is, by one rule (`OwnProgram`),
 which never takes a command another strategy knows by how it starts, nor a ctest or `dotnet test` one, so no two

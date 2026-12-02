@@ -243,6 +243,44 @@ public sealed class ReportedTestsTests
     }
 
     /// <summary>
+    /// A report in JSON one of whose strings or member names is no Unicode text - half of a surrogate pair escaped alone, as
+    /// JavaScript writes a lone one - gives every file before it and says it, in each family a report is read as, and nothing
+    /// is thrown.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"testResults":[{"name":"a","assertionResults":[]},{"name":"b \ud800","assertionResults":[]}]}""", "a")]
+    [InlineData("""{"testResults":[{"name":"a","assertionResults":[]},{"name":"b","\udc00":[]}]}""", "a")]
+    [InlineData("""{"config":{"rootDir":"/r"},"suites":[{"file":"a","specs":[{"title":"t","tests":[{"results":[{}]}]}]},{"file":"b\ud83d","specs":[]}]}""", "/r/a")]
+    public void A_json_report_of_a_string_that_is_no_unicode_text_gives_what_it_held_and_says_it(string report, string source)
+    {
+        var tests = new List<ReportedTest>();
+        var problem = ResultFiles.ReadTests(() => new MemoryStream(Encoding.UTF8.GetBytes(report)), tests.Add);
+
+        Assert.Equal([source], tests.Select(test => test.Source));
+        Assert.Equal(
+            "it is no whole JSON document: a string of it is no Unicode text: half of a surrogate pair stands alone in it, or a byte that "
+                + "is no UTF-8 does",
+            problem);
+    }
+
+    /// <summary>A report in JSON one of whose strings holds a byte that is no UTF-8 gives every file before it and says it, and nothing is thrown.</summary>
+    [Fact]
+    public void A_json_report_of_a_byte_that_is_no_utf8_gives_what_it_held_and_says_it()
+    {
+        byte[] report =
+        [
+            .. Encoding.UTF8.GetBytes("{\"testResults\":[{\"name\":\"a\",\"assertionResults\":[]},{\"name\":\"b"),
+            0xC3,
+            .. Encoding.UTF8.GetBytes("\",\"assertionResults\":[]}]}"),
+        ];
+        var tests = new List<ReportedTest>();
+        var problem = ResultFiles.ReadTests(() => new MemoryStream(report), tests.Add);
+
+        Assert.Equal(["a"], tests.Select(test => test.Source));
+        Assert.StartsWith("it is no whole JSON document: ", problem, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// What a runner may have listed a test by is its class and its name, and its name twice where the report names no
     /// class, as a JUnit report of a test named as its class is read.
     /// </summary>
