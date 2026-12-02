@@ -17,12 +17,14 @@ namespace DssHarness.Core.Testing.Shards;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Read from the source of PHPUnit 10.5, 11.5, 12.5 and 13.4; not measured. From 11.5 on, a listing is of what its filters
-/// and its groups choose; 10.5 says that it passes over each its command gives, and is refused. Each of a data provider's
-/// sets is listed, and its report says which set each test had after its name. Of several <c>--filter</c> it takes the
-/// last. One that begins with a letter or a digit is an expression without delimiters, whatever its case, found anywhere in
-/// a class, its test and its set; so it is held in each shard's own. One that names a set by <c>#</c> or <c>@</c> is not
-/// an expression alone, and is refused. A test of another kind, a PHPT, is chosen by no filter, and is refused too.
+/// Read from the source of PHPUnit 10.5, 11.5, 12.5 and 13.4; what 13.4.8 and 10.5.67 list and report of a project's
+/// whole run was measured, on PHP 8.4.28, and so was what 10.5.67 says where a listing meets a filter or a group; the
+/// rest was not. From 11.5 on, a listing is of what its filters and its groups choose; 10.5 says that it passes over
+/// each its command gives, and is refused. Each of a data provider's sets is listed, and its report says which set each
+/// test had after its name. Of several <c>--filter</c> it takes the last. One that begins with a letter or a digit is
+/// an expression without delimiters, whatever its case, found anywhere in a class, its test and its set; so it is held
+/// in each shard's own. One that names a set by <c>#</c> or <c>@</c> is not an expression alone, and is refused. A test
+/// of another kind, a PHPT, is chosen by no filter, and is refused too.
 /// </para>
 /// <para>
 /// A test that depends on one of another class is skipped where that did not pass before it, and so where another shard

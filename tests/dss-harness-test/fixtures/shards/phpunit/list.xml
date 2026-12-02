@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<testSuite xmlns="https://xml.phpunit.de/testSuite">
+ <tests>
+  <testClass name="App\Tests\CartTest" file="D:\a\app\app\tests\CartTest.php">
+   <testMethod id="App\Tests\CartTest::testAdds#one" name="testAdds"/>
+   <testMethod id="App\Tests\CartTest::testAdds#a|b (c)" name="testAdds"/>
+   <testMethod id="App\Tests\CartTest::testWaits" name="testWaits"/>
+  </testClass>
+  <testClass name="OrderTest" file="D:\a\app\app\tests\OrderTest.php">
+   <testMethod id="OrderTest::testKeeps" name="testKeeps"/>
+  </testClass>
+  <testClass name="StoreTest" file="D:\a\app\app\tests\StoreTest.php">
+   <testMethod id="StoreTest::testKeeps" name="testKeeps"/>
+  </testClass>
+  <testClass name="StoreTestMoreTest" file="D:\a\app\app\tests\StoreTestMoreTest.php">
+   <testMethod id="StoreTestMoreTest::testKeeps" name="testKeeps"/>
+  </testClass>
+ </tests>
+ <groups>
+  <group name="default">
+   <test id="App\Tests\CartTest::testAdds#one"/>
+   <test id="App\Tests\CartTest::testAdds#a|b (c)"/>
+   <test id="App\Tests\CartTest::testWaits"/>
+   <test id="OrderTest::testKeeps"/>
+   <test id="StoreTest::testKeeps"/>
+   <test id="StoreTestMoreTest::testKeeps"/>
+  </group>
+ </groups>
+</testSuite>
