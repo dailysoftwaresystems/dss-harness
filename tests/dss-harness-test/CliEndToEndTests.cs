@@ -2840,8 +2840,9 @@ public sealed partial class CliEndToEndTests
     }
 
     /// <summary>
-    /// A leg testing a build it does not make names the compilers that build was configured with,
-    /// read from what CMake answered then: its verdict is about binaries they produced.
+    /// A leg testing a build it does not make names the compilers that build was configured with, read from what CMake
+    /// answered then: its verdict is about binaries they produced. A directory no recorded build made proves nothing of
+    /// the tree, so its tests pass unwitnessed, saying that, and the compilers are named on that line as on any other.
     /// </summary>
     [Fact]
     public async Task ATestOfABuildItDoesNotMake_NamesTheCompilersItsDirectoryWasConfiguredWith()
@@ -2853,10 +2854,16 @@ public sealed partial class CliEndToEndTests
 
         var result = await CliRunner.RunAsync(["test", "--no-build", "--legs", "native", "--json", "-C", temp.Path], token);
 
-        Assert.Equal(HarnessExit.Success, result.ExitCode);
+        Assert.Equal(LegExit.Unwitnessed, result.ExitCode);
 
         using var document = JsonDocument.Parse(result.StandardOutput);
-        var compiler = Assert.Single(Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("compilers").EnumerateArray());
+        var leg = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray());
+
+        Assert.Equal(
+            "its tests passed, and prove nothing of this leg: nothing says what the last build of project 'app' where they run came "
+                + "to or was given, as no build of it this version made is recorded there, so what they run can be of any tree; build the leg",
+            leg.GetProperty("detail").GetString());
+        var compiler = Assert.Single(leg.GetProperty("compilers").EnumerateArray());
 
         Assert.Equal("GNU", compiler.GetProperty("id").GetString());
         Assert.Equal("13.2.0", compiler.GetProperty("version").GetString());
@@ -2897,7 +2904,7 @@ public sealed partial class CliEndToEndTests
     {
         var record = Path.Combine(buildDirectory, ".harness-build");
 
-        File.WriteAllText(record, EarlierRecord.Written(File.ReadAllText(record), unordered: true));
+        File.WriteAllText(record, EarlierRecord.Unordered(File.ReadAllText(record)));
     }
 
     /// <summary>
@@ -3199,15 +3206,15 @@ public sealed partial class CliEndToEndTests
     }
 
     /// <summary>
-    /// A real incremental build, by the cmake, ninja and C compiler on this machine, of a tree one of whose targets
-    /// was renamed away since its last build: that target's object is still in the build directory, deeper than the
-    /// path budget's reserve, and ninja says no target produces it any more. It is left out of the check and noted,
-    /// naming what removes it, and the warning a consumer's builds gave every time is not given. Skipped where this
-    /// machine has no CMake, no Ninja, or no C compiler - and failed there instead, where it says it is meant to hold
-    /// every build tool (<see cref="BuildTools"/>).
+    /// A real build, by the cmake, ninja and C compiler on this machine, of a tree one of whose targets was renamed away
+    /// since its last build: that target's program is still in the build directory, deeper than the path budget's reserve,
+    /// and no rule makes it any more. It is not built on: the build starts from clean and says why on its line, so nothing
+    /// no rule makes is left to outgrow the reserve, and the warning a consumer's builds gave every time is not given.
+    /// Skipped where this machine has no CMake, no Ninja, or no C compiler - and failed there instead, where it says it
+    /// is meant to hold every build tool (<see cref="BuildTools"/>).
     /// </summary>
     [Fact]
-    public async Task ARealIncrementalBuild_LeavesATargetRenamedAwayOutOfThePathBudget()
+    public async Task ARealBuild_AfterATargetWasRenamedAway_StartsFromCleanSayingWhy()
     {
         const string Renamed = "a_target_with_a_long_name_that_a_later_commit_renames_away_from_the_project";
 
@@ -3263,9 +3270,24 @@ public sealed partial class CliEndToEndTests
             var second = await CliRunner.RunAsync(["build", "--legs", "native", "--json", "-C", temp.Path], token);
 
             Assert.True(second.ExitCode == HarnessExit.Success, second.StandardError + second.StandardOutput);
-            Assert.Contains("output(s) below this build directory are ones no target of this build produces any more", second.StandardError, StringComparison.Ordinal);
-            Assert.Contains(Renamed, second.StandardError, StringComparison.Ordinal);
+
+            // What no rule makes any more is not built on: the build starts from clean and says why, so nothing no rule
+            // makes is left below the directory, and nothing is left to outgrow the reserve.
+            var suffix = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+            var directory = temp.Combine("build", $"{platform.Processor}-cc-debug");
+            var because = $"what no rule makes any more: '{Renamed}{suffix}' is there as an earlier build made it, for whatever reads, runs or looks for it";
+
+            Assert.Contains($"native: rebuilding from clean, because {because}", second.StandardError, StringComparison.Ordinal);
+            Assert.DoesNotContain("output(s) below this build directory are ones no target of this build produces any more", second.StandardError, StringComparison.Ordinal);
             Assert.DoesNotContain("WARN - native: the deepest path below this build directory", second.StandardError, StringComparison.Ordinal);
+            Assert.False(File.Exists(Path.Combine(directory, Renamed + suffix)));
+            Assert.True(File.Exists(Path.Combine(directory, "probe" + suffix)));
+
+            using var document = JsonDocument.Parse(second.StandardOutput);
+
+            Assert.Equal(
+                [$"rebuilt from clean: {because}"],
+                Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("timingNotes").EnumerateArray().Select(note => note.GetString()));
         }
         catch (Exception ex) when (clock.Explains(ex))
         {
@@ -3429,6 +3451,34 @@ public sealed partial class CliEndToEndTests
             Assert.Contains(
                 tested.GetProperty("compilers").EnumerateArray(),
                 compiler => compiler.GetProperty("language").GetString() == "C" && compiler.GetProperty("id").GetString() == ids["C"]);
+
+            // A pass proves nothing where its build made a target outside the directory, and says so beside whatever else
+            // it proves nothing for. What the build made is what the record of it says, kept as the build ended
+            // (BuildProof): CMake's own answer, changed since, says nothing of that build, and is held to what the build's
+            // rules make. So the record is made to say so, as a build that made one outside has it, and is put back; the
+            // sentence's own words are CMakeToolchainReaderTests' to hold.
+            var directory = temp.Combine("build", $"{platform.Processor}-cc-debug");
+            var outside = temp.Combine("main.cpp").Replace('\\', '/');
+            var record = Path.Combine(directory, ".harness-build");
+            var proof = BuildProof.Of(harness.FileSystem, temp.Path, directory, "app")!;
+
+            (proof with { NotKept = $"its build makes {outside} outside the leg's build directory" })
+                .Write(harness.FileSystem, temp.Path, directory);
+
+            foreach (var (before, reason) in new[] { (record, "nothing of this leg: "), (record + ".kept", "; build the leg; and ") })
+            {
+                var (notKept, notKeptSaid, _) = await RunAsync("test", "--no-build");
+
+                Assert.True(notKept.GetProperty("verdict").GetString() == "unwitnessed", notKeptSaid);
+                Assert.Contains(
+                    $"{reason}its build makes {outside} outside the leg's build directory",
+                    notKept.GetProperty("detail").GetString(),
+                    StringComparison.Ordinal);
+
+                File.Move(before, before == record ? record + ".kept" : record);
+            }
+
+            proof.Write(harness.FileSystem, temp.Path, directory);
 
             // The same compiler identified again by a configure that failed: from CMake 4 its error index says one
             // failed since the answer, and before it nothing does, so the record is read as it names that compiler.

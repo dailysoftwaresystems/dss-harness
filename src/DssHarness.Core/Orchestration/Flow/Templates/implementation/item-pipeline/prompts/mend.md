@@ -23,6 +23,13 @@ Every red result the run knows of, those from before its changes among them:
 
 {run.red}
 
+The baseline - the tests the plan names that were there already, run before any item was built. Passed:
+{input.baselinePassed}. Red legs:
+
+{input.baselineRed}
+
+{text.baseline}
+
 ## The class you are closing
 
 The classes of the decisions this item changes, each with its invariant, its one home and its sites:
@@ -46,9 +53,12 @@ while one of its sites is left.
    answer's tests.
 4. Build and run the tests again as the engine runs them. Where you cannot, say why in what you ran.
 
-Keep to the paths your task allows. A red result that was there before this run - a test red before its changes, a
-missing tool - is not yours to fix unless your item was set to fix it: report it in `preExisting`, quoting the line above or of the output that shows it
-red before the run's changes, with `blocks` true where it stops your work. Without such a line, it is yours.
+Keep to the paths your task allows. Where your change is not the cause of a red result, and you take it to have been
+there before this run - a test red before its changes, a missing tool - report it in `preExisting`, quoting the line
+that has you say so, with `blocks` true where it stops your work, unless your item was set to fix it. That is a claim,
+and the triage proves it on the run's base commit: a red baseline is a reason to make it, and never the proof. With
+nothing to quote the red result is yours. So is one marked `unproven` among the issues given at the end of this
+prompt, where the run has taken any: do not report that one again, even where it stops your work.
 
 ## What to return
 

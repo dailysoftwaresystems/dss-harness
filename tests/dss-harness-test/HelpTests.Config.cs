@@ -1,9 +1,11 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -288,6 +290,45 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// Each property that the witness of a leg's tests holds them to is named in the config topic and in the architecture,
+    /// and the topic says what each can come from, that none is said, and what of a project's own the witness does not tell
+    /// from the SDK's.
+    /// </summary>
+    [Fact]
+    public void ConfigTopic_NamesEachPropertyThatCanLeaveTestsOut()
+    {
+        var topic = Prose.Words(HelpText.Of("config").StandardOutput);
+        var properties = XElement.Parse(MSBuildWitness.Targets).Descendants()
+            .Where(element => element.Name.LocalName is "_DssHarnessSets" or "_DssHarnessGives")
+            .Select(element => (string)element.Attribute("Include")!)
+            .ToHashSet(StringComparer.Ordinal);
+
+        Assert.Equal(12, properties.Count);
+        Assert.All(properties, property =>
+        {
+            Assert.Contains(property, topic, StringComparison.Ordinal);
+            Assert.Contains($"`{property}`", Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);
+        });
+        Assert.Contains(
+            "where what its args do not give can leave tests out or pass tests that failed, which it names, never saying what it holds: ",
+            topic,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            " - each of which a project, a file it imports or that stands beside the tests, a variable or a response file can set, and is to leave to the leg's args;",
+            topic,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Build logic of a project's own that does what the SDK's does is not told from the SDK's, as nothing says which "
+            + "file a target or a task comes from: a target of its own that calls ShowCallOfVSTestTaskWithParameter or "
+            + "_TestRunStart, which the targets of the SDK and of the platform call just before their task starts the tests, "
+            + "and then runs something else; a UsingTask of its own for VSTestTask, which runs in place of the SDK's where it "
+            + "comes ahead of it or says Override; or a test adapter of its own, as VSTestTestAdapterPath can name, which runs "
+            + "and reports what it likes.",
+            topic,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The config topic says when a combination's build directory is kept and when it starts from
     /// clean, and what rebuildableFormats decides: a consumer found both only by reading the source.
     /// </summary>
@@ -301,8 +342,54 @@ public sealed partial class HelpTests
             "A combination's directory is kept between builds, and its build system decides",
             "  - a compiler CMake identified is not what is at its path now: CMake identifies a",
             "  - an input that changed since that build began is dated no later than the newest",
-            "  - nothing can say: no record of what it was built from, the files git tracks",
-            "DEPENDS is not remade. A project's rebuildableFormats says which files are inputs,",
+            "  - what a CMake or .NET build is given is not what the last one there was, which",
+            $"    {MSBuildResponseFiles.AboveName} or {MSBuildResponseFiles.BesideName} it reads, with the files and the",
+            "    or a linker reads, such as CFLAGS, for .NET Configuration or Platform - but",
+            "    PATH, and where temporary files go, only where the configuration sets them;",
+            "    read, or MSBuild made one thing there of more than one project, as of one that",
+            "  - for .NET, a file that says what there is to build - .csproj, .vbproj, .fsproj,",
+            "    packages.lock.json, git tracking it or not - was added, changed or removed, whatever",
+            "    its date, as Visual Studio changes a .csproj.user: MSBuild compares the dates of",
+            "    that is imported by any other kind of name is not seen to",
+            "  - for CMake or .NET, a file of the tree is gone, and the directory holds one with",
+            "    its name and a size it had, at any build since the directory was started: a step",
+            "    remove that; or a link of the tree, or a junction, leads elsewhere, or took a",
+            "  - for CMake, a file came, or is gone, that a compile may include or ask for now, and",
+            "    what its compiles read is not told: it is neither ninja nor make that built there,",
+            "    again all that is in doubt, as where that is outside the build directory, or reached",
+            "  - for CMake, a link of the tree to a directory came, or is gone, or one in the",
+            "  - for CMake, what the rules made as this build began, or as one that did not",
+            "    again, as it does where only the configure of that one read a file of the tree",
+            "    that changed; or neither ninja nor make builds it, or one in it, and so",
+            "  - for CMake, a file that the build phase changed, and that no rule makes, changed",
+            "A CMake build that finds one of these only once it has begun starts again from clean in",
+            "the same run, and once: one from clean has nothing of an earlier build to doubt.",
+            "  - for CMake, a source that another build can have generated, as it is outside",
+            "  - for CMake, the cache is to go, as below, for a file that changed, and the build",
+            "that one alone changes. Each project that ExternalProject builds there is configured",
+            "ExternalProject builds a project once, unless it is given BUILD_ALWAYS, and sees no",
+            "change of its sources. So where a file of the tree came, changed or is gone, its own",
+            "configure of one read it, that is configured without its cache first. CMake records",
+            "nothing of a plain file(GLOB), which only a configure takes again: so where a file came",
+            "a file its configure read, that is configured again over its cache; and so it is where",
+            "its own cmake, run on the script CMake writes for a glob with CONFIGURE_DEPENDS, says",
+            "that one finds otherwise now, wherever it looks, or configured without its cache where",
+            "for a CMake build that ExternalProject runs, ran in that phase or not, as a step of its",
+            "its configure or its download does, nor what a plain glob of a directory elsewhere",
+            "ninja asks when a file was written that none of its rules makes before it runs any, and",
+            "runs again; but not where the file holds what the last build that finished left in it,",
+            "neither ninja nor make sees a file that comes with a date no later than that of what was",
+            "that comes with the date it had and another length or content, as an archive whose",
+            "So where a file came, or is gone, and ninja or make built there, each output whose",
+            "to it - through any link, or into a framework as Apple's compilers look there - from",
+            "that of a file the compile read. One made in a project that ExternalProject builds is",
+            "what it made counts for the next, as does each file of the tree written again since it",
+            "CMake keeps in its cache what an option's default, a find or a check came to,",
+            "  - nothing can say: no record of what it was built from, or of what a CMake or",
+            "    .NET build was given, as an earlier version made none; a CMake, MSBuild or",
+            "DEPENDS is not remade, nor one that a link makes of a library its linker finds by",
+            "name, nor one an MSBuild target of the project's own makes of",
+            "list. A project's rebuildableFormats says which files are inputs,",
         })
         {
             Assert.Contains(text, result.StandardOutput, StringComparison.Ordinal);

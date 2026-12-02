@@ -362,37 +362,17 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
 
     /// <summary>
     /// The full path of the record the .git file in <paramref name="directory"/> names, or null where its .git is no such
-    /// file: read without following a link - a worktree's own files are a place its agent's commands write - and its first
-    /// line read whole, as git reads it, however long the path it names.
+    /// file (<see cref="GitFile.NamedAsync"/>).
     /// </summary>
     private async Task<string?> ReadGitFileAsync(string directory, CancellationToken cancellationToken)
     {
-        var dotGit = Path.Combine(directory, ".git");
-
         try
         {
-            if (!_fileSystem.FileExists(dotGit))
-            {
-                return null;
-            }
-
-            string? line;
-            var opened = UnfollowedFiles.OpenRead(_fileSystem, directory, dotGit);
-
-            await using (opened.ConfigureAwait(false))
-            {
-                line = await FileLines.FirstLineWholeAsync(opened, cancellationToken).ConfigureAwait(false);
-            }
-
-            const string Prefix = "gitdir:";
-
-            return line is not null && line.StartsWith(Prefix, StringComparison.Ordinal) && line[Prefix.Length..].Trim() is { Length: > 0 } named
-                ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(directory, named)))
-                : null;
+            return await GitFile.NamedAsync(_fileSystem, directory, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not read '{dotGit}': {ex.Message}");
+            throw new HarnessException(HarnessExit.CommandFailed, $"Could not read '{Path.Combine(directory, GitFile.Name)}': {ex.Message}");
         }
     }
 
@@ -719,10 +699,24 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// The status of the tree a submodule is checked out in tells it by its commit alone
     /// (<see cref="GitOwnSettings.SubmoduleCommits"/>), so each one's own changes are asked of it here, by its own
     /// git - which runs its own configuration, a clean filter among it - only where its repository is one git keeps
-    /// among the modules of <paramref name="gitDirectory"/>, which git's own submodule commands write and no isolated
-    /// agent does. One whose repository is anywhere else - a directory of its work tree, or where a .git file there
-    /// points, either written by whatever writes the tree - is named a change never looked into: deleting it is never
-    /// taken for losing nothing.
+    /// among the modules of <paramref name="gitDirectory"/>, or of one so kept, which git's own submodule commands write
+    /// and no isolated agent does. One whose repository is anywhere else - a directory of its work tree, or where a .git
+    /// file there points, either written by whatever writes the tree - is named a change never looked into, and so is each
+    /// in one such, whose modules are written by the same: deleting it is never taken for losing nothing. What submodules
+    /// each one has in turn is read from its index by the git of <paramref name="root"/> (<see cref="NestedRepository"/>).
+    /// </para>
+    /// <para>
+    /// No git is run in one never looked into, nor handed a file of its: where its repository is, is read from its own
+    /// <c>.git</c> by the tool, and git is asked where only of one whose <c>.git</c> names a repository that is among the
+    /// modules where its links lead, never by what it says alone (<see cref="IsAmong"/>);
+    /// what submodules it has is read from a copy of its index the tool read, never through a link and never waiting on what
+    /// is no regular file (<see cref="NestedRepositoryFiles.ListIndexAsync"/>); and its modules, commits and stash are never
+    /// asked about. Whatever writes the tree can put a pipe in the place of any file of it, which git waits on for ever.
+    /// </para>
+    /// <para>
+    /// Nor is one looked into whose repository is of another work tree, as a copy of a submodule's directory has that
+    /// submodule's: asked there, git tells the changes of the other and none of the copy's, so it is named as one never
+    /// looked into too. Which work tree git tells of there is asked of it as where its repository is, and so runs nothing.
     /// </para>
     /// <para>
     /// Walked on a stack of its own, never a recursion, so submodules nested however deep are each reached, and each work
@@ -741,10 +735,11 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     {
         var populated = false;
         var frames = new Stack<CheckedOutFrame>();
+        var nestedFiles = new NestedRepositoryFiles(_gitClient, _fileSystem, root, why => _output.Detail(WorktreeService.DeleteCommand, why));
 
         if (found.FirstTree( ResolveLinks(root)))
         {
-            frames.Push(new CheckedOutFrame(Submodules(index), root, gitDirectory, string.Empty));
+            frames.Push(new CheckedOutFrame(Submodules(index), root, Path.Combine(gitDirectory, "modules"), string.Empty));
         }
 
         try
@@ -772,19 +767,37 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
                 // Spelt as status spells the change, so the change it named is this one, and the second look finds it so.
                 var at = frame.Shown + entry.Name.Quoted;
 
-                var location = await _gitClient.GetLocationAsync(directory, cancellationToken).ConfigureAwait(false)
-                    ?? throw new HarnessException(
-                        HarnessExit.CommandFailed,
-                        $"git does not see the submodule checked out at '{directory}' as a repository.");
+                // Where its repository is, as its own .git names it, read by the tool before git is run anywhere it names: git is
+                // asked where only of one that names a repository among its superproject's modules, as anywhere else it would
+                // open what whoever wrote the tree put there - a pipe in the place of a file it reads, which it waits on for ever.
+                var named = await NamedGitDirectoryAsync(directory, cancellationToken).ConfigureAwait(false);
+                var location = frame.Modules is { } modules && named is not null && IsAmong(modules, named)
+                    ? await _gitClient.GetLocationAsync(directory, cancellationToken).ConfigureAwait(false)
+                        ?? throw new HarnessException(
+                            HarnessExit.CommandFailed,
+                            $"git does not see the submodule checked out at '{directory}' as a repository.")
+                    : null;
+                var trusted = location is not null && frame.Modules is { } held && PathContainment.IsStrictlyInside(held, location.GitDirectory, _platform.PathComparison)
+                    ? location.GitDirectory
+                    : null;
 
-                found.Add(shown, location.GitDirectory);
-                await CollectModuleRepositoriesAsync(mainCheckoutRoot, Path.Combine(location.GitDirectory, "modules"), shown + "/", found, cancellationToken)
-                    .ConfigureAwait(false);
+                // Nor is git run in what it holds: its modules, and its commits and stash, are those of a repository never
+                // looked into.
+                if (trusted is not null)
+                {
+                    found.Add(shown, trusted);
+                    await CollectModuleRepositoriesAsync(mainCheckoutRoot, Path.Combine(trusted, "modules"), shown + "/", found, cancellationToken)
+                        .ConfigureAwait(false);
+                }
 
-                if (!PathContainment.IsStrictlyInside(Path.Combine(frame.GitDirectory, "modules"), location.GitDirectory, _platform.PathComparison))
+                var unseen = trusted is null ? "is not among its superproject's modules"
+                    : !await IsItsWorkTreeAsync(directory, cancellationToken).ConfigureAwait(false) ? "is of another work tree"
+                    : null;
+
+                if (unseen is not null)
                 {
                     changes.RemoveAll(change => string.Equals(change.Path, at, StringComparison.Ordinal));
-                    changes.Add(new WorktreeChange(at, $"{shown} (a submodule whose repository is not among its superproject's modules, so its work tree is never looked into)"));
+                    changes.Add(new WorktreeChange(at, $"{shown} (a submodule whose repository {unseen}, so its work tree is never looked into)"));
                 }
                 else if (!changes.Exists(change => string.Equals(change.Path, at, StringComparison.Ordinal))
                     && (await _gitClient.GetStatusAsync(directory, cancellationToken).ConfigureAwait(false)).Count > 0)
@@ -793,11 +806,14 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
                 }
 
                 // A work tree reached again - a link leading back into one already walked - is passed over: its
-                // submodules were reached the first time.
-                if (found.FirstTree( ResolveLinks(directory)))
+                // submodules were reached the first time. One whose .git cannot be read names no index to read them from.
+                if ((trusted ?? named) is { } itsGitDirectory && found.FirstTree(ResolveLinks(directory)))
                 {
-                    var nested = await _gitClient.ListIndexAsync(directory, cancellationToken).ConfigureAwait(false);
-                    frames.Push(new CheckedOutFrame(Submodules(nested), directory, location.GitDirectory, shown + "/"));
+                    var repository = new NestedRepository(directory, itsGitDirectory);
+                    var nested = trusted is not null
+                        ? await _gitClient.ListIndexAsync(root, cancellationToken, repository).ConfigureAwait(false)
+                        : await IndexOfUnseenAsync(nestedFiles, repository, cancellationToken).ConfigureAwait(false);
+                    frames.Push(new CheckedOutFrame(Submodules(nested), directory, trusted is not null ? Path.Combine(trusted, "modules") : null, shown + "/"));
                 }
             }
         }
@@ -813,6 +829,86 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
 
         static IEnumerator<GitIndexEntry> Submodules(IReadOnlyList<GitIndexEntry> entries)
             => entries.Where(entry => entry.IsSubmodule && entry.Stage == 0).GetEnumerator();
+    }
+
+    /// <summary>
+    /// The git directory the <c>.git</c> of <paramref name="directory"/> names, read as git reads it - the first line of a
+    /// file, and otherwise the <c>.git</c> itself - by the tool, through no link and never waiting on what is no regular file,
+    /// from the directory as its links lead, as git reads it from there; <see langword="null"/> where it cannot be read.
+    /// </summary>
+    /// <param name="directory">A directory that holds a <c>.git</c> of its own.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    private async Task<string?> NamedGitDirectoryAsync(string directory, CancellationToken cancellationToken)
+    {
+        var real = ResolveLinks(directory);
+
+        try
+        {
+            return await GitFile.NamedAsync(_fileSystem, real, cancellationToken).ConfigureAwait(false) ?? Path.Combine(real, GitFile.Name);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="named"/>, a git directory a <c>.git</c> names, is among the repositories
+    /// <paramref name="modules"/> keeps, each by where its links lead and never by what it says alone: a root reached
+    /// through a link is the same place spelled either way, and a link among the modules that leads out of them is not among
+    /// them though it says so - git would be asked once over a repository of the work tree's own, and read its configuration.
+    /// </summary>
+    /// <param name="modules">A modules directory, as git names it.</param>
+    /// <param name="named">The git directory.</param>
+    private bool IsAmong(string modules, string named)
+    {
+        try
+        {
+            return PathContainment.IsStrictlyInside(_fileSystem.ResolveLinks(modules), _fileSystem.ResolveLinks(named), _platform.PathComparison);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// What the index of <paramref name="repository"/>, one never looked into, lists, read from a copy the tool made of it
+    /// (<see cref="NestedRepositoryFiles.ListIndexAsync"/>): nothing where there is none git can be handed.
+    /// </summary>
+    /// <param name="files">Hands git the copy.</param>
+    /// <param name="repository">The repository.</param>
+    /// <param name="cancellationToken">Stops it.</param>
+    /// <exception cref="HarnessException">The copy could not be made (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    private static async Task<IReadOnlyList<GitIndexEntry>> IndexOfUnseenAsync(NestedRepositoryFiles files, NestedRepository repository, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await files.ListIndexAsync(repository, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"Could not read which submodules the repository at '{repository.WorkTree}' holds: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="directory"/>, which holds a <c>.git</c> of its own, is the work tree that git tells of there:
+    /// not where the repository it leads to names another, nor where git cannot say.
+    /// </summary>
+    private async Task<bool> IsItsWorkTreeAsync(string directory, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _gitClient.GetRepositoryRootAsync(directory, cancellationToken).ConfigureAwait(false) is { } told
+                && string.Equals(ResolveLinks(told), ResolveLinks(directory), _platform.PathComparison);
+        }
+        catch (HarnessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -909,9 +1005,11 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// <summary>A work tree being walked for its checked-out submodules: what is left of its index, and where it is.</summary>
     /// <param name="Entries">Its submodules' index entries, read so far.</param>
     /// <param name="Root">The work tree.</param>
-    /// <param name="GitDirectory">Its git directory, among whose modules a submodule's repository is looked into.</param>
+    /// <param name="Modules">
+    /// The directory among whose repositories a submodule's is looked into; <see langword="null"/> where its own is not.
+    /// </param>
     /// <param name="Shown">What a submodule's path in it is named after.</param>
-    private sealed record CheckedOutFrame(IEnumerator<GitIndexEntry> Entries, string Root, string GitDirectory, string Shown);
+    private sealed record CheckedOutFrame(IEnumerator<GitIndexEntry> Entries, string Root, string? Modules, string Shown);
 
     /// <summary>A modules directory being walked: what is left of its subdirectories, and what each is named after.</summary>
     /// <param name="Directories">Its subdirectories, read so far.</param>

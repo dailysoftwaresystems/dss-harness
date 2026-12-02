@@ -133,6 +133,9 @@ public sealed record PlacedLeg(
     /// </summary>
     public IReadOnlyDictionary<string, string> DeveloperEnvironment { get; init; } = new Dictionary<string, string>();
 
+    /// <summary>Which developer environment that is; <see langword="null"/> until it is set up, and where the toolchain names none.</summary>
+    public DeveloperEnvironmentFact? DeveloperEnvironmentFact { get; init; }
+
     /// <summary>
     /// The environment every process the leg starts is given beneath its command's own: what its host
     /// declares under <c>env</c>, with its <see cref="DeveloperEnvironment"/> over it.
@@ -183,6 +186,8 @@ public sealed record PlacedLeg(
         {
             ProgramDirectories = Host.ProgramDirectories,
             HostEnvironment = Environment,
+            HostDeclares = HostSettings.Env,
+            DeveloperEnvironment = DeveloperEnvironmentFact,
             Floor = Floor,
             Beside = Beside,
             CopyOf = LocalCopy ? TreeRoot : null,
@@ -259,6 +264,26 @@ public sealed record PlacedLeg(
         var (product, problem) = Project.Product(Os);
 
         return product is null ? (null, problem) : (Path.Combine(buildDirectory, product), null);
+    }
+
+    /// <summary>
+    /// What this leg's build is given, where its tests must be given it to run on that build, and why there is none when
+    /// there is not.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    public (LegBuild? Build, string? Problem) BuildGivenTests(HarnessConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+
+        if (!Variant.CanBuild(Name, Project, Os, out _))
+        {
+            return (null, $"leg '{Name}' builds nothing, so its tests have no build of its own to run on");
+        }
+
+        return BuildAdapters.For(Project.Type).BuildGivenTests(config, Project, Variant, HostTreeRoot, BuildDirectory) is { } given
+            ? (given, null)
+            : (null, $"project '{Project.Name}' is of type {Project.Type}, whose tests need nothing its build is given but "
+                + $"'{{{LegPathNames.BuildDirectory}}}', where they need that");
     }
 
     /// <summary>

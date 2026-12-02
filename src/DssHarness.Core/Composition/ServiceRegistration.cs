@@ -141,9 +141,9 @@ public static class ServiceRegistration
         // A wait a rename makes on a file another program holds is told to the running operation's teller, looked up as
         // each wait tells: the output itself reads the file system (its home shorthand), so the file system never asks
         // for the output.
-        services.AddSingleton<IFileSystem>(provider => new PhysicalFileSystem(
+        services.AddSingleton<IFileSystem>(provider => new Agents.Isolation.IsolatedFiles(new PhysicalFileSystem(
             provider.GetRequiredService<IFilePermissions>(),
-            static told => Waits.Told(told)));
+            static told => Waits.Told(told))));
         services.AddSingleton<IProcessContext, ProcessContext>();
         services.AddSingleton<IProcessRunner, ProcessRunner>();
 
@@ -503,6 +503,7 @@ public static class ServiceRegistration
         services.AddSingleton<DeveloperEnvironmentProvider>();
         services.AddSingleton<NinjaDependencyCheck>();
         services.AddSingleton<NinjaDeadOutputCheck>();
+        services.AddSingleton<CMakeGlobCheck>();
         services.AddSingleton<IBuildService, BuildService>();
 
         // Sync. The local transport is registered as the interface because it is also what a host

@@ -20,18 +20,27 @@ public static class PathContainment
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentException.ThrowIfNullOrWhiteSpace(candidate);
 
-        var resolvedRoot = Whole(root);
-        var resolvedCandidate = Whole(candidate);
+        return IsBelow(Whole(root), Whole(candidate), comparison);
+    }
 
-        if (resolvedCandidate.Length <= resolvedRoot.Length
-            || !resolvedCandidate.StartsWith(resolvedRoot, comparison))
+    /// <summary>
+    /// <see cref="IsStrictlyInside"/> of two paths that are whole already, with no separator after their last name: by what
+    /// they say alone, so nothing is asked of where they are.
+    /// </summary>
+    /// <param name="root">Directory the candidate must be inside, whole.</param>
+    /// <param name="candidate">Path being checked, whole.</param>
+    /// <param name="comparison">How this platform compares paths.</param>
+    internal static bool IsBelow(string root, string candidate, StringComparison comparison)
+    {
+        if (candidate.Length <= root.Length
+            || !candidate.StartsWith(root, comparison))
         {
             return false;
         }
 
         // A filesystem root such as "C:\" or "/" keeps its separator after trimming, so
         // there the boundary is already the last character of the root itself.
-        return IsSeparator(resolvedRoot[^1]) || IsSeparator(resolvedCandidate[resolvedRoot.Length]);
+        return IsSeparator(root[^1]) || IsSeparator(candidate[root.Length]);
     }
 
     /// <summary>Whether <paramref name="left"/> and <paramref name="right"/> name the same path, once each is resolved.</summary>

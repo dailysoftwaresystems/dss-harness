@@ -55,8 +55,8 @@ and starts every process of the leg in what it set, and the leg's line names the
 it used. A host without Visual Studio's C++ build tools turns the leg away as a tool missing.
 
 `init` inspects the repository and seeds a configuration that already matches it —
-a CMake project gets toolchains and `ctest`, a .NET solution gets `dotnet test` — with
-legs for the operating system and processor of the machine it ran on. With no project
+a CMake project gets toolchains and `ctest`, a .NET solution gets `dotnet test`, each run
+on the build its leg made — with legs for the operating system and processor of the machine it ran on. With no project
 detected it seeds no legs, and `legs` fails until some are declared.
 
 ## Commands
@@ -341,7 +341,9 @@ evaluation could place (a property set twice, under a condition or through anoth
 artifacts pivot or runtime of its own; an `Import` or a `Choose`; a .NET Framework program, which
 leaves its `.exe` alone) is left out.
 A test passes only where its runner printed its `successPattern`, and `countPattern` reads how
-many tests ran: a leg that ran a different number than the other legs of its project and
+many tests ran - its group `total` from the first line it matches, or, where it has none, its group
+`part` each time it matches, added up, for a runner such as VSTest that counts each project's apart: a
+leg that ran a different number than the other legs of its project and
 `testSet` is marked on its own line, never as a timing and never changing its verdict. A set
 that differs on purpose, such as a platform's own tests, is named with `testSet` on that
 platform's test invocation. A test invocation that does not pass may name what it keeps as
@@ -389,6 +391,147 @@ VSTest's `--logger` before a test runs, `dotnet test` is seeded `--results-direc
 and no file: a report there is each test framework's own option, and every test application
 of the solution is given the same arguments, so a repository whose test projects share one
 adds it with the files it writes.
+
+**A leg's tests run on the build that leg made.** Their settings point the runner there, and `init`
+writes it: ctest at its directory, `--test-dir {buildDir}`, without which it starts at the tree's root
+and finds no test; `dotnet test` with `{buildProject} --no-build {buildArgs}`, and on
+Microsoft.Testing.Platform `--no-launch-profile`, without which what a project's first launch profile
+says to debug one test leaves the others out. Given nothing,
+`dotnet test` builds again — in its default configuration, beside the leg's build — and tests that, so
+a release leg's tests ran a debug build. `{buildProject}` is the file the leg builds, and `{buildArgs}`
+becomes every argument that chooses its build — the directory, the configuration and the MSBuild
+properties — and starts the tests in the environment the leg is built in. Only a `dotnet test`'s
+`args` know either name. With `{buildArgs}` they must hold `--no-build` and `{buildProject}` too, or
+`config.json` is refused. Whether the tests then ran that build is never guessed from the args:
+MSBuild itself says which test projects the leg's build made and which ones `dotnet test` ran, and the
+leg passes only where they are the same. Otherwise — an option, a variable or a response file that only
+one of the two reads — it is `unwitnessed`, naming the files. Whatever would have `dotnet test`
+compile or clean the leg's build fails it first. A leg is `unwitnessed` too where its build makes
+something outside its own directory — where a build from clean leaves it, and another leg's makes it
+again — or one thing there is made of two projects, as of two whose files have one name: the last one
+built is there for both, or what was made of the first is taken for the second's. The build warns of
+each, and where two builds made the one thing, the next starts from clean. A leg CMake builds is
+`unwitnessed` too, and its build warns, where a program or a library of its targets, or what a CMake build
+it runs makes, is outside its directory, through any link, as where `CMAKE_RUNTIME_OUTPUT_DIRECTORY` names
+one of the tree; or where `ExternalProject` builds, installs or records a project there, as where its
+`PREFIX` is, since another leg's build then finds that done. Its sources can be anywhere, unless it is
+given `BUILD_IN_SOURCE`; but what its own build command makes somewhere else again, as `make -C` does, is
+not told. A .NET leg is too where `dotnet test`
+starts something other than what was built, as `RunCommand` can say, or could read a launch profile; or
+where what its `args` do not give can leave tests out or pass tests that failed, as a project, a file it
+imports, a variable or a response file can set `VSTestTestCaseFilter`, a setting of `VSTestCLIRunSettings`
+that leaves tests out, `VSTestConsolePath`, `VSTestTaskAssemblyFile` or the `VSTestTargets` the SDK
+imported, which have another program, task or targets run them, or a run settings file that holds a
+filter, or on Microsoft.Testing.Platform an option of `StartArguments` that can leave tests out, or the
+variable `TESTINGPLATFORM_EXITCODE_IGNORE`, and as the `testconfig.json` beside a test application can,
+unless what it is started with names another: it names the property, the option, the variable or the
+element of the file, and never what it says (`help config`). So is one where a target of a project's own,
+named `VSTest` or `InvokeTestingPlatform`, runs its tests in place of the SDK's test task or the
+platform's. Build logic of a project's own that does what the SDK's does is not told from the SDK's, as
+nothing says which file a target or a task comes from: a target that calls
+`ShowCallOfVSTestTaskWithParameter` or `_TestRunStart`, which the SDK's and the platform's call just
+before their task starts the tests, and then runs something else; a `UsingTask` for `VSTestTask` that
+comes ahead of the SDK's or says `Override`; or a test adapter of its own, as `VSTestTestAdapterPath` can
+name, which runs and reports what it likes. A run settings file is read only as it was when the tests began, through no link,
+or the leg is `unwitnessed`; the one `--settings` names in the `args` is theirs. So it tests every test
+project of the file the leg builds: fewer tests by a filter, one framework's by `--framework`, or those
+of a solution filter or a project the leg builds instead. MSBuild says it through
+the variable `CustomAfterDirectoryBuildTargets`: a file it already names is imported too, and a
+repository whose projects set that property themselves leaves the leg `unwitnessed`, as they say
+nothing. Which test targets the SDK imports is noted through `CustomAfterMicrosoftCommonTargets`, and a
+file it already names is imported too; where a project sets that property itself, they are told by what
+`VSTestTargets` holds last. A `config.json` an earlier `init` wrote runs as it always did, and each run of such a leg warns
+that nothing holds its tests to the leg's build and says what to write. A .NET test that finds a file by
+the number of folders above where it runs finds another place in the leg's build (`help config`).
+
+**Tests run without building pass only where nothing says their build is of other tests.**
+`test --no-build` runs them and says what fails, and a pass is `unwitnessed` where the last build of the
+leg's project there did not finish or did not pass, or none is recorded and files are there; where
+another project's build there since has removed something to make it again; where a build would now be
+given otherwise, or asked for another file or other targets; and where a file that says which tests
+there are — a CMake file, or any other that its last configure read, or the last one there; a .NET
+project, its `.csproj.user`, a solution, `.props`, `.targets`, `.rsp`, `.ruleset`, `global.json` or
+`packages.lock.json` — was added, changed or removed since, or had been when another project was last
+built there: a test added since is in no build, and ctest and `dotnet test` both pass it over.
+
+**A build given otherwise starts from clean.** MSBuild keeps nothing of the properties, variables and
+response files it was given; CMake never looks again for what it found or checked by a cache variable
+or an environment one, and keeps a cache variable it is no longer given. So each build records by their
+hashes what its arguments choose, the variables the configuration sets and its developer environment;
+and wherever it is set, each variable the CMake or MSBuild files name, each one that CMake, a compiler
+or a linker reads, such as `CFLAGS`, and .NET's `Configuration` and `Platform` — for .NET also the
+response files MSBuild reads, those it reads unasked and each one the command line names, with
+what they name. One that differs starts from clean, saying
+what did. `PATH`, and where temporary files go, is one only where the configuration sets it. **The first
+CMake and .NET build of each leg after an update from a
+version that recorded none starts from clean too**, once: nothing says what is there was built from. A
+.NET build also starts from clean where a file that says what there is to build — a project or a
+solution, a `.props`, a `.targets`, a `.rsp`, a `.ruleset`, a `.csproj.user`, `global.json` or
+`packages.lock.json`, git tracking it or not — was added, changed or removed, whatever its date, since
+MSBuild keeps what it made by it, so what Visual Studio writes into a `.csproj.user` costs one; and a project is compiled again where a file its SDK gives the compiler, such as an
+`.editorconfig` file, an analyzer or what one reads, comes or goes. Either build starts from clean where
+a file of the tree is gone and its directory holds one with its name and a size it has had: a project's
+own step can have copied it there for its tests, and no build need remove that. So it does where a link
+leads elsewhere, or took a file's place or left it one. So does a CMake build where a link to a directory
+came or is gone, or a source generated outside its directory is not as its last build left it.
+
+**A file that comes or goes has what may include it made again.** A build tool compiles again for a file
+that a compile read, never for one it would now find first, or asked for with `__has_include`. So where a
+file came or is gone, or the build itself made one, each output whose compile that can change is removed,
+for the build to make again: by the names its sources and headers hold, and the directories it looks in,
+through any link and as Apple's frameworks are looked in. Ninja and make say what each compile read; with
+any other build tool a CMake build starts from clean there. One made in a project `ExternalProject`
+builds is made again by that project, and where this build would not make one again itself, it starts
+from clean. After a build that failed or was stopped, each file of the tree written again since it began
+counts as one that came and went.
+
+**What `ExternalProject` builds is kept up with what it is made of.** Unless it is given `BUILD_ALWAYS`,
+it builds a project once and sees no change of its sources, so its tests ran what those had been. So where
+a file of the tree came, changed or is gone, a project's own build tool is asked again, and makes what
+changed, where the file is among the project's sources, or nothing says where those are; and where the
+project is a CMake build that reads the file, as ninja and make say, or that another tool builds. One whose
+configure read it is configured without its cache first. CMake records nothing of a plain `file(GLOB)`,
+which only a configure takes again, so where a file came or is gone below the sources of a project that
+CMake configures, or beside a file its configure read, the project is configured again over its cache; and
+so it is where its own cmake, run on the script CMake writes for a glob with `CONFIGURE_DEPENDS`, says
+that one finds otherwise now, wherever it looks, or configured without its cache where that cannot be told.
+So it is where a file that such a build reads in the build directory changes as the leg is built. What another kind of project reads outside its sources is not told, nor a
+plain glob of a directory elsewhere, and a CMake build that something else runs is left to that.
+
+**What a step changes unsaid is seen by the build that changed it.** ninja looks at a file that none of
+its rules makes before it runs any, so a header that `ExternalProject` installs, or a script writes, was
+what it had been until the next build, and the tests passed on that. So where the build changed one, what
+is made of it is made again at once, unless it holds what it did; so too in a build below the leg's own
+that ran, as a step of its own can write one after its tool looked. Where it changes once more, as a file
+that is written otherwise each time can, and something made of it is as it was, the build starts from clean.
+Nor does ninja, or make, see a file that comes dated before what was made of it, as one that CMake copies or
+installs, or that is unpacked, can be, or one that comes with the date it had and another length or
+content, as an archive whose entries keep theirs unpacks it: what is made of that is made again too.
+
+**A CMake build that finds it cannot go on starts again from clean, in the same run and once.** No build
+tool removes what its rules no longer make, such as the old library after a target is renamed, and what
+reads, runs or looks for it would take it. So where ninja or make built, what the rules made as this
+build began, or as one that did not run all its phases did, and no rule makes any more after a phase,
+starts this one from clean; an object no target has is only removed. So does a link to a directory in
+the build directory that comes, goes or leads elsewhere as it builds. What a configure itself no longer
+makes is in no rule, and stands; so does what a configure run outside this tool left no rule making,
+which nothing tells from that: where ninja names it, the check of the path budget leaves it out and
+notes it (`dssharness help worktrees`).
+
+**A CMake build is configured without the cache the last one left**, which holds what its defaults, finds
+and checks came to before, where a `CMakeLists.txt`, `.cmake` or preset file changed, or any other file
+CMake says its last configure read or depends on, wherever it is; what was compiled is kept wherever
+they come to the same. So is each project `ExternalProject` builds there, which is neither fetched again
+nor built from clean. Where the build runs another CMake build by itself, it starts from clean, since
+nothing makes that one's cache again; and so it does where neither ninja nor make builds it, as what its
+rules no longer make is then not told. Some things stay the project's own to see to: a file its configure
+makes only where there is none, or copies only where the dates differ, as `file(COPY)` does; what a check
+or a find came to from a file CMake was not told of; what a step reads and its build tool is not told of,
+or found only as nothing sets which step runs first; and what an MSBuild target of its own makes of a
+list of files, where its `Inputs` hold no file that says the list.
+
+A project at the repository's root takes no file from
+what the legs built in `build`: a second leg compiled what the first had generated, and failed.
 
 **Refuse early, with the arithmetic.** `create-worktree` will not create a worktree
 whose files or build paths cannot fit inside Windows' path limit, because that failure
@@ -706,10 +849,15 @@ triage for each issue reported among them, is never refused for how often. A rea
 failed agent is tried again (`retries`, waiting `backoffSeconds`, twice as long each time) and on
 each model of its fallback, quota or a provider that fails pauses the run where it can resume, and
 what still fails is asked (`onFailure: pause`). The implementation workflow says all of it on its steps, so a run of it
-ends done or asks only what it must. It builds first: its baseline is split in two - a `build` step, which fails red
-and is taken by the recovery and built again - and the `test` step it was, which waits for the build - and the flow
-makes its codebase graph after that build, beside the baseline's tests and the CI read, passed over where it cannot be
-made. Every reason step after it is served from the graph as the twenty-run measurement of 2026-11-11
+ends done or asks only what it must. It builds first - a `build` step, which fails red and is taken by the recovery and
+built again - and makes its codebase graph after that build, beside the CI read, passed over where it cannot be made.
+Its baseline waits for the approved plan: before any item is built, it runs the tests the plan names that are there
+already (`planning.check.existingTests`) on the code as it is, and is told to each who judges a red test after it - a
+builder's repair, the recovery's diagnosis and the self-audit - to say where to look: a test red there too, failing the
+same way, has a cause older than the items, and is never left red for it. It says nothing of a test an item has still
+to write (`newTests`) or of one named later, its red is no
+failure, and where it could not run it is passed over and what it would say is unknown. Every reason
+step after the graph is served from it as the twenty-run measurement of 2026-11-11
 set each type's value (graph arm against `graph: off`, five requests on this repository and five on a
 small C repository, the same models and efforts): the steps that work on code keep the tool - the
 implementer and everything that resumes it, the six reviewers, the self-audit, the diagnosis, and the
@@ -855,7 +1003,7 @@ the next question on; where the folder has none, a sentence says so and a recomm
 follows none. Beside it a workflow declares texts (`texts:`), each name a markdown file of its own
 directory read in a prompt as `{text.<name>}` the same live way - the used workflow's own first
 where the reading step is one of its, and the run's where none between them declares the name - and
-the shipped flow declares its `recommendations`, its `closure`, its `done`, its `issuesBefore` and its `fixes`
+the shipped flow declares its `recommendations`, its `closure`, its `done`, its `issuesBefore`, its `fixes` and its `baseline`
 there, `closure.md` being the
 repository's own from the day init writes it: the universe its decisions range over, and what else
 judges them. The planner's, the plan audit's, the item audit's and the builders' prompts read
@@ -874,7 +1022,9 @@ a line number, a whole output or a whole file or tree compared with the base - r
 planner's, the plan audit's, the self-audit's and the diagnosis's prompts, and pointed to by the
 plan's and each work item's `done`. `issues-before.md` is what a step does with an issue that was
 there before the run - report it, never fix it, and the courses a triage gives it - read by the
-prompt of every step that reports one, its agent's file saying it no more. The builders' prompts hold the
+prompt of every step that reports one, its agent's file saying it no more. `baseline.md` is what the
+baseline can say of a red test - where to look for its cause, never a reason to leave it red - read by
+the prompts of a builder's repair, the diagnosis and the self-audit. The builders' prompts hold the
 class-closure paragraph - close the class, at its one home, over the universe it names, nothing
 folded without the record of each class -
 and every prompt that goes on with an item (mend, rework, reconcile, anchors, unblock, redo and
@@ -1084,7 +1234,8 @@ holds, each once, and `union(a, b, ...)` joins lists, each value once and a null
 shipped implementation workflow tests each work item on its own units alone - those its plan names
 (`tests`) and those its builder's answer adds, `union(input.item.tests, implement.latest.tests)` -
 each item naming its tests or saying in `noTests` why its change affects none, which the plan check
-holds it to (P-C9): such an item runs no test, and its review judges the reason. The gate of each
+holds it to (P-C9): such an item runs no test, and its review judges the reason. Those of its tests
+an item has still to write it names in `newTests` too, and the baseline runs every other. The gate of each
 round runs `run.affectedTests`, the units of every item built in the run, where the run's input
 `finalTests` is `affected`, its default, and every test where it is `all`
 (`--input finalTests=all`).
@@ -1605,9 +1756,16 @@ status and diff tells a submodule by the commit its entry records against its HE
 asking its own git about its work tree. So a submodule's own uncommitted edits are no change to a
 status of the tool's: deleting a worktree asks each checked-out submodule whose repository is among
 its superproject's modules for its own, and names one whose repository is anywhere else - a `.git`
-of its own in the work tree - as a change never looked into, which stops the deletion as any
-uncommitted change does. Otherwise a git of the tool's reads the repository's configuration as git
-does, its filters among it, which is why every configuration file is written by nobody. The user's
+of its own in the work tree - and each below that, as a change never looked into, which stops the
+deletion as any uncommitted change does. One whose repository is of another work tree, as that of a
+copy of a submodule's directory is, is named the same way. No git is run in one never looked into, nor
+handed a file of it - what submodules it holds is read from a copy of its index the tool read, never
+waiting on what is no regular file - as whatever writes the tree can put a pipe in the place of any
+file of it, which git waits on for ever. Where a git is asked of a repository whose
+configuration is not known to be the person's, as a submodule's commits are counted, it fetches
+nothing that repository lacks: it may name any program to do so, by `uploadpack`, `ext::` or an alias
+of its own. Otherwise a git of the tool's reads the repository's configuration as git does, its
+filters among it, which is why every configuration file is written by nobody. The user's
 own git, an editor and a prompt read the repository as it stands: the refs and objects the work
 wrote, an operation's state it left until a person removes it, and a repository it made inside its
 tree, whose own configuration - an fsmonitor, a filter - git started in that directory reads and

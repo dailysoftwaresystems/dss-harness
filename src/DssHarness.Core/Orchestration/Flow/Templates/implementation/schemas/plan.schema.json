@@ -285,6 +285,13 @@
             "type": "string"
           }
         },
+        "newTests": {
+          "type": "array",
+          "description": "Those of tests this item has still to write, where nothing in the tree answers to the unit yet, each exactly as tests writes it. Once the plan is approved and before any of its items is built, the baseline runs every other unit those items name on the code as it is; items given after that - a plan update's, a later round's, a remedy's - are in no baseline, and may leave it out. A test class that is there and gets new tests is not among them. Empty or absent where every unit is there already.",
+          "items": {
+            "type": "string"
+          }
+        },
         "noTests": {
           "type": "string",
           "description": "Where tests is empty, why the item's change affects no test: what makes its work a document, a comment or a file no test reads. The item is then tested on none, and its review judges the reason. Empty where tests is not."

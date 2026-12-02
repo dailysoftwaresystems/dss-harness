@@ -1,7 +1,6 @@
-using System.Globalization;
-using System.Text.RegularExpressions;
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
@@ -165,7 +164,7 @@ public sealed class DefaultConfigFactoryTests
         // runner already gives, the JUnit XML the whole suite's verdicts come from.
         Assert.Equal(["{resultsDir}/junit.xml"], project.Test?.All?.Results);
         Assert.Equal(
-            ["--output-on-failure", "--no-tests=error", "--output-junit", "{resultsDir}/junit.xml", "-R", "parser|lexer"],
+            ["--test-dir", "{buildDir}", "--output-on-failure", "--no-tests=error", "--output-junit", "{resultsDir}/junit.xml", "-R", "parser|lexer"],
             TestInvocationResolver.CommandFor(TestInvocationResolver.Resolve(project.Test!, Os), cores: 6, filters: ["parser", "lexer"], excludes: null).Arguments);
         Assert.Equal("-L", project.Test?.All?.LabelArg);
         Assert.Equal("-LE", project.Test?.All?.ExcludeArg);
@@ -232,7 +231,7 @@ public sealed class DefaultConfigFactoryTests
         // logger changes nothing the summary says, so the witness and the count stand.
         Assert.Equal(["{resultsDir}/*.trx"], project.Test?.All?.Results);
         Assert.Equal(
-            ["test", "--logger", "trx", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
+            ["test", "{buildProject}", "--no-build", "{buildArgs}", "--logger", "trx", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
             TestInvocationResolver.CommandFor(TestInvocationResolver.Resolve(project.Test!, Os), cores: 6, filters: ["ReportTests", "FrameTests"], excludes: null).Arguments);
     }
 
@@ -245,7 +244,7 @@ public sealed class DefaultConfigFactoryTests
 
         Assert.Null(project.Test?.All?.Results);
         Assert.Equal(
-            ["test", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
+            ["test", "--solution", "{buildProject}", "--no-build", "{buildArgs}", "--no-launch-profile", "--results-directory", "{resultsDir}", "--filter", "ReportTests|FrameTests"],
             TestInvocationResolver.CommandFor(TestInvocationResolver.Resolve(project.Test!, Os), cores: 6, filters: ["ReportTests", "FrameTests"], excludes: null).Arguments);
     }
 
@@ -269,21 +268,23 @@ public sealed class DefaultConfigFactoryTests
     }
 
     [Theory]
-    [InlineData("100% tests passed, 0 tests failed out of 12", "cmake", 12)]
-    [InlineData("Test run summary: Passed!\n  total: 259\n  failed: 0\n  succeeded: 257", "dotnet", 259)]
-    [InlineData("Passed!  - Failed:     0, Passed:    42, Skipped:     0, Total:    42, Duration: 1 s", "dotnet", 42)]
-    [InlineData("00:02 +42 ~1: All tests passed!", "dart", 42)]
-    public void SeededPatterns_MatchTheirRunnersSummaries(string summary, string projectType, int total)
+    [InlineData("100% tests passed, 0 tests failed out of 12", "cmake", false, 12)]
+    [InlineData("Test run summary: Passed!\n  total: 259\n  failed: 0\n  succeeded: 257", "dotnet", true, 259)]
+    [InlineData(
+        "Passed!  - Failed:     0, Passed:    42, Skipped:     0, Total:    42, Duration: 1 s - U.dll (net10.0)\n"
+            + "Passed!  - Failed:     0, Passed:     7, Skipped:     1, Total:     8, Duration: 2 s - T.dll (net10.0)",
+        "dotnet",
+        false,
+        50)]
+    [InlineData("00:02 +42 ~1: All tests passed!", "dart", false, 42)]
+    public void SeededPatterns_MatchTheirRunnersSummaries(string summary, string projectType, bool testingPlatform, int total)
     {
         // A seeded pattern that never matches would report every healthy run as unwitnessed.
-        var invocation = Assert.Single(Create(new DetectedProject(projectType, ".", "marker")).Projects).Test?.All;
+        var invocation = Assert.Single(Create(new DetectedProject(projectType, ".", "marker", testingPlatform)).Projects).Test?.All;
 
         Assert.NotNull(invocation);
         Assert.Matches(invocation.SuccessPattern!, summary);
-
-        var count = Regex.Match(summary, invocation.CountPattern!);
-        Assert.True(count.Success, $"'{invocation.CountPattern}' found no count in: {summary}");
-        Assert.Equal(total.ToString(CultureInfo.InvariantCulture), count.Groups["total"].Value);
+        Assert.Equal(total, TestService.CountFrom(TestService.CompileCountPattern(invocation.CountPattern), PhaseOutput.Of(summary)));
     }
 
     [Fact]

@@ -238,9 +238,33 @@ public sealed class ActionValuesTests
         Assert.Equal(string.Empty, ActionValues.Empty.Redact(null));
     }
 
-    private static Task<ActionValues> ReadAsync(TempDirectory temp)
+    /// <summary>
+    /// The runner's own values and secrets are read though the isolation its work holds hides them from that work: the tool
+    /// hands them on, and masks them. Nothing else it reads there for the work is there, then or after.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_ReadsWhatTheIsolationHides_AsTheToolHandsItOn()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("env/a.env", "USER=dev\n");
+        temp.WriteFile("secrets/a.env", "TOKEN=s3cret\n");
+
+        using var held = TestIsolation.Hiding(temp.Combine("env"), temp.Combine("secrets"));
+        var fileSystem = new HarnessFactory().FileSystem;
+
+        Assert.False(fileSystem.FileExists(temp.Combine("secrets", "a.env")));
+
+        var values = await ReadAsync(temp, fileSystem);
+
+        Assert.Equal("dev", values.Values["USER"]);
+        Assert.Equal("s3cret", values.RevealSecrets()["TOKEN"]);
+        Assert.Equal("the token is ***", values.Redact("the token is s3cret"));
+        Assert.False(fileSystem.FileExists(temp.Combine("secrets", "a.env")));
+    }
+
+    private static Task<ActionValues> ReadAsync(TempDirectory temp, IFileSystem? fileSystem = null)
         => new ActionValuesReader(
-                new PhysicalFileSystem(FilePermissionsFactory.Create()),
+                fileSystem ?? new PhysicalFileSystem(FilePermissionsFactory.Create()),
                 new ConsoleHarnessOutput(new StringWriter(), new StringWriter(), verbose: false))
             .ReadAsync(temp.Combine("env"), temp.Combine("secrets"), TestContext.Current.CancellationToken);
 }

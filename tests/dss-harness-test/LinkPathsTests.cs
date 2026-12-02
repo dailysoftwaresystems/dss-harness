@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Tests;
@@ -39,5 +40,165 @@ public sealed class LinkPathsTests
         Assert.Equal(
             $"The links along '{asked}' lead back to '{Path.Combine(real, "loop0")}', which is still being followed: they form a cycle.",
             Assert.Throws<IOException>(() => LinkPaths.Resolve(asked)).Message);
+    }
+
+    /// <summary>
+    /// A <c>..</c> in what a link says leads where the system goes: on Linux and macOS up from where the names before it
+    /// led, through a link among them, and on Windows back past the name before it. The path that is asked about is made
+    /// whole first, wherever its links lead.
+    /// </summary>
+    [Fact]
+    public void AParentInWhatALinkSays_IsWhereTheSystemGoes()
+    {
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        string[] note = OperatingSystem.IsWindows() ? ["note.txt"] : ["real", "note.txt"];
+
+        temp.WriteFile("note.txt", "note.txt");
+        temp.WriteFile(Path.Combine("real", "note.txt"), "real/note.txt");
+        Directory.CreateDirectory(temp.Combine("real", "deep"));
+        TestLinks.OrSkip(() =>
+        {
+            Directory.CreateSymbolicLink(temp.Combine("way"), Path.Combine("real", "deep"));
+            File.CreateSymbolicLink(temp.Combine("up"), Path.Combine("way", "..", "note.txt"));
+            Directory.CreateSymbolicLink(temp.Combine("above"), Path.Combine("way", "..", "deep", ".."));
+        });
+
+        Assert.Equal(string.Join('/', note), File.ReadAllText(temp.Combine("up")));
+        Assert.Equal(Path.Combine([real, .. note]), LinkPaths.Resolve(temp.Combine("up")));
+        Assert.Equal(string.Join('/', note), File.ReadAllText(temp.Combine("above", "note.txt")));
+        Assert.Equal(Path.Combine([real, .. note]), LinkPaths.Resolve(temp.Combine("above", "note.txt")));
+        Assert.Equal(Path.Combine(real, "note.txt"), LinkPaths.Resolve(Path.Combine(temp.Combine("way"), "..", "note.txt")));
+    }
+
+    /// <summary>
+    /// Where a link says <c>..</c> after what is no directory, Linux and macOS reach nothing, and it resolves to nothing
+    /// that is there, though the same name without those two is. Above the root is the root.
+    /// </summary>
+    [Fact]
+    public void AParentOfWhatIsNoDirectory_IsNowhere_AndThatOfTheRootIsTheRoot()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows takes a '..' off what a link says as it reads it.");
+
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+
+        temp.WriteFile("note.txt", "note");
+        File.CreateSymbolicLink(temp.Combine("file"), "note.txt/../note.txt");
+        File.CreateSymbolicLink(temp.Combine("missing"), "absent/../note.txt");
+        File.CreateSymbolicLink(temp.Combine("top"), "/../.." + real + "//./note.txt");
+
+        foreach (var (link, resolved) in new[] { ("file", "note.txt/note.txt"), ("missing", "absent/note.txt") })
+        {
+            Assert.ThrowsAny<IOException>(() => File.ReadAllText(temp.Combine(link)));
+            Assert.Equal(real + "/" + resolved, LinkPaths.Resolve(temp.Combine(link)));
+        }
+
+        Assert.Equal("note", File.ReadAllText(temp.Combine("top")));
+        Assert.Equal(real + "/note.txt", LinkPaths.Resolve(temp.Combine("top")));
+    }
+
+    /// <summary>
+    /// A link to a volume that is mounted on a directory resolves to what the system names that, as its number is no path;
+    /// and one that leads to what no path says, as a stream of a file, resolves to nothing, saying which link does.
+    /// </summary>
+    [Fact]
+    public void AMountedVolume_IsWhatWindowsNamesIt_AndNoPlaceIsNotFollowed()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows mounts a volume by a link, and only its links lead to a stream.");
+
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+
+        temp.WriteFile(Path.Combine("held", "note.txt"), "note");
+        TestLinks.Junction(temp.Combine("way"), TestLinks.OnItsVolume(temp.Combine("held")));
+
+        try
+        {
+            Assert.Equal(Path.Combine(real, "held", "note.txt"), LinkPaths.Resolve(temp.Combine("way", "note.txt")));
+        }
+        finally
+        {
+            // As what a volume is mounted in, which nothing else removes.
+            Directory.Delete(temp.Combine("way"));
+        }
+
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(temp.Combine("odd"), "note.txt:stream"));
+        Assert.Equal(
+            $"The link at '{Path.Combine(real, "odd")}' leads to no place that can be followed.",
+            Assert.Throws<IOException>(() => LinkPaths.Resolve(temp.Combine("odd", "x"))).Message);
+    }
+
+    /// <summary>
+    /// A volume mounted on a directory whose name ends in a space - which only a path that keeps the name as it is reaches -
+    /// resolves to what the system names that volume, opened by the name its link was read by: asked for by a path that
+    /// ends at it, Windows takes the space off and opens the entry without it, another link, here one to another directory.
+    /// Linux and macOS take no name for another (<see cref="AParentInWhatALinkSays_IsWhereTheSystemGoes"/>).
+    /// </summary>
+    [Fact]
+    public void AMountedVolume_IsOpenedByTheNameItsLinkWasReadBy()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows mounts a volume by a link, and takes a space off the end of a name.");
+
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var spaced = @"\\?\" + temp.Combine("way ");
+
+        temp.WriteFile(Path.Combine("held", "note.txt"), "note");
+        Directory.CreateDirectory(temp.Combine("other"));
+        TestLinks.Junction(temp.Combine("made"), TestLinks.OnItsVolume(temp.Combine("held")));
+
+        try
+        {
+            // Renamed under Windows' own \\?\, which keeps the name's last space: the runtime's own move reads that form as a root apart and refuses.
+            TestLinks.Renamed(temp.Combine("made"), spaced);
+            TestLinks.Junction(temp.Combine("way"), temp.Combine("other"));
+            Assert.Equal(Path.Combine(real, "held", "note.txt"), LinkPaths.Resolve(temp.Combine("way ", "note.txt")));
+        }
+        finally
+        {
+            // As what a volume is mounted in, which nothing else removes, by whichever of its two names it bears.
+            Directory.Delete(Directory.Exists(spaced) ? spaced : temp.Combine("made"));
+        }
+    }
+
+    /// <summary>
+    /// What is further down than the system looks up at once is left as it is spelt, though a link can be there, and one
+    /// that is reached by a shorter path is followed: whether one is there cannot be told of the longer.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void WhatIsTooFarDownToLookUp_ResolvesAsItIsSpelt()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Only Linux and macOS bound the path they look up at once.");
+
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        using var deep = new DeepLink(temp, temp.WriteFile("note.txt", "note"));
+
+        Assert.Equal("note", File.ReadAllText(deep.Link));
+        Assert.Equal(Path.Combine(real, "note.txt"), LinkPaths.Resolve(temp.Combine("near")));
+        Assert.Equal(Path.Combine(real, Path.GetRelativePath(temp.Path, deep.Whole)), LinkPaths.Resolve(deep.Link));
+        Assert.Throws<PathTooLongException>(() => LinkPaths.TargetOf(deep.Whole));
+        Assert.Null(LinkPaths.TargetOf(temp.Combine("note.txt")));
+    }
+
+    /// <summary>
+    /// A link that says a path from the root of no drive, as Windows can keep one, leads there on the drive the link itself
+    /// is on, whichever this process runs on.
+    /// </summary>
+    [Fact]
+    public void ALinkFromTheRootOfNoDrive_LeadsThereOnItsOwnDrive()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows has a path rooted at no drive.");
+
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var target = temp.WriteFile(Path.Combine("held", "f.txt"), "f");
+
+        Directory.CreateDirectory(temp.Combine("links"));
+        TestLinks.OrSkip(() => Directory.CreateSymbolicLink(temp.Combine("links", "way"), Path.GetDirectoryName(target)![2..]));
+
+        Assert.Equal(Path.Combine(real, "held", "f.txt"), LinkPaths.Resolve(temp.Combine("links", "way", "f.txt")));
     }
 }

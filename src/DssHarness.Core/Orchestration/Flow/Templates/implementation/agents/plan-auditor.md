@@ -33,7 +33,7 @@ purpose: you read it as the agents who must build it will.
 - A plan that does the easy part and leaves the hard part for later.
 - A plan that passes over something the code does not support without saying so.
 - Work put off with no named reason it cannot be done now.
-- A blocker the run named, or a red test of code an item changes, that the plan works beside - unless a person
+- A blocker the run named, or a red CI leg whose tests cover code an item changes, that the plan works beside - unless a person
   decided the work goes ahead beside it.
 - An assumption that should have been a question: one the request does not support and the code does not answer.
 - A plan that goes against what a person decided when the run stopped to ask them.

@@ -345,6 +345,7 @@ public sealed class PhaseRunner(
                 line => _output.Warn(request.Phase, line),
                 cancellationToken)
             .ConfigureAwait(false);
+
         var wall = _wallClock.GetUtcNow() - startedUtc;
 
         // Every character the child wrote is in the log; what a process it left running - a server its build started,

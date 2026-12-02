@@ -204,8 +204,8 @@ internal sealed class BuiltFromReader
 
         var files = new Dictionary<string, string>(StringComparer.Ordinal);
         var fetched = new Dictionary<string, string>(StringComparer.Ordinal);
-        var made = new Dictionary<string, List<(string Name, string Hash)>>(StringComparer.Ordinal);
-        var outside = new Dictionary<string, List<(string Name, string Hash)>>(StringComparer.Ordinal);
+        var made = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        var outside = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
 
         foreach (var read in source.Read)
         {
@@ -305,28 +305,23 @@ internal sealed class BuiltFromReader
             .Select(entry => new { entry.Path, entry.Size, entry.ContentHash }));
 
     /// <summary>Each directory's files, counted and digested by their names and what each holds.</summary>
-    private static IReadOnlyDictionary<string, FilesIn> Grouped(Dictionary<string, List<(string Name, string Hash)>> directories)
+    private static IReadOnlyDictionary<string, FilesIn> Grouped(Dictionary<string, Dictionary<string, string>> directories)
         => CanonicalJson.Sorted(directories.ToDictionary(
             pair => pair.Key,
             pair => new FilesIn(
                 pair.Value.Count,
-                CanonicalJson.Digest(pair.Value.OrderBy(file => file.Name, StringComparer.Ordinal).Select(file => new { file.Name, file.Hash }))),
+                CanonicalJson.Digest(pair.Value.OrderBy(file => file.Key, StringComparer.Ordinal).Select(file => new { Name = file.Key, Hash = file.Value }))),
             StringComparer.Ordinal));
 
     /// <summary>Adds <paramref name="path"/>, holding <paramref name="hash"/>, to the files of <paramref name="directory"/>, once.</summary>
-    private static void Add(Dictionary<string, List<(string Name, string Hash)>> directories, string directory, string path, string hash)
+    private static void Add(Dictionary<string, Dictionary<string, string>> directories, string directory, string path, string hash)
     {
         if (!directories.TryGetValue(directory, out var files))
         {
-            directories[directory] = files = [];
+            directories[directory] = files = new(StringComparer.Ordinal);
         }
 
-        var name = Path.GetFileName(path);
-
-        if (!files.Exists(file => string.Equals(file.Name, name, StringComparison.Ordinal)))
-        {
-            files.Add((name, hash));
-        }
+        files.TryAdd(Path.GetFileName(path), hash);
     }
 
     /// <summary>A path whole, with no separator at its end.</summary>

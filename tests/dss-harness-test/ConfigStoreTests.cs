@@ -331,6 +331,7 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "ci": { "testStep": "" } }""", "ci.testStep is given empty, or as spaces alone")]
     [InlineData("""{ "ci": { "workflowBudgetPattern": "minutes: (?<budget>[0-9]+)" } }""", "ci.workflowBudgetPattern has no {leg}")]
     [InlineData("""{ "ci": { "workflowBudgetPattern": "{leg}: (?<minutes>[0-9]+)" } }""", "ci.workflowBudgetPattern has no named group 'budget'")]
+    [InlineData("""{ "projects": [{ "name": "a", "type": "dart", "path": ".", "test": { "all": { "runner": "x", "successPattern": "ok", "countPattern": "(?<count>[0-9]+)" } } }] }""", "test.all.countPattern has no named group 'total' or 'part' to capture how many tests ran")]
     [InlineData("""{ "ci": { "workflowBudgetPattern": "{leg}: (?<budget>[0-9]+" } }""", "ci.workflowBudgetPattern is not a valid regular expression")]
     [InlineData("""{ "ci": { "legBudgetMinutes": -1 } }""", "ci.legBudgetMinutes cannot be negative, found -1")]
     public void Load_RejectsCiConventionsThatCannotBeRead(string json, string expected)
@@ -1245,6 +1246,46 @@ public sealed class ConfigStoreTests
             $$"""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": {{invocation}} } } ] }""");
 
         Assert.Contains($"test on windows, linux, macos: {problem}\n", exception.Message + "\n", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What a leg's build is given is named in a test invocation's args alone, by a dotnet test alone, and {buildArgs} as
+    /// an argument of its own. With it, dotnet test must build nothing and be of the file the leg builds, both before any
+    /// -- that hands the rest to the test application. What coresArgs add, after the rest, counts as the args do where a run
+    /// adds it, and not where the args already set its option. Each problem is found as the file is read, before a leg is
+    /// built for it, on each system whose args have it. What else the args could have it do is told as it runs.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "{buildArgs}", "--", "x", "@y", "--no-build=false"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "--solution", "{buildProject}", "{buildArgs}", "--no-build"], "coresArgs": ["-m:{cores}"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}"], "coresArgs": ["-m:{cores}", "--no-build"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "-m:1"], "coresArgs": ["-m", "{cores}", "--no-build"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' with no --no-build before any --")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}"], "coresArgs": ["--", "{cores}", "--no-build"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' with no --no-build before any --")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "{buildArgs}", "-p:CollectCoverage=true", "@more.rsp", "-t:Build"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "false"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "run-suite", "args": ["--with={buildArgs}"], "successPattern": "ok" } }""", "test.all.args holds '--with={buildArgs}', and '{buildArgs}' stands for several arguments; write it as an argument of its own")]
+    [InlineData("""{ "all": { "runner": "run-suite", "args": ["{buildArgs}", "{buildProject}"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' and '{buildProject}', which are for 'dotnet test' alone: nothing says what another command would build, and test")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["run", "{buildArgs}"], "successPattern": "ok" } }""", "its args name '{buildArgs}', which are for 'dotnet test' alone")]
+    [InlineData("""{ "all": { "runner": "run-suite", "workingDirectory": "{buildProject}", "successPattern": "ok" } }""", "test.all.workingDirectory names '{buildProject}', which nothing")]
+    [InlineData("""{ "all": { "runner": "run-suite", "coresArgs": ["-m:{cores}", "{buildArgs}"], "successPattern": "ok" } }""", "test.all.coresArgs names '{buildArgs}', which nothing")]
+    [InlineData("""{ "all": { "runner": "run-suite", "results": ["{buildProject}/x.trx"], "successPattern": "ok" } }""", "test.all.results names '{buildProject}', which nothing")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "--", "--no-build"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' with no --no-build before any --, so dotnet test would build in the leg's own directory, where no record knows of what it makes; add --no-build")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "App.slnx", "--no-build", "{buildArgs}", "--", "{buildProject}"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' and do not name '{buildProject}' as an argument of its own before any --, so dotnet test could be of another project than the leg builds; name it as what is tested - on Microsoft.Testing.Platform, after --solution or --project - and choose fewer tests with a filter")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "--", "{buildArgs}"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' after --, where dotnet test hands it to the test application and reads none of it; name it before --")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "{buildArgs}"], "successPattern": "ok" }, "linux": { "args": ["test", "{buildProject}", "{buildArgs}"] } }""", "test on linux: its args name '{buildArgs}' with no --no-build before any --")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "{buildArgs}"], "successPattern": "ok" }, "macos": { "runner": "run-suite" } }""", "test on macos: its args name '{buildProject}' and '{buildArgs}', which are for 'dotnet test' alone")]
+    public void Load_HoldsWhatALegsBuildIsGiven_ToATestInvocationsArgs(string test, string? refused)
+    {
+        var json = $$"""{ "projects": [ { "name": "main", "type": "dotnet", "path": "App.slnx", "test": {{test}} } ] }""";
+
+        if (refused is null)
+        {
+            Assert.NotNull(LoadValid(json));
+
+            return;
+        }
+
+        Assert.Contains(refused, LoadInvalid(json).Message, StringComparison.Ordinal);
     }
 
     /// <summary>

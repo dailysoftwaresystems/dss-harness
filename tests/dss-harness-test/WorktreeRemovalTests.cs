@@ -1394,6 +1394,15 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     /// <summary>Runs before each question of what a work tree changes since a commit, with the directory and the commit.</summary>
     public Action<string, string>? BeforeListChangedSince { get; init; }
 
+    /// <summary>Runs before each listing of a whole index, with the directory it asks about and the repository in it whose index it is.</summary>
+    public Action<string, NestedRepository?>? BeforeListIndex { get; init; }
+
+    /// <summary>
+    /// Runs before each question asked of a repository by a directory of it or its git directory - whether it is one, where
+    /// it is, its root, its status, what a reference names, its commits or its stash - with that directory.
+    /// </summary>
+    public Action<string>? BeforeAskingOf { get; init; }
+
     /// <summary>Runs before each read of blobs' bytes, with the objects asked for.</summary>
     public Action<IReadOnlyList<string>>? BeforeReadBlobs { get; init; }
 
@@ -1495,7 +1504,7 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         string gitDirectory,
         IReadOnlyList<string> revisions,
         CancellationToken cancellationToken = default)
-        => Call(() => inner.CountRepositoryCommitsAsync(gitDirectory, revisions, Token(cancellationToken)));
+        => Call(() => inner.CountRepositoryCommitsAsync(Asking(gitDirectory), revisions, Token(cancellationToken)));
 
     public Task<IReadOnlyList<GitTouch>> CountTouchesAsync(
         string directory,
@@ -1507,7 +1516,7 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         => Call(() => inner.CountTouchesAsync(directory, from, to, paths, comparison, Token(cancellationToken)));
 
     public Task<bool> HasStashAsync(string gitDirectory, CancellationToken cancellationToken = default)
-        => Call(() => inner.HasStashAsync(gitDirectory, Token(cancellationToken)));
+        => Call(() => inner.HasStashAsync(Asking(gitDirectory), Token(cancellationToken)));
 
     /// <summary>Every arbitrary git command, and whether its call could still be cancelled.</summary>
     public IReadOnlyList<(string[] Arguments, bool Cancellable)> Runs
@@ -1523,20 +1532,28 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
 
     public bool IsInstalled() => inner.IsInstalled();
 
+    /// <summary><paramref name="directory"/>, told to <see cref="BeforeAskingOf"/> first.</summary>
+    private string Asking(string directory)
+    {
+        BeforeAskingOf?.Invoke(directory);
+
+        return directory;
+    }
+
     public Task<bool> IsRepositoryAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.IsRepositoryAsync(directory, Token(cancellationToken)));
+        => Call(() => inner.IsRepositoryAsync(Asking(directory), Token(cancellationToken)));
 
     public Task<string?> GetRepositoryRootAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.GetRepositoryRootAsync(directory, Token(cancellationToken)));
+        => Call(() => inner.GetRepositoryRootAsync(Asking(directory), Token(cancellationToken)));
 
     public Task<GitWorktree?> GetMainWorktreeAsync(string directory, CancellationToken cancellationToken = default)
         => Call(() => inner.GetMainWorktreeAsync(directory, Token(cancellationToken)));
 
     public Task<bool> IsDirtyAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.IsDirtyAsync(directory, Token(cancellationToken)));
+        => Call(() => inner.IsDirtyAsync(Asking(directory), Token(cancellationToken)));
 
     public Task<IReadOnlyList<GitStatusEntry>> GetStatusAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.GetStatusAsync(directory, Token(cancellationToken)));
+        => Call(() => inner.GetStatusAsync(Asking(directory), Token(cancellationToken)));
 
     public Task<bool> IgnoresCaseAsync(string directory, CancellationToken cancellationToken = default)
         => Call(() => inner.IgnoresCaseAsync(directory, Token(cancellationToken)));
@@ -1548,7 +1565,7 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         => Call(() =>
         {
             BeforeReadStatus?.Invoke(directory);
-            return inner.ReadStatusAsync(directory, Token(cancellationToken));
+            return inner.ReadStatusAsync(Asking(directory), Token(cancellationToken));
         });
 
     public Task<IReadOnlySet<string>> ListChangedSinceAsync(string directory, string commit, CancellationToken cancellationToken = default)
@@ -1627,10 +1644,14 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
             : Call(() => inner.ListWorktreesAsync(directory, Token(cancellationToken)));
 
     public Task<GitLocation?> GetLocationAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.GetLocationAsync(directory, Token(cancellationToken)));
+        => Call(() => inner.GetLocationAsync(Asking(directory), Token(cancellationToken)));
 
-    public Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, CancellationToken cancellationToken = default)
-        => Call(() => inner.ListIndexAsync(directory, Token(cancellationToken)));
+    public Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, CancellationToken cancellationToken = default, NestedRepository? nested = null)
+    {
+        BeforeListIndex?.Invoke(directory, nested);
+
+        return Call(() => inner.ListIndexAsync(directory, Token(cancellationToken), nested));
+    }
 
     public Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
         => Call(() => inner.ListIndexAsync(directory, paths, Token(cancellationToken)));
@@ -1677,13 +1698,13 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         => Call(() => inner.FindEditedFilesAsync(directory, indexCopy, assumedUnchanged, skipWorktree, Token(cancellationToken)));
 
     public Task<string?> ResolveGitDirectoryAsync(string directory, string path, CancellationToken cancellationToken = default)
-        => Call(() => inner.ResolveGitDirectoryAsync(directory, path, Token(cancellationToken)));
+        => Call(() => inner.ResolveGitDirectoryAsync(Asking(directory), path, Token(cancellationToken)));
 
     public Task<int> CountCommitsAsync(
         string directory,
         IReadOnlyList<string> revisions,
         CancellationToken cancellationToken = default)
-        => Call(() => inner.CountCommitsAsync(directory, revisions, Token(cancellationToken)));
+        => Call(() => inner.CountCommitsAsync(Asking(directory), revisions, Token(cancellationToken)));
 
     /// <summary>A failure asking whether git ignores a path throws instead of asking git, as a git that cannot read the tree would.</summary>
     public HarnessException? IsIgnoredFailure { get; init; }
@@ -1708,7 +1729,7 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     public Task<string?> ResolveCommitAsync(string directory, string reference, CancellationToken cancellationToken = default)
         => Call(() => ResolveCommitFails?.Invoke(directory, reference) == true
             ? Task.FromException<string?>(new HarnessException(HarnessExit.CommandFailed, $"git could not resolve '{reference}': fatal: unable to read index"))
-            : inner.ResolveCommitAsync(directory, reference, Token(cancellationToken)));
+            : inner.ResolveCommitAsync(Asking(directory), reference, Token(cancellationToken)));
 
     public Task<IReadOnlyList<string>> ParentsOfAsync(string directory, string commit, CancellationToken cancellationToken = default)
         => Call(() => inner.ParentsOfAsync(directory, commit, Token(cancellationToken)));
@@ -1780,8 +1801,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     public Task<IReadOnlyList<GitName>> ListNamesAsync(
         string directory,
         IReadOnlyList<string> arguments,
-        CancellationToken cancellationToken = default)
-        => Call(() => inner.ListNamesAsync(directory, arguments, Token(cancellationToken)));
+        CancellationToken cancellationToken = default,
+        NestedRepository? nested = null)
+        => Call(() => inner.ListNamesAsync(directory, arguments, Token(cancellationToken), nested));
 
     public Task<IReadOnlyList<GitWorkingFile>> ListWorkingFilesAsync(string directory, CancellationToken cancellationToken = default)
         => Call(() => inner.ListWorkingFilesAsync(directory, Token(cancellationToken)));

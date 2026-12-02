@@ -111,7 +111,7 @@ internal sealed class InotifyHub
             {
                 // One mask for every directory, whatever is wanted of it: the kernel keeps one for a directory however
                 // many spans name it. What a span wants only names of is told it alone.
-                var descriptor = _calls.AddWatch(_instance, target.Directory, InotifyBits.Watched, out var error);
+                var descriptor = _calls.AddWatch(_instance, target.Root, target.Directory, InotifyBits.Watched, out var error);
 
                 if (descriptor < 0)
                 {

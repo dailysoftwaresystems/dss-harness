@@ -108,6 +108,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
 
         // Derived once from the placed leg, the same way the runner derives it.
         var (testProduct, testProductProblem) = leg.ProductFor(leg.BuildDirectory);
+        var (given, givenProblem) = leg.BuildGivenTests(config);
 
         var request = new TestRequest
         {
@@ -123,6 +124,8 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
             Identity = leg.IdentityFor(work.RunId.Value),
             Product = testProduct,
             ProductProblem = testProductProblem,
+            Build = given,
+            BuildProblem = givenProblem,
 
             // Read only once the leg is built, and only where the invocation names a compiler: under --no-build, from
             // the build already in its directory, which is what made the binaries it tests.
@@ -185,6 +188,18 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                     Compilers = compilers,
                 };
             }
+
+            // Run all the same, so what fails is said, and a pass of them is no proof of the tree.
+            if (leg.Variant.CanBuild(leg.Name, leg.Project, leg.Os, out _))
+            {
+                request = request with { Unproved = await builds.UnprovedAsync(config, work.BuildRequest(), cancellationToken).ConfigureAwait(false) };
+            }
+        }
+
+        // Whoever built it: what it made outside its directory, any other build can have made again since.
+        if (leg.Variant.CanBuild(leg.Name, leg.Project, leg.Os, out _) && builds.NotKept(work.BuildRequest()) is { } notKept)
+        {
+            request = request with { Unproved = request.Unproved is { } unproved ? $"{unproved}; and {notKept}" : notKept };
         }
 
         var result = await tests.RunAsync(config, request, cancellationToken).ConfigureAwait(false);

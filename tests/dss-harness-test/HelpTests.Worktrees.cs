@@ -62,6 +62,14 @@ public sealed partial class HelpTests
         {
             Assert.Contains(text, result.StandardOutput, StringComparison.Ordinal);
         }
+
+        Assert.Contains(
+            "is named a change never looked into, and so is each below it. So is one whose repository is of another work tree, as that of a "
+            + "copy of a submodule's directory is: git tells the other's changes there, and none of the copy's. No git is run in one "
+            + "never looked into, nor handed a file of it: whatever writes the tree can put a pipe in the place of any, which git would "
+            + "wait on for ever.",
+            Prose.Words(result.StandardOutput),
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -98,8 +106,9 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
-    /// The worktrees topic says a Ninja build leaves its dead outputs out of the path budget's warning, and names
-    /// the ninja command that removes them, removing nothing itself.
+    /// The worktrees topic says a Ninja build leaves its dead outputs out of the path budget's warning - which a
+    /// build of this tool leaves only where they were dead as it began, as a configure run outside this tool
+    /// leaves them - and names the ninja command that removes them, removing nothing itself.
     /// </summary>
     [Fact]
     public async Task WorktreesTopic_SaysDeadOutputsAreLeftOutOfTheWarning_AndWhatRemovesThem()
@@ -108,7 +117,9 @@ public sealed partial class HelpTests
         var text = Prose.Words(result.StandardOutput);
 
         Assert.Contains("A Ninja build leaves out of that warning the outputs ninja says no target of it produces any more", text, StringComparison.Ordinal);
-        Assert.Contains("naming 'ninja -t cleandead', which removes them. The harness removes nothing.", text, StringComparison.Ordinal);
+        Assert.Contains("What a phase of a build of this tool leaves no rule making starts the build from clean", text, StringComparison.Ordinal);
+        Assert.Contains("these are ones dead as the build began, which a configure run outside this tool leaves", text, StringComparison.Ordinal);
+        Assert.Contains("naming 'ninja -t cleandead', which removes them; of them the harness removes nothing.", text, StringComparison.Ordinal);
     }
 
     /// <summary>

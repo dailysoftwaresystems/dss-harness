@@ -12,9 +12,9 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class CMakeToolchainReaderTests
 {
-    /// <summary>The query every configure answers, at the path the file API reads it from, written once.</summary>
+    /// <summary>The queries every configure answers, at the paths the file API reads them from, written once.</summary>
     [Fact]
-    public void Ask_WritesTheQuery_WhereCMakeReadsIt()
+    public void Ask_WritesTheQueries_WhereCMakeReadsThem()
     {
         using var temp = new TempDirectory();
         var build = temp.Combine("build", "x86_64-gcc-debug");
@@ -22,7 +22,312 @@ public sealed class CMakeToolchainReaderTests
         Reader().Ask(build);
         Reader().Ask(build);
 
-        Assert.True(File.Exists(Path.Combine(build, ".cmake", "api", "v1", "query", "toolchains-v1")));
+        Assert.Equal(
+            ["cmakeFiles-v1", "codemodel-v2", "toolchains-v1"],
+            Directory.GetFiles(Path.Combine(build, ".cmake", "api", "v1", "query")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// The files a configure read are each one its answer names, whole, wherever it is: from the source directory, where
+    /// it is in it. CMake's own are none of them, nor are those it made in the build directory. Only its own answer is
+    /// read, never an earlier one's.
+    /// </summary>
+    [Fact]
+    public void ConfiguredFrom_NamesEachFileTheConfigureRead_WhereverItIs()
+    {
+        using var temp = new TempDirectory();
+        var source = temp.Combine("source");
+        var outside = temp.Combine("outside", "shared.inc");
+        var build = WriteFilesReply(temp, "index-1.json", source, """{ "path": "before.txt" }""");
+        var asked = Reader().Ask(build);
+
+        Assert.Null(Reader().ConfiguredFrom(build, asked));
+
+        WriteFilesReply(
+            temp,
+            "index-0.json",
+            source,
+            $$"""
+            { "path": "CMakeLists.txt" }, { "path": "cmake/version.txt", "isCMake": false }, { "path": "cmake/version.txt" },
+            { "isExternal": true, "path": "{{outside.Replace('\\', '/')}}" },
+            { "isCMake": true, "isExternal": true, "path": "/share/cmake/Modules/CMakeCXXInformation.cmake" },
+            { "isGenerated": true, "path": "{{build.Replace('\\', '/')}}/CMakeFiles/4.3.2/CMakeCXXCompiler.cmake" }
+            """);
+
+        Assert.Equal(
+            [Path.Combine(source, "CMakeLists.txt"), Path.Combine(source, "cmake", "version.txt"), outside],
+            Reader().ConfiguredFrom(build, asked));
+    }
+
+    /// <summary>
+    /// What a target is built as outside the build directory is no leg's alone, and each is named, of whichever
+    /// configuration it is: of what is in the tree only what is there, as what nothing has built is in the answer too, and
+    /// of anything else each, as whether one is there is not for a build to tell. What else is said to be outside is named
+    /// too, where CMake answered nothing as well, which says nothing by itself.
+    /// </summary>
+    [Fact]
+    public void NotKept_NamesWhatIsBuiltOutsideTheBuildDirectory()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var cmake = new ProjectConfig { Name = "app", Type = "cmake" };
+        var build = temp.Combine("build");
+        var replies = Path.Combine(build, ".cmake", "api", "v1", "reply");
+        var one = temp.WriteFile("b.exe");
+        var two = temp.WriteFile("a.lib");
+        var gone = elsewhere.Combine("gone.exe");
+
+        string? NotKept(params string[] others) => Reader().NotKept(cmake, temp.Path, build, others);
+
+        Assert.Null(NotKept());
+        Assert.StartsWith($"its build makes {one} outside ", NotKept(one), StringComparison.Ordinal);
+
+        WriteReply(temp, "index-1.json", "toolchains-v1-a.json", ("GNU", "13.2.0"));
+        Assert.Null(NotKept());
+
+        WriteModelReply(replies, "index-2.json", [["bin/app.exe", "app.pdb"], []], [[]]);
+        Assert.Null(NotKept());
+
+        WriteModelReply(replies, "index-3.json", [["bin/app.exe", one], []], [["lib/a.lib", one.Replace('\\', '/'), two], [temp.Combine("gone.exe")]]);
+
+        Assert.Equal(
+            $"its build makes {two}, {one} outside the leg's build directory, where one from clean leaves what it finds, and any "
+            + "other build can make it again: whatever sets CMAKE_RUNTIME_OUTPUT_DIRECTORY, the directory of another kind of "
+            + "output, or one of a project of ExternalProject's, is to name one below CMAKE_BINARY_DIR, with no link on the way "
+            + "that leads out of it",
+            NotKept());
+        Assert.StartsWith($"its build makes {two}, {one}, {gone} outside ", NotKept(gone, one), StringComparison.Ordinal);
+
+        File.Delete(Path.Combine(replies, "target-0-0-index-3.json"));
+        Assert.StartsWith("what CMake says its build makes could not be read: ", NotKept(), StringComparison.Ordinal);
+
+        WriteModelReply(replies, "index-4.json", [[one]]);
+        Assert.StartsWith($"its build makes {one} outside ", NotKept(), StringComparison.Ordinal);
+
+        WriteModelReply(replies, "index-5.json", [[gone]]);
+        Assert.StartsWith($"its build makes {gone} outside ", NotKept(), StringComparison.Ordinal);
+
+        WriteModelReply(replies, "index-4.json", [[one]]);
+        File.Delete(Path.Combine(replies, "index-5.json"));
+
+        File.WriteAllText(Path.Combine(replies, "codemodel-v2-index-4.json"), """{ "configurations": [ {} ] }""");
+        Assert.StartsWith("what CMake says its build makes could not be read: ", NotKept(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What says that a project of ExternalProject's has its directories is among what its target makes, by the rule that
+    /// does: where it is outside the build directory, it is named. No other rule or source is. Where what is made is
+    /// reached through a link, it is where that leads; and so is the build directory.
+    /// </summary>
+    [Fact]
+    public void NotKept_NamesWhatIsRecordedOutside_AndGoesByWhereALinkLeads()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var build = temp.Combine("build");
+        var replies = Directory.CreateDirectory(Path.Combine(build, ".cmake", "api", "v1", "reply")).FullName;
+
+        string? NotKept(string target, string? by = null)
+        {
+            File.WriteAllText(Path.Combine(replies, "target.json"), target.Replace("{at}", elsewhere.Path.Replace('\\', '/'), StringComparison.Ordinal));
+
+            return Reader().NotKept(new ProjectConfig { Name = "app", Type = "cmake" }, temp.Path, by ?? build, []);
+        }
+
+        File.WriteAllText(Path.Combine(replies, "index-1.json"), """{ "reply": { "codemodel-v2": { "jsonFile": "model.json" } } }""");
+        File.WriteAllText(Path.Combine(replies, "model.json"), """{ "configurations": [ { "targets": [ { "jsonFile": "target.json" } ] } ] }""");
+
+        const string Generated = "\"isGenerated\": true";
+
+        Assert.Null(NotKept($$"""{ "sources": [ { "path": "{at}/one-build.rule", {{Generated}} }, { "path": "{at}/one-mkdir.rule" }, { "path": "{at}/one-mkdir", {{Generated}} } ] }"""));
+        Assert.StartsWith(
+            $"its build makes {elsewhere.Combine("one-mkdir")} outside ",
+            NotKept($$"""{ "sources": [ { "path": "{at}/one-mkdir.rule", {{Generated}} } ] }"""),
+            StringComparison.Ordinal);
+
+        const string Linked = """{ "artifacts": [ { "path": "link/app" } ], "sources": [ { "path": "BUILD/link/a.cpp", "isGenerated": true } ] }""";
+
+        Directory.CreateDirectory(Path.Combine(build, "kept"));
+        TestLinks.DirectoryLink(Path.Combine(build, "link"), Path.Combine(build, "kept"));
+        Assert.Null(NotKept(Linked));
+
+        Directory.Delete(Path.Combine(build, "link"));
+        TestLinks.DirectoryLink(Path.Combine(build, "link"), elsewhere.Path);
+        Assert.Null(NotKept(Linked));
+        elsewhere.WriteFile("app");
+        Assert.StartsWith($"its build makes {Path.Combine(build, "link", "app")} outside ", NotKept(Linked), StringComparison.Ordinal);
+        Assert.Equal(
+            [Path.Combine(build, "link", "a.cpp")],
+            NotKept(Linked.Replace("BUILD", build.Replace('\\', '/'), StringComparison.Ordinal)) is null
+                ? []
+                : Reader().GeneratedOutside(new ProjectConfig { Name = "app", Type = "cmake" }, build));
+
+        TestLinks.DirectoryLink(temp.Combine("reached"), build);
+        temp.WriteFile(Path.Combine("build", "kept", "app"));
+        Assert.Null(NotKept("""{ "artifacts": [ { "path": "kept/app" } ] }""", temp.Combine("reached")));
+    }
+
+    /// <summary>
+    /// Of what is outside the build directory, only what ninja builds counts, where its manifest says all of it: with every
+    /// target, or with those the project names, and what each of them is only ordered after. Each counts of what it says
+    /// nothing of, as where another file of it cannot be read, or where the target is not one of its own; and a name of
+    /// other targets makes nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("build all: phony app\nbuild app: link a.o || {tool}\nbuild {tool}: link t.o\nbuild {asked}: link u.o\n", null, "tool")]
+    [InlineData("build all: phony app\nbuild app: link a.o |@ {tool}\nbuild {tool}: link t.o\nbuild {asked}: link u.o\n", null, "tool")]
+    [InlineData("build all: phony app\nbuild app: link a.o | {tool}\nbuild {tool}: link t.o\nbuild {asked}: link u.o\n", null, "tool")]
+    [InlineData("build all: phony {tool}\nbuild {tool}: link t.o\nbuild {asked}: link u.o\n", "{asked}", "asked")]
+    [InlineData("build all: phony {tool} {asked}\nbuild {tool}: link t.o\nbuild {asked}: phony t.o\n", null, "tool")]
+    [InlineData("build all: phony app\nbuild app: link a.o\n", null, "")]
+    [InlineData("build all: phony app\nbuild app: link a.o\ninclude gone.ninja\n", null, "asked,tool")]
+    [InlineData("build {tool}: link t.o\n", null, "asked,tool")]
+    public void OfWhatIsOutside_OnlyWhatNinjaBuildsCounts(string manifest, string? target, string counted)
+    {
+        using var temp = new TempDirectory();
+        var build = temp.Combine("build");
+        var tool = temp.WriteFile("tool").Replace('\\', '/');
+        var asked = temp.WriteFile("asked").Replace('\\', '/');
+
+        string Spelled(string text) => text
+            .Replace("{tool}", tool.Replace(":", "$:", StringComparison.Ordinal).Replace(" ", "$ ", StringComparison.Ordinal), StringComparison.Ordinal)
+            .Replace("{asked}", asked.Replace(":", "$:", StringComparison.Ordinal).Replace(" ", "$ ", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        WriteReply(temp, "index-1.json", "toolchains-v1-a.json", ("GNU", "13.2.0"));
+        WriteModelReply(Path.Combine(build, ".cmake", "api", "v1", "reply"), "index-2.json", [[tool], [asked]]);
+        File.WriteAllText(Path.Combine(build, NinjaDependencyCheck.ManifestFileName), Spelled(manifest));
+
+        var project = new ProjectConfig { Name = "app", Type = "cmake", Targets = target is null ? [] : [target.Replace("{asked}", asked, StringComparison.Ordinal)] };
+        var said = Reader().NotKept(project, temp.Path, build, []);
+
+        Assert.Equal(counted.Length == 0 ? [] : counted.Split(','), new[] { "asked", "tool" }.Where(name => said?.Contains(temp.Combine(name), StringComparison.Ordinal) == true));
+        Assert.Equal(counted.Length == 0, said is null);
+    }
+
+    /// <summary>
+    /// A source that is generated outside the build directory is told of whole, from where the sources are: no other, and
+    /// none where that cannot be read.
+    /// </summary>
+    [Fact]
+    public void GeneratedOutside_NamesTheSourcesThatAreGenerated()
+    {
+        using var temp = new TempDirectory();
+        var cmake = new ProjectConfig { Name = "app", Type = "cmake" };
+        var build = temp.Combine("build");
+        var replies = Directory.CreateDirectory(Path.Combine(build, ".cmake", "api", "v1", "reply")).FullName;
+        var source = temp.Combine("source").Replace('\\', '/');
+        var whole = temp.Combine("other", "b.cpp").Replace('\\', '/');
+
+        Assert.Empty(Reader().GeneratedOutside(cmake, build));
+
+        File.WriteAllText(Path.Combine(replies, "index-1.json"), """{ "reply": { "codemodel-v2": { "jsonFile": "model.json" } } }""");
+        File.WriteAllText(
+            Path.Combine(replies, "model.json"),
+            $$"""{ "paths": { "source": "{{source}}" }, "configurations": [ { "targets": [ { "jsonFile": "target.json" }, { "jsonFile": "target.json" } ] } ] }""");
+        File.WriteAllText(
+            Path.Combine(replies, "target.json"),
+            $$"""
+            { "sources": [ { "path": "app.cpp" }, { "path": "a.cpp", "isGenerated": true }, { "path": "c.cpp", "isGenerated": false },
+                           { "path": "{{whole}}", "isGenerated": true }, { "path": "{{build.Replace('\\', '/')}}/d.cpp", "isGenerated": true } ] }
+            """);
+
+        Assert.Equal([temp.Combine("other", "b.cpp"), temp.Combine("source", "a.cpp")], Reader().GeneratedOutside(cmake, build));
+
+        File.WriteAllText(Path.Combine(replies, "target.json"), "{ not json");
+        Assert.Empty(Reader().GeneratedOutside(cmake, build));
+    }
+
+    /// <summary>The directories each compiler looks in by itself are those CMake's record of it names, under each version of CMake's.</summary>
+    [Fact]
+    public void LooksIn_NamesWhereEachCompilerLooksByItself()
+    {
+        using var temp = new TempDirectory();
+
+        Assert.Empty(Reader().LooksIn(temp.Combine("build")));
+
+        temp.WriteFile(Path.Combine("build", "CMakeFiles", "4.3.2", "CMakeCCompiler.cmake"), "set(CMAKE_C_IMPLICIT_INCLUDE_DIRECTORIES \"/usr/lib/gcc/13/include;/usr/include\")\n");
+        temp.WriteFile(Path.Combine("build", "CMakeFiles", "4.3.2", "CMakeCXXCompiler.cmake"), "set(CMAKE_CXX_COMPILER \"c++\")\nset(CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES \"/usr/include/c++/13;/usr/include\")\n");
+        temp.WriteFile(Path.Combine("build", "CMakeFiles", "4.2.0", "CMakeCXXCompiler.cmake"), "set(CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES \"\")\n");
+        temp.WriteFile(Path.Combine("build", "CMakeFiles", "4.3.2", "CMakeSystem.cmake"), "set(CMAKE_C_IMPLICIT_INCLUDE_DIRECTORIES \"/none\")\n");
+
+        Assert.Equal(
+            ["/usr/include", "/usr/include/c++/13", "/usr/lib/gcc/13/include"],
+            Reader().LooksIn(temp.Combine("build")).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>Writes what CMake answers of what it builds: each configuration's targets, each by what it is built as.</summary>
+    private static void WriteModelReply(string replies, string index, params string[][][] configurations)
+    {
+        var models = new List<object>();
+
+        for (var configuration = 0; configuration < configurations.Length; configuration++)
+        {
+            var targets = new List<object>();
+
+            foreach (var artifacts in configurations[configuration])
+            {
+                var name = $"target-{configuration}-{targets.Count}-{index}";
+
+                Write(name, artifacts.Length == 0 ? new { type = "UTILITY" } : new { artifacts = artifacts.Select(path => new { path }) });
+                targets.Add(new { name = "t", jsonFile = name });
+            }
+
+            models.Add(new { targets });
+        }
+
+        Write("codemodel-v2-" + index, new { configurations = models });
+        File.WriteAllText(Path.Combine(replies, index), $$"""{ "reply": { "codemodel-v2": { "jsonFile": "codemodel-v2-{{index}}" } } }""");
+
+        void Write(string name, object answer) => File.WriteAllText(Path.Combine(replies, name), System.Text.Json.JsonSerializer.Serialize(answer));
+    }
+
+    /// <summary>Where a configure did not say which files it read, or said it in words that cannot be read, none are known.</summary>
+    [Theory]
+    [InlineData("failed")]
+    [InlineData("another")]
+    [InlineData("error")]
+    [InlineData("gone")]
+    [InlineData("nowhere")]
+    [InlineData("none")]
+    [InlineData("malformed")]
+    public void ConfiguredFrom_SaysNothing_WhereTheConfigureDidNot(string state)
+    {
+        using var temp = new TempDirectory();
+        var build = temp.Combine("build");
+        var asked = Reader().Ask(build);
+        var replies = Path.Combine(build, ".cmake", "api", "v1", "reply");
+
+        WriteFilesReply(temp, "index-1.json", temp.Combine("source"), """{ "path": "CMakeLists.txt" }""");
+        Assert.Single(Reader().ConfiguredFrom(build, asked)!);
+
+        var answer = Path.Combine(replies, "cmakeFiles-v1-index-1.json");
+
+        switch (state)
+        {
+            case "failed":
+                File.Move(Path.Combine(replies, "index-1.json"), Path.Combine(replies, "error-1.json"));
+                break;
+            case "another":
+                WriteReply(temp, "index-2.json", "toolchains-v1-a.json", ("GNU", "13.2.0"));
+                break;
+            case "error":
+                temp.WriteFile(Path.Combine(replies, "index-1.json"), """{ "reply": { "cmakeFiles-v1": { "error": "unknown request kind" } } }""");
+                break;
+            case "gone":
+                File.Delete(answer);
+                break;
+            case "nowhere":
+                File.WriteAllText(answer, """{ "inputs": [ { "path": "CMakeLists.txt" } ] }""");
+                break;
+            case "none":
+                File.WriteAllText(answer, """{ "paths": { "source": "/source" } }""");
+                break;
+            default:
+                File.WriteAllText(answer, "{ not json");
+                break;
+        }
+
+        Assert.Null(Reader().ConfiguredFrom(build, asked));
     }
 
     /// <summary>
@@ -855,6 +1160,27 @@ public sealed class CMakeToolchainReaderTests
                 { "language": "CXX", "compiler": { "id": "{{compiler.Id}}", "version": "{{compiler.Version}}", "path": "C:/Strawberry/c/bin/c++.exe", "implicit": {} } },
                 { "language": "RC", "compiler": { "path": "C:/Strawberry/c/bin/windres.exe", "implicit": {} } }
               ]
+            }
+            """);
+
+        return build;
+    }
+
+    /// <summary>
+    /// Writes what CMake 4.3 answers of the files a configure read: <paramref name="inputs"/>, as it lists them, beside the
+    /// source directory they are from.
+    /// </summary>
+    private static string WriteFilesReply(TempDirectory temp, string index, string source, string inputs)
+    {
+        var build = temp.Combine("build");
+        var replies = Path.Combine(build, ".cmake", "api", "v1", "reply");
+
+        temp.WriteFile(Path.Combine(replies, index), $$"""{ "reply": { "cmakeFiles-v1": { "jsonFile": "cmakeFiles-v1-{{index}}", "kind": "cmakeFiles" } } }""");
+        temp.WriteFile(Path.Combine(replies, "cmakeFiles-v1-" + index), $$"""
+            {
+              "kind": "cmakeFiles",
+              "paths": { "build": "{{build.Replace('\\', '/')}}", "source": "{{source.Replace('\\', '/')}}" },
+              "inputs": [ {{inputs}} ]
             }
             """);
 

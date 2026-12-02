@@ -351,8 +351,17 @@ public sealed class ActionValuesReader(IFileSystem fileSystem, IHarnessOutput ou
         cancellationToken.ThrowIfCancellationRequested();
 
         var directories = new DotEnvDirectories(_fileSystem);
-        var values = directories.Read(envDirectory, cancellationToken);
-        var secrets = directories.Read(secretsDirectory, cancellationToken);
+        IReadOnlyDictionary<string, string> values;
+        IReadOnlyDictionary<string, string> secrets;
+
+        // The isolation hides both directories from the work, which is handed what they hold as values, a secret masked in
+        // all it says: read outside it, by the names this tool gives them, where that work writes nothing.
+        using (PhaseIsolation.Leave())
+        {
+            values = directories.Read(envDirectory, cancellationToken);
+            secrets = directories.Read(secretsDirectory, cancellationToken);
+        }
+
         var origins = directories.Origins;
         var problems = new List<string>(directories.Problems);
 

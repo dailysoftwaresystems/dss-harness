@@ -2,6 +2,7 @@ using DssHarness.Core.Application;
 using DssHarness.Core.Commands;
 using DssHarness.Core.Composition;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
@@ -115,6 +116,31 @@ public sealed class CompositionRootTests
 
         Assert.IsType<ProcessRunner>(runner);
         Assert.NotNull(table);
+    }
+
+    /// <summary>
+    /// The file system every service is given shows nothing of a hidden place while the tool acts for isolated work, and
+    /// shows it again after.
+    /// </summary>
+    [Fact]
+    public void TheFileSystemOfTheRoot_ShowsNoHiddenPlace_WhileTheToolActsForIsolatedWork()
+    {
+        using var temp = new TempDirectory();
+        using var provider = new ServiceCollection()
+            .AddDssHarness(new SessionOptions { Command = "test" }, OperationId.New())
+            .BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true });
+
+        var files = provider.GetRequiredService<IFileSystem>();
+        var secret = temp.WriteFile(Path.Combine("hidden", "secret.txt"));
+
+        Assert.True(files.FileExists(secret));
+
+        using (TestIsolation.Hiding(temp.Combine("hidden")))
+        {
+            Assert.False(files.FileExists(secret));
+        }
+
+        Assert.True(files.FileExists(secret));
     }
 
     /// <summary>

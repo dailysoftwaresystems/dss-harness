@@ -1501,7 +1501,7 @@ public sealed class LocalSyncTransport(
         }
 
         if (hidden is not null
-            && _fileSystem.FinalPathOfDirectory(directory) is var opened
+            && _fileSystem.FinalPathAt(directory) is var opened
             && Agents.Isolation.IsolationHidden.Holding(_fileSystem, hidden, opened) is { } place)
         {
             throw new HarnessException(HarnessExit.CommandFailed, Hidden(named, opened, root, place));

@@ -1,6 +1,7 @@
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 
@@ -28,6 +29,16 @@ internal sealed class TestIsolation(
 
     /// <summary>The places it hides (<see cref="IAgentIsolation.Hidden"/>): none where left out.</summary>
     public IReadOnlyList<IsolatedPath> HiddenPlaces { get; init; } = [];
+
+    /// <summary>
+    /// Holds an isolation that hides <paramref name="hidden"/>, each a file where one is there and a directory otherwise, for
+    /// what this flow does until the answer is disposed (<see cref="PhaseIsolation"/>).
+    /// </summary>
+    /// <param name="hidden">The places.</param>
+    public static IDisposable Hiding(params string[] hidden)
+        => PhaseIsolation.Enter(new ProcessIsolation(
+            new PassThroughMechanism(),
+            new IsolationProfile([.. hidden.Select(place => new IsolatedPath(place, Directory: !File.Exists(place)))], [])));
 
     /// <summary>An execution's answer under a mechanism of the test's: <paramref name="mechanism"/>, and a profile that names each of the ground's writable roots.</summary>
     /// <param name="mechanism">The mechanism.</param>

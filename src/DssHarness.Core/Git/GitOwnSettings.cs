@@ -21,8 +21,11 @@ namespace DssHarness.Core.Git;
 /// repository it made there, its <c>.git</c> a directory of the tree or a file pointing anywhere, put in the index as a
 /// submodule's entry - that configuration is the agent's: a clean filter it names runs whenever git asks the submodule's
 /// own git whether its work tree changed, which a status or a diff of the superproject does unless told not to. So no git
-/// of the tool's that runs outside the isolation asks it: none recurses into one, and none compares a submodule's work
-/// tree.
+/// of the tool's that runs outside the isolation asks such a one: none recurses into a submodule, none compares a
+/// submodule's work tree, and one's own git is asked of its work tree only where its repository, and that of each one it
+/// is in, is among its superproject's modules, where no isolated agent writes. What any other holds is listed by the git
+/// of the tree it is in (<see cref="NestedRepository"/>), and one asked of its commits and its stash alone fetches nothing
+/// (<see cref="FetchNothing"/>).
 /// </remarks>
 public static class GitOwnSettings
 {
@@ -81,6 +84,36 @@ public static class GitOwnSettings
     /// git of the tool's, one that runs the hooks among them: it changes what git can reach, never what a command does.
     /// </summary>
     public const string LongPaths = "core.longpaths=true";
+
+    /// <summary>
+    /// The variable that lists every transport git may fetch or push by, and outranks whatever a repository's configuration
+    /// says of any: a partial clone fetches an object it lacks wherever one is read, with the program or the helper its
+    /// configuration names.
+    /// </summary>
+    public const string ProtocolsVariable = "GIT_ALLOW_PROTOCOL";
+
+    /// <summary>
+    /// The variable that keeps git from fetching an object it lacks as it reads one: the gits that know it, of 2.45 and
+    /// later and those it was brought to, go nowhere, and the others by <see cref="ProtocolsVariable"/>.
+    /// </summary>
+    public const string NoLazyFetchVariable = "GIT_NO_LAZY_FETCH";
+
+    /// <summary>
+    /// Has the git that starts with <paramref name="environment"/> fetch nothing, whatever the repository it is asked of
+    /// says: an object it lacks as it reads one is not asked for, and each transport is refused but one that is named here
+    /// for that git alone, as whatever is named the same each time is one a repository can have. Measured with git 2.56 and
+    /// 2.43, of one whose configuration is not the person's own: reading an object it lacked started its <c>uploadpack</c>,
+    /// its <c>core.sshCommand</c>, its <c>ext::</c> program and its helper - an alias among them, where no program is called
+    /// <c>git-remote-none</c> and <c>none</c> was the one transport allowed - and with either of these none did.
+    /// </summary>
+    /// <param name="environment">The command's environment.</param>
+    public static void FetchNothing(IDictionary<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+
+        environment[ProtocolsVariable] = Guid.NewGuid().ToString("N");
+        environment[NoLazyFetchVariable] = "1";
+    }
 
     /// <summary>
     /// How a comparison of the tool's tells a submodule's state: by the commit its HEAD names against the one its entry

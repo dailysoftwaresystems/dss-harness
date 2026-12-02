@@ -45,7 +45,8 @@ public static class ReclaimedBuildNote
     /// <summary>
     /// What the note of <paramref name="buildDirectory"/> says, where the directory is not there for a build to find, and the
     /// note removed: once said, it is said no more. <see langword="null"/> where there is none, where the directory is there
-    /// again - the note is removed then, unsaid - or where it cannot be read, which says no more than none.
+    /// again, or a link in its place, which leads to no note - removed then, unsaid - or where it cannot be read, which
+    /// says no more than none.
     /// </summary>
     /// <param name="fileSystem">Reads and removes the note.</param>
     /// <param name="buildDirectory">The build directory a build is about to fill.</param>
@@ -54,23 +55,26 @@ public static class ReclaimedBuildNote
         ArgumentNullException.ThrowIfNull(fileSystem);
 
         var note = PathOf(buildDirectory);
+        var beside = Path.GetDirectoryName(note)!;
 
         try
         {
-            if (!fileSystem.FileExists(note))
-            {
-                return null;
-            }
+            var said = fileSystem.DirectoryExists(buildDirectory) || fileSystem.IsLink(note) ? null : Read().Trim();
 
-            var said = fileSystem.DirectoryExists(buildDirectory) ? null : fileSystem.ReadAllText(note).Trim();
-
-            fileSystem.DeleteFile(note);
+            UnfollowedFiles.Delete(fileSystem, beside, note);
 
             return said is { Length: > 0 } ? said : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return null;
+        }
+
+        string Read()
+        {
+            using var reader = new StreamReader(UnfollowedFiles.OpenRead(fileSystem, beside, note));
+
+            return reader.ReadToEnd();
         }
     }
 }

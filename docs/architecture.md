@@ -183,9 +183,17 @@ violation, or a look at either file finds another program holding it, each wait 
 file held (`PhysicalFileSystem`'s `told`), the waits doubling from 10 ms to five minutes, no count
 of tries ending it; any other refusal is tried once more and raised where it meets the same state
 again, and a directory standing at the destination, which no wait moves, is
-refused at once. Every path's links are followed by one walk (`LinkPaths.Resolve`), realpath's,
+refused at once. Every path's links are followed by one walk (`LinkWalk`), realpath's,
 each link once and no count of links: a chain however long is followed to its end, and only links
-leading back to one still being followed end it, as a cycle. Where the system itself follows a
+leading back to one still being followed end it, as a cycle. `LinkPaths.Resolve` follows them by
+paths for whoever asks; `HiddenPlaces` walks a path that isolated work wrote the same way, by
+handles (`HeldLinkWalk`). On Linux and macOS what a link says is taken a name at a time, as the
+system takes it, so a `..` in it goes up from where the walk then is, whatever the link is called;
+Windows takes a `..` out before it follows anything. On Windows
+one reader says what a link says, of the link itself, and whether it is from where the link is
+(`WindowsLinks`), where .NET's own takes a junction's for a path whatever it is: a junction's never is,
+and one that says no drive, no share and no mounted volume, as another device, leads to no place, so
+it cannot be followed. Where the system itself follows a
 path, its own bound on a chain of links is its fact, met there. The room a path has is measured
 where that walk leads it (`PhysicalFileSystem.MeasuredAt`), then at the nearest directory there
 that exists. A volume that
@@ -222,7 +230,9 @@ can say what the machine was running without the machine having to be running it
 Linux every watch of a process goes through one inotify instance the process calls itself
 (`InotifyHub`); elsewhere, and on a Linux whose C library does not give those calls, through
 .NET's watcher (`FileSystemWatcherKind`), each watched directory then taking an instance of
-its own on Linux. `WatchKinds` chooses, in one place, from `IHostPlatform`. A rename .NET's
+its own on Linux. `WatchKinds` chooses, in one place, from `IHostPlatform`. inotify is given no path
+that a link could be put on the way of: each directory is held open from the tree's root, with no
+link on its way (`HeldDirectory`), and watched as that one, through no link (`IN_DONT_FOLLOW`). A rename .NET's
 watcher raises is told under each name it gives: on Windows a rename whose two halves the system
 reports in two reads of its buffer is raised as two, each naming one side and the other empty -
 whose path is then the watched directory itself, which told on would be the tree's root going and
@@ -748,7 +758,9 @@ at once, with the line it concerns where the parser knows it:
   `CC` was declared - and the build directory guard has nothing to hold a later build to. A
   toolchain only .NET or Dart projects build with names none: those resolve their own compilers,
   and its `cacheVars` are that build's properties. `init`'s `msvc` toolchain names `cl`.
-- **Every CMake configure is asked which compilers it resolved**, through the file API: the build
+- **Every CMake configure is asked which compilers it resolved** - and which files it read, with
+  `cmakeFiles-v1`, for what that build's cache holds, and what its targets are built as, with
+  `codemodel-v2`, for whether that is the leg's alone - through the file API: the build
   writes the `toolchains-v1` query into its build directory before configuring, notes the answers
   already there, and reads the one that configure wrote. Each leg's line names what CMake answered -
   `compiler: MSVC 19.51.36231 (C, CXX)`, one entry per compiler with the languages it serves -
@@ -835,7 +847,10 @@ at once, with the line it concerns where the parser knows it:
   that cannot be written each fail the leg before anything of it starts: the survey found the
   instance, and an environment that will not set up once a leg began is that leg failing, as a
   program that will not start then is. A capture directory that cannot be removed afterwards is a
-  warning and fails nothing. What it set sits over the host's `env` and beneath the variant's, the
+  warning and fails nothing. Visual Studio's batch files start a PowerShell that sends how they are
+  used, which was measured to outlive them by nearly three seconds, with its errors going to the
+  capture's log: so they are told to send nothing (`VSCMD_SKIP_SENDTELEMETRY`), unless the host's
+  `env` says otherwise. What it set sits over the host's `env` and beneath the variant's, the
   test invocation's and the runner's own, for every process the leg starts, so `cl` builds from a
   plain shell. The programs the leg starts - which no survey can require, since that `PATH` exists
   only once set up - are looked for on it then, before anything of the leg starts: one missing
@@ -891,11 +906,18 @@ and - where a leg builds on this machine - `build/<variant>` for the longest var
 and is not counted. Every build measures the deepest path it left below its build directory against the
 reserve, and warns where it went deeper. A Ninja build leaves out of that the outputs ninja says no
 target of the current build produces any more - asked as a dry run of `ninja -t cleandead`, which
-names them and removes nothing - since a new worktree's build directory, starting from clean, never
-holds them; it notes them instead, where one is deeper than the reserve, naming the command that
-removes them. A consumer's incremental builds warned every time about the object of a test renamed
-away. `ninja -t query` would not have told it apart - ninja's dependency log still knows the path -
-and what CMake's configure writes is no output of the manifest at all. A leftover ninja does not
+names them and removes nothing (`NinjaDeadOutputCheck`) - since a new worktree's build directory,
+starting from clean, never holds them; it notes them instead, where one is deeper than the reserve,
+naming the command that removes them. Such an output is there as a build ends only where it was there
+as the build began, as a configure run outside this tool left it, the user's own in that directory: a
+phase of a build of this tool that leaves no rule making an output starts the build from clean in the
+same run, or has its object removed alone (`BuildService.SettleAsync`), a build that failed or was
+stopped leaves what its rules made for the next one to judge by (`FilesFound.Made`), and a record
+that says nothing of what the build was given starts from clean
+(`BuildService.DecideCleanRebuildAsync`). A consumer's incremental builds warned every time about the
+object of a test renamed away; that build starts from clean now. `ninja -t query` would not have told
+it apart - ninja's dependency log still knows the path - and what CMake's configure writes is no
+output of the manifest at all. A leftover ninja does not
 name is still measured, as a target this build had no reason to rebuild, or a file something other
 than a target wrote; another generator, or a ninja too old to know the tool, is measured as before. A root spelled with a `.` segment or a doubled separator inside it -
 `.harness-config/./worktrees` - is refused with the one spelling to write, and so is a
@@ -1158,7 +1180,22 @@ worktree, names everything it found on one line, each with its remedy, and exits
   there: each checked-out submodule whose repository is among its superproject's modules, which
   git's own submodule commands write, is asked for its own changes; one whose repository is
   anywhere else - a `.git` of its own in the work tree, which whatever writes the tree writes - is
-  a change never looked into. Status never compares a file
+  a change never looked into, and so is each below one such, whose modules the same writes. So is
+  one whose repository is of another work tree, as a copy of a submodule's directory has that
+  submodule's: asked there, git tells the changes of the other and none of the copy's. Measured with
+  git 2.56, a file changed in the copy alone was in no status. Which work tree git tells of is asked
+  of it only where its repository is trusted, and the two are compared with their links followed.
+  No git is run in one never looked into, nor handed a file of its: where its repository is, is
+  read from its own `.git` by the tool, and git is asked where only of one whose `.git` names a
+  repository that is among the modules where its links lead, never by what it says alone - a link
+  among them that leads to a repository of the work tree's own is not among them; its modules,
+  commits and stash are never asked about. What
+  submodules each one has in turn is read from its index by the worktree's own git - a trusted
+  one's as it is, and one never looked into's from a copy the tool read of it, through no link and
+  never waiting on what is no regular file (`NestedRepositoryFiles`): whatever writes the tree can
+  put a pipe in the place of any file of it, which git waits on for ever. Where there is none to
+  read, it has none.
+  Status never compares a file
   marked assume-unchanged or skip-worktree, so those present on disk are compared on a copy of
   the index with the marks cleared, which applies git's own line-ending rules and never touches
   the real index. A skip-worktree file absent from disk, as a sparse checkout leaves it, is not
@@ -2562,11 +2599,25 @@ sets out - the diagnosis's, or the one it gives on the person's answer (`redirec
 reviews the items that check read as a round's work items are (`remedies`, expanding from them), as they stand where
 the check still refuses them, as a round's are. A later round's items are audited before any is built (`item-audit`, which the round's `items` wait
 for), and the round is judged by the self-audit that read that audit: its until reads the self-audit and the machine's
-checks, never the audit's own go, given before the build that may settle it. The flow builds first: its baseline is split
-in two - a `build` step, which fails red and is taken by the recovery and built again - and the
-`test` step it was, which waits for the build - and it makes its codebase graph after that build,
-beside the baseline's tests and the CI read (`onFailure: continue`, for a run goes on without a map);
-every reason step after it is served from the graph as the twenty-run measurement of 2026-11-11 set
+checks, never the audit's own go, given before the build that may settle it. The flow builds first - a `build` step,
+which fails red and is taken by the recovery and built again - and makes its codebase graph after that build,
+beside the CI read (`onFailure: continue`, for a run goes on without a map). Its `baseline` waits for the approved plan
+and the rounds wait for both - a change made while it runs reopens the planning, which a round that waited for the
+baseline alone would open beside: it runs the tests the plan names that are there already - `planning.check.existingTests`,
+every unit but those an item has still to write (`newTests`, `PlanValidator.ExistingTests`) - on the code as it is. It
+is evidence, never a gate: its red is held (`failOn: never`), and where it could not run it is passed over
+(`onFailure: continue`) rather than recovered, for a recovery would spend on what no step waits to pass. The builder's
+repair (`mend`), the diagnosis and the self-audit read its red legs whole, beside `run.red`, which says each red leg and
+its first error alone - the pipeline requires both of a use, as two values that may be null (`baselinePassed`,
+`baselineRed`), since the recovery may use it before the baseline has run - and what it can say of a red test, and
+what it cannot, in one text, `baseline.md`, read as `{text.baseline}`: a test red in both, failing the same way, has a
+cause older than the items' work, which says where to look and never excuses it, for a fix the recovery made while the
+run planned may be in the code the baseline ran on. So a red gate is a finding whatever the baseline shows, the loop's
+until and the self-audit agreeing, and whether a failure was there before the run is proven on its base commit alone, by
+the triage of a pre-existing issue. The baseline does not run on a copy of that commit: that would build every leg from
+nothing, and leave out what the main tree held uncommitted as the run began, which its items are built on. The planning
+reads no baseline, for none has run. Every reason step after the graph is served
+from it as the twenty-run measurement of 2026-11-11 set
 each type's value, its steps saying the graph keys only where a type is served otherwise than by
 default (`graph: off` on the request triage, whose work is text the map does not light, and on the scribe's;
 `graph: tools` on the plan audit and the item audit - the tool: the measurement ran
@@ -3764,7 +3815,8 @@ run's directory and syncs the run's one codebase graph through `ICodebaseGraphSe
 `FlowRunPaths`'s with the deepest file an item owns, which reads each path an item owns and must not touch from the
 repository's root (`GlobPattern.FromRoot`, below), and which also holds each item to its classes (P-C1 to P-C8)
 and its tests (P-C9: the units its change affects in `tests`, none blank, or why it affects none in `noTests`, exactly
-one of the two):
+one of the two, and in `newTests` those of them it has still to write, each among its tests - its output's
+`existingTests` is every unit the items name but those):
 an item declares the classes of the decisions it changes or says in `noClass` why it decides none; a class id names
 one class in a plan; each home and each site is a path inside the tree, held to the rule a path an item reuses is
 (`OrchestrationRules.PathsProblem`), and one that is not is said and matched and looked for no further, so a `..`, a
@@ -8317,7 +8369,7 @@ from the report.
 |---|---|---|
 | `passed` | Ran to completion, succeeded, and its success pattern matched | no |
 | `failed` | Ran to completion and reported failure; or a mutation arm's build failed at a step that is no object depending on its site - a link, another object - or named no step that failed | **yes** |
-| `unwitnessed` | Exited 0, but its success pattern never matched; or a mutation arm's build, or its paired control's, passed with an object that depends on a site not rebuilt | **yes** |
+| `unwitnessed` | Exited 0, but its success pattern never matched; or its tests passed and prove nothing of the leg: `dotnet test` ran what its build did not make, or not all of it, or what it made is not the leg's alone, or they ran without building and nothing proves the last build of their project there; or a mutation arm's build, or its paired control's, passed with an object that depends on a site not rebuilt | **yes** |
 | `inputs-moved` | Files the tests read changed while they ran; or, for a leg on a copy of its tree - a host's, or its own in the tree's `.legs` - a file was written, appeared or went while the tree was read, a file to carry changed after it was read, another command synced the copy between this run's sync and the leg taking it, or under `--use-staged` the copy is part made, absent or not this tool's; and nothing of the leg ran | **yes** |
 | `unmeasured` | Whether those files held still could not be established - where they could not be watched at all, with none of the leg's work run; or what a phase printed could not be read back from its log where a verdict was to be read from it; or ninja's log could not be read around a mutation arm's build, so nothing witnessed what it rebuilt; or the report a mutation arm's run wrote, or its binary's unmutated run, could not be read from its file | **yes** |
 | `contended` | Another process used the leg's build directory while it ran | **yes** |
@@ -9000,6 +9052,18 @@ leaves the span `unmeasured`, saying which. What an overflow can hide is a chang
 that look, the class a watch told of writes late already passes over. No number of directories
 bounds a watch.
 
+A watch sees what the snapshots see, through the same file system. It watches no directory that the
+isolation hides, and an input that is hidden is none of what it looks at again; that look is on a
+thread of the watch's own, and is taken as the work it began with is shown the machine. Nor does it
+follow a link: what is watched is each directory where it is, worked out as the watch begins. So an
+input below a link that the tree tracks, or one that is a link itself, is heard in two places. The
+link is an entry of its own directory, and one that changes there, or a directory on its way that
+does, counts each input it leads to. Where it leads inside the tree, what it leads to is watched
+there as well, and counts by the name the tree has for the input, so an edit that is undone is
+heard. Where it leads out of the tree, or to a place that another link leads on from, nothing is
+watched there: the two snapshots, which follow each link, tell that the input changed, and one that
+changed and was put back between them goes unseen.
+
 On Linux no number bounds the watches either. Every directory that holds an input is watched for its
 own entries, each above one for the names of the directories in it, and none all the way
 down, through one inotify instance the process makes at its first watch and keeps until it
@@ -9107,11 +9171,481 @@ it. So:
   changed since is dated no later than the newest file that build left, the variant is
   rebuilt from clean and the ledger says why, naming the file and both dates; so is a
   directory that holds files and no record, as a clean start stopped part way through its
-  delete can leave one, since nothing says what they were built from; and, first of all, one
+  delete can leave one - the record is the first thing it removes - since nothing says what
+  they were built from; and, first of all, one
   whose record names another variant than the build's - its second line, which every version
   has written - since a mutation worker builds in a directory named by its variant's key, which
   two variants' names can come to alike: started from clean before the directory's guard reads
-  what the other variant configured, which it would refuse, or keep. The newest
+  what the other variant configured, which it would refuse, or keep; and so is one whose
+  build was given otherwise than this one is, in something its build system does not wholly
+  work out again (`IBuildAdapter.GivenUnkept`): for CMake and .NET, what its arguments choose -
+  the generator, the build type or configuration, and each cache variable or property - every
+  variable the configuration sets, which developer environment it starts in, and each other
+  variable that chooses what is built, wherever it is set (`BuildVariables`); for .NET also
+  the response files MSBuild reads, those it reads unasked and each one its command line names
+  (`MSBuildResponseFiles.Files`). Not which project it builds, nor where: projects
+  built alike in one directory go on from each other's builds. The record holds each by its name
+  and its hash, never its value, which can be a secret. Where the system finds a variable by any
+  spelling, as Windows does, that name is in capitals (`ProcessRunner.NameOf`): PowerShell and Git
+  Bash spell the same ones otherwise, and each was started from clean after the other.
+  - MSBuild compares the times of files and little else, so a property changed leaves what it
+    made as it was, and one that moves what it makes leaves the old beside the new. Its response
+    files (`MSBuildResponseFiles`) are the nearest `Directory.Build.rsp` up from what is built and
+    the `MSBuild.rsp` beside it, each read as MSBuild reads it: with what its variables come to,
+    and each file it names, from where the build starts.
+  - CMake builds again what a cache variable changes in what it generates, but never looks again
+    for what it found or checked by one, and keeps the value of one it is no longer given; it
+    makes its flags of variables such as `CFLAGS` once, and a compiler reads others as it
+    compiles that nothing records. Each was measured, with CMake 4.3.2 and ninja, to run what the
+    last build made. The entries a sweep's worker has each configure remove first are none of it.
+    An earlier design had each configure remove the flags CMake makes of variables, for it to read
+    them again and build only what they change. It removed as well the flags a project sets only
+    the first time it is configured, so the same tree built again made something else; and what
+    was checked by a flag stood.
+  - Any other variable that chooses a build is recorded where it is set: for CMake, each one its
+    manual says it or `find_package` reads, and each one the compilers and linkers of GCC, Clang,
+    Apple and Microsoft, and `pkg-config`, are documented to; for .NET, `Configuration` and
+    `Platform`, for MSBuild reads every variable as a property, and those two of every project.
+    For both, each one the tree's own files name - `$ENV{X}` and a preset's `$env{X}`, and
+    `X_DIR` of `find_package(X)`; `$(X)`, and what a property function gets by name - in the files
+    that say which tests there are (`IBuildAdapter.DefinitionKinds`), git tracking them or not.
+    `PATH` is none of it where the configuration does not set it, for it differs from one terminal
+    to the next, and what a build finds on it is the configuration's to say; nor is where temporary
+    files go, what chooses only how many steps run at once or what is printed, or what `dotnet`
+    sets itself. A compiler's list of
+    directories is recorded without the ones it says twice, as Microsoft's environment does where
+    it is set up in one already set up. A file that begins to name a variable that is set starts
+    the build from clean, for nothing recorded what that was.
+  - One that cannot all be told - a response file, or a file that can name a variable, that cannot
+    be read - is recorded as untold: that build, and the one after it, start from clean.
+  - A record that says nothing of what its build was given, as an earlier version's does not,
+    proves nothing of what is there, so the next build starts from clean, once. To go on from a
+    CMake one was weighed: most are what they were, and no check can tell which are not.
+  - MSBuild runs a step again for an input newer than what it made, and a compile for another
+    list of sources, references or resources. What a project or a file it imports says can reach
+    any step, and most ask nothing of it: a newer project that copies another file, older than the
+    one it copied before, was measured to leave that one there, and what a
+    `Directory.Build.props` that is gone had made stands. So where a file that says what there is
+    to build (`IBuildAdapter.DefinitionKinds`: projects and solutions, `.props`, `.targets`, a
+    project's own, such as `.csproj.user`, and the response files, rule sets, `global.json` and
+    `packages.lock.json` that choose how), git tracking it or not, is not as the last build read it - came, changed or
+    is gone, whatever its date - the next starts from clean
+    (`IBuildAdapter.KeepsWhatDefinitionsMade`). So it does after a build that never finished,
+    where one was written again since, as that one may have read it in between. Only those that
+    came or changed dated before what the build left were started from clean for at first, the
+    others left to MSBuild as any input is; that passed the copy above. Each project edited so
+    costs a build from clean, as does what Visual Studio writes into a `.csproj.user`, such as
+    another profile to debug with, and an edit of a source costs none. An import by any other kind
+    of name is none of them.
+  - A compile also reads files of any other kind, which can be above the tree, and MSBuild
+    compares the times of those there are. So each project lists them in a file that is an input
+    of its compile, and is written where the list changes (`MSBuildWitness`): every input the
+    SDK's own targets, of 10.0.115 and 11.0.100, give the C#, Visual Basic and F# compiles, beside
+    the three lists MSBuild keeps - analyzers and what they read, an icon, a key, a manifest, what
+    is linked or embedded, and what F# compiles first and last - with the `Directory.*` files it
+    imports, each culture's resources, and the template of its runtime's settings, which are made
+    again by that file too. A response file a compiler reads and the settings file it is given -
+    the project's own where `UseAppConfigForCompiler` asks for that - are
+    inputs of the compile besides, as their times were none. What a target of the project's own
+    makes of a list of files is its own to say: with no file among its `Inputs` that says the
+    list, one gone leaves nothing newer, and MSBuild skips it. To start from clean for each file
+    gone was weighed, and a note or a scratch file deleted would cost a whole build.
+  - The artifacts layout names what a project makes by its file alone, so of two of one name, one
+    built after the other took what the first's sources and resources came to: MSBuild asks
+    whether it is newer, not whose it is. A project that is gone starts the next build from clean,
+    as above. Where both are there, as where a solution names another, or each is in a solution of
+    its own, only MSBuild can say, as it builds, what each makes (`MSBuildWitness.MadeOfAnother`):
+    which project each thing was made of by every build since the directory was started is kept,
+    and one made of two has its build's tests `unwitnessed` and its record marked, so the next
+    build starts from clean. Each project says it before it makes anything, since one that fails,
+    or is stopped, says nothing as it ends and has left what it made. So it is where a build was
+    stopped as that was said. The project WPF has MSBuild make beside its own, to compile what its
+    markup names, is that one: it has another name at each build, and each WPF build after the first
+    was measured to be one thing made of two. All of it is forgotten where nothing records a build there, first of
+    all that goes: it is then of things that are gone.
+  - No build system removes what a step of the project's own copied into its directory, where the
+    tests go on reading it: a target that copied their data, and a file of it deleted, was measured
+    to pass where a build from clean fails. Nothing says which files such a step copies, so what
+    is there says it: the record holds every size each file of the tree has had at a build since
+    the directory was started (`BuildRecord.Tree`), as a build that stopped, or a step that did
+    not run again, leaves the copy of it as it was. Where one is gone and a file in the directory
+    has its name and one of those sizes, the next build starts from clean
+    (`BuildService.StillThere`). At first one that had held another number of bytes was looked for
+    by its name alone, and any `CMakeLists.txt` fetched into the directory was taken for a copy of
+    one moved. A link's size is that of what it leads to, as its copy's is. A copy under another
+    name, or of something made of the file, is an output as any other, which its rule makes again
+    as it says.
+  - A build system asks the date of what is there, and nothing of a link: one that leads now to
+    an older file was measured to leave what the newer one was compiled to. So the record holds where
+    each link leads (`BuildRecord.Links`), by its hash, and whether that is a directory - on Windows
+    also of each junction on the way to what git
+    lists, as git goes through one and lists no link - and the next build starts from clean where
+    one leads elsewhere, took the place of a file or a directory, or left another in its own. The
+    next CMake one does where a link to a directory came, or is gone, as nothing lists what a
+    compile can find below one. Not
+    of one that leads into a leg's build or `.harness-config/`, nor of one git is told to ignore that
+    leads to a directory: each is as what it leads to would be in its place, and a link to the last
+    build's directory, or to a package manager's store, started each build from clean. What is kept in
+    place of a file, as a cloud's own placeholder is, leads nowhere and is the file
+    (`FileStanding`). An
+    input that is a link is dated by the earlier of its own date and that of what it leads to, as
+    build systems differ in which they ask.
+  - A build tool compiles again for a file a compile read, and never for one that it would find
+    before that, nor for one it asked for with `__has_include` or `__has_embed` and did not find, or
+    did where it is gone. So where files came since the last build, or are gone, the next CMake one
+    removes each output that may come to something else for one of them, for its build tool to make
+    again, and says how many (`BuildService.GoOnAsync`). ninja records what each compile read
+    (`NinjaDependencyCheck.CompilesAsync`), and so does what CMake's makefiles keep for make, NMake
+    and others (`MakeCompiles`), with the command each ran. Of those (`IncludeSearch`):
+    - A name that a text one read holds, or its source, in quotes, apostrophes or angle brackets,
+      counts where it leads to the file: from beside that text, where it is in quotes, or from a
+      directory that the compile looks in. Those are the one it runs in; the ones its command
+      names, by any option, or a response file of it; what the build is given, as `CPATH` and
+      `INCLUDE` are; and what CMake found its compiler to look in by itself. Where nothing says its
+      command, it can be any directory, and the name alone is asked. Whatever the language
+      is, it is searched so, and whatever the line is for: a comment can name one, and costs one
+      compile. In which order a compile looks is not asked.
+    - Both are told by where they really are: each link on the way followed, in the tree, below what
+      git is told to ignore, or in the build directory, and Windows's short names made long, as
+      NMake's makefiles spell them where a path holds a space. So a file counts by each name that
+      leads to it. What is at a place is asked once. Nothing is asked of another machine for it but
+      where a compile's own words say so: not where a word of a command, or what a text has in
+      quotes, only ends or starts as a path there does. A root that a word names, as `-IX:/` does
+      or the share that the build is on, is looked in as any other directory.
+    - A framework is looked in as Apple's compilers do: `Foo/Bar.h` is in `Foo.framework`, in its
+      `Headers` or `PrivateHeaders`, and from a file of one also in those it holds. Measured with
+      clang. Each of these can be a link, the framework itself among them, whatever the directory
+      that it leads to is called: the name was asked of the file's real path at first, and a header
+      that came in a framework that is a link was passed over.
+    - A name in quotes that is there beside its file is that file, and never another: not for a
+      resource compiler, which looks elsewhere first, nor where the include goes on from where it
+      is, as `#include_next` does. Otherwise it is looked for beside each file the compile read,
+      as cl does beside each that led to that text.
+    - A name that a macro spells is in no text. Where one includes by a macro, or the command
+      itself includes (`-include`, `/FI`), what came counts where it has the name of a file that the
+      compile read, from such a directory. A question asked by a macro's name is not seen to, nor
+      is a name with no quotes or brackets, as SWIG and MASM take one, nor one that is no UTF-8, nor
+      one that a step makes of what a file holds, as of a Fortran module.
+    - cl leaves the headers of Visual Studio and the Windows SDK out of what ninja keeps, so what
+      came counts where one of them has the name that leads to it.
+    - Where CMake looks through a source itself - as make has it do for an assembler's, a resource
+      compiler's and Fortran's, and for all of them before CMake 3.20 - what it found is what was
+      read (`depend.internal`). It follows `#include` alone, so where a text includes by a macro, or
+      as an assembler does, the compile can have read anything, and any file that comes or goes has
+      it made again.
+
+    Measured with ninja, GNU make and NMake, over GCC and cl: where an object, a precompiled
+    header, a resource or what a command of the project's own makes is gone, each makes it again
+    and all that is made of it. Preprocessing each source instead would say which include it is,
+    and cost as much as compiling. The name alone was asked at first, which compiled nothing again
+    and started from clean for any header called `config.h`, wherever it came; and it passed over
+    one that was moved, as a file of its name was still read. Then a link's own path was compared,
+    and a header that came behind one was passed over.
+  - What a build makes itself is found so too: a header its configure writes, or a step that its
+    compiles are only ordered after, which no build tool compiles again for. So what each build
+    finds as it begins is kept (`FilesFound`): each file of its directory and each source generated
+    beside the others, with its date and its length, and what each that a step reads held, by its
+    hash (`FilesFound.Held`, `BuildService.HeldInAsync`). After each phase
+    (`BuildService.SettleAsync`) what is there and was not is judged by what was compiled before
+    this build began, and where an output went, the build phase runs again. An output is one this
+    build found where it has the date and the length it had then, and the hash where both say one:
+    another date, earlier or later, says it was made since, for a clock can be set between two. So
+    each is removed once at most, and the loop ends. What an earlier version kept, which says
+    neither length nor hash, is not read, and the build starts from clean. What this build
+    compiled is left: a
+    build from clean makes what it can find ahead of it, where something says that comes first, and
+    where nothing does, either can. A file that went in between counts for what asks for it. A build
+    that fails, or is stopped, leaves what it made to the next, so what it found stands in
+    `.harness-builds/found` until the record of one that has run all its phases says that it
+    finished: forgotten before that, it was not there for the next where this one was stopped in
+    between. Such a build may have missed any file that came, or went, while it ran, so each file of
+    the tree that was written again since it began counts as both, by the dates its record holds
+    (`BuildRecord.Dated`). One that came and went again within it does not.
+  - A build tool sees a file that changed, but only where it is dated later than what was made of it.
+    CMake's `file(COPY)` and its installs give a copy the date of what it is copied from, and a file
+    that is unpacked has the one in its archive. Measured with a header of an earlier date that the
+    configure copied, and one that `ExternalProject` installed: neither ninja nor make compiled the
+    app that includes the one, or that of another project which includes the other, in the build
+    that wrote them or in any after it. With one that a custom command unpacked, ninja did, as its own
+    rule made it, and make never did, where that was another target's. So where a file that changed,
+    by any phase, comes with a date no later than that of what stands of what was made of it, that
+    goes (`BuildService.OutdatedSinceAsync`). One that is up to two seconds later is taken for no
+    later: some file systems keep every second one, and GNU Make 4.4.1 on Windows was measured to
+    compare whole ones. Nothing is read for this in a build that leaves no file dated before what
+    stands, as most do. Where what is copied has the date of what is there, `file(COPY)` was measured
+    to copy nothing, so that stands as what a configure makes only where there is none does. Nor
+    does either see one written again with the date it had, as an archive whose entries keep theirs
+    unpacks it: measured with CMake 4.3.2, ninja and make, a file written again so, with other
+    content, was passed over by both, in the build that wrote it and the next. So a file of the
+    build directory is not as it was where its length is not, nor, where a step reads it, its
+    hash (`FilesFound.IsAsIn`): only those are read, as each build begins and after each phase,
+    and none of CMake's own, as an object.
+  - And ninja sees one only where it changed before it ran anything, or one of its own rules makes
+    it. What a step changes unsaid, as an install does, it takes for what
+    it was until the next build. Measured with a header that `ExternalProject` installs, and one
+    that a target writes each time: an app that includes both was not compiled again by the build
+    that wrote them, with ninja, and its tests passed on what they had been; with make, which asks
+    as it comes to each target, it was. So what a phase changed is held to each step
+    of the builds there (`BuildService.OutdatedSinceAsync`), by what its rules say it is made of
+    (`CMakeBuilds.StepsOf`) and what it recorded that it read, each by where it really is
+    (`RealPaths`), but for what the rules of the build that reads it make. Where one that is made of
+    such a file stands as it was before the phase, each that is goes, and the build phase runs
+    again: in a build below that ran in that phase too, as a step of its own can write the file
+    after its tool looked. Measured with ninja, such a build made nothing again of it, in that
+    build or any after it; with make, which asks as it comes to each target, it did. Each step is
+    asked once, however many of the files it is made of changed, and what it makes once, so the
+    work grows with the steps and the files, and never with the one times the other. Each, and not
+    that one alone, as a file that is written otherwise each time would leave
+    those made in one run of the phase and in the next of two, and so on without end; and so each
+    file has this done once, and where it changes again and something made of it stands, the build
+    starts from clean. Many a project copies its headers each time, and each build would compile
+    again all that reads them: so a file that holds what it did is as it was, by its hash as the last
+    build that finished left it (`BuildRecord.Unsaid`), but only where it still had the date it was
+    left with. By its hash alone, a file that something else had written in between, and that a build
+    had compiled, was as it was once a step wrote back what it had held, and what had been compiled
+    stood. A build that did not finish can have made something of what it wrote, and then no hash
+    counts. What is kept of a file that is gone, or that no step reads any more, goes with it: one
+    that came back later was taken for what the one before it held.
+  - No build tool removes what its rules no longer make: a library's old name after a rename, or a
+    custom command's old output, stood, and a later link, a glob or a test took it, measured with
+    ninja and make. CMake's makefiles and ninja's manifest say what the rules of each build there
+    make, nested ones too (`CMakeBuilds.MadeBy`), so each build keeps that
+    as well, with what the builds before it made that had not run all their phases. What is there
+    still and no rule makes after a phase starts the build from clean, as what it was read by can
+    have been made by it; below `CMakeFiles`, `.cmake` or `.o`, where an object no target has any
+    more is - CMake keeps it in `.o` where `CMAKE_INTERMEDIATE_DIR_STRATEGY` is `SHORT` - and
+    nothing looks by name, it is removed alone. Finding what had used it was the first
+    design, and nothing records what a link found by a name. What a configure makes is in no rule,
+    so a file that one no longer writes stands. For make it was read from what `Makefile.cmake`
+    lists (`CMAKE_MAKEFILE_PRODUCTS`), which is what the last configure wrote: one over a cache was
+    measured to leave out the record of each compiler and a file that is made only where there is
+    none, so those were removed, or had each build start from clean.
+  - A build there is told by its cache, or by what CMake leaves as it generates
+    (`CMakeFiles/TargetDirectories.txt`; `CMakeBuilds`). By its cache alone, each that had it
+    removed to be configured again was none until it was, and what its rules make was then what no
+    rule did. Each target of make's is asked of by the directory that file names, and not looked
+    for: a list of what is in the build directory goes through no link, and where one is on the way
+    to a target, its compiles were passed over.
+  - Neither says anything of what another generator makes or compiled: Visual Studio and Xcode keep
+    no record that is read here. So with one, of this build or of one in it, each file that comes
+    or goes costs a build from clean, as does each change that has CMake's cache go, for what its
+    rules no longer make would stand, and what it makes itself is not judged. Nor is it known what
+    built where CMake's cache is not there to say.
+  - What is in doubt is removed only where this build makes it again. In a project `ExternalProject`
+    builds, what says that one is built goes first, and what says so of each it is built in, up to
+    this build's own (`CMakeBuilds.StampsTo`): each is in the innermost build above what says its
+    directories that is none of them, as a project's own prefix can be where it is built. Where an
+    output is outside the leg's build directory, or is reached there through a link, which no removal
+    goes through, or something else runs the build that made it, this one starts from clean, as it does where a link to a directory in the build
+    directory came, is gone or leads elsewhere while it ran. Before any output goes, each proof of a
+    build there says that something did (`BuildProof.Remove`): another project built in that
+    directory can need it, so the tests of none pass without building until it is built again.
+  - `ExternalProject` builds a project once, unless it is given `BUILD_ALWAYS`, and sees no change
+    of its sources: one whose sources are the tree's was measured to pass its tests on what they had
+    been. So where a file of the tree came, is gone, or has not the size and the date that the
+    record says it had, what says that a project is built goes, with what says so of each it is in,
+    and its own build tool is then asked, and makes what changed
+    (`BuildService.OutdatedByTreeAsync`). That is each project the file is below the sources of, by
+    where both really are; each where nothing says which those are; and each where one of the tree's
+    links below them leads to a directory. A CMake build reads more than its sources, as a header
+    beside them, and one that is fetched can read the tree's. So it is also each build that has a
+    step made of that file, as its rules or its compiles say, or of which neither is told; and where
+    that step is its configure, its cache goes first. At first it was each project that had any
+    directory outside the build directory, for any change: one that is fetched was left out, though
+    it read the tree's headers, and a cache of downloads cost a build for each change. CMake records
+    nothing of a plain `file(GLOB)`, which only a configure takes again; one with
+    `CONFIGURE_DEPENDS` its own build checks each time it runs. Measured with CMake 4.3.2, ninja and
+    make: in a project built so, a source that came was passed over, and one that went failed every
+    build after it, where one from clean passed. So where a file came, or is gone, below the sources
+    of a project that is a CMake build there, or in a directory that holds a file its configure
+    read, what says that it is configured goes too, and not its cache: it is configured again over
+    that, as the leg's own is by each build (`CMakeBuilds.ConfiguredAgain`). One that
+    `ExternalProject` does not configure is not. For a glob with `CONFIGURE_DEPENDS` CMake writes a
+    script for its build's own tool to run before it builds (`CMakeFiles/VerifyGlobs.cmake`), which
+    globs again, says `-- GLOB mismatch!` where one finds otherwise, and touches
+    `CMakeFiles/cmake.verify_globs`; CMake 3.22.1, 3.29.2, 4.0.3, 4.1.2 and 4.3.2 write it alike, as
+    the text of each says. So, as each build begins, each build below that has one is asked of by
+    its own cmake, the one its cache names (`CMAKE_COMMAND`), running that script, as a probe of the
+    build inside its isolation (`CMakeGlobCheck`, `BuildProbes`), wherever its globs look, of the
+    tree or not, ignored by git or not: CMake alone says how it globs, case, brackets and links as
+    its version does, and globbing again here would drift from it. Where it says one finds
+    otherwise, or touched that, the build below is configured again over its cache likewise, as
+    nothing runs its tool for that. Where it fails, cannot be started, or its cache names no cmake,
+    nothing is taken for found as it was: that build is configured from nothing, or, where nothing
+    is known to configure it, the leg starts from clean. Not after a phase: what a build from clean
+    globs is what was there as its configure ran, and what comes after it the next build asks of.
+    A plain glob of a directory that is neither below the project's sources nor beside what its
+    configure read is not told, as nothing records one. What a phase changes in the build directory counts for a CMake build likewise
+    (`BuildService.OutdatedSinceAsync`, above): one not run since that
+    phase began runs again, and of one that was, what is made of it goes. Not for a project's
+    sources there: a directory that several install in, or what git writes as it fetches, changes as
+    each is built. Nor is a build that something else runs told: nothing is known to have that look.
+  - A project's directories are in its `<name>-mkdirs.cmake`, and what each is is told by its order
+    alone: its sources', where it is built, where it is installed, its own files' and its stamps'
+    (`ExternalProject`). From CMake 4.0 the first is said apart, and only where it is not there, as
+    measured; 3.22.1 leaves no such file, and what its rules run to make them names them in the same
+    order. Where that names no five, nothing says which is which. The second is where it would be
+    built, and not its sources, where it is given `BUILD_IN_SOURCE`, as measured with 4.3.2: a leg
+    whose project was built in the tree passed. So where it is built is where what its steps run
+    goes first, as ninja's, make's and nmake's rules say; and with any other generator, its sources,
+    where nothing is in the one that is named, which is made all the same. Where the project's own command
+    then builds somewhere else, as `make -C` in its sources, is not told. What a project is built, installed
+    and recorded in is its leg's alone only in its leg's directory: where what says it is built is
+    one place for two legs, the second finds it built, as the first built it. So where any of them
+    is outside, or what a build that runs there makes, the leg is `unwitnessed`
+    (`BuildService.NotKept`). It is told as the leg is built, and kept with what that came to
+    (`BuildProof`), for tests that run without building.
+  - Whatever a build finds only once it has begun starts it again from clean in the same run
+    (`BuildService.BuildAsync`): its leg's line says why, as for any other, and its record says the
+    directory cannot be ordered until then, so one that is stopped in between is not gone on from.
+    That is once, as a build from clean has nothing of an earlier one to doubt. At first it came out
+    `unmeasured` and left that to the next run.
+  - A source that a build generates outside its directory is each leg's to generate again, and
+    its build tool asks only whether it is newer than what it is made of: a debug leg was measured
+    to compile what its release leg had generated. CMake says which those are (`isGenerated`,
+    `CMakeToolchainReader.GeneratedOutside`), so the record holds each by its hash as a build that
+    ended left it, and the next starts from clean where one is otherwise. Two legs that generate
+    one at the same time can still each take the other's.
+  - The tree's files are those git tracks, those it would add, and those it is told to ignore one
+    by one, such as a person's own `App.csproj.user`, which MSBuild imports too
+    (`GitTreeFiles.ListIgnoredFilesAsync`); and so are those of each repository it lists as one
+    name, as a submodule is, one at a time (`NestedRepository`), but for another worktree of the
+    tree's own repository, as an agent's can be in it, whose files are that one's. They are asked
+    of the tree's own git, over that repository's work tree, and never of its own:
+    that one's configuration is whoever's made it, an agent's where it works there. Measured with
+    git 2.56, its own `ls-files` of a sparse index that lacked a tree started the program its
+    `uploadpack` names, and listed whichever directory its `core.worktree` named. Nor is git named a
+    file of its git directory, which can be a link to any other: it is handed copies of the index
+    and of the files that say what that repository ignores, which the tool reads as it reads any
+    file, the index through no link and never waiting on what is no regular file, and keeps only
+    while git lists, where nothing isolated writes (`NestedRepositoryFiles`). Where there is no
+    index to hand over, or git cannot list by it, the
+    files are listed as of none: each one it tracks is then one it would add, but for those of a
+    directory it is told to ignore. So it is where none is there, or a link or a hidden place is in
+    its place, and nothing listed says whether that leads to something; where it is damaged, or
+    split in two, whose other half git is not handed; and where git would read it as its own
+    repository's, as that of one that names its objects by SHA-256 in one that does by SHA-1 - it
+    lists names out of nothing, and says nothing of it. What is ignored there is what git ignores
+    there, in its order: what the `.gitignore` files say, then that repository's own
+    `info/exclude`, then the file the person names for each repository of theirs, or the one git
+    reads where they name none. The tree's own `info/exclude` is of the tree's paths, and a file
+    that the tree's configuration names is the tree's. git is asked once for the person's, and only
+    in a tree that a repository is in. A directory git is
+    told to ignore whole is where tools keep what they make or fetch, and is none of it, nor are
+    the legs' builds, however `build` is spelled where the file system finds it so,
+    `.harness-config/`, or the project WPF has MSBuild make beside its own as it builds
+    (`IBuildAdapter.MakesWhileItBuilds`). Where they cannot all be listed, the variables they name
+    cannot be told, and each build starts from clean.
+  - What is recorded of a build, and said of it, is there for a leg's isolated work to read, as is
+    what the tool then does, and such work writes what names the files it reads: a link, what a
+    configure read, what a compile did, a makefile, a response file. Each reader asked by itself
+    whether a name led into a hidden place, and each review found another that did not. So the tool
+    has one file system (`IsolatedFiles`), which shows a place the isolation hides as the work is
+    shown it for as long as that is held (`PhaseIsolation`): nothing is there, whichever way a path
+    leads into or through one (`HiddenPlaces`). Each step of a path is asked whether it is in such a
+    place by its name before the system is asked anything of it, and again by the name the system
+    gives what was opened there; a link is followed by what it says, and one
+    that leads into one, or to no place that can be told, says where and leads to nothing; a volume
+    mounted on a directory is told by the name the system gives it, and hidden where it gives none;
+    what is there is told by the name it has, as macOS itself says it, which takes other spellings of
+    it for that one, and a place on macOS's data volume is below that volume's own name and what
+    holds it, `/System/Volumes` and `/System`, as it is below its own name's parents. A name the
+    system takes for another where it ends a path - Windows takes a dot or a space off the end of one,
+    and a device's name for that device, though it keeps them on a name before another - is hidden,
+    and nothing is asked of what is there: the step would be judged by one entry and asked of by
+    another. A link that says bytes that are no UTF-8, which Linux keeps, leads to no place: read as
+    the runtime reads them, each such byte as U+FFFD, they spell a name the system does not follow.
+    A name that is no UTF-8, which Linux keeps too, a listing holds as the bytes the system gave it
+    (`HeldName.Bytes`), and the name it reads as stands for no name the system takes: a directory so
+    named is entered by its bytes, a tree holding one is emptied and removed by them, how such a file
+    stands is asked by them, and nothing is asked of the system by what it reads as. A listing that
+    hands names on as text says it by its bytes escaped, `caf\xE9.txt` (`HeldName.Said`), as does the
+    manifest of a run's zip for such an entry, which it leaves out, named and with why: nothing is
+    passed over, and nothing is renamed.
+    Nothing worked out is kept from one question to the next: what the work leaves running, and
+    another leg's work, can put a link on the way between any two, and no moment says none can. And
+    what hands on a file, or where one is, is told again by what the system reached as it was asked:
+    what is opened, before a byte of it is read or copied - a copy is of what was opened - and the
+    name the system gives what is at a path, or the path its links lead to, none of them told where
+    that is a hidden place. A path is walked by handles for each question (`HeldLinkWalk`): each
+    directory on the way held, each name opened in the one before it as itself - a directory to pass
+    through, never a file, a device or a pipe, of which how it stands is asked instead - and each link
+    read as itself; and what is asked - whether a file is there, what kind it is, how it stands and
+    when it was written, what a directory lists, a file opened - is asked of what the walk holds,
+    never of the path again. So nothing put on the way between the judgement and the use reaches a
+    hidden place, nor another machine: a link swapped in is never followed. One walk for each
+    question, each name opened once - on Windows once more from the root for each link followed, as
+    the system follows a whole one - so what it costs grows as the path does and with the links in
+    it; a link met again in one walk is followed once. A list is walked as a held tree is
+    (`HeldDirectory.Walk`); what a link in it is for is what the system says of the link itself on
+    Windows, and on Linux and macOS, where it says nothing, where the link leads, walked - one that
+    leads to a hidden place is in no list, so nothing tells whether a file or a directory is there.
+    A path on another machine or device, by a name that says which, is nowhere either, unless a
+    place of the isolation's own is there: asking a machine for a file hands it who asks.
+    One type tells such a path, in each way Windows spells one and with either separator, and makes
+    whole, compares and shortens every path that work can have spelt (`SpeltPath`). It does so by
+    what the path says alone, for Windows asks for a short name's long one where a path is made
+    whole any other way, and follows every link to it, to that machine too: so a short name stays as
+    it is spelt until the system names what is there, and where two spellings are only compared,
+    they are two. A drive letter is this machine's only where its device is a disk's as Windows names one, or a
+    directory of such a one's that another letter stands for; every other device is another machine's - a
+    redirector's of any name, by the share it names, and a device this tool cannot tell, by what it is called -
+    asked of the object namespace alone, which opens nothing. What that costs: a tree, or a place of the
+    isolation's own, on a volume whose device is not so named - a third party's virtual disk - is not this
+    machine's while isolation is held, so the isolation refuses to be held over it, naming the device and the
+    place (`IsolationNotHeldException`), instead of following it. On Linux a path under `/proc` or `/sys` is a
+    device's too. Nor does a link say what is in a hidden
+    place by how it stands or when it was made, which are its own whatever it leads to. What the tool writes,
+    moves or removes is what its own rules name and passes through, and so does what it reads by
+    itself to hand on masked, as a runner's values and secrets are (`PhaseIsolation.Leave`); and it
+    asks itself whether a program it is told to start is there. While none is held, the work is as
+    free as the person, and nothing is hidden.
+  - What is asked about a leg's work runs inside the isolation too (`PhaseIsolation.RunAsync`) - a
+    compiler its version, ninja its records, ctest its tests: what the work writes names the
+    program, or says what it runs.
+  - A record, or a note a removal left, is read through no link, which the work can put in its
+    place, and nothing of one that cannot be read is said (`BuildRecord.In`, `ReclaimedBuildNote`).
+  - CMake keeps in `CMakeCache.txt` what an option's default, a find or a check came to, so an
+    edit of one left a build passing on what it had said before. The record holds the content hash
+    of each file that says what there is to build (`IBuildAdapter.DefinitionKinds`), git tracking
+    it or not, and of each other file the last configure read, wherever it is: what it includes,
+    by any name, a package's own files, what `configure_file` is given or `try_run` compiles, and
+    what its files say it depends on, as a `vcpkg.json` is, or a directory, of which the names in
+    it count. CMake says which those are, through the file API
+    (`cmakeFiles-v1`, which 3.14 and later answer; `CMakeToolchainReader.ConfiguredFrom`), but for
+    its own and what it makes in the build directory. One that `file(READ)` or `file(STRINGS)`
+    takes alone is none of them until `CMAKE_CONFIGURE_DEPENDS` names it, as CMake does not configure for it either.
+    They are known once the configure has read them, so one the configure before it read too is
+    recorded as the build began, and any other of the tree's written since that as untold, which is
+    never what it was: one that is none of the tree's is what the configure itself fetched or made,
+    as a cache of sources outside the build directory is. Where one is another, added or gone, or
+    none are known, as after a configure that
+    failed, the next build removes the cache, and
+    nothing else, before it configures. CMake provides for that: it identifies its compilers
+    again. Measured with CMake 4.3.2, with ninja and with make: a changed default, find and check
+    each came to what a build from clean made of it, only what they change was compiled again, and
+    with nothing changed, nothing was. `cmake --fresh` was not used: it removes `CMakeFiles/` too,
+    where the objects are. Each edit of a CMake file so costs a whole configure. What a configure
+    makes only where there is none, below `if(NOT EXISTS)`, it does not make again, whatever made
+    it: that is the project's own to say. Nor does a check or a find that came of a file
+    CMake was not told of go as that one alone changes.
+  - A build that this one runs keeps a cache too, and is configured again only where its step's own
+    rule says: an option its command no longer gives, and a default its newer version changes, were
+    measured to stay as they were. So the cache of each project `ExternalProject` builds goes with
+    the first, whichever its source, and so does what says that one is configured, where it is yet
+    (`ExternalProject`
+    in Core, which reads the directories CMake names in `<name>-mkdirs.cmake`): it is configured
+    again and built, and neither fetched again nor built from clean. Of any other cache there,
+    nothing says what makes it again, so where what there is
+    to build is said otherwise the build starts from clean (`BuildService.CachesIn`); but not for
+    those `FetchContent` fetches by, each `<name>-subbuild` in the directory it has for that, which
+    hold nothing of what they fetch, nor for those below
+    `CMakeFiles/`, which CMake's own checks make again. Starting from clean for all of these was the
+    first answer, and left out each whose source is not the tree's, which keeps its cache as well.
+    Any cache whose source is where it is configured was then taken for `FetchContent`'s, and a
+    project that writes the source of another beside its build has one so.
+
+  The newest
   file, not the declared outputs or the record: a step forward and back inside one phase
   measures no drift, and an object compiled in it is dated ahead of the binary linked
   after. What the build left, not the directory as it stands: a test run writes there
@@ -9125,7 +9659,8 @@ it. So:
   build system's to act on - newer than every output, it rebuilds what reads it - as is
   one deleted since, which a build system sees gone without asking its date, and a CMake
   project is configured on every build. What a build system does not know reads a file -
-  a custom command's input it names in no `DEPENDS` - is not remade. Rebuilding from clean
+  a custom command's input it names in no `DEPENDS`, a library a linker finds by its
+  name - is not remade. Rebuilding from clean
   for every change put a consumer through 1,186 steps from nothing for one edit to one
   input, and a build stopped for running long would have started from clean again every
   time. The record keeps `clock-stepped` on its first line for an unordered build,
@@ -9206,7 +9741,10 @@ while a gate ran turned a green suite red, with four test processes live at once
   explicit option in the invocation's own `args` still wins.
 - A leg's environment is carried to its host explicitly. WSL passes on only the
   variables named in `WSLENV`, and ssh passes on none.
-- `countPattern` extracts how many tests each leg ran. Legs running the same tests - the same
+- `countPattern` extracts how many tests each leg ran: its named group `total`, from the first
+  line it matches, or, where it has none, its named group `part`, each time it matches, added up. VSTest prints
+  a total for each project, in whatever order they end, so the first alone was one project's, and
+  not always the same one's; and the totals of two that end at once were measured on one line. Legs running the same tests - the same
   project, and the same `testSet` - that report different counts are marked, among at least
   three: a platform that quietly skips a group of tests passes on less evidence than its
   siblings. The mark is its own part of the leg's line, `test count differs: it ran 2238
@@ -10121,6 +10659,228 @@ written, and is filled in - or refused, as above - once the leg is built and bef
 starts. Under `test --no-build` it is filled in from what the build already in the leg's directory
 identified, which is what built the binaries it tests. A sweep of mutation arms fills it in from each worker's own build, which is what the
 worker's tests run against.
+
+**A leg's tests run on the build that leg made, because their settings say so.** ctest is pointed at it by
+`--test-dir {buildDir}`, and `dotnet test` by `{buildProject} --no-build {buildArgs}`, with
+`--solution` or `--project` ahead of them on Microsoft.Testing.Platform, where the .NET SDK 10.0.115 takes a solution no
+other way and 11.0.100 takes it either way, and `--no-launch-profile` after. `init` seeds both. Given nothing, `dotnet test` builds again, in its
+default configuration, and a release leg's tests ran a debug build the leg never made. `LegBuild` is what a leg's build
+is given: the file it builds, what chooses the build, and the environment it is built in. The adapter that builds the leg says it, by the rule its build's own arguments
+are made by (`IBuildAdapter.BuildGivenTests`), the placed leg carries why there is none (`PlacedLeg.BuildGivenTests`), and
+only the `args` a test invocation's settings write are filled in with it (`LegPaths.Build`). The two names are known
+there alone (`LegPathNames.Given`), as `{cores}` is in `coresArgs`, and are none of this tool's own (`LegPathNames.All`):
+an input, a value or a run line of a repository's that spells one means what it did before they were names. `{buildArgs}`
+stands for several arguments, so it is an argument of its own (`LegPathNames.ExpandArguments`), and each one it becomes is
+whole already, a brace in its path being that path's. Given it, the tests start in the build's environment, below the
+invocation's own, for MSBuild reads every variable as a property, where it finds a build among them, and `LegPrograms`
+looks for the runner on the PATH they start with. The directory is given, to the build and to its tests, as the property
+`--artifacts-path` sets, escaped, for MSBuild ends one at a comma (`DotnetAdapter`): measured, `dotnet test` on
+Microsoft.Testing.Platform refuses that option with the .NET SDK 10.0.115, and takes the property there, with 11.0.100,
+and on VSTest with each. `dart test` runs the tree's sources, and is given nothing.
+
+`DotnetTest` owns how the two names are used, and the file's reader refuses args that use them otherwise
+(`DotnetTest.Misread`). `dotnet test` alone has them: `dotnet run`, or a program of the repository's, given what chooses
+the build would build in its directory, and test that. With `{buildArgs}` the args hold `--no-build`: what `dotnet test`
+built would be in the leg's directory, where no record of the leg's build knows of it, so a later build could keep it;
+whatever else has it build fails as it runs, below. And the args hold `{buildProject}`. Told to build nothing, `dotnet
+test` of a solution passes over a test project never restored in the directory and passes on the rest - measured with
+both SDKs, on VSTest and on Microsoft.Testing.Platform - for what makes it a test project is what its restore brings.
+
+It is written in the settings, and never given to a command whose settings do not ask for it. Three designs before gave
+it as the run started, to any `dotnet test` that chose no build, and each passed a leg whose tests should have failed.
+Each had to know what a `dotnet test` it did not write would build and test, and that is dotnet's to say: which solution
+or project a directory, or none, stands for differs by SDK, by test platform and by option; a variable, a response file,
+an option passed on to MSBuild, another SDK or a wrapper named dotnet changes what is compiled; and what dotnet built
+beside the leg's build had to be kept and started from clean as the leg's is, by a record that could not see all it was
+made from. It would also have moved where the tests of every existing repository run, on its next update. So a
+`dotnet test` whose args name neither `{buildArgs}` nor, as what it tests, a file the build makes runs as it is written,
+and a leg that builds a .NET project warns each time it runs one (`DotnetTest.IsNotHeld`). The build's directory alone is
+no such file: it is as often where results go, and with no configuration beside it `dotnet test` builds another build there.
+
+**Whether they ran that build, all of it and no other, is never worked out from the args: MSBuild says it.** A fourth
+design refused each option, variable and response file known to have the tests read the build's place otherwise, and a
+review passed leg after leg with another: the places they can be set have no end. `MSBuildWitness` has MSBuild say which
+projects a leg's build made, and which ones `dotnet test` is about to run, each with the file it makes, and
+`TestService` compares the two once the tests end. It passes only where the tests ran every test project the build made
+for them and nothing else; a leg whose tests pass otherwise is `unwitnessed`, naming the files. Measured on VSTest and on
+Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
+
+- It is said by a targets file in the build directory, the same for every leg, which each project imports after its
+  `Directory.Build.targets` as it is built for a framework; a project of several says nothing of itself. MSBuild reads
+  its name from the variable `CustomAfterDirectoryBuildTargets`, since 17.8, the first whose builds take
+  `--artifacts-path`. It is written again only where it is not there as it is, for MSBuild compiles again for a file a
+  project imports that changed. A file that variable named before is imported too. A repository whose projects set that
+  property themselves keeps its own, and those say nothing: a C#, F# or Visual Basic project the leg builds that says
+  nothing leaves the leg unwitnessed, naming it.
+- A property on the command line turns it on (`DssHarnessMade`, `DssHarnessTested`), never a variable: a test that builds
+  something itself starts with every variable its leg's tests do, and none of their command line. They say where, below
+  the witness's directory, each project's builds apart from every other's and each phase's tests from every other's, so
+  one of them says nothing of another.
+- While `dotnet test` runs, a target ahead of `BeforeBuild`, `CoreCompile` and `CoreClean` fails whatever would compile
+  or clean a project the leg's build made, before it does either: `VSTestNoBuild=false`, a target an option or a
+  response file chooses, or one of a project's that builds another with the `MSBuild` task, which hands on the property.
+  Each project the leg's build made is marked so; one it did not make is built by the tests for themselves.
+- What `dotnet test` is asked for is what MSBuild lists in the solution as built there, held to what a solution filter
+  names, which that list says nothing of; a project's own tests, where a project is built; and each test project made,
+  where a file that only builds others is. A project another one uses is built, and tested by neither. `--framework`, or
+  `-f`, asks for that framework's. MSBuild hands every project the solution's whole list, so it is written by those that
+  find it not written yet, never by each, and never by one chosen first, which a filter can leave out.
+- On Microsoft.Testing.Platform, `dotnet test` starts what `RunCommand` says, whatever `TargetPath` is, so each project
+  says that as well, once `ComputeRunArguments` has run. It is to be a program beside what was built, or `dotnet` or
+  `mono` given that. Its arguments are never written or said whole, as they can hold a secret: only whether they name
+  what was built is, and each option of them by its name (below).
+- There `dotnet test` also gives the tests the arguments and variables of the first launch profile of their project, and
+  one made to debug a test had every other left out, and the leg pass. So it is to be told `--no-launch-profile`, where
+  a project it starts has a file of them: beside it, or in the directory that its `AppDesignerFolder` names, which it
+  says too.
+- A target of a project's own can run its tests in place of the SDK's test task: a `VSTest` that a file it imports, or
+  a package, defines after the SDK's, an `InvokeTestingPlatform` in place of the platform's, or another that
+  `InnerVSTestTargets` names. So each project says what it runs in the targets of the SDK and of the platform's package
+  that start the tests, just before their task does - `ShowCallOfVSTestTaskWithParameter`, which the SDK's `VSTest`
+  calls before `VSTestTask`, and `_TestRunStart`, which its other way and the platform's `InvokeTestingPlatform` call -
+  and that it entered `VSTest` or `InvokeTestingPlatform`, as it enters it. One that entered it and said nothing ran a
+  target of its own, and the leg is `unwitnessed`, naming the project; one that says nothing at all is a test project
+  the tests left out. Which targets start the tests is read from the SDKs' targets and the platform's package, not
+  measured. Build logic of a project's own that does what the SDK's does is not told from the SDK's, as nothing MSBuild
+  says by these files tells which file a target or a task comes from: a target of its own that calls
+  `ShowCallOfVSTestTaskWithParameter` or `_TestRunStart` and then runs something else; a `UsingTask` of its own for
+  `VSTestTask`, which runs in place of the SDK's where it comes ahead of it, as MSBuild runs the first one a task name
+  has, or says `Override`; and a test adapter of its own, as a package gives or `VSTestTestAdapterPath` names, which is
+  the project's code as its tests are, and runs and reports what it likes.
+- A property can leave tests out too. On Microsoft.Testing.Platform those are any `StartArguments` that the SDK puts in
+  `RunArguments`, the rest of `RunArguments`, where a target adds to it, but for what the SDK puts there itself,
+  `TestingPlatformCommandLineArguments`, which the platform's own target adds there, and
+  `TestingPlatformExecutablePath`, which has the platform's task start another program than what was built. On VSTest
+  they are `VSTestTestCaseFilter`, `VSTestCLIRunSettings`, which hands what stands after `--` to VSTest and, where the
+  platform stands in for it, to its applications, `VSTestListTests`, which lists the tests in place of running them
+  where `VSTestTask` reads it as true - `true`, `on`, `yes`, or `false`, `off` or `no` after `!`, in any case - and
+  `VSTestConsolePath`, `VSTestTaskAssemblyFile` and `VSTestTargets` where one names another console program, task or
+  targets than the SDK's own, which then runs the tests. The SDK imports the test targets that `VSTestTargets` names
+  as its own `ImportAfter` file runs, and a value set later changes nothing, so a second file of this one's, which
+  `CustomAfterMicrosoftCommonTargets` names, notes the value just before - having imported what that variable, or else
+  MSBuild itself, named - and that is what counts; a project that sets that property itself has nothing noted, and
+  `VSTestTargets` is told by what it holds last. Each counts whatever it holds, but for the run settings that
+  `VSTestCLIRunSettings` hands VSTest and the arguments a test application is started with. MSBuild says the first
+  setting by setting, as VSTest splits them - at each line's end and each `;`, each by what comes before its first `=`
+  and its value as `_`, but the value of one whose leaving tests out depends on it (MSTest's legacy mode and its base
+  classes of other assemblies, xUnit's explicit tests) as the form that says so: `true` or `false`, or xUnit's own names,
+  a number or a list of them, and `_` where it is none of them; one with no `=` as `_`. Nothing is left to tell apart: a
+  property function sees the value unescaped, as VSTest's task does (measured with the .NET SDK 11.0.100). Each is
+  counted by the element of a run settings file that it names below the root alone - one named deeper makes a node
+  nothing reads back - by the one rule a file's elements are (below), the last value given for a key being what VSTest
+  holds, and all of them where one names nothing. Where the platform's own task starts the application, each item of
+  `VSTestCLIRunSettings` is one the application is started with, after `TestingPlatformCommandLineArguments`, and is read
+  as those are; where `dotnet test` starts the application itself, the property counts nowhere. MSBuild says the arguments
+  option
+  by option where each word is one argument however a command line, MSBuild or a response file reads it - an option
+  being, as the platform reads one, a word of one dash or two before any other character, named up to the first `:` or
+  `=`, and any other word a value of the option before it - each option by its name, each other value as `_`, and each
+  file that `--config-file`, `--settings` or an `@` names by its path, with a hash of what it held - and as `!` where
+  not. Each option is then counted by the one rule a `testconfig.json`'s options are, the files read as a run settings
+  file is, from where the application starts: where `dotnet test` starts it (RunWorkingDirectory, or where it was
+  started), or the project's directory where the platform's own task does, as MSBuild starts each task there, which is
+  read from MSBuild's source and not measured; and a response file for the arguments it holds, read by its lines as the
+  platform reads it, each trimmed and one that is blank or starts with `#` skipped, which names no file that is read; a
+  value given to no option, words that cannot be told apart, and a file that cannot be read count.
+  The others count as a response file, a settings file or any option an extension adds can leave tests out, or pass
+  tests that failed, behind words that say no filter. Each project says which of them it is given, and never what one
+  says, which can be a secret. What MSBuild's command line gives, nothing a project sets as it is read changes. So the
+  targets file clears each, reads it again, and puts its value back: what is left is what the command line gives. The
+  SDK reads some of its
+  targets after that file, and a target can set any of them later, so the two are compared only as the tests are about
+  to run. One that differs, a project, a file it imports or a variable set: the leg is `unwitnessed`, and the reason
+  names it. One that does not is the leg's only where its `args` give it by name, or as `--filter`, `--settings` or what
+  stands after `--`: a response file excuses nothing. Every response file MSBuild reads as `dotnet test` begins - the
+  nearest `Directory.Build.rsp` above the project, the `MSBuild.rsp` beside it, and each one the args name, with the files
+  those name, read as MSBuild reads them (`MSBuildResponseFiles.Files`, the build's reader too) - is read before the
+  process starts and judged after it by what it names, never what it holds: a property it gives that can leave tests out,
+  which the args typed do not give, is named with its file; a variable it gives the test application with `-e`, and on
+  Microsoft.Testing.Platform what stands after `--`, which the targets never see, count; and one that no longer holds what
+  it held then, or could not be read then, proves nothing, naming the file. Nothing tells a property a response file
+  gives from one typed - both are global properties - and a typed one wins, so the typed arguments alone excuse (measured
+  with the .NET SDKs 10.0.115 and 11.0.100, with `dotnet test` on VSTest and on Microsoft.Testing.Platform).
+- VSTest reads the run settings file that `VSTestSetting`, which `--settings` sets, names, or else
+  `RunSettingsFilePath`, which a project sets: one that is not the `args`' is counted by its elements, as VSTest and
+  each adapter read them - VSTest's own filter, xUnit's explicit tests alone, NUnit's filter, and MSTest's legacy mode
+  and its base classes of other assemblies left out - each named below its section, and never what it holds. A file of
+  the old kinds VSTest never reads, and has MSTest run in its legacy mode. The file is hashed as the tests are about to
+  run, and read after them only where it holds that still, through no link: from the tree's root below it, and from its
+  volume's anywhere else. One that cannot be shown so - changed, gone, there only now, no XML, read through a link -
+  leaves the leg `unwitnessed`, naming the property. A change made and undone between that hash and the moment VSTest
+  reads the file is not seen.
+- A test application of Microsoft.Testing.Platform reads `<its name>.testconfig.json` beside it, unless `--config-file`
+  names another - in the `args`, or in the arguments it is started with, whoever gives it those, which read that file
+  in its place (above); the one beside it is read where those cannot be told apart - and its variables as
+  configuration too, each `__` read as `:`: an option its `commandLineOptions` turn
+  on, xUnit's explicit tests alone, MSTest's base classes of other assemblies left out, and a variable that the file
+  sets or the application is started with that does so - `TESTINGPLATFORM_EXITCODE_IGNORE`, which has the application,
+  and SDK 11's `dotnet test` after it, pass over the exit codes of failed tests or of none, among them. The options that
+  leave no test out are named (results, output, reports, coverage, diagnostics, dumps, timeouts); any other, of an open
+  set that each extension adds to, counts. The file is hashed and read as a run settings file is, named by its path and
+  each entry; a variable that a project gives the application, by `RuntimeEnvironmentVariable` or
+  `TestingPlatformEnvironmentVariable`, is said by its name alone, and counts where one of that name can, whatever the
+  `args` say; and one of the leg's environment counts unless the `args` name it.
+- A test framework's own configuration file beside the test assembly - xunit's `xunit.runner.json` or
+  `<assembly>.xunit.runner.json`, or the one its `--xunit-config-filename` names - is not read, so let none take it
+  for covered: read in the installed xunit v3 (3.2.2, 4.0.1 and 4.0.2), none of its settings filters a test or passes
+  one that failed (xunit's explicit option comes from the run settings file, from `testconfig.json`, from a variable or
+  from `--explicit`, each judged above), and another framework's own file is not known either way.
+- It is said in the build directory, which the leg's isolated work can write, and never among the run's records, which
+  it cannot: what is written, read or removed there goes through no link (`UnfollowedFiles`).
+
+A build that does not finish says nothing of what it made, and its tests are then proved by nothing, which is said.
+
+What a build makes is its leg's alone only in its leg's directory, and only where one thing makes it. A project that keeps
+its output or its compiler's files elsewhere, whatever `ArtifactsPath` says, leaves them where a build from clean does not
+reach, and where each other leg's build makes its own: a leg's tests ran what another leg had built, and what a setting
+since changed had made. And the artifacts layout names a project's directories by its file alone, so of two projects whose
+files have one name, the one built last is there for both, whether one build made them or each was built alone. Each
+project says where both are as it is built, and a leg is `unwitnessed` where either is so, whatever its tests ran, saying
+what to set (`MSBuildWitness.NotKept`). Its build warns
+of it and keeps its verdict, as a leg whose tests have no `{buildArgs}` is held to none of this.
+
+So it is of what CMake builds, whichever tests run: ctest starts a test's program where its target is built, and where
+that is one place beside the sources, as `CMAKE_RUNTIME_OUTPUT_DIRECTORY` can have it, it is whichever leg's build was
+last there. A debug leg was measured to pass on the program its release leg had built: the build tool found it newer than
+its own objects, made by the same command. CMake says what each target is built as (`codemodel-v2`), and a leg is
+`unwitnessed` where any of it is outside the build directory, by where each link leads
+(`CMakeToolchainReader.NotKept`), as its
+build warns. A target that this build does not make is listed too, which another can have built there: of what ninja
+builds, its manifest says what the targets asked for come to, with what they are only ordered after; and otherwise what
+is not there counts for nothing, but where it would be outside the tree, as whether something is there is not for a
+build to tell.
+
+**Tests run without building prove nothing of a tree their build does not match.** Under `test --no-build`, as in a
+workflow's test step with `skipBuild`, the tests run and what they fail is said, and a pass is `unwitnessed` unless the
+last build of the leg's project there proves them (`IBuildService.UnprovedAsync`). Each project's build keeps a proof of
+its own (`BuildProof`, in `.harness-builds`), beside the one record of the directory: several projects, or one
+`CMakeLists.txt` with other targets, can be built there, and one that passes says nothing of another that did not. It
+says what the build came to, what it was given - as the record does, with the file and targets it was asked for - and the
+content of each file that says which tests there are, git tracking it or not (`IBuildAdapter.DefinitionKinds`).
+
+- It did not finish, or did not pass: what it did not make can be what an earlier one left.
+- A build would now be given otherwise, or that cannot be told: what is there is not what it would make.
+- One of those files was added, changed or removed since: a test added since is in no build, and ctest and `dotnet test`
+  both pass it over. For CMake those are each `CMakeLists.txt`, `.cmake` and presets file, and any other file that this
+  project's last configure read, which its proof holds too, for another project's can have read others; for .NET each
+  project and its own `.csproj.user`, solution, `.props`, `.targets`, `.rsp` and `.ruleset`, `global.json` and
+  `packages.lock.json`.
+- One of them, or of those the last configure there read, was not what it is now when the directory was last built in,
+  which its record says, though this project's build had it so: another project's, built since, can have made what the
+  tests run.
+- There is no proof or no record, where the directory holds any file a build left: an earlier version made it,
+  a clean start was stopped as it removed it, or nothing says what did. Where it holds none of them, nothing is built
+  there to doubt.
+
+Any other change is not looked for: those tests are asked for as they were built. `dart test` runs the tree's sources.
+
+**A .NET project at the tree's root takes nothing the legs built.** The SDK leaves out of a project's own files what its
+build writes, and nothing another leg's does, so the second leg of a project at the root compiled what the first had
+generated in `build`, and failed (CS0579). The targets file of each .NET build adds every directory a leg is built in to
+what `DefaultItemExcludes` holds, whole and by its full path: those the configuration's legs name, whether one is there
+yet or not, and each one a build recorded itself in (`BuildService`). So a repository's own sources in `build` are
+compiled as they were, and what it excludes itself stays excluded. A path that holds a wildcard of its own leaves
+nothing out of what a project takes, measured with the .NET SDK 10.0.115.
 
 **A WSL distribution is named by its item, never guessed from its name.** `config.json` names a WSL
 item alone; the distribution it reaches is the item's `.env` `DISTRO`, beside its credential, which
@@ -11078,7 +11838,7 @@ compares names and named as the reading spells it. A file of a dependency's sour
 given stands as the whole dependency, its name and the digest of the sources as the sweep read
 them. A file the worker's configure made, and one outside the worker - a system's header, a library
 a link names - is hashed where it is, once a sweep, and counted and digested with the others of its
-directory. So a list file edited for another target moves nothing of this one, and a source a glob
+directory; but one in a place the isolation hides is never read, so its target has no table. So a list file edited for another target moves nothing of this one, and a source a glob
 finds joins the table once a configure finds it, as a worker's does on each of its builds.
 
 Every worker of every tree of a leg must come to one table for the same content, so the worker's
@@ -11592,7 +12352,7 @@ the file as the run's reading of the tree held it - what the copy was made from 
 this machine or a host - and for a leg in the tree itself, the file as the tree held it as the leg ended, while the
 step still held it. A file is asked of the graph only where the tree holds that content just before the graph is asked,
 and joined only where it still does once the graph has answered (`FlowStepLegs`); a file written since, or one nothing
-proves the leg built - one its copy was not given, gone, unreadable, a run on what is staged - says no declaration at its
+proves the leg built - one its copy was not given, gone, unreadable, in a place the isolation hides, a run on what is staged - says no declaration at its
 places, never one of code its leg did not build. A diagnostic's symbol is the declaration - a type, a member, a section - with its kind, its
 qualified name and its handle, said as the graph names a node; a frame holds it beside the function its line printed
 (`StackFrame.Declaration`), and the record says both. A model reads it as the first error's `symbol` and in brackets

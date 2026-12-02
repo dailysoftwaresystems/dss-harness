@@ -15,8 +15,8 @@ public sealed partial class GitClient
     /// <summary>The option that keeps git from taking the index's lock to refresh it on its own, which a person's git or a fold may need.</summary>
     private const string NoOptionalLocks = "--no-optional-locks";
 
-    public Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, CancellationToken cancellationToken = default)
-        => ReadIndexAsync(directory, null, cancellationToken);
+    public Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, CancellationToken cancellationToken = default, NestedRepository? nested = null)
+        => ReadIndexAsync(directory, null, cancellationToken, nested);
 
     public async Task<IReadOnlyList<GitIndexEntry>> ListIndexAsync(string directory, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
     {
@@ -53,11 +53,16 @@ public sealed partial class GitClient
     private static string[] Listing(string[] command, IReadOnlyList<string>? paths)
         => paths is null ? [NoOptionalLocks, .. command] : ["--literal-pathspecs", NoOptionalLocks, .. command, "--", .. paths];
 
-    private async Task<IReadOnlyList<GitIndexEntry>> ReadIndexAsync(string directory, IReadOnlyList<string>? paths, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<GitIndexEntry>> ReadIndexAsync(
+        string directory,
+        IReadOnlyList<string>? paths,
+        CancellationToken cancellationToken,
+        NestedRepository? nested = null)
     {
         // -v is what shows the marks that hide an edit from status, and -z keeps every path intact; read as bytes, so a
         // name that is not UTF-8 is told apart from another that decodes alike.
-        var result = await RunForBytesAsync(directory, Listing(["ls-files", "--stage", "-v", "-z"], paths), cancellationToken).ConfigureAwait(false);
+        var result = await RunForBytesAsync(directory, Listing(["ls-files", "--stage", "-v", "-z"], paths), cancellationToken, nested: nested)
+            .ConfigureAwait(false);
 
         Ensure(result, "read the index");
 

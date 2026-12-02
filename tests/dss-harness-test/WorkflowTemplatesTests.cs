@@ -107,6 +107,15 @@ public sealed class WorkflowTemplatesTests
         Assert.DoesNotContain("planSummary", remedies.With.Keys);
         Assert.False(items.Use.Inputs.Single(input => input.Name == "planSummary").Required);
 
+        // Each hands the pipeline what the baseline came to, or null where it has not run: the builder's repair reads
+        // both wherever it is asked, so the pipeline requires both of a use.
+        foreach (var (input, read) in new[] { ("baselinePassed", "baseline.passed ?? null"), ("baselineRed", "baseline.red ?? null") })
+        {
+            Assert.Equal(read, items.With[input]);
+            Assert.Equal(read, remedies.With[input]);
+            Assert.True(items.Use.Inputs.Single(declared => declared.Name == input).Required);
+        }
+
         // The two uses name the one file: its fingerprint is one, and the steps the flow holds are the pipeline's,
         // placed at each use.
         Assert.Equal(items.Use.Fingerprint, remedies.Use.Fingerprint);
@@ -119,10 +128,9 @@ public sealed class WorkflowTemplatesTests
 
     /// <summary>
     /// The shipped flow makes its graph of a tree the repository's own compiler just built green (the user,
-    /// 2026-10-23): the baseline is split in two - <c>build</c>, a build step that fails red and is taken by the
-    /// recovery, and <c>baseline</c>, the test step it was - and <c>codebase</c> makes the graph after <c>build</c>,
-    /// beside the baseline's tests, passed over where it cannot be made; every later step has it upstream, through
-    /// <c>intake</c>. Which type is served what the twenty-run measurement of 2026-11-11 set (README measurement 24),
+    /// 2026-10-23): <c>build</c>, a build step, fails red and is taken by the recovery, and <c>codebase</c> makes the
+    /// graph after it, passed over where it cannot be made; every later step has it upstream, through <c>intake</c>.
+    /// Its <c>baseline</c> runs once the plan is approved and before any round (the user, 2026-11-30). Which type is served what the twenty-run measurement of 2026-11-11 set (README measurement 24),
     /// by the user's ruling: the graph stays where it costs equal or less, and where what it bought - correction
     /// rounds avoided, each worth more than the step's own overhead - outweighs its cost. The steps that work on code
     /// keep the tool - the implementer and everything that resumes it, the six reviewers, the self-audit, the
@@ -143,11 +151,11 @@ public sealed class WorkflowTemplatesTests
     /// <c>--pending</c>).
     /// </summary>
     [Fact]
-    public void TheShippedFlow_MakesItsGraphAfterTheBaselineBuild_AndServesEachStepTypeAsTheTableGivesIt()
+    public void TheShippedFlow_MakesItsGraphAfterItsBuild_RunsItsBaselineOnceThePlanIsApproved_AndServesEachStepTypeAsTheTableGivesIt()
     {
         var definition = WorkflowTemplates.ShippedDefinition();
 
-        // The head: build, then the graph and the baseline's tests beside it, all reading the main tree only.
+        // The head: build, then the graph, reading the main tree only.
         var build = StepAt(definition.Steps, "build");
 
         Assert.Equal("build", build.Type);
@@ -166,14 +174,17 @@ public sealed class WorkflowTemplatesTests
         var baseline = StepAt(definition.Steps, "baseline");
 
         Assert.Equal("test", baseline.Type);
-        Assert.Equal(["build"], baseline.DependsOn);
+        Assert.Equal(["planning"], baseline.DependsOn);
         Assert.Equal("orient.hasLegs", baseline.When);
         Assert.Equal("never", baseline.FailOn);
         Assert.True(baseline.Skippable);
         Assert.True(baseline.Alone);
-        Assert.Equal(WorkflowStep.Recover, baseline.OnFailure);
+        Assert.Equal("continue", baseline.OnFailure);
 
-        Assert.Equal(["codebase", "baseline", "ci"], StepAt(definition.Steps, "intake").DependsOn);
+        // Nothing is planned on the baseline: it waits for the approved plan, whose tests it runs, and the rounds wait for
+        // both, for a change made while it runs reopens the planning.
+        Assert.Equal(["codebase", "ci"], StepAt(definition.Steps, "intake").DependsOn);
+        Assert.Equal(["planning", "baseline"], StepAt(definition.Steps, "rounds").DependsOn);
 
         // The round's sweep drives only what no recorded pass still holds.
         Assert.True(StepAt(definition.Steps, "rounds", "mutations").Pending);
@@ -654,6 +665,51 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
+    /// What the baseline can say of a red test, and what it cannot, is said once, the workflow's text <c>baseline</c>,
+    /// read by each who judges a red test and handed its results: where to look for a cause, never a reason to leave a
+    /// test red. So the auditor's file and its prompt agree that a red gate is a finding whatever the baseline shows, and
+    /// a baseline that could not run is none.
+    /// </summary>
+    [Fact]
+    public void WhatTheBaselineSaysOfARedTest_IsOneText_AndNeverExcusesOne()
+    {
+        var text = Prose.Words(Read("baseline.md"));
+
+        Assert.Contains("That says where to look for the cause, and is never a reason to leave a test red: whether a failure was there before the run is proven on the run's base commit alone.", text, StringComparison.Ordinal);
+        Assert.Contains("a fix the run made while it planned may be in that code", text, StringComparison.Ordinal);
+        Assert.Contains("Where it left no output, or its result is null, it did not run or did not finish: what it would say is unknown, and never a pass.", text, StringComparison.Ordinal);
+
+        string[] judging = ["item-pipeline/prompts/mend.md", "prompts/diagnose.md", "prompts/self-audit.md"];
+
+        Assert.Equal<IEnumerable<string>>(
+            judging,
+            [.. WorkflowTemplates.Files.Where(file => WorkflowTemplates.TextOf(file)!.Contains("{text.baseline}", StringComparison.Ordinal)).Order(StringComparer.Ordinal)]);
+        Assert.Equal<IEnumerable<string>>(
+            judging,
+            [.. WorkflowTemplates.Files
+                .Where(file => file.EndsWith(".md", StringComparison.Ordinal))
+                .Where(file => WorkflowTemplates.TextOf(file)! is var said && (said.Contains("{baseline.red}", StringComparison.Ordinal) || said.Contains("{input.baselineRed}", StringComparison.Ordinal)))
+                .Order(StringComparer.Ordinal)]);
+
+        // A builder may claim that a red result was there before the run, and the triage alone proves it: the baseline
+        // never does, and what the triage could not prove is the builder's, who is told of it.
+        var mend = Prose.Words(Read("item-pipeline/prompts/mend.md"));
+
+        Assert.Contains("the triage proves it on the run's base commit: a red baseline is a reason to make it, and never the proof.", mend, StringComparison.Ordinal);
+        Assert.Contains("With nothing to quote the red result is yours. So is one marked `unproven` among the issues given at the end of this prompt, where the run has taken any: do not report that one again, even where it stops your work.", mend, StringComparison.Ordinal);
+
+        // Once a plan is updated its newTests may name tests written since, and the update leaves them word for word.
+        Assert.Contains("Where a plan update is under way, below, newTests is no finding:", Prose.Words(Read("prompts/plan-audit.md")), StringComparison.Ordinal);
+
+        var audit = Prose.Words(Read("prompts/self-audit.md"));
+
+        Assert.Contains("A red test of the gate is a finding even where the baseline shows the same failure:", audit, StringComparison.Ordinal);
+        Assert.Contains("and never of the baseline, whose failing to run is no part of what was asked: it is unverified alone.", audit, StringComparison.Ordinal);
+        Assert.Contains("A red gate, a surviving mutation arm and a finding of the registry's checks are findings, whatever else is true.", Prose.Words(Read("agents/auditor.md")), StringComparison.Ordinal);
+        Assert.Contains("It is yours to put right all the same, for the step has to pass, and it is not reported in `preExisting` too.", Prose.Words(Read("prompts/diagnose.md")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Every prompt that reads the issues the run has taken (<c>{run.preExisting}</c>) says each comes with what became
     /// of it, never a part of the states the engine writes - listed, being fixed, fixed, fixed with another, next round,
     /// fixed in a later round, duplicate, unproven, joined to another, being fixed with or after it - so no prompt reads as
@@ -968,6 +1024,7 @@ public sealed class WorkflowTemplatesTests
                 ["done"] = "done.md",
                 ["issuesBefore"] = "issues-before.md",
                 ["fixes"] = "fixes.md",
+                ["baseline"] = "baseline.md",
             },
             definition.Texts);
         Assert.Null(definition.Recommendations);
@@ -1211,7 +1268,8 @@ public sealed class WorkflowTemplatesTests
     /// The shipped flow never stops for no reason (user, 2026-10-17): a run of it ends done, or asks a person only what
     /// a person must settle. Every step says what its failure does, in the file: onFailure: recover on each step that
     /// builds, tests, folds, checks, commits, pushes or waits - the check steps of a block whose handler takes the
-    /// block's failure first say it through the block - and the three reads told on and never judged say continue;
+    /// block's failure first say it through the block - and the reads told on and never judged - the codebase's graph,
+    /// the CI read, the baseline and the catch-ups - say continue;
     /// a reasoning step is never recovered (user, 2026-10-17): its agent is tried again and on its fallback, quota or a
     /// failing provider pauses the run, and what still fails is asked (onFailure: pause). The recovery says, in the
     /// file too, that the step that gave it its failure runs again once it is done (onSuccess: failed-step), and that a
@@ -1240,18 +1298,18 @@ public sealed class WorkflowTemplatesTests
         Walk(definition.Steps, parent: null, inherited: null, recovering: false, failTo: null);
         Walk(recover.Steps, parent: "recover", inherited: null, recovering: true, failTo: null);
 
-        // Only the reads that are told on, never judged, pass a failure over; every reasoning step asks, every other
+        // Only the reads that are told on, never judged - the baseline among them - pass a failure over; every reasoning step asks, every other
         // step of the flow gives its failure to the recovery - through the pipeline's failTo input, filled 'recover'
         // by the rounds' use - and no step of the recovery does: the pipeline's machine steps are filled 'pause'
         // there, so each that fails asks a person on its own, the remedies beside it going on, rather than ending
         // the remedies with nothing more started.
-        Assert.Equal(["codebase", "ci", "rounds.items.reconcile.catch-up", "rounds.items.fix.revise.rereconcile.recatch-up", "recover.remedies.reconcile.catch-up", "recover.remedies.fix.revise.rereconcile.recatch-up"], passedOver);
+        Assert.Equal(["codebase", "ci", "baseline", "rounds.items.reconcile.catch-up", "rounds.items.fix.revise.rereconcile.recatch-up", "recover.remedies.reconcile.catch-up", "recover.remedies.fix.revise.rereconcile.recatch-up"], passedOver);
         Assert.Empty(otherwise);
 
         // The file's own header, which init writes into a repository, says the same of its steps.
         var header = Prose.Words(string.Join(' ', Read("implementation.yml").Split('\n').TakeWhile(line => line.StartsWith('#')).Select(line => line.TrimStart('#'))));
         Assert.Contains(
-            "A reasoning step asks ('onFailure: pause'); the graph of the codebase, the CI read and the catch-ups pass a failure over ('onFailure: continue'); "
+            "A reasoning step asks ('onFailure: pause'); the graph of the codebase, the CI read, the baseline and the catch-ups pass a failure over ('onFailure: continue'); "
                 + "every other step says 'onFailure: recover', which gives a failure no handler takes to 'recover'",
             header,
             StringComparison.Ordinal);
@@ -1728,9 +1786,9 @@ public sealed class WorkflowTemplatesTests
     {
         var texts = WorkflowTemplates.ShippedDefinition().Texts!;
         var meaning = Assert.Single(WorkflowKeys.File, key => key.Name == "texts").Meaning;
-        const string Said = "the workflow's texts: each name a markdown file in this directory, read in a prompt as {text.<name>}; the shipped flow declares closure (closure.md), done (done.md), fixes (fixes.md), issuesBefore (issues-before.md) and recommendations (recommendations.md) here";
+        const string Said = "the workflow's texts: each name a markdown file in this directory, read in a prompt as {text.<name>}; the shipped flow declares baseline (baseline.md), closure (closure.md), done (done.md), fixes (fixes.md), issuesBefore (issues-before.md) and recommendations (recommendations.md) here";
 
-        Assert.Equal(5, texts.Count);
+        Assert.Equal(6, texts.Count);
         Assert.Equal([], texts.Where(text => !meaning.Contains($" {text.Key} ({text.Value})", StringComparison.Ordinal)));
         Assert.Equal<IEnumerable<(string, string)>>([.. texts.OrderBy(text => text.Key, StringComparer.Ordinal).Select(text => (text.Key, text.Value))], WorkflowTemplates.ShippedTexts);
         Assert.Equal(Said, meaning);
