@@ -1595,10 +1595,21 @@ public sealed class GitMirrorTests
         // An include that is a pipe: read by its handle, never waited on - the configuration left out, said once, and the
         // question answered over no configuration at all.
         File.Delete(included);
-        TestLinks.Fifo(included);
+        var witness = TestLinks.Witnessed(included);
+        GitCommandResult piped;
+        int opened;
 
-        var piped = await pinned.RunAsync(own, ["status", "--porcelain"], cancellationToken: token);
+        // Witnessed: a reader that opens the include is let through and counted, never held, and no wait is on a time.
+        try
+        {
+            piped = await pinned.RunAsync(own, ["status", "--porcelain"], cancellationToken: token);
+        }
+        finally
+        {
+            opened = witness.Release();
+        }
 
+        Assert.Equal(0, opened);
         Assert.True(piped.Succeeded, piped.StandardError);
         Assert.Empty(piped.OutputLines);
         // Nothing in a git directory is a path git marks: no listing of the copy for it.

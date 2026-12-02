@@ -966,19 +966,29 @@ public sealed class TreeMirrorTests
         var pins = new GitDirectoryPins();
         pins.Pin(tree, git, git);
         var pinned = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins);
-        var limit = TimeSpan.FromSeconds(30);
 
-        // A git directory of the tree with a pipe for its HEAD; a .git file naming it by the tree's own absolute path; a .git
+        // A git directory of the tree with a pipe for its HEAD - witnessed, so a git that opens it is let through and counted,
+        // never held, and no wait of the test is on a time; a .git file naming it by the tree's own absolute path; a .git
         // that is a link to it.
         Write(temp, "hidden/.git/objects/keep", "");
         Write(temp, "hidden/.git/refs/keep", "");
-        TestLinks.Fifo(Path.Combine(tree, "hidden", ".git", "HEAD"));
+        var witness = TestLinks.Witnessed(Path.Combine(tree, "hidden", ".git", "HEAD"));
         Write(temp, "absolute/.git", $"gitdir: {Path.Combine(tree, "hidden", ".git")}\n");
         Directory.CreateDirectory(Path.Combine(tree, "linked"));
         File.CreateSymbolicLink(Path.Combine(tree, "linked", ".git"), Path.Combine(tree, "hidden", ".git"));
+        GitCommandResult asked;
+        int opened;
 
-        var asked = await pinned.RunWithinAsync(tree, ["status", "--porcelain"], limit, Token);
-        Assert.False(asked.TimedOut, "git status over the mirror waited on a name of the tree: " + asked.StandardError);
+        try
+        {
+            asked = await pinned.RunAsync(tree, ["status", "--porcelain"], cancellationToken: Token);
+        }
+        finally
+        {
+            opened = witness.Release();
+        }
+
+        Assert.Equal(0, opened);
         Assert.Equal(0, asked.ExitCode);
     }
 
@@ -990,7 +1000,8 @@ public sealed class TreeMirrorTests
     /// mirror holds the link as itself, leading to the mirror's own directory, whose files are the inodes they were at the
     /// sync, so nothing leads where the work writes. What reads d/.gitattributes is the check-attr the tool asks for a file's attributes;
     /// status, the refresh and diff report by stat alone, and add does not descend into a link (measured). Asked of the mirror
-    /// directly, the sync done and the pipe made, with a time limit that the test alone gives.
+    /// directly, the sync done and the pipe made - a witness of it (<see cref="TestLinks.Witness"/>), which lets a reader
+    /// through and counts it, so nothing is bounded by a time and nothing can wait for ever.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -1015,31 +1026,36 @@ public sealed class TreeMirrorTests
         File.CreateSymbolicLink(Path.Combine(tree, "d"), "other");
 
         var git = Path.Combine(tree, ".git");
-        var limit = TimeSpan.FromSeconds(30);
 
         using (var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, git, Path.Combine(git, GitMirrors.PlaceName)))
         {
             // The mirror judges the link while what it leads to holds a regular .gitattributes.
             mirror.Sync(Token);
 
-            // The work puts a pipe there now, after the sync: a mirror that held the link as spelt would have git read it.
+            // The work puts a pipe there now, after the sync - witnessed, so a git that opens it is let through and counted,
+            // never held: a mirror that held the link as spelt would have git read it.
             File.Delete(Path.Combine(tree, "other", ".gitattributes"));
-            TestLinks.Fifo(Path.Combine(tree, "other", ".gitattributes"));
-
+            var witness = TestLinks.Witnessed(Path.Combine(tree, "other", ".gitattributes"));
             var over = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables);
+            GitCommandResult attributes, asked;
+            int opened;
 
-            // What reads the attributes of the directory a path is in, through a link to it: the check-attr the tool asks for a
-            // file's attributes. Status, the refresh and diff report the entries under d by their stat alone, and add does not
-            // descend into a link (measured on 2.43.0); this one reads d/.gitattributes, where the pipe is.
-            var attributes = await over.RunWithinAsync(mirror.Path, ["--git-dir=" + git, "--work-tree=" + mirror.Path, "check-attr", "text", "--", "d/x.txt"], limit, Token);
+            try
+            {
+                // What reads the attributes of the directory a path is in, through a link to it: the check-attr the tool asks
+                // for a file's attributes. Status, the refresh and diff report the entries under d by their stat alone, and add
+                // does not descend into a link (measured on 2.43.0); this one reads d/.gitattributes, where the pipe is.
+                attributes = await over.RunAsync(mirror.Path, ["--git-dir=" + git, "--work-tree=" + mirror.Path, "check-attr", "text", "--", "d/x.txt"], cancellationToken: Token);
+                asked = await over.RunAsync(mirror.Path, ["--no-optional-locks", "--git-dir=" + git, "--work-tree=" + mirror.Path, "status", "--porcelain"], cancellationToken: Token);
+            }
+            finally
+            {
+                opened = witness.Release();
+            }
 
-            Assert.False(attributes.TimedOut, "git check-attr over the mirror waited on a link the work re-aimed: " + attributes.StandardError);
+            Assert.Equal(0, opened);
             Assert.Equal(0, attributes.ExitCode);
             Assert.Equal("d/x.txt: text: auto\n", attributes.StandardOutput.TrimEnd('\n') + "\n");
-
-            var asked = await over.RunWithinAsync(mirror.Path, ["--no-optional-locks", "--git-dir=" + git, "--work-tree=" + mirror.Path, "status", "--porcelain"], limit, Token);
-
-            Assert.False(asked.TimedOut, "git status over the mirror waited on a link the work re-aimed: " + asked.StandardError);
             Assert.Equal(0, asked.ExitCode);
 
             // What the mirror holds, judged by handles before anything of it is read: a link to the pipe would have whoever
