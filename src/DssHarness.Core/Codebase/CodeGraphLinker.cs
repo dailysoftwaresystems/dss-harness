@@ -1211,7 +1211,8 @@ public static class CodeGraphLinker
             Parts();
             Keys();
 
-            var joined = CodeFileJoin.Of(_files);
+            var join = CodeFileJoin.Join(_files);
+            var joined = join.Joined;
             _edges.AddRange(joined.Edges);
 
             // Every edge once: one found more than one way is as sure as its surest finding.
@@ -1229,6 +1230,7 @@ public static class CodeGraphLinker
                 Memory = new LinkMemory(_keys, _byPath, _found.ToDictionary(found => found.Key.Path, found => found.Value, StringComparer.Ordinal), rounds, _folders),
                 ChainLinks = _chainLinks,
                 ExposedFiles = _exposedFiles,
+                Join = join,
             };
         }
 
@@ -1768,7 +1770,7 @@ public static class CodeGraphLinker
             // The places in the name each node stands for a prefix at are found once for all the candidates (<see cref="Writes"/>),
             // from what each is written onto up: a suffix written onto a chain is read once at each of its links, not once
             // from each candidate above it.
-            var ends = new Dictionary<(QualifiedName Id, int Form), List<int>?>();
+            var ends = new Dictionary<(QualifiedName Id, int Form), HashSet<int>?>();
 
             foreach (var length in everywhere ? _suffixes : _suffixesByFile.GetValueOrDefault(file) ?? [])
             {
@@ -1805,20 +1807,26 @@ public static class CodeGraphLinker
         /// the <paramref name="form"/>-th name each is exported by, the last standing for those past it.
         /// <see cref="Ends"/> tells.
         /// </summary>
-        private bool Writes(Declaration written, string name, int form, Dictionary<(QualifiedName Id, int Form), List<int>?> ends)
+        private bool Writes(Declaration written, string name, int form, Dictionary<(QualifiedName Id, int Form), HashSet<int>?> ends)
             => Ends(written, name, form, ends).Contains(name.Length);
 
+        /// <summary>No length: what a node that stands for none of the name does, read by many and added to by none.</summary>
+        private static readonly HashSet<int> NoEnds = [];
+
+        /// <summary>The one length <paramref name="length"/>: what a node standing for a whole prefix of the name does.</summary>
+        private static HashSet<int> End(int length) => [length];
+
         /// <summary>
-        /// The lengths of the prefixes of <paramref name="name"/> that <paramref name="node"/> stands for, each once, in
-        /// order: by its name - or the <paramref name="form"/>-th name it is exported by, the last standing for those past
-        /// it (<paramref name="form"/> below 0 its own) - where that is the whole prefix; and, where it stands for a suffix
+        /// The lengths of the prefixes of <paramref name="name"/> that <paramref name="node"/> stands for, each once: by
+        /// its name - or the <paramref name="form"/>-th name it is exported by, the last standing for those past it
+        /// (<paramref name="form"/> below 0 its own) - where that is the whole prefix; and, where it stands for a suffix
         /// written onto others' names, by each prefix one of the nodes it is written onto stands for, followed by its
         /// suffix. Found from what each is written onto up, each node once for every candidate asked of the same name
         /// (<paramref name="ends"/> keeps them, and that one is being found, which a chain that comes back to itself does):
-        /// a suffix written onto a chain is read once at each of its links, and a node many others are written onto is read
-        /// once however many reach it. Walked with a stack, never a call a link.
+        /// a suffix written onto a chain is read once at each of its links, and a node many candidates reach is read once,
+        /// however many reach it - each prefix read a step. Walked with a stack, never a call a link.
         /// </summary>
-        private List<int> Ends(Declaration node, string name, int form, Dictionary<(QualifiedName Id, int Form), List<int>?> ends)
+        private HashSet<int> Ends(Declaration node, string name, int form, Dictionary<(QualifiedName Id, int Form), HashSet<int>?> ends)
         {
             var pending = new Stack<(Declaration Node, bool Below)>();
             pending.Push((node, false));
@@ -1834,9 +1842,15 @@ public static class CodeGraphLinker
                     continue;
                 }
 
-                if (ends.ContainsKey(key) || Own(at.Node.Node, form) is not { } own || at.Node.Node.SuffixOf is not { } onto)
+                if (ends.ContainsKey(key))
                 {
-                    ends.TryAdd(key, Stood(at.Node, name, form, ends));
+                    // Found, or being found: read once, however many candidates reach it.
+                    continue;
+                }
+
+                if (Own(at.Node.Node, form) is null || at.Node.Node.SuffixOf is not { } onto)
+                {
+                    ends[key] = Stood(at.Node, name, form, ends);
                     continue;
                 }
 
@@ -1853,40 +1867,38 @@ public static class CodeGraphLinker
                 }
             }
 
-            return ends[(node.Id, form)] ?? [];
+            return ends[(node.Id, form)] ?? NoEnds;
         }
 
         /// <summary>
         /// What <paramref name="at"/> stands for, once every node it is written onto stands for its prefixes (<paramref name="ends"/>):
         /// the prefix equal to its name, where it stands for a name of its own; else each prefix of a node it is written
-        /// onto that, followed by its suffix past its <c>&amp;</c>, is one of the name's.
+        /// onto that, followed by its suffix past its <c>&amp;</c>, is one of the name's - each read a step, kept once.
         /// </summary>
-        private List<int> Stood(Declaration at, string name, int form, Dictionary<(QualifiedName Id, int Form), List<int>?> ends)
+        private HashSet<int> Stood(Declaration at, string name, int form, Dictionary<(QualifiedName Id, int Form), HashSet<int>?> ends)
         {
-            var told = new List<int>();
-
             if (Own(at.Node, form) is not { } own)
             {
-                return told;
+                return NoEnds;
             }
 
             if (at.Node.SuffixOf is not { } onto)
             {
-                return own.Length <= name.Length && name.AsSpan(0, own.Length).SequenceEqual(own) ? [own.Length] : told;
+                return own.Length <= name.Length && name.AsSpan(0, own.Length).SequenceEqual(own) ? End(own.Length) : NoEnds;
             }
 
             var suffix = own.AsSpan(1);
-
+            var told = new HashSet<int>();
             foreach (var id in onto)
             {
                 foreach (var under in PartsOf(id).Where(under => ReferenceEquals(under.File, at.File)))
                 {
-                    foreach (var before in ends.GetValueOrDefault((under.Id, form)) ?? [])
+                    foreach (var before in ends.GetValueOrDefault((under.Id, form)) ?? NoEnds)
                     {
                         Work.Step();
                         var past = before + suffix.Length;
 
-                        if (before > 0 && past <= name.Length && name.AsSpan(0, past).EndsWith(suffix) && !told.Contains(past))
+                        if (before > 0 && past <= name.Length && name.AsSpan(0, past).EndsWith(suffix))
                         {
                             told.Add(past);
                         }
@@ -1894,8 +1906,7 @@ public static class CodeGraphLinker
                 }
             }
 
-            told.Sort();
-            return told;
+            return told.Count == 0 ? NoEnds : told;
         }
 
         /// <summary>The node's name, or the <paramref name="form"/>-th name it is exported by, the last standing for those past it; its own where <paramref name="form"/> is below 0.</summary>
@@ -5977,6 +5988,13 @@ public sealed record CodeGraphLinked(
     /// of the bases that might move what it comes to.
     /// </summary>
     internal int ChainLinks { get; init; }
+
+    /// <summary>
+    /// The join of the files the link made, kept while the link is: what the view's index reads the strings of a file the
+    /// tree keeps out of its links against (<see cref="CodeFileJoin.ReadsOf"/>), so the tree is joined once. Kept in memory
+    /// alone, as <see cref="Memory"/> is: a link result read back from the store holds none, and the index joins again.
+    /// </summary>
+    internal CodeFileJoin? Join { get; init; }
 
     /// <summary>
     /// How many files the walks of what a file imported makes visible visited - itself and each file it exports, in turn:

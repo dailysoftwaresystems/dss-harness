@@ -13,7 +13,8 @@ public static class Components
     /// Each strongly connected set of what is reached from <paramref name="starts"/> through <paramref name="next"/>,
     /// lazily, each after every set it leads to, its nodes in the order they were met. Each node is asked its next ones
     /// once, on a stack of frames of its own - never a recursion, so no depth of the graph reaches past a thread's stack -
-    /// and its time and memory are linear in the nodes reached and the ways between them.
+    /// and its time and memory are linear in the nodes reached and the ways between them: a node met, a way followed and a
+    /// node of a set closed each a counted step (<see cref="Work.Step"/>).
     /// </summary>
     /// <typeparam name="TNode">The nodes.</typeparam>
     /// <param name="starts">Where the walk begins, in order: one reached before is passed over.</param>
@@ -43,6 +44,7 @@ public static class Components
 
         void Open(TNode node)
         {
+            Work.Step();
             var place = places.Count;
 
             places.Add(node, place);
@@ -63,6 +65,8 @@ public static class Components
 
                 while (frames.TryPeek(out var frame))
                 {
+                    Work.Step();
+
                     if (frame.Next.MoveNext())
                     {
                         if (!places.TryGetValue(frame.Next.Current, out var place))
@@ -94,6 +98,7 @@ public static class Components
 
                     foreach (var node in set)
                     {
+                        Work.Step();
                         places[node] = int.MaxValue;
                     }
 

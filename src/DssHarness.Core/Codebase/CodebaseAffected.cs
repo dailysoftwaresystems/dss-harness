@@ -65,11 +65,17 @@ public sealed class CodebaseAffected
     /// <summary>The doubts that reach each test of their projects.</summary>
     private readonly Lazy<IReadOnlyDictionary<string, IReadOnlyList<GraphAffectedDoubt>>> _doubtsOf;
 
+    /// <summary>The records given that were made by another build of the graph: kept as none, and said of each change they told (<see cref="Unheld"/>).</summary>
+    private readonly IReadOnlyList<GraphBefore> _theirs;
+
     private CodebaseAffected(CodebaseGraphQueries queries, IReadOnlyList<GraphAffecting> changes, IReadOnlyList<GraphBefore> before)
     {
         _queries = queries;
         Changes = changes;
-        _places = new CodebaseAffectedPlaces(queries, before);
+
+        // A record of another build is kept as none: its places may name what this build never made.
+        _theirs = [.. before.Where(one => !one.OfThisBuild())];
+        _places = new CodebaseAffectedPlaces(queries, [.. before.Where(one => one.OfThisBuild())]);
         _walk = new CodebaseAffectedWalk(_places, [.. changes.Select(_places.Began)]);
 
         for (var order = 0; order < changes.Count; order++)
@@ -145,7 +151,10 @@ public sealed class CodebaseAffected
     /// <param name="changes">The changes; none is no change.</param>
     /// <param name="before">
     /// What they changed was before (<see cref="Before"/>): one for all of them, or one for each time some were made. Each
-    /// change is one of these, what it adds among them, or is in doubt.
+    /// change is one of these, what it adds among them, or is in doubt. One made by another build of the graph
+    /// (<see cref="GraphBefore.OfThisBuild"/>) is kept as none: each change it told is `unheld`, saying which build told
+    /// it, so more tests run and never fewer. A step one keeps from a place the view still holds to a place it does not
+    /// hold, which no change names, is a doubt said, never dropped; from a declaration the batch took out, it is held.
     /// </param>
     public static CodebaseAffected Of(CodebaseGraphQueries queries, IReadOnlyList<GraphAffecting> changes, IReadOnlyList<GraphBefore> before)
     {
@@ -213,7 +222,7 @@ public sealed class CodebaseAffected
             }
         }
 
-        return new GraphBefore([.. changes.Distinct().Select(Was)], steps, doubts);
+        return new GraphBefore([.. changes.Distinct().Select(Was)], steps, doubts) { Revision = CodeGraphLinker.Revision, Extractors = GraphBefore.ThisBuild };
 
         GraphWas Was(GraphAffecting change)
         {
@@ -370,7 +379,9 @@ public sealed class CodebaseAffected
     /// <summary>
     /// Each doubt the changes meet, one of a kind for a file or a declaration, of all its projects: those of the changes
     /// themselves and then those of what they reach, as it is and as it was before. One met both ways is met by the changes
-    /// themselves, and by each that reaches it.
+    /// themselves, and by each that reaches it. A step a record keeps from a place the view still holds to a place it does
+    /// not hold is one too (<see cref="Lost"/>), where it is a loss to tell of (<see cref="Unknown"/>); from a declaration or
+    /// a file the batch took out it is held, the record's own.
     /// </summary>
     private List<DoubtMet> Met()
     {
@@ -379,7 +390,8 @@ public sealed class CodebaseAffected
                 .Select(doubt => new DoubtMet(doubt, [order], null)));
 
         var reached = _walk.Reached
-            .SelectMany(place => MetAt(place).Concat(_places.DoubtsBefore(place).Select(Held)).Select(doubt => new DoubtMet(doubt, [], place)));
+            .SelectMany(place => MetAt(place).Concat(_places.DoubtsBefore(place).Select(Held)).Concat(LostBefore(place))
+                .Select(doubt => new DoubtMet(doubt, [], place)));
 
         return [.. itself.Concat(reached)
             .GroupBy(met => (met.Doubt.Kind, met.Doubt.Path, met.Doubt.Id))
@@ -387,6 +399,22 @@ public sealed class CodebaseAffected
                 alike.First().Doubt with { Projects = Together([.. alike.Select(met => met.Doubt.Projects)]) },
                 [.. alike.SelectMany(met => met.Changes).Distinct()],
                 alike.Select(met => met.Place).FirstOrDefault(place => place is not null)))];
+
+        // Each step a record keeps from a place the view still holds to a place it does not hold, where it is a loss to tell of.
+        IEnumerable<GraphAffectedDoubt> LostBefore(string place)
+        {
+            var node = _places.NodeOf(place);
+
+            // What the batch took out is held: the steps kept from a declaration or a file the view holds no more are the
+            // record's own, and where they lead is that of the change that names them to tell.
+            if (node is not null && _queries.KindOfNode(node) is null)
+            {
+                return [];
+            }
+
+            var change = Changes.FirstOrDefault(one => one.Id == node && node is not null);
+            return _places.LostBefore(place).Where(Unknown).Select(step => Lost(change?.Path ?? FileOf(place), node, step));
+        }
 
         // One that names no project is of every test, whatever one alike with it names.
         static IReadOnlyList<string> Together(IReadOnlyList<IReadOnlyList<string>> projects)
@@ -399,24 +427,60 @@ public sealed class CodebaseAffected
 
     /// <summary>
     /// The doubt of <paramref name="change"/> where nothing says what reached what it changed before it, or neither this
-    /// view nor the one before it holds that, as none does of a file the graph is told to leave out.
+    /// view nor the one before it holds that, as none does of a file the graph is told to leave out; and where only a
+    /// record of another build of the graph said it (<see cref="GraphBefore.OfThisBuild"/>), which says which.
     /// </summary>
     private IEnumerable<GraphAffectedDoubt> Unheld(GraphAffecting change)
     {
         var was = _places.Was(change).ToList();
         var held = IsHeld(_queries, change);
 
-        if (was.Count == 0 || (!held && !was.Exists(one => one.Held)))
+        if (was.Count > 0 && (held || was.Exists(one => one.Held)))
         {
-            yield return new GraphAffectedDoubt(
-                GraphAffectedDoubts.Unheld,
-                change.Path,
-                (held ? string.Empty : change.Id is null ? "the graph holds no such file, and " : "the graph holds no such declaration, and ") + "what reached it before is not known")
-            {
-                Id = change.Id,
-                Projects = _queries.Affecting.ProjectsOf(change.Path),
-            };
+            yield break;
         }
+
+        var theirs = _theirs.Where(one => one.Changes.Any(seen => seen.Change == change)).ToList();
+        var why = theirs.Count == 0 ? "what reached it before is not known"
+            : $"what reached it before was told by a record of another build of the graph ({string.Join("; ", theirs.Select(Another))}) and is not known here";
+
+        yield return new GraphAffectedDoubt(
+            GraphAffectedDoubts.Unheld,
+            change.Path,
+            (held ? string.Empty : change.Id is null ? "the graph holds no such file, and " : "the graph holds no such declaration, and ") + why)
+        {
+            Id = change.Id,
+            Projects = _queries.Affecting.ProjectsOf(change.Path),
+        };
+
+        static string Another(GraphBefore one)
+            => one.Revision == 0 && one.Extractors.Count == 0 ? "a record that names no build"
+                : $"linker's revision {one.Revision.ToString(CultureInfo.InvariantCulture)}, extractors {string.Join(", ", one.Extractors)}";
+    }
+
+    /// <summary>
+    /// Whether a step a record keeps from a place the view holds to a place it does not hold is a loss to tell of
+    /// (<see cref="Lost"/>): not one to a place a change of the batch names, which is that change's to tell - a batch
+    /// lists each declaration it took out as a change of its own.
+    /// </summary>
+    private bool Unknown(GraphStep step) => !Changes.Any(other => other.Id == CodebaseAffectedPlaces.Parsed(step.To).Of);
+
+    /// <summary>
+    /// The doubt that a step a record keeps from what is at <paramref name="path"/> (<paramref name="id"/>) led to
+    /// <paramref name="step"/>'s place, which this view does not hold: what reached it by that step is not known.
+    /// </summary>
+    private GraphAffectedDoubt Lost(string path, string? id, GraphStep step)
+        => new(GraphAffectedDoubts.Unheld, path, $"before, a step from it led to '{step.To}', and this view holds no such place, so what reached it by that step is not known")
+        {
+            Id = id,
+            Projects = _queries.Affecting.ProjectsOf(path),
+        };
+
+    /// <summary>The file the place <paramref name="place"/> is of: a declaration's, a file's, or what else it is named by, which names no project.</summary>
+    private string FileOf(string place)
+    {
+        var of = CodebaseAffectedPlaces.Parsed(place).Of;
+        return CodeGraphIds.PathOf(of) is { } path ? path : _queries.PartsOf(of) is [{ } first, ..] ? first.Path : of;
     }
 
     /// <summary>The doubt at <paramref name="place"/>, where the graph does not hold all that leads on from there; none where it does.</summary>
@@ -582,12 +646,26 @@ public sealed record GraphAffecting(string Path)
 /// <summary>
 /// What changes made together changed was before them, as far as it is so no more (<see cref="CodebaseAffected.Before"/>):
 /// kept with the changes, since no later view can say it. Each place is named as a walk names it
-/// (<see cref="CodebaseAffectedPlaces"/>), and kept once for all the changes.
+/// (<see cref="CodebaseAffectedPlaces"/>), and kept once for all the changes. It names the build of the graph that made
+/// it (<see cref="Revision"/>, <see cref="Extractors"/>): one of another build is kept as none (<see cref="OfThisBuild"/>).
 /// </summary>
 /// <param name="Changes">What each change changed was, once each.</param>
 /// <param name="Steps">The steps a place had and has no more, by the place.</param>
 /// <param name="Doubts">The doubt there was at a place and is no more, by the place.</param>
-public sealed record GraphBefore(IReadOnlyList<GraphWas> Changes, IReadOnlyDictionary<string, IReadOnlyList<GraphStep>> Steps, IReadOnlyDictionary<string, GraphAffectedDoubt> Doubts);
+public sealed record GraphBefore(IReadOnlyList<GraphWas> Changes, IReadOnlyDictionary<string, IReadOnlyList<GraphStep>> Steps, IReadOnlyDictionary<string, GraphAffectedDoubt> Doubts)
+{
+    /// <summary>The linker's revision (<see cref="CodeGraphLinker.Revision"/>) the record was made with; 0 where it names none.</summary>
+    public int Revision { get; init; }
+
+    /// <summary>Each extractor the record was made with, its language and its version; none where it names none.</summary>
+    public IReadOnlyList<string> Extractors { get; init; } = [];
+
+    /// <summary>The extractors of this build, each its language and its version, in order of the languages.</summary>
+    internal static IReadOnlyList<string> ThisBuild { get; } = [.. CodeGraphExtractors.OfThisBuild.All.Select(extractor => $"{extractor.Language} {extractor.Version.ToString(CultureInfo.InvariantCulture)}").Order(StringComparer.Ordinal)];
+
+    /// <summary>Whether the record was made by this build of the graph: its linker's revision and its extractors.</summary>
+    internal bool OfThisBuild() => Revision == CodeGraphLinker.Revision && Extractors.SequenceEqual(ThisBuild);
+}
 
 /// <summary>What one change changed was before it.</summary>
 /// <param name="Change">The change.</param>

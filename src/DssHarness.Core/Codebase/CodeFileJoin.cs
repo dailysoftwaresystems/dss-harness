@@ -91,7 +91,15 @@ internal sealed class CodeFileJoin
 
     /// <summary>The files' join of <paramref name="files"/>, a tree's.</summary>
     /// <param name="files">Every file of the graph, once each, whatever became of it: one with no extract is a file others read.</param>
-    public static CodeFilesJoined Of(IReadOnlyList<CodeGraphFile> files)
+    public static CodeFilesJoined Of(IReadOnlyList<CodeGraphFile> files) => Join(files).Joined;
+
+    /// <summary>
+    /// The join of <paramref name="files"/>, kept: what it joined (<see cref="Joined"/>), and able to read the strings of
+    /// one file more against the tree as it was joined (<see cref="ReadsOf"/>), so a tree is joined once however many ask
+    /// of it after.
+    /// </summary>
+    /// <param name="files">Every file of the graph, once each, whatever became of it.</param>
+    internal static CodeFileJoin Join(IReadOnlyList<CodeGraphFile> files)
     {
         ArgumentNullException.ThrowIfNull(files);
 
@@ -106,11 +114,26 @@ internal sealed class CodeFileJoin
         join.Include();
         join.Index();
         join.Read();
-
-        return new CodeFilesJoined(
+        join.Joined = new CodeFilesJoined(
             join._edges,
             join._sets,
             join._names.ToDictionary(names => names.Key, names => new CodeFileNames([.. names.Value.Copied], [.. names.Value.Embedded]), StringComparer.Ordinal));
+
+        return join;
+    }
+
+    /// <summary>What the join joined: the edges, the sets and the names of its files.</summary>
+    internal CodeFilesJoined Joined { get; private set; } = null!;
+
+    /// <summary>
+    /// What <paramref name="file"/>'s code reads, against the tree as it was joined: an edge for each place each string
+    /// and each path names something the tree holds - for a file the tree keeps out of its links, asked of after the join.
+    /// </summary>
+    /// <param name="file">A file of the tree, with the strings and paths its code keeps.</param>
+    internal IReadOnlyList<CodeEdge> ReadsOf(CodeGraphFile file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        return [.. Reading(file)];
     }
 
     /// <summary>Keeps the last name of <paramref name="path"/>, where a file or a copy of one is seen, and every directory above it.</summary>
@@ -381,46 +404,60 @@ internal sealed class CodeFileJoin
     }
 
     /// <summary>What each file's code reads: an edge for each place each string and each path names something the tree holds.</summary>
-    private void Read()
+    private void Read() => _edges.AddRange(_files.SelectMany(Reading));
+
+    /// <summary>What <paramref name="file"/>'s code reads: an edge for each place each string and each path names something the tree holds.</summary>
+    private IEnumerable<CodeEdge> Reading(CodeGraphFile file)
     {
-        foreach (var file in _files)
+        Work.Step();
+
+        if (file.Extract is not { } extract)
+        {
+            yield break;
+        }
+
+        var reader = ReaderOf(CodeGraphIds.DirectoryOf(file.Path));
+        var itself = CodeGraphIds.FileId(file.Path);
+
+        foreach (var literal in extract.Literals ?? [])
         {
             Work.Step();
-            if (file.Extract is not { } extract)
-            {
-                continue;
-            }
+            // A part of a path the code makes names nothing of its own; what a file is embedded by is made of no path's names.
+            var named = literal.Places.Any(place => !place.Joined) ? Written(reader, literal.Value) : Found.Nothing;
+            var embedded = EmbeddedAs(literal.Value);
 
-            var reader = ReaderOf(CodeGraphIds.DirectoryOf(file.Path));
-            var itself = CodeGraphIds.FileId(file.Path);
-
-            foreach (var literal in extract.Literals ?? [])
+            foreach (var place in named.Ids.Count + embedded.Ids.Count > 0 ? literal.Places : [])
             {
                 Work.Step();
-                // A part of a path the code makes names nothing of its own; what a file is embedded by is made of no path's names.
-                var named = literal.Places.Any(place => !place.Joined) ? Written(reader, literal.Value) : Found.Nothing;
-                var embedded = EmbeddedAs(literal.Value);
+                var from = place.Node?.Whole() ?? itself;
+                var line = place.Line;
 
-                foreach (var place in named.Ids.Count + embedded.Ids.Count > 0 ? literal.Places : [])
+                foreach (var edge in Edges(from, place.Joined ? Found.Nothing : named, line))
                 {
-                    Work.Step();
-                    var from = place.Node?.Whole() ?? itself;
-                    Reads(from, place.Joined ? Found.Nothing : named, place.Line);
-                    Reads(from, embedded, place.Line);
+                    yield return edge;
+                }
+
+                foreach (var edge in Edges(from, embedded, line))
+                {
+                    yield return edge;
                 }
             }
+        }
 
-            foreach (var path in extract.Paths ?? [])
+        foreach (var path in extract.Paths ?? [])
+        {
+            Work.Step();
+
+            foreach (var edge in Edges(path.Node?.Whole() ?? itself, Meant(reader, path.Names, path.Beside, directory: true, path.Within), path.Line))
             {
-                Work.Step();
-                Reads(path.Node?.Whole() ?? itself, Meant(reader, path.Names, path.Beside, directory: true, path.Within), path.Line);
+                yield return edge;
             }
         }
     }
 
     /// <summary>An edge from <paramref name="from"/> on <paramref name="line"/> to each thing <paramref name="found"/> holds.</summary>
-    private void Reads(string from, Found found, int line)
-        => _edges.AddRange(found.Ids.Select(id => new CodeEdge(from, id, CodeEdgeKinds.Reads, line, found.Confidence)));
+    private static IEnumerable<CodeEdge> Edges(string from, Found found, int line)
+        => found.Ids.Select(id => new CodeEdge(from, id, CodeEdgeKinds.Reads, line, found.Confidence));
 
     /// <summary>
     /// What the string <paramref name="value"/> names for <paramref name="reader"/>: told first by its last name, which

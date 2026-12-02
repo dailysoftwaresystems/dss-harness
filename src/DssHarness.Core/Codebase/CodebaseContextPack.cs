@@ -265,7 +265,8 @@ public static partial class CodebaseContextPack
     /// reaches by its kind, so a hub's many neighbours are ranked down by how many they are and never cut. Ties go to the
     /// earlier source, then the fewer steps, then the id. A place <paramref name="goesThrough"/> refuses is not gone
     /// through at all. It keeps what it has reached and never reaches it again: linear in the steps it follows, its cycles
-    /// among them, with no count of hops. Each place it settles names the step and the place its best path reached it by,
+    /// among them, with no count of hops - a place settled and a step followed each a counted step. Each place it settles
+    /// names the step and the place its best path reached it by,
     /// settled before it, as its score never rises along a path. A place is a node of the graph, or - where what a walk
     /// goes on by depends on how it came - a node and that (<see cref="CodebaseAffected"/>).
     /// </summary>
@@ -303,6 +304,7 @@ public static partial class CodebaseContextPack
                 continue;
             }
 
+            Work.Step();
             yield return reach;
 
             var onward = steps(reach.Id);
@@ -310,6 +312,8 @@ public static partial class CodebaseContextPack
 
             foreach (var step in onward)
             {
+                Work.Step();
+
                 if (settled.Contains(step.To) || !goesThrough(step.To))
                 {
                     continue;

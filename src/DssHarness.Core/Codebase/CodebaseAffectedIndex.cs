@@ -483,21 +483,26 @@ internal sealed class CodebaseAffectedIndex
 
     /// <summary>
     /// What the generated files a view keeps out of its links read: their strings and the paths their code makes, joined
-    /// to every file of the tree as those of the files it links are.
+    /// to the tree as those of the files it links are. Where the view keeps the join its link made
+    /// (<see cref="CodebaseGraphQueries.Join"/>), they are read against that, and the tree is not joined again; where it
+    /// does not, a view read back from the store, the tree is joined once for them.
     /// </summary>
     private sealed class GeneratedReads
     {
-        private readonly CodeFilesJoined _joined;
         private readonly CodeFileSets _sets;
+        private readonly IReadOnlyDictionary<string, CodeFileNames> _names;
         private readonly ILookup<string, string> _readers;
 
         public GeneratedReads(CodebaseGraphQueries queries)
         {
-            _joined = queries.Files.Keys.Any(queries.IsKeptOut)
-                ? CodeFileJoin.Of([.. queries.Files.Select(file => new CodeGraphFile(file.Key, file.Value.Language, Read(file.Key)))])
-                : new CodeFilesJoined([], new Dictionary<string, CodeFileSet>(), new Dictionary<string, CodeFileNames>());
-            _sets = new CodeFileSets(_joined.Sets.Values);
-            _readers = _joined.Edges
+            List<string> kept = [.. queries.Files.Keys.Where(queries.IsKeptOut).Order(StringComparer.Ordinal)];
+            var joined = kept.Count == 0 ? null
+                : queries.Join is { } join ? new CodeFilesJoined([.. kept.Select(path => new CodeGraphFile(path, queries.Files[path].Language, Read(path))).SelectMany(join.ReadsOf)], join.Joined.Sets, join.Joined.Names)
+                : CodeFileJoin.Of([.. queries.Files.Select(file => new CodeGraphFile(file.Key, file.Value.Language, Read(file.Key)))]);
+
+            _sets = joined is null ? new CodeFileSets([]) : new CodeFileSets(joined.Sets.Values);
+            _names = joined?.Names ?? new Dictionary<string, CodeFileNames>(StringComparer.Ordinal);
+            _readers = (joined?.Edges ?? [])
                 .Where(edge => edge.Kind == CodeEdgeKinds.Reads)
                 .Select(edge => (edge.To, Path: CodeGraphIds.PathOf(edge.From)!))
                 .Distinct()
@@ -515,7 +520,7 @@ internal sealed class CodebaseAffectedIndex
         }
 
         public IEnumerable<string> Of(string path)
-            => _sets.Holding(path, _joined.Names.GetValueOrDefault(path)).Prepend(CodeGraphIds.FileId(path)).Where(_readers.Contains);
+            => _sets.Holding(path, _names.GetValueOrDefault(path)).Prepend(CodeGraphIds.FileId(path)).Where(_readers.Contains);
 
         public IEnumerable<string> Reading(string id) => _readers[id].Order(StringComparer.Ordinal);
     }

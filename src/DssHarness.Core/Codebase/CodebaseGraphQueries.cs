@@ -892,6 +892,13 @@ public sealed class CodebaseGraphQueries
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>
     internal bool IsKeptOut(string path) => _read.Files.TryGetValue(path, out var entry) && string.Equals(entry.State, CodeFileStates.Generated, StringComparison.Ordinal);
 
+    /// <summary>
+    /// The join of the tree's files its link made, where the view is of a tree linked in this run
+    /// (<see cref="CodebaseGraphRead.Join"/>): what a kept-out file reads is read against it, the tree not joined again;
+    /// <see langword="null"/> for a view read back from the store, which is joined then (<see cref="CodebaseAffectedIndex"/>).
+    /// </summary>
+    internal CodeFileJoin? Join => _read.Join;
+
     /// <summary>Whether the declaration <paramref name="id"/> names is a test, or a test type, by the types it is built on (<see cref="CodeGraphLinker.TestsByType"/>).</summary>
     /// <param name="id">A declaration's id, the view's.</param>
     internal bool IsTestByType(string id) => _testsByType.Contains(id);

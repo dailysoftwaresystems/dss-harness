@@ -7423,7 +7423,11 @@ it declares - a namespace left out, which other files declare too - and of each 
 generated code read one by, the steps it had and has no more; and, there and at every type built on one of them, whose
 bases say how it may be found, the doubt it was and is no more, or is of other projects now. Each is kept once for all
 the changes and what still holds is not, so it is as small as what they took away, and one thing taken out leads through
-another, taken out with it or after it, to what is left. A change that none of them is of, an added one among them, is
+another, taken out with it or after it, to what is left. The record names the build of the graph that made it - the
+linker's revision and the extractors' versions (`GraphBefore.Revision`, `Extractors`): one of another build is kept as
+none, each change it told `unheld`, saying which build told it; and a step one keeps from a place the view still holds to a
+place it does not hold, which no change of the batch names, is a doubt said too, never dropped - from a declaration the
+batch took out it is held, the record's own. A change that none of them is of, an added one among them, is
 in doubt, so a caller that asks for none misses no test. It answers each test a change reaches, once for each type that
 runs it, with the changes that reach it and the best path from one (`Tests`, `ChangesOf`, `PathOf`); each change that
 reaches no test and meets no doubt, with everything it did reach (`Untested`, `ReachedBy`); each doubt, with why, and
@@ -7481,9 +7485,12 @@ too is no doubt, or almost every change would be one.
 
 Each place is gone through once, and what the walk asks of a view besides its edges (`CodebaseAffectedIndex`) is made
 once a view, in one pass: the types a test is run by and the tests a type runs through groups of types that lead to one
-another, a chain with none of those asked for passed over once for all that ask. Which changes reach a test is asked of
-all at once, when first asked, in one pass over the strongly connected sets of the places reached, with a bit a change
-for each set still to come and one list for every test the same changes reach. Rejected: a doubt wherever a file has a
+another, a chain with none of those asked for passed over once for all that ask. What the generated files a view keeps
+out of its links read is read against the join its link made, where the view keeps it (`CodebaseGraphQueries.Join`), so
+the tree is joined once; a view read back from the store, which keeps no join, joins the tree once for them. Which changes reach a test is asked of
+all at once, when first asked, in one pass over the strongly connected sets of the places reached, each set keeping the
+reaches that reached it and taking its own once - the orders of its sources, one object for one content, let go once no
+set still to be asked holds it and no place lists it - and one list for every test the same changes reach. Rejected: a doubt wherever a file has a
 `dynamic` mark, which every file of any size has; every test where a change reaches none, which hides a change no test
 covers - it is said instead, with what it reaches; all that led from what a change changed, kept with it, which grows
 with what is built on that and not with what the change took away; a change with no before as one that took nothing
@@ -7600,7 +7607,7 @@ gave stand once in the file as the step left it, else by the first and the last 
 the lines it names, else counted unplaced with a deletion, which writes no lines, and a whole file's write (`Write`,
 `create_file`) by every line, counted unplaced where its file does not read as the step left it; text is found line by line, each line's trailing blanks aside, as a client may strip
 them where it writes - each matched to the declarations whose own lines it meets (`CodeOwnLines`, the one owner of them, so a member's
-lines are never its type's), as the view at the step's end holds them. The coordinator names in each reason step's
+lines are never its type's; what is inside what is read once for the file, by the one rule a change is told by, `CodebaseGraphChanges.OwnLines`, never the file's declarations each), as the view at the step's end holds them. The coordinator names in each reason step's
 `FlowStepRun.WorkedFrom` the instances whose sets seed its pack: the step it goes on with (`resume`), each step it
 depends on directly - its own `dependsOn` and `on` and each enclosing group's, a group by each reason step in it -
 then its own earlier visits of the same work item (`FlowInstanceId.SameStep`: the same id but for the visits and

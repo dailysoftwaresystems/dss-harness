@@ -747,7 +747,124 @@ public sealed class CodebaseAffectedTests
         Assert.Empty(both.Untested);
         Assert.Equal(["csharp:Asking.Size() taken out", "ShapeTests.Sizes tests csharp:Asking.Size()"], AffectedTree.Said(both.PathOf(test)));
         Assert.Equal([sizes, asks], inTurn.ChangesOf(Assert.Single(inTurn.Tests)));
+
+        // The steps kept from the two taken out are the record's own: where they lead - to the type that went with the
+        // member, to the test - is that of the changes to tell, no doubt of it.
         Assert.Empty(inTurn.Doubts);
+    }
+
+    /// <summary>
+    /// A record of what the changes were before, made by another build of the graph - another linker's revision, other
+    /// extractors, or none named - is kept as none: each change it told is `unheld`, saying which build told it, so more
+    /// tests run and never fewer; one of this build is told from as it is. And a step a record keeps from a place the view
+    /// still holds to a place it does not hold, which no change names, is a doubt said, never dropped in silence; from a
+    /// declaration the batch took out, it is held.
+    /// </summary>
+    [Fact]
+    public void ARecordOfAnotherBuild_IsKeptAsNone_AndAKeptStepFromAHeldPlaceToOneTheViewDoesNotHold_IsADoubtSaid()
+    {
+        const string Shapes = "src/Shapes.cs";
+        var before = AffectedTree.Of(
+            (Shapes, """
+                public abstract class Shape { public virtual int Area() => 0; }
+                public class Round : Shape { public override int Area() => 3; }
+                public static class Sizing { public static int Size() => 1; }
+                """),
+            ("src/Asking.cs", "public static class Asking { public static int Ask(Shape shape) => shape.Area(); public static int Size() => Sizing.Size(); }\n"),
+            ("tests/ShapeTests.cs", "public class ShapeTests { [Fact] public void Asks() { Asking.Ask(null!); } [Fact] public void Sizes() { Asking.Size(); } [Fact] public void Other() { } }\n"));
+        var plain = before.With((Shapes, "public abstract class Shape { public virtual int Area() => 0; }\npublic class Round : Shape { }\npublic static class Sizing { public static int Size() => 1; }\n"));
+        var round = new GraphAffecting(Shapes) { Id = "csharp:Round.Area()" };
+        var was = before.Before(plain, round);
+
+        // Of this build: told from, with no doubt.
+        Assert.Equal((CodeGraphLinker.Revision, GraphBefore.ThisBuild), (was.Revision, was.Extractors));
+        Assert.Empty(CodebaseAffected.Of(plain.Queries, [round], [was]).Doubts);
+
+        // Another linker's revision, other extractors, no build named: kept as none, and said.
+        const string Told = "the graph holds no such declaration, and what reached it before was told by a record of another build of the graph (";
+        GraphBefore[] others =
+        [
+            was with { Revision = CodeGraphLinker.Revision + 1 },
+            was with { Extractors = ["csharp 1"] },
+            was with { Revision = 0, Extractors = [] },
+        ];
+
+        Assert.Equal(
+            [
+                Told + $"linker's revision {CodeGraphLinker.Revision + 1}, extractors {string.Join(", ", GraphBefore.ThisBuild)}) and is not known here",
+                Told + $"linker's revision {CodeGraphLinker.Revision}, extractors csharp 1) and is not known here",
+                Told + "a record that names no build) and is not known here",
+            ],
+            others.Select(other => Assert.Single(CodebaseAffected.Of(plain.Queries, [round], [other]).Doubts).Why));
+
+        // A caller of a declaration the view still holds is gone, and no change names it: the declaration's kept step to
+        // it is a doubt said. The caller itself, taken out as the change, is held: its kept steps are its record's own.
+        const string Calls = "src/Calls.cs";
+        var withCallers = AffectedTree.Of(
+            (Calls, "public class A { public void M() { } }\npublic class B { public void Call() { new A().M(); } }\npublic class C { public void Call() { new B().Call(); } }\n"),
+            ("tests/CallTests.cs", "public class CallTests { [Fact] public void Runs() { new C().Call(); } }\n"));
+        var withoutCallers = withCallers.With((Calls, "public class A { public void M() { } }\n"));
+        var m = new GraphAffecting(Calls) { Id = "csharp:A.M()" };
+        var lost = Assert.Single(CodebaseAffected.Of(withoutCallers.Queries, [m], [withCallers.Before(withoutCallers, m)]).Doubts);
+
+        Assert.Equal((GraphAffectedDoubts.Unheld, Calls, m.Id), (lost.Kind, lost.Path, lost.Id));
+        Assert.Equal("before, a step from it led to 'declaration csharp:B.Call()', and this view holds no such place, so what reached it by that step is not known", lost.Why);
+
+        var b = new GraphAffecting(Calls) { Id = "csharp:B.Call()" };
+        Assert.Empty(CodebaseAffected.Of(withoutCallers.Queries, [b], [withCallers.Before(withoutCallers, b)]).Doubts);
+    }
+
+    /// <summary>
+    /// What the generated files a view keeps out of its links read is read against the join its link made, where the view
+    /// keeps it: the first asking costs the kept-out files alone, the same for a tree of five hundred files as for one of
+    /// fifty (each step counted, by <c>Work.Counted</c>) - never the tree joined again. A view read back from the
+    /// store, which keeps no join, joins the tree once for them, and answers the same.
+    /// </summary>
+    [Fact]
+    public void WhatGeneratedCodeReads_IsReadAgainstTheLinksOwnJoin_NeverTheTreeJoinedAgain()
+    {
+        const string Blob = "0000000000000000000000000000000000000000";
+        const string Generated = "src/Generated.cs";
+
+        static CodebaseAffectedIndex View(int many, bool kept)
+        {
+            List<CodeGraphFile> files =
+            [
+                .. Enumerable.Range(0, many).Select(at => new CodeGraphFile($"src/F{at}.cs", "csharp", new FileExtract([]))),
+                new(Generated, "csharp", new FileExtract([]) { Literals = [new ExtractLiteral("docs/a.md", [new ExtractLiteralPlace(1)])] }),
+                new("docs/a.md", "markdown", new FileExtract([])),
+            ];
+            var linked = CodeGraphLinker.Link(files);
+            var handles = CodeGraphIds.Handles(linked.Symbols.Select(symbol => symbol.Id));
+            var symbols = new CodeGraphSymbolsFile(
+                CodeGraphManifest.CurrentSchema,
+                Blob,
+                CodeGraphLinker.Revision,
+                [.. linked.Symbols.Select(symbol => new CodeGraphSymbolEntry(symbol.Id, handles[symbol.Id], symbol.Kind, symbol.Paths) { Names = symbol.Names, Set = symbol.Set })],
+                linked.Edges,
+                linked.External)
+            {
+                Signs = linked.Signs,
+            };
+            var entries = files.ToDictionary(
+                file => file.Path,
+                file => new CodeGraphFileEntry(Blob, file.Path == Generated ? CodeFileStates.Generated : CodeFileStates.Parsed, 1) { Language = file.Language, Lines = 1, Extract = CodeGraphIds.ExtractName(Blob, file.Path, file.Language!, 1) },
+                StringComparer.Ordinal);
+            var read = new CodebaseGraphRead("base", "tree", null, entries, null, files.ToDictionary(file => file.Path, file => file.Extract!, StringComparer.Ordinal), () => symbols, (_, _) => null, kept ? linked.Join : null);
+
+            return new CodebaseGraphQueries(read).Affecting;
+        }
+
+        var small = View(50, kept: true);
+        var large = View(500, kept: true);
+        var steps = new[] { small, large }.Select(view => DssHarness.Core.Work.Counted(() => view.ReadInGenerated("docs/a.md").ToList())).ToArray();
+
+        Assert.Equal([CodeGraphIds.FileId("docs/a.md")], small.ReadInGenerated("docs/a.md"));
+        Assert.Equal([CodeGraphIds.FileId("docs/a.md")], large.ReadInGenerated("docs/a.md"));
+        Assert.Equal(steps[0], steps[1]);
+
+        // A view read back from the store keeps no join: the tree is joined once for the generated files, and answers the same.
+        Assert.Equal([CodeGraphIds.FileId("docs/a.md")], View(50, kept: false).ReadInGenerated("docs/a.md"));
     }
 
     /// <summary>
@@ -1032,42 +1149,52 @@ public sealed class CodebaseAffectedTests
     /// <summary>
     /// A chain of calls, a chain of types and a ring of both of any length are walked to their end on no thread's stack,
     /// each place once: twenty thousand calls deep, a test is reached, and so is one a base twenty thousand types up
-    /// declares, by its changes told of it.
+    /// declares, by its changes told of it. The work is linear in the length - each node the sets' pass meets, way it
+    /// follows and node of a set it closes, each place the walk settles and step it follows, each set, place and source of
+    /// the reach a counted step (<see cref="LinearWork.Holds"/>), never a clock.
     /// </summary>
     [Fact]
     public void AChainAndARing_OfAnyLength_AreWalkedToTheirEnd()
     {
-        const int Deep = 20_000;
-        var calls = new StringBuilder("public static class Calls\n{\n");
-        var types = new StringBuilder("public class T0 { public T0() { } [Fact] public void Runs() { } }\n");
-
-        for (var at = 0; at < Deep; at++)
+        static (CodebaseAffected Called, GraphAffecting[] Changes, CodebaseAffected Run) Walked(int deep)
         {
-            calls.Append(CultureInfo.InvariantCulture, $"    public static void C{at}() {{ C{(at + 1) % Deep}(); }}\n");
-            types.Append(CultureInfo.InvariantCulture, $"public class T{at + 1} : T{at} {{ }}\n");
+            var calls = new StringBuilder("public static class Calls\n{\n");
+            var types = new StringBuilder("public class T0 { public T0() { } [Fact] public void Runs() { } }\n");
+
+            for (var at = 0; at < deep; at++)
+            {
+                calls.Append(CultureInfo.InvariantCulture, $"    public static void C{at}() {{ C{(at + 1) % deep}(); }}\n");
+                types.Append(CultureInfo.InvariantCulture, $"public class T{at + 1} : T{at} {{ }}\n");
+            }
+
+            var tree = AffectedTree.Of(
+                ("src/Calls.cs", calls.Append("}\n").ToString()),
+                ("tests/Types.cs", types.ToString()),
+                ("tests/CallTests.cs", $"public class CallTests {{ [Fact] public void Reaches() {{ Calls.C{deep / 2}(); }} }}\n"));
+
+            var changes = Enumerable.Range(0, 100).Select(at => new GraphAffecting("src/Calls.cs") { Id = $"csharp:Calls.C{at}()" }).ToArray();
+            return (tree.Affected(changes), changes, tree.Affected("tests/Types.cs", "csharp:T0.Runs()"));
         }
 
-        var tree = AffectedTree.Of(
-            ("src/Calls.cs", calls.Append("}\n").ToString()),
-            ("tests/Types.cs", types.ToString()),
-            ("tests/CallTests.cs", $"public class CallTests {{ [Fact] public void Reaches() {{ Calls.C{Deep / 2}(); }} }}\n"));
+        LinearWork.Holds(deep => () => Walked(deep), 200, "a chain of calls and a ring of types walked to their end");
 
-        var changes = Enumerable.Range(0, 100).Select(at => new GraphAffecting("src/Calls.cs") { Id = $"csharp:Calls.C{at}()" }).ToArray();
-        var called = tree.Affected(changes);
+        const int Deep = 20_000;
+        var (called, changes, run) = Walked(Deep);
         var test = Assert.Single(called.Tests);
 
         Assert.Equal("csharp:CallTests.Reaches()", test.Id);
         Assert.Equal(changes, called.ChangesOf(test));
 
-        var run = tree.Affected("tests/Types.cs", "csharp:T0.Runs()");
         Assert.Equal(Deep + 1, run.Tests.Count);
         Assert.Contains($"csharp:T{Deep} runs csharp:T0.Runs()", AffectedTree.Named(run.Tests));
     }
 
     /// <summary>
     /// A hub that thousands of changes lead to, and thousands of tests are reached from, is gone through once: each test is
-    /// told with every change in work linear in the changes and the tests - each set, place and word of the reach and each
-    /// frame of the walk a counted step (<see cref="LinearWork.Holds"/>) - as those the same changes reach share one list of them.
+    /// told with every change in work linear in the changes and the tests - each set, place, arrival and source read of the
+    /// reach (gathered, sorted, kept once, hashed), each node, way and place the walk and the sets' pass go through a
+    /// counted step (<see cref="LinearWork.Holds"/>) - as those the same changes reach share one list of them. The reach is
+    /// the orders of its sources, never a bit a change as wide as all of them: <see cref="AReach_IsTheOrdersOfItsSources_NeverAnArrayAsWideAsTheBatch"/>.
     /// </summary>
     [Fact]
     public void AHub_ThousandsOfChangesAndOfTestsMeetAt_IsGoneThroughOnce()
@@ -1176,6 +1303,49 @@ public sealed class CodebaseAffectedTests
         Assert.Equal([a, b], byTheHub);
         Assert.Equal([a, b], byBoth);
         Assert.Same(byTheHub, byBoth);
+    }
+
+    /// <summary>
+    /// What a batch's reach costs in memory grows with its changes, never with their square: a change is one order in
+    /// the reach of a set, never a bit in an array as wide as the batch. Changes that reach no test are sources each -
+    /// they are asked of the first test that is asked - so of 1,024 of them and one tested, of 2,048 and of 4,096, the
+    /// first asking allocates under 200 bytes a change more than 1,024's (measured: 6 and 13; a bit a change adds 128 and
+    /// 384), its bytes a count, never a clock.
+    /// </summary>
+    [Fact]
+    public void AReach_IsTheOrdersOfItsSources_NeverAnArrayAsWideAsTheBatch()
+    {
+        static long Bytes(int wide)
+        {
+            var calls = new StringBuilder("public static class Calls\n{\n    public static void Tested() { }\n");
+            var changes = new List<GraphAffecting> { new("src/Calls.cs") { Id = "csharp:Calls.Tested()" } };
+
+            for (var at = 0; at < wide; at++)
+            {
+                calls.Append(CultureInfo.InvariantCulture, $"    public static void U{at}() {{ }}\n");
+                changes.Add(new GraphAffecting("src/Calls.cs") { Id = $"csharp:Calls.U{at}()" });
+            }
+
+            var tree = AffectedTree.Of(("src/Calls.cs", calls.Append("}\n").ToString()), ("tests/CallTests.cs", "public class CallTests { [Fact] public void One() { Calls.Tested(); } }\n"));
+            var affected = tree.Affected([.. changes]);
+            var test = Assert.Single(affected.Tests);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var reaching = affected.ChangesOf(test);
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.Equal(changes[0], Assert.Single(reaching));
+            return allocated;
+        }
+
+        const int Narrow = 1_024;
+        var narrow = Bytes(Narrow) / (double)Narrow;
+
+        foreach (var wide in new[] { 2 * Narrow, 4 * Narrow })
+        {
+            var grown = Bytes(wide) / (double)wide - narrow;
+
+            Assert.True(grown < 200, $"the first asking of {wide:N0} changes allocated {grown:F0} bytes a change more than {Narrow:N0}'s: more than 200");
+        }
     }
 
     /// <summary>An SDK project's text, with <paramref name="items"/> in one group.</summary>

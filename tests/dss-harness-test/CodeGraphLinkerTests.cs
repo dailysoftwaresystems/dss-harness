@@ -3804,6 +3804,49 @@ public sealed class CodeGraphLinkerTests
     }
 
     /// <summary>
+    /// A node standing for a suffix written onto others' (<see cref="ExtractNode.SuffixOf"/>) is read once, however many
+    /// candidates reach it: many suffix rules written onto one rule, itself written onto many of their own, match a name
+    /// in work linear in them - each node read and each prefix of it a counted step (<see cref="LinearWork.Holds"/>), never
+    /// each candidate's asking reading the one rule's prefixes again.
+    /// </summary>
+    [Fact]
+    public void ANodeWrittenOntoOthers_IsReadOnce_HoweverManyCandidatesReachIt()
+    {
+        static ExtractNode Rule(string id, string name) => new($"css:a.css#{id}", CodeNodeKinds.Member, name, name, 1, 1, name) { SubKind = CodeSubKinds.Rule };
+
+        static int Matched(int many)
+        {
+            var nodes = new List<ExtractNode>();
+
+            for (var at = 0; at < many; at++)
+            {
+                nodes.Add(Rule($"p{at}", ".a"));
+            }
+
+            nodes.Add(Rule("x", "&-s") with { SuffixOf = [.. Enumerable.Range(0, many).Select(at => QualifiedName.Of($"css:a.css#p{at}"))] });
+
+            for (var at = 0; at < many; at++)
+            {
+                nodes.Add(Rule($"c{at}", "&-s") with { SuffixOf = [QualifiedName.Of("css:a.css#x")] });
+            }
+
+            var page = new ExtractNode("html:p.html#body", CodeNodeKinds.Section, "body", "p.html#body", 1, 2, "body");
+            var linked = Link(
+                new CodeGraphFile("a.css", "css", Extract(nodes)),
+                new CodeGraphFile("p.html", "html", Extract([page]) with
+                {
+                    References = [new ExtractReference(page.Id, CodeEdgeKinds.Uses, ".a-s-s", 1) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Selector) }],
+                }));
+
+            return linked.Edges.Count(edge => edge.Kind == CodeEdgeKinds.Uses && edge.To.StartsWith("css:a.css#c", StringComparison.Ordinal));
+        }
+
+        LinearWork.Holds(many => () => Matched(many), 4, "a suffix written onto one rule that many candidates reach");
+
+        Assert.Equal(40, Matched(40));
+    }
+
+    /// <summary>
     /// A style sheet's selector is looked for through each of its file's imports in turn as one walk: a file a walk before
     /// reached - here the one hub every import forwards, and each file the hub forwards - is not walked again for the next
     /// import, so a sheet of many imports that share what they forward is linked in work that grows with the files - each

@@ -82,9 +82,11 @@ public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Fil
     /// <summary>
     /// The own lines of each of <paramref name="nodes"/>. A declaration is inside the one its file nests it in, else the
     /// type whose scope it is declared in, as what a Vue component's script declares is; a namespace, which is none of
-    /// them, holds none. All that is declared beside what stands for the file's top is inside that.
+    /// them, holds none. All that is declared beside what stands for the file's top is inside that. The one rule of what
+    /// is inside what - <see cref="Compared"/> tells a change by it, and the working set a step's read or write
+    /// (<c>CodebaseWorkingSet.Met</c>) - made once for the nodes given.
     /// </summary>
-    private static Func<ExtractNode, CodeOwnLines> OwnLines(List<ExtractNode> nodes)
+    internal static Func<ExtractNode, CodeOwnLines> OwnLines(List<ExtractNode> nodes)
     {
         var declared = nodes.Select(node => node.Id).ToHashSet();
         var types = nodes.Where(node => node.Kind == CodeNodeKinds.Type).ToLookup(node => node.Qualified, node => node.Id);

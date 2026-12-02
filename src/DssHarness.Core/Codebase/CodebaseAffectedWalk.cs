@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Codebase;
@@ -100,11 +101,12 @@ internal sealed class CodebaseAffectedWalk
 
     /// <summary>
     /// The sources that reach each of <paramref name="places"/>, in order, by the place. What reaches a set of places is
-    /// known before what those lead to is asked, so it takes one pass: each set keeps the arrays that reached it as they
-    /// are, and takes its own once, when it is asked - one array alone as it is, so a hub's thousand tests hold the one
-    /// array, and what the same sources reach shares one array and one list; more, their union, each walked by the words
-    /// it sets alone. No array is changed once made (<see cref="United"/>), so a list's key never changes, and a set that
-    /// thousands of sources each reach by one bit costs their number, never their number times their width.
+    /// known before what those lead to is asked, so it takes one pass: each set keeps the reaches that reached it and takes
+    /// its own once, when it is asked (<see cref="Reaches{TSource}"/>) - one alone as it is, so a hub's thousand tests hold
+    /// the one object, and one list - else their union, made once for the parts that reached it and once for its content,
+    /// which is one of them again where it equals it. A reach is the orders of its sources, not a bit a change: a hub of
+    /// a thousand changes costs their thousand in memory and in work, every source read a step, never their thousand times
+    /// their width; and a reach is let go once no set still to be asked holds it and no place lists it.
     /// </summary>
     /// <typeparam name="TSource">What a source is.</typeparam>
     /// <param name="places">Places; one that is not reached is left out.</param>
@@ -115,17 +117,16 @@ internal sealed class CodebaseAffectedWalk
         ArgumentNullException.ThrowIfNull(sources);
 
         var (sets, setOf) = _sets.Value;
-        var reached = new Dictionary<int, List<ulong[]>>();
-        var bits = new Dictionary<ulong[], int>(ReferenceEqualityComparer.Instance);
+        var reaches = new Reaches<TSource>(_sources.Count);
+        var reached = new Dictionary<int, List<Reach>>();
         var found = new Dictionary<string, IReadOnlyList<TSource>>(StringComparer.Ordinal);
-        var lists = new Dictionary<ulong[], IReadOnlyList<TSource>>(ReferenceEqualityComparer.Instance);
 
         for (var at = sets.Count - 1; at >= 0; at--)
         {
             Work.Step();
 
             // Nothing leads to a source, so it is alone in its set; every other set was led to, by all that leads to it.
-            var own = SourceOf(sets[at][0]) is { } order ? Alone(order, bits) : United(reached[at], bits);
+            var own = SourceOf(sets[at][0]) is { } order ? reaches.Alone(order) : reaches.Union(reached[at]);
             reached.Remove(at);
 
             foreach (var to in sets[at].SelectMany(Steps).Select(step => setOf[step.To]).Where(to => to != at).Distinct())
@@ -138,20 +139,17 @@ internal sealed class CodebaseAffectedWalk
                 }
 
                 by.Add(own);
+                reaches.Led(own);
             }
 
             foreach (var place in sets[at].Where(places.Contains))
             {
                 Work.Step();
-
-                if (!lists.TryGetValue(own, out var reaching))
-                {
-                    reaching = [.. sources.Where((_, source) => (own[source / 64] >> (source % 64) & 1) != 0)];
-                    lists.Add(own, reaching);
-                }
-
-                found[place] = reaching;
+                found[place] = reaches.List(own, sources);
             }
+
+            // A reach no set still to be asked holds, and no place lists, is let go now.
+            reaches.Asked(own);
         }
 
         return found;
@@ -164,81 +162,438 @@ internal sealed class CodebaseAffectedWalk
         => CodebaseAffectedPlaces.Parsed(place) is (Source, var order) ? int.Parse(order, NumberStyles.None, CultureInfo.InvariantCulture) : null;
 
     /// <summary>
-    /// What reaches a set, of the arrays that reached it (<paramref name="reached"/>), none of them changed: one alone as
-    /// it is; else their union, made once - which is one of them again where it equals it, by the bits each sets
-    /// (<paramref name="bits"/>), so what the same sources reach holds one array, and one list. Each array is walked once,
-    /// by the words it sets alone (<see cref="Or"/>); one that reached the set twice is walked once.
+    /// The sources that reach a set: their orders, each once, in order (<see cref="Orders"/>), with the hash of them made
+    /// once (<see cref="Hash"/>). One object stands for one content, so what the same sources reach holds one object, and
+    /// one list. A union remembers the parts it was made of (<see cref="Keys"/>), that it may be let go with them.
     /// </summary>
-    private static ulong[] United(List<ulong[]> reached, Dictionary<ulong[], int> bits)
+    private sealed class Reach(int[] orders, int hash)
     {
-        if (reached.Count == 1)
+        /// <summary>The orders of the sources, each once, in order.</summary>
+        public int[] Orders { get; } = orders;
+
+        /// <summary>The hash of the orders, made once; the orders are read again only where two objects share it.</summary>
+        public int Hash { get; } = hash;
+
+        /// <summary>Each set of parts a union was made for, as the key of <see cref="Reaches{TSource}"/>'s table of unions; null for a source alone.</summary>
+        public List<Reach[]>? Keys { get; set; }
+
+        /// <summary>The reach of <paramref name="sorted"/>, the orders as they are, each once, in order; a step an order hashed.</summary>
+        public static Reach Of(int[] sorted) => new(sorted, HashOf(sorted));
+
+        private static int HashOf(int[] sorted)
         {
-            return reached[0];
-        }
+            var hash = unchecked((int)2166136261);
 
-        var walked = new HashSet<ulong[]>(ReferenceEqualityComparer.Instance);
-
-        foreach (var one in reached)
-        {
-            walked.Add(one);
-        }
-
-        if (walked.Count == 1)
-        {
-            return reached[0];
-        }
-
-        var union = (ulong[])reached[0].Clone();
-        var total = bits[reached[0]];
-
-        foreach (var one in walked.Where(one => !ReferenceEquals(one, reached[0])))
-        {
-            total += Or(union, one);
-        }
-
-        foreach (var one in walked)
-        {
-            if (bits[one] == total)
+            foreach (var order in sorted)
             {
-                return one;
+                Work.Step();
+                hash = unchecked((hash ^ order) * 16777619);
             }
+
+            return hash;
+        }
+    }
+
+    /// <summary>Reaches by content: the hash made once, the orders read only where two objects share it - each a step.</summary>
+    private sealed class ReachComparer : IEqualityComparer<Reach>
+    {
+        public static readonly ReachComparer Instance = new();
+
+        public bool Equals(Reach? one, Reach? other)
+        {
+            if (ReferenceEquals(one, other))
+            {
+                return true;
+            }
+
+            if (one is null || other is null || one.Orders.Length != other.Orders.Length)
+            {
+                return false;
+            }
+
+            for (var at = 0; at < one.Orders.Length; at++)
+            {
+                Work.Step();
+
+                if (one.Orders[at] != other.Orders[at])
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
-        bits[union] = total;
-        return union;
+        public int GetHashCode(Reach reach) => reach.Hash;
+    }
+
+    /// <summary>The parts of a union by identity, whatever their order: the parts that reached one set serve every set they reached.</summary>
+    private sealed class PartsComparer : IEqualityComparer<Reach[]>
+    {
+        public static readonly PartsComparer Instance = new();
+
+        public bool Equals(Reach[]? one, Reach[]? other)
+        {
+            if (ReferenceEquals(one, other))
+            {
+                return true;
+            }
+
+            if (one is null || other is null || one.Length != other.Length)
+            {
+                return false;
+            }
+
+            foreach (var part in one)
+            {
+                if (!other.Contains(part, ReferenceEqualityComparer.Instance))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        public int GetHashCode(Reach[] parts)
+        {
+            var hash = 17;
+
+            foreach (var part in parts)
+            {
+                hash ^= RuntimeHelpers.GetHashCode(part);
+            }
+
+            return hash;
+        }
     }
 
     /// <summary>
-    /// <paramref name="one"/> with each word <paramref name="other"/> sets OR'ed in: the words <paramref name="other"/>
-    /// sets alone are walked, each a step. Answers the bits it set, which were not set before.
+    /// The reaches of one pass of <see cref="SourcesOf{TSource}"/>, made once each. A source alone is one object for its
+    /// order (<see cref="Alone"/>). A set led to by several reaches takes their union (<see cref="Union"/>): made once for
+    /// the parts that reached it, whatever set they reached, and once for its content, so what the same sources reach
+    /// holds one object wherever it is asked; the union equal to one of its parts is that part. Each source read in a
+    /// union is a step: two parts are merged, more are gathered and put in order - counted where they are most of the
+    /// sources, sorted by digits where few among many. A reach is kept
+    /// while a set still to be asked holds it (<see cref="Led"/>, spent in <see cref="Union"/>) and, where a place lists it
+    /// (<see cref="List"/>), to the end; the others are let go (<see cref="LetGo"/>) when the last set that held them is
+    /// asked (<see cref="Asked"/>), so a chain of unions holds one at a time. The list of a place is made once a reach.
     /// </summary>
-    private static int Or(ulong[] one, ulong[] other)
+    /// <typeparam name="TSource">What a source is.</typeparam>
+    private sealed class Reaches<TSource>(int count)
     {
-        var set = 0;
+        private readonly Reach?[] _alone = new Reach?[count];
+        private readonly Dictionary<Reach[], Reach> _unions = new(PartsComparer.Instance);
+        private readonly Dictionary<Reach, Reach> _interned = new(ReachComparer.Instance);
+        private readonly Dictionary<Reach, int> _led = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<Reach, IReadOnlyList<TSource>> _lists = new(ReferenceEqualityComparer.Instance);
 
-        for (var at = 0; at < other.Length; at++)
+        /// <summary>The source <paramref name="order"/> alone: one object, however many sets it reaches.</summary>
+        public Reach Alone(int order) => _alone[order] ??= Reach.Of([order]);
+
+        /// <summary>That <paramref name="reach"/> reached a set still to be asked.</summary>
+        public void Led(Reach reach) => _led[reach] = _led.GetValueOrDefault(reach) + 1;
+
+        /// <summary>That the set of <paramref name="reach"/> was asked through: a reach no set still to be asked holds, and no place lists, is let go.</summary>
+        public void Asked(Reach reach)
         {
-            if (other[at] != 0)
+            if (!_led.ContainsKey(reach))
             {
-                Work.Step();
-                set += BitOperations.PopCount(other[at] & ~one[at]);
-                one[at] |= other[at];
+                LetGo(reach);
             }
         }
 
-        return set;
+        /// <summary>
+        /// What reaches a set led to by <paramref name="reached"/>, one entry an arrival; each arrival is spent, and a
+        /// reach nothing holds now, and no place lists, is let go. One arrival is its reach as it is; several are their
+        /// union, made once for the parts and once for the content.
+        /// </summary>
+        public Reach Union(List<Reach> reached)
+        {
+            foreach (var part in reached)
+            {
+                if (_led[part] == 1)
+                {
+                    _led.Remove(part);
+                    LetGo(part);
+                }
+                else
+                {
+                    _led[part]--;
+                }
+            }
+
+            if (reached.Count == 1)
+            {
+                return reached[0];
+            }
+
+            Reach[] parts;
+
+            if (reached.Count == 2)
+            {
+                parts = ReferenceEquals(reached[0], reached[1]) ? new[] { reached[0] } : new[] { reached[0], reached[1] };
+            }
+            else
+            {
+                var distinct = new HashSet<Reach>(ReferenceEqualityComparer.Instance);
+
+                foreach (var part in reached)
+                {
+                    distinct.Add(part);
+                }
+
+                parts = [.. distinct];
+            }
+
+            if (parts.Length == 1)
+            {
+                return parts[0];
+            }
+
+            if (_unions.TryGetValue(parts, out var known))
+            {
+                return known;
+            }
+
+            var orders = parts.Length == 2 ? Merged(parts[0].Orders, parts[1].Orders) : Gathered(parts, count);
+
+            foreach (var part in parts)
+            {
+                if (part.Orders.Length == orders.Length)
+                {
+                    // The union is the part itself - let go with the arrivals a moment ago, kept again from here.
+                    _interned.TryAdd(part, part);
+                    Remember(part, parts);
+                    return part;
+                }
+            }
+
+            var made = Reach.Of(orders);
+
+            if (!_interned.TryGetValue(made, out var kept))
+            {
+                kept = made;
+                _interned.Add(made, made);
+            }
+
+            Remember(kept, parts);
+            return kept;
+        }
+
+        /// <summary>
+        /// The one list of <paramref name="reach"/>: its sources, in order, made the first time a place asks it
+        /// (<see cref="_lists"/> keeps it); a step a source.
+        /// </summary>
+        public IReadOnlyList<TSource> List(Reach reach, IReadOnlyList<TSource> sources)
+        {
+            if (!_lists.TryGetValue(reach, out var list))
+            {
+                var made = new TSource[reach.Orders.Length];
+
+                for (var at = 0; at < made.Length; at++)
+                {
+                    Work.Step();
+                    made[at] = sources[reach.Orders[at]];
+                }
+
+                list = made;
+                _lists.Add(reach, list);
+            }
+
+            return list;
+        }
+
+        private void Remember(Reach reach, Reach[] parts)
+        {
+            _unions.Add(parts, reach);
+            (reach.Keys ??= []).Add(parts);
+        }
+
+        /// <summary>A reach no set still to be asked holds: let go, with the parts it was made of, unless a place lists it.</summary>
+        private void LetGo(Reach reach)
+        {
+            if (_lists.ContainsKey(reach))
+            {
+                return;
+            }
+
+            _interned.Remove(reach);
+
+            if (reach.Keys is { } keys)
+            {
+                foreach (var parts in keys)
+                {
+                    _unions.Remove(parts);
+                }
+
+                reach.Keys = null;
+            }
+        }
+
+        /// <summary>Two reaches in order, each order once: a step an order read.</summary>
+        private static int[] Merged(int[] one, int[] other)
+        {
+            var joined = new int[one.Length + other.Length];
+            var (a, b, kept) = (0, 0, 0);
+
+            while (a < one.Length && b < other.Length)
+            {
+                Work.Step();
+
+                if (one[a] < other[b])
+                {
+                    joined[kept++] = one[a++];
+                }
+                else if (other[b] < one[a])
+                {
+                    joined[kept++] = other[b++];
+                }
+                else
+                {
+                    joined[kept++] = one[a++];
+                    b++;
+                }
+            }
+
+            for (; a < one.Length; a++)
+            {
+                Work.Step();
+                joined[kept++] = one[a];
+            }
+
+            for (; b < other.Length; b++)
+            {
+                Work.Step();
+                joined[kept++] = other[b];
+            }
+
+            return kept == joined.Length ? joined : joined[..kept];
+        }
+
+        /// <summary>
+        /// Several reaches in order, each order once: gathered, a step an order. Where the orders are most of the sources
+        /// (<paramref name="sources"/> at most four an order), they are counted (<see cref="Counted"/>); where few among
+        /// many, sorted by a radix sort and read once more, a step an order, to be kept once.
+        /// </summary>
+        private static int[] Gathered(Reach[] parts, int sources)
+        {
+            var size = 0;
+
+            foreach (var part in parts)
+            {
+                size += part.Orders.Length;
+            }
+
+            var joined = new int[size];
+            var at = 0;
+
+            foreach (var part in parts)
+            {
+                foreach (var order in part.Orders)
+                {
+                    Work.Step();
+                    joined[at++] = order;
+                }
+            }
+
+            if (size * 4 >= sources)
+            {
+                return Counted(joined, sources);
+            }
+
+            Sorted(joined, sources);
+            var kept = 0;
+
+            for (var read = 0; read < joined.Length; read++)
+            {
+                Work.Step();
+
+                if (kept == 0 || joined[kept - 1] != joined[read])
+                {
+                    joined[kept++] = joined[read];
+                }
+            }
+
+            return kept == joined.Length ? joined : joined[..kept];
+        }
+
+        /// <summary>
+        /// <paramref name="orders"/> in order, each once, by counting: each order read once, a step, and each source of the
+        /// batch (<paramref name="sources"/>) once, a step - linear in both, whatever the count, where a sort by digits
+        /// takes a pass more at every 256 sources.
+        /// </summary>
+        private static int[] Counted(int[] orders, int sources)
+        {
+            var seen = new bool[sources];
+
+            foreach (var order in orders)
+            {
+                Work.Step();
+                seen[order] = true;
+            }
+
+            var kept = 0;
+
+            for (var order = 0; order < sources; order++)
+            {
+                Work.Step();
+
+                if (seen[order])
+                {
+                    orders[kept++] = order;
+                }
+            }
+
+            return kept == orders.Length ? orders : orders[..kept];
+        }
+
+        /// <summary>
+        /// <paramref name="orders"/> sorted by a radix sort, a pass a byte of the greatest source order (<paramref name="sources"/>):
+        /// an order read twice a pass, each a step; the counts of a pass on the stack.
+        /// </summary>
+        private static void Sorted(int[] orders, int sources)
+        {
+            var passes = (BitOperations.Log2((uint)(Math.Max(sources, 2) - 1)) >> 3) + 1;
+            var spare = new int[orders.Length];
+            Span<int> counts = stackalloc int[257];
+            var from = orders;
+            var to = spare;
+
+            for (var pass = 0; pass < passes; pass++)
+            {
+                counts.Clear();
+                var shift = pass << 3;
+
+                foreach (var order in from)
+                {
+                    Work.Step();
+                    counts[(order >> shift & 255) + 1]++;
+                }
+
+                for (var at = 1; at <= 256; at++)
+                {
+                    counts[at] += counts[at - 1];
+                }
+
+                for (var at = 0; at < from.Length; at++)
+                {
+                    Work.Step();
+                    var order = from[at];
+                    to[counts[order >> shift & 255]++] = order;
+                }
+
+                (from, to) = (to, from);
+            }
+
+            if (ReferenceEquals(from, spare))
+            {
+                spare.CopyTo(orders, 0);
+            }
+        }
     }
 
     private IEnumerable<(string From, GraphStep Step)> Onward(string place) => Steps(place).Select(step => (place, step));
-
-    /// <summary>The array of the source <paramref name="source"/>'s bit alone, its count kept in <paramref name="bits"/>.</summary>
-    private ulong[] Alone(int source, Dictionary<ulong[], int> bits)
-    {
-        var alone = new ulong[(_sources.Count + 63) / 64];
-        alone[source / 64] = 1UL << (source % 64);
-        bits.Add(alone, 1);
-        return alone;
-    }
 
     private (IReadOnlyList<IReadOnlyList<string>> Sets, IReadOnlyDictionary<string, int> SetOf) Connected()
     {

@@ -240,7 +240,7 @@ public sealed class CodebaseGraphRead
     private readonly Func<string, CodeGraphFileEntry, FileExtract?> _stored;
     private readonly Lazy<CodeGraphSymbolsFile> _symbols;
 
-    internal CodebaseGraphRead(string view, string tree, string? head, IReadOnlyDictionary<string, CodeGraphFileEntry> files, IReadOnlyDictionary<string, CodeGraphFile>? linked, IReadOnlyDictionary<string, FileExtract> checkedExtracts, Func<CodeGraphSymbolsFile> symbols, Func<string, CodeGraphFileEntry, FileExtract?> stored)
+    internal CodebaseGraphRead(string view, string tree, string? head, IReadOnlyDictionary<string, CodeGraphFileEntry> files, IReadOnlyDictionary<string, CodeGraphFile>? linked, IReadOnlyDictionary<string, FileExtract> checkedExtracts, Func<CodeGraphSymbolsFile> symbols, Func<string, CodeGraphFileEntry, FileExtract?> stored, CodeFileJoin? join = null)
     {
         View = view;
         Tree = tree;
@@ -250,7 +250,15 @@ public sealed class CodebaseGraphRead
         _checked = checkedExtracts;
         _stored = stored;
         _symbols = new Lazy<CodeGraphSymbolsFile>(symbols);
+        Join = join;
     }
+
+    /// <summary>
+    /// The join of the tree's files its link made, where the view is of a tree linked in this run
+    /// (<see cref="CodeGraphLinked.Join"/>): what a file the tree keeps out of its links reads is read against it, and the
+    /// tree is not joined again; <see langword="null"/> for a view read back from the store.
+    /// </summary>
+    internal CodeFileJoin? Join { get; }
 
     /// <summary>The view: <c>base</c>, or the agent's name.</summary>
     public string View { get; }
@@ -2423,7 +2431,8 @@ public sealed class CodebaseGraphService(
             tree.Files,
             checkedExtracts,
             () => tree.Symbols ?? SymbolsOf(tree.Linked ?? throw new InvalidOperationException("a tree is answered from once it is linked, or holds its link result"), tree.Base),
-            (path, entry) => ExtractOrNull(run, entry.Extract!, path)?.Extract);
+            (path, entry) => ExtractOrNull(run, entry.Extract!, path)?.Extract,
+            tree.Linked?.Join);
 
     /// <summary>The link result of <paramref name="linked"/>, made from the manifest or the view of <paramref name="digest"/>, each node with its handle.</summary>
     private static CodeGraphSymbolsFile SymbolsOf(CodeGraphLinked linked, string digest)

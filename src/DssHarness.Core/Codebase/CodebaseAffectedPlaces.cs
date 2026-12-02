@@ -199,6 +199,14 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     public IEnumerable<GraphAffectedDoubt> DoubtsBefore(string place) => _doubts[place];
 
     /// <summary>
+    /// The steps kept for <paramref name="place"/> that lead to a place this view does not hold (<see cref="IsHere"/>
+    /// refuses them): what reached it before by them is not known, and is said where the view still holds the place
+    /// (<see cref="CodebaseAffected"/>), never dropped.
+    /// </summary>
+    /// <param name="place">A place, as a walk names it.</param>
+    public IEnumerable<GraphStep> LostBefore(string place) => _before[place].Where(step => !IsHere(step));
+
+    /// <summary>
     /// How the place a step leads to stands to <paramref name="from"/>, as a clause that follows its name: what its edge
     /// says (<see cref="CodebaseContextPack.Phrase"/>), and what it does of a step no edge is.
     /// </summary>
@@ -288,7 +296,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         }
     }
 
-    /// <summary>Whether <paramref name="step"/>, of a view before, leads to a place of this one, or to one that still says something of what changed.</summary>
+    /// <summary>Whether <paramref name="step"/>, of a view before, leads to a place of this one, or to one that still says something of what changed; one it refuses is a doubt said (<see cref="LostBefore"/>), never dropped.</summary>
     private bool IsHere(GraphStep step)
         => Parsed(step.To) is var (@as, of)
             && (@as is Under or Below or Named or Holding or Reading || _before.Contains(step.To) || _doubts.Contains(step.To) || queries.KindOfNode(of) is not null);
