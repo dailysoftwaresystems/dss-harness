@@ -7,8 +7,13 @@ namespace DssHarness.Tests;
 /// <summary>
 /// The same over the runners that are started by no .NET: each runs its project (<see cref="ShardProjects"/>) whole and in
 /// shards. Few machines that test this repository hold them, so a test is skipped where its runner, or a package of its
-/// project's, is not on this machine already: nothing is fetched, and nothing is sent - npm looks for no newer npm, which it
-/// does even offline, and Dart and Flutter send no analytics, which they do where the machine's user lets them. A machine
+/// project's, is not on this machine already: nothing is fetched, nothing is sent, and nothing is written into a cache of
+/// the machine's user's - npm looks for no newer npm, which it does even offline, and writes no log of its run, which it
+/// keeps in the cache it reads the packages from (<see cref="NpmInstall"/>); Flutter looks for no newer Flutter, which it
+/// does every third day by fetching its own repository (<see cref="FlutterQuiet"/>); and Dart and Flutter send no
+/// analytics, which they do where the machine's user lets them - each told so for its own run, no setting of the machine's
+/// changed. What Flutter writes into its own installation as it runs - its lock and the stamps of what it holds - is its
+/// own; one whose installation lacks a part fetches it, as any install does, and such a machine lacks the runner. A machine
 /// that says it is meant to hold them all, as one of the continuous integration runners does, fails the test instead, and
 /// there a project's packages are fetched (<see cref="BuildTools.RunnersVariable"/>).
 /// </summary>
@@ -96,11 +101,11 @@ public sealed partial class ShardsEndToEndTests
         => AreTheWholeRunAsync(
             ShardProjects.Flutter,
             "flutter.jsonl",
-            (harness, temp) => RanAsync(harness, temp, Found(harness, "flutter", "flutter.bat"), [Unreported, "pub", "get", .. Offline]),
+            (harness, temp) => RanAsync(harness, temp, Found(harness, "flutter", "flutter.bat"), [.. FlutterQuiet, "pub", "get", .. Offline]),
             harness => new TestInvocation
             {
                 Runner = Found(harness, "flutter", "flutter.bat"),
-                Args = [Unreported, "test", "--no-pub", "--file-reporter=json:{resultsDir}/flutter.jsonl"],
+                Args = [.. FlutterQuiet, "test", "--no-pub", "--file-reporter=json:{resultsDir}/flutter.jsonl"],
                 SuccessPattern = "All tests",
             });
 
@@ -181,6 +186,33 @@ public sealed partial class ShardsEndToEndTests
     /// <summary>What has <c>dart</c> and <c>flutter</c> send nothing of the run, before the command it is given to: each sends analytics where the machine's user lets it.</summary>
     private const string Unreported = "--suppress-analytics";
 
+    /// <summary>
+    /// What <c>flutter</c> is given before its command, for this run alone: no analytics (<see cref="Unreported"/>), and no
+    /// look for a newer Flutter, which it takes every third day of any command it is given by fetching its own repository
+    /// (<c>git fetch --tags</c>; its <c>VersionFreshnessValidator</c>, read of its tool's source). <c>dart</c> takes no such look.
+    /// </summary>
+    private static readonly string[] FlutterQuiet = [Unreported, "--no-version-check"];
+
+    /// <summary>
+    /// What installs the packages of a project for Node.js: from what this machine holds alone, where it may not fetch
+    /// (<see cref="Offline"/>); running none of their scripts; asking nothing of the registry beside them, nor of a newer npm;
+    /// and writing no log of the run, which npm otherwise keeps in its cache - the machine user's own, which it only reads here.
+    /// </summary>
+    private static IReadOnlyList<string> NpmInstall => ["install", .. Offline, "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier", "--logs-max=0"];
+
+    /// <summary>
+    /// What the runners are told for each run fetches nothing, sends nothing and writes nothing into a cache of the
+    /// machine user's, for the run alone: Flutter looks for no newer Flutter and sends no analytics, Dart sends none, and npm
+    /// installs offline - where the machine may not fetch -, looks for no newer npm and writes no log.
+    /// </summary>
+    [Fact]
+    public void TheRunnersAreToldToFetchNothing_SendNothing_AndWriteNoLogOfTheUsers()
+    {
+        Assert.Equal(["--suppress-analytics", "--no-version-check"], FlutterQuiet);
+        Assert.Superset(new HashSet<string> { "--no-update-notifier", "--logs-max=0", "--ignore-scripts", "--no-audit", "--no-fund" }, NpmInstall.ToHashSet());
+        Assert.Equal(!BuildTools.MayFetch(aRunnerInstalls: true), NpmInstall.Contains("--offline"));
+    }
+
     /// <summary>The first of <paramref name="names"/> this machine has, whole; the test ends where it has none (<see cref="BuildTools.LacksRunner(string)"/>).</summary>
     private static string Found(HarnessFactory harness, params string[] names)
     {
@@ -201,13 +233,9 @@ public sealed partial class ShardsEndToEndTests
     private static TestInvocation Node(HarnessFactory harness, string module, params string[] arguments)
         => new() { Runner = Found(harness, "node"), Args = [$"node_modules/{module}", .. arguments], SuccessPattern = "passed" };
 
-    /// <summary>Installs the packages of a project for Node.js.</summary>
+    /// <summary>Installs the packages of a project for Node.js (<see cref="NpmInstall"/>).</summary>
     private static Task InstalledAsync(HarnessFactory harness, TempDirectory temp)
-        => RanAsync(
-            harness,
-            temp,
-            Found(harness, OperatingSystem.IsWindows() ? "npm.cmd" : "npm"),
-            ["install", .. Offline, "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier"]);
+        => RanAsync(harness, temp, Found(harness, OperatingSystem.IsWindows() ? "npm.cmd" : "npm"), [.. NpmInstall]);
 
     /// <summary>
     /// Builds a project of C++ as its leg does, through the harness, so that its tests run on the build it made: the test
