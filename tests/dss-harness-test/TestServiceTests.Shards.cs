@@ -19,22 +19,22 @@ public sealed partial class TestServiceTests
     /// A split dotnet test passes where its shards ran between them every test project the build made - each its own
     /// alone, which covers nothing by itself: what a shard's command line gives that can leave tests out is the harness's
     /// own selection of its tests - VSTest's filter, which the shard's args say, and on Microsoft.Testing.Platform the
-    /// arguments its application is started with, which no arg of the leg's names - and is never a property the leg's
-    /// args do not say. A filter of the leg's own is said by its args in every process, the listing's among them, as it
-    /// is of a run that is not split.
+    /// arguments its application is started with, which no arg of the leg's names, and which its record says word by word,
+    /// as the witness judges them - and is never a property the leg's args do not say. A filter of the leg's own is said by
+    /// its args in every process, the listing's among them, as it is of a run that is not split.
     /// </summary>
     /// <param name="gives">What each shard's record says its command line gave its tests.</param>
     /// <param name="selection">The option each shard's command is given to choose its tests.</param>
     /// <param name="legFilters">Whether the leg's own args filter its tests, which every record then says of its command line.</param>
     [Theory]
     [InlineData("VSTestTestCaseFilter", "--filter", false)]
-    [InlineData("TestingPlatformCommandLineArguments", "--filter-uid", false)]
+    [InlineData(PlatformArguments, "--filter-uid", false)]
     [InlineData("VSTestTestCaseFilter", "--filter", true)]
     public async Task ASplitDotnetTest_WhoseShardsChooseTheirOwnTests_Passes(string gives, string selection, bool legFilters)
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
-        var kit = ASplitDotnet(temp, factory, unit => [(unit == "T" ? "T.dll" : "U.dll", gives)], legFilters ? gives : null);
+        var kit = ASplitDotnet(temp, factory, unit => [(unit == "T" ? "T.dll" : "U.dll", gives)], legFilters ? gives : null, selection);
 
         var result = await kit.RunAsync(new Filtering(selection, Units("T", "U")), new ShardSplit(2), legFilters);
 
@@ -212,6 +212,9 @@ public sealed partial class TestServiceTests
     private static IReadOnlyList<TestUnit> Units(params string[] classes)
         => [.. classes.Select(name => new TestUnit(name, [new($"{name}.One", $"{name}.One")]))];
 
+    /// <summary>The property that gives a test application of Microsoft.Testing.Platform its arguments, which a shard's record then says its command line gave.</summary>
+    private const string PlatformArguments = "TestingPlatformCommandLineArguments";
+
     /// <summary>
     /// A leg whose dotnet test names what its leg's build is given, which made <c>T.dll</c> and <c>U.dll</c>, tested in shards
     /// over a runner of the test's own (<see cref="Witnessing"/>), as <see cref="Service"/> runs one.
@@ -220,8 +223,9 @@ public sealed partial class TestServiceTests
     /// <param name="factory">Its services.</param>
     /// <param name="shards">What each shard's process says it ran, by the class of the tests it was given.</param>
     /// <param name="listingGives">What every record says its command line gave its tests; none where <see langword="null"/>.</param>
+    /// <param name="selection">The option each shard's command is given to choose its tests; what a record of the platform then says its application was started with.</param>
     /// <param name="asks">How many times the listing is asked: once of every assembly, or twice, once of each.</param>
-    private static SplitDotnet ASplitDotnet(TempDirectory temp, HarnessFactory factory, Func<string, IReadOnlyList<(string Output, string Gives)>> shards, string? listingGives = null, int asks = 1)
+    private static SplitDotnet ASplitDotnet(TempDirectory temp, HarnessFactory factory, Func<string, IReadOnlyList<(string Output, string Gives)>> shards, string? listingGives = null, string? selection = null, int asks = 1)
     {
         temp.WriteFile(Fixture, "fixture");
 
@@ -239,7 +243,7 @@ public sealed partial class TestServiceTests
             listing = [.. new[] { "T.dll", "U.dll" }.Select(output => new[] { (output, listingGives ?? string.Empty) })];
         }
 
-        return new SplitDotnet(temp, factory, new Witnessing(temp, listing) { Shards = shards });
+        return new SplitDotnet(temp, factory, new Witnessing(temp, listing) { Shards = shards, Selection = selection });
     }
 
     /// <summary>A leg of a split dotnet test over its runner.</summary>
@@ -324,6 +328,9 @@ public sealed partial class TestServiceTests
         /// <summary>What a shard's process says it ran, by the class of the tests it was given: each assembly with what its command line gives.</summary>
         public Func<string, IReadOnlyList<(string Output, string Gives)>> Shards { get; init; } = _ => [];
 
+        /// <summary>The option each shard's command is given to choose its tests, which a record of the platform says its application was started with.</summary>
+        public string? Selection { get; init; }
+
         /// <summary>The tests each process reported, in the order they were given.</summary>
         public List<string> Reports { get; } = [];
 
@@ -337,11 +344,23 @@ public sealed partial class TestServiceTests
                 TestServiceTests.Output(temp),
                 request.Arguments.Last(argument => argument.StartsWith("-p:DssHarnessTested=", StringComparison.Ordinal)));
 
+            // What MSBuild says of an application of Microsoft.Testing.Platform, as of any other: that its tests run on it,
+            // and what it is started with, option by option - the shard's own selection, each other value as MSBuild says it,
+            // a <c>_</c> - which the witness reads, as it does not the property's name.
+            void Said(string output, string gives)
+                => MSBuildWords.Say(
+                    record,
+                    Path.GetFullPath("/tree/App.csproj"),
+                    TestServiceTests.Output(temp, output),
+                    gives: gives,
+                    platform: gives == PlatformArguments ? "true" : "",
+                    options: gives == PlatformArguments ? $"{Selection} _" : "");
+
             if (request.Arguments.Contains(Filtering.ListOption))
             {
                 foreach (var (output, gives) in listing[Math.Min(Asked++, listing.Count - 1)])
                 {
-                    MSBuildWords.Say(record, Path.GetFullPath("/tree/App.csproj"), TestServiceTests.Output(temp, output), gives: gives);
+                    Said(output, gives);
                 }
             }
             else
@@ -353,7 +372,7 @@ public sealed partial class TestServiceTests
 
                 foreach (var (output, gives) in Shards(tests[0][..tests[0].LastIndexOf('.')]))
                 {
-                    MSBuildWords.Say(record, Path.GetFullPath("/tree/App.csproj"), TestServiceTests.Output(temp, output), gives: gives);
+                    Said(output, gives);
                 }
 
                 await File.WriteAllTextAsync(

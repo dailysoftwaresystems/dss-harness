@@ -287,6 +287,10 @@ internal sealed partial class MSBuildWitness
         // What a shard's command line gives is the harness's own selection of its tests: what the project sets is its own.
         var said = shard ? [.. tested.Select(one => one with { Gives = [] })] : tested;
 
+        // A record that no process was begun into - which BeginTests never leaves, but nothing here may count on - is asked
+        // as one begun with nothing: no command line gives a property, so every one its projects are given counts.
+        begun = begun.Count == 0 ? [new Begun([], null, null)] : begun;
+
         // Once for each process the record was started with, of what each was started with and what was read for it: a property
         // counts where none of their command lines gives it, and a file none can show as it was is refused by any.
         var whole = ProcessRunner.Sees(environment);
