@@ -474,9 +474,7 @@ internal sealed class CodebaseAffectedIndex
     }
 
     private ILookup<string, string> NamesInGenerated()
-        => Work.Each(_queries.Files.Keys)
-            .Where(_queries.IsKeptOut)
-            .Order(StringComparer.Ordinal)
+        => Work.Each(_queries.KeptOutFiles)
             .Select(path => (Path: path, Extract: _queries.ExtractOf(path)))
             .SelectMany(file => Work.Each((file.Extract?.Nodes ?? []).Select(node => node.Name)
                 .Concat((file.Extract?.References ?? []).Select(reference => reference.Name)))
@@ -487,8 +485,10 @@ internal sealed class CodebaseAffectedIndex
     /// <summary>
     /// What the generated files a view keeps out of its links read: their strings and the paths their code makes, joined
     /// to the tree as those of the files it links are. Where the view keeps the join its link made
-    /// (<see cref="CodebaseGraphQueries.Join"/>), they are read against that, and the tree is not joined again; where it
-    /// does not, a view read back from the store, the tree is joined once for them.
+    /// (<see cref="CodebaseGraphQueries.Join"/>), they are read against that, and the tree is not joined again - the
+    /// kept-out files the view lists (<see cref="CodebaseGraphQueries.KeptOutFiles"/>) gone through alone, each a counted
+    /// step, however many files it holds; where it does not, a view read back from the store, the tree is joined once for
+    /// them.
     /// </summary>
     private sealed class GeneratedReads
     {
@@ -498,10 +498,10 @@ internal sealed class CodebaseAffectedIndex
 
         public GeneratedReads(CodebaseGraphQueries queries)
         {
-            List<string> kept = [.. queries.Files.Keys.Where(queries.IsKeptOut).Order(StringComparer.Ordinal)];
+            var kept = queries.KeptOutFiles;
             var joined = kept.Count == 0 ? null
-                : queries.Join is { } join ? new CodeFilesJoined([.. kept.Select(path => new CodeGraphFile(path, queries.Files[path].Language, Read(path))).SelectMany(join.ReadsOf)], join.Joined.Sets, join.Joined.Names)
-                : CodeFileJoin.Of([.. queries.Files.Select(file => new CodeGraphFile(file.Key, file.Value.Language, Read(file.Key)))]);
+                : queries.Join is { } join ? new CodeFilesJoined([.. Work.Each(kept).Select(path => new CodeGraphFile(path, queries.Files[path].Language, Read(path))).SelectMany(join.ReadsOf)], join.Joined.Sets, join.Joined.Names)
+                : CodeFileJoin.Of([.. Work.Each(queries.Files).Select(file => new CodeGraphFile(file.Key, file.Value.Language, Read(file.Key)))]);
 
             _sets = joined is null ? new CodeFileSets([]) : new CodeFileSets(joined.Sets.Values);
             _names = joined?.Names ?? new Dictionary<string, CodeFileNames>(StringComparer.Ordinal);

@@ -8019,7 +8019,9 @@ Each place is gone through once, and what the walk asks of a view besides its ed
 once a view, in one pass: the types a test is run by and the tests a type runs through groups of types that lead to one
 another, a chain with none of those asked for passed over once for all that ask. What the generated files a view keeps
 out of its links read is read against the join its link made, where the view keeps it (`CodebaseGraphQueries.Join`), so
-the tree is joined once; a view read back from the store, which keeps no join, joins the tree once for them. Which changes reach a test is asked of
+the tree is joined once, and from the kept-out files the view lists once as it is indexed
+(`CodebaseGraphQueries.KeptOutFiles`), so the first asking costs those files alone, however many the view holds; a view
+read back from the store, which keeps no join, joins the tree once for them. Which changes reach a test is asked of
 all at once, when first asked, in one pass over the strongly connected sets of the places reached, each set keeping the
 reaches that reached it and taking its own once - the orders of its sources, one object for one content, let go once no
 set still to be asked holds it and no place lists it - and one list for every test the same changes reach. Rejected: a doubt wherever a file has a
