@@ -20,16 +20,16 @@ internal static class GitMirrorSettings
     /// <summary>
     /// The keys taken, by their whole lowercased names, or by a section's name and a dot for every key of a section: how
     /// the repository is kept (its format and every extension, its index), how its files read (letter case, links, modes,
-    /// line endings, the sparse checkout), who writes its commits, and that no housekeeping starts in the background - each
-    /// a word, a number or a name, never a program or a place.
+    /// line endings, the sparse checkout) and who writes its commits - each a word, a number or a name, never a program or a
+    /// place. No housekeeping is taken: every git over a mirror is kept from it whatever a configuration says
+    /// (<see cref="GitOwnSettings.NoHousekeeping"/>).
     /// </summary>
     internal static IReadOnlyList<string> Taken { get; } =
     [
         "core.repositoryformatversion", "core.bare", "core.filemode", "core.symlinks", "core.ignorecase",
         "core.precomposeunicode", "core.autocrlf", "core.eol", "core.safecrlf", "core.quotepath", "core.logallrefupdates",
         "core.sparsecheckout", "core.sparsecheckoutcone", "core.checkstat", "core.trustctime", "core.protecthfs",
-        "core.protectntfs", "extensions.", "index.", "user.name", "user.email", "gc.auto", "gc.autodetach",
-        "maintenance.auto",
+        "core.protectntfs", "extensions.", "index.", "user.name", "user.email",
     ];
 
     /// <summary>
@@ -45,6 +45,12 @@ internal static class GitMirrorSettings
     /// tracks and pushes to, by name - or by address, judged as a remote's - and the branch there it merges.
     /// </summary>
     internal static IReadOnlyList<string> BranchKeys { get; } = ["remote", "pushremote", "merge"];
+
+    /// <summary>Why a filter's or a driver's key is not carried, as the made configuration says it.</summary>
+    private const string DriverNotCarried = "a filter's or a driver's, a program git runs to read, compare or join a file, which runs nothing over the mirror: an answer there reads such a file as it is stored";
+
+    /// <summary>Why the repository's attributes file is not carried, as the made configuration says it.</summary>
+    private const string AttributesNotCarried = "an attributes file, a place, which git over the mirror is given none of: an answer there reads no attribute it sets";
 
     /// <summary>The remote a push goes to by default, by name or by address (<c>remote.pushdefault</c>), judged as a branch's.</summary>
     internal const string PushDefault = "remote.pushdefault";
@@ -66,8 +72,9 @@ internal static class GitMirrorSettings
     /// of a remote or a branch taken where it holds a value of no control character, an address among them where git may
     /// reach it (<see cref="OfARemote"/>) - a remote whole or not at all, as one carried in part would be reached elsewhere, a
     /// push at its <c>url</c> where its <c>pushurl</c> is refused; and what is not carried said - such a remote, by each
-    /// key that refuses it, such a key of a branch's, and each conditional include (<c>includeIf.&lt;condition&gt;.path</c>),
-    /// which the tool follows none of - in the order of the keys, a remote at its first.
+    /// key that refuses it, such a key of a branch's, each conditional include (<c>includeIf.&lt;condition&gt;.path</c>),
+    /// which the tool follows none of, and each key of a filter, a diff or a merge driver and the repository's attributes
+    /// file, which change how a file reads - in the order of the keys, a remote at its first.
     /// </summary>
     /// <param name="entries">Every key set, in the order git reads them.</param>
     internal static GitMadeConfiguration Made(IEnumerable<GitConfigEntry> entries)
@@ -107,6 +114,14 @@ internal static class GitMirrorSettings
             if (entry is { Section: "includeif", Subsection: { } condition, Key: "path" })
             {
                 notCarried.Add($"includeIf.{condition}.path '{entry.Value}' (a conditional include, which the tool follows none of)");
+                continue;
+            }
+
+            // What changes how a file reads, which an answer over the mirror then reads otherwise than the repository would.
+            if (entry is { Section: "filter" or "diff" or "merge", Subsection: not null } || string.Equals(entry.Name, "core.attributesfile", StringComparison.Ordinal))
+            {
+                var what = entry.Section == "core" ? AttributesNotCarried : DriverNotCarried;
+                notCarried.Add(entry.Value is null ? $"{entry.Name} ({what})" : $"{entry.Name} '{entry.Value}' ({what})");
                 continue;
             }
 

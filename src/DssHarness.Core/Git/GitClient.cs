@@ -2190,7 +2190,7 @@ public sealed partial class GitClient(
             if (over is { } mirror)
             {
                 directory = mirror.Directory;
-                (arguments, indexFile) = mirror.Given(environment, arguments, indexFile);
+                indexFile = mirror.Given(environment, indexFile);
             }
 
             // An index of the tool's own is never one git leaves files unexamined in: under core.ignoreStat git marks each entry
@@ -2286,7 +2286,8 @@ public sealed partial class GitClient(
     /// <param name="cancellationToken">Ends the refresh.</param>
     private async Task RefreshAsync(GitOver over, CancellationToken cancellationToken)
     {
-        var refreshed = await RunCoreAsync(over.Directory, ["update-index", "-q", "--refresh"], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, over: over).ConfigureAwait(false);
+        // --no-split-index: a split copy would write its shared part beside GIT_DIR - the pinned git directory - for a question.
+        var refreshed = await RunCoreAsync(over.Directory, ["update-index", "--no-split-index", "-q", "--refresh"], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, over: over).ConfigureAwait(false);
 
         if (refreshed.ExitCode is not (0 or 1))
         {
@@ -2414,7 +2415,7 @@ public sealed partial class GitClient(
                     stream.WriteByte(0);
                 }
             });
-            var updated = await RunCoreAsync(over.Directory, ["update-index", "-z", flag, "--stdin"], echoOutput: false, indexFile: null, input, cancellationToken, over: over).ConfigureAwait(false);
+            var updated = await RunCoreAsync(over.Directory, ["update-index", "--no-split-index", "-z", flag, "--stdin"], echoOutput: false, indexFile: null, input, cancellationToken, over: over).ConfigureAwait(false);
 
             if (!updated.Succeeded)
             {

@@ -199,6 +199,16 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             return default;
         }
 
+        // A repository of its own's configuration is the work's: git over its mirror reads one the tool made of it, which no
+        // write reaches and no sync back carries - a write would answer done and be lost.
+        if (pin.GitMirrored && WritesConfiguration(arguments))
+        {
+            return new GitMet(
+                null,
+                $"'git {string.Join(' ', arguments)}' is refused in '{directory}', in a repository of its own below a tree an isolated agent "
+                + "works over: it writes a configuration, and git there reads the one the tool made of the work's, which no write reaches");
+        }
+
         // A verb that opens no name of the work tree runs where it is asked, with the pinned git directories, which the work
         // cannot write - but in a repository of its own, whose git directory the work writes, over its mirror as a writer, its
         // configuration the tool's.
@@ -214,7 +224,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         if (pin is { GitMirrored: true, From: { } from })
         {
             var outer = Path.Join(from.GitDirectory, PlaceName);
-            _ = HeldFor(from, outer, pins).Mirror.Value;
+            _ = HeldFor(from, outer, pins).Mirror();
             HeldDirectory.Hold(_native, outer, Path.Join(outer, TreeMirror.Below), make: true).Dispose();
             place = Path.Join(outer, TreeMirror.Below, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(pin.Tree))));
         }
@@ -233,7 +243,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 + $"no git of the tool's is run over '{pin.Tree}'");
         }
 
-        var mirror = held.Mirror.Value;
+        var mirror = held.Mirror();
         var handed = false;
 
         // One git over a mirror's work tree at a time with its sync: two questions at once would each walk the other's
@@ -371,6 +381,67 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// <summary>What the tree's index is called in its git directory.</summary>
     private const string Index = "index";
 
+    /// <summary>The words of <c>git config</c> that write, as an option or as a subcommand.</summary>
+    private static readonly HashSet<string> ConfigurationWrites =
+        ["--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section", "-e", "--edit", "set", "unset", "rename-section", "remove-section", "edit"];
+
+    /// <summary>The options of <c>git config</c> whose value is the next word where none follows an <c>=</c>.</summary>
+    private static readonly HashSet<string> ConfigurationValued = ["--file", "-f", "--blob", "--type", "--default", "--comment", "--value"];
+
+    /// <summary>
+    /// Whether <paramref name="arguments"/> run <c>git config</c> in a form that may write: every form but a reading one - the
+    /// <c>get</c> and <c>list</c> subcommands, an option of the <c>--get</c> family or <c>-l</c>/<c>--list</c> with no word
+    /// that writes, or one key named alone - so a form not known is taken as one that writes.
+    /// </summary>
+    /// <param name="arguments">The command's arguments, as git takes them.</param>
+    internal static bool WritesConfiguration(IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        var at = GitHooks.SubcommandAt(arguments);
+
+        if (at < 0 || at >= arguments.Count || arguments[at] != "config")
+        {
+            return false;
+        }
+
+        if (arguments.ElementAtOrDefault(at + 1) is "get" or "list")
+        {
+            return false;
+        }
+
+        var reads = false;
+        var named = 0;
+
+        for (var i = at + 1; i < arguments.Count; i++)
+        {
+            var word = arguments[i];
+
+            if (ConfigurationWrites.Contains(word))
+            {
+                return true;
+            }
+
+            if (word.StartsWith("--get", StringComparison.Ordinal) || word is "-l" or "--list")
+            {
+                reads = true;
+            }
+            else if (word.StartsWith('-'))
+            {
+                if (!word.Contains('=', StringComparison.Ordinal) && ConfigurationValued.Contains(word))
+                {
+                    i++;
+                }
+            }
+            else
+            {
+                named++;
+            }
+        }
+
+        return !reads && named != 1;
+    }
+
     /// <summary>What a git directory keeps the records of its linked worktrees in.</summary>
     private const string Worktrees = "worktrees";
 
@@ -380,7 +451,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// repository <paramref name="pins"/> pins.
     /// </summary>
     private Held HeldFor(GitDirectoryPin pin, string place, GitDirectoryPins pins)
-        => _mirrors.GetOrAdd(place, _ => new Held(pin.Tree, new Lazy<TreeMirror>(() => TreeMirror.Hold(_native, new HiddenPlaces(fileSystem, pin.Hidden, []), pin.Tree, pin.GitDirectory, place, pin.GitMirrored, () => pins.ObjectDirectories))));
+        => _mirrors.GetOrAdd(place, _ => new Held(pin.Tree, () => TreeMirror.Hold(_native, new HiddenPlaces(fileSystem, pin.Hidden, []), pin.Tree, pin.GitDirectory, place, pin.GitMirrored, () => pins.ObjectDirectories)));
 
     /// <summary>
     /// The one place an answer over a mirror is made to say nothing of what the mirror leaves out, never that it is gone:
@@ -532,12 +603,32 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
         var at = GitHooks.SubcommandAt(arguments);
 
-        if (leftOut.Count == 0 || at < 0 || at >= arguments.Count || arguments[at] is not ("add" or "commit"))
+        if (leftOut.Count == 0 || at < 0 || at >= arguments.Count)
+        {
+            return new Staging(arguments, null, null);
+        }
+
+        // A stash saves every change of the work tree - a left-out entry's as a removal - and names none of its own to weigh;
+        // its other forms read a stash alone.
+        if (arguments[at] == "stash")
+        {
+            return arguments.ElementAtOrDefault(at + 1) is not { } form || form is "push" or "save" or "create" || form.StartsWith('-')
+                ? new Staging(arguments, null, $"'git {string.Join(' ', arguments)}' saves every change of the work tree, and the mirror of the tree leaves entries out, which git over it would save as removed: it is refused")
+                : new Staging(arguments, null, null);
+        }
+
+        if (arguments[at] is "update-index" or "rm" or "mv")
+        {
+            return NamedAlone(arguments, at, below, leftOut);
+        }
+
+        if (arguments[at] is not ("add" or "commit"))
         {
             return new Staging(arguments, null, null);
         }
 
         var commit = arguments[at] == "commit";
+        var interactive = false;
         var literal = arguments.Take(at).Contains("--literal-pathspecs", StringComparer.Ordinal);
         var named = new List<string>();
         var kept = new List<string>();
@@ -569,6 +660,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 }
 
                 whole |= word is "--all" or "--update" or "--no-ignore-removal";
+                interactive |= word is "--patch" or "--interactive" or "--edit";
                 kept.Add(word);
 
                 if (!word.Contains('=', StringComparison.Ordinal) && (commit ? CommitValued : AddValued).Contains(word) && i + 1 < arguments.Count)
@@ -584,6 +676,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 if (!commit)
                 {
                     whole |= word.Contains('A', StringComparison.Ordinal) || word.Contains('u', StringComparison.Ordinal);
+                    interactive |= word.AsSpan(1).IndexOfAny("pie") >= 0;
                     kept.Add(word);
                     continue;
                 }
@@ -603,6 +696,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                         continue;
                     }
 
+                    interactive |= letter == 'p';
                     letters.Append(letter);
 
                     if ("mFCct".Contains(letter, StringComparison.Ordinal))
@@ -639,8 +733,14 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         if (named.Count > 0)
         {
             return named.FirstOrDefault(name => Meets(name, literal, below, leftOut)) is { } meeting
-                ? new Staging(arguments, null, $"'{meeting}', which 'git {string.Join(' ', arguments)}' names, is or may hold an entry the mirror of the tree leaves out, which git over it would stage as removed: it is refused")
+                ? new Staging(arguments, null, MeetsLeftOut(meeting, arguments))
                 : new Staging(arguments, null, null);
+        }
+
+        // Hunks picked from every change of the work tree: a left-out entry's offered as a removal, none named to weigh.
+        if (interactive)
+        {
+            return new Staging(arguments, null, Unnamed(arguments));
         }
 
         if (commit ? !all : !whole)
@@ -657,9 +757,58 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             : new Staging([.. own, .. given, .. kept], null, null);
     }
 
+    /// <summary>Why a writer that names <paramref name="named"/>, which is or may hold an entry left out, is refused.</summary>
+    private static string MeetsLeftOut(string named, IReadOnlyList<string> arguments)
+        => $"'{named}', which 'git {string.Join(' ', arguments)}' names, is or may hold an entry the mirror of the tree leaves out, which git over it would stage as removed: it is refused";
+
+    /// <summary>Why a writer that stages from the work tree paths it does not name is refused.</summary>
+    private static string Unnamed(IReadOnlyList<string> arguments)
+        => $"'git {string.Join(' ', arguments)}' stages from the work tree paths it does not name, and the mirror of the tree leaves entries out, which git over it would stage as removed: it is refused";
+
     /// <summary>
-    /// Whether the path <paramref name="named"/>, from <paramref name="below"/>, is an entry of <paramref name="leftOut"/> or a
-    /// directory above one - the tree's root among them - or, where it is no literal path, a pattern that may match one.
+    /// How a verb that stages the paths it names alone - <c>update-index</c>, <c>rm</c>, <c>mv</c> - runs over a mirror that
+    /// leaves entries out: refused where a path it names is or may hold one (<see cref="Meets"/>), and where it stages paths
+    /// it does not name - <c>--again</c>, which stages again each entry the index holds otherwise than its commit, and paths
+    /// read from its input or a file; as asked otherwise.
+    /// </summary>
+    private static Staging NamedAlone(IReadOnlyList<string> arguments, int at, string below, IReadOnlyList<LeftOutOf> leftOut)
+    {
+        var literal = arguments.Take(at).Contains("--literal-pathspecs", StringComparer.Ordinal);
+        var paths = false;
+
+        for (var i = at + 1; i < arguments.Count; i++)
+        {
+            var word = arguments[i];
+
+            if (!paths && word == "--")
+            {
+                paths = true;
+                continue;
+            }
+
+            if (!paths && word.StartsWith('-'))
+            {
+                if (word is "--again" or "-g" or "--stdin" || word.StartsWith("--pathspec-from-file", StringComparison.Ordinal))
+                {
+                    return new Staging(arguments, null, Unnamed(arguments));
+                }
+
+                continue;
+            }
+
+            if (Meets(word, literal, below, leftOut))
+            {
+                return new Staging(arguments, null, MeetsLeftOut(word, arguments));
+            }
+        }
+
+        return new Staging(arguments, null, null);
+    }
+
+    /// <summary>
+    /// Whether the path <paramref name="named"/>, from <paramref name="below"/>, is an entry of <paramref name="leftOut"/>, a
+    /// directory above one - the tree's root among them - or a path below one, which the mirror holds nothing of; or, where
+    /// it is no literal path, a pattern that may match one.
     /// </summary>
     private static bool Meets(string named, bool literal, string below, IReadOnlyList<LeftOutOf> leftOut)
     {
@@ -691,13 +840,31 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
         return leftOut.Any(left => path.Length == 0
             || string.Equals(left.Path, path, HeldDirectory.NamesCompared)
-            || left.Path.StartsWith(path + "/", HeldDirectory.NamesCompared));
+            || left.Path.StartsWith(path + "/", HeldDirectory.NamesCompared)
+            || path.StartsWith(left.Path + "/", HeldDirectory.NamesCompared));
     }
 
-    /// <summary>A mirror made, with the tree it mirrors and the one sync of it at a time.</summary>
-    private sealed record Held(string Tree, Lazy<TreeMirror> Mirror)
+    /// <summary>
+    /// A mirror made - by <paramref name="Made"/> the first time it is asked for, and again at the next ask where that failed,
+    /// as a failure kept would refuse the tree every git for the process's life - with the tree it mirrors and the one sync
+    /// of it at a time.
+    /// </summary>
+    private sealed record Held(string Tree, Func<TreeMirror> Made)
     {
+        private readonly Lock _making = new();
+        private TreeMirror? _mirror;
         private int _released;
+
+        /// <summary>The mirror, made now where none was made yet.</summary>
+        /// <exception cref="IOException">It could not be made; the next ask makes it again.</exception>
+        /// <exception cref="UnauthorizedAccessException">This process may not make it; the next ask tries again.</exception>
+        public TreeMirror Mirror()
+        {
+            lock (_making)
+            {
+                return _mirror ??= Made();
+            }
+        }
 
         public SemaphoreSlim Syncing { get; } = new(1, 1);
 
@@ -838,34 +1005,37 @@ internal readonly record struct GitOver(string WorkTree, string Directory, strin
 {
     /// <summary>
     /// Gives a git that runs over the mirror where it works, the one place that is given - for a question as for the refresh
-    /// of the copy of the index: <c>GIT_DIR</c> the pinned git directory, <c>GIT_COMMON_DIR</c> its common one,
-    /// <c>GIT_WORK_TREE</c> the mirror's work tree, and <c>-c core.worktree=</c> that work tree ahead of every other word of
-    /// <paramref name="arguments"/> - on the command line, not among <c>GIT_CONFIG_PARAMETERS</c>, as a path may hold a
-    /// quote - so that neither a discovery through the mirror's <c>.git</c> link nor a <c>core.worktree</c> a configuration
-    /// names leads git to the tree itself; and the index to name by <c>GIT_INDEX_FILE</c>, which the one owner of an index of
-    /// the tool's sets: <paramref name="index"/> where the caller named one, else <see cref="IndexPath"/>. Where the git
-    /// directory is the mirror's (<see cref="Made"/>), the transports git may use are named by <c>GIT_ALLOW_PROTOCOL</c>, which
-    /// outranks every configuration, the user's own rewrites of an address among it: those it counts safe alone
-    /// (<see cref="GitTransport.Allowed"/>), so no address the work wrote, or a rewrite makes of one, runs a program.
+    /// of the copy of the index: <c>GIT_DIR</c> the pinned git directory, <c>GIT_COMMON_DIR</c> its common one, and
+    /// <c>GIT_WORK_TREE</c> the mirror's work tree, which git ranks above a <c>core.worktree</c> any configuration names and
+    /// above a discovery through the mirror's <c>.git</c> link, so neither leads git to the tree itself - the one way the
+    /// work tree is given; and the index to name by <c>GIT_INDEX_FILE</c>, which the one owner of an index of the tool's
+    /// sets: <paramref name="index"/> where the caller named one, else <see cref="IndexPath"/>. No housekeeping starts over a
+    /// mirror (<see cref="GitOwnSettings.NoHousekeeping"/>), whatever a configuration says: a <c>gc --auto</c> after a commit
+    /// would repack and prune the objects of a git directory the mirror holds, and the sync back would carry what it removed.
+    /// Where the git directory is the mirror's (<see cref="Made"/>), the transports git may use are named by
+    /// <c>GIT_ALLOW_PROTOCOL</c>, which outranks every configuration, the user's own rewrites of an address among it: those it
+    /// counts safe alone (<see cref="GitTransport.Allowed"/>), so no address the work wrote, or a rewrite makes of one, runs a
+    /// program; and no object is fetched as it is read (<c>GIT_NO_LAZY_FETCH</c>): a partial clone of the work's would else
+    /// reach the remote the work named from any question that reads an object it lacks, past what the caller asked.
     /// </summary>
     /// <param name="environment">The command's environment, the inherited git variables already cleared.</param>
-    /// <param name="arguments">The command's arguments.</param>
     /// <param name="index">The index the caller named; none where null.</param>
-    /// <returns>The arguments to run, and the index to name.</returns>
-    internal (IReadOnlyList<string> Arguments, string Index) Given(IDictionary<string, string?> environment, IReadOnlyList<string> arguments, string? index)
+    /// <returns>The index to name.</returns>
+    internal string Given(IDictionary<string, string?> environment, string? index)
     {
         ArgumentNullException.ThrowIfNull(environment);
-        ArgumentNullException.ThrowIfNull(arguments);
 
         environment["GIT_DIR"] = GitDirectory;
         environment["GIT_COMMON_DIR"] = CommonDirectory;
         environment["GIT_WORK_TREE"] = WorkTree;
+        GitOwnSettings.Added(environment, GitOwnSettings.NoHousekeeping);
 
         if (Made)
         {
             environment[GitOwnSettings.ProtocolsVariable] = GitTransport.Allowed;
+            environment[GitOwnSettings.NoLazyFetchVariable] = "1";
         }
 
-        return (["-c", $"core.worktree={WorkTree}", .. arguments], index ?? IndexPath);
+        return index ?? IndexPath;
     }
 }

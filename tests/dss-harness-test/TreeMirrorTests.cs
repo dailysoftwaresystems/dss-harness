@@ -1122,6 +1122,42 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// A sync back that fails before it carries anything - its journal refused, as on a full disk - forgets what the syncs
+    /// knew all the same: git wrote the mirror's directories, and a directory stood by the tree's times would else keep git's
+    /// writes as the tree's at every later sync. The next sync lists it, and the mirror holds the tree's entries again.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ASyncBackThatFails_ForgetsWhatTheSyncsKnew_SoTheNextSyncTakesTheTreeAgain()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "d/x.txt", "x");
+        var native = new JournalRefused();
+        var stood = (new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        native.Times[tree] = stood;
+        native.Times[Path.Combine(tree, "d")] = stood;
+
+        using var mirror = Hold(tree, place, native: native);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+
+        // As a writer over the mirror: a file made in d, which the sync back is to carry - and cannot.
+        File.WriteAllText(Path.Combine(mirror.Path, "d", "new.txt"), "n");
+        native.RefusesJournal = true;
+
+        Assert.Throws<IOException>(() => mirror.SyncBack(baseline));
+
+        native.RefusesJournal = false;
+        mirror.Sync(Token);
+
+        Assert.Equal(["d/x.txt"], Mirror(place));
+        Assert.False(File.Exists(Path.Combine(tree, "d", "new.txt")));
+    }
+
+    /// <summary>
     /// A link is judged again at each sync, the directory it is in listed whatever its times say: what it leads to can change
     /// with nothing of that directory - the file replaced under another inode, here, which the mirror takes at its own name -
     /// and a link the work re-aims out of the tree, with that directory's times put back, is left out at the next sync.
@@ -1506,6 +1542,31 @@ public sealed class TreeMirrorTests
     /// <summary>The directories of the tree the double was asked to list: the mirror's, which it lists to remove what the tree no longer holds, left out.</summary>
     private static IEnumerable<string> Listings(Timed native, string tree, string place)
         => native.Listed.Where(path => (path == tree || path.StartsWith(tree + Path.DirectorySeparatorChar, StringComparison.Ordinal)) && !path.StartsWith(place, StringComparison.Ordinal));
+
+    /// <summary>
+    /// This system's way of acting on held directories, telling the times of the directories the test names as the test says,
+    /// and refusing to make the file a sync back's journal is written through while <see cref="RefusesJournal"/>, as a full
+    /// disk would.
+    /// </summary>
+    private sealed class JournalRefused : PassThroughNative
+    {
+        public Dictionary<string, (DateTime Written, DateTime Changed)> Times { get; } = new(StringComparer.Ordinal);
+
+        public bool RefusesJournal { get; set; }
+
+        public override SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path)
+            => RefusesJournal && name.StartsWith("sync-back", StringComparison.Ordinal)
+                ? throw new IOException("No space left on device")
+                : base.CreateFile(parent, name, path);
+
+        public override HeldStanding StandingOf(SafeFileHandle handle, string path) => Told(base.StandingOf(handle, path), path);
+
+        public override HeldStanding? StandingAt(SafeFileHandle parent, string name, string path)
+            => base.StandingAt(parent, name, path) is { } standing ? Told(standing, path) : null;
+
+        private HeldStanding Told(HeldStanding standing, string path)
+            => Times.TryGetValue(path, out var times) ? standing with { Written = times.Written, Changed = times.Changed } : standing;
+    }
 
     /// <summary>
     /// This system's way of acting on held directories, counting each hard link it is asked to make and each directory it is
