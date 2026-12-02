@@ -12698,9 +12698,11 @@ place of one that names a response file after `@`, the lines that file holds, re
 command line reads one (the SDK's `Parser.TokenPerLine`, read of 10.0.115) and each application does -
 by the one reader of them, `TestingPlatformConfiguration.ResponseFileLines`, which the witness reads a
 response file a project gives its application by too - from where the command starts, one that is not
-there giving nothing, as `dotnet` refuses it before any test runs; each option a variable the
+there giving nothing, as `dotnet` refuses it before any test runs; what a property they give MSBuild
+hands the applications, word by word (`DotnetTest.Handed`, below); each option a variable the
 applications start with turns on - of the leg's environment, its host's and its invocation's, as the
-witness judges them - as the platform reads every variable it is started with as its configuration,
+witness judges them, and over it each one the arguments give with `-e` - as the platform reads every
+variable it is started with as its configuration,
 by its name in any case, each `__` a `:`, after its command line and before its file (2.5.1's
 `EnvironmentVariablesConfigurationProvider`, read), by the one reader of that reading,
 `TestingPlatformConfiguration.OptionOf`, which the witness reads a variable a project gives its
