@@ -3147,7 +3147,7 @@ public sealed class FlowPlanPiecesTests
                 1 => Concluded(new JsonArray(Piece("added", Item("one"), "another item is named one")), Item("one"), Item("two")),
                 2 => Concluded(new JsonArray(Piece("changed", again.DeepClone(), "the added item is done differently")), again.DeepClone(), Item("two")),
                 _ => Concluded(new JsonArray(Piece("removed", again.DeepClone(), "the added item is taken back"), Piece("removed", Item("two"), "the two item is taken back"))),
-            }]);
+            }));
         using var counting = new SessionSteps(runner, Token);
 
         using (records)
