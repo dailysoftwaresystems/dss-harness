@@ -1,8 +1,10 @@
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
@@ -30,7 +32,7 @@ public sealed partial class TestServiceTests
     public async Task ASplitDotnetTest_WhoseShardsChooseTheirOwnTests_Passes(string gives, string selection, bool legFilters)
     {
         using var temp = new TempDirectory();
-        using var factory = new HarnessFactory();
+        var factory = new HarnessFactory();
         var kit = ASplitDotnet(temp, factory, _ => [("T.dll", gives), ("U.dll", gives)], legFilters ? gives : null);
 
         var result = await kit.RunAsync(new Filtering(selection, Units("T", "U")), new ShardSplit(2), legFilters);
@@ -47,7 +49,7 @@ public sealed partial class TestServiceTests
     public async Task ASplitDotnetTest_WhoseShardsTogetherMissAMadeTestProject_IsUnwitnessed()
     {
         using var temp = new TempDirectory();
-        using var factory = new HarnessFactory();
+        var factory = new HarnessFactory();
         var kit = ASplitDotnet(temp, factory, _ => [("T.dll", "VSTestTestCaseFilter")]);
 
         var result = await kit.RunAsync(new Filtering("--filter", Units("T", "U")), new ShardSplit(2));
@@ -67,7 +69,7 @@ public sealed partial class TestServiceTests
     public async Task ARecordOfAnEarlierRun_IsNotReadOfThisOne()
     {
         using var temp = new TempDirectory();
-        using var factory = new HarnessFactory();
+        var factory = new HarnessFactory();
         var kit = ASplitDotnet(temp, factory, unit => [(unit == "T" ? "T.dll" : "U.dll", "VSTestTestCaseFilter")]);
         var elsewhere = Output(temp, "Elsewhere.dll");
 
@@ -90,7 +92,7 @@ public sealed partial class TestServiceTests
     public async Task ARecordIsReadiedOnce_BeforeItsFirstProcess_NotBeforeItsSecond()
     {
         using var temp = new TempDirectory();
-        using var factory = new HarnessFactory();
+        var factory = new HarnessFactory();
         var kit = ASplitDotnet(temp, factory, unit => [(unit == "T" ? "T.dll" : "U.dll", "VSTestTestCaseFilter")], asks: 2);
 
         var result = await kit.RunAsync(new Filtering("--filter", Units("T", "U"), asks: 2), new ShardSplit(2));
@@ -107,20 +109,21 @@ public sealed partial class TestServiceTests
     public async Task AShardRunAlone_IsHeldToNothingOfCoverage_TheListingAloneIs()
     {
         using var temp = new TempDirectory();
-        using var factory = new HarnessFactory();
+        var factory = new HarnessFactory();
         var kit = ASplitDotnet(temp, factory, _ => [("T.dll", "VSTestTestCaseFilter")]);
 
         var result = await kit.RunAsync(new Filtering("--filter", Units("T", "U")), new ShardSplit(2, Shard: 1));
 
         Assert.Equal((LegVerdict.Passed, string.Empty), (result.Verdict.Verdict, result.Verdict.Detail));
-        Assert.Equal(1, result.Entry.Shards!.Ran.Count);
+        Assert.Single(result.Entry.Shards!.Ran);
     }
 
     /// <summary>
     /// Only one of this project's own records, below the witness's directory, is readied: a path of a person's own, named
     /// as the tested record by an arg of the leg's, is never touched. The last given is the one MSBuild obeys and the one
     /// read: named after what the build is given, it is where dotnet test says what it ran, which is nowhere of the
-    /// witness's, so the leg proves nothing; named before it, the harness's own stands, and the leg passes as any other.
+    /// witness's, so the leg proves nothing - it ran nothing, as far as the witness knows, of what the build made; named
+    /// before it, the harness's own stands, and the leg passes as any other.
     /// </summary>
     /// <param name="last">Whether the person's arg comes after what the leg's build is given.</param>
     [Theory]
@@ -129,7 +132,7 @@ public sealed partial class TestServiceTests
     public async Task APathOfAPersonsOwn_NamedAsTheTestedRecord_IsNeverTouched(bool last)
     {
         using var temp = new TempDirectory();
-        using var factory = new HarnessFactory();
+        var factory = new HarnessFactory();
         var kit = ASplitDotnet(temp, factory, unit => [(unit == "T" ? "T.dll" : "U.dll", "VSTestTestCaseFilter")]);
         var theirs = temp.Combine("theirs");
 
@@ -143,7 +146,9 @@ public sealed partial class TestServiceTests
 
         Assert.Equal(
             last
-                ? (LegVerdict.Unwitnessed, "its tests passed, and prove nothing of this leg: dotnet test ran no test project, and what the leg builds holds none")
+                ? (LegVerdict.Unwitnessed, $"its tests passed, and prove nothing of this leg: dotnet test ran nothing of {Output(temp, "T.dll")}, {Output(temp, "U.dll")}, "
+                    + "which the leg's build made as a test project: one of its options, or a variable or a response file that only one of the two reads, leaves it out; "
+                    + "to run fewer tests, filter them, name one --framework, or have the leg build a solution filter or a project that holds no others")
                 : (LegVerdict.Passed, string.Empty),
             (result.Verdict.Verdict, result.Verdict.Detail));
         Assert.Equal("the person's own", await File.ReadAllTextAsync(Path.Combine(theirs, "kept"), TestContext.Current.CancellationToken));
@@ -278,7 +283,7 @@ public sealed partial class TestServiceTests
                 TestServiceTests.Output(temp),
                 request.Arguments.Last(argument => argument.StartsWith("-p:DssHarnessTested=", StringComparison.Ordinal)));
 
-            if (request.Arguments.Contains(Filtering.ListOption, StringComparison.Ordinal))
+            if (request.Arguments.Contains(Filtering.ListOption))
             {
                 foreach (var (output, gives) in listing[Math.Min(Asked++, listing.Count - 1)])
                 {
