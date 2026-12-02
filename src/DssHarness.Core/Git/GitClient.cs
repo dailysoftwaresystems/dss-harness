@@ -2190,7 +2190,7 @@ public sealed partial class GitClient(
             if (over is { } mirror)
             {
                 directory = mirror.Directory;
-                (arguments, indexFile) = mirror.Given(environment, arguments, indexFile);
+                indexFile = mirror.Given(environment, indexFile);
             }
 
             // An index of the tool's own is never one git leaves files unexamined in: under core.ignoreStat git marks each entry

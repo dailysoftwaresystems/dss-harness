@@ -838,24 +838,21 @@ internal readonly record struct GitOver(string WorkTree, string Directory, strin
 {
     /// <summary>
     /// Gives a git that runs over the mirror where it works, the one place that is given - for a question as for the refresh
-    /// of the copy of the index: <c>GIT_DIR</c> the pinned git directory, <c>GIT_COMMON_DIR</c> its common one,
-    /// <c>GIT_WORK_TREE</c> the mirror's work tree, and <c>-c core.worktree=</c> that work tree ahead of every other word of
-    /// <paramref name="arguments"/> - on the command line, not among <c>GIT_CONFIG_PARAMETERS</c>, as a path may hold a
-    /// quote - so that neither a discovery through the mirror's <c>.git</c> link nor a <c>core.worktree</c> a configuration
-    /// names leads git to the tree itself; and the index to name by <c>GIT_INDEX_FILE</c>, which the one owner of an index of
-    /// the tool's sets: <paramref name="index"/> where the caller named one, else <see cref="IndexPath"/>. Where the git
-    /// directory is the mirror's (<see cref="Made"/>), the transports git may use are named by <c>GIT_ALLOW_PROTOCOL</c>, which
-    /// outranks every configuration, the user's own rewrites of an address among it: those it counts safe alone
+    /// of the copy of the index: <c>GIT_DIR</c> the pinned git directory, <c>GIT_COMMON_DIR</c> its common one, and
+    /// <c>GIT_WORK_TREE</c> the mirror's work tree, which git ranks above a <c>core.worktree</c> any configuration names and
+    /// above a discovery through the mirror's <c>.git</c> link, so neither leads git to the tree itself - the one way the
+    /// work tree is given; and the index to name by <c>GIT_INDEX_FILE</c>, which the one owner of an index of the tool's
+    /// sets: <paramref name="index"/> where the caller named one, else <see cref="IndexPath"/>. Where the git directory is the
+    /// mirror's (<see cref="Made"/>), the transports git may use are named by <c>GIT_ALLOW_PROTOCOL</c>, which outranks every
+    /// configuration, the user's own rewrites of an address among it: those it counts safe alone
     /// (<see cref="GitTransport.Allowed"/>), so no address the work wrote, or a rewrite makes of one, runs a program.
     /// </summary>
     /// <param name="environment">The command's environment, the inherited git variables already cleared.</param>
-    /// <param name="arguments">The command's arguments.</param>
     /// <param name="index">The index the caller named; none where null.</param>
-    /// <returns>The arguments to run, and the index to name.</returns>
-    internal (IReadOnlyList<string> Arguments, string Index) Given(IDictionary<string, string?> environment, IReadOnlyList<string> arguments, string? index)
+    /// <returns>The index to name.</returns>
+    internal string Given(IDictionary<string, string?> environment, string? index)
     {
         ArgumentNullException.ThrowIfNull(environment);
-        ArgumentNullException.ThrowIfNull(arguments);
 
         environment["GIT_DIR"] = GitDirectory;
         environment["GIT_COMMON_DIR"] = CommonDirectory;
@@ -866,6 +863,6 @@ internal readonly record struct GitOver(string WorkTree, string Directory, strin
             environment[GitOwnSettings.ProtocolsVariable] = GitTransport.Allowed;
         }
 
-        return (["-c", $"core.worktree={WorkTree}", .. arguments], index ?? IndexPath);
+        return index ?? IndexPath;
     }
 }

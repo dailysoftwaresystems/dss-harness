@@ -4446,9 +4446,9 @@ stages from an answer never stages a removal it did not make; an entry the tool 
 unmarked, one the tree's own index marks left as it is; and what is left out is said once for each set of it, by path
 and why - the doubt the answers carry, for one the index does not hold is in no answer. Every git
 over a mirror, the copy's refresh as a question, is given where it works by one owner (`GitOver.Given`: `GIT_DIR`,
-`GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, and `-c core.worktree=` the mirror on the command line, where a
-quote in a path is no matter), so neither a discovery through the mirror's `.git` link nor a `core.worktree` a
-configuration names leads git to the tree. A question in a directory below the tree is asked in that directory of the
+`GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`), the work tree by `GIT_WORK_TREE` alone, which git ranks above a
+`core.worktree` any configuration names and above a discovery through the mirror's `.git` link, so neither leads git to
+the tree. A question in a directory below the tree is asked in that directory of the
 mirror, unless a `.git` stands on the way to it (`GitDirectoryPins.Above`, which holds each directory on the way by its
 handle and reads each `.git` met as git does, judged against the pin in force there): one in a submodule's directory -
 its `.git` a file naming a git directory strictly inside the pinned modules directory - or in a linked worktree's of

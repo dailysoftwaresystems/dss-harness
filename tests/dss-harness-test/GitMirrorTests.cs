@@ -26,10 +26,11 @@ public sealed class GitMirrorTests
     /// <summary>
     /// A question over a pinned tree is asked over the mirror: in the mirror's work tree, <c>GIT_WORK_TREE</c> the mirror's
     /// and <c>GIT_INDEX_FILE</c> the copy of the tree's index, after one refresh of the copy over the mirror. The refresh is
-    /// given where it works as the question is, by the one owner (<see cref="GitOver.Given"/>): the pinned git directories,
-    /// the mirror's work tree and <c>-c core.worktree=</c> it, so neither a discovery through the mirror's <c>.git</c> link
-    /// nor a <c>core.worktree</c> the tree's configuration names leads it to the tree. The mirror holds the tree's files by
-    /// their inode and the copy, and no pipe: the <c>.gitignore</c> the agent planted holds nothing git would ever open.
+    /// given where it works as the question is, by the one owner (<see cref="GitOver.Given"/>): the pinned git directories
+    /// and the mirror's work tree by <c>GIT_WORK_TREE</c> alone, which git ranks above a discovery through the mirror's
+    /// <c>.git</c> link and above a <c>core.worktree</c> the tree's configuration names, so neither leads it to the tree.
+    /// The mirror holds the tree's files by their inode and the copy, and no pipe: the <c>.gitignore</c> the agent planted
+    /// holds nothing git would ever open.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -52,10 +53,10 @@ public sealed class GitMirrorTests
         // runner's git lists none, so none is marked); then the refresh, once, over the mirror's work tree, with the copy
         // named and given where it works as the question is; not a question, it may write.
         Assert.Equal(3, requests.Count);
-        Assert.Equal(["-c", "core.ignoreStat=false", "-c", $"core.worktree={work}", "ls-files", "-z", "-t"], requests[0].Arguments);
+        Assert.Equal(["-c", "core.ignoreStat=false", "ls-files", "-z", "-t"], requests[0].Arguments);
         Assert.Equal(copy, requests[0].Environment!["GIT_INDEX_FILE"]);
         Assert.Equal(work, requests[1].WorkingDirectory);
-        Assert.Equal(["-c", "core.ignoreStat=false", "-c", $"core.worktree={work}", "update-index", "-q", "--refresh"], requests[1].Arguments);
+        Assert.Equal(["-c", "core.ignoreStat=false", "update-index", "-q", "--refresh"], requests[1].Arguments);
         Assert.Equal(copy, requests[1].Environment!["GIT_INDEX_FILE"]);
         Assert.Equal(work, requests[1].Environment!["GIT_WORK_TREE"]);
         Assert.Equal(gitDirectory, requests[1].Environment!["GIT_DIR"]);
@@ -65,7 +66,7 @@ public sealed class GitMirrorTests
         // git core.ignoreStat=false for, as RunCoreAsync always has - the tree's own index not, the tree's pinned git
         // directories given, and no optional lock taken.
         Assert.Equal(work, requests[2].WorkingDirectory);
-        Assert.Equal(["-c", "core.ignoreStat=false", "-c", $"core.worktree={work}", "--no-optional-locks", "status", GitOwnSettings.SubmoduleCommits, "--porcelain"], requests[2].Arguments);
+        Assert.Equal(["-c", "core.ignoreStat=false", "--no-optional-locks", "status", GitOwnSettings.SubmoduleCommits, "--porcelain"], requests[2].Arguments);
         Assert.Equal(copy, requests[2].Environment!["GIT_INDEX_FILE"]);
         Assert.Equal(work, requests[2].Environment!["GIT_WORK_TREE"]);
         Assert.Equal(gitDirectory, requests[2].Environment!["GIT_DIR"]);
@@ -236,7 +237,7 @@ public sealed class GitMirrorTests
         var ownWork = Path.Combine(own, "tree");
         var asked = Assert.Single(requests);
         Assert.Equal(ownWork, asked.WorkingDirectory);
-        Assert.Equal(["-c", "core.ignoreStat=false", "-c", $"core.worktree={ownWork}", "--no-optional-locks", "status", GitOwnSettings.SubmoduleCommits], asked.Arguments);
+        Assert.Equal(["-c", "core.ignoreStat=false", "--no-optional-locks", "status", GitOwnSettings.SubmoduleCommits], asked.Arguments);
         Assert.Equal(Path.Combine(ownWork, GitFile.Name), asked.Environment!["GIT_DIR"]);
         Assert.Equal(Path.Combine(ownWork, GitFile.Name), asked.Environment!["GIT_COMMON_DIR"]);
         Assert.Equal(ownWork, asked.Environment!["GIT_WORK_TREE"]);
@@ -360,7 +361,7 @@ public sealed class GitMirrorTests
         Assert.Equal(Path.Combine(work, "inner"), asked.Environment!["GIT_WORK_TREE"]);
         Assert.Equal(index, asked.Environment!["GIT_INDEX_FILE"]);
         Assert.Equal(gitDirectory, asked.Environment!["GIT_DIR"]);
-        Assert.Contains($"core.worktree={Path.Combine(work, "inner")}", asked.Arguments);
+        Assert.DoesNotContain(asked.Arguments, word => word.StartsWith("core.worktree", StringComparison.Ordinal));
         Assert.Equal("i", File.ReadAllText(Path.Combine(work, "inner", "i.txt")));
         Assert.False(File.Exists(Path.Combine(work, "inner", ".gitignore")));
     }
@@ -395,7 +396,7 @@ public sealed class GitMirrorTests
         Assert.True(answered.Succeeded);
         var asked = Assert.Single(requests);
         Assert.Equal(work, asked.WorkingDirectory);
-        Assert.Equal(["-c", "core.ignoreStat=false", "-c", $"core.worktree={work}", "checkout", "--quiet", "--force", "--detach", "abc"], asked.Arguments);
+        Assert.Equal(["-c", "core.ignoreStat=false", "checkout", "--quiet", "--force", "--detach", "abc"], asked.Arguments);
         Assert.Equal(Path.Combine(gitDirectory, "index"), asked.Environment!["GIT_INDEX_FILE"]);
         Assert.Equal(work, asked.Environment!["GIT_WORK_TREE"]);
         Assert.Equal(gitDirectory, asked.Environment!["GIT_DIR"]);
@@ -434,8 +435,8 @@ public sealed class GitMirrorTests
 
         Assert.Equal(
             [
-                ["-c", "core.ignoreStat=false", "-c", $"core.worktree={work}", "add", "-u", $"--pathspec-from-file={Path.Combine(place, "pathspecs")}", "--pathspec-file-nul"],
-                ["-c", "core.ignoreStat=false", "-c", $"core.worktree={work}", "--literal-pathspecs", "commit", "-m", "x"],
+                ["-c", "core.ignoreStat=false", "add", "-u", $"--pathspec-from-file={Path.Combine(place, "pathspecs")}", "--pathspec-file-nul"],
+                ["-c", "core.ignoreStat=false", "--literal-pathspecs", "commit", "-m", "x"],
             ],
             requests.Select(request => request.Arguments.ToArray()).ToArray());
         Assert.Equal(Encoding.UTF8.GetBytes(":(top)\0:(top,literal,exclude)p\0"), File.ReadAllBytes(Path.Combine(place, "pathspecs")));
@@ -511,10 +512,11 @@ public sealed class GitMirrorTests
 
     /// <summary>
     /// Fault 4 over the real git: the refresh of the copy of the index, and the question after it, are given the mirror's
-    /// work tree by the one owner (<see cref="GitOver.Given"/>), so a <c>core.worktree</c> the tree's configuration names -
-    /// the tree itself - leads neither to the tree. Told without a wait: the work's <c>.gitattributes</c> is a socket, which
-    /// the mirror leaves out and which git, opening it, warns of at once; the link moved the file's change time, so the
-    /// refresh reads its content, and with it the attributes of the work tree it was given. Asked over the tree itself, git
+    /// work tree by the one owner (<see cref="GitOver.Given"/>) - by <c>GIT_WORK_TREE</c> alone, which git ranks above the
+    /// setting - so a <c>core.worktree</c> the tree's configuration names - the tree itself - leads neither to the tree.
+    /// Told without a wait: the work's <c>.gitattributes</c> is a socket, which the mirror leaves out and which git, opening
+    /// it, warns of at once; the link moved the file's change time, so the refresh reads its content, and with it the
+    /// attributes of the work tree it was given. Asked over the tree itself, git
     /// warns of the socket, which shows the test can tell; asked by the tool, no git says a word of it.
     /// </summary>
     [Fact]
