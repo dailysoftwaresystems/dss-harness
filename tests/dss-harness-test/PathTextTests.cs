@@ -216,7 +216,7 @@ public sealed class PathTextTests
             Assert.Equal(string.Join('/', Enumerable.Repeat("..", length)), PathText.Up(string.Empty, length));
         }
 
-        LinearWork.Holds(Read, 2_000, "a long text and a long glob");
+        LinearWork.Holds(length => () => Read(length), 2_000, "a long text and a long glob");
 
         const int Length = 200_000;
         const int Open = 4_000_000;

@@ -988,24 +988,25 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
     }
 
     /// <summary>
-    /// A hundred thousand inclusions, each of what the next gives, are each read in a time of its own code's length, and
-    /// marked, in a child given a small stack: one whose end was looked for past all those it is of would take the square
-    /// of how many there are, far longer than its limit.
+    /// A hundred thousand inclusions, each of what the next gives, are each read in work linear in its own code's length -
+    /// each token scanned a counted step (<see cref="LinearWork.Holds"/>), never by a clock - and marked, in a child given
+    /// a small stack: one whose end was looked for past all those it is of would take steps by the square of how many there are.
     /// </summary>
     [Fact]
-    public async Task AHundredThousandInclusions_EachOfTheNext_AreReadInATimeOfTheirLength()
+    public async Task AHundredThousandInclusions_EachOfTheNext_AreReadInWorkLinearInTheirLength()
         => Assert.Equal(new ChildRunAnswer(0, "1 0", ""), await ChildRun.MethodAsync(typeof(PhpExtractorTests), nameof(InclusionsAHundredThousandDeep), TestContext.Current.CancellationToken));
 
     /// <summary>
-    /// The child of <see cref="AHundredThousandInclusions_EachOfTheNext_AreReadInATimeOfTheirLength"/>: how many lines they
-    /// mark dynamic, and how many files they import.
+    /// The child of <see cref="AHundredThousandInclusions_EachOfTheNext_AreReadInWorkLinearInTheirLength"/>: how many lines
+    /// they mark dynamic, and how many files they import.
     /// </summary>
     internal static string InclusionsAHundredThousandDeep() => SmallStack.Run(() =>
     {
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var extract = Read("src/i.php", "<?php " + string.Concat(Enumerable.Repeat("include ", 100_000)) + "$x;");
+        static FileExtract Inclusions(int many) => Read("src/i.php", "<?php " + string.Concat(Enumerable.Repeat("include ", many)) + "$x;");
 
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"it took {watch.Elapsed}");
+        LinearWork.Holds(many => () => Inclusions(many), 2_000, "inclusions each of the next");
+
+        var extract = Inclusions(100_000);
 
         return string.Create(CultureInfo.InvariantCulture, $"{extract.Dynamic.Select(dynamic => dynamic.Line).Distinct().Count()} {extract.Imports.Count}");
     });

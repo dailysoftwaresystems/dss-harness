@@ -105,7 +105,7 @@ public sealed class CodebaseGraphFilesTests
             }
         }
 
-        LinearWork.Holds(Told, 500, "a walk of one relation through a set");
+        LinearWork.Holds(files => () => Told(files), 500, "a walk of one relation through a set");
 
         const int Files = 5_000;
 

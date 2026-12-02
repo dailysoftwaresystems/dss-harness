@@ -1103,7 +1103,7 @@ public sealed class CodebaseAffectedTests
             Assert.All(affected.Tests, test => Assert.Same(reaching, affected.ChangesOf(test)));
         }
 
-        LinearWork.Holds(GoneThrough, 100, "a hub that thousands of changes and of tests meet at");
+        LinearWork.Holds(wide => () => GoneThrough(wide), 100, "a hub that thousands of changes and of tests meet at");
 
         const int Wide = 5_000;
         var calls = new StringBuilder("public static class Calls\n{\n    public static void Hub()\n    {\n");

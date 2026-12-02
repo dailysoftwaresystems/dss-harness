@@ -972,8 +972,9 @@ public sealed class DartAffectedTests
     }
 
     /// <summary>
-    /// A hundred thousand texts joined in one path, and as many loops each in the one before, are each read in a time of
-    /// their length, in a child given a small stack: the texts are one path, and the test in the loops has cases.
+    /// A hundred thousand texts joined in one path, and as many loops each in the one before, are each read in work linear
+    /// in their length - each token scanned and each name of the path joined a counted step (<see cref="LinearWork.Holds"/>),
+    /// never by a clock - in a child given a small stack: the texts are one path, and the test in the loops has cases.
     /// </summary>
     [Fact]
     public async Task ALongPath_AndADeepLoop_NeverOverflowNorCrawl()
@@ -985,13 +986,14 @@ public sealed class DartAffectedTests
     /// </summary>
     internal static string LongPathAndDeepLoop() => SmallStack.Run(() =>
     {
+        static (FileExtract Path, FileExtract Loop) Both(int length)
+            => (Read("lib/a.dart", "final a = 'a'" + string.Concat(Enumerable.Repeat(" + '/b'", length)) + ";"),
+                Read("test/a_test.dart", "void main() { " + string.Concat(Enumerable.Repeat("for (;;) ", length)) + "test('in', () {}); test('after', () {}); }"));
+
+        LinearWork.Holds(length => () => Both(length), 2_000, "a long path and a deep loop");
+
         const int Long = 100_000;
-
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var path = Read("lib/a.dart", "final a = 'a'" + string.Concat(Enumerable.Repeat(" + '/b'", Long)) + ";");
-        var loop = Read("test/a_test.dart", "void main() { " + string.Concat(Enumerable.Repeat("for (;;) ", Long)) + "test('in', () {}); test('after', () {}); }");
-
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"it took {watch.Elapsed}");
+        var (path, loop) = Both(Long);
 
         return string.Create(
             CultureInfo.InvariantCulture,

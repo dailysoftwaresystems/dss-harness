@@ -1040,8 +1040,10 @@ public sealed class PhpAffectedTests
     }
 
     /// <summary>
-    /// A hundred thousand calls chained on one of Pest's, and as many texts joined in one path, are each read in a time of
-    /// their length, in a child given a small stack: the chain is one test's, and the texts are one path.
+    /// A hundred thousand calls chained on one of Pest's, and as many texts joined in one path, are each read in work
+    /// linear in their length - each token scanned and each name of the path joined a counted step
+    /// (<see cref="LinearWork.Holds"/>), never by a clock - in a child given a small stack: the chain is one test's, and
+    /// the texts are one path.
     /// </summary>
     [Fact]
     public async Task ALongChain_AndALongPath_NeverOverflowNorCrawl()
@@ -1053,13 +1055,14 @@ public sealed class PhpAffectedTests
     /// </summary>
     internal static string LongChainAndPath() => SmallStack.Run(() =>
     {
+        static (FileExtract Chain, FileExtract Path) Both(int length)
+            => (Read("tests/a.php", "<?php it('a')" + string.Concat(Enumerable.Repeat("->group('g')", length)) + ";"),
+                Read("src/b.php", "<?php function f() { return __DIR__" + string.Concat(Enumerable.Repeat(" . '/b'", length)) + "; }"));
+
+        LinearWork.Holds(length => () => Both(length), 2_000, "a long chain and a long path");
+
         const int Long = 100_000;
-
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var chain = Read("tests/a.php", "<?php it('a')" + string.Concat(Enumerable.Repeat("->group('g')", Long)) + ";");
-        var path = Read("src/b.php", "<?php function f() { return __DIR__" + string.Concat(Enumerable.Repeat(" . '/b'", Long)) + "; }");
-
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"it took {watch.Elapsed}");
+        var (chain, path) = Both(Long);
 
         var row = Assert.Single(RunnerTestRow.Of(chain));
 

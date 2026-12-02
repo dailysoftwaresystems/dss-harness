@@ -164,7 +164,7 @@ public sealed class JsonPathTests
     {
         static bool Matched(int categories) => IRegexp.Matches(string.Concat(Enumerable.Repeat("\\p{L}", categories)), string.Concat(Enumerable.Repeat("\U0001D400", categories)), whole: true);
 
-        LinearWork.Holds(Matched, 50, "a category a character past U+FFFF");
+        LinearWork.Holds(categories => () => Matched(categories), 50, "a category a character past U+FFFF");
 
         Assert.True(Matched(400));
         Assert.True(IRegexp.Matches("[\\p{L}\\p{N}_]{1,300}", string.Concat(Enumerable.Repeat("\U0001D400\U0001D7CE_", 100)), whole: true));

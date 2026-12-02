@@ -214,7 +214,7 @@ public sealed class CodeGraphLinkerTests
                     .. Enumerable.Range(7, 20).Select(line => Above("deep.t", string.Concat(Enumerable.Repeat("x/", depth)), line)),
                 ])).Edges.Count;
 
-        LinearWork.Holds(Linked, 500, "an import looked for upwards from deep");
+        LinearWork.Holds(depth => () => Linked(depth), 500, "an import looked for upwards from deep");
 
         var deep = string.Concat(Enumerable.Repeat("x/", 100_000));
         var linked = Link(
@@ -3783,7 +3783,7 @@ public sealed class CodeGraphLinkerTests
                 })).Edges.Count(edge => edge.Kind == CodeEdgeKinds.Uses);
         }
 
-        LinearWork.Holds(Matched, 4, "a suffix written onto others at each level");
+        LinearWork.Holds(levels => () => Matched(levels), 4, "a suffix written onto others at each level");
 
         const int Levels = 40;
         var (sheet, page, written) = Sheets(Levels);

@@ -642,7 +642,7 @@ public sealed class CssExtractorTests : CodeGraphExtractorContractTests<CssExtra
             Linked(("a.scss", Read("a.scss", written)), ("b.scss", Read("b.scss", $".z {{ @extend {deepest}; @extend {deepest}-x; @extend .c-x0; }}\n")));
         }
 
-        LinearWork.Holds(ReadAndLinked, 4, "lists nested in lists, read and linked");
+        LinearWork.Holds(levels => () => ReadAndLinked(levels), 4, "lists nested in lists, read and linked");
 
         const int Levels = 20;
         var (sheet, deepest) = Nested(Levels);
