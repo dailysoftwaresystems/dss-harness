@@ -1867,6 +1867,44 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// What the finish of a sync back a crash left did not carry is never dropped when the hold fails after it: the
+    /// journal is gone once finished, so the failure says it - why the hold failed, and each step not carried - and the next
+    /// hold, which finds no journal, has nothing to finish.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void AHoldThatFailsAfterFinishingACrashsSyncBack_SaysWhatTheFinishDidNotCarry()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "a.txt", "a");
+        var crashing = new Crashing();
+        using var mirror = Hold(tree, place, native: crashing);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+        File.WriteAllText(Path.Combine(mirror.Path, "new.txt"), "n");
+        File.WriteAllText(Path.Combine(mirror.Path, "gone.txt"), "g");
+        crashing.Armed = true;
+
+        Assert.Throws<CrashedException>(() => mirror.SyncBack(baseline));
+
+        File.Delete(Path.Combine(mirror.Path, "gone.txt"));
+        var failing = new RemoveFailing { Armed = true };
+
+        var failed = Assert.Throws<IOException>(() => Hold(tree, place, native: failing));
+
+        Assert.Equal("no room; and the sync back a crash stopped part way, finished first, did not carry 'gone.txt' (what git wrote in the mirror is no longer there as it was)", failed.Message);
+        Assert.Equal("n", File.ReadAllText(Path.Combine(tree, "new.txt")));
+        Assert.False(File.Exists(Path.Combine(place, "sync-back")));
+
+        using var again = Hold(tree, place);
+
+        Assert.Empty(again.Finished);
+    }
+
+    /// <summary>
     /// The file of pathspecs a command over the mirror is given names every path of the tree from its root, and leaves out
     /// each entry the mirror leaves out, by its path as a name, never a pattern - a name that reads as a glob among them -
     /// each ended by a NUL, as git reads such a file; but none the mirror leaves out of a git directory it holds, which is no
@@ -2141,6 +2179,27 @@ public sealed class TreeMirrorTests
             }
 
             base.Rename(fromParent, fromName, toParent, toName, replace, from, to);
+        }
+    }
+
+    /// <summary>
+    /// This system's way of acting on held directories, but that the first removal of anything but a sync back's journal
+    /// fails once armed, as a full disk or a busy entry fails it: what emptying the mirror's place meets.
+    /// </summary>
+    private sealed class RemoveFailing : PassThroughNative
+    {
+        /// <summary>Whether the next removal of anything but the journal fails.</summary>
+        public bool Armed { get; set; }
+
+        public override void Remove(SafeFileHandle parent, string name, bool directory, string path)
+        {
+            if (Armed && name != "sync-back")
+            {
+                Armed = false;
+                throw new IOException("no room.");
+            }
+
+            base.Remove(parent, name, directory, path);
         }
     }
 

@@ -565,6 +565,53 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// The copy of a split index a question reads is refreshed and marked whole, over the real git: where the tree's index
+    /// is split, the refresh of the copy - every entry's change time moved by the mirror's links - and the marks of a tracked
+    /// entry the mirror leaves out write the copy as one file, never a shared index beside the git directory a question is
+    /// given, so the mirror of the git directory holds the tree's one shared index alone, and the question answers.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task ACopyOfASplitIndex_IsRefreshedAndMarkedWhole_WritingNoSharedIndex_OverTheRealGit()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var git = Path.Combine(tree, ".git");
+
+        for (var at = 0; at < 10; at++)
+        {
+            File.WriteAllText(Path.Combine(tree, $"f{at}.txt"), $"{at}");
+        }
+
+        await harness.RunGitAsync(tree, ["add", "-A"], token);
+        await harness.RunGitAsync(tree, ["commit", "-q", "-m", "f"], token);
+
+        // Every write of the index split, and a new shared index at each: what any write of the copy not kept whole shows.
+        await harness.RunGitAsync(tree, ["config", "core.splitIndex", "true"], token);
+        await harness.RunGitAsync(tree, ["config", "splitIndex.maxPercentChange", "0"], token);
+        await harness.RunGitAsync(tree, ["update-index", "--split-index"], token);
+        var shared = Assert.Single(Directory.GetFiles(git, "sharedindex.*"));
+        File.Delete(Path.Combine(tree, "f0.txt"));
+        TestLinks.Fifo(Path.Combine(tree, "f0.txt"));
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git);
+        var runner = new Gated(harness.ProcessRunner, verb: null, entered: null, gate: Task.CompletedTask);
+        var client = new GitClient(runner, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+
+        var status = await client.RunAsync(tree, ["status", "--porcelain"], cancellationToken: token);
+
+        Assert.True(status.Succeeded, status.StandardError);
+        Assert.Empty(status.OutputLines);
+        Assert.Equal(["ls-files", "update-index", "update-index", "status"], runner.Verbs);
+        Assert.Equal([Path.GetFileName(shared)], Directory.GetFiles(Path.Combine(git, GitMirrors.PlaceName, "git"), "sharedindex.*").Select(file => Path.GetFileName(file)).ToArray());
+        Assert.Equal([shared], Directory.GetFiles(git, "sharedindex.*"));
+    }
+
+    /// <summary>
     /// The files of a repository nested in a pinned tree, listed by the tree's git over a copy of its index
     /// (<see cref="NestedRepository"/>), are listed over the mirror: its work tree as the mirror holds it, the copy named,
     /// the mirror of the tree's own git directories - so the pipe the agent planted as its <c>.gitignore</c> holds nothing git
