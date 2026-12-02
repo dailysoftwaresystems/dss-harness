@@ -34,10 +34,10 @@ internal sealed record ShardedLeg
     public IReadOnlyList<string> Applications { get; init; } = [];
 
     /// <summary>
-    /// What the leg's host gives it, beneath each command's own environment: the variables the applications start with are
-    /// read of both, for an option a variable turns on (<see cref="DotnetTest.Started"/>).
+    /// The variables a command's applications start with, all of them - the leg's host's and the command's own, over what
+    /// the process that starts them inherits - read for an option a variable turns on (<see cref="DotnetTest.Started"/>).
     /// </summary>
-    public IReadOnlyDictionary<string, string> HostEnvironment { get; init; } = new Dictionary<string, string>();
+    public required Func<TestCommand, IReadOnlyDictionary<string, string?>> Variables { get; init; }
 
     /// <summary>The phase's own results directory, which the listing's and each process's are under.</summary>
     public required string Results { get; init; }
@@ -424,7 +424,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     private static ShardRun Started(ShardedLeg leg, ShardRun run)
         => run with
         {
-            Command = DotnetTest.Started(run.Command, leg.Tests.Invocation, leg.Tests.Files, leg.Tests.Start, leg.Tests.Tree, leg.Applications, leg.HostEnvironment, HarnessExit.CommandFailed),
+            Command = DotnetTest.Started(run.Command, leg.Tests.Invocation, leg.Tests.Files, leg.Tests.Start, leg.Tests.Tree, leg.Applications, leg.Variables, HarnessExit.CommandFailed),
         };
 
     /// <summary>
