@@ -7396,7 +7396,11 @@ public sealed class FlowCoordinator
     /// <summary>Whose place each instance of the run took, as the run stands now.</summary>
     private FlowPlaces Places() => new(id => _instances.GetValueOrDefault(id) is { Step.IsGroup: true } group ? ItemStepOf(group) : null);
 
-    /// <summary>A group's instance as what decides the run's work items reads it.</summary>
+    /// <summary>
+    /// A group's instance as what decides the run's work items reads it. Whether an earlier release's raise ended failed,
+    /// and whether a visit was left or retried, are read from the records alone (<see cref="FlowItemStep.Of"/>): in the
+    /// engine a visit is made with its place said, so neither is asked of an instance it holds.
+    /// </summary>
     private static FlowItemStep ItemStepOf(FlowInstance group) => new(group.Id)
     {
         Value = group.Item.ToNode,
@@ -7406,8 +7410,6 @@ public sealed class FlowCoordinator
         InPlaceOf = group.InPlaceOf,
         RaisedBy = group.RaisedBy?.Id,
         RaisedByAttempt = group.RaisedByAttempt == 0 ? null : group.RaisedByAttempt,
-        Failed = group.State == FlowInstanceState.Failed,
-        Left = group.LeftBy is not null || group.Retried,
         Began = group.ScopeOf?.Began == true,
     };
 
@@ -14838,7 +14840,10 @@ public sealed class FlowCoordinator
     /// <summary>
     /// The visit whose place <paramref name="raised"/>, a new visit of a handler's or a recovery's group, takes: the newest
     /// before it the same ending raised, made again once it failed (<see cref="RaiseAgain"/>, <see cref="Retry"/>). Itself
-    /// where there is none; null where the record of one that failed does not say which ending raised it.
+    /// where there is none; null where the record of one that failed does not say which ending raised it. The attempt of
+    /// its source is not compared: every raise is recorded beside the attempt whose ending raised it - a failure a raise
+    /// answered never runs again as a new attempt - so two visits one source instance raised answer one attempt, and an
+    /// earlier release that named none is read from that source's one record (<see cref="FlowInstance.AttemptRaisedFor"/>).
     /// </summary>
     private string? PlaceTakenByRaised(FlowInstance raised)
         => _created.LastOrDefault(visit => visit != raised
@@ -14848,7 +14853,7 @@ public sealed class FlowCoordinator
         {
             null => raised.Id,
             { RaisedByAttempt: 0, State: FlowInstanceState.Failed } => null,
-            var before => before.RaisedByAttempt == raised.RaisedByAttempt ? before.Id : raised.Id,
+            var before => before.Id,
         };
 
     /// <summary>Draws <paramref name="declaration"/> in <paramref name="scope"/> NotRun, its first record saying why and of which kind.</summary>

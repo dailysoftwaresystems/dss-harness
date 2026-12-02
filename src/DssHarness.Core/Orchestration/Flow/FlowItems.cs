@@ -297,10 +297,10 @@ internal sealed record FlowItemStep(string Instance)
     /// <summary><see cref="FlowStepRecord.RaisedByAttempt"/>.</summary>
     public int? RaisedByAttempt { get; init; }
 
-    /// <summary>Whether it ended failed.</summary>
+    /// <summary>Whether it ended failed: read of a run's record, where an earlier release's raise says no attempt; the engine holds no instance it asks, its visits saying their place (<see cref="FlowPlaces.RaisedBefore"/>).</summary>
     public bool Failed { get; init; }
 
-    /// <summary>Whether a redirect left it, or a retry the schedule opens runs it again (<see cref="FlowStepRecord.LeftBy"/>, <see cref="FlowStepRecord.Retried"/>).</summary>
+    /// <summary>Whether a redirect left it, or a retry the schedule opens runs it again (<see cref="FlowStepRecord.LeftBy"/>, <see cref="FlowStepRecord.Retried"/>): read of a run's record, where no visit says its place (<see cref="FlowItems.TookAPlace"/>).</summary>
     public bool Left { get; init; }
 
     /// <summary>Whether it is an item's own instance a step of which began, at any depth.</summary>
