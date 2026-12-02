@@ -1744,6 +1744,68 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// Where a variable the test applications start with turns xUnit v3's own report on - by its name in any case, each
+    /// <c>__</c> a <c>:</c>, as the platform reads its variables as its configuration: the invocation's, or what its host gives
+    /// the leg - they run one at a time too; one that turns it off, or names no option of that configuration, asks nothing.
+    /// </summary>
+    /// <param name="name">The variable's name.</param>
+    /// <param name="value">What it holds.</param>
+    /// <param name="host">Whether the leg's host gives it, rather than the invocation.</param>
+    /// <param name="oneAtATime">Whether the applications run one at a time.</param>
+    [Theory]
+    [InlineData("commandLineOptions__report-xunit-trx", "true", false, true)]
+    [InlineData("CommandLineOptions__Report-Xunit-Html", "on", true, true)]
+    [InlineData("commandLineOptions__report-xunit-trx-filename__0", "r.trx", false, true)]
+    [InlineData("commandLineOptions__report-xunit-trx", "false", false, false)]
+    [InlineData("commandLineOptions_report-xunit-trx", "true", false, false)]
+    [InlineData("xunit__report-xunit-trx", "true", true, false)]
+    public async Task ADotnetTestWhoseVariablesAskForXunitsReport_RunsItsApplicationsOneAtATime(string name, string value, bool host, bool oneAtATime)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        temp.WriteFile(Fixture, "fixture");
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+
+        var runner = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
+        var request = Request(temp, new TestInvocation { Runner = "dotnet", Args = ["test"], Env = host ? null : new() { [name] = value }, SuccessPattern = "tests passed" });
+        var result = await Service(factory, runner).RunAsync(
+            Config(),
+            host ? request with { HostEnvironment = new Dictionary<string, string> { [name] = value } } : request,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(oneAtATime ? ["test", "--max-parallel-test-modules", "1"] : ["test"], runner.Started!.Arguments);
+        Assert.Equal(runner.Started.Arguments, result.Command.Arguments);
+    }
+
+    /// <summary>
+    /// A variable that asks for xUnit v3's own report beside another number of applications at once - one the leg's host
+    /// gives it - is refused before anything is built, naming the report and the variable that asks it.
+    /// </summary>
+    [Fact]
+    public void ADotnetTestWhoseVariableAsksForXunitsReport_GivenAnotherNumberAtOnce_IsRefusedBeforeTheBuild()
+    {
+        using var temp = new TempDirectory();
+
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+
+        var refused = Assert.Throws<HarnessException>(() => Service(new HarnessFactory()).Check(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "dotnet", Args = ["test", "--max-parallel-test-modules", "4"], SuccessPattern = "ok" }) with
+            {
+                HostEnvironment = new Dictionary<string, string> { ["commandLineOptions__report-xunit-trx"] = "true" },
+            }));
+
+        Assert.Equal(
+            (HarnessExit.UsageError,
+                "The leg's dotnet test gives --max-parallel-test-modules '4' while its test applications write xUnit v3's own report "
+                    + "('--report-xunit-trx' in 'commandLineOptions__report-xunit-trx'), which xUnit v3 names by the microsecond each "
+                    + "application started in, in the one results directory they share: two started together write one file, and the "
+                    + "report of one of them is lost. No test was run; give it 1, or leave it out, and they run one at a time."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
     /// Where the configuration file of a test application the leg's build made turns xUnit v3's own report on - the one
     /// beside it, by its options' names in any case, or the one the args name in its place - a run of them whole runs them
     /// one at a time: MSBuild said which applications the build made, and what each reads beside it is read as the tests are

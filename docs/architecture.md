@@ -11430,7 +11430,9 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   as by count, so what it writes is read as names and never counted. It reads no file, so a shard is as many runs as
   hold its exact `FullyQualifiedName=` filters, escaped for VSTest and then for MSBuild.
 - **`dotnet test` on Microsoft.Testing.Platform** (`TestingPlatformShards`) names the applications, with how many tests
-  it shows of each, and each is asked itself (`TestApplications`) - by `--list-tests json`, which says each test's class,
+  it shows of each, and each is asked itself (`TestApplications`), given what of the command's arguments `dotnet test`
+  hands on - a response file before its `--` read as `dotnet` reads one, its lines in its place (`DotnetTest.Given`) -
+  by `--list-tests json`, which says each test's class,
   or where its platform has no JSON by xUnit v3's own runner, with none of the run's report options, which the
   platform's TRX extension refuses beside a listing. An application that lists another number than `dotnet test` shows
   of it is refused: its project gives it something the listing does not know. They are given their tests in a file after
@@ -12696,7 +12698,13 @@ place of one that names a response file after `@`, the lines that file holds, re
 command line reads one (the SDK's `Parser.TokenPerLine`, read of 10.0.115) and each application does -
 by the one reader of them, `TestingPlatformConfiguration.ResponseFileLines`, which the witness reads a
 response file a project gives its application by too - from where the command starts, one that is not
-there giving nothing, as `dotnet` refuses it before any test runs; and each option the configuration
+there giving nothing, as `dotnet` refuses it before any test runs; each option a variable the
+applications start with turns on - of the leg's environment, its host's and its invocation's, as the
+witness judges them - as the platform reads every variable it is started with as its configuration,
+by its name in any case, each `__` a `:`, after its command line and before its file (2.5.1's
+`EnvironmentVariablesConfigurationProvider`, read), by the one reader of that reading,
+`TestingPlatformConfiguration.OptionOf`, which the witness reads a variable a project gives its
+application by too; and each option the configuration
 file of a test application turns on, by its name in any case - the one `--config-file` names, which is
 read before the build, or else the one beside each test application the leg's build made, as MSBuild
 said them as each project's build ended (`MSBuildWitness.TestApplications`), which is read as the

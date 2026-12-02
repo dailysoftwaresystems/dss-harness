@@ -869,13 +869,9 @@ internal sealed partial class MSBuildWitness
             return value is null || IsFalse(value);
         }
 
-        if (!key.StartsWith(TestingPlatformConfiguration.OptionsSection + ":", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        // An option's arguments are each one of its own, which an index after it names; false turns it off.
-        return (value is null || !IsFalse(value)) && OptionChooses(key[(TestingPlatformConfiguration.OptionsSection.Length + 1)..].Split(':')[0]);
+        // An option's arguments are each one of its own, which an index after it names; false turns it off: read by the one
+        // reader of what a variable gives an application, which the rule that runs them one at a time reads too.
+        return TestingPlatformConfiguration.OptionOf(name, value) is { On: true } option && OptionChooses(option.Name);
     }
 
     /// <summary>Whether the option <paramref name="option"/>, named without its dashes and turned on, can leave tests out.</summary>

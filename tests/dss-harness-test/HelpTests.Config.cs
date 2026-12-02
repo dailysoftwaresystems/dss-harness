@@ -143,7 +143,9 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             $"Where they write xUnit v3's own report (--report-xunit-trx, or any option that begins {DotnetTest.XunitReports}) - asked "
-                + "by the args, by a response file they name after @, read by its lines as dotnet and each application read it, or by "
+                + "by the args, by a response file they name after @, read by its lines as dotnet and each application read it, by a "
+                + $"variable they start with, which the platform reads as its configuration ({TestingPlatformConfiguration.OptionsSection}__ "
+                + "and the option's name, in any case), or by "
                 + $"an application's configuration file, the one {TestingPlatformConfiguration.Option} names or else the one beside each "
                 + "application the leg's build made - which "
                 + "xUnit v3 names by the user, the machine and the microsecond each application started in - never by the "
@@ -158,7 +160,9 @@ public sealed partial class HelpTests
             Prose.Words(HelpText.Of("shards").StandardOutput),
             StringComparison.Ordinal);
         Assert.Contains(
-            "- asked by the args, by a response file they name (`@file`), or by an application's configuration file (the one "
+            "- asked by the args, by a response file they name (`@file`), by a variable they start with, which the platform reads "
+                + $"as its configuration (`{TestingPlatformConfiguration.OptionsSection}__` and the option's name), or by an application's "
+                + "configuration file (the one "
                 + $"`{TestingPlatformConfiguration.Option}` names, or else its `<application>.testconfig.json`) - which xUnit v3 names "
                 + "by the user, the machine and the microsecond each application started in, in the one results directory they all "
                 + $"write to, `dotnet test` is started to run them one at a time - `{option} 1`, in a run as in each of its shards - so "

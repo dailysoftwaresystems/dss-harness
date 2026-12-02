@@ -99,6 +99,7 @@ internal static class DotnetTest
     /// <param name="start">Where the command starts.</param>
     /// <param name="tree">The tree of the leg whose tests these are, whole.</param>
     /// <param name="applications">The test applications the command runs, whole, where they are known: none before the build.</param>
+    /// <param name="host">What the leg's host gives it, beneath the command's own environment: the variables the applications start with are both.</param>
     /// <param name="refusedWith">What another number of applications at once is refused with.</param>
     /// <exception cref="HarnessException">
     /// The command gives <see cref="ParallelApplicationsOption"/> another value, or none; or a configuration file could not be read.
@@ -110,26 +111,36 @@ internal static class DotnetTest
         string start,
         string tree,
         IReadOnlyList<string> applications,
+        IReadOnlyDictionary<string, string> host,
         int refusedWith)
     {
         ArgumentNullException.ThrowIfNull(command);
 
         return IsOnTheTestingPlatform(invocation, fileSystem, start)
-            ? command with { Arguments = OneApplicationAtATime(command.Arguments, Asked(command.Arguments, fileSystem, start, tree, applications, refusedWith), refusedWith) }
+            ? command with
+            {
+                Arguments = OneApplicationAtATime(
+                    command.Arguments,
+                    Asked(command.Arguments, fileSystem, start, tree, applications, TestInvocationResolver.EnvironmentFor(host, command.Environment), refusedWith),
+                    refusedWith),
+            }
             : command;
     }
 
     /// <summary>
     /// What a <c>dotnet test</c> on Microsoft.Testing.Platform and its test applications are asked, wherever it is asked: what
-    /// <paramref name="arguments"/> give (<see cref="Given"/>); then each option the configuration file of each of
-    /// <paramref name="applications"/> turns on - the one <see cref="TestingPlatformConfiguration.Option"/> names, or else the
-    /// one beside it - as the platform reads that file (<see cref="TestingPlatformConfiguration.Entries"/>), through no link.
+    /// <paramref name="arguments"/> give (<see cref="Given"/>); then each option a variable they start with turns on, by its
+    /// name in any case, as the platform reads its variables as its configuration (<see cref="TestingPlatformConfiguration.OptionOf"/>);
+    /// then each option the configuration file of each of <paramref name="applications"/> turns on - the one
+    /// <see cref="TestingPlatformConfiguration.Option"/> names, or else the one beside it - as the platform reads that file
+    /// (<see cref="TestingPlatformConfiguration.Entries"/>), through no link.
     /// </summary>
     /// <param name="arguments">The command's arguments.</param>
     /// <param name="fileSystem">What the files are read through.</param>
     /// <param name="start">Where the command starts.</param>
     /// <param name="tree">The tree of the leg whose tests these are, whole.</param>
     /// <param name="applications">The test applications the command runs, whole, where they are known.</param>
+    /// <param name="variables">The variables they start with, as the leg's environment gives them; one that is removed holds <see langword="null"/>.</param>
     /// <param name="refusedWith">What a configuration file that could not be read is refused with.</param>
     /// <exception cref="HarnessException">A configuration file could not be read.</exception>
     public static IReadOnlyList<AskedArgument> Asked(
@@ -138,11 +149,23 @@ internal static class DotnetTest
         string start,
         string tree,
         IReadOnlyList<string> applications,
+        IReadOnlyDictionary<string, string?> variables,
         int refusedWith)
     {
         ArgumentNullException.ThrowIfNull(applications);
+        ArgumentNullException.ThrowIfNull(variables);
 
         var asked = new List<AskedArgument>(Given(arguments, fileSystem, start));
+
+        // Each option a variable turns on, and what it says of it, as a configuration file's entry is read: in one order.
+        foreach (var (name, value) in variables.OrderBy(variable => variable.Key, StringComparer.Ordinal))
+        {
+            if (value is not null && TestingPlatformConfiguration.OptionOf(name, value) is { On: true } entry)
+            {
+                asked.AddRange(Configured(entry, name));
+            }
+        }
+
         var named = DotnetOptions.Values([.. asked.Select(word => word.Text)], TestingPlatformConfiguration.Option).LastOrDefault();
         var comparison = PathCase.ComparisonOf(PathCase.In(fileSystem, tree));
         IEnumerable<string> files = named is null ? applications.Select(TestingPlatformConfiguration.Beside) : [named];
@@ -167,13 +190,15 @@ internal static class DotnetTest
 
         return asked;
 
-        static IEnumerable<AskedArgument> Configured(TestingPlatformConfiguration.Entry entry, string file)
+        // Each option, and what it says of it after it, as a command line would give its value - named by where it is: the
+        // file, or the variable.
+        static IEnumerable<AskedArgument> Configured(TestingPlatformConfiguration.Entry entry, string where)
         {
-            yield return new AskedArgument($"--{entry.Name}", file, Own: false, AnyCase: true);
+            yield return new AskedArgument($"--{entry.Name}", where, Own: false, AnyCase: true);
 
             if (entry.Scalar is { } value)
             {
-                yield return new AskedArgument(value, file, Own: false);
+                yield return new AskedArgument(value, where, Own: false);
             }
         }
     }
@@ -359,6 +384,7 @@ internal static class DotnetTest
     /// <param name="start">Where the command starts.</param>
     /// <param name="tree">The tree of the leg whose tests these are, whole.</param>
     /// <param name="applications">The test applications the leg's build made, whole.</param>
+    /// <param name="host">What the leg's host gives it, beneath the command's own environment.</param>
     /// <param name="read">Whether the run's results are read from a file, whole.</param>
     /// <param name="refusedWith">What it is refused with.</param>
     /// <returns>What a note on the leg's line says, to follow its name; null where there is nothing to say.</returns>
@@ -370,6 +396,7 @@ internal static class DotnetTest
         string start,
         string tree,
         IReadOnlyList<string> applications,
+        IReadOnlyDictionary<string, string> host,
         Func<string, bool> read,
         int refusedWith)
     {
@@ -383,7 +410,7 @@ internal static class DotnetTest
             return null;
         }
 
-        var asked = Asked(command.Arguments, fileSystem, start, tree, applications, refusedWith);
+        var asked = Asked(command.Arguments, fileSystem, start, tree, applications, TestInvocationResolver.EnvironmentFor(host, command.Environment), refusedWith);
         var directory = DotnetOptions.Values([.. asked.Where(word => word.Own).Select(word => word.Text)], DotnetOptions.ResultsDirectory).LastOrDefault();
 
         foreach (var (_, name, said) in OneFileReports(asked))

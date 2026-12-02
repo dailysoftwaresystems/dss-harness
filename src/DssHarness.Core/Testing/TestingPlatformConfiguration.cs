@@ -8,7 +8,8 @@ namespace DssHarness.Core.Testing;
 /// <summary>
 /// The configuration file of a test application of Microsoft.Testing.Platform, as the platform reads it: the one
 /// <see cref="Option"/> names, or else the one beside the application (<see cref="Beside"/>). The one reader of it, for
-/// whatever reads what it gives an application; and of a response file it is given (<see cref="ResponseFileLines"/>).
+/// whatever reads what it gives an application; of a response file it is given (<see cref="ResponseFileLines"/>); and of
+/// the variables it reads as its configuration (<see cref="OptionOf"/>).
 /// </summary>
 /// <remarks>
 /// The platform reads it as JSON with comments and trailing commas, an object whose sections and names it reads in any case;
@@ -89,6 +90,28 @@ internal static class TestingPlatformConfiguration
 
         return held.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n').Select(line => line.Trim())
             .Where(line => line.Length > 0 && line[0] != '#');
+    }
+
+    /// <summary>
+    /// The entry of <see cref="OptionsSection"/> the variable <paramref name="name"/> gives a test application, as the platform
+    /// reads every variable it is started with as its configuration - by its name in any case, each <c>__</c> a <c>:</c>,
+    /// after its command line and before its file (2.5.1's <c>EnvironmentVariablesConfigurationProvider</c>, read):
+    /// <c>commandLineOptions__report-xunit-trx</c> turns that option on as the file's entry does, <c>false</c> turns it off,
+    /// and an index after an option's name names one of its arguments. The one reader of them, for whatever reads what a
+    /// variable gives an application. <see langword="null"/> for a variable that names no option.
+    /// </summary>
+    /// <param name="name">The variable's name, in any case.</param>
+    /// <param name="value">What it holds; <see langword="null"/> where that is not known, as of a project's, which is never said - taken to turn its option on.</param>
+    public static Entry? OptionOf(string name, string? value)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        var key = name.Replace("__", ":", StringComparison.Ordinal);
+        var section = OptionsSection + ":";
+
+        return key.StartsWith(section, StringComparison.OrdinalIgnoreCase)
+            ? new Entry(OptionsSection, key[section.Length..].Split(':')[0], value is null || !(bool.TryParse(value, out var on) && !on), value)
+            : null;
     }
 
     /// <summary>Every entry of each section of <paramref name="held"/> that is an object, in the order the file has them.</summary>

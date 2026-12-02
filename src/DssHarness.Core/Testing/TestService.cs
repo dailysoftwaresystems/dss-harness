@@ -420,7 +420,7 @@ public sealed class TestService(
 
         if (sharded is null)
         {
-            command = DotnetTest.Started(command, invocation, _fileSystem, working, request.TreeRoot, applications, HarnessExit.CommandFailed);
+            command = DotnetTest.Started(command, invocation, _fileSystem, working, request.TreeRoot, applications, request.HostEnvironment, HarnessExit.CommandFailed);
 
             // A report each application would write over the one before it: refused where the results are read from it, said
             // on the leg's line where nothing of the harness reads it.
@@ -431,6 +431,7 @@ public sealed class TestService(
                     working,
                     request.TreeRoot,
                     applications,
+                    request.HostEnvironment,
                     file => DeclaredFiles.Names(invocation.Results ?? [], paths, paths.ResultsDirectory!, file, "test.results"),
                     HarnessExit.CommandFailed) is { } overwritten)
             {
@@ -495,6 +496,7 @@ public sealed class TestService(
                         Strategy = ShardedTests.StrategyFor(_strategies, request.Leg, tests, request.Split!),
                         Tests = tests,
                         Applications = applications,
+                        HostEnvironment = request.HostEnvironment,
                         Results = paths.ResultsDirectory!,
                         Command = resultsIn,
                         Cores = cores.Value,
@@ -751,6 +753,7 @@ public sealed class TestService(
                 TestInvocationResolver.StartDirectory(made.WorkingDirectory, request.TreeRoot),
                 request.TreeRoot,
                 [],
+                request.HostEnvironment,
                 HarnessExit.UsageError);
         }
 
