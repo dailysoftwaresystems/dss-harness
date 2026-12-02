@@ -162,6 +162,8 @@ internal sealed class DataNodes(string language, string file, int lineCount)
         {
             while (pending.TryPeek(out var frame))
             {
+                Work.Step();
+
                 if (!frame.Members.MoveNext())
                 {
                     frame.Members.Dispose();

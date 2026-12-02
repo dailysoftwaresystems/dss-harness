@@ -251,21 +251,29 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
     /// <summary>
     /// Aliases that repeat one another - a few hundred bytes standing for ten million keys - are each a reference to the
     /// node their anchor names: what each anchor names is read once, where it is written, so the file is as many nodes as it
-    /// writes, read in a moment, and marked nowhere.
+    /// writes, in work linear in them - each node known, read and walked a counted step (<see cref="LinearWork.Holds"/>),
+    /// never by a clock - and marked nowhere.
     /// </summary>
     [Fact]
     public void AliasesThatRepeatEachOther_AreEachAReferenceToTheirAnchor_ReadOnce()
     {
-        var text = new System.Text.StringBuilder("a: &a [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\n");
-        var names = new[] { "a", "b", "c", "d", "e", "f", "g" };
-
-        for (var at = 1; at < names.Length; at++)
+        static string Bomb(int levels)
         {
-            text.Append($"{names[at]}: &{names[at]} [{string.Join(", ", Enumerable.Repeat($"*{names[at - 1]}", 10))}]\n");
+            var text = new System.Text.StringBuilder("a: &a [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\n");
+            var names = Enumerable.Range(0, levels).Select(at => ((char)('a' + at)).ToString()).ToArray();
+
+            for (var at = 1; at < names.Length; at++)
+            {
+                text.Append($"{names[at]}: &{names[at]} [{string.Join(", ", Enumerable.Repeat($"*{names[at - 1]}", 10))}]\n");
+            }
+
+            return text.ToString();
         }
 
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var extract = Read("bomb.yml", text.ToString());
+        LinearWork.Holds(levels => () => Read("bomb.yml", Bomb(levels)), 3, "aliases that repeat one another");
+
+        var names = new[] { "a", "b", "c", "d", "e", "f", "g" };
+        var extract = Read("bomb.yml", Bomb(names.Length));
 
         // Each list a section and each of its ten items a key: the first's of 1, every other's an alias of the list before.
         Assert.Equal(
@@ -275,32 +283,28 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
             [.. names.Skip(1).SelectMany((name, at) => Enumerable.Range(0, 10).Select(item => ($"yaml:bomb.yml#{name}[{item}]", names[at], at + 2, $"yaml:bomb.yml#{names[at]}")))],
             References(extract));
         Assert.Empty(extract.Dynamic);
-
-        // As below: the bound is the matrix's slowest runner, and what a wrong read takes is far past it.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"the file took {watch.Elapsed} to read");
     }
 
     /// <summary>
-    /// An alias of one wide anchor written again and again is a reference each time, the anchor's fifty thousand items
-    /// never read again: a list of a hundred thousand aliases of it is a key and a reference each, read in a moment.
+    /// An alias of one wide anchor written again and again is a reference each time, the anchor's items never read again: a
+    /// list of aliases of it is a key and a reference each, in work linear in what is written (<see cref="LinearWork.Holds"/>),
+    /// never by a clock.
     /// </summary>
     [Fact]
     public void AnAliasOfAWideAnchorWrittenAgainAndAgain_IsAReferenceEachTime()
     {
-        const int Wide = 50_001;
-        const int Aliases = 100_000;
-        var text = $"a: &a [{string.Join(", ", Enumerable.Repeat("[]", Wide))}]\nb: [{string.Join(", ", Enumerable.Repeat("*a", Aliases))}]\n";
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var extract = Read("wide.yml", text);
+        static string Wide(int lists, int aliases) => $"a: &a [{string.Join(", ", Enumerable.Repeat("[]", lists))}]\nb: [{string.Join(", ", Enumerable.Repeat("*a", aliases))}]\n";
 
-        Assert.Equal((1 + Wide + 1 + Aliases, Aliases), (extract.Nodes.Count, extract.References.Count));
+        LinearWork.Holds(lists => () => Read("wide.yml", Wide(lists, 2 * lists)), 2_000, "an alias of a wide anchor written again and again");
+
+        const int Lists = 5_001;
+        const int Aliases = 10_000;
+        var extract = Read("wide.yml", Wide(Lists, Aliases));
+
+        Assert.Equal((1 + Lists + 1 + Aliases, Aliases), (extract.Nodes.Count, extract.References.Count));
         Assert.All(extract.References, reference => Assert.Equal(new ExtractQualifier(CodeQualifierKinds.Own, "yaml:wide.yml#a"), reference.Qualifier));
         Assert.Equal(("*a", "yaml:wide.yml#b"), (extract.Nodes[^1].Summary, extract.Nodes[^1].Parent));
         Assert.Empty(extract.Dynamic);
-
-        // The slowest runner of the matrix - a shared two-core macOS under the suite's own load - reads this in twenty
-        // seconds; a read that is wrong, the anchor read again for each of its aliases, is minutes past any bound here.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"the file took {watch.Elapsed} to read");
     }
 
     /// <summary>
@@ -311,22 +315,30 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
     [Fact]
     public void ALargeFileOfMerges_IsAReferenceToEachMappingMerged_TheTemplateReadOnce()
     {
+        static System.Text.StringBuilder Merges(int jobs)
+        {
+            var text = new System.Text.StringBuilder(".defaults: &defaults\n");
+
+            for (var at = 0; at < 25; at++)
+            {
+                text.Append($"  k{at}: v{at}\n");
+            }
+
+            text.Append(".docker: &docker\n  k23: x\n  k24: y\n  image: dotnet\n  services: db\n  tags: linux\n");
+
+            for (var at = 0; at < jobs; at++)
+            {
+                text.Append($"job{at}:\n  <<: [*defaults, *docker]\n  k0: own\n  script: run {at}\n");
+            }
+
+            return text;
+        }
+
+        LinearWork.Holds(jobs => () => Read(".gitlab-ci.yml", Merges(jobs).ToString()), 500, "a large file of merges");
+
         const int Jobs = 2500;
-        var text = new System.Text.StringBuilder(".defaults: &defaults\n");
+        var text = Merges(Jobs);
 
-        for (var at = 0; at < 25; at++)
-        {
-            text.Append($"  k{at}: v{at}\n");
-        }
-
-        text.Append(".docker: &docker\n  k23: x\n  k24: y\n  image: dotnet\n  services: db\n  tags: linux\n");
-
-        for (var at = 0; at < Jobs; at++)
-        {
-            text.Append($"job{at}:\n  <<: [*defaults, *docker]\n  k0: own\n  script: run {at}\n");
-        }
-
-        var watch = System.Diagnostics.Stopwatch.StartNew();
         var extract = Read(".gitlab-ci.yml", text.ToString());
 
         // The two templates and their keys, then each job's section and the two keys it writes itself.
@@ -335,7 +347,6 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
             [.. Enumerable.Range(0, Jobs).SelectMany(at => new[] { ($"yaml:.gitlab-ci.yml#job{at}", "defaults", 34 + (at * 4), "yaml:.gitlab-ci.yml#[\".defaults\"]"), ($"yaml:.gitlab-ci.yml#job{at}", "docker", 34 + (at * 4), "yaml:.gitlab-ci.yml#[\".docker\"]") })],
             References(extract));
         Assert.Empty(extract.Dynamic);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"the file took {watch.Elapsed} to read");
     }
 
     /// <summary>

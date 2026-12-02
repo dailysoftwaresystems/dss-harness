@@ -173,6 +173,7 @@ public sealed class YamlExtractor : ICodeGraphExtractor
 
         while (pending.TryPop(out var node))
         {
+            Work.Step();
             order.Add(node);
 
             if (node.Kind == YamlWrittenKind.Mapping)
@@ -268,6 +269,8 @@ public sealed class YamlExtractor : ICodeGraphExtractor
                 {
                     for (var at = 0; at < written.Children.Count; at++)
                     {
+                        Work.Step();
+
                         if (!merging || written.Children[at].Kind != YamlWrittenKind.Alias)
                         {
                             yield return (DataPlace.At(at), known.Lines.Of(written.Children[at].Start), new Node(written.Children[at], known));
@@ -284,6 +287,8 @@ public sealed class YamlExtractor : ICodeGraphExtractor
 
                 for (var at = 0; at + 1 < written.Children.Count; at += 2)
                 {
+                    Work.Step();
+
                     if (written.Children[at] is not { Kind: YamlWrittenKind.Scalar, Value: { } name } key)
                     {
                         continue;
