@@ -221,6 +221,29 @@ internal sealed class WindowsHeld : IHeldNative
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// A file's bytes by <c>FlushFileBuffers</c>. A directory's entries are NTFS's metadata, which it keeps in its own log as
+    /// each rename is made; a directory held to be read cannot be flushed, so one is left as the volume keeps it.
+    /// </remarks>
+    public void Synced(SafeFileHandle handle, string path)
+    {
+        if (HeldStanding.KindOf(StandingOf(handle, path)) == PathKind.Directory)
+        {
+            return;
+        }
+
+        if (!FlushFileBuffers(handle))
+        {
+            throw Failed(Marshal.GetLastPInvokeError(), path);
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FlushFileBuffers(SafeFileHandle handle);
+
+    /// <inheritdoc/>
     public PathKind KindOf(SafeFileHandle parent, string name, string path)
     {
         var status = Create(parent, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo | ForBackup, out var handle);

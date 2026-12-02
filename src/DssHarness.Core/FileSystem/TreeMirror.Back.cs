@@ -265,7 +265,8 @@ internal sealed partial class TreeMirror
             {
                 using (var own = HeldDirectory.Hold(_native, _place, _place, make: false))
                 {
-                    own.Write(Journal, stream => Journaled(stream, steps));
+                    // Durable before the first step: a machine that stops part way finds the journal of what it began.
+                    own.Write(Journal, stream => Journaled(stream, steps), durable: true);
                 }
 
                 left.AddRange(AppliedAll(_native, Roots, steps));

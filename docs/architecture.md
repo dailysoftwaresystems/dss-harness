@@ -4616,7 +4616,9 @@ removed; a lock git left and a temporary of its object store are carried never, 
 a file the tool made (`TreeMirror.Known.Made`, listed apart in `MirrorListing.GitMade`) is never carried, its rewrite or
 removal by git said. A lock of the tool's a crash left is told by the inode it is a link of and finished. The plan is
 journaled whole in the mirror's place before the
-first write; a sync back a crash stopped part way is finished from its journal when the mirror is next held, before
+first write, made durable first - its bytes before it is put in place, the place's entries after (`HeldDirectory.Write`'s
+`durable`, `IHeldNative.Synced`: `fsync` on Linux and macOS) - so a machine that stops part way leaves it, not a process
+alone; a sync back a crash stopped part way is finished from its journal when the mirror is next held, before
 what the crash left is removed, each step done again only where it is not done, and what it could not carry is said
 (`TreeMirror.Finished`); a sync back that could not be made at all is git's refusal (128). A writer so costs its sync
 and two listings of the mirror's work tree, before and after it, each reading every directory's entries once - linear in

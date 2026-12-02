@@ -304,7 +304,11 @@ public sealed class HeldDirectory : IDisposable
     /// to run - in place of the replaced file's; null to keep that.
     /// </param>
     /// <param name="check">Reads the file written back before it is put in place, raising where it is not what was meant; null for none.</param>
-    public void Write(string name, Action<Stream> write, Func<UnixFileMode, UnixFileMode>? mode = null, Action<Stream>? check = null)
+    /// <param name="durable">
+    /// Whether the file is to outlive a machine that stops once this returns: its bytes made durable before it is put in
+    /// place, and this directory's entries after (<see cref="IHeldNative.Synced"/>) - as a journal is, before what it plans.
+    /// </param>
+    public void Write(string name, Action<Stream> write, Func<UnixFileMode, UnixFileMode>? mode = null, Action<Stream>? check = null, bool durable = false)
     {
         ArgumentNullException.ThrowIfNull(write);
 
@@ -317,6 +321,11 @@ public sealed class HeldDirectory : IDisposable
         {
             write(stream);
             stream.Flush();
+
+            if (durable)
+            {
+                _native.Synced(stream.SafeFileHandle, Child(temporary));
+            }
 
             if (check is not null)
             {
@@ -335,6 +344,11 @@ public sealed class HeldDirectory : IDisposable
 
             _native.Replace(_handle, temporary, stream.SafeFileHandle, name, path);
             placed = true;
+
+            if (durable)
+            {
+                _native.Synced(_handle, Path);
+            }
         }
         finally
         {
@@ -1300,6 +1314,15 @@ internal interface IHeldNative
 
     /// <summary>Renames the file written, <paramref name="temporary"/>, over <paramref name="name"/> in <paramref name="parent"/>.</summary>
     void Replace(SafeFileHandle parent, string temporary, SafeFileHandle written, string name, string path);
+
+    /// <summary>
+    /// Makes what <paramref name="handle"/> holds durable - a file's bytes, or a directory's entries, a name renamed into it
+    /// among them - before this returns, so a machine that stops after it keeps it.
+    /// </summary>
+    /// <param name="handle">A file or a directory, held.</param>
+    /// <param name="path">What it is, for a refusal.</param>
+    /// <exception cref="IOException">The system could not make it durable.</exception>
+    void Synced(SafeFileHandle handle, string path);
 
     /// <summary>Renames an entry as itself from one held directory into another, replacing only where asked.</summary>
     void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to);

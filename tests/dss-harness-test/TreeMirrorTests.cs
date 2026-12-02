@@ -1929,6 +1929,32 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// A sync back's journal is durable before its first step: its bytes made durable before it is put in place, the place's
+    /// entries after - so a machine that stops part way, not only a process, leaves the journal of what was begun - and only
+    /// then is anything linked into the tree.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ASyncBacksJournal_IsDurable_BeforeItsFirstStep()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "a.txt", "a");
+        var ordered = new Ordered();
+        using var mirror = Hold(tree, place, native: ordered);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+        File.WriteAllText(Path.Combine(mirror.Path, "new.txt"), "n");
+        ordered.Events.Clear();
+
+        Assert.Empty(mirror.SyncBack(baseline));
+        Assert.Equal(["synced journal", "replace sync-back", "synced dssharness-mirror", "link new.txt"], ordered.Events.Take(4).ToArray());
+        Assert.Equal("n", File.ReadAllText(Path.Combine(tree, "new.txt")));
+    }
+
+    /// <summary>
     /// What the finish of a sync back a crash left did not carry is never dropped when the hold fails after it: the
     /// journal is gone once finished, so the failure says it - why the hold failed, and each step not carried - and the next
     /// hold, which finds no journal, has nothing to finish.
@@ -2244,6 +2270,35 @@ public sealed class TreeMirrorTests
             }
 
             base.Rename(fromParent, fromName, toParent, toName, replace, from, to);
+        }
+    }
+
+    /// <summary>
+    /// This system's way of acting on held directories, keeping in order what was made durable - a journal's file begun, by
+    /// that name, and a directory by its name - each file put in place by its name, and each hard link by the name linked.
+    /// </summary>
+    private sealed class Ordered : PassThroughNative
+    {
+        /// <summary>What was asked, in order.</summary>
+        public List<string> Events { get; } = [];
+
+        public override void Synced(SafeFileHandle handle, string path)
+        {
+            var name = Path.GetFileName(path);
+            Events.Add("synced " + (name.StartsWith("sync-back.tmp-", StringComparison.Ordinal) ? "journal" : name));
+            base.Synced(handle, path);
+        }
+
+        public override void Replace(SafeFileHandle parent, string temporary, SafeFileHandle written, string name, string path)
+        {
+            Events.Add("replace " + name);
+            base.Replace(parent, temporary, written, name, path);
+        }
+
+        public override void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path)
+        {
+            Events.Add("link " + name);
+            base.Link(parent, name, into, newName, path);
         }
     }
 

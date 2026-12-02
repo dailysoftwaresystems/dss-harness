@@ -425,6 +425,16 @@ internal sealed class UnixHeld : IHeldNative
         }
     }
 
+    /// <inheritdoc/>
+    /// <remarks>By <c>fsync</c> of its descriptor, which on Linux and macOS a directory opened to read takes as a file does.</remarks>
+    public void Synced(SafeFileHandle handle, string path)
+    {
+        if (Kept(handle, Fsync) != 0)
+        {
+            throw Failed(Marshal.GetLastPInvokeError(), path);
+        }
+    }
+
     /// <summary>A call on a descriptor, the handle it belongs to held open through it.</summary>
     private static T Kept<T>(SafeFileHandle handle, Func<int, T> call)
     {
@@ -1018,6 +1028,10 @@ internal sealed class UnixHeld : IHeldNative
     [DllImport("libc", EntryPoint = "unlinkat", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int UnlinkAtByBytes(int directory, byte[] name, int flags);
+
+    [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int Fsync(int descriptor);
 
     [DllImport("libc", EntryPoint = "renameat", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
