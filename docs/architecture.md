@@ -7986,8 +7986,9 @@ own, where nothing linked makes or names it and it is handed on, or code of its 
 and a type or a function in none marked `Found` where nothing but tests does. A type marked so that the product names
 too is no doubt, or almost every change would be one. One kind is never the graph's own: what changed that could not be
 told, which no view can see (`untold`), is given with the changes (`CodebaseAffected.Of`'s fourth argument), met by the
-changes in its file - by every one where it names no file, which leaves every test in doubt - and walked as each doubt
-is; with no change, the doubts given are all there is.
+changes in its file - by every one where it names no file - and walked as each doubt is: it adds the tests of the
+projects the caller says it is of, and leaves every test in doubt only where it says none, whether or not it names a
+file; with no change, the doubts given are all there is.
 
 Each place is gone through once, and what the walk asks of a view besides its edges (`CodebaseAffectedIndex`) is made
 once a view, in one pass: the types a test is run by and the tests a type runs through groups of types that lead to one
