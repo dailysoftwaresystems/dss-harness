@@ -77,7 +77,7 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions
 
         if (OnPlatform(tests))
         {
-            return TestApplications.Problem(tests, own);
+            return TestApplications.Problem(tests, [], Handed(tests, own));
         }
 
         if (own.FirstOrDefault(argument => argument is ById or Serialized) is { } chosen)
@@ -150,9 +150,10 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions
 
         if (OnPlatform(tests))
         {
-            IReadOnlyList<string> results = DotnetOptions.Values(own, DotnetOptions.ResultsDirectory).Count == 0 ? [DotnetOptions.ResultsDirectory, run.Results] : [];
+            var handed = Handed(tests, own);
+            IReadOnlyList<string> results = DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName).Count == 0 ? [DotnetOptions.ResultsDirectory, run.Results] : [];
 
-            return [TestApplications.Given(tests, listing, units, run, [.. run.Command.Arguments, .. results])];
+            return [TestApplications.Given(tests, listing, units, run, [.. run.Command.Arguments, .. results], handed)];
         }
 
         IEnumerable<string> ids = units.SelectMany(unit => unit.Tests).Select(test => test.Given).Distinct(StringComparer.Ordinal).SelectMany(id => new[] { ById, id });
@@ -165,6 +166,13 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions
 
     /// <inheritdoc/>
     public IEnumerable<string> ListedAs(ReportedTest test) => DotnetOptions.ListedAs(test);
+
+    /// <summary>
+    /// What it reads of <paramref name="own"/>, its own arguments, on the platform's command line: each word as it reads it,
+    /// a response file it names by its words (<see cref="DotnetTest.ApplicationGiven"/>), from where it starts.
+    /// </summary>
+    private static IReadOnlyList<string> Handed(SplitTests tests, IReadOnlyList<string> own)
+        => [.. DotnetTest.ApplicationGiven(own, tests.Files, tests.Start).Select(word => word.Text)];
 
     /// <summary>Whether it reads the platform's command line, as an option only it adds there says.</summary>
     private static bool OnPlatform(SplitTests tests) => OwnProgram.Given(tests, argument => DotnetOptions.Is(argument, PlatformOptions));

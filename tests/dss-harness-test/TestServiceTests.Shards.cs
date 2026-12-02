@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
@@ -66,6 +67,40 @@ public sealed partial class TestServiceTests
         Assert.Equal(
             [configured, configured],
             kit.Runner.ShardCommands.Select(arguments => DotnetOptions.Values(DotnetOptions.Parts(arguments).Own, DotnetTest.ParallelApplicationsOption).SequenceEqual(["1"])));
+    }
+
+    /// <summary>
+    /// A split dotnet test whose project names one file for a report in what MSBuild hands its test applications, which the
+    /// applications of each shard write in that shard's own results directory, each over the one before it: where the
+    /// shard's strategy reads that file, the tests prove nothing, naming the project, the property and each shard's file;
+    /// where it reads none of it, it is said on the leg's line. What the leg's args give is held to it too: no shard was held
+    /// to it before it started.
+    /// </summary>
+    /// <param name="handed">What the project's TestingPlatformCommandLineArguments give after each shard's own selection.</param>
+    /// <param name="read">Whether the strategy reads the file: it reads each shard's every *.xml.</param>
+    [Theory]
+    [InlineData("--report-trx-filename=r.xml", true)]
+    [InlineData("--report-trx-filename=r.trx", false)]
+    public async Task ASplitDotnetTest_WhoseProjectNamesOneReportFile_IsHeldInEachShard(string handed, bool read)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var kit = ASplitDotnet(temp, factory, _ => [("T.dll", PlatformArguments), ("U.dll", PlatformArguments)], selection: "--filter-uid", handed: handed);
+
+        var result = await kit.RunAsync(new Filtering("--filter-uid", Units("T", "U")), new ShardSplit(2), after: ["--results-directory", "{resultsDir}"]);
+        var file = handed[(handed.IndexOf('=', StringComparison.Ordinal) + 1)..];
+        var each = $"2 test applications each wrote their report to '{Regex.Escape(ResultsDirectory(temp))}[^']*{Regex.Escape(file)}', as "
+            + $"'--report-trx-filename' in the TestingPlatformCommandLineArguments of '{Regex.Escape(Path.GetFullPath("/tree/App.csproj"))}' names it, over the "
+            + "one before it";
+        var noted = factory.StandardError.ToString();
+
+        Assert.Equal(read ? LegVerdict.Unwitnessed : LegVerdict.Passed, result.Verdict.Verdict);
+        Assert.Equal(
+            read ? 2 : 0,
+            Regex.Count(
+                result.Verdict.Detail,
+                $"{each}, and the leg's results are read from that file, which says one application's tests alone; {Regex.Escape(DotnetTest.OwnReportFiles)}"));
+        Assert.Equal(read ? 0 : 2, Regex.Count(noted, $"{each}: one of them is left there"));
     }
 
     /// <summary>
@@ -286,7 +321,15 @@ public sealed partial class TestServiceTests
     /// <param name="listingGives">What every record says its command line gave its tests; none where <see langword="null"/>.</param>
     /// <param name="selection">The option each shard's command is given to choose its tests; what a record of the platform then says its application was started with.</param>
     /// <param name="asks">How many times the listing is asked: once of every assembly, or twice, once of each.</param>
-    private static SplitDotnet ASplitDotnet(TempDirectory temp, HarnessFactory factory, Func<string, IReadOnlyList<(string Output, string Gives)>> shards, string? listingGives = null, string? selection = null, int asks = 1)
+    /// <param name="handed">What a record of the platform says its application was started with after a shard's own selection.</param>
+    private static SplitDotnet ASplitDotnet(
+        TempDirectory temp,
+        HarnessFactory factory,
+        Func<string, IReadOnlyList<(string Output, string Gives)>> shards,
+        string? listingGives = null,
+        string? selection = null,
+        int asks = 1,
+        string handed = "")
     {
         temp.WriteFile(Fixture, "fixture");
 
@@ -304,7 +347,7 @@ public sealed partial class TestServiceTests
             listing = [.. new[] { "T.dll", "U.dll" }.Select(output => new[] { (output, listingGives ?? string.Empty) })];
         }
 
-        return new SplitDotnet(temp, factory, new Witnessing(temp, listing) { Shards = shards, Selection = selection });
+        return new SplitDotnet(temp, factory, new Witnessing(temp, listing) { Shards = shards, Selection = selection, Handed = handed });
     }
 
     /// <summary>A leg of a split dotnet test over its runner.</summary>
@@ -386,6 +429,9 @@ public sealed partial class TestServiceTests
     /// <param name="listing">What each ask of the listing says dotnet test would run.</param>
     private sealed class Witnessing(TempDirectory temp, IReadOnlyList<IReadOnlyList<(string Output, string Gives)>> listing) : IProcessRunner
     {
+        /// <summary>What a record of the platform says its application was started with after the shard's own selection; nothing where empty.</summary>
+        public string Handed { get; init; } = string.Empty;
+
         /// <summary>What a shard's process says it ran, by the class of the tests it was given: each assembly with what its command line gives.</summary>
         public Func<string, IReadOnlyList<(string Output, string Gives)>> Shards { get; init; } = _ => [];
 
@@ -418,7 +464,7 @@ public sealed partial class TestServiceTests
                     TestServiceTests.Output(temp, output),
                     gives: gives,
                     platform: gives == PlatformArguments ? "true" : "",
-                    options: gives == PlatformArguments ? $"{Selection} _" : "");
+                    options: gives == PlatformArguments ? $"{Selection} _ {Handed}".TrimEnd() : "");
 
             if (request.Arguments.Contains(Filtering.ListOption))
             {

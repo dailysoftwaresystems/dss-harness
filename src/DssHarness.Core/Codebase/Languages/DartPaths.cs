@@ -62,7 +62,8 @@ internal static class DartPaths
     public static ScanPathRules Of(DartImportedLibrary paths, DartImportedLibrary globs) => new(
         names => names[^1] switch
         {
-            "pathSeparator" when Typed(names) == "Platform.pathSeparator" => "/",
+            // A type's name leaves out one name before it at most, so no longer chain is Platform's.
+            "pathSeparator" when names.Count <= 3 && Typed(names) == "Platform.pathSeparator" => "/",
             "separator" when Own(paths, names) is not null => "/",
             _ => null,
         },
@@ -90,9 +91,23 @@ internal static class DartPaths
         _ => null,
     };
 
-    /// <summary>The name of <c>package:path</c>'s the chain <paramref name="names"/> names, past its prefix and its contexts; <see langword="null"/> where it names none.</summary>
+    /// <summary>
+    /// The name of <c>package:path</c>'s the chain <paramref name="names"/> names, past its prefix and its contexts;
+    /// <see langword="null"/> where it names none. Its names are gone through from the last back, no further than the
+    /// first that is no context: so where each of a chain's first names is asked in turn, a run of contexts is gone
+    /// through by the one ask that ends just past it, and a chain costs what it writes.
+    /// </summary>
     private static string? Own(DartImportedLibrary paths, IReadOnlyList<string> names)
-        => paths.Named(names) is { } own && own.SkipLast(1).All(Contexts.Contains) ? own[^1] : null;
+    {
+        var at = names.Count - 2;
+
+        for (; at >= 0 && Contexts.Contains(names[at]); at--)
+        {
+            Work.Step();
+        }
+
+        return paths.Begins(names) is { } begins && at < begins ? names[^1] : null;
+    }
 
     /// <summary>The chain <paramref name="names"/> joined by dots, from its type's name on where that stands after one name more, an import's prefix: <c>File</c> for <c>io.File</c>.</summary>
     private static string Typed(IReadOnlyList<string> names)

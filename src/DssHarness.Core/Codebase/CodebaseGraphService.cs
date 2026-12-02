@@ -141,8 +141,10 @@ public interface ICodebaseGraphService
     /// <remarks>
     /// Where <paramref name="reach"/> asks and a file a graph lists was compared, what the changes changed was before them
     /// is told too, of all of them together (<see cref="CodebaseGraphCompared.Before"/>, <see cref="CodebaseAffected.Before"/>):
-    /// the request's tree's view is synced whole, then linked again in memory with every file compared put back as it was,
-    /// and the two views are held to each other; nothing of that link is written. Where the run has no graph, or its view
+    /// the request's tree's view is synced whole, then linked again in memory with every file compared at its side after
+    /// the changes, and again with each at its side before them - so the two views differ by just what was compared,
+    /// whatever way a change came and whatever the tree holds of it since - and the two are held to each other; nothing of
+    /// those links is written. Where the run has no graph, or its view
     /// cannot be synced, that is said (<see cref="CodebaseGraphCompared.Unheld"/>) and the changes stand; no graph is ever
     /// made for it. Where it does not ask, no gate is taken and nothing is synced.
     /// </remarks>
@@ -2641,7 +2643,9 @@ public sealed class CodebaseGraphService(
         };
 
         var compared = new List<CodeComparedFile>(files.Count);
-        var were = new Dictionary<string, SideRead>(StringComparer.Ordinal);
+
+        // Each file a graph lists that was compared, as it was before the changes and as they made it.
+        var (were, are) = (new Dictionary<string, SideRead>(StringComparer.Ordinal), new Dictionary<string, SideRead>(StringComparer.Ordinal));
 
         foreach (var file in files)
         {
@@ -2650,7 +2654,7 @@ public sealed class CodebaseGraphService(
 
             if (told.Uncompared is null && listed.Contains(file.Path))
             {
-                were[file.Path] = before;
+                (were[file.Path], are[file.Path]) = (before, after);
             }
 
             if (file.Other is { } side && (told.Nodes.Count > 0 || told.Own is not null))
@@ -2686,7 +2690,7 @@ public sealed class CodebaseGraphService(
             return new CodebaseGraphCompared(compared);
         }
 
-        var (was, why) = await BeforeAsync(request, were, changes, cancellationToken).ConfigureAwait(false);
+        var (was, why) = await BeforeAsync(request, were, are, changes, cancellationToken).ConfigureAwait(false);
 
         return new CodebaseGraphCompared(compared) { Before = was, Unheld = why };
     }
@@ -2772,17 +2776,22 @@ public sealed class CodebaseGraphService(
 
     /// <summary>
     /// What <paramref name="changes"/> changed was before them (<see cref="CodebaseAffected.Before"/>), told by the request's
-    /// tree's view as it is and as it was before them - or why it could not be. The view is synced whole, as at a step's
-    /// start, and linked again from what this process holds of its link, or from its extracts, with each file of
-    /// <paramref name="were"/> as it was: in memory alone.
+    /// tree's view with the files they were compared in as the changes made them and as they were before them - or why it
+    /// could not be. The view is synced whole, as at a step's start, for every other file, and linked again from what this
+    /// process holds of its link, or from its extracts, with each compared file at its side after the changes
+    /// (<paramref name="are"/>), then at its side before them (<paramref name="were"/>): in memory alone. So the two views
+    /// differ by just what was compared, whatever way a change came - a registry's rows, which no worktree holds - and
+    /// whatever the tree holds of a compared file since its sides were read.
     /// </summary>
     /// <param name="request">The tree.</param>
     /// <param name="were">Each file the changes were compared in, as it was before them.</param>
+    /// <param name="are">Each of those files as the changes made it.</param>
     /// <param name="changes">The changes, in the graph's words.</param>
     /// <param name="cancellationToken">Stops the sync.</param>
     private async Task<(GraphBefore? Before, string? Why)> BeforeAsync(
         CodebaseGraphSync request,
         IReadOnlyDictionary<string, SideRead> were,
+        IReadOnlyDictionary<string, SideRead> are,
         IReadOnlyList<GraphAffecting> changes,
         CancellationToken cancellationToken)
     {
@@ -2799,8 +2808,9 @@ public sealed class CodebaseGraphService(
                 async () =>
                 {
                     var tree = await WholeHeldAsync(graph, request, cancellationToken).ConfigureAwait(false);
-                    var now = tree is { Files: not null, Linked: not null } ? tree : LinkedTree(request.Run, tree.Name, tree.Path, tree.Entries, tree.Base, request.Shape.KeyNaming);
-                    var then = Was(now, were, request.Shape.KeyNaming);
+                    var held = tree is { Files: not null, Linked: not null } ? tree : LinkedTree(request.Run, tree.Name, tree.Path, tree.Entries, tree.Base, request.Shape.KeyNaming);
+                    var now = With(held, are, request.Shape.KeyNaming);
+                    var then = With(now, were, request.Shape.KeyNaming);
 
                     return (
                         (GraphBefore?)CodebaseAffected.Before(new CodebaseGraphQueries(ReadOf(request.Run, then, EmptyExtracts)), new CodebaseGraphQueries(ReadOf(request.Run, now, EmptyExtracts)), changes),
@@ -2817,22 +2827,22 @@ public sealed class CodebaseGraphService(
     }
 
     /// <summary>
-    /// <paramref name="now"/> as it was with each file of <paramref name="were"/> as it was - one that was not there left
-    /// out - linked again in memory from what <paramref name="now"/>'s link holds (<see cref="CodeGraphLinker.Relink"/>).
-    /// Each of the tree's files is taken once and each of <paramref name="were"/> once, in no order: the linker puts them in
-    /// its own.
+    /// <paramref name="tree"/> with each file of <paramref name="sides"/> as that side holds it - one where it holds none
+    /// left out - linked again in memory from what <paramref name="tree"/>'s link holds (<see cref="CodeGraphLinker.Relink"/>).
+    /// Each of the tree's files is taken once and each of <paramref name="sides"/> once, in no order: the linker puts them
+    /// in its own.
     /// </summary>
-    private static Tree Was(Tree now, IReadOnlyDictionary<string, SideRead> were, IReadOnlyList<string>? keyNaming)
+    private static Tree With(Tree tree, IReadOnlyDictionary<string, SideRead> sides, IReadOnlyList<string>? keyNaming)
     {
-        var files = new Dictionary<string, CodeGraphFile>(now.Files!, StringComparer.Ordinal);
-        var entries = new Dictionary<string, CodeGraphFileEntry>(now.Entries, StringComparer.Ordinal);
+        var files = new Dictionary<string, CodeGraphFile>(tree.Files!, StringComparer.Ordinal);
+        var entries = new Dictionary<string, CodeGraphFileEntry>(tree.Entries, StringComparer.Ordinal);
 
-        foreach (var (path, was) in were)
+        foreach (var (path, side) in sides)
         {
-            if (was.Held)
+            if (side.Held)
             {
-                files[path] = new CodeGraphFile(path, was.Language, was.Text?.Extract);
-                entries[path] = was.Entry ?? throw new System.Diagnostics.UnreachableException($"'{path}' was compared as it was, and its side holds no entry.");
+                files[path] = new CodeGraphFile(path, side.Language, side.Text?.Extract);
+                entries[path] = side.Entry ?? throw new System.Diagnostics.UnreachableException($"'{path}' was compared, and its side holds no entry.");
             }
             else
             {
@@ -2841,7 +2851,7 @@ public sealed class CodebaseGraphService(
             }
         }
 
-        return now with { Entries = entries, Files = files, Linked = CodeGraphLinker.Relink(now.Linked!, [.. files.Values], keyNaming), Symbols = null };
+        return tree with { Entries = entries, Files = files, Linked = CodeGraphLinker.Relink(tree.Linked!, [.. files.Values], keyNaming), Symbols = null };
     }
 
     /// <summary>

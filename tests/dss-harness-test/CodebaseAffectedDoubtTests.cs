@@ -539,7 +539,8 @@ public sealed class CodebaseAffectedDoubtTests
     /// <summary>
     /// A doubt given of what could not be told is met by the changes in its file - by every one, where it names none - and
     /// walked as each doubt is: it adds the tests of its projects and of those built on them, or leaves every test in doubt
-    /// where it names none, takes none away, and makes no change it meets one with no test. One alike with another is one,
+    /// where it names none - of one file or of none alike -, takes none away, and makes no change it meets one with no
+    /// test. One alike with another is one,
     /// of the projects of each; one that no change meets is there all the same, with no path - with no change, the doubts
     /// given are all there is.
     /// </summary>
@@ -576,6 +577,13 @@ public sealed class CodebaseAffectedDoubtTests
         Assert.Equal([add, fill], whole.ChangesOf(Assert.Single(whole.Doubts)));
         Assert.Equal(whole.Doubts, whole.Unbounded);
         Assert.Empty(whole.Untested);
+
+        // Of no one file but of a project the caller names: every change meets it, and it adds that project's tests alone.
+        var shop = CodebaseAffected.Of(tree.Queries, [add, fill], [tree.Before(tree, add, fill)], [anywhere with { Projects = [Shop] }]);
+
+        Assert.Equal([add, fill], shop.ChangesOf(Assert.Single(shop.Doubts)));
+        Assert.Equal(["csharp:ShopTests.Shops()"], AffectedTree.Named(shop.DoubtTests));
+        Assert.Empty(shop.Unbounded);
 
         // With no change, the doubts given are all there is: each with its tests, and none with a path.
         var alone = CodebaseAffected.Of(tree.Queries, [], [], [cart, anywhere]);
