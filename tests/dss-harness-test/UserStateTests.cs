@@ -126,12 +126,12 @@ public sealed class UserStateTests
     {
         var given = CliRunner.Request(["--version"]).Environment!;
 
-        Assert.Equal(CliRunner.NpmCache, given[CliRunner.NpmCacheVariable]);
+        Assert.Equal(CliRunner.NpmCache, given.GetValueOrDefault(CliRunner.NpmCacheVariable));
         TestHost.IsKeptInTheProcesssOwnState(CliRunner.NpmCache);
         Assert.NotEqual(CliRunner.NpmCache, System.Environment.GetEnvironmentVariable(CliRunner.NpmCacheVariable));
 
         var own = Path.Combine(TestHost.UserStateDirectory, "own-npm-cache");
 
-        Assert.Equal(own, CliRunner.Request(["--version"], environment: new Dictionary<string, string?> { [CliRunner.NpmCacheVariable] = own }).Environment![CliRunner.NpmCacheVariable]);
+        Assert.Equal(own, CliRunner.Request(["--version"], environment: new Dictionary<string, string?> { [CliRunner.NpmCacheVariable] = own }).Environment!.GetValueOrDefault(CliRunner.NpmCacheVariable));
     }
 }
