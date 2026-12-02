@@ -5454,7 +5454,10 @@ that was compared, so a change no side's bytes tell is named too, and every decl
 was not compared, whose change is not known. The agent's view is synced whole for it, and made where the run had made
 none, then linked again in memory with every file compared put back as it was (`CodeGraphLinker.Relink`: only what the
 changes concern is found again, the joins made again whole - each of the view's files taken once and each change once),
-and the two views are held to each other. Nothing of that link is written. A graph is
+and the two views are held to each other. Its cost is linear in the view and in the batch, with no term of the two
+together: measured on a chain of C# files, ten counted steps a file of the view and seventeen a change, and about 40 KB
+allocated a file and 0.3 MB a change more than the compare alone, from views of 200 to 3,200 files and batches of 10 to 80
+changes at views of 400 and 1,600. Nothing of that link is written. A graph is
 never made for it: a run without one, or whose view cannot be synced, keeps why instead (`FlowOwnChanges.Unheld`), and
 what led from each change of it before is not known.
 
