@@ -643,7 +643,7 @@ public sealed class DotnetShardsTests : IDisposable
         var tests = PlatformTests(Platform(Discovered(1), json: $$"""{"tests":[{{Test("1", "A", "M")}}]}"""), ["--no-build", "--config-file", "my.json"])
             with { Variable = name => name == "TESTINGPLATFORM_EXITCODE_IGNORE" ? "2" : null };
 
-        var refused = await Assert.ThrowsAsync<HarnessException>(() => new TestingPlatformShards().ListAsync(tests, TestContext.CurrentCancellationToken));
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken));
 
         Assert.Equal(
             (HarnessExit.CommandFailed,

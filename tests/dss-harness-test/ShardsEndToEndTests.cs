@@ -684,7 +684,7 @@ public sealed partial class ShardsEndToEndTests
                 WorkingDirectory = temp.Path,
                 Timeout = TimeSpan.FromMinutes(5),
             },
-            TestContext.CurrentCancellationToken);
+            TestContext.Current.CancellationToken);
         var said = restored.StandardOutput + restored.StandardError;
 
         Assert.NotEqual(0, restored.ExitCode);
