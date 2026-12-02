@@ -46,6 +46,12 @@ public sealed partial class GitClient(
     private const string GitExecutable = "git";
 
     /// <summary>
+    /// What a git of the tool's refused over a pinned tree answers (<see cref="GitMirrors.MeetAsync"/>): git's own code for a
+    /// command it would not run, which no caller reads as an answer - a difference's 1 among them.
+    /// </summary>
+    private const int Refused = 128;
+
+    /// <summary>
     /// What the index a copy's staging builds is called, beside the index git reads. Nothing else writes
     /// a file of this name, so one a stopped sync left, and the lock git took on it, are this tool's own.
     /// </summary>
@@ -742,7 +748,7 @@ public sealed partial class GitClient(
         // An index of this question's own, holding the commit's entry for each file asked about and nothing else: git then
         // compares each with the work tree as it would once the work tree's index held it, whatever that index holds now -
         // nothing, for a file never added. Its own name, so two questions at once never share one.
-        var index = Path.Combine(Path.GetTempPath(), $"dssharness-index-{Guid.NewGuid():N}");
+        var index = Path.Combine(_fileSystem.TemporaryDirectory, $"dssharness-index-{Guid.NewGuid():N}");
 
         try
         {
@@ -2100,7 +2106,8 @@ public sealed partial class GitClient(
         HookRun? hooks = null,
         IReadOnlyDictionary<string, string>? values = null,
         NestedRepository? nested = null,
-        bool fetches = true)
+        bool fetches = true,
+        GitOver? over = null)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -2131,77 +2138,141 @@ public sealed partial class GitClient(
         arguments = GitOwnSettings.Arguments(arguments);
         GitOwnSettings.Apply(environment, _system, arguments, hooksRun: hooks is not null, directory, pins);
 
-        // A question over the tree of an isolated agent is asked over the mirror of it, never over the tree (GitMirrors): the
-        // mirror synced now, the copy of the index it keeps named for git, the tree's pinned git directories given wherever
-        // the question was asked in the tree, nothing of the tree's opened by git.
-        if (hooks is null && nested is null && GitMirrors.IsQuestion(arguments)
-            && await _mirrors.OverAsync(pins, directory, cancellationToken, (workTree, index) => RefreshAsync(workTree, index, cancellationToken)).ConfigureAwait(false) is { } over)
+        // A git over the tree of an isolated agent meets it by its verb's class (GitMirrors): a question is asked over the
+        // mirror of it, never over the tree - the mirror synced now, the copy of the index it keeps named for git, the tree's
+        // pinned git directories given wherever the question was asked in the tree, nothing of the tree's opened by git; a
+        // writer runs over the mirror too, with the tree's own index, what the mirror leaves out left out of what stages from
+        // the work tree, and what it did carried back to the tree once it has run, however it ended; and a verb of no class
+        // is refused, said, and run nowhere. The refresh of the copy is handed where it runs.
+        IReadOnlyList<string>? before = null;
+        Func<string?>? back = null;
+        GitAnswered? mapped = null;
+
+        if (over is null && hooks is null)
         {
-            directory = over.Directory;
-            environment["GIT_DIR"] = over.GitDirectory;
-            environment["GIT_COMMON_DIR"] = over.CommonDirectory;
-            environment["GIT_WORK_TREE"] = over.WorkTree;
-            indexFile ??= over.IndexPath;
-            arguments = arguments.Contains("--no-optional-locks", StringComparer.Ordinal) ? arguments : ["--no-optional-locks", .. arguments];
+            var met = await _mirrors.MeetAsync(
+                pins,
+                directory,
+                arguments,
+                nested,
+                cancellationToken,
+                given => RefreshAsync(given, cancellationToken),
+                (given, leftOut, marked) => MarkAsync(given, leftOut, marked, cancellationToken),
+                say).ConfigureAwait(false);
+
+            if (met.Refused is { } refused)
+            {
+                say(refused);
+
+                return new GitCommandResult(Refused, string.Empty, refused, TimedOut: false);
+            }
+
+            if (met.Over is { } meeting)
+            {
+                over = meeting;
+                arguments = met.Arguments ?? arguments;
+                before = met.Before;
+                back = met.Back;
+                mapped = met.Answered;
+
+                if (GitMirrors.IsQuestion(arguments) && !arguments.Contains("--no-optional-locks", StringComparer.Ordinal))
+                {
+                    arguments = ["--no-optional-locks", .. arguments];
+                }
+            }
         }
 
-        // An index of the tool's own is never one git leaves files unexamined in: under core.ignoreStat git marks each entry
-        // it writes as unchanged, and every comparison made with it would then read an edited file as its entry's blob.
-        if (indexFile is not null)
+        GitCommandResult answered;
+
+        try
         {
-            environment["GIT_INDEX_FILE"] = indexFile;
-            arguments = ["-c", "core.ignoreStat=false", .. arguments];
+            // Every git over a mirror is given where it works by one owner (GitOver.Given), the refresh as a question.
+            if (over is { } mirror)
+            {
+                directory = mirror.Directory;
+                indexFile = mirror.Given(environment, indexFile);
+            }
+
+            // An index of the tool's own is never one git leaves files unexamined in: under core.ignoreStat git marks each entry
+            // it writes as unchanged, and every comparison made with it would then read an edited file as its entry's blob.
+            if (indexFile is not null)
+            {
+                environment["GIT_INDEX_FILE"] = indexFile;
+                arguments = ["-c", "core.ignoreStat=false", .. arguments];
+            }
+
+            // The git directory stays the tree's own, as git finds it from there or as it was pinned, and none of the other
+            // repository's configuration is read (NestedRepository); over a mirror, its work tree and index are the mirror's
+            // (GitOver).
+            if (nested is not null && over is null)
+            {
+                environment["GIT_WORK_TREE"] = nested.WorkTree;
+                environment["GIT_INDEX_FILE"] = nested.Index;
+            }
+
+            if (nested is not null || !fetches)
+            {
+                GitOwnSettings.FetchNothing(environment);
+            }
+
+            // As the index is: an object directory a caller asks for is set once the inherited one is gone. What git writes
+            // goes there, and the repository's own objects are still read, beside it.
+            if (objects is not null)
+            {
+                environment["GIT_OBJECT_DIRECTORY"] = objects.Directory;
+                environment["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = objects.AlternateList;
+            }
+
+            // What a command that runs the hooks is handed as values - a push's credential - set last, so nothing above
+            // clears it.
+            foreach (var (name, value) in hooks?.Values ?? values ?? new Dictionary<string, string>())
+            {
+                environment[name] = value;
+            }
+
+            var request = new ProcessRequest
+            {
+                FileName = GitExecutable,
+                Arguments = arguments,
+                WorkingDirectory = directory,
+                OnOutputLine = echoOutput ? _output.Raw : null,
+                OnErrorLine = echoOutput ? _output.RawError : null,
+                Environment = environment,
+                StandardInput = standardInput,
+                StandardOutputEncoding = outputEncoding,
+                Timeout = limit,
+                Isolation = hooks?.Isolation,
+            };
+
+            // A command split in two over the mirror (commit -a) runs its first half first, given as the command is - its
+            // own options before its subcommand - and the second only where the first succeeded.
+            var first = before is null
+                ? null
+                : await _processRunner.RunAsync(request with { Arguments = [.. arguments.Take(GitGlobalOptions.SubcommandAt(arguments)).Where(word => word != "--literal-pathspecs"), .. before], StandardInput = null }, cancellationToken)
+                    .SayingUnreached(asked, say).ConfigureAwait(false);
+            var result = first is { ExitCode: not 0 } or { TimedOut: true }
+                ? first
+                : await _processRunner.RunAsync(request, cancellationToken).SayingUnreached(asked, say).ConfigureAwait(false);
+
+            // An answer over a mirror names the tree, never the mirror (GitAnswered).
+            answered = new GitCommandResult(
+                result.ExitCode,
+                mapped?.Of(result.StandardOutput, outputEncoding) ?? result.StandardOutput,
+                mapped?.Of(result.StandardError, null) ?? result.StandardError,
+                result.TimedOut);
+        }
+        finally
+        {
+            // What a writer did over the mirror, carried back to the tree however git ended; what could not be, said and
+            // answered as git's refusal.
+            if (back?.Invoke() is { } uncarried)
+            {
+                say(uncarried);
+                answered = new GitCommandResult(Refused, string.Empty, uncarried, TimedOut: false);
+            }
         }
 
-        // The git directory stays the tree's own, as git finds it from there or as it was pinned, and none of the other
-        // repository's configuration is read (NestedRepository).
-        if (nested is not null)
-        {
-            environment["GIT_WORK_TREE"] = nested.WorkTree;
-            environment["GIT_INDEX_FILE"] = nested.Index;
-        }
-
-        if (nested is not null || !fetches)
-        {
-            GitOwnSettings.FetchNothing(environment);
-        }
-
-        // As the index is: an object directory a caller asks for is set once the inherited one is gone. What git writes
-        // goes there, and the repository's own objects are still read, beside it.
-        if (objects is not null)
-        {
-            environment["GIT_OBJECT_DIRECTORY"] = objects.Directory;
-            environment["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = objects.AlternateList;
-        }
-
-        // What a command that runs the hooks is handed as values - a push's credential - set last, so nothing above
-        // clears it.
-        foreach (var (name, value) in hooks?.Values ?? values ?? new Dictionary<string, string>())
-        {
-            environment[name] = value;
-        }
-
-        var request = new ProcessRequest
-        {
-            FileName = GitExecutable,
-            Arguments = arguments,
-            WorkingDirectory = directory,
-            OnOutputLine = echoOutput ? _output.Raw : null,
-            OnErrorLine = echoOutput ? _output.RawError : null,
-            Environment = environment,
-            StandardInput = standardInput,
-            StandardOutputEncoding = outputEncoding,
-            Timeout = limit,
-            Isolation = hooks?.Isolation,
-        };
-
-        var result = await _processRunner.RunAsync(request, cancellationToken).SayingUnreached(asked, say).ConfigureAwait(false);
-
-        return new GitCommandResult(
-            result.ExitCode,
-            result.StandardOutput,
-            result.StandardError,
-            result.TimedOut);
+        return answered;
     }
 
     /// <summary>
@@ -2211,17 +2282,157 @@ public sealed partial class GitClient(
     /// git answers 1 where files stand modified, a tree's ordinary state; any other answer is said, and the question is asked
     /// over the copy as it is, which costs the reading of every file again and changes no answer.
     /// </summary>
-    /// <param name="workTree">The mirror's work tree, where git runs.</param>
-    /// <param name="index">The mirror's copy of the tree's index.</param>
+    /// <param name="over">Where it runs: the mirror's work tree, with the copy named, given as every git over a mirror is (<see cref="GitOver.Given"/>).</param>
     /// <param name="cancellationToken">Ends the refresh.</param>
-    private async Task RefreshAsync(string workTree, string index, CancellationToken cancellationToken)
+    private async Task RefreshAsync(GitOver over, CancellationToken cancellationToken)
     {
-        var refreshed = await RunCoreAsync(workTree, ["update-index", "-q", "--refresh"], echoOutput: false, indexFile: index, standardInput: null, cancellationToken).ConfigureAwait(false);
+        // --no-split-index: a split copy would write its shared part beside GIT_DIR - the pinned git directory - for a question.
+        var refreshed = await RunCoreAsync(over.Directory, ["update-index", "--no-split-index", "-q", "--refresh"], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, over: over).ConfigureAwait(false);
 
         if (refreshed.ExitCode is not (0 or 1))
         {
             _output.Warn(GitExecutable, $"the mirror's copy of the index was not refreshed (git answered {refreshed.ExitCode}): {refreshed.StandardError.Split('\n')[0].Trim()}; the question is asked over it as it is");
         }
+    }
+
+    /// <summary>
+    /// Marks in the mirror's copy of the tree's index each tracked entry at or below a path of <paramref name="leftOut"/> - a
+    /// path the mirror leaves out - as one git leaves unexamined in the work tree (git's skip-worktree), and unmarks each of
+    /// <paramref name="marked"/>, the ones this tool marked, that is at none of them now (<see cref="GitMirrors"/>): the
+    /// copy's entries listed by git over the mirror (<c>ls-files -t</c>, its tags telling an entry the index marks already),
+    /// then each change made by git's own <c>update-index</c>, the paths handed on its input, ended by NULs. Every path as the
+    /// system gave its bytes, one character a byte, so a name that is no UTF-8 is named exactly; compared as the system
+    /// compares names (<see cref="HeldDirectory.NamesCompared"/>). Linear in the copy's entries and the paths left out.
+    /// </summary>
+    /// <param name="over">Where git runs: the mirror's work tree, the copy named.</param>
+    /// <param name="leftOut">The paths the mirror leaves out, from the tree's root, one character a byte.</param>
+    /// <param name="marked">The entries this tool marked in the copy before.</param>
+    /// <param name="cancellationToken">Ends the gits.</param>
+    /// <returns>The entries this tool has marked in the copy now.</returns>
+    /// <exception cref="IOException">git could not list or mark the copy: the question is not asked over a copy that would answer an entry left out as gone.</exception>
+    private async Task<IReadOnlySet<string>> MarkAsync(GitOver over, IReadOnlyList<string> leftOut, IReadOnlySet<string> marked, CancellationToken cancellationToken)
+    {
+        var comparison = HeldDirectory.NamesCompared;
+        var listed = await RunCoreAsync(over.Directory, ["ls-files", "-z", "-t"], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, outputEncoding: Encoding.Latin1, over: over).ConfigureAwait(false);
+
+        if (!listed.Succeeded)
+        {
+            throw new IOException($"git could not list the mirror's copy of the index to mark what the mirror leaves out: {listed.FailureMessage}");
+        }
+
+        // The paths left out, by their names one level at a time, each it ends at marked: an entry is held where a walk of its
+        // names down them meets one so marked - O(the path's length) for each entry, however many paths are left out.
+        var top = new LeftOutLevel(comparison);
+
+        foreach (var path in leftOut)
+        {
+            var level = top;
+
+            foreach (var name in path.Split('/'))
+            {
+                level = level.Below.TryGetValue(name, out var below) ? below : (level.Below[name] = new LeftOutLevel(comparison));
+            }
+
+            level.Out = true;
+        }
+
+        var now = new HashSet<string>(StringComparer.Ordinal);
+        var marking = new List<string>();
+        var unmarking = new List<string>();
+
+        foreach (var item in listed.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            // Each entry as its tag, a space, and its path.
+            if (item.Length < 3 || item[1] != ' ')
+            {
+                continue;
+            }
+
+            var path = item[2..];
+            var under = Holds(path);
+
+            switch (item[0])
+            {
+                case 'H' when under:
+                    marking.Add(path);
+                    now.Add(path);
+                    break;
+
+                case 'S' when marked.Contains(path):
+                    if (under)
+                    {
+                        now.Add(path);
+                    }
+                    else
+                    {
+                        unmarking.Add(path);
+                    }
+
+                    break;
+            }
+        }
+
+        await UpdatedAsync("--skip-worktree", marking).ConfigureAwait(false);
+        await UpdatedAsync("--no-skip-worktree", unmarking).ConfigureAwait(false);
+
+        return now;
+
+        // Whether a path left out is the entry's own or a directory above it.
+        bool Holds(string path)
+        {
+            var level = top;
+
+            foreach (var name in path.Split('/'))
+            {
+                if (!level.Below.TryGetValue(name, out var below))
+                {
+                    return false;
+                }
+
+                if (below.Out)
+                {
+                    return true;
+                }
+
+                level = below;
+            }
+
+            return false;
+        }
+
+        async Task UpdatedAsync(string flag, List<string> paths)
+        {
+            if (paths.Count == 0)
+            {
+                return;
+            }
+
+            var input = ChildInput.WrittenBy(stream =>
+            {
+                foreach (var path in paths)
+                {
+                    stream.Write(Encoding.Latin1.GetBytes(path));
+                    stream.WriteByte(0);
+                }
+            });
+            var updated = await RunCoreAsync(over.Directory, ["update-index", "--no-split-index", "-z", flag, "--stdin"], echoOutput: false, indexFile: null, input, cancellationToken, over: over).ConfigureAwait(false);
+
+            if (!updated.Succeeded)
+            {
+                throw new IOException($"git could not mark what the mirror leaves out in its copy of the index: {updated.FailureMessage}");
+            }
+        }
+    }
+
+    /// <summary>One level of the paths a mirror leaves out, by their names (<see cref="MarkAsync"/>).</summary>
+    /// <param name="comparison">How the system compares names.</param>
+    private sealed class LeftOutLevel(StringComparison comparison)
+    {
+        /// <summary>The names below this level, each with its own.</summary>
+        public Dictionary<string, LeftOutLevel> Below { get; } = new(StringComparer.FromComparison(comparison));
+
+        /// <summary>Whether a path left out ends here: all below it is left out too.</summary>
+        public bool Out { get; set; }
     }
 
     /// <summary>Parses <c>git worktree list --porcelain</c>, whose first entry is the main worktree.</summary>

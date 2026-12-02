@@ -1,0 +1,50 @@
+tests/sub/test_more.py::test_adds
+tests/sub/test_more.py::TestMore::test_keeps
+tests/test_cart.py::test_adds
+tests/test_cart.py::test_waits
+tests/test_cart.py::test_value[1]
+tests/test_cart.py::test_value[2]
+tests/test_cart.py::test_named_by_value[a b]
+tests/test_cart.py::test_named_by_value[x[1]]
+tests/test_cart.py::test_named_by_value[a-b]
+tests/test_cart.py::test_named_by_value[caf\xe9]
+tests/test_cart.py::test_named_by_ids[first]
+tests/test_cart.py::test_named_by_ids[second]
+tests/test_cart.py::test_named_by_param[one]
+tests/test_cart.py::test_named_by_param[two]
+tests/test_cart.py::test_stacked[a-1]
+tests/test_cart.py::test_stacked[a-2]
+tests/test_cart.py::test_stacked[b-1]
+tests/test_cart.py::test_stacked[b-2]
+tests/test_cart.py::test_ids_with_what_a_node_id_reads[a][b]
+tests/test_cart.py::test_ids_with_what_a_node_id_reads[c,d]
+tests/test_cart.py::test_skips
+tests/test_cart.py::test_expected_failure
+tests/test_cart.py::test_slow
+tests/test_cart.py::test_fails
+tests/test_cart.py::test_made[with blank]
+tests/test_cart.py::test_made[with brackets]
+tests/test_cart.py::test_made[unicode]
+tests/test_cart.py::test_amount[one]
+tests/test_cart.py::test_amount[two]
+tests/test_cart.py::test_data
+tests/test_cart.py::TestCart::test_total
+tests/test_cart.py::TestCart::test_built
+tests/test_cart.py::CartTest::testKept
+tests/test_cart.py::Built::test_by_type
+tests/test_cart.py::WithMixin::test_shared
+
+============================== warnings summary ===============================
+C:\Users\runner\AppData\Local\Python\pythoncore-3.14-64\Lib\site-packages\anyio\pytest_plugin.py:14
+  C:\Users\runner\AppData\Local\Python\pythoncore-3.14-64\Lib\site-packages\anyio\pytest_plugin.py:14: PytestRemovedIn10Warning: _pytest.python.CallSpec2 has been renamed to CallSpec.
+  The CallSpec2 alias will be removed in pytest 10.
+  Update imports to use CallSpec instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed
+    from _pytest.python import CallSpec2
+
+tests\test_cart.py:63
+  D:\a\app\app\tests\test_cart.py:63: PytestUnknownMarkWarning: Unknown pytest.mark.slow - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.slow
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+35 tests collected in 0.02s

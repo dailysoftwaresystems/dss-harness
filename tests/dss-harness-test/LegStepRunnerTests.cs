@@ -1160,7 +1160,9 @@ public sealed partial class LegStepRunnerTests : IDisposable
     /// <summary>
     /// The item's own newest commit is the newest the ledger holds as made: of two commits of the item the later one -
     /// a rearm's refold, never the first checkpoint - whatever another item committed after it, and never a set still
-    /// staged or one git refused, which names no commit.
+    /// staged or one git refused, which names no commit. So it is of the instance that does the item's work again, its
+    /// group opened anew: the commit that instance's fold made is the item's newest, swept by either instance; and one
+    /// that may be doing another's again takes the newest of all it may be, which holds its own.
     /// </summary>
     [Fact]
     public async Task ASweepOfTheItemsOwnCommit_TakesItsNewestMadeCommit_NoOtherItemsAndNoneUnmade()
@@ -1169,7 +1171,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         var layout = OrchestratorLayout.Of(new HarnessLayout(repository.Path, repository.Path), "r1");
         var shas = new List<string>();
 
-        foreach (var text in new[] { "first\n", "refold\n", "another item\n" })
+        foreach (var text in new[] { "first\n", "refold\n", "another item\n", "again\n" })
         {
             OrchestrationKit.Write(repository.Path, "src/rate.cs", text);
             await harness.CommitAllAsync(repository.Path, text.Trim(), Token);
@@ -1199,16 +1201,60 @@ public sealed partial class LegStepRunnerTests : IDisposable
                 ],
             });
 
+        // The group is opened again: its first item does the first one's work again, and the other may be doing the second's.
+        harness.OrchestrationStore.WriteFlow(
+            layout,
+            new FlowFile(
+                1,
+                "r1",
+                "flow",
+                "digest",
+                new Dictionary<string, string>(),
+                nameof(FlowRunStatus.Running),
+                new FlowBudgetRecord(0, 0, 0),
+                0,
+                [
+                    ItemSteps.Group("rounds#1.items[0]", "one"),
+                    ItemSteps.Group("rounds#1.items[1]", "two"),
+                    ItemSteps.Working("rounds#1.items[1].implement", "a2") with { StartedAt = at },
+                    new FlowStepRecord("rounds#1.items+2", "rounds.items", Group: true, nameof(FlowInstanceState.Running), 1, 2, [], [], InPlaceOf: "rounds#1.items"),
+                    ItemSteps.Group("rounds#1.items+2[0]", "one", carriesOn: "rounds#1.items[0]"),
+                    ItemSteps.Group("rounds#1.items+2[1]", "three"),
+                ],
+                [],
+                at));
+
         string? swept = null;
         FakeLegs? made = null;
         var legs = new FakeLegs { WhileItRuns = _ => swept = File.ReadAllText(Path.Combine(made!.Asked[^1].Directory, "src", "rate.cs")) };
         made = legs;
+        var runner = new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.WorktreeService, harness.GraphSyncs);
 
-        var result = await new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.WorktreeService, harness.GraphSyncs)
-            .RunAsync(Run(new WorkflowStep { Name = "item-arms", Type = "check-mutations", Base = SweepStepRunner.ItemBase }, repository.Path, instance: "rounds#1.items[0].rearm#1.item-arms"), Token);
+        async Task<string?> SweptAsync(string item)
+        {
+            var result = await runner.RunAsync(Run(new WorkflowStep { Name = "item-arms", Type = "check-mutations", Base = SweepStepRunner.ItemBase }, repository.Path, instance: $"{item}.rearm#1.item-arms"), Token);
 
-        Assert.True(result.Passed, result.Error);
-        Assert.Equal("refold\n", swept);
+            Assert.True(result.Passed, result.Error);
+            return swept;
+        }
+
+        Assert.Equal("refold\n", await SweptAsync("rounds#1.items[0]"));
+        Assert.Equal("refold\n", await SweptAsync("rounds#1.items+2[0]"));
+        Assert.Equal("another item\n", await SweptAsync("rounds#1.items+2[1]"));
+
+        // The instance that carries the item does its work again: its fold, committed, is the item's newest, whichever of
+        // the item's instances sweeps.
+        harness.OrchestrationStore.UpdateFolds(
+            layout,
+            ledger => ledger with
+            {
+                Folds = [.. ledger.Folds, new FlowFoldEntry("f6", "rounds#1.items+2[0].fold", 1, "fold", "a1", FlowFoldEntry.Intended, at, [new FlowFoldPath("src/rate.cs", "written", null)], [])],
+                Commits = [.. ledger.Commits, new FlowCommitEntry("c6", "rounds#1.items+2[0].checkpoint", 1, FlowCommitEntry.Committed, null, [new FlowCommitPath("src/rate.cs", null)], ["f6"], at, at) { Sha = shas[3] }],
+            });
+
+        Assert.Equal("again\n", await SweptAsync("rounds#1.items+2[0]"));
+        Assert.Equal("again\n", await SweptAsync("rounds#1.items[0]"));
+        Assert.Equal("another item\n", await SweptAsync("rounds#1.items+2[1]"));
     }
 
     /// <summary>

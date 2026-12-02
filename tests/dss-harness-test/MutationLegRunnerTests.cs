@@ -25,7 +25,7 @@ namespace DssHarness.Tests;
 /// and checked against that reading, a worker that cannot go on retired, and the leg's line the worst of its own and its
 /// arms' - each arm beneath it, with its records.
 /// </summary>
-public sealed class MutationLegRunnerTests
+public sealed partial class MutationLegRunnerTests
 {
     private const string LegName = "native";
     private const string SiteObject = "CMakeFiles/fixture.dir/src/fixture.cpp.o";
@@ -4287,6 +4287,12 @@ public sealed class MutationLegRunnerTests
 
         public Func<BuildRequest, ReachedVerdict?> Answer { get; set; } = _ => null;
 
+        /// <summary>
+        /// Whether a build asks for its phase's process slot first, as the build service does: one refused never runs, and
+        /// the build ends not admitted, carrying the refusal (<see cref="BuildResult.NotLetStart"/>).
+        /// </summary>
+        public bool AsksForSlots { get; set; }
+
         public Func<BuildRequest, Exception?> Throws { get; set; } = _ => null;
 
         /// <summary>What a build that fails printed, where not the failed step a build of the fixture prints.</summary>
@@ -4320,6 +4326,19 @@ public sealed class MutationLegRunnerTests
             }
 
             await Before(request, cancellationToken);
+
+            if (AsksForSlots && request.ProcessSlot is { } take && await take(CMakeAdapter.BuildPhase, cancellationToken) is { } slot)
+            {
+                using (slot)
+                {
+                    if (slot.Refusal is { } refusal)
+                    {
+                        var refused = new ProcessSlotRefusedException(request.Leg, CMakeAdapter.BuildPhase, refusal);
+
+                        return new BuildResult(ReachedVerdict.Of(LegVerdict.NotAdmitted, refused.Message), request.BuildDirectory, [], null, null) { NotLetStart = refused };
+                    }
+                }
+            }
 
             if (Throws(request) is { } failure)
             {

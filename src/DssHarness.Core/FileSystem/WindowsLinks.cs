@@ -149,9 +149,10 @@ internal static class WindowsLinks
             throw new IOException($"The link at '{path}' leads to what can be no path.");
         }
 
+        // A junction says a whole path too, as a symbolic link with a whole target does: the tag alone tells them apart, and is read here alone.
         return tag == SymbolicLinkTag && (BinaryPrimitives.ReadUInt32LittleEndian(data[16..]) & RelativeFlag) != 0
             ? new LinkTarget(said, said.Length > 0 && !said.StartsWith(@"\\", StringComparison.Ordinal) && AreNames(said) ? LinkTargetKind.Relative : LinkTargetKind.NoPlace)
-            : Whole(said);
+            : Whole(said) with { Junction = tag == MountPointTag };
     }
 
     /// <summary>

@@ -239,6 +239,7 @@ public static class ServiceRegistration
         services.AddSingleton<IFlowStepTypeRunner, CiReadStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, CiWaitStepRunner>();
         services.AddSingleton<FoldLedger>();
+        services.AddSingleton<ItemChanges>();
         services.AddSingleton<FlowGraphSyncs>();
         services.AddSingleton<IFlowStepTypeRunner, FoldStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, DeleteAgentStepRunner>();
@@ -374,7 +375,11 @@ public static class ServiceRegistration
             provider.GetRequiredService<Web.HarnessFetch>(),
             provider.GetRequiredService<IToolIdentityProvider>(),
             provider.GetRequiredService<TimeProvider>(),
-            search: provider.GetRequiredService<Web.Search.HarnessWebSearch>()));
+            search: provider.GetRequiredService<Web.Search.HarnessWebSearch>())
+        {
+            // A command whose program is heavy holds one of this machine's process slots for its run, as a shard does.
+            CommandSlots = provider.GetRequiredService<CommandSlots>(),
+        });
         services.AddSingleton<IWorkflowValidationService, WorkflowValidationService>();
         services.AddSingleton<IWorkflowExportService, WorkflowExportService>();
         services.AddSingleton<IWorkflowCacheService, WorkflowCacheService>();
@@ -485,6 +490,8 @@ public static class ServiceRegistration
             () => provider.GetRequiredService<MachineSettingsFile>().Read().Admission?.HeavyLegs,
             provider.GetRequiredService<IHostPlatform>().PathComparer(),
             machineProcesses: () => provider.GetRequiredService<MachineSettingsFile>().Read().Admission?.Processes));
+        services.AddSingleton<TreeAdmission>();
+        services.AddSingleton(provider => CommandSlots.Of(provider.GetRequiredService<LegAdmission>(), provider.GetRequiredService<TreeAdmission>(), provider.GetRequiredService<IFileSystem>()));
         services.AddSingleton<IShowQueue, ShowQueue>();
         services.AddSingleton(provider => new TreeHolders(
             provider.GetRequiredService<RunLock>(),

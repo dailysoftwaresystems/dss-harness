@@ -103,9 +103,9 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
         var problems = new List<string>();
         var checkedItems = items;
 
-        // The names every instance of the work-item group carries, over every round: the run knows a work item by its name
-        // alone - its tests, its updates and its account are kept under it - so no round opens with one of them, and no
-        // added piece takes one.
+        // The names every instance of the work-item group carries, over every round: an update finds a work item by its
+        // name, and its tests and its updates are kept under it, so no round opens with one of them, and no added piece takes
+        // one.
         var carried = Names(read, "carried");
 
         // The names of the work items opened rounds hold that nothing owed is to build again: each was checked as its round

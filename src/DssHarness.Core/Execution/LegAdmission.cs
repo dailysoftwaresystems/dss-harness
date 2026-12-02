@@ -125,6 +125,14 @@ public sealed class Admission : IDisposable
         => fact.Admitted ? throw new ArgumentException("A leg refused is one not let start.", nameof(fact)) : new(null, fact, refusal, null);
 
     /// <summary>
+    /// A unit let start by the machine that dispatched its leg here, which holds its slot there - a heavy program of a leg in
+    /// a WSL distribution of that machine - until this is disposed: then <paramref name="givenBack"/> is told, once, which
+    /// says so to that machine.
+    /// </summary>
+    internal static Admission Lent(AdmissionFact fact, Action givenBack)
+        => fact.Admitted ? new(null, fact, null, null, givenBack) : throw new ArgumentException("A unit lent a slot is one let start.", nameof(fact));
+
+    /// <summary>
     /// Gives the leg's slot, and the room it claimed, back, once its work has ended, keeping how long it held them for what
     /// the next unit of its name costs (<see cref="UnitDurations"/>) - then tells its caller its admission has ended, once.
     /// </summary>
@@ -206,6 +214,13 @@ public sealed record AdmissionRequest(
     /// other units of its own sweep, which a settle for each would hold back 15 to 90 seconds an arm.
     /// </summary>
     public bool Settle { get; init; } = true;
+
+    /// <summary>
+    /// Whether, let start without a wait, it says so (<c>admitted at once</c>): false for a heavy program its leg or an agent
+    /// runs whole, which asks once for each, where a line for each that waited for nothing says nothing. One that waited
+    /// says how long either way.
+    /// </summary>
+    public bool SaysAdmittedAtOnce { get; init; } = true;
 
     /// <summary>
     /// The reading of its machine's rule the leg's work began by (<see cref="Runs.PlacedLeg.AdmittedBy"/>), where what asks
@@ -316,6 +331,24 @@ public sealed class LegAdmission(
     /// which tells a command of this tool one of them starts that it runs under the slot (<see cref="UnderAProcessSlot"/>).
     /// </summary>
     public const string ProcessSlotVariable = "DSSHARNESS_PROCESS_SLOT";
+
+    /// <summary>
+    /// <paramref name="environment"/> with the record of the process slot its processes run under
+    /// (<see cref="ProcessSlotVariable"/>): what a process holding a slot is started with - a shard's and a heavy program's
+    /// alike - so a command of this tool it starts runs under that slot (<see cref="UnderAProcessSlot"/>). Its names compared
+    /// as <paramref name="environment"/>'s are.
+    /// </summary>
+    /// <param name="environment">The environment it would start with.</param>
+    /// <param name="record">The record its slot is in.</param>
+    public static IReadOnlyDictionary<string, string?> UnderSlot(IReadOnlyDictionary<string, string?> environment, string record)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentException.ThrowIfNullOrEmpty(record);
+
+        var names = environment is Dictionary<string, string?> given ? given.Comparer : StringComparer.Ordinal;
+
+        return new Dictionary<string, string?>(environment, names) { [ProcessSlotVariable] = record };
+    }
 
     /// <summary>
     /// The longest a leg's wait goes without saying where it stands: said again, as it reads now, once this long has
@@ -961,7 +994,10 @@ public sealed class LegAdmission(
     /// <summary>A leg let start, holding its slot, as its line then says: how long it holds it measured on <paramref name="clock"/> from now.</summary>
     private static Admission Take(AdmissionRequest request, SlotPlace place, AdmissionFact fact, TimeProvider clock)
     {
-        request.Progress(fact.Describe()!);
+        if (request.SaysAdmittedAtOnce || fact.WaitedSeconds >= 1)
+        {
+            request.Progress(fact.Describe()!);
+        }
 
         if (request.Told is not { } told)
         {

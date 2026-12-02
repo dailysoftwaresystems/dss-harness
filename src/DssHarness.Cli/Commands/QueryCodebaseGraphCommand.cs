@@ -52,7 +52,7 @@ internal static class QueryCodebaseGraphCommand
 
     private static readonly Option<string> ImpactOption = new("--impact")
     {
-        Description = "Give what a change of a node reaches: its callers at every distance, overrides both ways, implementations, dispatchers and derived types, and every test that reaches any of them, each with its path.",
+        Description = "Give what a change of a node reaches: its callers at every distance, overrides both ways, implementations, dispatchers and derived types, what reads, imports or takes in a file, and every test that reaches any of them, each with its path.",
     };
 
     private static readonly Option<string[]> BodyOption = new("--body")

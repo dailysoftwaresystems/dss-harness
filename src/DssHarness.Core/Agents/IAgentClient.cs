@@ -692,8 +692,11 @@ public sealed record AgentStepRequest(
     /// </summary>
     public IReadOnlyList<string> Withheld { get; init; } = [];
 
-    /// <summary>What the configuration says of the agent's commands: the names a child is given back, and their times.</summary>
-    public AgentCommandSettings Commands { get; init; } = AgentCommandSettings.Default;
+    /// <summary>
+    /// What the configuration says of the agent's commands - the names a child is given back, and their times - as the step's
+    /// ground carries it (<see cref="Policy.AgentPolicyGround.Commands"/>); the defaults where the step has none.
+    /// </summary>
+    public AgentCommandSettings Commands => Ground?.Commands ?? AgentCommandSettings.Default;
 
     /// <summary>
     /// How many times a failed agent is asked again on its model before the step moves to the next model of its order,

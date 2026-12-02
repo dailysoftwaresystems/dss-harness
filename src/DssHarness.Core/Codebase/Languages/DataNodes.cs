@@ -50,9 +50,9 @@ internal sealed class DataNodes(string language, string file, int lineCount)
 
     /// <summary>Marks <paramref name="line"/> as a place reading stopped at, with why, of the <paramref name="kind"/> the limit that says it names.</summary>
     /// <param name="line">The line, from 1, held within the file's.</param>
-    /// <param name="why">Why reading stopped there.</param>
+    /// <param name="why">Why reading stopped there, a parser's own words that may repeat the file's among them.</param>
     /// <param name="kind">The mark's kind: <see cref="Stop"/>, or one of its implementation's own where a limit of its own says why.</param>
-    public void Stopped(int line, string why, string kind = Stop) => _dynamic.Add(new ExtractDynamic(FileExtract.LineWithin(line, lineCount), why, kind));
+    public void Stopped(int line, string why, string kind = Stop) => _dynamic.Add(new ExtractDynamic(FileExtract.LineWithin(line, lineCount), ExtractText.Whole(why), kind) { Unread = true });
 
     /// <summary>The key at <paramref name="path"/> on <paramref name="line"/>, its value <paramref name="value"/>, inside <paramref name="parent"/>: its id - named by its own name (<see cref="DataPlace.NodeName"/>), its qualified name the path (<see cref="PathOf"/>).</summary>
     public QualifiedName Key(IReadOnlyList<DataPlace> path, int line, string? value, QualifiedName? parent)
@@ -162,6 +162,8 @@ internal sealed class DataNodes(string language, string file, int lineCount)
         {
             while (pending.TryPeek(out var frame))
             {
+                Work.Step();
+
                 if (!frame.Members.MoveNext())
                 {
                     frame.Members.Dispose();

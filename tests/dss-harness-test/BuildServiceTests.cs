@@ -18,7 +18,7 @@ namespace DssHarness.Tests;
 /// was measured reporting success having produced nothing, after which the tests run against
 /// whatever the previous build left behind.
 /// </summary>
-public sealed class BuildServiceTests
+public sealed partial class BuildServiceTests
 {
     private const string Leg = "win-msvc-release";
 

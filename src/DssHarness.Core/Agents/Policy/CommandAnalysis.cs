@@ -3135,7 +3135,8 @@ public static partial class CommandAnalysis
     /// Where the command a wrapper (<see cref="Stripped"/>) or a runner (<see cref="CommandRunners"/>) runs begins among
     /// <paramref name="words"/>, its own name first: past its own options, each with the value it takes, and the words it
     /// reads before the command - timeout's duration, nice's niceness, taskset's mask, chrt's priority, chroot's root,
-    /// flock's lock, faketime's time, abduco's session (<see cref="RunnerReadings"/>). Null where it runs no command of those
+    /// flock's lock, faketime's time, abduco's session (<see cref="RunnerReadings"/>) - and the tool a .NET tool runner runs
+    /// (<see cref="ToolAt"/>). Null where it runs no command of those
     /// words on this machine - ssh's runs on its host; wsl's without <c>-e</c> and watch's without <c>-x</c> are command
     /// lines read as scripts of their own (<see cref="ScriptsItRuns"/>, <see cref="Into"/>), and flock's <c>-c</c> and
     /// runuser's without <c>-u</c> run a shell's - where it runs none (<c>command -v</c>, a process's settings by its id),
@@ -3217,7 +3218,68 @@ public static partial class CommandAnalysis
             return StartOptionsEnd(words, at);
         }
 
+        if (Is(name, "dotnet", "dnx"))
+        {
+            return ToolAt(name, words);
+        }
+
         return RunnerReadings.TryGetValue(Name(name), out var reading) ? reading.CommandAt(words) : null;
+    }
+
+    /// <summary>The options of <c>dotnet tool exec</c> and <c>dnx</c> that take the next word as their value.</summary>
+    private static readonly string[] ToolRunnerValued = ["--version", "--source", "--add-source", "--configfile", "--verbosity", "-v"];
+
+    /// <summary>
+    /// Where the tool a .NET tool runner runs begins among <paramref name="words"/>, its own name first: <c>dotnet tool run</c>'s
+    /// command, <c>dotnet tool exec</c>'s and <c>dnx</c>'s package past their own options, and this tool by the name dotnet runs
+    /// a local tool by (<c>dotnet dssharness</c>, <see cref="NamesThisTool"/>). Null for any other of dotnet's commands, whose
+    /// words it runs none of.
+    /// </summary>
+    private static int? ToolAt(string name, IReadOnlyList<string> words)
+    {
+        var at = 1;
+
+        if (Is(name, "dotnet"))
+        {
+            if (at < words.Count && NamesThisTool(words[at]))
+            {
+                return at;
+            }
+
+            if (at + 2 >= words.Count || words[at] != "tool" || words[at + 1] is not ("run" or "exec"))
+            {
+                return null;
+            }
+
+            if (words[at + 1] == "run")
+            {
+                return at + 2;
+            }
+
+            at += 2;
+        }
+
+        while (at < words.Count && words[at].StartsWith('-'))
+        {
+            at += ToolRunnerValued.Contains(words[at], StringComparer.Ordinal) ? 2 : 1;
+        }
+
+        return at < words.Count ? at : null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="word"/>, read as a program's name (<see cref="Name"/>), is this tool: its command - which its
+    /// package's name, as a .NET tool runner is told it, is but for case (<see cref="Hosts.ToolPackage"/>) - in any case, by
+    /// any path, and with the version a runner is told after an <c>@</c> (<c>dnx DssHarness@0.7.2</c>).
+    /// </summary>
+    /// <param name="word">The word.</param>
+    internal static bool NamesThisTool(string word)
+    {
+        var name = Name(word);
+        var version = name.IndexOf('@', StringComparison.Ordinal);
+        var named = version > 0 ? name[..version] : name;
+
+        return named.Equals(Hosts.ToolPackage.Command, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

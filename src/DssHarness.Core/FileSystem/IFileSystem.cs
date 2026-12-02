@@ -39,7 +39,13 @@ public interface IFileSystem
     void DeleteFile(string path);
 
     /// <summary>
-    /// Copies a file to a new file in the temporary directory, and returns the copy's path: the file opened as
+    /// The directory this user's temporary files go to, as the system names it: where a copy of a moment's own is made
+    /// (<see cref="CopyToTemporaryFile(string)"/>) and a scratch of one use's own (<see cref="ScratchDirectory"/>), where its
+    /// user names no other directory for it.
+    /// </summary>
+    string TemporaryDirectory { get; }
+
+    /// <summary>Copies a file to a new file in the temporary directory, and returns the copy's path: the file opened as
     /// <see cref="OpenRead"/> opens one, so a pipe put at its path is never waited on, then copied from what was opened
     /// (<see cref="CopyToTemporaryFile(Stream)"/>).
     /// </summary>
@@ -142,6 +148,17 @@ public interface IFileSystem
     /// </summary>
     /// <param name="path">The path, whose own name is all that is looked at where it is a link.</param>
     bool IsHidden(string path);
+
+    /// <summary>
+    /// Where the symbolic link at <paramref name="path"/> itself leads, never followed, as git stores it: as the link names
+    /// it, on Windows with forward slashes, whichever it names it with. Null where <paramref name="path"/> is no symbolic
+    /// link - where nothing is there, and where what is there is a file, a directory or a junction, which is a link no
+    /// commit holds.
+    /// </summary>
+    /// <param name="path">The path to look at, fully qualified.</param>
+    /// <exception cref="IOException">What is there could not be asked.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not ask.</exception>
+    string? SymbolicLinkTarget(string path);
 
     /// <summary>
     /// How many bytes the files under <paramref name="path"/> hold: each link counted as itself, and none

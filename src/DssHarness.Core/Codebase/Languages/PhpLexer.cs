@@ -64,6 +64,26 @@ internal static class PhpLexer
     internal static bool IsName(string written)
         => written.Length > 0 && written.Split('\\').All(part => part.Length > 0 && StartsName(part[0]) && part.All(InName));
 
+    /// <summary>
+    /// Whether what a string's hole holds from <paramref name="start"/> to <paramref name="end"/> is a name alone, read up to
+    /// its first character of anything else: <c>${name}</c>, the variable <c>$name</c> read by its name, and no code. Every
+    /// other hole begins with a variable's <c>$</c>, or holds more than a name.
+    /// </summary>
+    /// <param name="text">The text the hole stands in.</param>
+    /// <param name="start">Where what it holds begins.</param>
+    /// <param name="end">Where that ends.</param>
+    internal static bool NamesVariable(CodeText text, long start, long end)
+    {
+        var at = start;
+
+        while (at < end && (at == start ? StartsName(text[at]) : InName(text[at])))
+        {
+            at++;
+        }
+
+        return at > start && at == end;
+    }
+
     /// <summary>One run of the lexer over a text.</summary>
     private sealed class Lexing(CodeText text, CodeLineIndex lines, ScanCloses? closes) : ScanLexing(lines, closes)
     {
@@ -404,8 +424,8 @@ internal static class PhpLexer
         /// that closes it, only <c>\\</c> and <c>\'</c> escaped; in double quotes or backticks - or a heredoc's lines, to
         /// <paramref name="stop"/>, where <paramref name="mark"/> is none, <paramref name="indent"/> blanks of each line no
         /// part of its value - to its closing quote, past each escape and each interpolation whose code it says
-        /// (<c>{$...}</c> from its <c>$</c>, <c>${...}</c> after its brace, a bare <c>$name</c> as
-        /// <see cref="ScanLexing.BareHole"/> reads it), code that may hold braces, comments and strings of its own, read
+        /// (<c>{$...}</c> from its <c>$</c>, <c>${...}</c> after its brace, a name alone among them - <see cref="NamesVariable"/> -
+        /// a bare <c>$name</c> as <see cref="ScanLexing.BareHole"/> reads it), code that may hold braces, comments and strings of its own, read
         /// with a stack of what it is in; its value's parts between its quotes and its holes. A heredoc's token is its
         /// caller's, ending at <paramref name="closeEnd"/>, and so is whether its label closed it
         /// (<paramref name="leftOpen"/>); any other's is added. A string a scan of the text before this one read is taken
@@ -477,8 +497,8 @@ internal static class PhpLexer
                 }
                 else if (top != '\'' && character == '$' && index + 1 < stop && text[index + 1] == '{' && VariableNamed(index + 2, stop) is var named and > 0)
                 {
-                    // ${name}: the variable $name, read by its name - no code the graph reads.
-                    literals.Hole(index, named);
+                    // ${name}: the variable $name, read by its name - a hole that holds no code the graph reads (NamesVariable).
+                    literals.Hole(index, index + 2, named - 1, named);
                     index = named;
                 }
                 else if (top != '\'' && ((character == '{' && index + 1 < stop && text[index + 1] == '$') || (character == '$' && index + 1 < stop && text[index + 1] == '{')))

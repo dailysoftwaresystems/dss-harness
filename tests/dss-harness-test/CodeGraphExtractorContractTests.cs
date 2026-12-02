@@ -236,7 +236,7 @@ public static class CodeGraphContract
     /// Each fixture's extract leaves every digest to the core and, digested, is a sound model: every span inside the file,
     /// every parent present and holding its child, ids unique and of its implementation, kinds of the model's vocabulary,
     /// every reference made from a node of it, text whole, every dynamic mark of a kind a limit of its help names
-    /// (<see cref="Signed"/>) - and it holds the nodes the fixture names.
+    /// (<see cref="Signed"/>), every test one a runner lists (<see cref="Listed"/>) - and it holds the nodes the fixture names.
     /// </summary>
     public static void Sound(ICodeGraphExtractor extractor, IReadOnlyList<CodeGraphFixture> fixtures)
     {
@@ -251,6 +251,7 @@ public static class CodeGraphContract
             var extract = answered.WithDigests(input.Text);
             Assert.Null(extract.Problem(extractor.Language, lines.Count));
             Signed(extractor, extract, fixture.Path);
+            Listed(extractor, extract, fixture.Path);
 
             foreach (var expected in fixture.Nodes)
             {
@@ -295,6 +296,21 @@ public static class CodeGraphContract
         foreach (var mark in extract.Dynamic)
         {
             Assert.True(signs.Contains(mark.Kind), $"'{extractor.Language}' marks line {mark.Line} of {path} dynamic as '{mark.Kind}' ({mark.Why}), which no limit of its help names as its sign");
+        }
+    }
+
+    /// <summary>
+    /// Each member of <paramref name="extract"/>, <paramref name="extractor"/>'s of the file at <paramref name="path"/>, that is
+    /// marked a test and holds no other says what a runner lists it by (<see cref="ExtractNode.Listed"/>): no runner's
+    /// listing could be matched to it otherwise, and nothing would say so.
+    /// </summary>
+    public static void Listed(ICodeGraphExtractor extractor, FileExtract extract, string path)
+    {
+        var holding = extract.Nodes.Where(node => node.Test).Select(node => node.Parent?.Whole()).OfType<string>().ToHashSet(StringComparer.Ordinal);
+
+        foreach (var node in extract.Nodes.Where(node => node is { Kind: CodeNodeKinds.Member, Test: true, Listed: null }))
+        {
+            Assert.True(holding.Contains(node.Id.Whole()), $"'{extractor.Language}' marks '{node.Id}' of {path} a test, and nothing of it says what a runner lists it by");
         }
     }
 

@@ -13,7 +13,7 @@ namespace DssHarness.Tests;
 /// halfway through a file, a credential reaching a log or an argument list, and an excusal that
 /// nothing re-measured turning a regression green.
 /// </summary>
-public sealed class RunnerRunServiceTests
+public sealed partial class RunnerRunServiceTests
 {
     private const string Leg = "lin-gcc-release";
     private const string RunId = "20260916-100000-0a1b2c3d";

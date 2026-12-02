@@ -221,7 +221,7 @@ internal sealed class MarkupDialect
         ArgumentNullException.ThrowIfNull(element);
         ArgumentNullException.ThrowIfNull(references);
 
-        if (_component(element) is var (component, qualifier) && component.Length > 0)
+        if (_component(element) is var (component, qualifier) && !string.IsNullOrWhiteSpace(component))
         {
             references.Add(new ExtractReference(from, CodeEdgeKinds.Instantiates, ExtractText.Whole(component), element.Line) { Qualifier = qualifier });
         }

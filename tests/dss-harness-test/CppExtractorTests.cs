@@ -1,6 +1,8 @@
+using System.Text.Json;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Codebase.Languages.Scanning;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Tests;
 
@@ -154,6 +156,54 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
 
     internal const string Legacy = """
         namespace legacy { int answer(); }
+        """;
+
+    internal const string ShapeFixture = """
+        #pragma once
+        #include <gtest/gtest.h>
+
+        namespace shapes {
+
+        class Traced {
+        protected:
+            void trace(int step);
+        };
+
+        class ShapeTest : public ::testing::TestWithParam<int>, public Traced {
+        protected:
+            void SetUp() override;
+            int corners() const { return GetParam(); }
+        };
+
+        }
+        """;
+
+    internal const string ShapeTest = """
+        #include "shape_fixture.hpp"
+
+        namespace shapes {
+        namespace {
+
+        TEST_P(ShapeTest, HasCorners)
+        {
+            trace(1);
+            EXPECT_EQ(GetParam(), corners());
+        }
+
+        }
+        }
+        """;
+
+    internal const string ShapeCases = """
+        #include "shape_fixture.hpp"
+
+        namespace shapes {
+
+        int sides(int count) { return count; }
+
+        INSTANTIATE_TEST_SUITE_P(Small, ShapeTest, ::testing::Values(sides(3)));
+
+        }
         """;
 
     /// <summary>
@@ -527,6 +577,78 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         Assert.Equal(["cpp:a", "cpp:a.b", "cpp:a.b.f()", "cpp:a.b.g()"], extract.Nodes.Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
         Assert.Equal("cpp:a", Node(extract, "cpp:a.b").Parent);
         Assert.Equal((1, 2), (Node(extract, "cpp:a").Start, Node(extract, "cpp:a").End));
+    }
+
+    /// <summary>
+    /// Each namespace <c>namespace a::b::c</c> writes is headed by the declaration as written, and the header is made once: every
+    /// part holds the very text, so a namespace written at any depth costs what each part adds to it, here and in the record,
+    /// where a part's header is written against its holder's very text (<see cref="StoredName"/>).
+    /// </summary>
+    [Fact]
+    public void ThePartsOfANestedNamespaceWrittenAtOnce_HoldOneHeaderText()
+    {
+        var extract = Read("n.cc", "namespace app::lib::detail { void f(); }\n");
+        var parts = new[] { "cpp:app", "cpp:app.lib", "cpp:app.lib.detail" }.Select(id => Node(extract, id)).ToList();
+
+        Assert.Equal(["namespace app::lib::detail", "namespace app::lib::detail", "namespace app::lib::detail"], parts.Select(part => part.Signature));
+        Assert.Same(parts[0].Signature, parts[1].Signature);
+        Assert.Same(parts[0].Signature, parts[2].Signature);
+
+        // In the record the holder's header is the base of each part's, kept whole.
+        Assert.Equal(new StoredName(string.Empty, "namespace app::lib::detail".Length), StoredName.Against(parts[1].Signature, [("signature", parts[0].Signature)]));
+    }
+
+    /// <summary>
+    /// A declaration's later declarators, and each after a body, are headed by the declaration's type and their own part: the type is
+    /// one text every one of them holds, each own part its own, and nothing is joined until a header is read; a header written whole
+    /// and one held in parts are equal as their texts are. The record writes the type once and each part, and reads back the type
+    /// shared again. So many names of a long type cost the type once, in memory and in the record.
+    /// </summary>
+    [Fact]
+    public void LaterDeclaratorsHoldTheTypeOnce_AndAreJoinedOnlyWhenRead()
+    {
+        var extract = Read("d.cc", "unsigned long long int first, second, third;\nstruct S { int x; } s, t;\n");
+        var first = Node(extract, "cpp:first");
+        var second = Node(extract, "cpp:second");
+        var third = Node(extract, "cpp:third");
+
+        // The first declarator's header is the declaration as written; each other's is the type, held once, and its own part.
+        Assert.Null(first.Signed!.Head);
+        Assert.Equal("unsigned long long int first", first.Signed.Own);
+        Assert.Equal("unsigned long long int", second.Signed!.Head);
+        Assert.Same(second.Signed.Head, third.Signed!.Head);
+        Assert.Equal(["second", "third"], new[] { second.Signed.Own, third.Signed!.Own });
+        Assert.False(second.Signed.Joined);
+
+        // Joined when read, once.
+        Assert.Equal("unsigned long long int second", second.Signature);
+        Assert.True(second.Signed.Joined);
+        Assert.Same(second.Signature, second.Signature);
+        Assert.Equal(second, second with { Signature = "unsigned long long int second" });
+
+        var s = Node(extract, "cpp:s");
+        var t = Node(extract, "cpp:t");
+
+        // Each declarator after a body is headed by the type as the declaration writes it before the body.
+        Assert.Equal("struct S", s.Signed!.Head);
+        Assert.Same(s.Signed.Head, t.Signed!.Head);
+        Assert.Equal(["struct S s", "struct S t"], new[] { s.Signature, t.Signature });
+
+        // The record: the type once, each part its own; read back, the type is shared again and each header reads as before.
+        var text = JsonSerializer.Serialize(extract, JsonStateFile.LineOptions);
+
+        Assert.Equal(1, text.Split("\"signatureHead\":\"unsigned long long int\"").Length - 1);
+        Assert.Equal(1, text.Split("\"signatureHead\":\"struct S\"").Length - 1);
+        Assert.Contains("\"signature\":\"second\"", text, StringComparison.Ordinal);
+        Assert.Contains("\"signature\":\"third\"", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("unsigned long long int second", text, StringComparison.Ordinal);
+
+        var back = JsonSerializer.Deserialize<FileExtract>(text, JsonStateFile.LineOptions)!;
+
+        Assert.Equal(text, JsonSerializer.Serialize(back, JsonStateFile.LineOptions));
+        Assert.Same(Node(back, "cpp:second").Signed!.Head, Node(back, "cpp:third").Signed!.Head);
+        Assert.Same(Node(back, "cpp:s").Signed!.Head, Node(back, "cpp:t").Signed!.Head);
+        Assert.Equal(["unsigned long long int second", "struct S t"], new[] { Node(back, "cpp:second").Signature, Node(back, "cpp:t").Signature });
     }
 
     /// <summary>What a header's anonymous namespace declares is each includer's: the repository's, as its macros are.</summary>
@@ -1241,17 +1363,46 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
             [
                 new("cpp:src/main.cpp:mode()", CodeNodeKinds.Member, (6, 6)),
                 new("cpp:src/main.cpp:mode()~2", CodeNodeKinds.Member, (8, 8)),
-                new("cpp:main(int,char**)", CodeNodeKinds.Member, (11, 18)),
+                new("cpp:src/main.cpp:main(int,char**)", CodeNodeKinds.Member, (11, 18)),
+                new("cpp:src/main.cpp:Shapes.Area", CodeNodeKinds.Member, (20, 20)),
             ],
             Edges =
             [
-                new("cpp:main(int,char**)", "cpp:shapes.Circle", CodeEdgeKinds.Instantiates, 13, CodeConfidences.Unique),
-                new("cpp:main(int,char**)", "cpp:shapes.Shape.draw(Canvas&,int)", CodeEdgeKinds.Calls, 14, CodeConfidences.Exact),
-                new("cpp:main(int,char**)", "cpp:shapes.Canvas", CodeEdgeKinds.Instantiates, 14, CodeConfidences.Unique),
-                new("cpp:main(int,char**)", "cpp:shapes.Shape.area()const", CodeEdgeKinds.Calls, 16, CodeConfidences.Exact),
-                new("cpp:main(int,char**)", "cpp:legacy.answer()", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
-                new("cpp:main(int,char**)", "cpp:shapes.detail.twice(T)", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
-                new("cpp:main(int,char**)", "cpp:clamp_to(int,int)", CodeEdgeKinds.Calls, 17, CodeConfidences.Unique),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.Circle", CodeEdgeKinds.Instantiates, 13, CodeConfidences.Unique),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.Shape.draw(Canvas&,int)", CodeEdgeKinds.Calls, 14, CodeConfidences.Exact),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.Canvas", CodeEdgeKinds.Instantiates, 14, CodeConfidences.Unique),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.Shape.area()const", CodeEdgeKinds.Calls, 16, CodeConfidences.Exact),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:legacy.answer()", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.detail.twice(T)", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:clamp_to(int,int)", CodeEdgeKinds.Calls, 17, CodeConfidences.Unique),
+            ],
+        },
+        new("tests/shape_fixture.hpp", ShapeFixture),
+        new("tests/shape_test.cc", ShapeTest)
+        {
+            Nodes =
+            [
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", CodeNodeKinds.Member, (6, 10)),
+            ],
+            Edges =
+            [
+                // A test is a member of its fixture's, of what that is built on too, in whatever file they are; and it uses
+                // what another file makes its cases with.
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", "cpp:shapes.ShapeTest", CodeEdgeKinds.Instantiates, 6, CodeConfidences.Exact),
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", "cpp:tests/shape_cases.cc:shapes.Small/ShapeTest.*", CodeEdgeKinds.Uses, 6, CodeConfidences.Exact),
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", "cpp:shapes.Traced.trace(int)", CodeEdgeKinds.Calls, 8, CodeConfidences.Exact),
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", "cpp:shapes.ShapeTest.corners()const", CodeEdgeKinds.Calls, 9, CodeConfidences.Exact),
+            ],
+        },
+        new("tests/shape_cases.cc", ShapeCases)
+        {
+            Nodes =
+            [
+                new("cpp:tests/shape_cases.cc:shapes.Small/ShapeTest.*", CodeNodeKinds.Member, (7, 7)),
+            ],
+            Edges =
+            [
+                new("cpp:tests/shape_cases.cc:shapes.Small/ShapeTest.*", "cpp:shapes.sides(int)", CodeEdgeKinds.Calls, 7, CodeConfidences.Exact),
             ],
         },
         new("include/shapes/detail.ipp", Detail)

@@ -50,19 +50,19 @@ public sealed class StructuralScannerTests
     }
 
     /// <summary>
-    /// A run of closers nothing opened is matched in time linear in its length - each passed over at once, where nothing
+    /// A run of closers nothing opened is matched in work linear in its length - each passed over at once, where nothing
     /// it could close is open, with no walk down what is open - and what follows still matches.
     /// </summary>
     [Fact]
-    public void ARunOfClosersNothingOpened_IsMatchedInLinearTime()
+    public void ARunOfClosersNothingOpened_IsMatchedInLinearWork()
     {
-        const int Run = 50_000;
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        var scan = CFamilyLexer.Scan(new string('[', Run) + new string(')', Run) + new string('(', Run) + new string('}', Run) + "{}", cpp: false);
+        static string Text(int run) => new string('[', run) + new string(')', run) + new string('(', run) + new string('}', run) + "{}";
 
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"took {clock.Elapsed}");
-        Assert.Equal([-1, -1], new[] { Run, 3 * Run }.Select(scan.Match));
-        Assert.Equal(4 * Run + 1, scan.Match(4 * Run));
+        LinearWork.Holds(run => () => CFamilyLexer.Scan(Text(run), cpp: false), 300);
+
+        var scan = CFamilyLexer.Scan(Text(300), cpp: false);
+        Assert.Equal([-1, -1], new[] { 300, 900 }.Select(scan.Match));
+        Assert.Equal(1201, scan.Match(1200));
     }
 
     /// <summary>
@@ -464,8 +464,9 @@ public sealed class StructuralScannerTests
     /// <summary>
     /// A string in single quotes, double quotes or backticks, a heredoc and a nowdoc are each one token; a double-quoted
     /// string's and a heredoc's interpolations - <c>{$...}</c> from its <c>$</c>, <c>${...}</c> after its brace, holding
-    /// strings and braces of their own - are said as code, a single-quoted string's and a nowdoc's never, nor a
-    /// <c>${name}</c>'s, a variable read by its name; a string or a heredoc the text ends in is read to its end.
+    /// strings and braces of their own - are said as code, a single-quoted string's and a nowdoc's never; a <c>${name}</c>'s
+    /// and a bare <c>$name</c>'s are said too, by the name alone, which tells the reader a variable read by its name
+    /// (<see cref="PhpLexer.NamesVariable"/>) from code; a string or a heredoc the text ends in is read to its end.
     /// </summary>
     [Fact]
     public void PhpsLexer_ReadsStringsHeredocsAndNowdocs_AndSaysTheirInterpolations()
@@ -477,10 +478,9 @@ public sealed class StructuralScannerTests
         Assert.Equal(
             ["'x {$no}'", "\"y {$b->c(\"}\")} ${d} {$o->{'p'}->q()} {$a['{$']} \\\" e\"", "`f`", "<<<EOT\n  g {$h->i()}\n  EOT", "<<<'N'\n  {$j}\n  N"],
             texts.Select(at => scan.Scan.Text(at)));
-        Assert.Equal(["$b->c(\"}\")", "$o->{'p'}->q()", "$a['{$']"], scan.Interpolations[scan.Scan[texts[1]].Start].Select(span => Text[(int)span.Start..(int)span.End]));
+        Assert.Equal(["$b->c(\"}\")", "d", "$o->{'p'}->q()", "$a['{$']"], scan.Interpolations[scan.Scan[texts[1]].Start].Select(span => Text[(int)span.Start..(int)span.End]));
         Assert.Equal(["$h->i()"], scan.Interpolations[scan.Scan[texts[3]].Start].Select(span => Text[(int)span.Start..(int)span.End]));
-        Assert.False(scan.Interpolations.ContainsKey(scan.Scan[texts[0]].Start));
-        Assert.False(scan.Interpolations.ContainsKey(scan.Scan[texts[4]].Start));
+        Assert.Equal([false, true, false, true, false], texts.Select(at => scan.Interpolations.ContainsKey(scan.Scan[at].Start)));
         Assert.Equal(";", scan.Scan.Text(scan.Scan.Count - 1));
 
         foreach (var unended in (string[])["<?php a = 'abc", "<?php a = \"x {$b", "<?php a = <<<EOT\nabc {$d"])
@@ -549,7 +549,7 @@ public sealed class StructuralScannerTests
         Assert.Equal(scan.Count - 2, ScanCalls.TypeArgumentsEnd(scan, 1, CppLike));
     }
 
-    /// <summary>Ids are given once the file is read, declarations with a body first: a prototype before its definition takes the twin's id; parents and references keep their nodes.</summary>
+    /// <summary>Ids are given once the file is read, declarations with a body first: a prototype before its definition takes the twin's id; parents and references keep their nodes. What names nothing is no reference.</summary>
     [Fact]
     public void AnExtractsIds_GoToDeclarationsWithABodyFirst()
     {
@@ -559,14 +559,17 @@ public sealed class StructuralScannerTests
         var body = extract.Add(new ExtractNode("c:T.f()", CodeNodeKinds.Member, "f", "T.f", 3, 5, "void f()") { Parent = type });
         extract.Reference(body, CodeEdgeKinds.Calls, "g", 4, arity: 0);
         extract.Reference(prototype, CodeEdgeKinds.References, "U", 2);
-        extract.Reference(body, CodeEdgeKinds.Calls, string.Empty, 4);
+
+        Assert.Equal(-1, extract.Reference(body, CodeEdgeKinds.Calls, string.Empty, 4));
+        Assert.Equal(-1, extract.Reference(body, CodeEdgeKinds.Calls, " \n", 4));
+        Assert.Equal(2, extract.Reference(body, CodeEdgeKinds.Calls, "h", 4));
 
         var built = extract.Build();
 
         Assert.Equal(
             [("c:T", null), ("c:T.f()~2", "c:T"), ("c:T.f()", "c:T")],
             built.Nodes.Select(node => (node.Id.Whole(), node.Parent?.Whole())));
-        Assert.Equal([("c:T.f()", "g"), ("c:T.f()~2", "U")], built.References.Select(reference => (reference.From.Whole(), reference.Name)));
+        Assert.Equal([("c:T.f()", "g"), ("c:T.f()~2", "U"), ("c:T.f()", "h")], built.References.Select(reference => (reference.From.Whole(), reference.Name)));
     }
 
     /// <summary>A part of a node of the same id, kind and holder is that node, running to the part's last line; another holder's is its own.</summary>

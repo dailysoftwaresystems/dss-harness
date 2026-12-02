@@ -51,11 +51,13 @@ public sealed class FlowGraphSyncs(
     private const string ViewAgain = "the next sync of that view brings it up to date";
 
     /// <summary>
-    /// The commit a step's tree's work started from, which change-first compares the tree with: an agent's worktree's base
-    /// as its record says it - where its worktree was made, or where its last refresh or rebase brought it - and for the tree
-    /// of an agent that only reads, which holds what the main checkout committed or the commit its step names, and the main
-    /// checkout, which a step with no agent works in, the commit the run started from. Null where neither is recorded: a
-    /// worktree not made yet, a run started beside the tree's history.
+    /// The commit a step's tree started from, which the tree is compared with where what differs is asked of the tree: for
+    /// the files a pack says differ, and for change-first of a step of no work item - an item's own changes are told from no
+    /// commit (<see cref="ItemChanges"/>), for the difference holds what its agent was handed, and not what it folded before
+    /// a rebase. An agent's worktree's base as its record says it - where its worktree was made, or where its last rebase
+    /// moved it; a refresh moves none - and for the tree of an agent that only reads, which holds what the main checkout
+    /// committed or the commit its step names, and the main checkout, which a step with no agent works in, the commit the
+    /// run started from. Null where neither is recorded: a worktree not made yet, a run started beside the tree's history.
     /// </summary>
     /// <param name="agent">The record of the agent the step works in; null for a step with none.</param>
     /// <param name="startCommit">The commit the run started from, as its records keep it; null where they name none.</param>

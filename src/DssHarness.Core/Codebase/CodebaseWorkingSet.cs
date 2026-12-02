@@ -366,7 +366,12 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
         /// <summary>Lines joined by line feeds, each without its trailing spaces and tabs.</summary>
         private static string Trimmed(IEnumerable<string> lines) => string.Join('\n', lines.Select(line => line.TrimEnd(' ', '\t')));
 
-        /// <summary>Each declaration of the file at <paramref name="path"/> whose own lines one of <paramref name="places"/> meets, touched once as <paramref name="use"/>: their ids.</summary>
+        /// <summary>
+        /// Each declaration of the file at <paramref name="path"/> whose own lines one of <paramref name="places"/> meets,
+        /// touched once as <paramref name="use"/>: their ids. What is inside what is the one rule a change is told by
+        /// (<see cref="CodeHeldLines"/>), made once for the file, so a declaration costs those inside its holder once and
+        /// never the file's each - a declaration a counted step.
+        /// </summary>
         private List<string> Met(string path, IReadOnlyList<(int First, int Last)> places, string use)
         {
             if (places.Count == 0)
@@ -374,19 +379,23 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
                 return [];
             }
 
-            List<GraphCard> declared = [.. (view.OutlineFile(path) ?? []).Where(card => CodeNodeKinds.Declarations.Contains(card.Kind, StringComparer.Ordinal))];
+            // Each card's declaration in this file, by the one rule of what is inside what.
+            List<(string Id, ExtractNode Node)> declared = [.. (view.OutlineFile(path) ?? [])
+                .Where(card => CodeNodeKinds.Declarations.Contains(card.Kind, StringComparer.Ordinal))
+                .Select(card => (card.Id, Node: view.PartsOf(card.Id).FirstOrDefault(part => part.Path == path)?.Node))
+                .Where(one => one.Node is not null)
+                .Select(one => (one.Id, one.Node!))];
+            var own = new CodeHeldLines([.. declared.Select(one => one.Node)]);
             var met = new List<string>();
 
-            foreach (var card in declared)
+            foreach (var (id, node) in declared)
             {
-                List<(int Start, int End)> inner = [.. declared
-                    .Where(other => other.Start >= card.Start && other.End <= card.End && (other.Start, other.End) != (card.Start, card.End))
-                    .Select(other => (other.Start, other.End))];
+                Work.Step();
 
-                if (places.Any(place => CodeOwnLines.Meet(place.First, place.Last, card.Start, card.End, inner)))
+                if (places.Any(place => own.Of(node).Meet(place.First, place.Last, node.Start, node.End)))
                 {
-                    Touched([card.Id], use, path);
-                    met.Add(card.Id);
+                    Touched([id], use, path);
+                    met.Add(id);
                 }
             }
 

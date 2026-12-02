@@ -724,7 +724,7 @@ public static class WorkflowValidator
 
                             // A base written empty is refused as every empty template is; 'item' is the work item of the
                             // nearest forEach around the step, the forEach of a workflow that uses this one among them, as
-                            // the run's ledger attributes an item's commits (FlowInstanceId.ItemOf): a sweep no forEach
+                            // the run's ledger attributes an item's commits (FlowItems): a sweep no forEach
                             // holds has no item whose commit it could sweep.
                             if (string.Equals(entry.Step.Base?.Trim(), SweepStepRunner.ItemBase, StringComparison.Ordinal)
                                 && Nearest(entry, group => group.ForEach is not null) is null)

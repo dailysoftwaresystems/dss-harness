@@ -54,7 +54,8 @@ public static partial class HelpTopics
             + "system, how the command ended and why, the run's name, workflow, state and open questions, the command's own "
             + "output - its --json document, and every line it wrote - every entry with its size, and what was left out and "
             + "why. Left out, each named: every link and junction, never followed, for one could lead outside the run; every key "
-            + "store and dotenv file at any depth, and the shared copy of one an agent was handed; the run's "
+            + "store and dotenv file at any depth, each copy the run keeps of one by its digest alone - one an agent was handed, "
+            + "or a side of one an agent changed itself - and each side of a change that no readable record names; the run's "
             + $"{HarnessLayout.OrchestratorTempDirectoryName}/; the caches of its codebase graph made again from the tree "
             + $"({string.Join(", ", FlowOutputLogs.GraphCaches.Select(cache => $"{OrchestratorLayout.GraphDirectoryName}/{cache}"))}); "
             + "and each agent's worktree, which is outside the run. Every byte of it is held to the mask this command's own "
@@ -118,7 +119,10 @@ public static partial class HelpTopics
                 ($"  {OrchestratorLayout.WorkflowStatusFileName}", "a run's status for a person: each step of its definition, its instances, progress and what it waits on"),
                 ($"  {OrchestratorLayout.DefinitionFileName}", "the workflow's definition as the run began with it"),
                 ($"  {OrchestratorLayout.QuestionsFileName}", "every question the run raised, its answers, and who gave each"),
-                ($"  {OrchestratorLayout.FoldsFileName}", "the ledger of the run's folds: each path a fold means to write, what the main tree held there before it and what it left, and each commit a commit step staged of them and what became of it"),
+                ($"  {OrchestratorLayout.FoldsFileName}", "the ledger of the run's folds: each path a fold means to write, what the main tree held there before it and what it left, and each commit a commit step staged of them and what became of it; and each time an agent's own change left it otherwise: by a refresh or a rebase that takes in what both trees changed, or by a command run by hand - a fold, a deletion, a refresh, a rebase or a seed"),
+                ($"  {OrchestratorLayout.OwnChangesDirectoryName}/<id>.json", "what one entry of that ledger - a fold, or a refresh or a rebase - took of its agent's own change, never of what the agent was handed: each declaration it added, changed or took out, each file no declaration tells with what of it changed, both sides of each file by their digests, what led from what it changed before it, as the graph told it or why it could not, and each thing that could not be told, with why; written before the entry that names it, and kept for the run's life"),
+                ($"  {OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl", "what one fold's write wrote into the main tree, written down as it goes: a line for each path with what it left there, and one more before it records what both trees hold as shared; so, where it is cut off, what it wrote is told from what another did"),
+                ($"  {OrchestratorLayout.OwnChangesDirectoryName}/{OrchestratorLayout.OwnContentsDirectoryName}/<sha256>", "the bytes of one side of a file an agent changed itself - what both trees held, or the agent's own, never what a fold merged them to, so its change can be taken out and everyone else's left - and, of an anchor registry its rows change, the file before and after them; one file for each content, whatever names it, written before any record that names it, and kept for the run's life"),
                 ($"  <step>/{OrchestratorLayout.StepCommitMessageFileName}", "a commit step: the message it commits with"),
                 ($"  <step>/{OrchestratorLayout.StepPullRequestBodyFileName}", "a pull-request step that opened one: the body it opened it with"),
                 ($"  <step>/{OrchestratorLayout.StepFoldFileName}", "a fold, delete-agent, refresh or rebase step: what its dry run named and stood, the question it asked, each consent given by name, how its apply ended"),
@@ -260,7 +264,9 @@ public static partial class HelpTopics
             + "since, so the update's planning is never refused by iterations the plan spent before it - or the step fails and "
             + "its onFailure gives the update up, no plan holding the change, as does a plan the check amend.then names refuses "
             + "where nothing around the planning plans it again, such as its loop accepted at its bound. Once the plan stands, the pieces its amend.scope "
-            + "expression reads are placed: an added piece makes one more work item of the work-item group, and a changed or a "
+            + "expression reads are placed: an added piece makes one more work item of the work-item group, though one whose "
+            + "work is over is named alike - named as one that waits or is at work, it is placed as a changed piece is - and a "
+            + "changed or a "
             + "removed piece finds the instance that carries its work item - given the piece's item in the place of its own "
             + "where it waits, or withdrawn before it began; brought to rest, nothing more started in it, and visited again in "
             + "its place with its agent where it has begun - the instance it ends stays ended, its record saying so, no step "
@@ -278,9 +284,26 @@ public static partial class HelpTopics
             + "says it was withdrawn before it was built; one naming an item of the list the check that opens a round was "
             + "opening it with takes it out of that list, and the round opens without it. Each item's instance is of one kind - "
             + "added, changed or removed - and the step its kind names runs in the place of the one amend.whenAddScope names, "
-            + "under its name, the other two skipped saying why; the steps of the group read {piece.kind}, {piece.changed}, "
+            + "under its name, every other alternative but the add step skipped saying why; a place the run never runs - its "
+            + "group took a failure, the run stopped, its when read false, or an update withdrew its instance or ended it - is "
+            + "those same steps under the same names, each saying why it never ran, and no record of the add step's own; and "
+            + "that place is drawn once, a resume running nothing of it again; an instance is of the kind of the last piece "
+            + "it was given, and where an item that waits is given a piece of another kind, a place of it drawn and not "
+            + "started is drawn again for that kind, each step of the old drawing that never started skipped saying so; "
+            + "where its when cannot be read the step that "
+            + "carries the item alone fails, every other alternative skipped as not the item's, so a retry or a resume never "
+            + "runs a step that is not the item's; the step that carries the item answers to the add "
+            + "step's name throughout - it raises the add step's handlers, and a retry of it, a rerun the recovery or a fixed "
+            + "issue sends it, and a changed answer to it visit the place again under that name, and a retry of it reads the add "
+            + "step's when again, never one of its own; the steps of the group read {piece.kind}, {piece.changed}, "
             + "{piece.keep}, {piece.undo}, {piece.instead} and {piece.before}, the engine's account of the work a piece that "
-            + "runs again or takes back starts from. A validate-plan step checks the pieces with the items where its scope "
+            + "runs again or takes back starts from. Which work item an instance carries is what its record says, never its "
+            + "name: what a piece adds is an item of its own though one whose work is over is named alike, and a piece "
+            + "that does work again or takes it back carries on the item whose work it starts from. Where a forEach is opened again, "
+            + "whole - retried, sent back over, raised again for its ending, or run again by a session that takes the run up - "
+            + "each item it opens carries on the item of the visit it replaces that is the very same value, where that is the "
+            + "only one; where it cannot be told, it is read as one item with each it may be, and nobody is said to have made "
+            + "its changes. A validate-plan step checks the pieces with the items where its scope "
             + "names them, so a piece that cannot be placed comes back to the planner as a problem of the plan. A told piece "
             + "tells: a reason step in flight that one names - its own instance, or a scope around it - is sent one message "
             + "into the conversation it is in, which lands when its calls have finished and never cuts its turn; one that "

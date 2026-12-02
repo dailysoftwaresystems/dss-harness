@@ -1,0 +1,973 @@
+using System.Diagnostics;
+using DssHarness.Core.Codebase;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
+using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
+
+namespace DssHarness.Core.Orchestration.Flow;
+
+/// <summary>
+/// What a work item of a run changed itself: the one answer to it, whatever asks - a step's change-first pack, what chooses
+/// the tests its changes affect, and what takes its changes out of a copy to learn whether they broke one. It is what the
+/// item's agents changed and folded, as each fold recorded it before it wrote, and what they changed and have not folded,
+/// as a fold of them would weigh it now. What counts as an agent's work is the fold's to say (<see cref="FoldPlan.Own"/>),
+/// and nothing here says it again: work an agent was handed - by its seed, a refresh, a rebase, or the main tree's side of
+/// a merge - is on both sides of what it is told from, and so is no change of its item.
+/// </summary>
+/// <remarks>
+/// <para>
+/// An item is the instance that first carried it, whichever instance of the group carries it on (<see cref="FlowItems"/>),
+/// and its changes are the same before and after a fold, a refresh, a rebase, a pause, a resume or a crash. A fold's count
+/// once its write began, so one that never began leaves them to what the agent holds, and one cut off part way counts
+/// whole, said to be so (<see cref="ItemDeclaration.Partly"/>) - with what it did not write told again from the agent, and
+/// what it did write but never recorded as shared told again as that very change (<see cref="ToldAgain"/>). What
+/// a refresh or a rebase takes in is told before it and recorded as it begins to write (<see cref="TakingInAsync"/>). One
+/// that leaves its agent while they are asked for may be told by both what recorded it and what weighed the agent, and
+/// never by neither. What an item took back still counts: the fold that made it and the one that undid it are both its
+/// changes.
+/// </para>
+/// <para>
+/// Both sides of every file it changed are kept as its trees held them (<see cref="OwnContents"/>), with each record, before
+/// it: so a change can be taken out of a tree again, everyone else's left in it (<see cref="ItemOwnChanges.Sides"/>). What
+/// is not folded has its sides kept the same way when they are asked for, from the fold's own weighing, so they hold still
+/// whatever its agent does next.
+/// </para>
+/// <para>
+/// What cannot be told is a doubt and never nothing: a kept copy that is gone or changed, a file that could not be read or
+/// a side that could not be kept, an agent that could not be weighed and what a refresh or a rebase took of one, a record
+/// that does not read, what an earlier release or a command run by hand took. Where the main tree moved too, a change that
+/// is not proved to stand apart from what it made there may be another's, and so may what a refresh or a rebase takes in,
+/// the work of an agent the steps of more than one item, or of none, worked in, and that of an item that cannot be told
+/// from another (<see cref="FlowItems"/>): each counts as the item's change, and nobody is said to have made it
+/// (<see cref="ItemDeclaration.OwnerKnown"/>).
+/// </para>
+/// </remarks>
+/// <param name="store">Reads the run's record of its steps, its ledger and each agent's record.</param>
+/// <param name="agents">Weighs what an agent has not folded.</param>
+/// <param name="graph">Compares each file's sides, and tells what the changes changed was before them.</param>
+/// <param name="git">Checks out what both trees held where a commit holds it.</param>
+/// <param name="fileSystem">Reads each side, and keeps it.</param>
+/// <param name="permissions">How a side is kept.</param>
+/// <param name="output">Says what of a telling could not be removed once it was done.</param>
+public sealed class ItemChanges(
+    OrchestrationStore store,
+    IAgentService agents,
+    ICodebaseGraphService graph,
+    IGitClient git,
+    IFileSystem fileSystem,
+    IFilePermissions permissions,
+    IHarnessOutput output)
+{
+    /// <summary>
+    /// What the work item <paramref name="instance"/> is a step of changed itself, folded or not - or null where it is a
+    /// step of no item, which has no changes of its own: what such a step works over is every item's.
+    /// </summary>
+    /// <param name="place">The run's place.</param>
+    /// <param name="context">The repository's context.</param>
+    /// <param name="instance">The step's instance, or an item's own.</param>
+    /// <param name="reach">
+    /// Whether what its unfolded changes changed was before them is told too (<see cref="ItemOwnChanges.Before"/>), which
+    /// syncs the view of each of its agents that changed a file a graph lists; what each of its folds changed was before it
+    /// is recorded with the fold, and is told either way.
+    /// </param>
+    /// <param name="sides">
+    /// Whether both sides of each file it changed are given too (<see cref="ItemOwnChanges.Sides"/>): each content its
+    /// records name is read again and hashed, and those of what is not folded are kept beside them. Otherwise no content is
+    /// read, but for one that stands in for a copy beside an agent's seed that is gone.
+    /// </param>
+    /// <param name="cancellationToken">Stops the weighing and the reads.</param>
+    public async Task<ItemOwnChanges?> OfAsync(FlowRunPlace place, HarnessContext context, string instance, bool reach, bool sides, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(place);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(instance);
+
+        if (FlowInstanceId.ItemOrNone(instance) is null)
+        {
+            return null;
+        }
+
+        var layout = OrchestratorLayout.Of(context.Layout, place.Run);
+        using var contents = ContentsOf(layout, context);
+        var doubts = new List<ItemDoubt>();
+        var items = ItemsOf(layout, doubts);
+        var item = items.ItemOf(instance)!;
+        var unfolded = new List<ItemPart>();
+        var unweighed = new List<ItemDoubt>();
+
+        // The agents are weighed before the ledger is read: whatever takes a change of one meanwhile records it first, so
+        // the ledger holds what the weighing no longer found.
+        foreach (var agent in items.AgentsOf(item))
+        {
+            if (await UnfoldedAsync(layout, place, context, instance, items, agent, reach, sides, contents, unweighed, cancellationToken).ConfigureAwait(false) is { } held)
+            {
+                unfolded.Add(held);
+            }
+        }
+
+        var ledger = LedgerOf(layout, doubts);
+
+        List<ItemPart> parts =
+        [
+            .. Recorded(layout, ledger, items, item, doubts),
+            .. unfolded.Select(part => part with { Again = AgainOf(ToldAgain.Of(store, layout, ledger, part.Agent, () => part.Told)) }),
+        ];
+        doubts.AddRange(unweighed);
+
+        return ItemOwnChanges.Of(item, parts, sides ? await SidesAsync(parts, contents, doubts, cancellationToken).ConfigureAwait(false) : [], doubts);
+    }
+
+    /// <summary>
+    /// What <paramref name="planned"/> takes of <paramref name="agent"/>'s own change, told from the sides it weighed, each
+    /// of them kept by now: what a fold's intent records before anything is written. What cannot be told, and a side that
+    /// cannot be kept, is a doubt, so a fold is never stopped by it.
+    /// </summary>
+    /// <param name="place">The run's place.</param>
+    /// <param name="context">The repository's context.</param>
+    /// <param name="instance">The step that folds it, which the graph's sync log names.</param>
+    /// <param name="agent">The agent.</param>
+    /// <param name="planned">What the fold weighed, its sides among it.</param>
+    /// <param name="cancellationToken">Stops the reads, and the keeping.</param>
+    public async Task<FlowOwnChanges> TellAsync(FlowRunPlace place, HarnessContext context, string instance, string agent, AgentPlanned planned, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(place);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agent);
+        ArgumentNullException.ThrowIfNull(planned);
+
+        var layout = OrchestratorLayout.Of(context.Layout, place.Run);
+        using var contents = ContentsOf(layout, context);
+
+        return await TellAsync(layout, place, context, instance, agent, planned, reach: true, keep: true, contents, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// What <paramref name="agent"/> changed itself among <paramref name="takenIn"/>, the paths whose change a refresh of it
+    /// or a move of its base is about to take in: once it has, nothing tells it. Told here, each side of it kept, so no side
+    /// is compared or kept and no graph linked under the main tree's lock, and recorded by the verb itself right before it
+    /// writes, held there to the worktree as it was told (<see cref="AgentOwnTold"/>). Nobody is said to have made any of
+    /// it: of that change, what is not told once it is taken in is what the tree it comes from holds alike, and the rest is
+    /// told from the agent still, as its item's own. Nothing is weighed where nothing is taken in, and where what the agent
+    /// changed cannot be weighed the verb takes it all the same, every path of it a doubt.
+    /// </summary>
+    /// <param name="place">The run's place.</param>
+    /// <param name="context">The repository's context.</param>
+    /// <param name="instance">The step that takes it in.</param>
+    /// <param name="agent">The agent.</param>
+    /// <param name="takenIn">What the verb's dry run takes in (<see cref="AgentPlanned.TakenIn"/>).</param>
+    /// <param name="cancellationToken">Stops the weighing, the reads and the keeping.</param>
+    internal async Task<AgentOwnTold> TakingInAsync(
+        FlowRunPlace place,
+        HarnessContext context,
+        string instance,
+        string agent,
+        IReadOnlyList<string> takenIn,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(place);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(instance);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agent);
+        ArgumentNullException.ThrowIfNull(takenIn);
+
+        var told = new AgentOwnTold(instance, takenIn);
+
+        if (takenIn.Count == 0)
+        {
+            return told;
+        }
+
+        var (planned, _) = await FlowWeighing.OwnAsync(agents, place, agent, cancellationToken).ConfigureAwait(false);
+
+        if (planned?.Own is not { } weighed)
+        {
+            return told with { Own = null };
+        }
+
+        var paths = takenIn.ToHashSet(StringComparer.Ordinal);
+        var own = weighed.Where(path => paths.Contains(path.Path)).ToList();
+
+        if (own.Count == 0)
+        {
+            return told;
+        }
+
+        // Rows are no path of the worktree's: neither takes one.
+        var taking = planned with { Own = own, Registries = [], OwnRegistries = [], RowsUntold = null };
+
+        var changes = await TellAsync(place, context, instance, agent, taking, cancellationToken).ConfigureAwait(false);
+
+        return told with { Own = own, Changes = changes.MadeByNobodyKnown() };
+    }
+
+    /// <summary>The contents the run at <paramref name="layout"/> keeps.</summary>
+    private OwnContents ContentsOf(OrchestratorLayout layout, HarnessContext context)
+        => new(git, fileSystem, permissions, why => output.Warn("changes", why), context.Layout.MainCheckoutRoot, layout);
+
+    /// <summary>
+    /// The sides each of <paramref name="parts"/> names, in their order and as they name them, each content read again: one
+    /// that is gone, changed or unread is a doubt of its file, and that change of it has none.
+    /// </summary>
+    private static async Task<IReadOnlyList<ItemPartSides>> SidesAsync(IReadOnlyList<ItemPart> parts, OwnContents contents, List<ItemDoubt> doubts, CancellationToken cancellationToken)
+    {
+        var found = new List<ItemPartSides>();
+
+        foreach (var part in parts)
+        {
+            foreach (var sides in part.Told.Sides)
+            {
+                async Task<(ItemSide? Side, bool Gone)> FoundAsync(FlowOwnSide? side, Func<string, string> said)
+                {
+                    if (side is null)
+                    {
+                        return (null, Gone: false);
+                    }
+
+                    var (there, why) = await contents.FindAsync(side, cancellationToken).ConfigureAwait(false);
+
+                    if (there is null)
+                    {
+                        doubts.Add(new ItemDoubt(sides.Path, said(why!), part.Fold));
+                    }
+
+                    return (there, Gone: there is null);
+                }
+
+                var before = await FoundAsync(sides.Before, CodeFileSides.BeforeUnread).ConfigureAwait(false);
+                var after = await FoundAsync(sides.After, CodeFileSides.AfterUnread).ConfigureAwait(false);
+
+                if (!before.Gone && !after.Gone)
+                {
+                    found.Add(new ItemPartSides(part, sides, before.Side, after.Side));
+                }
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>
+    /// The run's work items, as its record of its steps names them; where it has none, or one that does not read, an item
+    /// is its instance alone and its agents are not known, which is added to <paramref name="doubts"/> where given.
+    /// </summary>
+    private FlowItems ItemsOf(OrchestratorLayout layout, List<ItemDoubt>? doubts)
+    {
+        try
+        {
+            if (store.ReadFlow(layout) is { } flow)
+            {
+                return FlowItems.Of(flow);
+            }
+
+            doubts?.Add(new ItemDoubt(null, "the run holds no record of its steps, so which agents the item's steps worked in is not known", Fold: null));
+        }
+        catch (HarnessException ex)
+        {
+            doubts?.Add(new ItemDoubt(null, $"the run's record of its steps does not read, so which agents the item's steps worked in is not known: {ex.Message.TrimEnd('.')}", Fold: null));
+        }
+
+        return FlowItems.Of(null);
+    }
+
+    /// <summary>The run's ledger of its folds; null where it has none, or one that does not read, which is added to <paramref name="doubts"/>.</summary>
+    private FlowFoldLedgerFile? LedgerOf(OrchestratorLayout layout, List<ItemDoubt> doubts)
+    {
+        try
+        {
+            return store.ReadFolds(layout);
+        }
+        catch (HarnessException ex)
+        {
+            doubts.Add(new ItemDoubt(null, $"the run's ledger of its folds does not read, so what the item folded is not known: {ex.Message.TrimEnd('.')}", Fold: null));
+            return null;
+        }
+    }
+
+    /// <summary>The fold each path of <paramref name="again"/> was told by before, by its path.</summary>
+    private static IReadOnlyDictionary<string, string> AgainOf(IReadOnlyList<FlowToldAgain> again)
+        => again.ToDictionary(told => told.Path, told => told.Fold, StringComparer.Ordinal);
+
+    /// <summary>
+    /// What each entry of <paramref name="folds"/> that counts took of the item's own change, oldest first - each fold whose
+    /// write began, and each refresh or rebase that recorded what it was about to take - and a doubt for each that told none
+    /// of it, or whose record is gone.
+    /// </summary>
+    private List<ItemPart> Recorded(OrchestratorLayout layout, FlowFoldLedgerFile? folds, FlowItems items, string item, List<ItemDoubt> doubts)
+    {
+        // Each part by how many folds the ledger held once its entry was written, a fold's own before each move after it:
+        // in the order the entries were made, whatever the clock said.
+        var taken = new List<(int Folds, ItemPart Part)>();
+
+        // Whether an entry may be of the item, by the run's record of its steps: a step of the item made it, or worked in
+        // its agent.
+        bool Touches(string? instance, string agent) => (instance is not null && items.ItemOf(instance) == item) || items.Works(item, agent);
+
+        // Whose an entry is: as it says where it was told - the item, by the instance that first carried it as the run's
+        // record now says it - else every item it may be of.
+        bool Counts(string? owner, string? instance, string agent) => owner is not null ? owner == item : Touches(instance, agent);
+
+        void Take(string id, int place, string? instance, string agent, bool partly, IReadOnlyList<FlowToldAgain> again)
+        {
+            // An entry's owner is an item whose steps worked in its agent, so one that no step of this item touches is
+            // another's and is never read: what is read grows with this item's work alone. Where the run's record of its
+            // steps was not read, only each entry says whose it is.
+            if (items.Known && !Touches(instance, agent))
+            {
+                return;
+            }
+
+            FlowOwnChanges? told = null;
+            var why = "its record is gone";
+
+            try
+            {
+                if (store.ReadOwnChanges(layout, id) is { } read)
+                {
+                    told = read with { Owner = read.Owner is { } owner ? items.OwnerNamed(owner) : null };
+                }
+            }
+            catch (HarnessException ex)
+            {
+                why = $"its record does not read: {ex.Message.TrimEnd('.')}";
+            }
+
+            if (Counts(told is null ? items.OwnerOf(agent) : told.Owner, instance, agent))
+            {
+                if (told is null)
+                {
+                    doubts.Add(new ItemDoubt(null, $"what '{id}' took of agent '{agent}' is not known: {why}", id));
+                }
+                else
+                {
+                    taken.Add((place, new ItemPart(told, agent, id, partly) { Again = AgainOf(again) }));
+                }
+            }
+        }
+
+        void Doubted(string id, string? instance, string agent, IEnumerable<string> paths, string why)
+        {
+            if (Counts(items.OwnerOf(agent), instance, agent))
+            {
+                doubts.AddRange(paths.Select(path => new ItemDoubt(path, why, id)));
+            }
+        }
+
+        var places = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        foreach (var fold in folds?.Folds ?? [])
+        {
+            places.Add(fold.Id, places.Count + 1);
+
+            switch (fold)
+            {
+                case { Told: true, Began: true }:
+                    Take(fold.Id, places.Count, fold.Instance, fold.Agent, partly: fold.State != FlowFoldEntry.Applied, fold.Again ?? []);
+                    break;
+
+                // Its write never began: all of it is in the agent still, told from there, or was taken back unfolded.
+                case { Told: true }:
+                    break;
+
+                // An earlier release's, which told nothing: every path it changed - none of a refused one - and while what
+                // it wrote is not known every one it meant to.
+                default:
+                    Doubted(
+                        fold.Id,
+                        fold.Instance,
+                        fold.Agent,
+                        fold.Paths.Where(path => fold.Unsettled || path.Changed == true).Select(path => path.Path),
+                        $"'{fold.Id}' was folded by an earlier release, which kept nothing of what it changed");
+                    break;
+            }
+        }
+
+        foreach (var move in folds?.Moves ?? [])
+        {
+            if (move.Told == true)
+            {
+                Take(move.Id, move.After is { } fold ? places[fold] : 0, move.Instance, move.Agent, partly: false, again: []);
+            }
+            else
+            {
+                var took = $"took what agent '{move.Agent}' changed there ('{move.Id}')";
+
+                Doubted(
+                    move.Id,
+                    move.Instance,
+                    move.Agent,
+                    move.Paths,
+                    move.Instance is { } step ? $"'{step}' {took}, which could not be weighed" : $"a command run by hand {took}, and kept nothing of it");
+            }
+        }
+
+        return [.. taken.OrderBy(entry => entry.Folds).Select(entry => entry.Part)];
+    }
+
+    /// <summary>
+    /// What <paramref name="agent"/> changed and has not folded, as a fold of it weighs it now; null where it holds nothing
+    /// to tell: it only reads, it is not made yet, or its deletion began, which folded or dropped what it held. A doubt
+    /// where its record is gone though a step made it, and where an earlier release made it, for that release
+    /// recorded nothing of what a refresh, a rebase, a seed or a fold run by hand took of its changes.
+    /// </summary>
+    private async Task<ItemPart?> UnfoldedAsync(
+        OrchestratorLayout layout,
+        FlowRunPlace place,
+        HarnessContext context,
+        string instance,
+        FlowItems items,
+        string agent,
+        bool reach,
+        bool sides,
+        OwnContents contents,
+        List<ItemDoubt> doubts,
+        CancellationToken cancellationToken)
+    {
+        AgentRecord? record;
+
+        try
+        {
+            record = store.ReadAgent(layout, agent);
+        }
+        catch (HarnessException ex)
+        {
+            doubts.Add(new ItemDoubt(null, $"what agent '{agent}' changed is not known: its record does not read: {ex.Message.TrimEnd('.')}", Fold: null));
+            return null;
+        }
+
+        if (record is null)
+        {
+            if (items.Made(agent))
+            {
+                doubts.Add(new ItemDoubt(null, $"what agent '{agent}' changed is not known: its record is gone", Fold: null));
+            }
+
+            return null;
+        }
+
+        if (record is { Reads: false, ChangesKept: null })
+        {
+            doubts.Add(new ItemDoubt(null, $"agent '{agent}' was made by an earlier release, which kept nothing of what a refresh, a rebase, a seed or a fold run by hand took of its changes", Fold: null));
+        }
+
+        if (record is not { Reads: false, State: AgentStates.Live })
+        {
+            return null;
+        }
+
+        var (planned, unweighed) = await FlowWeighing.OwnWithNewRowsAsync(agents, place, agent, cancellationToken).ConfigureAwait(false);
+
+        if (planned is null)
+        {
+            doubts.Add(new ItemDoubt(null, $"what agent '{agent}' changed could not be weighed: {unweighed!.Message.TrimEnd('.')}", Fold: null));
+            return null;
+        }
+
+        var told = await TellAsync(layout, place, context, instance, agent, planned, reach, keep: sides, contents, cancellationToken).ConfigureAwait(false);
+
+        return new ItemPart(told, agent, Fold: null, Partly: false);
+    }
+
+    /// <summary>
+    /// What <paramref name="planned"/> weighed as <paramref name="agent"/>'s own change, told from its sides, with whose it
+    /// is - and both sides of each file of it kept, where <paramref name="keep"/> asks for them.
+    /// </summary>
+    private async Task<FlowOwnChanges> TellAsync(
+        OrchestratorLayout layout,
+        FlowRunPlace place,
+        HarnessContext context,
+        string instance,
+        string agent,
+        AgentPlanned planned,
+        bool reach,
+        bool keep,
+        OwnContents contents,
+        CancellationToken cancellationToken)
+    {
+        // Read once the agent was weighed: a step that began in it before that may have made some of what was.
+        var owner = ItemsOf(layout, doubts: null).OwnerOf(agent);
+        var declarations = new List<FlowOwnDeclaration>();
+        var files = planned.Registries.Select(registry => new FlowOwnFile(registry, CodeChanges.Changed, FlowOwnFile.Rows)).ToList();
+        var sides = new List<FlowOwnSides>();
+        var doubts = new List<FlowOwnDoubt>();
+
+        FlowOwnChanges Told(GraphBefore? was = null, string? notWas = null)
+        {
+            // A copy that is gone is one doubt, whether it was compared, kept or both.
+            var told = new FlowOwnChanges(FlowOwnChanges.CurrentSchema, owner, declarations, files, sides, [.. doubts.Distinct()])
+            {
+                Paths = [.. (planned.Own ?? []).Where(path => !path.Unread).Select(FlowOwnPath.Of).Where(path => path.Before != path.After)],
+                Before = was,
+                Unheld = notWas,
+            };
+
+            // What no record could keep is a doubt of all of it, and stops no fold.
+            return told.Problem() is { } problem ? FlowOwnChanges.None with { Owner = owner, Doubts = [new FlowOwnDoubt(null, $"what it changed cannot be kept: {problem}")] } : told;
+        }
+
+        if (planned.RowsUntold is { } rows)
+        {
+            doubts.AddRange(TwoChangePolicy.Of(context, []).AnchorRegistries.Order(StringComparer.Ordinal)
+                .Select(registry => new FlowOwnDoubt(registry, $"what the rows agent '{agent}' filed change there is not all known: {rows.TrimEnd('.')}")));
+        }
+
+        if (keep)
+        {
+            sides.AddRange(await contents.KeepRegistriesAsync(planned.OwnRegistries, doubts, cancellationToken).ConfigureAwait(false));
+        }
+
+        if (planned.Own is not { } own)
+        {
+            doubts.Add(new FlowOwnDoubt(null, "its fold did not say what it weighed as the agent's own"));
+            return Told();
+        }
+
+        // A registry its rows change is a change it brings into the tree as any file is: compared with them.
+        var registries = planned.OwnRegistries;
+
+        if (own.Count == 0 && registries.Count == 0)
+        {
+            return Told();
+        }
+
+        var weighed = own.Where(path => path.Untold is null).ToDictionary(path => path.Path, StringComparer.Ordinal);
+
+        // Each path of which nothing was told where the main tree moved too: all of its change may be either's.
+        var ownerUnknown = new HashSet<string>(StringComparer.Ordinal);
+
+        void Doubt(AgentOwnPath path, string why)
+        {
+            doubts.Add(new FlowOwnDoubt(path.Path, why));
+
+            if (path.MainMoved)
+            {
+                ownerUnknown.Add(path.Path);
+            }
+        }
+
+        foreach (var path in own.Where(path => path.Untold is not null))
+        {
+            Doubt(path, path.Untold!);
+        }
+
+        var (worktree, unplaced) = WorktreeOf(layout, context, agent);
+
+        if (worktree is null)
+        {
+            foreach (var path in weighed.Values)
+            {
+                Doubt(path, unplaced!);
+            }
+
+            doubts.AddRange(registries.Select(registry => new FlowOwnDoubt(registry.Path, unplaced!)));
+            return Told();
+        }
+
+        var shared = new SharedCopies(fileSystem, permissions, layout, agent);
+        var (before, unheld) = ((GraphBefore?)null, (string?)null);
+
+        if (weighed.Count > 0 || registries.Count > 0)
+        {
+            try
+            {
+                var compared = await ComparedAsync(place, context, instance, agent, worktree, shared, contents, weighed.Values, registries, reach, keep, cancellationToken).ConfigureAwait(false);
+
+                foreach (var file in compared.Files)
+                {
+                    var path = weighed.GetValueOrDefault(file.Path);
+
+                    if (file.Uncompared is not { } why)
+                    {
+                        Tell(file, path, declarations, files);
+                    }
+                    else if (path is null)
+                    {
+                        doubts.Add(new FlowOwnDoubt(file.Path, why));
+                    }
+                    else
+                    {
+                        Doubt(path, why);
+                    }
+                }
+
+                // What reached a change before it is the graph's to say: told of the whole change, or why it could not be.
+                (before, unheld) = (compared.Before, compared.Unheld);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                foreach (var path in weighed.Values)
+                {
+                    Doubt(path, $"its sides could not be compared: {ex.Message.TrimEnd('.')}");
+                }
+
+                doubts.AddRange(registries.Select(registry => new FlowOwnDoubt(registry.Path, $"its sides could not be compared: {ex.Message.TrimEnd('.')}")));
+            }
+        }
+
+        if (keep)
+        {
+            try
+            {
+                sides.AddRange(await contents.KeepAsync(own, worktree, shared, ownerUnknown, doubts, cancellationToken).ConfigureAwait(false));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                doubts.AddRange(own.Where(path => !path.Unread).Select(path => new FlowOwnDoubt(path.Path, $"its sides could not be kept: {ex.Message.TrimEnd('.')}")));
+            }
+        }
+
+        return Told(before, unheld);
+    }
+
+    /// <summary>Where the record of <paramref name="agent"/> places its worktree; or why that is not known, to follow a path.</summary>
+    private (string? Path, string? Why) WorktreeOf(OrchestratorLayout layout, HarnessContext context, string agent)
+    {
+        try
+        {
+            return store.ReadAgent(layout, agent)?.WorktreePath(context.Layout) is { } path
+                ? (path, null)
+                : (null, $"agent '{agent}' has no worktree its record places");
+        }
+        catch (HarnessException ex)
+        {
+            return (null, $"where agent '{agent}' holds it is not known, for its record does not read: {ex.Message.TrimEnd('.')}");
+        }
+    }
+
+    /// <summary>
+    /// Both sides of each of <paramref name="weighed"/> and of each of <paramref name="registries"/> compared - a registry
+    /// as the main tree held it when its rows were weighed, and as they leave it - with what all their changes changed was
+    /// before them where <paramref name="reach"/> asks it (<see cref="CodebaseGraphCompared.Before"/>): what a fold brings
+    /// into the tree is compared alike, whatever way it came. What the agent holds, and what the rows leave, is kept as it
+    /// is read where <paramref name="keep"/> is to keep it.
+    /// </summary>
+    private async Task<CodebaseGraphCompared> ComparedAsync(
+        FlowRunPlace place,
+        HarnessContext context,
+        string instance,
+        string agent,
+        string worktree,
+        SharedCopies shared,
+        OwnContents contents,
+        IReadOnlyCollection<AgentOwnPath> weighed,
+        IReadOnlyList<AgentOwnRegistry> registries,
+        bool reach,
+        bool keep,
+        CancellationToken cancellationToken)
+    {
+        var sides = new List<CodeFileSides>(weighed.Count + registries.Count);
+
+        foreach (var path in weighed)
+        {
+            sides.Add(new CodeFileSides(
+                path.Path,
+                await BeforeAsync(shared, contents, path.Before, cancellationToken).ConfigureAwait(false),
+                HeldAt(contents, worktree, path.Path, path.After, keep))
+            {
+                Other = path.MainMoved ? HeldAt(contents, context.Layout.MainCheckoutRoot, path.Path, path.Main, keep: false) : null,
+            });
+        }
+
+        foreach (var registry in registries)
+        {
+            var after = WholeFiles.BytesOf(registry.After);
+            var digest = FileContentHash.Of(after);
+
+            sides.Add(new CodeFileSides(
+                registry.Path,
+                HeldAt(contents, context.Layout.MainCheckoutRoot, registry.Path, registry.Before, keep),
+                new CodeFileSide.Copied(digest, token => contents.WrittenAsync(digest, after, keep, token))));
+        }
+
+        var request = FlowGraphSyncs.RequestOf(context, place, $"{instance}:changes", new CodebaseGraphWorktree(agent, worktree));
+
+        return await graph.CompareAsync(request, sides, reach, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Adds what <paramref name="file"/> tells of <paramref name="path"/>: each declaration that changed, with where its lines
+    /// differ as the agent's worktree holds them, and what of the file changed that is none's - of a registry its rows change
+    /// (<paramref name="path"/> null) as of any file, but that its declarations' lines are of the main tree's file with the
+    /// rows in it, which no worktree holds, so none are told.
+    /// </summary>
+    private static void Tell(CodeComparedFile file, AgentOwnPath? path, List<FlowOwnDeclaration> declarations, List<FlowOwnFile> files)
+    {
+        // A name declared more than once in one file is one declaration of the graph's, and one here.
+        declarations.AddRange(file.Nodes.DistinctBy(node => node.Id, StringComparer.Ordinal)
+            .Select(node => new FlowOwnDeclaration(node.Id, node.Kind, node.Qualified, node.Change, node.Path, node.Parent, file.MayBeOthers.Contains(node.Id) ? true : null) { Lines = path is null ? [] : node.Lines }));
+
+        if (file.Own is { } itself)
+        {
+            files.Add(new FlowOwnFile(file.Path, itself.Change, itself.Kind, file.OwnMayBeOthers ? true : null));
+        }
+
+        if (path is { Before: { } before, After: { } after } && before.Executable != after.Executable)
+        {
+            files.Add(new FlowOwnFile(file.Path, CodeChanges.Changed, FlowOwnFile.Mode, path.Main?.Executable == after.Executable ? true : null));
+        }
+    }
+
+    /// <summary>What both trees held, where its bytes are: a commit's blob, or a file that holds what they share.</summary>
+    private static async Task<CodeFileSide> BeforeAsync(SharedCopies shared, OwnContents contents, TwoChangeAncestor? before, CancellationToken cancellationToken)
+    {
+        switch (before)
+        {
+            case null:
+                return CodeFileSide.Nothing;
+
+            case TwoChangeAncestor.Committed committed:
+                return new CodeFileSide.Blob(committed.Blob);
+
+            case TwoChangeAncestor.Shared held:
+                var (file, why) = await contents.SharedAsync(shared, held.Digest, cancellationToken).ConfigureAwait(false);
+
+                return file is null ? new CodeFileSide.Unread(why!) : new CodeFileSide.Bytes(file, held.Digest);
+
+            default:
+                throw new UnreachableException($"What both trees held is one of two kinds, and {before.GetType().Name} is neither.");
+        }
+    }
+
+    /// <summary>What the tree at <paramref name="root"/> was weighed to hold at <paramref name="path"/>, kept where it is read and <paramref name="keep"/> asks for it.</summary>
+    private static CodeFileSide HeldAt(OwnContents contents, string root, string path, FileIdentity? held, bool keep)
+        => held is { } file
+            ? new CodeFileSide.Copied(file.Digest, cancellationToken => contents.CopyAsync(root, path, file, keep, cancellationToken))
+            : CodeFileSide.Nothing;
+}
+
+/// <summary>One part of what an item changed: what one entry of the run's ledger took, or what one agent has not folded.</summary>
+/// <param name="Told">The change.</param>
+/// <param name="Agent">The agent whose it was.</param>
+/// <param name="Fold">The entry's id; null for what is not folded.</param>
+/// <param name="Partly">Whether the entry's fold is not known to have written all of it.</param>
+internal sealed record ItemPart(FlowOwnChanges Told, string Agent, string? Fold, bool Partly)
+{
+    /// <summary>The earlier fold that told and wrote the very change told again here, by its path (<see cref="ToldAgain"/>).</summary>
+    public IReadOnlyDictionary<string, string> Again { get; init; } = new Dictionary<string, string>();
+}
+
+/// <summary>Both sides of one file as a part of what an item changed names them, their contents found.</summary>
+/// <param name="Part">The part.</param>
+/// <param name="Named">The sides, as the part names them.</param>
+/// <param name="Before">What the first names; null where nothing was there.</param>
+/// <param name="After">What the second names; null where nothing was there.</param>
+internal sealed record ItemPartSides(ItemPart Part, FlowOwnSides Named, ItemSide? Before, ItemSide? After);
+
+/// <summary>
+/// What a work item changed itself (<see cref="ItemChanges"/>): each change as each fold of it took it, and as its agents
+/// hold what they have not folded. A declaration changed by two folds is here twice, each with its fold.
+/// </summary>
+/// <param name="Item">The item: the instance that first carried it.</param>
+/// <param name="Declarations">Each declaration it added, changed or took out, with its path and its fold.</param>
+/// <param name="Files">Each file whose change is no declaration's, or not only theirs, with why.</param>
+/// <param name="Sides">
+/// Both sides of each file it changed, once for each fold that took a change of it and for each agent that holds one not
+/// folded: oldest first, what is not folded last. Every file changed has them, or a doubt at its path that says why not,
+/// but for one whose sides came to the same. Empty where they were not asked for.
+/// </param>
+/// <param name="Before">
+/// What each part of it changed was before that part, or why that could not be told: of each fold that recorded it, and of
+/// what each agent has not folded where that was asked - oldest first, what is not folded last. One for each part that
+/// changed a file a graph lists; what <see cref="CodebaseAffected.Of(CodebaseGraphQueries, IReadOnlyList{GraphAffecting}, IReadOnlyList{GraphBefore}, IReadOnlyList{GraphAffectedDoubt})"/> is given with the changes.
+/// </param>
+/// <param name="Doubts">What could not be told, each with why: it never means that nothing changed.</param>
+public sealed record ItemOwnChanges(
+    string Item,
+    IReadOnlyList<ItemDeclaration> Declarations,
+    IReadOnlyList<ItemFile> Files,
+    IReadOnlyList<ItemFileSides> Sides,
+    IReadOnlyList<ItemBefore> Before,
+    IReadOnlyList<ItemDoubt> Doubts)
+{
+    /// <summary>
+    /// The changes <paramref name="parts"/> tell, in their order, with the <paramref name="sides"/> found of them. The item
+    /// is known to have made a change where the part that tells it says so, or where that part tells again what a fold cut
+    /// off before it told and wrote (<see cref="ItemPart.Again"/>) and the item is known to have made that very change
+    /// there: once the main tree holds a change it looks like either's, and nothing else tells it from another's - not its
+    /// name, nor its sides, which a later change may have alike. It is known to have made all that lies between two sides
+    /// where it is known of those sides and of each change that part tells of their file.
+    /// </summary>
+    internal static ItemOwnChanges Of(string item, IReadOnlyList<ItemPart> parts, IReadOnlyList<ItemPartSides> sides, IReadOnlyList<ItemDoubt> doubts)
+    {
+        var known = new Dictionary<ItemPart, KnownOfPart>(ReferenceEqualityComparer.Instance);
+        var folded = new Dictionary<string, KnownOfPart>(StringComparer.Ordinal);
+
+        foreach (var part in parts)
+        {
+            known[part] = KnownOfPart.Of(item, part, folded);
+
+            if (part.Fold is { } fold)
+            {
+                folded[fold] = known[part];
+            }
+        }
+
+        return new ItemOwnChanges(
+            item,
+            [
+                .. parts.SelectMany(part => part.Told.Declarations.Select(node =>
+                    new ItemDeclaration(node.Id, node.Kind, node.Name, node.Change, node.Path, node.Parent, part.Agent, part.Fold, part.Partly, known[part].Has(node))
+                    {
+                        Lines = node.Lines,
+                    })),
+            ],
+            [.. parts.SelectMany(part => part.Told.Files.Select(file => new ItemFile(file.Path, file.Change, file.Kind, file.Why, part.Fold, part.Partly, known[part].Has(file))))],
+            [
+                .. sides.Select(one => new ItemFileSides(
+                    one.Named.Path,
+                    one.Before,
+                    one.After,
+                    one.Part.Agent,
+                    one.Part.Fold,
+                    one.Part.Partly,
+                    known[one.Part].Has(one.Named),
+                    one.Named.Rows == true)),
+            ],
+            [.. parts.Where(part => part.Told.Before is not null || part.Told.Unheld is not null).Select(part => new ItemBefore(part.Told.Before, part.Told.Unheld, part.Fold))],
+            [.. doubts, .. parts.SelectMany(part => part.Told.Doubts.Select(doubt => new ItemDoubt(doubt.Path, doubt.Why, part.Fold)))]);
+    }
+
+    /// <summary>What of one part an item is known to have made.</summary>
+    private sealed class KnownOfPart
+    {
+        private readonly HashSet<(string Id, string Path, string Change)> _declarations = [];
+        private readonly HashSet<(string Path, string Kind, string Change)> _files = [];
+        private readonly HashSet<FlowOwnSides> _sides = [];
+
+        /// <summary>What <paramref name="item"/> is known to have made of <paramref name="part"/>, given the same of each fold before it: nothing of one that is not its own.</summary>
+        public static KnownOfPart Of(string item, ItemPart part, IReadOnlyDictionary<string, KnownOfPart> folded)
+        {
+            var known = new KnownOfPart();
+
+            if (part.Told.Owner != item)
+            {
+                return known;
+            }
+
+            KnownOfPart? Before(string path) => part.Again.TryGetValue(path, out var fold) ? folded.GetValueOrDefault(fold) : null;
+
+            var unknown = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var node in part.Told.Declarations)
+            {
+                if (node.OwnerUnknown is null || Before(node.Path)?.Has(node) == true)
+                {
+                    known._declarations.Add((node.Id, node.Path, node.Change));
+                }
+                else
+                {
+                    unknown.Add(node.Path);
+                }
+            }
+
+            foreach (var file in part.Told.Files)
+            {
+                if (file.OwnerUnknown is null || Before(file.Path)?.Has(file) == true)
+                {
+                    known._files.Add((file.Path, file.Kind, file.Change));
+                }
+                else
+                {
+                    unknown.Add(file.Path);
+                }
+            }
+
+            known._sides.UnionWith(part.Told.Sides
+                .Where(sides => !unknown.Contains(sides.Path) && (sides.OwnerUnknown is null || Before(sides.Path)?.Has(sides) == true))
+                .Select(Alone));
+
+            return known;
+        }
+
+        /// <summary>Whether it made that change of that declaration.</summary>
+        public bool Has(FlowOwnDeclaration node) => _declarations.Contains((node.Id, node.Path, node.Change));
+
+        /// <summary>Whether it made that change of that file.</summary>
+        public bool Has(FlowOwnFile file) => _files.Contains((file.Path, file.Kind, file.Change));
+
+        /// <summary>Whether it made all that lies between those sides.</summary>
+        public bool Has(FlowOwnSides sides) => _sides.Contains(Alone(sides));
+
+        private static FlowOwnSides Alone(FlowOwnSides sides) => sides with { OwnerUnknown = null };
+    }
+}
+
+/// <summary>
+/// Both sides of one file's change by a work item, which take it out of a tree again and leave everyone else's there. They
+/// are taken out newest first, and of one entry what was added goes before what was removed comes back, for either may
+/// stand in the other's way. Where the tree holds <paramref name="After"/>, it is to hold <paramref name="Before"/>; where
+/// it holds <paramref name="Before"/> it was taken out already; and where it holds anything else, others changed the file
+/// too: merged from <paramref name="After"/>, as what both held, with the tree's file as one side and
+/// <paramref name="Before"/> as the other (<see cref="IGitClient.MergeAsync"/>), it keeps all they did. Where it conflicts,
+/// or one side of it is missing or a link, the change cannot be taken out without theirs.
+/// </summary>
+/// <param name="Path">The file.</param>
+/// <param name="Before">
+/// What both trees held before the change - a committed file as the main checkout would check it out - and of a registry
+/// rows changed the main tree's file; null where there was none.
+/// </param>
+/// <param name="After">What its agent made of it - never what its fold merged it to - and of a registry its rows as they were applied; null where it left none.</param>
+/// <param name="Agent">The agent whose change it is.</param>
+/// <param name="Fold">The entry that took it; null for what is not folded yet.</param>
+/// <param name="Partly">Whether that fold is not known to have written all it took.</param>
+/// <param name="OwnerKnown">
+/// Whether the item is known to have made all of it - every piece of it is proved to stand apart from what the main tree
+/// made of the file - so taking it out takes nothing another made.
+/// </param>
+/// <param name="Rows">Whether it is an anchor registry the rows its agent filed change, rather than a file the agent changed.</param>
+public sealed record ItemFileSides(string Path, ItemSide? Before, ItemSide? After, string Agent, string? Fold, bool Partly, bool OwnerKnown, bool Rows);
+
+/// <summary>One side of a file's change by a work item: all that puts the file back as it was.</summary>
+/// <param name="File">A file of the run's records that holds its content, byte for byte: a link's is the target it names, as git stores it.</param>
+/// <param name="Digest">The SHA-256 of that content.</param>
+/// <param name="Executable">Whether it could be run, on a platform that keeps such a bit.</param>
+/// <param name="Link">Whether it was a symbolic link rather than a file.</param>
+public sealed record ItemSide(string File, string Digest, bool Executable, bool Link);
+
+/// <summary>One declaration a work item added, changed or took out.</summary>
+/// <param name="Id">Its id in the run's codebase graph.</param>
+/// <param name="Kind">Its kind (<see cref="CodeNodeKinds.Declarations"/>).</param>
+/// <param name="Name">Its qualified name.</param>
+/// <param name="Change">What became of it (<see cref="CodeChanges"/>).</param>
+/// <param name="Path">The file it is declared in, or was.</param>
+/// <param name="Parent">The declaration it is declared inside, by id; null for one at a file's top.</param>
+/// <param name="Agent">The agent whose change it is.</param>
+/// <param name="Fold">The entry of the run's ledger of its folds that took it, a fold's or a refresh's or rebase's; null for what is not folded yet.</param>
+/// <param name="Partly">Whether that fold is not known to have written all it took: it counts for what is tested, whole.</param>
+/// <param name="OwnerKnown">
+/// Whether the item is known to have made it, or some of it: where it may be another's, it counts for what is tested and
+/// never for who broke it. Whether all of its file's change is the item's, the sides of that change say
+/// (<see cref="ItemFileSides.OwnerKnown"/>).
+/// </param>
+public sealed record ItemDeclaration(string Id, string Kind, string Name, string Change, string Path, string? Parent, string Agent, string? Fold, bool Partly, bool OwnerKnown)
+{
+    /// <summary>Where it differs among its own lines as its agent's worktree holds them now; none for what is folded, nor of a registry its rows change.</summary>
+    public IReadOnlyList<CodeLineHunk> Lines { get; init; } = [];
+}
+
+/// <summary>One file of a work item's changes that no declaration tells, or not all of.</summary>
+/// <param name="Path">The file.</param>
+/// <param name="Change">What became of the file (<see cref="CodeChanges"/>).</param>
+/// <param name="Kind">What of it changed (<see cref="FlowOwnFile.Kinds"/>).</param>
+/// <param name="Why">Why it is told by its path, as a sentence's end.</param>
+/// <param name="Fold">The entry that took it; null for what is not folded yet.</param>
+/// <param name="Partly">Whether that fold is not known to have written all it took.</param>
+/// <param name="OwnerKnown">Whether the item is known to have made it, or some of it, as a declaration's says (<see cref="ItemDeclaration.OwnerKnown"/>).</param>
+public sealed record ItemFile(string Path, string Change, string Kind, string Why, string? Fold, bool Partly, bool OwnerKnown);
+
+/// <summary>
+/// What one part of a work item's changes changed was before it, as it was told when that part was
+/// (<see cref="FlowOwnChanges.Before"/>), or why that could not be told.
+/// </summary>
+/// <param name="Before">What its changes changed was before them; null where it could not be told, and they are each held by none (<see cref="GraphAffectedDoubts.Unheld"/>).</param>
+/// <param name="Unheld">Why it could not be told; null where it was.</param>
+/// <param name="Fold">The entry of the run's ledger of its folds that took the part; null for what is not folded yet.</param>
+public sealed record ItemBefore(GraphBefore? Before, string? Unheld, string? Fold);
+
+/// <summary>Something of a work item's changes that could not be told.</summary>
+/// <param name="Path">The file it is of; null where it is of no one file, and any may have changed.</param>
+/// <param name="Why">Why it could not be told.</param>
+/// <param name="Fold">The entry it is of; null where it is of none.</param>
+public sealed record ItemDoubt(string? Path, string Why, string? Fold);

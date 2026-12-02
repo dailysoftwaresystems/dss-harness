@@ -24,6 +24,15 @@ public sealed record AgentRowsPlan(AnchorBatch Batch, IReadOnlyList<string> Unch
 
     /// <summary>How many closing records were judged, refusing or not: what a manual lane holds, read as given.</summary>
     public int ClosureJudged { get; init; }
+
+    /// <summary>Each registry its rows change, with both sides of that change (<see cref="AnchorBatch.Registries"/>).</summary>
+    internal IReadOnlyList<AgentOwnRegistry> Registries { get; init; } = [];
+
+    /// <summary>
+    /// Why what its rows change is not all in <see cref="Registries"/>: what refused one, or why they or the registries
+    /// could not be read. Null where each row is applied as weighed, or leaves the registries as they are.
+    /// </summary>
+    internal string? Untold { get; init; }
 }
 
 /// <summary>

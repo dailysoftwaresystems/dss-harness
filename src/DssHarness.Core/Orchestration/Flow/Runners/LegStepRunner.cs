@@ -835,15 +835,15 @@ public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPl
 
         // The item's own newest commit, as the run's ledger attributes its commits to the item the step is one of: a
         // rearm's refold and its commit are the bytes a re-run sweeps, never the first checkpoint alone.
-        var commit = string.Equals(named, ItemBase, StringComparison.Ordinal)
-            ? NewestCommitOfItem(layout, FlowInstanceId.ItemOf(run.Instance))
-            : named;
+        var (item, newest) = string.Equals(named, ItemBase, StringComparison.Ordinal)
+            ? NewestCommitOfItem(layout, run.Instance)
+            : (string.Empty, named);
 
-        if (commit is null)
+        if (newest is not { } commit)
         {
             throw new HarnessException(
                 HarnessExit.Refused,
-                $"'{run.Instance}' sweeps the arms of the item's own newest commit, and the run's ledger holds no commit of item '{FlowInstanceId.ItemOf(run.Instance)}' that was made. Nothing was swept.");
+                $"'{run.Instance}' sweeps the arms of the item's own newest commit, and the run's ledger holds no commit of item '{item}' that was made. Nothing was swept.");
         }
 
         var main = context.Layout.MainCheckoutRoot;
@@ -880,17 +880,15 @@ public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPl
     }
 
     /// <summary>
-    /// The newest commit the run's ledger attributes to a step of <paramref name="item"/> that a commit took - a staged
-    /// set, or one git refused, names none - or null where it holds none of its.
+    /// The work item <paramref name="instance"/> is a step of, whichever instances carry it (<see cref="FlowItems"/>), and
+    /// the newest commit that took a fold the run's ledger attributes to a step of it: null where it holds none.
     /// </summary>
-    private string? NewestCommitOfItem(OrchestratorLayout layout, string item)
+    private (string Item, string? Commit) NewestCommitOfItem(OrchestratorLayout layout, string instance)
     {
-        var ledger = Store.ReadFolds(layout);
+        var items = FlowItems.Of(Store.ReadFlow(layout));
+        var item = items.ItemOf(instance) ?? instance;
 
-        return ledger?.Commits
-            .Where(commit => commit is { State: FlowCommitEntry.Committed, Sha: not null }
-                && commit.Folds.Any(fold => ledger.Of(fold) is { } attributed && FlowInstanceId.ItemOf(attributed.Instance) == item))
-            .LastOrDefault()?.Sha;
+        return (item, FoldLedger.CommitsOf(Store.ReadFolds(layout), step => (items.ItemOf(step) ?? step) == item).LastOrDefault());
     }
 
     /// <inheritdoc/>

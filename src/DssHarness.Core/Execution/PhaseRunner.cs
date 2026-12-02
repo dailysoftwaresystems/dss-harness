@@ -165,6 +165,16 @@ public sealed record PhaseRequest
     /// <see cref="LeftRunning"/>.
     /// </summary>
     public ProcessIsolation? Isolation { get; init; }
+
+    /// <summary>
+    /// Takes one of the machine's process slots for the phase's program (<see cref="DispatchClassName.Process"/>), asked as the
+    /// phase is about to start and held for exactly its run: taken before anything of the phase is written, given back
+    /// however the phase ends - its program's end, a start that failed, a stop - and its record told to the program in
+    /// <see cref="LegAdmission.ProcessSlotVariable"/>, so a command of this tool it starts runs under it. A refusal is raised
+    /// (<see cref="ProcessSlotRefusedException"/>), nothing started; <see langword="null"/>, or an answer of none, where the
+    /// phase takes no slot.
+    /// </summary>
+    public Func<CancellationToken, Task<Admission?>>? ProcessSlot { get; init; }
 }
 
 /// <summary>
@@ -226,11 +236,21 @@ public sealed class PhaseRunner(
     /// its exit code alone, which is exactly what the witness exists to stop.
     /// </exception>
     /// <exception cref="OperationCanceledException">The caller cancelled; the child tree was stopped.</exception>
+    /// <exception cref="ProcessSlotRefusedException">The phase's process slot was not given it; nothing was started or written.</exception>
     public async Task<PhaseResult> RunAsync(PhaseRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
         var (success, timings) = Patterns(request.Leg, request.Phase, request.SuccessPattern, request.TimingPatterns);
+
+        // The phase's process slot, where it takes one: before anything of it is written, so a phase its machine does not let
+        // start leaves no log, and given back on every way out of here.
+        using var slot = request.ProcessSlot is { } take ? await take(cancellationToken).ConfigureAwait(false) : null;
+
+        if (slot?.Refusal is { } refusal)
+        {
+            throw new ProcessSlotRefusedException(request.Leg, request.Phase, refusal);
+        }
 
         var directory = Path.GetDirectoryName(Path.GetFullPath(request.LogFile));
         if (!string.IsNullOrEmpty(directory))
@@ -314,7 +334,7 @@ public sealed class PhaseRunner(
             FileName = request.FileName,
             Arguments = request.Arguments,
             WorkingDirectory = request.WorkingDirectory,
-            Environment = request.Environment,
+            Environment = slot?.Fact.Record is { } record ? LegAdmission.UnderSlot(request.Environment, record) : request.Environment,
             ProgramDirectories = request.ProgramDirectories,
             Utf8Console = request.Utf8Console,
             StandardInput = request.StandardInput,

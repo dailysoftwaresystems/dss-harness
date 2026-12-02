@@ -54,7 +54,7 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("dotnet", "-method", true)]
     [InlineData("./tests/Suite.Tests", "--filter", false)]
     [InlineData("./tests/Suite.Tests", null, false)]
-    [InlineData("pytest", "-k", false)]
+    [InlineData("rspec", "-e", false)]
     public void Xunits_own_executable_is_known_by_its_options(string runner, string? filterArg, bool serves)
         => Assert.Equal(serves ? [typeof(XunitShards)] : [], Serving(Shards.Tests(_temp.Path, runner, _ => [], Unasked, filterArg)));
 

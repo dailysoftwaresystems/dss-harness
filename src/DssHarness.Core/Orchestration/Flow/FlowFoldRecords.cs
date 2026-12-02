@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -10,7 +12,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// made, every path it meant to write with the digest the main tree held there before, written before the verb is called,
 /// and the digest it left there after - so nothing reaches the main tree unrecorded, and a crash between the two leaves an
 /// intent the next attempt settles - and each commit a <c>commit</c> step made of them, its staged set written before the
-/// first <c>git add</c> and marked committed after. Written whole each time, inside the run's own section.
+/// first <c>git add</c> and marked committed after; and each time an agent's own change left it otherwise. What an entry
+/// took of its agent's own change is kept in a file of its own by the entry's id (<see cref="FlowOwnChanges"/>), so the
+/// ledger stays as small as the paths it names. Written whole each time, inside the run's own section.
 /// </summary>
 /// <param name="Schema">The file's schema, 1.</param>
 /// <param name="Run">The run's name.</param>
@@ -19,6 +23,12 @@ public sealed record FlowFoldLedgerFile(int Schema, string Run, IReadOnlyList<Fl
 {
     /// <summary>Every commit a <c>commit</c> step of the run staged, in the order staged; none in a ledger written before there were any.</summary>
     public IReadOnlyList<FlowCommitEntry> Commits { get; init; } = [];
+
+    /// <summary>
+    /// Every time an agent's own change left it other than by a fold of the run, in the order written; none in a ledger
+    /// written before there were any.
+    /// </summary>
+    public IReadOnlyList<FlowOwnMove> Moves { get; init; } = [];
 
     /// <summary>What is wrong with this file; null when nothing is.</summary>
     public string? Problem()
@@ -34,7 +44,33 @@ public sealed record FlowFoldLedgerFile(int Schema, string Run, IReadOnlyList<Fl
                 ? $"its commit '{naming.Id}' names the fold '{unknown.fold}', which it holds none of"
             : Folds.SelectMany(fold => fold.Paths.Select(path => (fold, path))).FirstOrDefault(pair => pair.path.Committed is { } id && Commits.FirstOrDefault(commit => commit.Id == id) is not { State: FlowCommitEntry.Committed }) is { fold: { } marked } untaken
                 ? $"its fold '{marked.Id}' says '{untaken.path.Path}' was committed by '{untaken.path.Committed}', which it holds as no commit made"
-            : null;
+            : Moves.FirstOrDefault(move => move.Problem() is not null) is { } unsound ? $"its move '{unsound.Id}': {unsound.Problem()}"
+            : Moves.Select((move, at) => (move, at)).FirstOrDefault(pair => !string.Equals(pair.move.Id, FlowOwnMove.IdOf(pair.at + 1), StringComparison.Ordinal)) is { move: { } astray }
+                ? $"its move '{astray.Id}' is out of order: ids are m<n>, in the order written"
+            : Moves.Select(move => move.After).OfType<string>().Except(Folds.Select(fold => fold.Id), StringComparer.Ordinal).FirstOrDefault() is { } absent
+                ? $"a move of it comes after the fold '{absent}', which it holds none of"
+            : ToldAgainProblem();
+
+    /// <summary>What is wrong with what its folds told again of another; null when nothing is.</summary>
+    private string? ToldAgainProblem()
+    {
+        var before = new Dictionary<string, FlowFoldEntry>(StringComparer.Ordinal);
+
+        foreach (var fold in Folds)
+        {
+            foreach (var again in fold.Again ?? [])
+            {
+                if (!before.TryGetValue(again.Fold, out var first) || first.Began != true || first.Agent != fold.Agent)
+                {
+                    return $"its fold '{fold.Id}' told '{again.Path}' again of '{again.Fold}', which is no fold of its agent's before it whose write began";
+                }
+            }
+
+            before.Add(fold.Id, fold);
+        }
+
+        return null;
+    }
 
     /// <summary>The entry named, or null where the ledger holds none.</summary>
     /// <param name="id">The entry's id.</param>
@@ -181,6 +217,21 @@ public sealed record FlowCommitPath(string Path, [property: JsonIgnore(Condition
 /// nothing of its write, so an intent of it left unsettled may have written all of it, and is read from the tree as a write
 /// cut off part way is. Never false.
 /// </param>
+/// <param name="Told">
+/// True where what the fold takes of its agent's own change was told before its intent was written, and is kept under its
+/// id (<see cref="FlowOwnChanges"/>), as every intent the ledger's writer makes says. Null in an entry an earlier release
+/// wrote, which told none of it: what it changed is not known, and is never taken for nothing. Never false.
+/// </param>
+/// <param name="Began">
+/// True once its write began (<c>writing</c>), and for good: what its agent changed counts as folded only then, for an
+/// intent that never began to write left all of it in the agent. Null before, for one that never began, and in an entry an
+/// earlier release wrote. Never false.
+/// </param>
+/// <param name="Again">
+/// Each path its agent's own change of which an earlier fold of that agent told and wrote already, and was cut off before
+/// it recorded it as shared (<see cref="ToldAgain"/>), as it stood as the write began: whose that change is, the earlier
+/// fold's telling says, for the main tree has held it alike ever since. Null where there is none.
+/// </param>
 public sealed record FlowFoldEntry(
     string Id,
     string Instance,
@@ -194,7 +245,10 @@ public sealed record FlowFoldEntry(
     [property: JsonConverter(typeof(FlowTimeConverter)), JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTimeOffset? SettledAt = null,
     bool? Graphed = null,
     bool? ReadFromTree = null,
-    bool? RecordsWrite = null)
+    bool? RecordsWrite = null,
+    bool? Told = null,
+    bool? Began = null,
+    IReadOnlyList<FlowToldAgain>? Again = null)
 {
     /// <summary>The state an entry is written in before its verb is called.</summary>
     public const string Intended = "intended";
@@ -204,6 +258,9 @@ public sealed record FlowFoldEntry(
 
     /// <summary>The state the verb writes under the main tree's lock once its write is done, or threw part way, with what it left.</summary>
     public const string Written = "written";
+
+    /// <summary>The state of an entry whose verb went through.</summary>
+    public const string Applied = "applied";
 
     /// <summary>The state of an entry whose verb refused, writing nothing.</summary>
     public const string Refused = "refused";
@@ -215,7 +272,7 @@ public sealed record FlowFoldEntry(
     public const string Failed = "failed";
 
     /// <summary>The states an entry stands in.</summary>
-    public static readonly IReadOnlyList<string> States = [Intended, Writing, Written, "applied", "stopped", Refused, Failed, Interrupted];
+    public static readonly IReadOnlyList<string> States = [Intended, Writing, Written, Applied, "stopped", Refused, Failed, Interrupted];
 
     /// <summary>Whether what its verb wrote cannot be told from the ledger: it is intended, or its write began and recorded nothing yet.</summary>
     [JsonIgnore]
@@ -254,6 +311,14 @@ public sealed record FlowFoldEntry(
             : !States.Contains(State, StringComparer.Ordinal) ? $"'{State}' is not a state a fold stands in"
             : RecordsWrite == false ? "it says its verb does not record its write, which an entry says by leaving it out"
             : State is Writing or Written && RecordsWrite != true ? $"it stands {State}, which only a verb that records its write writes, and does not say its verb does"
+            : Told == false ? "it says its agent's own change was not told, which an entry says by leaving it out"
+            : Told == true && RecordsWrite != true ? "it says its agent's own change was told, which only an entry whose verb records its write does, and does not say its verb does"
+            : Began == false ? "it says its write never began, which an entry says by leaving it out"
+            : Began == true && (Told != true || State is Intended or Refused) ? "it says its write began where it is an intent or a refusal, or its agent's own change was not told"
+            : Told == true && Began != true && State is Writing or Written or Applied ? $"it stands {State}, and does not say its write began"
+            : Again is { } again && (Began != true || again.Count == 0) ? "it says what it told again of another fold where its write never began, or tells nothing again"
+            : Again?.Select(path => path.Problem()).FirstOrDefault(problem => problem is not null) is { } unsound ? unsound
+            : Again?.GroupBy(path => path.Path, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1) is { } repeated ? $"it says '{repeated.Key}' is told again twice"
             : Unsettled != (SettledAt is null) ? "it is settled exactly when it says what became of it"
             : Paths.FirstOrDefault(path => path.Problem() is not null) is { } wrong ? wrong.Problem()
             : Paths.GroupBy(path => path.Path, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1) is { } twice ? $"'{twice.Key}' is named twice"
@@ -263,6 +328,46 @@ public sealed record FlowFoldEntry(
             : Graphed is { } graphed && (!graphed || !Settled) ? "it says the graph took what it changed where it changed nothing yet, or says it did not"
             : ReadFromTree is { } read && (!read || State != Interrupted) ? "it says what it left was read from the tree after a crash where it is no interrupted fold, or says it was not"
             : null;
+}
+
+/// <summary>One path of an agent's own change a fold tells again of an earlier one of that agent (<see cref="ToldAgain"/>).</summary>
+/// <param name="Path">The path, relative to the tree and spelt with forward slashes.</param>
+/// <param name="Fold">The earlier fold's id.</param>
+public sealed record FlowToldAgain(string Path, string Fold)
+{
+    /// <summary>What is wrong with this record; null when nothing is.</summary>
+    public string? Problem()
+        => OrchestrationRules.RelativePathProblem(Path, "a path told again")
+            ?? (FlowFoldEntry.IsId(Fold) ? null : $"it says '{Path}' is told again of '{Fold}', which is not a fold's id");
+}
+
+/// <summary>
+/// One line of what a fold's write writes down of itself as it goes (<see cref="OrchestratorLayout.FoldWritesFile"/>),
+/// under the main tree's lock it is made under: what it left at one path, once the main tree holds that - and, of a merge,
+/// the agent's worktree too - or, last, that the fold is about to record what both trees hold as shared.
+/// </summary>
+/// <param name="Path">The path, relative to the tree and spelt with forward slashes; null of the last line.</param>
+/// <param name="Digest">The SHA-256 of what it left there; null where it removed the file, and of the last line.</param>
+/// <param name="Shared">True of the last line alone; null of each other, never false.</param>
+public sealed record FlowFoldWrite(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Path,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Digest,
+    bool? Shared = null)
+{
+    /// <summary>What is wrong with this line; null when nothing is.</summary>
+    public string? Problem()
+        => Shared == false ? "it says nothing is recorded as shared, which it says by leaving it out"
+            : (Path is null) != (Shared == true) || (Path is null && Digest is not null) ? "it names a path, or says that what both trees hold is recorded as shared, and never both"
+            : Path is null ? null
+            : OrchestrationRules.RelativePathProblem(Path, "a path it wrote") ?? OrchestrationRules.DigestProblem(Digest, Path, allowNone: true);
+
+    /// <summary>The line <paramref name="write"/> is written as.</summary>
+    /// <param name="write">The line, which must be one.</param>
+    /// <exception cref="InvalidOperationException">It would not read back.</exception>
+    internal static string LineOf(FlowFoldWrite write)
+        => write.Problem() is { } problem
+            ? throw new InvalidOperationException($"Refusing to write down of a fold's write a line that would not read back: {problem}.")
+            : JsonSerializer.Serialize(write, JsonStateFile.LineOptions);
 }
 
 /// <summary>

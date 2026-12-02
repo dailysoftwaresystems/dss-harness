@@ -145,10 +145,15 @@ internal static class CssLexer
     /// <summary>
     /// <paramref name="name"/> as CSS reads it, each escape the character it stands for (<see cref="ScanEscapes.Css"/>, the
     /// one rule a sheet's strings are decoded by too): <c>md\:flex</c> is the class <c>md:flex</c> markup writes, and
-    /// <c>a\ b</c> the class <c>a b</c>.
+    /// <c>a\ b</c> the class <c>a b</c>. One whose every character is white space reads as it is written, so it is still
+    /// something to name it by.
     /// </summary>
     /// <param name="name">A name as a sheet writes it.</param>
-    public static string Unescaped(string name) => ScanLiteral.Decode(name, 0, name.Length, ScanEscapes.Css, 0, lineStart: false);
+    public static string Unescaped(string name)
+    {
+        var read = ScanLiteral.Decode(name, 0, name.Length, ScanEscapes.Css, 0, lineStart: false);
+        return string.IsNullOrWhiteSpace(read) ? name : read;
+    }
 
     /// <summary>
     /// The indented syntax of a <c>.sass</c> sheet written in SCSS's braces, line for line - no line added, none taken

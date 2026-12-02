@@ -32,6 +32,30 @@ public sealed class CodeGraphExtractorsTests
         Assert.Contains("markdown", registry.Languages);
     }
 
+    /// <summary>
+    /// What builds each language's files is projects that implementations read: none where the graph reads none that
+    /// does, and, for a kind that is no language of code, whatever project it is in.
+    /// </summary>
+    [Fact]
+    public void WhatBuildsALanguagesFiles_IsAProjectAnImplementationReads()
+    {
+        var code = CodeGraphExtractors.OfThisBuild.All.Where(extractor => extractor.BuiltBy is not null).ToList();
+
+        Assert.Equal(
+            [
+                "c by ", "cpp by ", "csharp by msbuild", "dart by pubspec", "javascript by npm tsconfig", "php by composer", "python by pyproject",
+                "razor by msbuild", "typescript by npm tsconfig", "vue by npm tsconfig",
+            ],
+            code.Select(extractor => $"{extractor.Language} by {string.Join(' ', extractor.BuiltBy!)}"));
+
+        Assert.All(code.SelectMany(extractor => extractor.BuiltBy!).Distinct(StringComparer.Ordinal), builder =>
+        {
+            var (name, text) = Assert.Single(AffectedFixture.All, fixture => fixture.Language == builder).Sample;
+
+            Assert.Contains(CodeGraphExtractors.OfThisBuild.Find(builder)!.Extract(new CodeFileInput(name, text)).Nodes, node => node.Kind == CodeNodeKinds.Project);
+        });
+    }
+
     /// <summary>Every implementation of the core has a test class of the contract's kit: a language is one class and its tests.</summary>
     [Fact]
     public void EveryImplementation_HasATestClassOfTheKit()
@@ -53,7 +77,7 @@ public sealed class CodeGraphExtractorsTests
         Assert.Contains("are named 'toy'", refused.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>A name no id and no file name can carry is refused, and so is the core's own name for a file.</summary>
+    /// <summary>A name no id and no file name can carry is refused, and so are the core's own names for a file and a set of files.</summary>
     /// <param name="language">The name.</param>
     [Theory]
     [InlineData("")]
@@ -62,6 +86,7 @@ public sealed class CodeGraphExtractorsTests
     [InlineData("c#")]
     [InlineData("to-y")]
     [InlineData("file")]
+    [InlineData("files")]
     public void ANameNoIdCanCarry_IsRefused(string language)
     {
         var refused = Refused(Fake(language, ".toy"), Fallback());

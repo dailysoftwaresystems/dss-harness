@@ -583,6 +583,15 @@ public sealed class HostAgentRequest
     public bool AsksForShards { get; init; }
 
     /// <summary>
+    /// Whether each heavy program the leg's work runs there - a phase of its build, its tests where they are not split, a
+    /// runner's step, a set-up's line, a sweep's build or run - starts only once the machine that asked holds one of its
+    /// process slots for it, which the command asks it for as the program is about to start (<see cref="HostAsks"/>): the
+    /// leg is of a WSL distribution, which runs on that machine and asks nothing of its own. Run only.
+    /// </summary>
+    /// <remarks>Carried beside the command, as its run is, for the same reason.</remarks>
+    public bool AsksForSlots { get; init; }
+
+    /// <summary>
     /// For a leg of a WSL distribution, the drive of the machine that asked where WSL keeps the distribution's disk, as that
     /// machine names it - <c>C:\</c> - which the leg's build fills as the disk grows, and which the distribution's own room
     /// does not show: the leg holds its build to the floor on it through the drive's mount there. Run only;
@@ -714,6 +723,7 @@ public sealed record Dispatch
         int? priority,
         int? shardsAtOnce,
         bool asksForShards,
+        bool asksForSlots,
         string? diskImageDrive,
         string? nonce,
         HostAnswers answers,
@@ -724,6 +734,7 @@ public sealed record Dispatch
         Priority = priority;
         ShardsAtOnce = shardsAtOnce;
         AsksForShards = asksForShards;
+        AsksForSlots = asksForSlots;
         Answers = answers;
         DiskImageDrive = diskImageDrive;
         Nonce = nonce;
@@ -754,6 +765,9 @@ public sealed record Dispatch
 
     /// <summary>Whether the leg's shards start here only once that machine says how many may - see <see cref="HostAgentRequest.AsksForShards"/>.</summary>
     public bool AsksForShards { get; }
+
+    /// <summary>Whether each heavy program of the leg's starts here only once that machine holds a slot for it - see <see cref="HostAgentRequest.AsksForSlots"/>.</summary>
+    public bool AsksForSlots { get; }
 
     /// <summary>What that machine answers the command as it runs (<see cref="HostAsks"/>).</summary>
     public HostAnswers Answers { get; }
@@ -831,6 +845,7 @@ public sealed record Dispatch
             request.Priority,
             request.ShardsAtOnce,
             request.AsksForShards,
+            request.AsksForSlots,
             request.DiskImageDrive,
             request.Nonce,
             answers ?? new HostAnswers(),

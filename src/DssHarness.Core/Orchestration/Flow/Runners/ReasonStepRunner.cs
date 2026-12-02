@@ -46,13 +46,17 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// writes narrow it first starts (<see cref="AgentStepStart"/>).
 /// </param>
 /// <param name="updates">Makes the Claude Code a run needs ready, where the step's order holds the client that starts one.</param>
-/// <param name="graphService">The one graph service every graph is read and written by, for the step's serving of the run's graph; null where none is given, and no step is served.</param>
+/// <param name="graphService">
+/// The one graph service every graph is read and written by, for the step's serving of the run's graph; null where none is
+/// given, and no step is served, as where no <paramref name="itemChanges"/> is.
+/// </param>
 /// <param name="graphClock">Times the graph tool's searches; the machine's clock where none is given.</param>
 /// <param name="graphSyncs">
 /// The engine's own syncs of a run's graph, for the view of a reader's own tree once it is brought to the main checkout's
 /// HEAD or the commit its step names, or found as the attempt an answer goes on with left it
 /// (<see cref="FlowGraphSyncs.ReadiedAsync"/>); null where none is given, and no such view is synced.
 /// </param>
+/// <param name="itemChanges">What the step's work item changed itself, for a pack that starts from it; given with <paramref name="graphService"/>.</param>
 /// <param name="tests">Tests the legs, for the measure tool the step's agent is given where the repository declares legs and the agent runs commands.</param>
 /// <param name="children">Records in the step's directory the group of what a measure call's legs start bound, while anything is in it.</param>
 public sealed class ReasonStepRunner(
@@ -73,7 +77,8 @@ public sealed class ReasonStepRunner(
     ClaudeCodeUpdateService? updates = null,
     Codebase.ICodebaseGraphService? graphService = null,
     TimeProvider? graphClock = null,
-    FlowGraphSyncs? graphSyncs = null) : IFlowStepTypeRunner, IFlowHandoffRunner
+    FlowGraphSyncs? graphSyncs = null,
+    ItemChanges? itemChanges = null) : IFlowStepTypeRunner, IFlowHandoffRunner
 {
     /// <inheritdoc/>
     public string Type => "reason";
@@ -367,10 +372,11 @@ public sealed class ReasonStepRunner(
             (webSearch, mask) = webSearch.Renewing(began, logins, context.Layout);
         }
 
-        var stepGraph = graphService is null
+        var stepGraph = graphService is null || itemChanges is null
             ? null
             : await FlowStepGraph.OfAsync(
                 graphService,
+                itemChanges,
                 store,
                 fileSystem,
                 platform,

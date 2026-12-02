@@ -1,4 +1,5 @@
 using System.Text;
+using DssHarness.Core.Execution;
 
 namespace DssHarness.Core.FileSystem;
 
@@ -80,6 +81,28 @@ public static class LinkPaths
 
         return new LinkTarget(target, target.Length == 0 ? LinkTargetKind.NoPlace : Path.IsPathRooted(target) ? LinkTargetKind.Whole : LinkTargetKind.Relative);
     }
+
+    /// <summary>
+    /// Where the symbolic link at <paramref name="path"/> leads, as git stores it (<see cref="StoredTarget"/>), read by the one
+    /// reader (<see cref="TargetOf"/>): null where no symbolic link is there - nothing, a file, a directory, or a junction
+    /// (<see cref="LinkTarget.Junction"/>), which no commit holds.
+    /// </summary>
+    /// <param name="path">The path to look at, made whole by what it says alone (<see cref="SpeltPath.ByName"/>).</param>
+    /// <exception cref="PathTooLongException">It is longer than the system looks up at once, so whether a link is there cannot be told.</exception>
+    /// <exception cref="IOException">The link could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not look there.</exception>
+    internal static string? StoredTargetOf(string path)
+        => StoredTarget(TargetOf(SpeltPath.ByName(path)));
+
+    /// <summary>
+    /// Where the symbolic link <paramref name="link"/> leads, as git stores it: the target as the link names it, on Windows with
+    /// forward slashes, whichever way it was read (<see cref="TargetOf"/>, <see cref="IHeldNative.LinkAt"/>). Null where there is
+    /// no link, or it is a junction (<see cref="LinkTarget.Junction"/>), which no commit holds.
+    /// </summary>
+    /// <param name="link">What the link says it leads to; null where there is none.</param>
+    internal static string? StoredTarget(LinkTarget? link)
+        => link is not { Junction: false } ? null
+            : OperatingSystem.IsWindows() ? link.Path.Replace('\\', '/') : link.Path;
 
     /// <summary>Whether a link is at <paramref name="path"/>: one that cannot be read is one.</summary>
     /// <param name="path">The path.</param>

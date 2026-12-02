@@ -89,6 +89,12 @@ public sealed class FlowUpdatesTests
         Assert.Null(FlowWorkItems.NameOf(new JsonObject { ["name"] = 5 }));
         Assert.Equal("one", FlowWorkItems.NameOf(Item("one")));
 
+        // A work item is named in its own group: one of another group is no namesake, and one with no name has none.
+        Assert.Equal(FlowWorkItems.KeyOf("rounds.items", "one"), FlowWorkItems.KeyOf("rounds.items", FlowWorkItems.NameOf(Item("one"))));
+        Assert.NotEqual(FlowWorkItems.KeyOf("rounds.items", "one"), FlowWorkItems.KeyOf("rounds.items", "two"));
+        Assert.NotEqual(FlowWorkItems.KeyOf("rounds.items", "one"), FlowWorkItems.KeyOf("remedies", "one"));
+        Assert.Null(FlowWorkItems.KeyOf("rounds.items", null));
+
         Assert.Null(FlowUpdatePiece.NamedTwice([added, added with { Kind = "changed" } with { Item = Item("two") }]));
         Assert.Equal("name the work item 'one' twice, and a work item is named by one piece of an update", FlowUpdatePiece.NamedTwice([added, added with { Kind = "changed" }]));
 

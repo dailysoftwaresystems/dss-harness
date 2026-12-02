@@ -58,8 +58,9 @@ public sealed class GlobPattern
     private readonly bool _directoriesOnly;
 
     /// <summary>
-    /// Whether the pattern names its one path and nothing beneath it: a path read from the root (<see cref="FromRoot"/>)
-    /// that names no directory. Such a pattern is anchored, its segments hold no wildcard, and it names no directory.
+    /// Whether the pattern matches whole paths and nothing beneath one: a path read from the root (<see cref="FromRoot"/>)
+    /// that names no directory, whose segments hold no wildcard, and a pattern of files' own paths
+    /// (<see cref="OfFiles"/>), whose may. Such a pattern is anchored, and names no directory.
     /// </summary>
     private readonly bool _exact;
 
@@ -161,6 +162,19 @@ public sealed class GlobPattern
             exact: !directoriesOnly && !IsPattern(entry) && !namesDirectory(string.Join('/', segments)),
             unread);
     }
+
+    /// <summary>
+    /// Reads <paramref name="pattern"/> as a pattern of files' own paths - the codebase graph's sets of files: matched
+    /// against the whole of a path from where the paths begin, and never by a directory above a file, so
+    /// <c>data/*.json</c> matches <c>data/a.json</c>, and neither <c>data/b/a.json</c> nor anything in a directory
+    /// <c>data/b.json</c>.
+    /// </summary>
+    /// <param name="pattern">The pattern, with either separator.</param>
+    /// <exception cref="HarnessException">The pattern cannot be read, as <see cref="Problem"/> says why.</exception>
+    public static GlobPattern OfFiles(string pattern)
+        => Problem(pattern) is { } problem
+            ? throw new HarnessException(HarnessExit.ConfigInvalid, $"the pattern '{pattern}' {problem}")
+            : new GlobPattern(Folded(PathPatterns.Normalize(pattern).Split('/')), anchored: true, directoriesOnly: false, exact: true);
 
     /// <summary>
     /// How to write what <paramref name="written"/> - an entry this pattern was read from by <see cref="FromRoot"/> - meant
@@ -409,6 +423,7 @@ public sealed class GlobPattern
         {
             for (var candidateIndex = deepest; candidateIndex >= 0; candidateIndex--)
             {
+                Work.Step();
                 covers[patternIndex, candidateIndex] = _segments[patternIndex] == "**"
 
                     // A trailing '**' stands for one segment or more, never for the path itself: see the

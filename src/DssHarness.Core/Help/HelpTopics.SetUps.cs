@@ -78,6 +78,10 @@ public static partial class HelpTopics
         builder.AppendLine("the line's output and exits 0 where it exits 0, and 20 where it exits anything else;");
         builder.AppendLine("10 for a name setUp does not declare or a value that cannot be given, 13 where this");
         builder.AppendLine("platform has no line or the program is not allowed, 14 where the program cannot start.");
+        builder.AppendLine("A line whose program builds or runs tests first waits for one of this machine's process");
+        builder.AppendLine($"slots, and holds it while it runs, as a leg's does ('{ToolPackage.Command} help admission'): given");
+        builder.AppendLine($"none in maxWaitMinutes, the command is not-admitted, {LegExit.NotAdmitted}, and nothing ran. A line that runs");
+        builder.AppendLine("this tool beside such a program is refused, 13.");
         builder.AppendLine("--json answers with the line that ran, the values it was given, its exit code and how");
         builder.AppendLine("long it took. down is refused, 13, while a leg of a run on this machine still uses the");
         builder.AppendLine("set-up in that tree, or in any of the repository's where the machine shares it: the last");

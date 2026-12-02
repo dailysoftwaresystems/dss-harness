@@ -9,7 +9,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// Markdown's outline: each heading - written with <c>#</c> marks, or underlined with <c>=</c> or <c>-</c> - is a
 /// <c>section</c> holding its lines up to the next heading of its level or above, inside the section of the nearest
 /// heading above it of a higher level, so one section can be served alone. A heading inside a fenced block is code, and
-/// no heading.
+/// no heading. And its links: each file of the tree it refers to an import of it, and each folder every file in it
+/// (<see cref="MarkdownLinks"/>).
 /// </summary>
 public sealed class MarkdownExtractor : ICodeGraphExtractor
 {
@@ -17,7 +18,7 @@ public sealed class MarkdownExtractor : ICodeGraphExtractor
     public string Language => "markdown";
 
     /// <inheritdoc/>
-    public int Version => 2;
+    public int Version => 3;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".md");
@@ -27,10 +28,14 @@ public sealed class MarkdownExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "Markdown (.md): each heading, marked with # or underlined, as a section holding its lines up to the next heading of its level or above",
+        "Markdown (.md): each heading, marked with # or underlined, as a section holding its lines up to the next heading of its level or above; and what it links by CommonMark's rules - an inline link's and an image's destination, in angle brackets or with parentheses that balance to any depth, each link reference definition's, used or not, and the files the HTML in it names by an attribute, as an HTML page does - each an import of the file it names on the line the link begins on, or, where that is a folder, a read of every file in it: a destination beside the document's own folder, or from the tree's root where a / begins it, its query and fragment taken off, its escapes, character references and percent-escapes read, and one with a scheme or that begins with // none; nothing in a code span, a fenced block, indented code or an HTML comment is a link",
         [
             ("fenced-headings", "a heading inside a fenced block, which is code"),
-            ("html-headings", "a heading written in HTML (<h1>), and links between documents"),
+            ("html-headings", "a heading written in HTML (<h1>)"),
+            ("front-matter", "what a document's front matter holds - an image, a list of related pages - which is data its site generator reads by rules of its own: no link"),
+            ("generated-links", "what a site generator or a wiki makes of text CommonMark gives no meaning: a wiki link ([[Page]]), an include or a snippet (--8<--, {{#include}}, {% include %}, <!--@include-->, <<<), a shortcode's or a tag's argument, a destination with a size after it, and text its extensions indent under an admonition, a tab or a footnote, which CommonMark reads as code"),
+            ("generated-addresses", "an address only a site generator's output has: a page's without its file's extension, and one that begins with / and means the site's own folder, whose files stand elsewhere in the tree (/img/x.png, kept in static/) - looked for as written, from the tree's root"),
+            ("table-cells", "where a table's cell ends: a row is read as one text, so a backtick or a bracket one cell leaves open may pair with another cell's"),
         ]);
 
     /// <inheritdoc/>
@@ -39,10 +44,15 @@ public sealed class MarkdownExtractor : ICodeGraphExtractor
         ArgumentNullException.ThrowIfNull(input);
 
         var lines = input.Lines;
-        var headings = Headings(lines);
+        var links = new FileLinks(input.Path, lines.Count, treeRoot: true);
+        var headings = Headings(lines, new MarkdownLinks(links));
         var nodes = new List<ExtractNode>();
-        var open = new List<(int Level, ExtractNode Node, string Title)>();
+        var open = new List<(int Level, QualifiedName Id, QualifiedName Path)>();
         var ids = new ExtractIds();
+
+        // What each name of the file's begins with, held once for them all.
+        var qualified = $"{input.Path}#";
+        var identified = $"{Language}:{qualified}";
 
         for (var at = 0; at < headings.Count; at++)
         {
@@ -57,30 +67,31 @@ public sealed class MarkdownExtractor : ICodeGraphExtractor
                 open.RemoveAt(open.Count - 1);
             }
 
-            var path = string.Join('/', open.Select(section => section.Title).Append(title));
+            // Each title under those of the sections it is in, which hold it: a title is written once, whatever is inside its
+            // section.
+            var path = open.Count > 0 ? open[^1].Path.Under(title, "/") : QualifiedName.Of(title);
             // Two headings of one path in one file - two "Usage" under one parent - are told apart by their order.
-            var id = ids.Next($"{Language}:{input.Path}#{path}");
+            var id = ids.Next(path.Prepend(identified));
 
-            var node = new ExtractNode(id, CodeNodeKinds.Section, title, $"{input.Path}#{path}", start, end, ExtractText.Signature(signature))
+            nodes.Add(new ExtractNode(id, CodeNodeKinds.Section, title, path.Prepend(qualified), start, end, ExtractText.Signature(signature))
             {
                 SubKind = $"h{level.ToString(CultureInfo.InvariantCulture)}",
-                Parent = open.Count > 0 ? open[^1].Node.Id : null,
+                Parent = open.Count > 0 ? open[^1].Id : null,
                 BodyStart = Math.Min(end, start + (start < end && IsUnderline(lines[start]) ? 2 : 1)),
                 Summary = SummaryOf(lines, start, end),
-            };
-
-            nodes.Add(node);
-            open.Add((level, node, title));
+            });
+            open.Add((level, id, path));
         }
 
-        return new FileExtract(nodes);
+        return new FileExtract(nodes) { Imports = links.Imports, Paths = links.Paths };
     }
 
     /// <summary>
     /// Every heading of <paramref name="lines"/>, outside fenced blocks: the line it begins on, from 1, its level, its
-    /// title and its header as written.
+    /// title, whole (<see cref="ExtractText.Whole"/>), and its header as written - each line passed to
+    /// <paramref name="links"/> as it is read, so the document is read once for both.
     /// </summary>
-    private static List<(int Start, int Level, string Title, string Signature)> Headings(IReadOnlyList<string> lines)
+    private static List<(int Start, int Level, string Title, string Signature)> Headings(IReadOnlyList<string> lines, MarkdownLinks links)
     {
         var headings = new List<(int, int, string, string)>();
         string? fence = null;
@@ -90,6 +101,8 @@ public sealed class MarkdownExtractor : ICodeGraphExtractor
         for (var at = start; at < lines.Count; at++)
         {
             var line = lines[at];
+
+            links.Line(line, at + 1);
 
             if (FenceOf(line) is { } opened)
             {
@@ -117,18 +130,19 @@ public sealed class MarkdownExtractor : ICodeGraphExtractor
             if (Atx.Match(line) is { Success: true } atx)
             {
                 var title = Closing.Replace(atx.Groups["title"].Value, string.Empty).Trim();
-                headings.Add((at + 1, atx.Groups["marks"].Value.Length, title.Length > 0 ? title : "(untitled)", line.Trim()));
+                headings.Add((at + 1, atx.Groups["marks"].Value.Length, title.Length > 0 ? ExtractText.Whole(title) : "(untitled)", line.Trim()));
                 continue;
             }
 
             // An underline made a heading of the line above it; a rule right under it is a rule, never a heading of it.
             if (at > start && IsUnderline(line) && IsSetextTitle(lines[at - 1]) && underlined != at - 1)
             {
-                headings.Add((at, line.TrimStart()[0] == '=' ? 1 : 2, lines[at - 1].Trim(), lines[at - 1].Trim()));
+                headings.Add((at, line.TrimStart()[0] == '=' ? 1 : 2, ExtractText.Whole(lines[at - 1].Trim()), lines[at - 1].Trim()));
                 underlined = at;
             }
         }
 
+        links.End();
         return headings;
     }
 

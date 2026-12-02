@@ -332,6 +332,19 @@ internal static class UnixFiles
         => MacStat(parent, name, path) is { } told ? MacStanding(told) : null;
 
     /// <summary>
+    /// What tells the entry <paramref name="name"/> of the directory <paramref name="parent"/> from every other file, by the
+    /// bytes the listing gave it: on macOS by <c>fstatat</c> (<see cref="EntryAt"/>'s layout); Linux asks such an entry by a
+    /// descriptor of its own instead (<see cref="UnixHeld.EntryIdentityOf(SafeFileHandle, byte[], string)"/>). Null where
+    /// nothing is there.
+    /// </summary>
+    /// <param name="parent">A directory's descriptor.</param>
+    /// <param name="name">The name's bytes, as the listing gave them.</param>
+    /// <param name="path">The entry, as a fault names it.</param>
+    /// <exception cref="IOException">It could not be looked up.</exception>
+    public static byte[]? IdentityAt(SafeFileHandle parent, byte[] name, string path)
+        => MacStat(parent, name, path) is { } told ? Identity(BitConverter.ToInt32(told, 0), BitConverter.ToInt64(told, 8)) : null;
+
+    /// <summary>
     /// A name as the C library takes it, for a call that takes it as bytes (<see cref="MacStat"/>): its bytes ended by a NUL -
     /// a name spelt as the tool spells one, or one the listing gave as its bytes (<see cref="HeldName.Bytes"/>), which no
     /// string carries.

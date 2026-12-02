@@ -296,6 +296,108 @@ public sealed partial class AgentPolicy
     public static IReadOnlyList<string> GitIndexVerbs { get; } = ["add", "stage", "rm", "mv", "apply", "update-index"];
 
     /// <summary>
+    /// The git verbs of the tool's own that read the work tree - a file of it, or an ignore or attributes file git looks
+    /// for there - and write neither it nor its index: the questions, which a git of the tool's asks over the mirror of a
+    /// tree an isolated agent works over, never over the tree (<see cref="Git.GitMirrors"/>), so git opens no name the work
+    /// could have written. Each with what it opens. With <see cref="GitTreelessVerbs"/> and <see cref="GitTreeWriters"/>
+    /// the one classing of every verb a git of the tool's runs: a verb in none of the three is refused over such a tree.
+    /// </summary>
+    public static IReadOnlyList<string> GitTreeQuestions { get; } =
+    [
+        "status", // every file's state, the ignore and attributes files
+        "ls-files", // the tree's directories and ignore files (-o, -i), each file's state (-m)
+        "diff", // the files compared, the attributes that name a diff's driver
+        "diff-files", // as diff
+        "diff-index", // as diff
+        "blame", // the file, the attributes
+        "annotate", // as blame
+        "grep", // every file searched, the attributes
+        "check-ignore", // the ignore files
+        "check-attr", // the attributes files
+        "hash-object", // the files named, from where it runs, and the attributes of a filter
+        "cat-file", // the attributes, for --filters and --textconv
+        "log", // the attributes a diff's driver is named by, which a rename's detection reads
+    ];
+
+    /// <summary>
+    /// The git verbs that open no name of the work tree of their own: the git directory - its objects, refs, configuration,
+    /// remotes, the records of its worktrees - or what their command line names. Run where they are asked, a tree an
+    /// isolated agent works over among it, with its pinned git directories (<see cref="Git.GitDirectoryPins"/>) - but in a
+    /// repository of its own below such a tree, whose git directory the work writes, over its mirror as a writer
+    /// (<see cref="Git.GitMirrors"/>). Each with
+    /// what it opens; every state-writing verb (<see cref="GitStateVerbs"/>) is here or among
+    /// <see cref="GitTreeWriters"/>.
+    /// </summary>
+    public static IReadOnlyList<string> GitTreelessVerbs { get; } =
+    [
+        "version", // nothing
+        "rev-parse", // the git directory, its refs
+        "config", // the configuration files
+        "ls-tree", // objects
+        "merge-base", // objects, refs
+        "rev-list", // objects, refs
+        "for-each-ref", // refs
+        "symbolic-ref", // refs
+        "update-ref", // refs
+        "count-objects", // the object store
+        "index-pack", // the object store, the pack it is handed
+        "pack-objects", // the object store
+        "mktree", // objects, from its input
+        "credential", // the configuration's helper, from its input
+        "remote", // the configuration
+        "fetch", // remotes, refs, objects
+        "ls-remote", // a remote
+        "push", // refs, objects, a remote
+        "init", // the git directory it makes
+        "worktree", // the records of the worktrees, and a tree its command line names
+        "merge-file", // the three files its command line names
+        "unpack-file", // objects, and a file of its own where it runs
+        "branch", // refs
+        "tag", // refs
+        "gc", // the object store, refs
+        "maintenance", // the object store, refs
+        "prune", // the object store
+        "repack", // the object store
+        "pack-refs", // refs
+        "reflog", // the logs of refs
+        "refs", // refs
+        "replace", // refs
+        "notes", // refs, objects
+        "fast-import", // objects, refs, from its input
+        "replay", // objects, refs: it touches no work tree
+    ];
+
+    /// <summary>
+    /// The git verbs that write the work tree, or the index from it: the verbs that write the index
+    /// (<see cref="GitIndexVerbs"/>), and the state-writing verbs that move the work tree's files. Each with what it opens
+    /// beyond the index.
+    /// </summary>
+    public static IReadOnlyList<string> GitTreeWriters { get; } =
+    [
+        .. GitIndexVerbs, // the files staged, taken out, moved or applied, and the attributes
+        "commit", // the files, as its refresh of the index reads them; with -a or paths, the files it stages
+        "checkout", // the files it writes and removes
+        "checkout-index", // the files it writes, where its prefix names
+        "switch", // as checkout
+        "restore", // as checkout
+        "reset", // the files, as its refresh of the index reads them; with --hard or --merge, the files it writes
+        "clean", // the files it removes, the ignore files
+        "stash", // the files it saves and writes back
+        "merge", // the files it writes
+        "rebase", // the files it writes
+        "cherry-pick", // the files it writes
+        "revert", // the files it writes
+        "pull", // as merge or rebase
+        "am", // the files it writes
+        "bisect", // the files of each commit it checks out
+        "submodule", // a submodule's files, which it checks out
+        "sparse-checkout", // the files it writes and removes
+        "read-tree", // the files it writes with -u
+        "filter-branch", // the files it writes back at its end
+        "history", // the files a rewrite of the commit checked out moves
+    ];
+
+    /// <summary>
     /// The commands held off a side-task's agent while a run works over the tree (<see cref="AgentPolicyGround.LiveRun"/>),
     /// each with any words after it: git's state-writing verbs (<see cref="GitStateVerbs"/>), the verbs that write its
     /// index (<see cref="GitIndexVerbs"/>) and gh's that write git's state (<see cref="GhStateCommands"/>) - and, beside
@@ -3040,7 +3142,7 @@ public sealed partial class AgentPolicy
     /// names no verb.
     /// </summary>
     private static (string Verb, string? Expansion)? ToolVerbOf(string program, AnalyzedCommand analyzed, int start)
-        => program.Equals(ToolPackage.Command, StringComparison.OrdinalIgnoreCase) && start + 1 < analyzed.Words.Count
+        => CommandAnalysis.NamesThisTool(program) && start + 1 < analyzed.Words.Count
             ? (analyzed.Words[start + 1], CommandAnalysis.Expansion(analyzed.Words[start + 1], analyzed.QuotedWord(start + 1)))
             : null;
 
@@ -3177,7 +3279,7 @@ public sealed partial class AgentPolicy
         // from a response file is one this cannot see, and is refused alike. A side-task's agent is the one exception on
         // the verbs themselves: it works as the person's own session does, over the main tree, and the tool's verbs are
         // open to it - run-side-task alone stays refused (SideTaskRefusal).
-        if (roots.Equals(program, ToolPackage.Command) && start + 1 < command.Count && command[start + 1].StartsWith('@'))
+        if (CommandAnalysis.NamesThisTool(program) && start + 1 < command.Count && command[start + 1].StartsWith('@'))
         {
             return new AgentPolicyAnswer.Denied(
                 "the orchestrator and agent verbs",

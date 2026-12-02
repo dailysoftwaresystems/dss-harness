@@ -71,8 +71,8 @@ internal static class EmbeddedCode
     /// <paramref name="host"/> with every field of each of <paramref name="embedded"/> merged into it, in order: each
     /// node's id made unique among those already held - with its place among those alike, as <see cref="ExtractIds"/>
     /// gives it - and every field that names it following it (<see cref="FileExtract.Renamed"/>): the nodes it holds or is
-    /// written onto, the references it makes and the literals it holds; each scope once, by its name, the imports, address
-    /// roots, references, dynamic marks and literals after the host's, every one of each - each chain's links following
+    /// written onto, the references it makes, the literals it holds and the paths it makes; each scope once, by its name,
+    /// the imports, address roots, references, dynamic marks, literals and paths after the host's, every one of each - each chain's links following
     /// the references they name (<see cref="ExtractQualifier.Link"/>), the literals by the one rule every reader keeps them
     /// by (<see cref="ExtractLiterals"/>) - and why the file is generated the host's own, else
     /// the first embedded reader's that says.
@@ -101,6 +101,7 @@ internal static class EmbeddedCode
         var references = new List<ExtractReference>(host.References);
         var dynamic = new List<ExtractDynamic>(host.Dynamic);
         var literals = new ExtractLiterals();
+        var paths = new List<ExtractPath>(host.Paths ?? []);
         var generated = host.Generated;
 
         literals.AddAll(host.Literals);
@@ -135,6 +136,7 @@ internal static class EmbeddedCode
             dynamic.AddRange(extract.Dynamic);
             generated ??= extract.Generated;
             literals.AddAll(renamed.Literals);
+            paths.AddRange(renamed.Paths ?? []);
         }
 
         return new FileExtract(nodes)
@@ -146,6 +148,7 @@ internal static class EmbeddedCode
             Generated = generated,
             Dynamic = dynamic,
             Literals = literals.Kept(),
+            Paths = paths.Count > 0 ? paths : null,
         };
     }
 
@@ -199,7 +202,8 @@ internal static class EmbeddedCode
     /// <paramref name="head"/> - the class's opening - <paramref name="members"/> as written, and each of
     /// <paramref name="regions"/> - the code its markup holds - a field of its own whose value is a function, its
     /// parameters the names the markup's code declares where the region stands that it names, typed as each is declared,
-    /// holding the region's code. A region's code may stand inside another's - an expression in the markup a statement
+    /// holding the region's code - its parameters on lines of their own, whose types are no reference of the region's, for
+    /// the declaration names each where it stands. A region's code may stand inside another's - an expression in the markup a statement
     /// switches to - so each piece is written on lines of its own and every line the reader names is given back as the
     /// host's line it stands for (<see cref="FileExtract.Relined"/>); the reader's own rules say what the code calls, makes
     /// and uses, each region sees the class's members, and no name one region's code declares is another's. What the
@@ -211,31 +215,42 @@ internal static class EmbeddedCode
     /// <param name="lineCount">How many lines the host has (<see cref="CodeFileText.Lines"/>): no line past them is named.</param>
     /// <param name="head">The class's opening.</param>
     /// <param name="members">The class's members as written - its code blocks', a directive's - each where it stands in the host.</param>
-    /// <param name="regions">The regions, each one's code a block's statements.</param>
-    /// <param name="alone">
-    /// What a name the regions' code reads or calls by itself - none of its own, no local's - is qualified by: the
-    /// instance's, where the code is an instance's method; <see langword="null"/> to leave it as the reader says.
+    /// <param name="regions">
+    /// The regions, each one's code a block's statements in a method of the class: a name one reads or calls by itself -
+    /// none of its own, no local's - is the instance's.
     /// </param>
-    public static FileExtract CSharp(string language, string path, CodeLineIndex lines, int lineCount, string head, IReadOnlyList<(long Offset, string Code)> members, IReadOnlyList<CodeRegion> regions, ExtractQualifier? alone)
+    public static FileExtract CSharp(string language, string path, CodeLineIndex lines, int lineCount, string head, IReadOnlyList<(long Offset, string Code)> members, IReadOnlyList<CodeRegion> regions)
     {
         var written = new StringBuilder(head);
         var host = new List<int> { 1 };
         var hosts = new Dictionary<string, QualifiedName>(StringComparer.Ordinal);
         var called = new HashSet<string>(StringComparer.Ordinal);
+        var given = new HashSet<int>();
 
-        // Each piece on a line of its own, the host's line it begins on said, and each line it breaks the host's next.
-        void Write(long offset, string code)
+        // Each piece on a line of its own, the host's line it begins on said, and each line it breaks the host's next;
+        // the lines of a piece that is given (a region's parameters) kept apart.
+        void Write(long offset, string code, bool isGiven = false)
         {
             var line = lines.LineAt(Math.Max(offset, 0));
 
             written.Append('\n').Append(code);
             host.Add(line);
 
+            if (isGiven)
+            {
+                given.Add(host.Count);
+            }
+
             foreach (var character in code)
             {
                 if (character == '\n')
                 {
                     host.Add(++line);
+
+                    if (isGiven)
+                    {
+                        given.Add(host.Count);
+                    }
                 }
             }
         }
@@ -264,22 +279,27 @@ internal static class EmbeddedCode
                 called.Add(name);
             }
 
-            Write(region.Offset, $"object {name} = async ({region.Parameters}) => {{ {region.Code} }};");
+            Write(region.Offset, $"object {name} = async ({region.Parameters}) =>", isGiven: true);
+            Write(region.Offset, $"{{ {region.Code} }};");
         }
 
         written.Append(" }");
 
-        var read = CSharpExtractor.Read(language, new CodeFileInput(path, written.ToString())).Relined(line => FileExtract.LineWithin(host[Math.Clamp(line, 1, host.Count) - 1], lineCount));
+        // The types a region's parameters are written with are the ones the markup's code declares each name with, which
+        // names them where it declares it: the region names none, as the method Razor compiles both into does not.
+        var read = CSharpExtractor.Read(language, new CodeFileInput(path, written.ToString()));
+        read = (read with { References = [.. read.References.Where(reference => reference.Kind != CodeEdgeKinds.References || !given.Contains(reference.Line))] })
+            .Relined(line => FileExtract.LineWithin(host[Math.Clamp(line, 1, host.Count) - 1], lineCount));
         var frames = read.Nodes.Where(node => node.Parent is not null && hosts.ContainsKey(node.Name)).ToDictionary(node => node.Id, node => node.Name);
 
-        // A region's own names are what its host's code reads by itself; a handler's call is given what the event gives.
+        // A region's own names are what the class's code reads by itself; a handler's call is given what the event gives.
         read = read with
         {
             References = [.. read.References.Select(reference => !frames.TryGetValue(reference.From, out var frame) ? reference
                 : reference with
                 {
                     Arity = called.Contains(frame) && reference.Kind == CodeEdgeKinds.Calls ? null : reference.Arity,
-                    Qualifier = reference is { Qualifier: null, Kind: CodeEdgeKinds.Uses or CodeEdgeKinds.Calls } ? alone : reference.Qualifier,
+                    Qualifier = reference is { Qualifier: null, Kind: CodeEdgeKinds.Uses or CodeEdgeKinds.Calls } ? new ExtractQualifier(CodeQualifierKinds.This) : reference.Qualifier,
                 })],
         };
 

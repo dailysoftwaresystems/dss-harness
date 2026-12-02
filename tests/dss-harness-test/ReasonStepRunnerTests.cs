@@ -148,7 +148,8 @@ public sealed class ReasonStepRunnerTests
             kit.Harness.GitClient,
             updates,
             graphService,
-            graphSyncs: graphSyncs ?? (graphService is null ? null : kit.Harness.GraphSyncs));
+            graphSyncs: graphSyncs ?? (graphService is null ? null : kit.Harness.GraphSyncs),
+            itemChanges: kit.Harness.ItemChanges);
 
     /// <summary>
     /// The kit's configuration with one leg declared, of the configuration <c>debug</c>: what a step's measure tool is
@@ -2262,6 +2263,37 @@ public sealed class ReasonStepRunnerTests
     private static IReadOnlyList<GraphStepLine> LinesOf(OrchestrationKit kit, string instance, string agent = "a9")
         => kit.Harness.OrchestrationStore.ReadGraphStepLines(kit.Layout.InstanceDirectory(instance, agent));
 
+    /// <summary>Another class of the graph tests' tree and its method, which another work item changes.</summary>
+    private const string PricerSource = "namespace Demo;\n\npublic sealed class Pricer\n{\n    public int Price()\n    {\n        return 1;\n    }\n}\n";
+
+    /// <summary>
+    /// The lines under <c>changed:</c> in the pack of a change-first step of the work item <paramref name="item"/> that
+    /// works in its agent <paramref name="agent"/>, whose view is synced as the engine syncs it where the step starts.
+    /// </summary>
+    private static async Task<IReadOnlyList<string>> ItemChangedAsync(OrchestrationKit kit, Agents agents, string item, string agent)
+        => ChangedIn(await ItemPackAsync(kit, agents, item, agent));
+
+    /// <summary>The pack of that step, its page 1.</summary>
+    private static async Task<string> ItemPackAsync(OrchestrationKit kit, Agents agents, string item, string agent)
+    {
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit) with { Worktree = new DssHarness.Core.Codebase.CodebaseGraphWorktree(agent, kit.Worktree(agent)) }, Token);
+
+        var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph)
+            .RunAsync(Graphing(kit, Graphed(think: "    graphFrom: changes\n"), instance: $"{item}.think", agent: agent, made: false, prompt: "Go on."), Token);
+
+        Assert.True(result.Passed, result.Error);
+        return await PulledPackAsync(agents.Asked[^1]);
+    }
+
+    /// <summary>The lines under <c>changed:</c> in <paramref name="pack"/>; none where it lists no change.</summary>
+    private static IReadOnlyList<string> ChangedIn(string pack)
+    {
+        var lines = pack.Split('\n');
+        var section = Array.IndexOf(lines, "changed:");
+
+        return section < 0 ? [] : [.. lines.Skip(section + 1).TakeWhile(line => line.Contains(" | ", StringComparison.Ordinal))];
+    }
+
     /// <summary>
     /// Page 1 of the context pack the step's graph tool serves - what a step with the tool, pushed none, asks for.
     /// </summary>
@@ -2935,6 +2967,208 @@ public sealed class ReasonStepRunnerTests
         Assert.True(pack.Contains("1 file(s) differing from its base", StringComparison.Ordinal), $"the pack does not lead with the worktree's change:\n{pack}");
         Assert.Contains("\nchanged:\n", pack, StringComparison.Ordinal);
         Assert.Contains("member public int Plan() | src/Planner.cs:5-8", pack, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Change-first in a work item, after a refresh: the item's agent is handed what another item folded and committed,
+    /// and its step is still served the item's own change alone - the other item's is in its worktree, and is the other
+    /// item's. Red where the worktree is compared with the agent's base, which no refresh moves.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStepAfterARefresh_IsServedTheItemsOwnChanges_NeverTheFoldItsAgentWasHanded()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var items = new ItemSteps(kit);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        var others = await items.AgentAsync(ItemSteps.Two, "a2");
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        OrchestrationKit.Write(others, Path.Combine("src", "Pricer.cs"), PricerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        await kit.Harness.CommitAllAsync(kit.Main, "the other item's work", Token);
+
+        var refreshed = await items.RefreshAsync($"{ItemSteps.One}.catch-up", "a1");
+
+        Assert.True(refreshed.Passed, refreshed.Error);
+        Assert.Equal(OrchestrationKit.Read(kit.Main, Path.Combine("src", "Pricer.cs")), OrchestrationKit.Read(mine, Path.Combine("src", "Pricer.cs")));
+        Assert.Contains("member public int Plan() | src/Planner.cs:5-8", Assert.Single(await ItemChangedAsync(kit, agents, ItemSteps.One, "a1")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Change-first in a work item, after a seed of uncommitted work: the item's agent is made with what another item
+    /// folded and nobody committed, and its step is served the item's own change alone. Red where the worktree is compared
+    /// with the agent's base, which does not hold that work.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStepWhoseAgentWasSeededWithUncommittedWork_IsServedTheItemsOwnChangesAlone()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var items = new ItemSteps(kit);
+        var others = await items.AgentAsync(ItemSteps.Two, "a2");
+        OrchestrationKit.Write(others, Path.Combine("src", "Pricer.cs"), PricerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+
+        Assert.Equal(OrchestrationKit.Read(kit.Main, Path.Combine("src", "Pricer.cs")), OrchestrationKit.Read(mine, Path.Combine("src", "Pricer.cs")));
+        Assert.Contains("member public int Plan() | src/Planner.cs:5-8", Assert.Single(await ItemChangedAsync(kit, agents, ItemSteps.One, "a1")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Change-first in a work item, after a rebase past the item's own fold: the item's work is folded and committed, and
+    /// its agent's base moved onto that commit - its worktree holds nothing its base does not - and its step is still
+    /// served what the item changed, with no line of it, for what a fold recorded is told by its declaration. Red where
+    /// the worktree is compared with the base it was moved to.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStepAfterARebasePastItsOwnFold_IsStillServedWhatTheItemFolded()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var items = new ItemSteps(kit);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        await kit.Harness.CommitAllAsync(kit.Main, "the item's own work", Token);
+        var was = kit.Record("a1").Base;
+
+        await items.RebaseAsync($"{ItemSteps.One}.rebase", "a1");
+
+        var changed = Assert.Single(await ItemChangedAsync(kit, agents, ItemSteps.One, "a1"));
+
+        Assert.NotEqual(was, kit.Record("a1").Base);
+        Assert.Contains("member public int Plan() | src/Planner.cs:5-8", changed, StringComparison.Ordinal);
+        Assert.EndsWith(" | changed", changed, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step of a work item whose agent only reads - a review of the item in a tree of its own - is served the item's own
+    /// changes alone, where a step of no item is served every item's since the run began: what such a step works over.
+    /// </summary>
+    [Fact]
+    public async Task AReadingStep_IsServedItsItemsChanges_AndOneOfNoItem_EveryItems()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var start = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
+        var items = new ItemSteps(kit);
+        OrchestrationKit.Write(await items.AgentAsync(ItemSteps.One, "a1"), Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        OrchestrationKit.Write(await items.AgentAsync(ItemSteps.Two, "a2"), Path.Combine("src", "Pricer.cs"), PricerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        await kit.Harness.CommitAllAsync(kit.Main, "both items' work", Token);
+
+        async Task<IReadOnlyList<string>> ReadingAsync(string instance, string reader)
+        {
+            var run = Graphing(kit, Graphed(think: "    graphFrom: changes\n"), instance: instance, agent: reader, prompt: "Go on.");
+            var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph).RunAsync(run with { Place = run.Place! with { StartCommit = start, StartTree = DssHarness.Core.Repository.TreeDirectories.Of(start, []) } }, Token);
+
+            Assert.True(result.Passed, result.Error);
+            return ChangedIn(await PulledPackAsync(agents.Asked[^1]));
+        }
+
+        Assert.Contains("member public int Plan() | src/Planner.cs:5-8", Assert.Single(await ReadingAsync($"{ItemSteps.One}.review", "r1")), StringComparison.Ordinal);
+        Assert.Contains("member public int Price() | src/Pricer.cs:5-8", Assert.Single(await ReadingAsync($"{ItemSteps.Two}.review", "r2")), StringComparison.Ordinal);
+        Assert.Equal(2, (await ReadingAsync("final-review", "r3")).Count);
+    }
+
+    /// <summary>
+    /// A declaration an item changed more than once is told once, as its step's view holds it: added where the item added
+    /// it, whatever it made of it since, and with no lines where any of its changes was folded, or is another worktree's
+    /// than the view's. One the view does not hold, which the item only changed, is not told as taken out: another took it
+    /// out.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStep_IsToldEachDeclarationOnce_AsItsViewHoldsIt_AndNothingAnotherTookOut()
+    {
+        const string Ready = "    public int Ready() => 1;\n";
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        var shop = PricerSource.Replace("Pricer", "Shop", StringComparison.Ordinal).Replace("Price", "Open", StringComparison.Ordinal);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource), (Path.Combine("src", "Shop.cs"), shop));
+        var items = new ItemSteps(kit);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+
+        // Each line without the id and the digest of what the view holds of it.
+        static IEnumerable<string> Told(IEnumerable<string> lines)
+            => lines.Select(line => line.Split(" | ") is [var declared, var at, var said] ? $"{declared[(declared.IndexOf(' ', StringComparison.Ordinal) + 1)..]} | {at.Split(' ')[0]} | {said}" : line);
+
+        static string Planner(string answer, string more) => PlannerSource.Replace("return 1;", $"return {answer};", StringComparison.Ordinal)[..^2] + more + "}\n";
+
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), Planner("2", Ready));
+        OrchestrationKit.Write(mine, Path.Combine("src", "Pricer.cs"), PricerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        var others = await items.AgentAsync(ItemSteps.Two, "a2");
+        OrchestrationKit.Write(others, Path.Combine("src", "Pricer.cs"), "namespace Demo;\n\npublic sealed class Pricer\n{\n}\n");
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        await kit.Harness.CommitAllAsync(kit.Main, "both items' work", Token);
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), Planner("3", Ready.Replace("1", "2", StringComparison.Ordinal)));
+        OrchestrationKit.Write(mine, Path.Combine("src", "Shop.cs"), shop.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
+
+        var here = await ItemChangedAsync(kit, agents, ItemSteps.One, "a1");
+        var reading = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph)
+            .RunAsync(Graphing(kit, Graphed(think: "    graphFrom: changes\n"), instance: $"{ItemSteps.One}.review", agent: "r1", prompt: "Go on."), Token);
+
+        Assert.True(reading.Passed, reading.Error);
+        Assert.Equal(
+            [
+                "member public int Plan() | src/Planner.cs:5-8 | changed",
+                "member public int Ready() | src/Planner.cs:9-9 | added",
+                "member public int Price() | src/Pricer.cs:5-8 | changed",
+                "member public int Open() | src/Shop.cs:5-8 | changed at 7",
+            ],
+            Told(here));
+        Assert.Equal(
+            [
+                "member public int Plan() | src/Planner.cs:5-8 | changed",
+                "member public int Ready() | src/Planner.cs:9-9 | added",
+                "member public int Open() | src/Shop.cs:5-8 | changed",
+            ],
+            Told(ChangedIn(await PulledPackAsync(agents.Asked[^1]))));
+    }
+
+    /// <summary>
+    /// A step of a work item is told what the item took out by its file, with no lines of a commit it is told from, and
+    /// what cannot be told of the item as what could not be compared - a file's, and one of no one file - so its pack
+    /// never says nothing else changed.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStep_IsToldWhatItTookOut_AndEachDoubt()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var items = new ItemSteps(kit);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        File.Delete(Path.Combine(mine, "src", "Pricer.cs"));
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        var told = await ItemPackAsync(kit, agents, ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        var byHand = await kit.FoldAsync("a1", apply: true);
+        File.Delete(kit.Layout.OwnChangesFile("f1"));
+
+        var doubted = (await ItemPackAsync(kit, agents, ItemSteps.One, "a1")).Split('\n');
+
+        Assert.True(byHand.Succeeded, OrchestrationKit.Describe(byHand));
+        Assert.Equal(["removed type Demo.Pricer | was in src/Pricer.cs"], ChangedIn(told));
+        Assert.Contains(", 1 file(s) its work item changed itself; packed from those changes first - 1 declaration(s) added, changed or taken out, ", told, StringComparison.Ordinal);
+        Assert.Contains(
+            $", 1 file(s) its work item changed itself; 1 changed file(s) could not be compared and 1 doubt(s) of what it changed, each listed under '{DssHarness.Core.Codebase.CodebaseContextPack.NotCompared}', so packed from the task: ",
+            doubted[0],
+            StringComparison.Ordinal);
+        Assert.Equal(
+            [
+                DssHarness.Core.Codebase.CodebaseContextPack.NotCompared,
+                "src/Planner.cs (a command run by hand took what agent 'a1' changed there ('m1'), and kept nothing of it)",
+                "any file (what 'f1' took of agent 'a1' is not known: its record is gone)",
+            ],
+            doubted[1..4]);
     }
 
     /// <summary>

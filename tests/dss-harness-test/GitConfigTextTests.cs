@@ -1,0 +1,188 @@
+using DssHarness.Core.Git;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// How the tool reads a git configuration file (<see cref="GitConfigText.Read"/>) - as git's own parser does, held to the
+/// real git's listing of the same file - and which of its keys the configuration a mirror makes takes
+/// (<see cref="GitMirrorSettings"/>).
+/// </summary>
+public sealed class GitConfigTextTests
+{
+    /// <summary>
+    /// Each key a file sets is read as the real git lists it (<c>git config --file --list -z</c>), in order: a byte order
+    /// mark passed; a section's name and a key's lowercased, a subsection kept as written but in the old form
+    /// (<c>[a.B]</c>), whose subsection is lowercased, a <c>\</c> in a quoted subsection taking the next character as it is;
+    /// a key with no <c>=</c> given no value, one with an empty one the empty value; a value's blanks at either end dropped
+    /// but those inside quotes, a comment outside quotes ending it, a <c>\</c> before a line's end - a line feed, or a
+    /// carriage return and a line feed - going on to the next line, and <c>\t</c>, <c>\n</c> standing for their characters;
+    /// a key on the header's own line, and one before any header, in no section; and an include, a conditional one among
+    /// them, as the keys they are.
+    /// </summary>
+    [Theory]
+    [InlineData("[core]\n\tbare = false\n\tFileMode\n")]
+    [InlineData("\uFEFF[Core]\r\n\tBare = TRUE\r\n")]
+    [InlineData("[remote \"Or\\\"ig\"]\n\turl = \" a ; b \" # said\n\tfetch = +refs/*:refs/* ; also\n")]
+    [InlineData("[a.B]\n\tk = v1 \\\n v2\n[s]k=\"x\\ty\\n\"\n; c\n# c2\n[t] k2 = 1\n")]
+    [InlineData("[include]\n\tpath = ../x.inc\n[includeIf \"gitdir:/r/\"]\n\tpath = y\n")]
+    [InlineData("[core]\n\tk = a\\\r\nb\n\tempty =\n\tquoted = \"\"\n")]
+    [InlineData("k = v\n[core]\n\tbare = true\n")]
+    public async Task AFile_IsReadAsTheRealGitListsIt(string text)
+    {
+        var listed = await ListedAsync(text);
+
+        Assert.NotNull(listed);
+        Assert.Equal(listed, GitConfigText.Read(text).Select(entry => (entry.Name, entry.Value)).ToArray());
+    }
+
+    /// <summary>
+    /// A file the real git refuses is refused, nothing of it taken: a header not ended, a subsection not quoted or its quote
+    /// not closed, a value's quote not closed on its line, a key that starts with no letter, an escape git reads none of,
+    /// and a comment after a key with no <c>=</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("[core\n")]
+    [InlineData("[core \"x]\n")]
+    [InlineData("[core x]\n")]
+    [InlineData("[core]\n\tk = \"open\n")]
+    [InlineData("[core]\n\t1k = v\n")]
+    [InlineData("[core]\n\tk = a\\q\n")]
+    [InlineData("[core]\n\tk # c\n")]
+    public async Task AFileTheRealGitRefuses_IsRefused(string text)
+    {
+        Assert.Null(await ListedAsync(text));
+        Assert.Throws<FormatException>(() => GitConfigText.Read(text));
+    }
+
+    /// <summary>
+    /// The configuration a mirror makes takes the keys that say how the repository is kept and how its files read and who
+    /// writes its commits, each written as git reads it back, a key with no value as true - and none that runs a program or
+    /// names a place: a file-system monitor, a hook's place, a filter, a program ssh is run by, a housekeeping setting (the
+    /// tool keeps housekeeping off over a mirror itself); and none of a section's subsection, though its section is taken
+    /// whole. A remote on this machine and a filter's key are not carried, and said.
+    /// </summary>
+    [Fact]
+    public void TheMadeConfiguration_TakesTheKeysThatRunNothingAndNameNoPlace_Alone()
+    {
+        var entries = GitConfigText.Read(
+            "[core]\n\trepositoryformatversion = 1\n\tfilemode\n\tfsmonitor = run-me\n\thooksPath = /elsewhere\n\tsshCommand = run-me\n"
+            + "[extensions]\n\tobjectFormat = sha256\n[extensions \"x\"]\n\tk = v\n[index]\n\tversion = 4\n"
+            + "[filter \"x\"]\n\tclean = run-me\n[remote \"origin\"]\n\turl = /elsewhere\n[user]\n\tname = A \\\"B\\\"\n"
+            + "[gc]\n\tauto = 1\n[maintenance]\n\tauto = true\n");
+
+        var made = GitMirrorSettings.Made(entries);
+
+        Assert.Equal(
+            "[core]\n\trepositoryformatversion = \"1\"\n[core]\n\tfilemode = \"true\"\n[extensions]\n\tobjectformat = \"sha256\"\n"
+            + "[index]\n\tversion = \"4\"\n[user]\n\tname = \"A \\\"B\\\"\"\n",
+            made.Text);
+        Assert.Equal(
+            [
+                "filter.x.clean 'run-me' (a filter's or a driver's, a program git runs to read, compare or join a file, which runs nothing over the mirror: "
+                    + "an answer there reads such a file as it is stored)",
+                "remote 'origin' (url '/elsewhere': its transport 'file' is none of the 4 git counts safe (http, https, ssh, git): it reaches a repository on this machine, "
+                    + "where git runs under that repository's configuration and, for a push, its hooks)",
+            ],
+            made.NotCarried);
+    }
+
+    /// <summary>
+    /// The configuration a mirror makes carries the repository's remotes as data - each remote's addresses and refspecs, a
+    /// branch's remote and the branch there it merges, the default push remote - each written as the real git reads it back,
+    /// a subsection's quote among it; a remote whole or not at all: one an address of which git would reach by a transport it
+    /// counts no safe one (an <c>ext::</c> command, an <c>fd::</c>, another helper, a scheme of a helper's, a repository on
+    /// this machine), or a key of which has no value, not carried, and said by each such key, in the order of the keys; a
+    /// branch's push remote that is such an address too. A remote's programs and proxy, the program ssh is run by, a
+    /// credential helper and a rewrite of an address are never carried, nor said; a conditional include is said.
+    /// </summary>
+    [Fact]
+    public async Task TheMadeConfiguration_CarriesTheRemotesAsData_EachAddressJudgedByItsTransport_SayingWhatItDoesNot()
+    {
+        var made = GitMirrorSettings.Made(GitConfigText.Read(
+            "[remote \"origin\"]\n\turl = https://example.invalid/r.git\n\tpushurl = git@example.invalid:r.git\n"
+            + "\tfetch = +refs/heads/*:refs/remotes/origin/*\n\tpush = refs/heads/main\n\tuploadpack = run-me\n\treceivepack = run-me\n"
+            + "\tproxy = http://proxy.invalid\n\tvcs = run-me\n"
+            + "[remote \"Odd \\\"one\\\"\"]\n\turl = ssh://example.invalid/o\n"
+            + "[remote \"evil\"]\n\turl = ext::sh -c run-me\n\tpushurl = fd::3\n\tfetch = +refs/heads/*:refs/remotes/evil/*\n"
+            + "[remote \"helper\"]\n\turl = run-me::x\n[remote \"scheme\"]\n\turl = weird://x\n[remote \"local\"]\n\turl = file:///elsewhere\n"
+            + "[remote \"bare\"]\n\turl\n[remote \"ctl\"]\n\turl = \"https://example.invalid/a\\tb\"\n"
+            + "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n\tpushRemote = ext::sh\n[branch \"other\"]\n\tremote = .\n"
+            + "[remote]\n\tpushDefault = origin\n[core]\n\tsshCommand = run-me\n[credential]\n\thelper = run-me\n"
+            + "[url \"https://elsewhere.invalid/\"]\n\tinsteadOf = https://example.invalid/\n[includeIf \"gitdir:/r/\"]\n\tpath = y.inc\n"));
+
+        Assert.Equal(
+            "[remote \"origin\"]\n\turl = \"https://example.invalid/r.git\"\n[remote \"origin\"]\n\tpushurl = \"git@example.invalid:r.git\"\n"
+            + "[remote \"origin\"]\n\tfetch = \"+refs/heads/*:refs/remotes/origin/*\"\n[remote \"origin\"]\n\tpush = \"refs/heads/main\"\n"
+            + "[remote \"Odd \\\"one\\\"\"]\n\turl = \"ssh://example.invalid/o\"\n"
+            + "[branch \"main\"]\n\tremote = \"origin\"\n[branch \"main\"]\n\tmerge = \"refs/heads/main\"\n[branch \"other\"]\n\tremote = \".\"\n"
+            + "[remote]\n\tpushdefault = \"origin\"\n",
+            made.Text);
+        Assert.Equal(
+            [
+                "remote 'evil' (url 'ext::sh -c run-me': its transport 'ext' is none of the 4 git counts safe (http, https, ssh, git): it runs the command the address "
+                    + "names; pushurl 'fd::3': its transport 'fd' is none of the 4 git counts safe (http, https, ssh, git): it talks over descriptors the address names)",
+                "remote 'helper' (url 'run-me::x': its transport 'run-me' is none of the 4 git counts safe (http, https, ssh, git): git runs the program git-remote-run-me for it)",
+                "remote 'scheme' (url 'weird://x': its transport 'weird' is none of the 4 git counts safe (http, https, ssh, git): git runs the program git-remote-weird for it)",
+                "remote 'local' (url 'file:///elsewhere': its transport 'file' is none of the 4 git counts safe (http, https, ssh, git): it reaches a repository on this "
+                    + "machine, where git runs under that repository's configuration and, for a push, its hooks)",
+                "remote 'bare' (url: it has no value, which git refuses for it)",
+                "remote 'ctl' (url 'https://example.invalid/a\tb': it holds a control character, which no remote's name, address or ref holds)",
+                "branch.main.pushremote 'ext::sh' (its transport 'ext' is none of the 4 git counts safe (http, https, ssh, git): it runs the command the address names)",
+                "includeIf.gitdir:/r/.path 'y.inc' (a conditional include, which the tool follows none of)",
+            ],
+            made.NotCarried);
+
+        // The made file as the real git reads it back: each remote's keys, the quoted subsection among them.
+        Assert.Equal(
+            [
+                ("remote.origin.url", "https://example.invalid/r.git"), ("remote.origin.pushurl", "git@example.invalid:r.git"),
+                ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"), ("remote.origin.push", "refs/heads/main"),
+                ("remote.Odd \"one\".url", "ssh://example.invalid/o"), ("branch.main.remote", "origin"),
+                ("branch.main.merge", "refs/heads/main"), ("branch.other.remote", "."), ("remote.pushdefault", "origin"),
+            ],
+            (await ListedAsync(made.Text))!);
+    }
+
+    /// <summary>
+    /// The transport git reaches an address by, as its own transport layer reads one: the name before a <c>::</c>, a helper's
+    /// - <c>ext</c> and <c>fd</c> among them - a scheme's before <c>://</c>, each spelling of ssh as ssh, git's scp-like form
+    /// as ssh, and anything else a path on this machine, a Windows drive's among them.
+    /// </summary>
+    [Theory]
+    [InlineData("ext::sh -c x", "ext")]
+    [InlineData("fd::3", "fd")]
+    [InlineData("hg::https://example.invalid/r", "hg")]
+    [InlineData("https://example.invalid/r", "https")]
+    [InlineData("http://example.invalid/r", "http")]
+    [InlineData("git://example.invalid/r", "git")]
+    [InlineData("ssh://example.invalid/r", "ssh")]
+    [InlineData("git+ssh://example.invalid/r", "ssh")]
+    [InlineData("ssh+git://example.invalid/r", "ssh")]
+    [InlineData("git@example.invalid:r.git", "ssh")]
+    [InlineData("example.invalid:r", "ssh")]
+    [InlineData("file:///r", "file")]
+    [InlineData("/r", "file")]
+    [InlineData("../r", "file")]
+    [InlineData("./a:b", "file")]
+    [InlineData("C:/r", "file")]
+    [InlineData("weird://x", "weird")]
+    public void AnAddress_IsReachedByTheTransportGitReadsInIt(string address, string transport)
+    {
+        Assert.Equal(transport, GitTransport.Of(address));
+        Assert.Equal(GitTransport.Safe.Contains(transport, StringComparer.Ordinal), GitTransport.Refused(address) is null);
+    }
+
+    /// <summary>What the real git lists of <paramref name="text"/>, a file of its own, key by key and in order; null where git refuses it.</summary>
+    private static async Task<(string Name, string? Value)[]?> ListedAsync(string text)
+    {
+        using var temp = new TempDirectory();
+        var file = temp.Combine("config");
+        File.WriteAllText(file, text);
+
+        var listed = await new HarnessFactory().GitClient.RunAsync(temp.Path, ["config", "--file", file, "--list", "-z"], cancellationToken: TestContext.Current.CancellationToken);
+
+        return listed.Succeeded
+            ? [.. listed.StandardOutput.Split('\0').SkipLast(1).Select(entry => entry.IndexOf('\n', StringComparison.Ordinal) is var at and >= 0 ? (entry[..at], (string?)entry[(at + 1)..]) : (entry, (string?)null))]
+            : null;
+    }
+}

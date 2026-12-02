@@ -36,7 +36,9 @@ What you find is a form: arguments and variables in the runner's own terms. The 
 - `list`, always given: nothing is filled in here. Each line the runner prints is one test, by the name its report
   gives it; or the name of the unit it is in, a tab, and the test's name. A unit is the smallest thing the runner can
   be given: a test, or several that only run together. Nothing else may be printed there, on any system. A test is in
-  one unit, and no two tests have one name.
+  one unit, and no two tests have one name. Where the runner can say it, have each line of a unit end with a tab and
+  the file the test is in, by its path from where the tests start: that is what tells which unit holds a test a change
+  reaches, and a list that names no file has every change run the leg's tests whole.
 - `run`: `{{units}}` is the whole path of a file that holds the names of the shard's units, one on each line.
   `{{shard}}` is which shard it is, from 1, and `{{shards}}` is how many there are. A shard runs what that file names
   and nothing else: one that chose its tests by its number would not run what it was given.
@@ -44,7 +46,7 @@ What you find is a form: arguments and variables in the runner's own terms. The 
   `run` or a value here names `{{units}}`.
 - `report`: what has the runner write its report under `{{resultsDir}}`, a directory of each process's own; empty
   where the leg's own arguments or a variable have it written there already. The report is a TRX, a JUnit XML report,
-  Catch2's XML, the JSON of jest, vitest or Playwright, or the JSON lines of Dart. It names every test, skipped ones
+  the XML of Catch2, doctest or Boost.Test, the JSON of jest, vitest, Playwright or mocha, or the JSON lines of Dart. It names every test, skipped ones
   too, and no other file may be written there. A test's name is its class, a dot and its own name where the report
   gives it a class other than that name, and its own name alone where it does not.
 

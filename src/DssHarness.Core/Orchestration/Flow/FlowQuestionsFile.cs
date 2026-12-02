@@ -13,7 +13,7 @@ public sealed record FlowQuestionRaisedBy(string Who, string? Step = null, strin
 /// <summary>The problem a question states: what happened, what was tried before it asked, and what the answer changes.</summary>
 /// <param name="Happened">What happened, as the run's person reads it.</param>
 /// <param name="Tried">What the run did about it before it asked; null where nothing had been tried.</param>
-/// <param name="Means">What the answer changes: which steps wait on it, by name; null where none do.</param>
+/// <param name="Means">What the answer changes: which steps wait on it - the steps of its scope that depend on it and have not ended in this visit - by id; null where none do.</param>
 public sealed record FlowQuestionProblem(string Happened, string? Tried = null, string? Means = null);
 
 /// <summary>One answer a question takes, with what it does and whether it needs a text.</summary>

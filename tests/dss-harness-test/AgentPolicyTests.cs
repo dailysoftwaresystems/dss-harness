@@ -20,7 +20,7 @@ namespace DssHarness.Tests;
 /// the restrictions, each refusal by its own sentence with its rule and where the rule stands, and
 /// nothing allowed where the tool cannot decide.
 /// </summary>
-public sealed class AgentPolicyTests
+public sealed partial class AgentPolicyTests
 {
     [Fact]
     public void EverythingIsAllowedWhereNothingRefusesIt()

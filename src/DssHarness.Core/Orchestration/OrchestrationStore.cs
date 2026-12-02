@@ -77,6 +77,12 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <summary>What the run's ledger of its folds is, as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string FoldsKind = "the run's ledger of its folds";
 
+    /// <summary>What an agent's own change is, as an entry of that ledger took it and as its refusals and <see cref="RecordWritten"/> name it.</summary>
+    public const string OwnChangesKind = "what an agent changed itself";
+
+    /// <summary>What the log a fold's write writes itself down in is called where it cannot be read.</summary>
+    public const string FoldWritesKind = "what a fold's write wrote";
+
     /// <summary>What a fold family step's record is, as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string FoldRecordKind = "a fold family step's record";
 
@@ -889,6 +895,77 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         });
     }
 
+    /// <summary>What the entry <paramref name="id"/> of the run's ledger of its folds took of its agent's own change, or null where it keeps none.</summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="id">The entry's id.</param>
+    /// <exception cref="HarnessException">The file cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
+    public Flow.FlowOwnChanges? ReadOwnChanges(OrchestratorLayout orchestrator, string id)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        return Read<Flow.FlowOwnChanges>(orchestrator.OwnChangesFile(id), OwnChangesKind, changes => changes.Problem());
+    }
+
+    /// <summary>
+    /// Keeps <paramref name="changes"/> as what the entry <paramref name="id"/> of the run's ledger of its folds took of its
+    /// agent's own change, written whole. Its caller holds the run's own section and names the entry there after
+    /// (<see cref="UpdateFolds"/>), so one left by a crash between the two is no entry's, and the next entry of that id
+    /// writes its own over it.
+    /// </summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="id">The entry's id.</param>
+    /// <param name="changes">The change, which must read back.</param>
+    public void WriteOwnChanges(OrchestratorLayout orchestrator, string id, Flow.FlowOwnChanges changes)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentNullException.ThrowIfNull(changes);
+        Write(orchestrator.OwnChangesFile(id), OwnChangesKind, changes, changes.Problem());
+    }
+
+    /// <summary>
+    /// Opens the log the write of the fold <paramref name="id"/> writes itself down in as it goes, with nothing in it: a
+    /// fold's write begins once, so a line already there is no entry's of this run's ledger.
+    /// </summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="id">The fold's id.</param>
+    internal DssHarness.Core.Agents.AppendLog OpenFoldWrites(OrchestratorLayout orchestrator, string id)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+
+        var path = orchestrator.FoldWritesFile(id);
+
+        _fileSystem.CreateDirectory(Path.GetDirectoryName(path)!);
+
+        var log = DssHarness.Core.Agents.AppendLog.Open(_fileSystem, path, batched: true);
+
+        try
+        {
+            log.Clear();
+            return log;
+        }
+        catch
+        {
+            log.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// What the write of the fold <paramref name="id"/> wrote down of itself as it went, in order - what a crash tore of it
+    /// set aside - or none where it wrote nothing down.
+    /// </summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="id">The fold's id.</param>
+    /// <exception cref="HarnessException">A whole line cannot be read as one (<see cref="HarnessExit.Refused"/>), or the file cannot be read.</exception>
+    public IReadOnlyList<Flow.FlowFoldWrite> ReadFoldWrites(OrchestratorLayout orchestrator, string id)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        return ReadLog<Flow.FlowFoldWrite>(orchestrator.FoldWritesFile(id), FoldWritesKind, write => write.Problem(), batched: true);
+    }
+
     /// <summary>A fold family step's record, kept in its directory, or null where the directory holds none.</summary>
     /// <param name="directory">The step's directory, or its target's for a step of others.</param>
     /// <exception cref="HarnessException">The record cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
@@ -973,11 +1050,16 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     }
 
     /// <summary>The records of a log a step's writer appends to, each whole line read as <paramref name="problem"/> says, or refused by its number.</summary>
-    private IReadOnlyList<T> ReadLog<T>(string path, string what, Func<T, string?> problem)
+    private IReadOnlyList<T> ReadLog<T>(string path, string what, Func<T, string?> problem, bool batched = false)
     {
         try
         {
-            return JsonStateFile.ReadLog<T>(_fileSystem, path, (read, _) => problem(read), (line, why) => Unreadable(path, what, $"line {line.ToString(System.Globalization.CultureInfo.InvariantCulture)}: {why}")).Records;
+            return JsonStateFile.ReadLog<T>(
+                _fileSystem,
+                path,
+                (read, _) => problem(read),
+                (line, why) => Unreadable(path, what, $"line {line.ToString(System.Globalization.CultureInfo.InvariantCulture)}: {why}"),
+                batched).Records;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

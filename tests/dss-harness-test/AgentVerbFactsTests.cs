@@ -751,6 +751,41 @@ public sealed class AgentVerbFactsTests
         Assert.Equal("removed adds 'gone.txt'; handed drops 'h.txt'; registries adds '.plans/d.md'", (named with { Deleted = ["gone.txt"], Handed = [], Registries = [".plans/r.md", ".plans/d.md"] }).DifferenceFrom(named));
     }
 
+    /// <summary>
+    /// What an agent changed itself is part of what a plan names, by what each side holds: another content of the same
+    /// path on any side, or another link there, a path more and a path less are each a difference, said by the path, and so
+    /// is another change its rows make of a registry - each once, where only one of the plans writes it as that; the order
+    /// is none. A plan that weighed none - a refresh's, or one no fold made - is held to nothing of it.
+    /// </summary>
+    [Fact]
+    public void ADifferenceOfPlans_SaysEachPathWhoseOwnChangeIsAnother_ByWhatItsSidesHold()
+    {
+        var (one, two) = (new FileIdentity(new string('1', 64), Executable: false), new FileIdentity(new string('2', 64), Executable: false));
+        var a = new AgentOwnPath("a.txt", new TwoChangeAncestor.Committed("b1", Executable: false, Link: false), one);
+        var b = new AgentOwnPath("b.txt", new TwoChangeAncestor.Shared(new string('3', 64), Executable: false), null) { MainMoved = true, Main = two };
+        var named = new AgentPlanned([], [], [], [], ArmRegistry: null) { Written = ["a.txt"], Own = [a, b] };
+
+        Assert.Null((named with { Own = [b with { }, a with { }] }).DifferenceFrom(named));
+        Assert.Null((named with { Own = null }).DifferenceFrom(named));
+        Assert.Null(named.DifferenceFrom(named with { Own = null }));
+        Assert.Equal("its own change is another at 'a.txt'", (named with { Own = [a with { After = two }, b] }).DifferenceFrom(named));
+        Assert.Equal("its own change is another at 'a.txt'", (named with { Own = [a with { Before = new TwoChangeAncestor.Committed("b2", Executable: false, Link: false) }, b] }).DifferenceFrom(named));
+        Assert.Equal("its own change is another at 'b.txt'", (named with { Own = [a, b with { Main = one }] }).DifferenceFrom(named));
+        Assert.Equal("its own change is another at 'b.txt'", (named with { Own = [a, b with { Link = "a.txt" }] }).DifferenceFrom(named));
+        Assert.Equal(
+            "written drops 'a.txt'; its own change is another at 'b.txt', 'c.txt'",
+            (named with { Written = [], Own = [new AgentOwnPath("c.txt", null, one)] }).DifferenceFrom(named));
+
+        var rows = named with { Registries = ["r.md", "s.md"], OwnRegistries = [new AgentOwnRegistry("r.md", one, "after"), new AgentOwnRegistry("s.md", two, "after")] };
+
+        Assert.Null((rows with { OwnRegistries = [rows.OwnRegistries[1] with { }, rows.OwnRegistries[0] with { }] }).DifferenceFrom(rows));
+        Assert.Equal("its rows make another change of 'r.md'", (rows with { OwnRegistries = [rows.OwnRegistries[0] with { After = "other" }, rows.OwnRegistries[1]] }).DifferenceFrom(rows));
+        Assert.Equal("its rows make another change of 's.md'", (rows with { OwnRegistries = [rows.OwnRegistries[0], rows.OwnRegistries[1] with { Before = one }] }).DifferenceFrom(rows));
+        Assert.Equal("registries adds 's.md'", rows.DifferenceFrom(rows with { Registries = ["r.md"], OwnRegistries = [rows.OwnRegistries[0]] }));
+        Assert.Equal("its rows make another change of 's.md'", rows.DifferenceFrom(rows with { OwnRegistries = [rows.OwnRegistries[0]] }));
+        Assert.Equal("its rows make another change of 's.md'", (rows with { OwnRegistries = [rows.OwnRegistries[0]] }).DifferenceFrom(rows));
+    }
+
     /// <summary>An agent with one change of its own to fold, <c>b.txt</c>.</summary>
     private static async Task<(OrchestrationKit Kit, string Worktree)> AFoldToMakeAsync(TempDirectory temp)
     {

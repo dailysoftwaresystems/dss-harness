@@ -7,7 +7,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// and <c>/* */</c>) kept apart; string and character literals - with their prefixes, raw strings (C++'s, and C's as
 /// GCC's GNU dialects, its default, read them), and a C++ user-defined literal's suffix - as one token each, never read
 /// as code, each string's value said where it is written
-/// and how its escapes read (<see cref="ScanLiteral"/>); a preprocessor line, its continuations and comments with it, as
+/// and how its escapes read (<see cref="ScanLiteral"/>), and in C++, which joins one to a text, a path's separator's as a
+/// character too; a preprocessor line, its continuations and comments with it, as
 /// one directive, marked where it opens, continues or ends a conditional; numbers with their separators; <c>::</c>,
 /// <c>-&gt;</c> and <c>...</c> whole and every other punctuator alone, so <c>&gt;&gt;</c> closes two lists of type
 /// arguments.
@@ -74,6 +75,22 @@ internal static class CFamilyLexer
         }
 
         return (text.Slice(name, at), at);
+    }
+
+    /// <summary>Whether <paramref name="literal"/>, a literal of <paramref name="text"/>, is a character's and no string.</summary>
+    /// <param name="text">The file's text.</param>
+    /// <param name="literal">A token that is a string or a character literal.</param>
+    public static bool IsCharacter(CodeText text, ScanToken literal)
+    {
+        var quote = literal.Start;
+
+        // Past its prefix.
+        while (text[quote] is not ('"' or '\''))
+        {
+            quote++;
+        }
+
+        return text[quote] == '\'';
     }
 
     private static Dictionary<string, ScanBranch> Branches { get; } = new(StringComparer.Ordinal)
@@ -300,7 +317,8 @@ internal static class CFamilyLexer
         /// <summary>
         /// A literal whose quote is at <paramref name="quote"/>, its prefix from <paramref name="start"/>: a string's value
         /// what its quotes hold, its escapes read as its prefix says - a character literal, <c>'a'</c> or <c>'RIFF'</c>,
-        /// is a number and no string - and a closed one's user-defined suffix (<c>"abc"s</c>) the token's.
+        /// is a number and no string, and in C++ a path's separator's value alone is kept, which a text is joined to
+        /// (<see cref="IsCharacter"/>) - and a closed one's user-defined suffix (<c>"abc"s</c>) the token's.
         /// </summary>
         private long Literal(long start, long quote, long end)
         {
@@ -310,6 +328,10 @@ internal static class CFamilyLexer
             {
                 var escapes = WidePrefixes.Contains(text.Slice(start, quote)) ? ScanEscapes.CWide : ScanEscapes.C;
                 KeepLiteral(start, new ScanLiteral([Part(quote + 1, closed ? at - 1 : at)], escapes) { LeftOpen = !closed });
+            }
+            else if (cpp && closed && at - quote <= 4 && text.Slice(quote + 1, at - 1) is "/" or "\\\\")
+            {
+                KeepLiteral(start, new ScanLiteral([Part(quote + 1, at - 1)], ScanEscapes.C));
             }
 
             at = closed ? Suffix(at, end) : at;

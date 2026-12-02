@@ -10,8 +10,10 @@ namespace DssHarness.Core.Codebase.Languages;
 /// each a directory beside the file under which a bare import of Python is looked for: setuptools' <c>package-dir</c> root and
 /// <c>packages.find</c>'s <c>where</c>, Poetry's <c>packages</c>' <c>from</c>, the directory of each of Hatch's wheel
 /// <c>packages</c>, PDM's <c>package-dir</c>, and pytest's <c>pythonpath</c> - each read as its tool reads it, a string of pytest's
-/// paths split into its words and a setup.cfg's <c>where</c> its first entry. A value written as anything but a string - or, in a
-/// setup.cfg, one an interpolation computes - names none.
+/// paths split into its words and a setup.cfg's <c>where</c> its first entry. What the project is built and tested with are its
+/// imports (<see cref="ProjectFiles"/>) - what the tools look for, and what the file says its build reads - and what it says it is
+/// packed with besides its packages is what it takes in (<see cref="PyprojectFiles"/>). A value written as anything but a string -
+/// or, in a setup.cfg, one an interpolation computes - names nothing.
 /// </summary>
 /// <remarks>
 /// TOML, and the INI form a setup.cfg is written in, are read a line at a time: a value over several lines - an array, an inline
@@ -48,7 +50,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     public string Language => "pyproject";
 
     /// <inheritdoc/>
-    public int Version => 1;
+    public int Version => 2;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = new([new("pyproject.toml"), new("setup.cfg")], []);
@@ -58,10 +60,12 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "Python projects (pyproject.toml and setup.cfg): a project node for each, named by its name, and the roots of the layout it names - setuptools' package-dir root and packages.find's where, a setup.cfg's first entry of it, Poetry's packages' from, the directory of each of Hatch's wheel packages, PDM's package-dir and pytest's pythonpath, a string of it split into its words as pytest splits it - each a directory beside the file under which Python's bare imports are looked for",
+        "Python projects (pyproject.toml and setup.cfg): a project node for each, named by its name, and the roots of the layout it names - setuptools' package-dir root and packages.find's where, a setup.cfg's first entry of it, Poetry's packages' from, the directory of each of Hatch's wheel packages, PDM's package-dir and pytest's pythonpath, a string of it split into its words as pytest splits it - each a directory beside the file under which Python's bare imports are looked for. What a project is built and tested with it imports: beside it setup.py, MANIFEST.in, requirements.txt, pylock.toml, noxfile.py, toxfile.py, the lock files and settings of Poetry, PDM, Hatch, Pixi and conda, and hatch_build.py and pdm_build.py; in its directory and each above it pytest's and tox's configuration, the lock files and settings of uv and pipenv, and .python-version; and what it names itself: the files setuptools takes its dynamic version and dependencies from (a setup.cfg's file:), and the build scripts of Poetry, Hatch and PDM. What it says it is packed with besides its packages it takes in: setuptools' package-data, below any directory of the package's name, and data-files, Poetry's include, Hatch's include, artifacts, only-include and force-include - the last where it puts each file - Flit's external-data and its sdist's include, and PDM's includes, source-includes and wheel-data",
         [
-            ("other-keys", "dependencies, optional dependencies, the build backend, scripts and entry points, and every tool's configuration but the roots: not read - no key of the file is a node and no value a literal, so the sites operation searches the file by its text"),
-            ("computed-roots", "a root a value computes - a setup.cfg's interpolation, a setup.py's code - and a directory package-dir maps one package to: no root"),
+            ("other-keys", "dependencies, optional dependencies, the build backend, scripts and entry points, and every tool's configuration but the roots, the build's files and what the project is packed with: not read - no key of the file is a node and no value a literal, so the sites operation searches the file by its text"),
+            ("computed-roots", "a root a value computes - a setup.cfg's interpolation, a setup.py's code - and a directory package-dir maps one package to, which is no root and not where its package-data is looked for"),
+            ("packed-files", "what include-package-data and MANIFEST.in, or a setup.py's code, pack, and what any tool's exclude leaves out"),
+            ("other-configurations", "a requirements file of another name than requirements.txt, unless the project's dynamic dependencies name it, and those one takes in with -r; a build backend of the project's own (backend-path); what pytest's options name, such as a plugin, another configuration or a Django settings module; a configuration under any other name no tool looks for; and what only checks, formats or measures code, such as Ruff's, mypy's and coverage.py's configurations"),
             new CodeGraphLimit("unclosed-values", "a value whose bracket or string never closes: the rest of the file is read as that value - a one-line string's, the rest of its line - and the line it begins on is marked dynamic") { Signs = [Unclosed] },
         ]);
 
@@ -75,6 +79,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
         var dynamic = new List<ExtractDynamic>();
         var entries = cfg ? Ini(lines) : Toml(lines, dynamic);
         var roots = new List<string>();
+        var files = new ProjectFiles(input.Path, lines.Count);
         (string Value, int Line)? name = null;
 
         foreach (var entry in entries)
@@ -85,25 +90,42 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
                 continue;
             }
 
-            foreach (var root in cfg ? IniRoots(entry.Path, entry.Value) : TomlRoot(entry))
+            // Cleaned, "/ /" is a blank, which names nothing.
+            foreach (var root in (cfg ? IniRoots(entry.Path, entry.Value) : TomlRoot(entry)).Where(root => !string.IsNullOrWhiteSpace(root)))
             {
-                roots.Add(root);
+                roots.Add(ExtractText.Whole(root));
+            }
+
+            if (entry.Option is { } option)
+            {
+                PyprojectFiles.OfIni(entry.Path[0], option, entry.Value, entry.Line, files);
+            }
+            else
+            {
+                PyprojectFiles.OfToml(entry.Path, entry.Value, entry.Line, files);
             }
         }
+
+        files.Find(PyprojectFiles.Beside, PyprojectFiles.Above);
 
         var id = $"{Language}:{input.Path}";
         var fileName = CodeGraphIds.FileName(input.Path);
         var header = name is { } named && named.Line <= lines.Count ? ExtractText.Signature(ExtractText.Flat(lines[named.Line - 1])) : fileName;
 
-        return new FileExtract([new ExtractNode(id, CodeNodeKinds.Project, name is { Value.Length: > 0 } project ? project.Value : fileName, input.Path, 1, Math.Max(lines.Count, 1), header.Length > 0 ? header : fileName)])
+        return new FileExtract([new ExtractNode(id, CodeNodeKinds.Project, ProjectFiles.Name(name?.Value) ?? fileName, input.Path, 1, Math.Max(lines.Count, 1), header.Length > 0 ? header : fileName)])
         {
             LayoutRoots = roots.Count > 0 ? [.. roots.Distinct(StringComparer.Ordinal)] : null,
+            Imports = files.Imports,
             Dynamic = dynamic,
+            Items = files.Items,
         };
     }
 
-    /// <summary>One string a file sets: the keys it stands under, its value, the line it is written on, and whether it is an element of an array.</summary>
-    private sealed record Entry(IReadOnlyList<string> Path, string Value, int Line, bool Element = false);
+    /// <summary>
+    /// One string a file sets: the keys it stands under, its value, the line it is written on, whether it is an element of
+    /// an array, and - of a setup.cfg's - its option's name as written, which names a package where the option is one's.
+    /// </summary>
+    private sealed record Entry(IReadOnlyList<string> Path, string Value, int Line, bool Element = false, string? Option = null);
 
     /// <summary>Whether <paramref name="path"/> is <paramref name="keys"/>.</summary>
     private static bool Is(IReadOnlyList<string> path, string[] keys) => path.SequenceEqual(keys, StringComparer.Ordinal);
@@ -238,13 +260,13 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
 
     /// <summary>
     /// Each string a TOML file sets, by the keys it stands under - its table's, then its own, then an inline table's; an array's
-    /// elements each under the array's keys - in the order the file writes them. A value whose bracket or string never closes is
-    /// marked on <paramref name="dynamic"/>.
+    /// elements each under the array's keys - in the order the file writes them: none under more keys than any value that is
+    /// read is (<see cref="Under"/>). A value whose bracket or string never closes is marked on <paramref name="dynamic"/>.
     /// </summary>
     private static List<Entry> Toml(IReadOnlyList<string> lines, List<ExtractDynamic> dynamic)
     {
         var entries = new List<Entry>();
-        IReadOnlyList<string> table = [];
+        IReadOnlyList<string>? table = [];
 
         for (var line = 0; line < lines.Count;)
         {
@@ -261,7 +283,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             {
                 // [table] and [[array of tables]]: the keys every key after it stands under.
                 var array = at + 1 < text.Length && text[at + 1] == '[';
-                table = Key(text, at + (array ? 2 : 1), ']', out _) ?? [];
+                table = Under([], Key(text, at + (array ? 2 : 1), ']', out _) ?? []);
                 line++;
                 continue;
             }
@@ -272,11 +294,19 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
                 continue;
             }
 
-            line = Value(lines, line, equal + 1, [.. table, .. key], entries, dynamic);
+            line = Value(lines, line, equal + 1, Under(table, key), entries, dynamic);
         }
 
         return entries;
     }
+
+    /// <summary>
+    /// The keys <paramref name="key"/>, written under <paramref name="path"/>, is in all; <see langword="null"/> where they are
+    /// more than any value that is read stands under (<see cref="PyprojectFiles.MostKeys"/>), so nothing under them is either,
+    /// and they are never copied into each key below them.
+    /// </summary>
+    private static IReadOnlyList<string>? Under(IReadOnlyList<string>? path, IReadOnlyList<string> key)
+        => path is not null && path.Count + key.Count <= PyprojectFiles.MostKeys ? [.. path, .. key] : null;
 
     /// <summary>
     /// The keys written from <paramref name="at"/> in <paramref name="text"/> to <paramref name="end"/> - bare, or quoted as a basic or
@@ -338,10 +368,10 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
         return null;
     }
 
-    /// <summary>One array or inline table a TOML value is inside: the keys of what it holds, whether it is a table, and - for a table - the key of the value being read and whether a key is awaited.</summary>
-    private sealed class Nest(IReadOnlyList<string> path, bool table)
+    /// <summary>One array or inline table a TOML value is inside: the keys of what it holds (<see cref="Under"/>), whether it is a table, and - for a table - the key of the value being read and whether a key is awaited.</summary>
+    private sealed class Nest(IReadOnlyList<string>? path, bool table)
     {
-        public IReadOnlyList<string> Path { get; } = path;
+        public IReadOnlyList<string>? Path { get; } = path;
 
         public bool Table { get; } = table;
 
@@ -351,11 +381,20 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     }
 
     /// <summary>
-    /// Reads the value that begins at <paramref name="at"/> on <paramref name="line"/>, set under <paramref name="path"/>: each string it
-    /// holds added to <paramref name="entries"/>, its arrays and inline tables on a stack of their own; answers the line after the value.
+    /// Reads the value that begins at <paramref name="at"/> on <paramref name="line"/>, set under <paramref name="path"/>
+    /// (<see cref="Under"/>): each string it holds added to <paramref name="entries"/> where it has keys that may be read, its arrays
+    /// and inline tables on a stack of their own; answers the line after the value.
     /// </summary>
-    private static int Value(IReadOnlyList<string> lines, int line, int at, IReadOnlyList<string> path, List<Entry> entries, List<ExtractDynamic> dynamic)
+    private static int Value(IReadOnlyList<string> lines, int line, int at, IReadOnlyList<string>? path, List<Entry> entries, List<ExtractDynamic> dynamic)
     {
+        void Add(IReadOnlyList<string>? keys, string value, int written, bool element)
+        {
+            if (keys is not null)
+            {
+                entries.Add(new Entry(keys, value, written, element));
+            }
+        }
+
         var nests = new Stack<Nest>();
         var begins = line;
 
@@ -401,7 +440,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
                 continue;
             }
 
-            IReadOnlyList<string> here = top is null ? path : top.Table ? [.. top.Path, .. top.Key] : top.Path;
+            var here = top is null ? path : top.Table ? Under(top.Path, top.Key) : top.Path;
             var done = false;
 
             switch (c)
@@ -443,11 +482,11 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
 
                         if (written is null)
                         {
-                            dynamic.Add(new ExtractDynamic(begins + 1, "a string that never closes: the rest of the file is read as it", Unclosed));
+                            dynamic.Add(new ExtractDynamic(begins + 1, "a string that never closes: the rest of the file is read as it", Unclosed) { Unread = true });
                             return lines.Count;
                         }
 
-                        entries.Add(new Entry(here, written, line + 1, top is { Table: false }));
+                        Add(here, written, line + 1, top is { Table: false });
                         (line, at) = (closes, past);
                         done = nests.Count == 0;
                         break;
@@ -455,13 +494,13 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
 
                     if (Quoted(text, at, out var closed) is { } value)
                     {
-                        entries.Add(new Entry(here, value, line + 1, top is { Table: false }));
+                        Add(here, value, line + 1, top is { Table: false });
                         at = closed;
                     }
                     else
                     {
                         // A one-line string that never closes on its line, which TOML refuses: the rest of its line read as it.
-                        dynamic.Add(new ExtractDynamic(line + 1, "a string that never closes on its line: the rest of the line is read as it", Unclosed));
+                        dynamic.Add(new ExtractDynamic(line + 1, "a string that never closes on its line: the rest of the line is read as it", Unclosed) { Unread = true });
                         at = text.Length;
                     }
 
@@ -487,7 +526,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
 
         if (nests.Count > 0)
         {
-            dynamic.Add(new ExtractDynamic(begins + 1, "a bracket that never closes: the rest of the file is read as its value", Unclosed));
+            dynamic.Add(new ExtractDynamic(begins + 1, "a bracket that never closes: the rest of the file is read as its value", Unclosed) { Unread = true });
         }
 
         return lines.Count;
@@ -674,7 +713,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
         {
             if (option is not null)
             {
-                entries.Add(new Entry([section, option], value.ToString(), at));
+                entries.Add(new Entry([section, option.ToLowerInvariant().Replace('-', '_')], value.ToString(), at, Option: option));
             }
 
             option = null;
@@ -715,7 +754,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
                 continue;
             }
 
-            option = trimmed[..separator].Trim().ToLowerInvariant().Replace('-', '_');
+            option = trimmed[..separator].Trim();
             value.Append(trimmed[(separator + 1)..].Trim());
             at = line + 1;
         }

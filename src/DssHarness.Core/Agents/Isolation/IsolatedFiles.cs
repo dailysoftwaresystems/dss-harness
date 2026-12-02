@@ -53,6 +53,9 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
     public void DeleteFile(string path) => whole.DeleteFile(path);
 
     /// <inheritdoc/>
+    public string TemporaryDirectory => whole.TemporaryDirectory;
+
+    /// <inheritdoc/>
     /// <remarks>Copied from the file opened (<see cref="OpenRead"/>), which is told before a byte of it is copied.</remarks>
     public string CopyToTemporaryFile(string path)
     {
@@ -110,6 +113,22 @@ public sealed class IsolatedFiles(IFileSystem whole, Func<string, string?>? dosD
             return false;
         }
     }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Read of the link the walk holds, by its handle in the directory it is in (<see cref="HeldDirectory.LinkOf"/>), never of the
+    /// path again: a link in a hidden place, or beyond one, says nothing, as the walk reaches nothing there.
+    /// </remarks>
+    public string? SymbolicLinkTarget(string path)
+        => Asked(path, itself: true, whole.SymbolicLinkTarget, reach =>
+        {
+            if (reach.Kind != PathKind.Link || reach.Parent is not { } parent || reach.Name is not { } name)
+            {
+                return null;
+            }
+
+            return LinkPaths.StoredTarget(parent.LinkOf(name));
+        });
 
     /// <inheritdoc/>
     public long DirectorySize(string path)

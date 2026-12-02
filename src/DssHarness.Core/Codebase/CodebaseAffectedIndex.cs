@@ -1,0 +1,691 @@
+using System.Collections.Concurrent;
+using DssHarness.Core.Walks;
+
+namespace DssHarness.Core.Codebase;
+
+/// <summary>
+/// What the walk of what changes affect (<see cref="CodebaseAffected"/>) asks of a view besides its edges: which tests a
+/// type runs and which types run a test, what is declared in what, the projects and the tests of a folder, what code the
+/// graph does not link may find, and where code finds declarations as it runs. Each is made once a view, the first time it
+/// is asked for, in one pass over the view's nodes and extracts, and knows no language: it reads the marks each
+/// implementation makes (<see cref="ExtractNode"/>) and nothing else of them.
+/// </summary>
+internal sealed class CodebaseAffectedIndex
+{
+    /// <summary>What a type is built on.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Bases = GraphRelations.Edges(GraphRelations.Bases);
+
+    /// <summary>What is built on a type and given its members: what inherits it or mixes it in.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Derived = GraphRelations.Edges(GraphRelations.Derived);
+
+    /// <summary>What is built on a type at all.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Built = [.. Derived, (GraphSide.In, CodeEdgeKinds.Implements)];
+
+    /// <summary>What gives a type the members of another: what it inherits and what it mixes in.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Given = [(GraphSide.Out, CodeEdgeKinds.Inherits), (GraphSide.Out, CodeEdgeKinds.MixesIn)];
+
+    /// <summary>What a declaration declares itself.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Held = [(GraphSide.Out, CodeEdgeKinds.Contains)];
+
+    /// <summary>What takes a file in.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Takers = [(GraphSide.In, CodeEdgeKinds.Includes)];
+
+    /// <summary>What a member overrides.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Overridden = GraphRelations.Edges(GraphRelations.Overrides);
+
+    /// <summary>What makes or names a declaration, or is built on it.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Naming =
+    [
+        .. GraphRelations.Edges(GraphRelations.Tests),
+        .. GraphRelations.Edges(GraphRelations.Callers),
+        .. GraphRelations.Edges(GraphRelations.Users),
+        .. GraphRelations.Edges(GraphRelations.References),
+        .. Built,
+    ];
+
+    private readonly CodebaseGraphQueries _queries;
+    private readonly ConcurrentDictionary<string, bool> _code = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, IReadOnlyList<string>> _above = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Folders> _byLanguage = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ExtractDynamic[]> _unread = new(StringComparer.Ordinal);
+    private readonly Lazy<Dictionary<string, List<string>>> _projects;
+    private readonly Lazy<Tests> _tests;
+    private readonly Lazy<HashSet<string>> _withTests;
+    private readonly Lazy<Folders> _tested;
+    private readonly Lazy<HashSet<string>> _handedOn;
+    private readonly Lazy<HashSet<string>> _marked;
+    private readonly Lazy<Reflection> _reflection;
+    private readonly Lazy<ILookup<string, string>> _generated;
+    private readonly Lazy<GeneratedReads> _generatedReads;
+
+    /// <summary>The types that run the tests of a type, and those of them that are test types.</summary>
+    private readonly (Narrowed All, Narrowed TestTypes) _runners;
+
+    /// <summary>The types whose tests a type runs: those that declare one any type runs, and, where it is a test type, those that declare any.</summary>
+    private readonly (Narrowed All, Narrowed TestTypes) _declaring;
+
+    /// <summary>The members one overrides that are a test, or are run with what holds them, those between passed over.</summary>
+    private readonly Narrowed _marking;
+
+    /// <summary>The index of <paramref name="queries"/>' view.</summary>
+    /// <param name="queries">The view.</param>
+    public CodebaseAffectedIndex(CodebaseGraphQueries queries)
+    {
+        ArgumentNullException.ThrowIfNull(queries);
+
+        _queries = queries;
+        _projects = new(ProjectsByFolder);
+        _tests = new(TestsDeclared);
+        _runners = (new Narrowed(BuiltOn, type => !RunsNone(type)), new Narrowed(BuiltOn, type => !RunsNone(type) && IsTestType(type)));
+        _declaring = (new Narrowed(GivenBy, type => _tests.Value.Of[type].Any(test => !test.ByType)), new Narrowed(GivenBy, type => _tests.Value.Of.Contains(type)));
+        _marking = new Narrowed(OverriddenBy, member => MarkOf(member) is not null);
+        _withTests = new(WithTests);
+        _tested = new(() => new Folders(_withTests.Value));
+        _handedOn = new(HandedOn);
+        _marked = new(Marked);
+        _reflection = new(() => new Reflection(_queries));
+        _generated = new(NamesInGenerated);
+        _generatedReads = new(() => new GeneratedReads(_queries));
+    }
+
+    // ---- What a file is ----
+
+    /// <summary>
+    /// Whether the file at <paramref name="path"/> is code: one of a language a project builds
+    /// (<see cref="ICodeGraphExtractor.BuiltBy"/>), whatever is in it - a module that only hands on what others export, a
+    /// header that only includes others - or one that declares something code may call or make, and not data alone.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    public bool IsCode(string path)
+        => _code.GetOrAdd(path, of => ReadersOf(of).Any(reader => reader.BuiltBy is not null)
+            || _queries.InFile(of).SelectMany(_queries.PartsOf).Any(part => part.Path == of
+                && part.Node.Kind is CodeNodeKinds.Type or CodeNodeKinds.Member
+                && !CodeSubKinds.IsData(part.Node.SubKind)));
+
+    /// <summary>Whether what the file at <paramref name="path"/> imports is its importers' too: it exports what it imports, or shares it.</summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    public bool HandsOn(string path)
+        => (_queries.ExtractOf(path)?.Imports ?? []).Any(import => import.Export || import.Reexports || import.Shares);
+
+    /// <summary>
+    /// What was not read of the file at <paramref name="path"/> (<see cref="ExtractDynamic.Unread"/>) on its lines from
+    /// <paramref name="start"/> to <paramref name="end"/>, in order: found by its place among the file's, so
+    /// asking it of each of a file's declarations costs what their spans hold, and not what the file does each time.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    /// <param name="start">The first line, from 1.</param>
+    /// <param name="end">The last line, inclusive, no earlier than <paramref name="start"/>.</param>
+    public IReadOnlyList<ExtractDynamic> Unread(string path, int start = 1, int end = int.MaxValue)
+    {
+        var marks = _unread.GetOrAdd(path, of => [.. (_queries.ExtractOf(of)?.Dynamic ?? []).Where(mark => mark.Unread).OrderBy(mark => mark.Line)]);
+        var from = Bisect.First(marks.Length, at => marks[at].Line >= start);
+
+        return new ArraySegment<ExtractDynamic>(marks, from, Bisect.First(marks.Length, at => marks[at].Line > end) - from);
+    }
+
+    /// <summary>The name of the implementation that made the node <paramref name="id"/>, which its id begins with.</summary>
+    /// <param name="id">A declaration's id.</param>
+    public static string LanguageOf(string id) => id[..Math.Max(id.IndexOf(':', StringComparison.Ordinal), 0)];
+
+    // ---- Projects and folders ----
+
+    /// <summary>
+    /// The projects the file at <paramref name="path"/> is built with, by id: of each kind of project that builds files of
+    /// its language (<see cref="ICodeGraphExtractor.BuiltBy"/>) the nearest above it, and each project that takes it in,
+    /// wherever it stands. None where the graph reads none.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
+    public IReadOnlyList<string> ProjectsOf(string path)
+    {
+        var readers = ReadersOf(path);
+        var any = readers.Count == 0 || readers.Any(reader => reader.BuiltBy is null);
+
+        return
+        [
+            .. _above.GetOrAdd(CodeGraphIds.DirectoryOf(path), Above)
+                .Where(id => any || readers.Any(reader => reader.BuiltBy!.Contains(LanguageOf(id), StringComparer.Ordinal)))
+                .Concat(Takes(path))
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal),
+        ];
+    }
+
+    /// <summary>Whether the project <paramref name="id"/> names only names others, and builds nothing itself.</summary>
+    /// <param name="id">A project's id, the view's.</param>
+    public bool IsSolution(string id) => _queries.PartsOf(id).Any(part => part.Node.SubKind == CodeSubKinds.Solution);
+
+    /// <summary>The folder of each file that declares the project <paramref name="id"/> names; the tree's root is empty.</summary>
+    /// <param name="id">A project's id, the view's.</param>
+    public IEnumerable<string> FoldersOf(string id)
+        => _queries.PartsOf(id).Select(part => CodeGraphIds.DirectoryOf(part.Path)).Distinct(StringComparer.Ordinal);
+
+    /// <summary>Whether the file at <paramref name="path"/> declares a test in no type, or a type that runs one.</summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    public bool HasTests(string path) => _withTests.Value.Contains(path);
+
+    /// <summary>The files with tests directly in <paramref name="folder"/>, and the folders directly in it that hold some at any depth.</summary>
+    /// <param name="folder">A folder, relative to the tree with forward separators; empty for its root.</param>
+    public (IReadOnlyCollection<string> Files, IReadOnlyCollection<string> Folders) TestsUnder(string folder) => _tested.Value.In(folder);
+
+    /// <summary>The files of <paramref name="language"/> directly in <paramref name="folder"/>, and the folders directly in it that hold some at any depth.</summary>
+    /// <param name="language">An implementation's name.</param>
+    /// <param name="folder">A folder, relative to the tree with forward separators; empty for its root.</param>
+    public (IReadOnlyCollection<string> Files, IReadOnlyCollection<string> Folders) FilesUnder(string language, string folder)
+        => _byLanguage.GetOrAdd(language, of => new Folders(_queries.Files.Where(file => file.Value.Language == of).Select(file => file.Key))).In(folder);
+
+    /// <summary>The implementation that read the file at <paramref name="path"/>; of one the view does not hold, or holds unread, each that may read its name.</summary>
+    private IReadOnlyList<ICodeGraphExtractor> ReadersOf(string path)
+        => _queries.Files.GetValueOrDefault(path)?.Language is { } language
+            ? [.. CodeGraphExtractors.OfThisBuild.All.Where(extractor => extractor.Language == language)]
+            : [.. CodeGraphExtractors.OfThisBuild.ClaimantsOf(path).Select(claimed => claimed.Extractor)];
+
+    private IEnumerable<string> Takes(string path)
+        => _queries.Steps(CodeGraphIds.FileId(path), Takers).Select(step => step.To).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Project);
+
+    /// <summary>Of each kind of project, the nearest in <paramref name="folder"/> or above it: every one of that kind in the nearest folder that holds any.</summary>
+    private IReadOnlyList<string> Above(string folder)
+    {
+        var kinds = new HashSet<string>(StringComparer.Ordinal);
+        var above = new List<string>();
+
+        for (var at = folder; ; at = CodeGraphIds.DirectoryOf(at))
+        {
+            // Every project of a kind there, and none of that kind further up.
+            var found = (_projects.Value.GetValueOrDefault(at) ?? []).Where(id => !kinds.Contains(LanguageOf(id))).ToList();
+            above.AddRange(found);
+            kinds.UnionWith(found.Select(LanguageOf));
+
+            if (at.Length == 0)
+            {
+                return above;
+            }
+        }
+    }
+
+    /// <summary>Each project that builds something, rather than only naming others, by the folder of each file that declares it.</summary>
+    private Dictionary<string, List<string>> ProjectsByFolder()
+        => _queries.Nodes
+            .Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Project && !IsSolution(id))
+            .SelectMany(id => FoldersOf(id).Select(folder => (Folder: folder, Id: id)))
+            .GroupBy(project => project.Folder, StringComparer.Ordinal)
+            .ToDictionary(folder => folder.Key, folder => folder.Select(project => project.Id).Order(StringComparer.Ordinal).ToList(), StringComparer.Ordinal);
+
+    // ---- What is declared in what ----
+
+    /// <summary>
+    /// The type or the member - a group of tests, a function - that <paramref name="node"/> is declared in, by id: what its
+    /// file nests it in, else the type whose scope it is declared in from outside, as a C++ method's definition is. Null
+    /// where it is declared in neither.
+    /// </summary>
+    /// <param name="node">A declaration, as a file's extract holds it.</param>
+    public string? Holder(ExtractNode node)
+    {
+        if (node.Parent?.Whole() is { } parent)
+        {
+            return _queries.KindOfNode(parent) is CodeNodeKinds.Type or CodeNodeKinds.Member ? parent : null;
+        }
+
+        if (node is not { Kind: CodeNodeKinds.Member, Scope: { } scope })
+        {
+            return null;
+        }
+
+        var language = LanguageOf(node.Id.Whole());
+
+        return _queries.QualifiedAs(scope.Whole()).FirstOrDefault(id => _queries.KindOfNode(id) == CodeNodeKinds.Type && LanguageOf(id) == language);
+    }
+
+    /// <summary>What the declaration <paramref name="id"/> names declares itself, by id.</summary>
+    /// <param name="id">A declaration's id, the view's.</param>
+    public IEnumerable<string> HeldBy(string id) => _queries.StepsBySet(id, Held).Select(step => step.To);
+
+    /// <summary>
+    /// What <paramref name="changes"/> may have changed, by id, each once: the declaration one names, or its file and all
+    /// that declares a part of, with everything declared in those - but a namespace, which holds what other files declare.
+    /// </summary>
+    /// <param name="changes">Changes, of what the view holds or not.</param>
+    public IEnumerable<string> ChangedBy(IEnumerable<GraphAffecting> changes)
+    {
+        return Walk.Visit(
+            Own(changes.SelectMany(change => change.Id is { } id ? [id] : _queries.InFile(change.Path))),
+            changed => changed,
+            changed => Own(HeldBy(changed)),
+            comparer: StringComparer.Ordinal);
+
+        IEnumerable<string> Own(IEnumerable<string> ids) => ids.Where(id => _queries.KindOfNode(id) != CodeNodeKinds.Namespace);
+    }
+
+    // ---- The tests ----
+
+    /// <summary>Whether a runner runs no test of the type <paramref name="type"/> names itself.</summary>
+    /// <param name="type">A type's id, the view's.</param>
+    public bool RunsNone(string type) => _queries.PartsOf(type).Any(part => part.Node.RunsNone);
+
+    /// <summary>Whether no value is made of the type <paramref name="type"/> names itself.</summary>
+    private bool IsUnmade(string type) => _queries.PartsOf(type).Any(part => part.Node.Unmade);
+
+    /// <summary>Whether the type <paramref name="type"/> names is a test type: its file marks it one, or the types it is built on make it one.</summary>
+    /// <param name="type">A type's id, the view's.</param>
+    public bool IsTestType(string type) => _queries.IsTestByType(type) || _queries.PartsOf(type).Any(part => part.Node.Test);
+
+    /// <summary>Whether the type <paramref name="type"/> names runs a test: one it declares, or one a type it is built on does.</summary>
+    /// <param name="type">A type's id, the view's.</param>
+    public bool RunsTests(string type) => !RunsNone(type) && (IsTestType(type) ? _declaring.TestTypes : _declaring.All).Reaches(type);
+
+    /// <summary>The tests the type <paramref name="type"/> names runs, by id: each it declares, and each a type it is built on does, that is run in it.</summary>
+    /// <param name="type">A type's id, the view's.</param>
+    public IEnumerable<string> TestsOf(string type)
+    {
+        if (RunsNone(type))
+        {
+            return [];
+        }
+
+        var all = IsTestType(type);
+
+        return (all ? _declaring.TestTypes : _declaring.All).From(type)
+            .SelectMany(holder => _tests.Value.Of[holder])
+            .Where(test => all || !test.ByType)
+            .Select(test => test.Id);
+    }
+
+    /// <summary>
+    /// The types that run a test that the type <paramref name="type"/> names declares, or declares again, by id: that one
+    /// and each given its members, but for those a runner runs none of, and, where only a test type runs it, for those
+    /// that are none.
+    /// </summary>
+    /// <param name="type">A type's id, the view's.</param>
+    /// <param name="listed">What a runner lists the test by.</param>
+    public IEnumerable<string> RunnersOf(string type, ExtractTest listed)
+    {
+        ArgumentNullException.ThrowIfNull(listed);
+        return (listed.ByType ? _runners.TestTypes : _runners.All).From(type);
+    }
+
+    /// <summary>
+    /// Each member the one <paramref name="id"/> names overrides, however many are between, that its own marks say is a
+    /// test or is run with what holds it - as a test framework reads them of an override that has none of its own - with
+    /// the declaration that says so.
+    /// </summary>
+    /// <param name="id">A member's id, the view's.</param>
+    public IEnumerable<(string Id, ExtractNode Node)> MarkedAbove(string id)
+        => OverriddenBy(id).SelectMany(_marking.From).Distinct(StringComparer.Ordinal).Select(marked => (marked, MarkOf(marked)!));
+
+    /// <summary>The tests the file at <paramref name="path"/> declares in no type, by id.</summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    public IEnumerable<string> TestsIn(string path) => _tests.Value.InNone[path];
+
+    /// <summary>The type <paramref name="node"/>, a test, is a member of, by id; null where it is in a group, or in nothing.</summary>
+    private string? TypeOf(ExtractNode node) => Holder(node) is { } holder && _queries.KindOfNode(holder) == CodeNodeKinds.Type ? holder : null;
+
+    /// <summary>The declaration of the member <paramref name="member"/> names that says it is a test or is run with what holds it; null where none does.</summary>
+    private ExtractNode? MarkOf(string member) => _queries.PartsOf(member).Select(part => part.Node).FirstOrDefault(node => node.Listed is not null || node.WithHolder);
+
+    private IEnumerable<string> OverriddenBy(string member) => _queries.StepsBySet(member, Overridden).Select(step => step.To);
+
+    private IEnumerable<string> GivenBy(string type) => _queries.StepsBySet(type, Given).Select(step => step.To);
+
+    private IEnumerable<string> BuiltOn(string type) => _queries.StepsBySet(type, Derived).Select(step => step.To);
+
+    private Tests TestsDeclared()
+    {
+        var tests = _queries.Nodes
+            .Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Member)
+            .Order(StringComparer.Ordinal)
+            .Select(id => (Id: id, At: _queries.PartsOf(id).FirstOrDefault(part => part.Node.Listed is not null)))
+            .Where(test => test.At is not null)
+            .Select(test => (test.Id, test.At!.Path, Type: TypeOf(test.At.Node), test.At.Node.Listed!.ByType))
+            .ToList();
+
+        return new Tests(
+            tests.Where(test => test.Type is not null).ToLookup(test => test.Type!, test => (test.Id, test.ByType), StringComparer.Ordinal),
+            tests.Where(test => test.Type is null).ToLookup(test => test.Path, test => test.Id, StringComparer.Ordinal));
+    }
+
+    private HashSet<string> WithTests()
+        => _tests.Value.InNone.Select(tests => tests.Key)
+            .Concat(_queries.Nodes.Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Type && RunsTests(id)).SelectMany(_queries.PartsOf).Select(part => part.Path))
+            .ToHashSet(StringComparer.Ordinal);
+
+    // ---- What the graph does not link ----
+
+    /// <summary>
+    /// Whether code the graph does not link may call or make what the type <paramref name="type"/> names declares: it, or a
+    /// type it is built on, is marked found (<see cref="ExtractNode.Found"/>) or is built on something the tree does not
+    /// hold, whose own code may.
+    /// </summary>
+    /// <param name="type">A type's id, the view's.</param>
+    public bool IsHandedOn(string type) => _handedOn.Value.Contains(type);
+
+    /// <summary>
+    /// Why something the graph does not link may be what makes or calls the declaration <paramref name="id"/> names, as a
+    /// doubt says it: of a type that may be made, runs no tests and is no program's own, where nothing linked makes or
+    /// names it and it is handed on (<see cref="IsHandedOn"/>) or its language's code finds declarations as it runs - and,
+    /// where a mark of its own says what finds it, where nothing but tests does; of a member in no type, where such a mark
+    /// is on it and nothing but tests names it. Null for any other.
+    /// </summary>
+    /// <param name="id">A type's or a member's id, the view's.</param>
+    public string? Unlinked(string id)
+    {
+        var marked = _marked.Value.Contains(id);
+
+        if (_queries.KindOfNode(id) == CodeNodeKinds.Type
+            ? IsUnmade(id) || RunsTests(id) || IsTestType(id) || HeldBy(id).Any(held => _queries.PartsOf(held).Any(part => part.Node.Top)) || !(marked || IsHandedOn(id) || _reflection.Value.Languages.Contains(LanguageOf(id)))
+            : !marked || _queries.PartsOf(id).Any(part => part.Node.Test || part.Node.Listed is not null || Holder(part.Node) is not null))
+        {
+            return null;
+        }
+
+        var own = _queries.OneDeclaration(id).ToHashSet(StringComparer.Ordinal);
+        var test = IsTestCode(id);
+        var tested = false;
+
+        foreach (var step in own.Concat(own.SelectMany(HeldBy).Where(held => _queries.KindOfNode(held) == CodeNodeKinds.Member)).SelectMany(of => _queries.StepsBySet(of, Naming)))
+        {
+            // An edge of candidates may be of another declaration of its name, which says nothing of this one.
+            if (step.Confidence == CodeConfidences.Candidates || Around(step.To).Any(own.Contains))
+            {
+                continue;
+            }
+
+            if (!marked || test || !IsTestCode(step.To))
+            {
+                return null;
+            }
+
+            tested = true;
+        }
+
+        return tested ? "nothing but tests makes or names it, and a mark on it says code that does not name it may find it"
+            : "nothing linked makes or names it, and code that does not name it may find it";
+    }
+
+    /// <summary>
+    /// What the marks on <paramref name="ids"/>, and what those are built on, say how other code may find, by id, each
+    /// once: each of them, what each member among them is declared in, and every type built on one of those.
+    /// </summary>
+    /// <param name="ids">Declarations, by id, of the view or not.</param>
+    public IEnumerable<string> FoundWith(IEnumerable<string> ids)
+        => AndBuilt(ids.SelectMany(id => _queries.PartsOf(id)
+            .Where(part => part.Node.Kind == CodeNodeKinds.Member)
+            .Select(part => Holder(part.Node))
+            .OfType<string>()
+            .Prepend(id)));
+
+    /// <summary>The code that finds declarations as it runs and holds <paramref name="name"/> in one of its strings, by id.</summary>
+    /// <param name="name">A declaration's simple name.</param>
+    public IEnumerable<string> FindingByName(string name) => _reflection.Value.Named[name];
+
+    /// <summary>Whether the code of the node <paramref name="id"/> names finds declarations as it runs.</summary>
+    /// <param name="id">A node's id, the view's.</param>
+    public bool Finds(string id) => _reflection.Value.Ids.Contains(id);
+
+    /// <summary>The generated files the view keeps out of its links whose code holds <paramref name="name"/>, by path.</summary>
+    /// <param name="name">A declaration's simple name.</param>
+    public IEnumerable<string> GeneratedHolding(string name) => _generated.Value[name];
+
+    /// <summary>
+    /// What the generated files the view keeps out of its links read the file at <paramref name="path"/> by, as the
+    /// files' join finds it (<see cref="CodeFileJoin"/>): the file, and each set of files it is in, by id.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators: one it holds, or held.</param>
+    public IEnumerable<string> ReadInGenerated(string path) => _generatedReads.Value.Of(path);
+
+    /// <summary>The generated files that read what <paramref name="id"/> names, by path; none where no such file does.</summary>
+    /// <param name="id">A file's id, or a set's.</param>
+    public IEnumerable<string> GeneratedReading(string id) => _generatedReads.Value.Reading(id);
+
+    /// <summary>The declaration <paramref name="id"/> names and each it is declared in, from it out.</summary>
+    private IEnumerable<string> Around(string id)
+        => Walk.Visit([id], at => at, at => _queries.PartsOf(at).Select(part => Holder(part.Node)).OfType<string>(), comparer: StringComparer.Ordinal);
+
+    /// <summary>Whether the node <paramref name="id"/> names is in a file that declares tests.</summary>
+    private bool IsTestCode(string id)
+        => CodeGraphIds.PathOf(id) is { } path ? _queries.TestFile(path) : _queries.PartsOf(id).Any(part => _queries.TestFile(part.Path));
+
+    /// <summary>The types and the members marked found, with the type each such member is declared in and every type built on one.</summary>
+    private HashSet<string> Marked() => FoundWith(_queries.Nodes.Where(id => _queries.PartsOf(id).Any(part => part.Node.Found))).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>Each of <paramref name="ids"/> and every type built on one, once.</summary>
+    private IEnumerable<string> AndBuilt(IEnumerable<string> ids)
+        => Walk.Visit(ids, id => id, id => _queries.StepsBySet(id, Built).Select(step => step.To), comparer: StringComparer.Ordinal);
+
+    private HashSet<string> HandedOn()
+    {
+        // The names each type writes of what it is built on: one that none of its linked bases has is of something outside.
+        var written = _queries.Files.Keys
+            .Where(path => !_queries.IsKeptOut(path))
+            .SelectMany(path => _queries.ExtractOf(path)?.References ?? [])
+            .Where(reference => !reference.Probe && reference.Kind is CodeEdgeKinds.Inherits or CodeEdgeKinds.Implements or CodeEdgeKinds.MixesIn)
+            .ToLookup(reference => reference.From.Whole(), reference => reference.Name, StringComparer.Ordinal);
+
+        var itself = _queries.Nodes.Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Type && (_queries.PartsOf(id).Any(part => part.Node.Found) || BuiltOutside(id)));
+
+        return AndBuilt(itself).ToHashSet(StringComparer.Ordinal);
+
+        bool BuiltOutside(string type)
+        {
+            var linked = _queries.StepsBySet(type, Bases).SelectMany(step => _queries.PartsOf(step.To)).Select(part => part.Node.Name).ToHashSet(StringComparer.Ordinal);
+            return written[type].Any(name => !linked.Contains(name));
+        }
+    }
+
+    private ILookup<string, string> NamesInGenerated()
+        => _queries.Files.Keys
+            .Where(_queries.IsKeptOut)
+            .Order(StringComparer.Ordinal)
+            .Select(path => (Path: path, Extract: _queries.ExtractOf(path)))
+            .SelectMany(file => (file.Extract?.Nodes ?? []).Select(node => node.Name)
+                .Concat((file.Extract?.References ?? []).Select(reference => reference.Name))
+                .Distinct(StringComparer.Ordinal)
+                .Select(name => (Name: name, file.Path)))
+            .ToLookup(named => named.Name, named => named.Path, StringComparer.Ordinal);
+
+    /// <summary>
+    /// What the generated files a view keeps out of its links read: their strings and the paths their code makes, joined
+    /// to the tree as those of the files it links are. Where the view keeps the join its link made
+    /// (<see cref="CodebaseGraphQueries.Join"/>), they are read against that, and the tree is not joined again; where it
+    /// does not, a view read back from the store, the tree is joined once for them.
+    /// </summary>
+    private sealed class GeneratedReads
+    {
+        private readonly CodeFileSets _sets;
+        private readonly IReadOnlyDictionary<string, CodeFileNames> _names;
+        private readonly ILookup<string, string> _readers;
+
+        public GeneratedReads(CodebaseGraphQueries queries)
+        {
+            List<string> kept = [.. queries.Files.Keys.Where(queries.IsKeptOut).Order(StringComparer.Ordinal)];
+            var joined = kept.Count == 0 ? null
+                : queries.Join is { } join ? new CodeFilesJoined([.. kept.Select(path => new CodeGraphFile(path, queries.Files[path].Language, Read(path))).SelectMany(join.ReadsOf)], join.Joined.Sets, join.Joined.Names)
+                : CodeFileJoin.Of([.. queries.Files.Select(file => new CodeGraphFile(file.Key, file.Value.Language, Read(file.Key)))]);
+
+            _sets = joined is null ? new CodeFileSets([]) : new CodeFileSets(joined.Sets.Values);
+            _names = joined?.Names ?? new Dictionary<string, CodeFileNames>(StringComparer.Ordinal);
+            _readers = (joined?.Edges ?? [])
+                .Where(edge => edge.Kind == CodeEdgeKinds.Reads)
+                .Select(edge => (edge.To, Path: CodeGraphIds.PathOf(edge.From)!))
+                .Distinct()
+                .ToLookup(read => read.To, read => read.Path, StringComparer.Ordinal);
+
+            // Of a generated file, what it reads, each the file's own; of any other, what its project takes in.
+            FileExtract? Read(string path)
+                => queries.ExtractOf(path) is not { } extract ? null
+                    : !queries.IsKeptOut(path) ? extract with { Literals = null, Paths = null }
+                    : new FileExtract([])
+                    {
+                        Literals = extract.Literals is null ? null : [.. extract.Literals.Select(literal => literal with { Places = [.. literal.Places.Select(place => place with { Node = null })] })],
+                        Paths = extract.Paths is null ? null : [.. extract.Paths.Select(made => made with { Node = null })],
+                    };
+        }
+
+        public IEnumerable<string> Of(string path)
+            => _sets.Holding(path, _names.GetValueOrDefault(path)).Prepend(CodeGraphIds.FileId(path)).Where(_readers.Contains);
+
+        public IEnumerable<string> Reading(string id) => _readers[id].Order(StringComparer.Ordinal);
+    }
+
+    /// <summary>The tests of a view.</summary>
+    /// <param name="Of">Those each type declares, each with whether only a test type runs it.</param>
+    /// <param name="InNone">Those each file declares in no type.</param>
+    private sealed record Tests(ILookup<string, (string Id, bool ByType)> Of, ILookup<string, string> InNone);
+
+    /// <summary>Files by the folder each is in, and folders by the one each is in, so what is below a folder is gone through once.</summary>
+    private sealed class Folders
+    {
+        private readonly Dictionary<string, (SortedSet<string> Files, SortedSet<string> Folders)> _held = new(StringComparer.Ordinal);
+
+        public Folders(IEnumerable<string> paths)
+        {
+            foreach (var path in paths)
+            {
+                var folder = CodeGraphIds.DirectoryOf(path);
+                Of(folder).Files.Add(path);
+
+                while (folder.Length > 0 && Of(CodeGraphIds.DirectoryOf(folder)).Folders.Add(folder))
+                {
+                    folder = CodeGraphIds.DirectoryOf(folder);
+                }
+            }
+        }
+
+        public (IReadOnlyCollection<string> Files, IReadOnlyCollection<string> Folders) In(string folder)
+            => _held.TryGetValue(folder, out var held) ? (held.Files, held.Folders) : (Array.Empty<string>(), Array.Empty<string>());
+
+        private (SortedSet<string> Files, SortedSet<string> Folders) Of(string folder)
+            => _held.TryGetValue(folder, out var held) ? held : _held[folder] = (new SortedSet<string>(StringComparer.Ordinal), new SortedSet<string>(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// The types <paramref name="keeps"/> takes of those reached from one by <paramref name="next"/>, itself among them.
+    /// Types that all lead to one another are one group, and a group that holds none kept and leads on one way alone is
+    /// passed over for the group it leads to, found once: so a chain of types none of which is kept, of any length, is gone
+    /// through once for all that ask, and what leads to none kept never again.
+    /// </summary>
+    /// <param name="next">The types one step from a type.</param>
+    /// <param name="keeps">Whether a type is one asked for.</param>
+    private sealed class Narrowed(Func<string, IEnumerable<string>> next, Func<string, bool> keeps)
+    {
+        private readonly Dictionary<string, Group?> _groups = new(StringComparer.Ordinal);
+        private readonly Lock _finding = new();
+
+        /// <summary>Whether a kept type is reached from <paramref name="type"/>.</summary>
+        public bool Reaches(string type) => GroupOf(type) is not null;
+
+        /// <summary>Each kept type reached from <paramref name="type"/>, once.</summary>
+        public IEnumerable<string> From(string type)
+            => GroupOf(type) is { } first
+                ? Walk.Visit<Group, Group>([first], group => group, group => group.Next).SelectMany(group => group.Kept)
+                : [];
+
+        /// <summary>The first group from <paramref name="type"/> on that holds a kept type or leads to such groups several ways; null where none does.</summary>
+        private Group? GroupOf(string type)
+        {
+            lock (_finding)
+            {
+                if (_groups.TryGetValue(type, out var known))
+                {
+                    return known;
+                }
+
+                // A group is found after every one it leads to, so where each of those leads is known already.
+                foreach (var alike in Components.Of([type], one => next(one).Where(to => !_groups.ContainsKey(to)), StringComparer.Ordinal))
+                {
+                    var members = alike.ToHashSet(StringComparer.Ordinal);
+                    var kept = alike.Where(keeps).Order(StringComparer.Ordinal).ToList();
+                    var leads = alike.SelectMany(next).Where(to => !members.Contains(to)).Select(to => _groups[to]).OfType<Group>().Distinct().ToList();
+                    var group = kept.Count > 0 || leads.Count > 1 ? new Group(kept, leads) : leads.FirstOrDefault();
+
+                    foreach (var member in alike)
+                    {
+                        _groups[member] = group;
+                    }
+                }
+
+                return _groups[type];
+            }
+        }
+
+        /// <summary>Types that all lead to one another: those kept, and the groups they lead to.</summary>
+        private sealed class Group(IReadOnlyList<string> kept, IReadOnlyList<Group> next)
+        {
+            public IReadOnlyList<string> Kept { get; } = kept;
+
+            public IReadOnlyList<Group> Next { get; } = next;
+        }
+    }
+
+    /// <summary>Where a view's code finds declarations as it runs (<see cref="ExtractDynamic.Reflects"/>).</summary>
+    private sealed class Reflection
+    {
+        public Reflection(CodebaseGraphQueries queries)
+        {
+            var named = new HashSet<(string Name, string Id)>();
+
+            foreach (var (path, entry) in queries.Files.Where(file => !queries.IsKeptOut(file.Key)))
+            {
+                if (queries.ExtractOf(path) is not { } extract || !extract.Dynamic.Any(mark => mark.Reflects))
+                {
+                    continue;
+                }
+
+                // The code each mark stands in: what it finds by a name holds that in a string of its own, or one on the mark's line.
+                var itself = CodeGraphIds.FileId(path);
+                var finding = extract.Dynamic.Where(mark => mark.Reflects).Select(mark => mark.Line).Distinct().ToDictionary(line => line, line => queries.IdAtLine(path, line) ?? itself);
+                var ids = finding.Values.ToHashSet(StringComparer.Ordinal);
+
+                Ids.UnionWith(ids);
+                Languages.Add(entry.Language ?? string.Empty);
+
+                foreach (var literal in extract.Literals ?? [])
+                {
+                    var holding = literal.Places
+                        .Select(place => (Node: place.Node?.Whole() ?? itself, place.Line))
+                        .Select(place => ids.Contains(place.Node) ? place.Node : finding.GetValueOrDefault(place.Line))
+                        .OfType<string>()
+                        .Distinct(StringComparer.Ordinal)
+                        .ToList();
+
+                    if (holding.Count > 0)
+                    {
+                        named.UnionWith(Words(literal.Value).SelectMany(word => holding.Select(id => (word, id))));
+                    }
+                }
+            }
+
+            Named = named.OrderBy(one => one.Id, StringComparer.Ordinal).ToLookup(one => one.Name, one => one.Id, StringComparer.Ordinal);
+        }
+
+        /// <summary>What finds them, by id: each declaration, and each file for what it does outside every one.</summary>
+        public HashSet<string> Ids { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Those by each name one of their strings holds.</summary>
+        public ILookup<string, string> Named { get; }
+
+        /// <summary>The implementations that read them.</summary>
+        public HashSet<string> Languages { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The names <paramref name="text"/> holds, each once: its runs of the characters a name is of.</summary>
+        private static HashSet<string> Words(string text)
+        {
+            var words = new HashSet<string>(StringComparer.Ordinal);
+
+            for (int at = 0, from = 0; at <= text.Length; at++)
+            {
+                if (at < text.Length && CodebaseGraphQueries.WordCharacter(text[at]))
+                {
+                    continue;
+                }
+
+                if (at > from)
+                {
+                    words.Add(text[from..at]);
+                }
+
+                from = at + 1;
+            }
+
+            return words;
+        }
+    }
+}

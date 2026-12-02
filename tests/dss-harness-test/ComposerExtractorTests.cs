@@ -33,9 +33,20 @@ public sealed class ComposerExtractorTests : CodeGraphExtractorContractTests<Com
         }
         """;
 
+    private const string Tools = """
+        {
+          "autoload": { "files": ["../billing/composer.json"], "classmap": ["../shared/*/"] },
+          "scripts": { "test": ["phpunit -c ci.xml"] }
+        }
+        """;
+
     /// <inheritdoc/>
     public override IReadOnlyList<CodeGraphFixture> Fixtures { get; } =
     [
+        new("packages/tools/composer.json", Tools)
+        {
+            Edges = [new("file:packages/tools/composer.json", "file:packages/billing/composer.json", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact)],
+        },
         new("composer.json", App)
         {
             Nodes = [new("composer:composer.json", CodeNodeKinds.Project, (1, 17))],
@@ -90,9 +101,52 @@ public sealed class ComposerExtractorTests : CodeGraphExtractorContractTests<Com
             Assert.Empty(extract.References);
             var mark = Assert.Single(extract.Dynamic);
 
-            Assert.Equal((line, JsonOutline.NotAnObject), (mark.Line, mark.Kind));
+            Assert.Equal((line, JsonOutline.NotAnObject, true), (mark.Line, mark.Kind, mark.Unread));
+            Assert.Null(extract.Items);
             CodeGraphContract.Signed(new ComposerExtractor(), extract, "composer.json");
         }
+    }
+
+    /// <summary>
+    /// A package imports what its tools look for, whether it parses or not: beside it what Composer, PHP and the
+    /// frameworks' environments are, and there and in each directory above it PHPUnit's and Pest's configuration.
+    /// </summary>
+    [Fact]
+    public void WhatThePackagesToolsLookFor_IsImported_AtEachLevelWhereTheyLookThere()
+    {
+        string[] beside = ["composer.lock", ".php-version", ".env", ".env.test", ".env.testing"];
+        string[] above = ["phpunit.xml", "phpunit.dist.xml", "phpunit.xml.dist", "tests/Pest.php", "tests/Datasets.php", "tests/Expectations.php"];
+
+        ProjectExtracts.Found(new ComposerExtractor(), "composer.json", "{}", beside, above);
+        ProjectExtracts.Found(new ComposerExtractor(), "packages/billing/composer.json", "[", beside, above);
+    }
+
+    /// <summary>
+    /// A package imports the files its autoload loads before any other code, its own and its tests', and the file a script
+    /// gives PHP or a runner by an option; it takes in what its autoload finds classes in outside its directory, and
+    /// nothing it holds there already. What its <c>bin</c>, <c>extra</c> and <c>archive</c> name is neither.
+    /// </summary>
+    [Fact]
+    public void WhatAnAutoloadLoadsFirst_IsImported_AndTheClassesItFindsOutsideThePackageAreTakenIn()
+    {
+        const string Text = """
+            {
+              "autoload": { "files": ["src/helpers.php", "../shared/functions.php"], "psr-4": { "A\\": "src/", "B\\": ["lib", "../b/src/"] }, "exclude-from-classmap": ["../no/"] },
+              "autoload-dev": { "files": ["tests/bootstrap.php"],
+                "psr-0": { "C_": "../c" },
+                "classmap": ["database/", "../d/*/", "../app/in/"] },
+              "bin": ["../bin/run"], "extra": { "file": "../extra.php" }, "archive": { "exclude": ["../tests"] },
+              "scripts": {
+                "test": ["@php vendor/bin/phpunit --configuration=ci.xml", "pest --bootstrap boot.php", "paratest -c para.xml"],
+                "lint": "phpstan analyse -c phpstan.neon"
+              }
+            }
+            """;
+
+        Assert.Equal(
+            ["8: ci.xml", "8: boot.php", "8: para.xml", "2: src/helpers.php", "2: ../shared/functions.php", "3: tests/bootstrap.php"],
+            ProjectExtracts.Written(new ComposerExtractor(), "app/composer.json", Text));
+        Assert.Equal(["2: ../b/src, ../b/src/**", "4: ../c, ../c/**", "5: ../d/**"], ProjectExtracts.Items(Read("app/composer.json", Text).Items));
     }
 
     private static FileExtract Read(string path, string text) => new ComposerExtractor().Extract(new CodeFileInput(path, text));

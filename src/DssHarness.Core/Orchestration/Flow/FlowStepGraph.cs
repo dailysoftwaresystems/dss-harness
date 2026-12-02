@@ -120,6 +120,7 @@ public sealed class FlowStepGraph
     /// where its graph could not be served - said, and the step goes on without it.
     /// </summary>
     /// <param name="graph">The one graph service every graph is read and written by.</param>
+    /// <param name="itemChanges">What the step's work item changed itself, where its pack starts from its changes.</param>
     /// <param name="store">Reads the run's records and keeps the step's graph lines, its working set and the run's maps.</param>
     /// <param name="fileSystem">The file system the graph's records are read on.</param>
     /// <param name="platform">This machine.</param>
@@ -143,6 +144,7 @@ public sealed class FlowStepGraph
     /// <param name="cancellationToken">Stops the reading of the view.</param>
     public static async Task<FlowStepGraph?> OfAsync(
         ICodebaseGraphService graph,
+        ItemChanges itemChanges,
         OrchestrationStore store,
         IFileSystem fileSystem,
         IHostPlatform platform,
@@ -162,6 +164,7 @@ public sealed class FlowStepGraph
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(graph);
+        ArgumentNullException.ThrowIfNull(itemChanges);
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(platform);
@@ -181,7 +184,7 @@ public sealed class FlowStepGraph
 
             return mode == "off"
                 ? null
-                : await ServedAsync(graph, store, fileSystem, platform, git, clock, output, run, place, context, layout, mode, root, agent, record, ground, prompt, mask, cancellationToken).ConfigureAwait(false);
+                : await ServedAsync(graph, itemChanges, store, fileSystem, platform, git, clock, output, run, place, context, layout, mode, root, agent, record, ground, prompt, mask, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -195,6 +198,7 @@ public sealed class FlowStepGraph
     /// <summary>The serving of a step whose mode is <c>map</c> or <c>tools</c>.</summary>
     private static async Task<FlowStepGraph> ServedAsync(
         ICodebaseGraphService graph,
+        ItemChanges itemChanges,
         OrchestrationStore store,
         IFileSystem fileSystem,
         IHostPlatform platform,
@@ -270,27 +274,38 @@ public sealed class FlowStepGraph
         var (map, mapPages) = await MapOfAsync(graph, store, fileSystem, output, layout, run, request.Shape.MapTokens, reads, Readable, cancellationToken).ConfigureAwait(false);
 
         // The pack's seeds: the working sets of the work the run holds - or, where the step names one, that step's in
-        // their place - and what the work changed, under graphFrom: changes, leading the pack.
+        // their place - and what the work changed, under graphFrom: changes, leading the pack. That is what its work item
+        // changed itself where the step is of one, folded or not, and never what the item's agent was handed; a step of
+        // none works over every item's, so it is told its whole tree's difference from its base.
         var worked = WorkedOf(store, layout, place.Definition, run, from);
         CodebaseGraphChanges? changed = null;
         string? changesUnread = null;
 
-        if (tokens > 0 && FlowGraphSyncs.ChangesBase(record, place.StartCommit) is { } against)
+        if (tokens > 0)
         {
+            var leads = from == WorkflowStep.GraphFromChanges;
+
             try
             {
-                changed = from == WorkflowStep.GraphFromChanges
-                    ? await graph.ChangesAsync(request, read, against, cancellationToken).ConfigureAwait(false)
-                    : new CodebaseGraphChanges(against, await graph.DifferingAsync(request, against, cancellationToken).ConfigureAwait(false), []);
+                if (leads && await itemChanges.OfAsync(place, context, run.Instance, reach: false, sides: false, cancellationToken).ConfigureAwait(false) is { } own)
+                {
+                    changed = ChangedBy(own, queries, worktree?.Agent);
+                }
+                else if (FlowGraphSyncs.ChangesBase(record, place.StartCommit) is { } against)
+                {
+                    changed = leads
+                        ? await graph.ChangesAsync(request, read, against, cancellationToken).ConfigureAwait(false)
+                        : new CodebaseGraphChanges(against, await graph.DifferingAsync(request, against, cancellationToken).ConfigureAwait(false), []);
+                }
+                else if (leads)
+                {
+                    changesUnread = "the tree's base is not recorded";
+                }
             }
             catch (Exception ex) when (ex is HarnessException or InvalidOperationException)
             {
-                changesUnread = from == WorkflowStep.GraphFromChanges ? ex.Message : null;
+                changesUnread = leads ? ex.Message : null;
             }
-        }
-        else if (tokens > 0 && from == WorkflowStep.GraphFromChanges)
-        {
-            changesUnread = "the tree's base is not recorded";
         }
 
         var pack = tokens > 0
@@ -347,6 +362,62 @@ public sealed class FlowStepGraph
         }
 
         return served;
+    }
+
+    /// <summary>
+    /// What a step's work item changed itself, as the step's pack starts from it in <paramref name="view"/>, the view it is
+    /// served: each declaration once for each file. One the view holds there is told as the view holds it - added where
+    /// any change of the item's added it there, else changed - whatever another item did to it since. One it does not is
+    /// taken out where the item's newest change of it took it out, and is left out otherwise: another took it out, or the
+    /// view is of a tree that holds none of it yet. Where a declaration's lines differ is told only where its one change
+    /// is the worktree's this view is of: a folded change's lines have moved since, and a registry's rows tell none, for
+    /// their lines are of the main tree's file (<see cref="ItemDeclaration.Lines"/>). A doubt of one file is a file that
+    /// could not be compared, with why, and every other doubt is of no one file.
+    /// </summary>
+    /// <param name="own">What the item changed itself.</param>
+    /// <param name="view">The view the step is served.</param>
+    /// <param name="worktree">The agent whose worktree the view is of; null where it is of the base.</param>
+    private static CodebaseGraphChanges ChangedBy(ItemOwnChanges own, CodebaseGraphQueries view, string? worktree)
+    {
+        var nodes = new List<CodeChangedNode>();
+
+        foreach (var changes in own.Declarations.GroupBy(change => (change.Id, change.Path)))
+        {
+            var newest = changes.Last();
+
+            if (view.Part(newest.Id, newest.Path) is { } card)
+            {
+                var change = changes.Any(one => one.Change == CodeChanges.Added) ? CodeChanges.Added : CodeChanges.Changed;
+                var lines = changes.All(one => one.Fold is null && one.Agent == worktree) ? newest.Lines : [];
+
+                nodes.Add(new CodeChangedNode(newest.Id, newest.Kind, newest.Name, newest.Path, card.Start, card.End, change, lines, newest.Parent));
+            }
+            else if (newest.Change == CodeChanges.Removed)
+            {
+                nodes.Add(new CodeChangedNode(newest.Id, newest.Kind, newest.Name, newest.Path, 0, 0, CodeChanges.Removed, [], newest.Parent));
+            }
+        }
+
+        var doubted = own.Doubts.Where(doubt => doubt.Path is not null)
+            .GroupBy(doubt => doubt.Path!, StringComparer.Ordinal)
+            .OrderBy(doubts => doubts.Key, StringComparer.Ordinal)
+            .Select(doubts => new CodeUncomparedFile(doubts.Key, string.Join("; ", doubts.Select(doubt => doubt.Why).Distinct(StringComparer.Ordinal))))
+            .ToList();
+
+        return new CodebaseGraphChanges(
+            Base: null,
+            [
+                .. own.Declarations.Select(change => change.Path)
+                    .Concat(own.Files.Select(file => file.Path))
+                    .Concat(doubted.Select(file => file.Path))
+                    .Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal),
+            ],
+            nodes)
+        {
+            Uncompared = doubted,
+            Doubts = [.. own.Doubts.Where(doubt => doubt.Path is null).Select(doubt => doubt.Why).Distinct(StringComparer.Ordinal)],
+        };
     }
 
     /// <summary>

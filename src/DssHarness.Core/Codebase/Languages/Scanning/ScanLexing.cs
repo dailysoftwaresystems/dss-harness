@@ -289,19 +289,6 @@ internal abstract class ScanLexing(CodeLineIndex lines, ScanCloses? closes = nul
         }
 
         /// <summary>
-        /// A hole of the literal the reading is in that holds no code the graph reads - PHP's <c>${name}</c>, a variable
-        /// read by its name - from its sigil at <paramref name="sigil"/>, the literal going on at <paramref name="past"/>.
-        /// </summary>
-        public void Hole(long sigil, long past)
-        {
-            var holder = _frames[^1];
-
-            EndPart(holder, sigil);
-            holder.Holes = true;
-            holder.Part = past;
-        }
-
-        /// <summary>
         /// Ends the interpolation's code the reading is in at <paramref name="at"/>, where the language's own syntax ends it
         /// short of its closer - an f-string's <c>=</c> of a debugging field, <c>!</c> before a conversion and <c>:</c> before
         /// its format - recorded as the code of the literal that holds it; what stands from there to the closer is the field's

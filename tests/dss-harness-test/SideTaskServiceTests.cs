@@ -422,6 +422,13 @@ public sealed class SideTaskServiceTests
             string baseCommit,
             CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
+
+        public Task<DssHarness.Core.Codebase.CodebaseGraphCompared> CompareAsync(
+            DssHarness.Core.Codebase.CodebaseGraphSync request,
+            IReadOnlyList<DssHarness.Core.Codebase.CodeFileSides> files,
+            bool reach,
+            CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
     }
 
     /// <summary>
@@ -708,6 +715,13 @@ public sealed class SideTaskServiceTests
             string baseCommit,
             CancellationToken cancellationToken = default)
             => Task.FromException<DssHarness.Core.Codebase.CodebaseGraphChanges>(failure);
+
+        public Task<DssHarness.Core.Codebase.CodebaseGraphCompared> CompareAsync(
+            DssHarness.Core.Codebase.CodebaseGraphSync request,
+            IReadOnlyList<DssHarness.Core.Codebase.CodeFileSides> files,
+            bool reach,
+            CancellationToken cancellationToken = default)
+            => Task.FromException<DssHarness.Core.Codebase.CodebaseGraphCompared>(failure);
     }
 
     /// <summary>

@@ -1195,7 +1195,12 @@ public static partial class FlowRunReport
 
     /// <summary>The run's steps as the one owner of what its closure checks and routings say gathers them (<see cref="FlowClosureRecords"/>).</summary>
     private static IReadOnlyList<FlowClosureRecords.Step> ClosingOf(FlowRunReportSource source)
-        => [.. source.Flow.Steps.Select(step => new FlowClosureRecords.Step(step.Instance, step.Group ? null : step.Type, step.State == nameof(FlowInstanceState.Done), step.Output))];
+    {
+        var items = FlowItems.Of(source.Flow);
+
+        return [.. source.Flow.Steps.Select(step
+            => new FlowClosureRecords.Step(step.Instance, items.KnownItemOf(step.Instance), step.Group ? null : step.Type, step.State == nameof(FlowInstanceState.Done), step.Output))];
+    }
 
     /// <summary>One JSON value's text, where it is a string or a number; an empty string otherwise.</summary>
     private static string TextOf(JsonNode? node)

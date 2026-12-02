@@ -185,6 +185,22 @@ public sealed class ArchitectureTests
     }
 
     /// <summary>
+    /// What an orchestrator does never turns on which system it runs on: what differs between them is asked of the
+    /// platform's own layers - its file system, its permissions - which answer it.
+    /// </summary>
+    [Fact]
+    public void TheOrchestration_NeverAsksWhichSystemItRunsOn()
+    {
+        string[] asking = ["PlatformId.", "OperatingSystem.", "RuntimeInformation."];
+
+        Assert.Empty(SourcesUnderSrc()
+            .Where(source => source.Relative.StartsWith(@"DssHarness.Core\Orchestration\", StringComparison.Ordinal))
+            .SelectMany(source => source.Lines
+                .Where(line => asking.Any(asked => line.Contains(asked, StringComparison.Ordinal)))
+                .Select(line => $"{source.Relative}: {line.Trim()}")));
+    }
+
+    /// <summary>
     /// No regex is made outside the one owner of the code's patterns: no member of any of Core's types but the owner's own
     /// (<c>Text\LinearRegex.cs</c>) is a source-generated pattern (<c>[GeneratedRegex]</c>), and no instruction of theirs
     /// reaches a <see cref="Regex"/>'s constructor - a construction, however its source spells it, <c>new Regex(</c> or a
@@ -409,6 +425,9 @@ public sealed class ArchitectureTests
         [@"DssHarness.Core\Codebase\Languages\JsonOutline.cs"] = "a Utf8JsonReader over a JSON file's bytes, its state made of JsonDepth.Reader",
         [@"DssHarness.Core\Json\JsonTokens.cs"] = "a Utf8JsonReader over each block a stream gives, its state made of JsonDepth.Reader",
 
+        // One value parsed from where a reader made of JsonDepth.Reader stands: the document takes the reader's options.
+        [@"DssHarness.Core\Testing\Shards\TestApplications.cs"] = "JsonDocument.ParseValue of a Utf8JsonReader made of JsonDepth.Reader, which reads a runner's listing whatever follows it",
+
         // A digest's input: four flat strings, one array, nothing that can nest.
         [@"DssHarness.Core\Web\Index\SitemapSettings.cs"] = "the writing of four flat strings whose bytes are hashed",
     };
@@ -436,6 +455,7 @@ public sealed class ArchitectureTests
         [@"DssHarness.Core\Agents\ClaudeApi\ClaudeApiRequest.cs|MostLeastItems"] = "E10: Claude's structured outputs take minItems 0 or 1 and no maxItems",
         [@"DssHarness.Core\Codebase\Languages\CFamilyLexer.cs|MostRawDelimiter"] = "E1: the C++ raw-string delimiter is at most 16 characters",
         [@"DssHarness.Core\Codebase\Languages\MarkupText.cs|MostCharacters"] = "AngleSharp's buffered source is held whole, so a markup text over int.MaxValue characters is unread",
+        [@"DssHarness.Core\Codebase\Languages\MarkdownInlines.cs|MostLabel"] = "CommonMark: a link label holds at most 999 characters between its brackets",
         [@"DssHarness.Core\Execution\ILineMask.cs|MostReference"] = "E6: WHATWG's longest named character reference is 32 characters with its semicolon",
         [@"DssHarness.Core\Git\GitMerge.cs|MostConflictsCounted"] = "E5: git-merge-file's exit code is truncated at 127, so the conflicts are counted in the text",
         [@"DssHarness.Core\Json\JsonPathParser.cs|MostInteger"] = "E7: JSON and JSONPath integers are exact only up to 2^53-1 (I-JSON)",
@@ -497,6 +517,10 @@ public sealed class ArchitectureTests
         [@"DssHarness.Core\Pages\Pieces.cs|Least"] = "paging: the room the least piece of an entry takes, which a head given again leaves so no page passes its room",
         [@"DssHarness.Core\Sync\SyncServe.cs|MostFilesInABatch"] = "partition: files cross in batches, every one of them",
         [@"DssHarness.Core\Web\Index\SitemapFill.cs|MostStaleLines"] = "compaction: fill.jsonl is written anew once its stale lines outnumber those kept, never emptied",
+
+        // The longest of what is read: what is longer is none of it, so nothing that is read is left out.
+        [@"DssHarness.Core\Codebase\Languages\CSharpPaths.cs|MostNames"] = "the longest name read, System.IO's classes by their whole names: a longer chain names none of them",
+        [@"DssHarness.Core\Codebase\Languages\PyprojectFiles.cs|MostKeys"] = "the most keys a value read stands under, a Hatch target's custom hook: a value under more is none of them",
 
         // A floor, not a cap: the least a wait is, which only ever waits longer and keeps a verdict from resting on a busy
         // machine's own delay; nothing is cut or left out by it.

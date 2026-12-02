@@ -952,6 +952,42 @@ public sealed class AnchorRegistryServiceTests
     }
 
     /// <summary>
+    /// A batch says each registry its rows change, as its file holds it and as they leave it: planned and checked as it is
+    /// written, byte for byte, a byte order mark no write of the tool's keeps among what was there. A row already as
+    /// declared changes none, and neither does one refused.
+    /// </summary>
+    [Fact]
+    public async Task ApplyAsync_SaysEachRegistryItsRowsChange_PlannedAndCheckedAsItIsWritten()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        await harness.AnchorRegistryService.WriteAsync(temp.Path, Anchor(One), dryRun: false, cancellationToken);
+        await harness.AnchorRegistryService.WriteAsync(temp.Path, Anchor(Two), dryRun: false, cancellationToken);
+        File.WriteAllBytes(PendingPath(temp), [.. System.Text.Encoding.UTF8.Preamble, .. File.ReadAllBytes(PendingPath(temp))]);
+        string[] files = [DonePath(temp), PendingPath(temp)];
+        var before = files.Select(file => FileContentHash.Of(File.ReadAllBytes(file))).ToList();
+        var rows = new AnchorBatchRequest([Declared(One, "closed", "work"), Declared(Two, "open", "work")]);
+
+        var planned = await harness.AnchorRegistryService.ApplyAsync(temp.Path, rows, AnchorBatchMode.Plan, cancellationToken);
+        var checkedBatch = await harness.AnchorRegistryService.ApplyAsync(temp.Path, rows, AnchorBatchMode.Check, cancellationToken);
+        var refused = await harness.AnchorRegistryService.ApplyAsync(temp.Path, new AnchorBatchRequest([Declared(Two, "bogus", "work")]), AnchorBatchMode.Plan, cancellationToken);
+        Assert.Equal(before, files.Select(file => FileContentHash.Of(File.ReadAllBytes(file))));
+
+        var applied = await harness.AnchorRegistryService.ApplyAsync(temp.Path, rows, AnchorBatchMode.Apply, cancellationToken);
+        var again = await harness.AnchorRegistryService.ApplyAsync(temp.Path, rows, AnchorBatchMode.Apply, cancellationToken);
+
+        Assert.True(applied.Succeeded, string.Join("; ", applied.Problems));
+        Assert.Equal([AnchorRegistryKind.Done, AnchorRegistryKind.Pending], planned.Registries.Select(change => change.Registry.Kind));
+        Assert.Equal(before, planned.Registries.Select(change => change.Before));
+        Assert.Equal(planned.Registries, checkedBatch.Registries);
+        Assert.Equal(planned.Registries, applied.Registries);
+        Assert.Equal(files.Select(file => File.ReadAllBytes(file)), applied.Registries.Select(change => WholeFiles.BytesOf(change.After)));
+        Assert.Empty(again.Registries);
+        Assert.Empty(refused.Registries);
+    }
+
+    /// <summary>
     /// A write that fails once rows are being written puts both registries back byte for byte - a byte order mark no write
     /// of the tool's would keep among them - and says so, so rows are never left half applied.
     /// </summary>
@@ -982,6 +1018,7 @@ public sealed class AnchorRegistryServiceTests
         Assert.StartsWith("writing the rows failed:", batch.Failure);
         Assert.Equal([".plans/_deferred-anchor-registry.md", ".plans/_deferred-anchor-registry-done.md"], batch.Restored.Order(StringComparer.Ordinal).Reverse());
         Assert.Empty(batch.RestoreFailed);
+        Assert.Empty(batch.Registries);
         Assert.Equal(pending, File.ReadAllBytes(PendingPath(temp)));
         Assert.Equal(done, File.ReadAllBytes(DonePath(temp)));
     }

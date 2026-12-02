@@ -1,0 +1,1 @@
+{"nodes":[{"id":"xml:service/shop.wsdl#definitions","kind":"section","name":"definitions","qualified":"service/shop.wsdl#definitions","start":1,"end":3,"signature":"definitions","modifiers":[]}],"scopes":[],"imports":[{"form":"relative","target":"../schemas/order.xsd","line":2}],"addressRoots":[],"references":[],"dynamic":[]}

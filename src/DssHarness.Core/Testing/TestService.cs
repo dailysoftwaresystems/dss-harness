@@ -154,7 +154,7 @@ public sealed record TestRequest
     /// <summary>Asks the machine that dispatched the leg how many of its shards may run at once (<see cref="LegWork.GrantShards"/>).</summary>
     public Func<int, CancellationToken, Task<ShardGrant>>? GrantShards { get; init; }
 
-    /// <summary>Asks the leg's machine to take each shard (<see cref="LegWork.AdmitUnit"/>).</summary>
+    /// <summary>Asks the leg's machine to take each shard, and its tests whole where they are not split (<see cref="LegWork.AdmitUnit"/>).</summary>
     public Func<UnitAdmission, CancellationToken, Task<Admission?>> AdmitUnit { get; init; } = (_, _) => Task.FromResult<Admission?>(null);
 
     /// <summary>How its machine's memory holds back a shard beside another (<see cref="LegWork.Memory"/>).</summary>
@@ -500,6 +500,9 @@ public sealed class TestService(
         IReadOnlyList<TestProcess> counted;
         TimeSpan took;
 
+        // Why the tests were not let start, where their machine gave them no process slot in the time its rule allows.
+        string? notAdmitted = null;
+
         if (sharded is { } tests)
         {
             var strategy = ShardedTests.StrategyFor(_strategies, request.Leg, tests, request.Split!);
@@ -543,9 +546,29 @@ public sealed class TestService(
             // there is gone, so a results file read after it is this run's.
             TestResults.MakeEmpty(_fileSystem, paths.ResultsDirectory!);
 
-            processes = [new TestProcess(await _phaseRunner.RunAsync(Starts(request.PhaseName, command), cancellationToken).ConfigureAwait(false), paths.ResultsDirectory!)];
+            // The tests whole hold one of their machine's process slots while their runner runs, as each shard holds its own.
+            try
+            {
+                processes =
+                [
+                    new TestProcess(
+                        await _phaseRunner
+                            .RunAsync(
+                                Starts(request.PhaseName, command) with { ProcessSlot = token => request.AdmitUnit(UnitAdmission.HeavyProgram(request.PhaseName), token) },
+                                cancellationToken)
+                            .ConfigureAwait(false),
+                        paths.ResultsDirectory!),
+                ];
+                took = processes[0].Phase.Duration;
+            }
+            catch (ProcessSlotRefusedException refused)
+            {
+                processes = [];
+                took = TimeSpan.Zero;
+                notAdmitted = refused.Message;
+            }
+
             counted = processes;
-            took = processes[0].Phase.Duration;
         }
 
         var seen = await guards.CloseAsync(cancellationToken).ConfigureAwait(false);
@@ -586,7 +609,7 @@ public sealed class TestService(
         IReadOnlyList<string?> unproved =
         [
             request.Unproved,
-            witness is null ? null
+            witness is null || notAdmitted is not null ? null
                 : split is null
                     ? witness.Unproved(request.PhaseName, command.Arguments, environment)
                     : witness.Unproved(
@@ -601,7 +624,9 @@ public sealed class TestService(
 
         // A shard a bound stopped names the leg's verdict ahead of one that merely failed beside it.
         var stoppedFirst = parts.OrderBy(part => !part.Stopped).ToList();
-        var tested = split is null
+        var tested = notAdmitted is { } unadmitted
+            ? ReachedVerdict.Of(LegVerdict.NotAdmitted, unadmitted)
+            : split is null
             ? Explained(processes[0].Phase, command, unproved)
             : Unwitnessed(ShardRan.Together([.. stoppedFirst.Select(part => part.Reached)]), stoppedFirst.Any(part => part.Stopped), unproved);
         var reached = seen.Decide(request.Leg, [tested]);
@@ -615,7 +640,7 @@ public sealed class TestService(
         // Evidence beside the verdict, never part of it: what the invocation named is copied out of the build
         // directory, which the next run overwrites, into the run's own directory - whatever the leg came to,
         // short of a pass. A keep that could not happen is said on the line, never raised: the verdict is reached.
-        var kept = reached.Verdict == LegVerdict.Passed
+        var kept = reached.Verdict == LegVerdict.Passed || notAdmitted is not null
             ? null
             : await KeptOnFailure
                 .KeepAsync(

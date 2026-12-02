@@ -50,7 +50,7 @@ public sealed class CodeGraphExtractors
 
         foreach (var extractor in all)
         {
-            Refuse(!IsName(extractor.Language) ? $"'{extractor.Language}' ({extractor.GetType().FullName}) is not a language's name: lower-case letters and digits, beginning with a letter, and not '{CodeNodeKinds.File}', which names a file's node"
+            Refuse(!IsName(extractor.Language) ? $"'{extractor.Language}' ({extractor.GetType().FullName}) is not a language's name: lower-case letters and digits, beginning with a letter, and neither '{CodeNodeKinds.File}' nor '{CodeNodeKinds.Files}', which name a file's node and a set of files"
                 : extractor.Version < 1 ? $"'{extractor.Language}' is at version {extractor.Version.ToString(CultureInfo.InvariantCulture)}; a version is a positive integer, raised whenever what the implementation answers changes"
                 : extractor.Help.DoesNotSee.FirstOrDefault(limit => !CodeGraphLimit.IsName(limit.Name)) is { } unnamed
                 ? $"'{extractor.Language}' names a limit '{unnamed.Name}', which is no short name: lower-case letters, digits and dashes, beginning with a letter and ending with no dash - the name the help lists it under and an answer names it by"
@@ -262,7 +262,7 @@ public sealed class CodeGraphExtractors
         => language is { Length: > 0 }
             && char.IsAsciiLetterLower(language[0])
             && language.All(character => char.IsAsciiLetterLower(character) || char.IsAsciiDigit(character))
-            && language != CodeNodeKinds.File;
+            && language is not (CodeNodeKinds.File or CodeNodeKinds.Files);
 
     /// <summary>Whether <paramref name="value"/> is a name a file can have: its whole last part.</summary>
     private static bool IsFileName(string? value)

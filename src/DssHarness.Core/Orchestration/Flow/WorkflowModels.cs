@@ -1014,7 +1014,10 @@ public sealed record WorkflowStep
     /// <summary>The default value of <see cref="GraphFrom"/>: the pack starts from what the step's task names, and the working sets of the work the run holds for it.</summary>
     public const string GraphFromTask = "task";
 
-    /// <summary>The change-first value of <see cref="GraphFrom"/>: the pack starts from what the step's tree holds differently from its base.</summary>
+    /// <summary>
+    /// The change-first value of <see cref="GraphFrom"/>: the pack starts from what the step's work item changed itself, or, for a
+    /// step of no item, from what its tree holds differently from its base.
+    /// </summary>
     public const string GraphFromChanges = "changes";
 
     /// <summary>

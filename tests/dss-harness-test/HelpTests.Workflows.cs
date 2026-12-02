@@ -249,7 +249,38 @@ public sealed partial class HelpTests
             workflows,
             StringComparison.Ordinal);
         Assert.Contains($"{OrchestratorLayout.FoldsFileName} the ledger of the run's folds:", orchestrators, StringComparison.Ordinal);
-        Assert.Contains("and each commit a commit step staged of them and what became of it", orchestrators, StringComparison.Ordinal);
+        Assert.Contains(
+            "and each commit a commit step staged of them and what became of it; and each time an agent's own change left it otherwise: "
+                + "by a refresh or a rebase that takes in what both trees changed, or by a command run by hand - a fold, a deletion, a refresh, a rebase or a seed",
+            orchestrators,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"{OrchestratorLayout.OwnChangesDirectoryName}/<id>.json what one entry of that ledger - a fold, or a refresh or a rebase - took of its agent's own change, never of what the agent was handed:",
+            orchestrators,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"{OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl what one fold's write wrote into the main tree, written down as it goes: a line for each path with "
+                + "what it left there, and one more before it records what both trees hold as shared;",
+            orchestrators,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"{OrchestratorLayout.OwnChangesDirectoryName}/{OrchestratorLayout.OwnContentsDirectoryName}/<sha256> the bytes of one side of a file an agent changed itself - "
+                + "what both trees held, or the agent's own, never what a fold merged them to, so its change can be taken out and everyone else's left - "
+                + "and, of an anchor registry its rows change, the file before and after them; one file for each content,",
+            orchestrators,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "What the agent changed itself, with both sides of each file of it and nothing it was handed, is kept before any of the four takes it - with each fold, and with "
+                + $"each refresh or rebase that takes in what both trees changed ({OrchestratorLayout.OwnChangesDirectoryName}/<id>.json) - "
+                + "so what a work item changed is told the same after it, whatever a crash cut off; what cannot be told, what an earlier "
+                + "release or a command run by hand took among it, is a doubt and never nothing. A fold's write writes down each path as it "
+                + $"writes it ({OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl), so what one cut off wrote is known from what another did.",
+            workflows,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"{WorkflowStep.GraphFromChanges} (what its work item changed itself, or for a step of no item what its tree holds differently from its base)",
+            workflows,
+            StringComparison.Ordinal);
         Assert.Contains($"<step>/{OrchestratorLayout.StepCommitMessageFileName} a commit step: the message it commits with", orchestrators, StringComparison.Ordinal);
         Assert.Contains($"<step>/{OrchestratorLayout.StepPullRequestBodyFileName} a pull-request step that opened one: the body it opened it with", orchestrators, StringComparison.Ordinal);
 

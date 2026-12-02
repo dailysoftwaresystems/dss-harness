@@ -67,6 +67,19 @@ internal sealed class ScannedText
         => token.Kind == ScanTokenKind.Text && _literals.TryGetValue(token.Start, out var literal) ? literal.Reads(Source) : [];
 
     /// <summary>
+    /// The constant parts of the string literal <paramref name="token"/> is, each decoded with where it begins in the text,
+    /// so that the code it holds between them is placed among them; <see langword="null"/> of a token that is no string,
+    /// and of markup, which holds strings and is none.
+    /// </summary>
+    public IReadOnlyList<(string Value, long Start)>? StringParts(ScanToken token)
+        => IsString(token) && _literals[token.Start] is var literal
+            ? [.. literal.Parts.Zip(literal.Values(Source), (part, read) => (read.Value, part.Start))]
+            : null;
+
+    /// <summary>Whether <paramref name="token"/> is a string literal, and no markup (<see cref="StringParts"/>).</summary>
+    public bool IsString(ScanToken token) => token.Kind == ScanTokenKind.Text && _literals.TryGetValue(token.Start, out var literal) && !literal.Markup;
+
+    /// <summary>
     /// Each string the markup <paramref name="token"/> holds - a JSX element's attribute values - decoded, with the name of the
     /// attribute it is the value of as its lexer read the tag (<see cref="ScanLiteral.Names"/>, written as the text writes it -
     /// <c>className</c>, <c>data-id</c> - and empty where no name and <c>=</c> stand before it), where the string is written,
@@ -139,6 +152,8 @@ internal sealed class ScannedText
 
         for (var at = first; at < end && at < Tokens.Count; at++)
         {
+            Work.Step();
+
             if (Tokens[at].Kind == ScanTokenKind.Directive)
             {
                 continue;
@@ -156,15 +171,25 @@ internal sealed class ScannedText
         return spelled.ToString();
     }
 
-    /// <summary>Whether the token at <paramref name="at"/> is a name or a punctuator written <paramref name="text"/>.</summary>
+    /// <summary>
+    /// Whether the token at <paramref name="at"/> is a name or a punctuator written <paramref name="text"/>: a step of the
+    /// work a reader does (<see cref="Work"/>), as each look at a token is.
+    /// </summary>
     public bool Is(int at, string text)
-        => at >= 0 && at < Tokens.Count
+    {
+        Work.Step();
+        return at >= 0 && at < Tokens.Count
             && Tokens[at] is { Kind: ScanTokenKind.Name or ScanTokenKind.Punctuation } token
             && token.Length == text.Length
             && Source.At(token.Start, text);
+    }
 
-    /// <summary>Whether the token at <paramref name="at"/> is a name.</summary>
-    public bool IsName(int at) => at >= 0 && at < Tokens.Count && Tokens[at].Kind == ScanTokenKind.Name;
+    /// <summary>Whether the token at <paramref name="at"/> is a name: a step of the work a reader does (<see cref="Work"/>).</summary>
+    public bool IsName(int at)
+    {
+        Work.Step();
+        return at >= 0 && at < Tokens.Count && Tokens[at].Kind == ScanTokenKind.Name;
+    }
 
     /// <summary>Whether the token at <paramref name="at"/> is one of the brackets that open a group: <c>(</c>, <c>[</c>, <c>{</c>.</summary>
     public bool Opens(int at) => Is(at, "(") || Is(at, "[") || Is(at, "{");
@@ -217,6 +242,8 @@ internal sealed class ScannedText
     {
         for (var next = at + 1; next < Tokens.Count; next++)
         {
+            Work.Step();
+
             if (Tokens[next].Kind != ScanTokenKind.Directive)
             {
                 return next;
@@ -231,6 +258,8 @@ internal sealed class ScannedText
     {
         for (var previous = at - 1; previous >= 0; previous--)
         {
+            Work.Step();
+
             if (Tokens[previous].Kind != ScanTokenKind.Directive)
             {
                 return previous;
@@ -389,6 +418,25 @@ internal sealed class ScannedText
         return run;
     }
 
+    /// <summary>
+    /// The comments between the token at <paramref name="at"/> and the token before it, in order, whatever lines and blank
+    /// lines part them - those <see cref="CommentsAbove"/> stops at among them. Each is read once for the token it stands
+    /// before.
+    /// </summary>
+    public IReadOnlyList<ScanComment> CommentsBefore(int at)
+    {
+        var floor = at > 0 ? Tokens[at - 1].End : 0;
+        var run = new List<ScanComment>();
+
+        for (var index = LastCommentBefore(Tokens[at].Start); index >= 0 && Comments[index].Start >= floor; index--)
+        {
+            run.Add(Comments[index]);
+        }
+
+        run.Reverse();
+        return run;
+    }
+
     /// <summary>Whether a comment begins from <paramref name="start"/> to before <paramref name="end"/>.</summary>
     public bool HoldsComment(long start, long end) => LastCommentBefore(end) is var last and >= 0 && Comments[last].Start >= start;
 
@@ -471,6 +519,7 @@ internal sealed class ScannedText
 
         for (var at = 0; at < tokens.Count; at++)
         {
+            Work.Step();
             var token = tokens[at];
 
             if (token.Kind == ScanTokenKind.Directive)
@@ -532,6 +581,8 @@ internal sealed class ScannedText
 
         for (var depth = open.Count - 1; depth >= 0; depth--)
         {
+            Work.Step();
+
             if (open[depth].Bracket == bracket)
             {
                 foreach (var opener in open[depth].Tokens)

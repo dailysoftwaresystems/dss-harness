@@ -5331,6 +5331,169 @@ public sealed class FlowPreExistingTests
     }
 
     /// <summary>
+    /// A run whose reporter a redirect it owes is to reset as the reporter's fix ends: <c>report</c> reports an issue that
+    /// stops it, which the recovery fixes; <c>fix</c>, raised in <c>work</c> by its check's failure, sends the run back to
+    /// <c>make</c> - which <c>report</c> depends on, and whose agent is still open, so the redirect asks before it goes;
+    /// and <c>back</c>, raised by <c>watch</c>'s failure, sends the run back to <c>work</c>, leaving <c>fix</c> - a
+    /// redirect that waits while <c>long</c> runs in <c>work</c>.
+    /// </summary>
+    private const string ARedirectOwedOverTheReporter = """
+        name: flow
+        recover:
+          onSuccess: failed-step
+          onFailure: pause
+          steps:
+            - name: mend
+              type: orient
+        steps:
+          - name: make
+            steps:
+              - name: worker
+                type: create-agent
+                agent: maker
+          - name: work
+            dependsOn: [make]
+            steps:
+              - name: check
+                type: orient
+              - name: long
+                type: orient
+              - name: fix
+                type: orient
+                on: {step: check, outcome: failure}
+                then: make
+          - name: report
+            type: reason
+            prompt: report.md
+            outputs: report.json
+            dependsOn: [make]
+            onPreExisting: triage
+          - name: watch
+            type: orient
+            dependsOn: [make]
+          - name: back
+            type: orient
+            on: {step: watch, outcome: failure}
+            then: work
+          - name: triage
+            type: reason
+            prompt: triage.md
+            outputs: pre-existing.json
+            raised: preExisting
+            onAddress: recover
+        """;
+
+    /// <summary>The runner of <see cref="ARedirectOwedOverTheReporter"/>: the first check fails, and the first report reports an issue that stops it, which its triage sends to fix.</summary>
+    private static FakeRunner OverTheReporter()
+        => new FakeRunner()
+            .On("check", asked => asked == 1
+                ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)")
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("report", asked => asked == 1
+                ? FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser", blocks: true)])
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("triage", run => Course("fix", run.Issue!.Title));
+
+    /// <summary>
+    /// A reporter a redirect the run owes is to reset is sent back by its fix all the same, the rerun waiting behind that
+    /// redirect: where the redirect is given up by <c>stay</c> while the session goes on, the rerun is made in that
+    /// session, and the reporter runs again once - never left as it ended for a redirect that never came, until a session
+    /// that may never begin. The order is the test's: fix is held until the test lets it end, the mend until fix's
+    /// redirect is owed asking, so the fix's rerun is decided behind it, and long until the stay is taken, so the session
+    /// goes on over the answer. Each wait ends with the session whose work the test counts, never by a clock.
+    /// </summary>
+    [Fact]
+    public async Task AReporterARedirectGivenUpByStayWasToReset_RunsAgainByItsFix()
+    {
+        var definition = Parse(ARedirectOwedOverTheReporter);
+        var runner = OverTheReporter();
+        runner.Hold("long");
+        runner.Hold("fix");
+        runner.Hold("mend");
+        var watched = new Watched(null, run => run.Redirects?.Any(redirect => redirect is { Handler: "work.fix", Question: not null }) == true);
+        var cancel = TestContext.Current.CancellationToken;
+        using var counting = new SessionSteps(runner, cancel);
+        var coordinator = TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: watched);
+
+        // The worker, the check that fails, long, the report of the issue, watch, fix, the issue's triage, the mend, and
+        // the report again.
+        counting.WorkIs(9);
+        var session = coordinator.RunAsync(counting.Token);
+
+        // fix ends: its redirect back to make would leave the worker open, and asks. Then the mend ends with that redirect
+        // owed: the fix sends the report back all the same, its rerun queued behind it.
+        _ = runner.Release("fix");
+        await watched.Seen.WaitAsync(counting.Token);
+        _ = runner.Release("mend");
+        await watched.Until(run => run.Steps.Any(step => step is { Instance: "recover", State: FlowInstanceState.Done })).WaitAsync(counting.Token);
+
+        // The redirect is given up while long still runs: the rerun is made, and the report runs again in this session.
+        var asked = watched.Last!.Redirects!.Single(redirect => redirect.Handler == "work.fix").Question!;
+        Assert.Equal(FlowHandedOver.Taken, (await coordinator.OfferAnswerAsync(asked, "stay").WaitAsync(counting.Token)).How);
+        _ = runner.Release("long");
+        _ = await counting.Ended(session);
+
+        Assert.Equal(
+            ["make.worker", "recover.mend", "report", "report+2", "triage", "watch", "work.check", "work.fix", "work.long"],
+            runner.Started.Select(started => started.Instance).Order(StringComparer.Ordinal));
+        Assert.Empty(coordinator.OpenQuestions);
+        Assert.Equal("recover", coordinator.Instances["report"].LeftBy);
+        Assert.Null(coordinator.Instances["make"].LeftBy);
+    }
+
+    /// <summary>
+    /// A reporter a redirect the run owes is to reset is sent back by its fix all the same, the rerun waiting behind that
+    /// redirect: where the redirect is dropped with the handler that decided it - an earlier redirect leaves that handler -
+    /// the rerun is made, and the reporter runs again once. The order is the test's: each of back, fix, the mend and long
+    /// is held until the test lets it end, the next let go only once the records hold what the one before decided. Each
+    /// wait ends with the session whose work the test counts, never by a clock.
+    /// </summary>
+    [Fact]
+    public async Task AReporterARedirectDroppedWithItsHandlerWasToReset_RunsAgainByItsFix()
+    {
+        var definition = Parse(ARedirectOwedOverTheReporter);
+        var runner = OverTheReporter()
+            .On("watch", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)"));
+        runner.Hold("long");
+        runner.Hold("back");
+        runner.Hold("fix");
+        runner.Hold("mend");
+        var watched = new Watched(null, run => run.Steps.Count(step => step is { Instance: "work.fix" or "work.long" or "back", State: FlowInstanceState.Running }) == 3);
+        var cancel = TestContext.Current.CancellationToken;
+        using var counting = new SessionSteps(runner, cancel);
+        var coordinator = TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: watched);
+
+        // The worker, the check that fails, long, the report of the issue, watch that fails, back, fix, the issue's triage
+        // and the mend; then, once back's redirect leaves work, its check and long again, and the report again.
+        counting.WorkIs(12);
+        var session = coordinator.RunAsync(counting.Token);
+        await watched.Seen.WaitAsync(counting.Token);
+
+        // back ends while fix and long run in work: its redirect back to work waits for them.
+        _ = runner.Release("back");
+        await watched.Until(run => run.Redirects?.Any(redirect => redirect.Handler == "back") == true).WaitAsync(counting.Token);
+
+        // fix ends: its redirect back to make would leave the worker open, and asks, behind back's.
+        _ = runner.Release("fix");
+        await watched.Until(run => run.Redirects?.Any(redirect => redirect is { Handler: "work.fix", Question: not null }) == true).WaitAsync(counting.Token);
+
+        // The mend ends with both owed: the fix sends the report back all the same, its rerun queued behind them.
+        _ = runner.Release("mend");
+        await watched.Until(run => run.Steps.Any(step => step is { Instance: "recover", State: FlowInstanceState.Done })).WaitAsync(counting.Token);
+
+        // long ends: back's redirect leaves work and fix with it, dropping fix's redirect and its question; the rerun goes.
+        _ = runner.Release("long");
+        _ = await counting.Ended(session);
+
+        Assert.Equal(
+            ["back", "make.worker", "recover.mend", "report", "report+2", "triage", "watch", "work+2.check", "work+2.long", "work.check", "work.fix", "work.long"],
+            runner.Started.Select(started => started.Instance).Order(StringComparer.Ordinal));
+        Assert.Empty(coordinator.OpenQuestions);
+        Assert.Equal(("back", "recover"), (coordinator.Instances["work"].LeftBy, coordinator.Instances["report"].LeftBy));
+        Assert.Null(coordinator.Instances["make"].LeftBy);
+    }
+
+    /// <summary>
     /// The rerun of a reporter a visit of the recovery decided is a fact of that visit's own record, written in the same
     /// write as the decision: the redirect that would send the reporter of a blocking issue back - and what depends on it,
     /// a group that made an agent still open - asks, the answer stay gives it up, and the session that takes the run up

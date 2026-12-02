@@ -138,16 +138,16 @@ public sealed class SharedCopiesTests
         var digest = Digest("shared\n");
 
         Assert.Null(await copies.FindAsync(digest, Token));
-        Assert.Null(await copies.KeepAsync(digest, source, Token));
+        Assert.Null(await copies.KeepAsync(digest, root: null, source, Token));
 
         var found = await copies.FindAsync(digest, Token);
 
-        Assert.Equal(new SharedCopy(layout.SharedFile("ag", digest), Holds: true), found);
+        Assert.Equal(new KeptContent(layout.SharedFile("ag", digest), Holds: true), found);
         Assert.Equal("shared\n", File.ReadAllText(found!.File));
 
         File.WriteAllText(found.File, "damaged\n");
 
-        Assert.Equal(new SharedCopy(layout.SharedFile("ag", digest), Holds: false), await copies.FindAsync(digest, Token));
+        Assert.Equal(new KeptContent(layout.SharedFile("ag", digest), Holds: false), await copies.FindAsync(digest, Token));
     }
 
     /// <summary>A copy is never kept that is not the bytes recorded: a file that holds other bytes than the digest names is not kept, and why is said.</summary>
@@ -160,10 +160,32 @@ public sealed class SharedCopiesTests
         var copies = new SharedCopies(harness.FileSystem, harness.FilePermissions, layout, "ag");
         var source = temp.WriteFile("source.txt", "changed since\n");
 
-        var why = await copies.KeepAsync(Digest("shared\n"), source, Token);
+        var why = await copies.KeepAsync(Digest("shared\n"), temp.Path, source, Token);
 
         Assert.Contains("holds other content now than when it was measured", why);
         Assert.False(Directory.Exists(copies.Directory) && Directory.EnumerateFiles(copies.Directory).Any());
+    }
+
+    /// <summary>
+    /// A copy is kept of the tree's own file alone: a link put on its way once it was measured leads to nothing that is
+    /// kept, though what it leads to holds the very same bytes.
+    /// </summary>
+    [Fact]
+    public async Task ALinkPutOnTheWayToAFileOnceItWasMeasured_LeadsToNothingKept()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var harness = new HarnessFactory();
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "o1");
+        var tree = Path.Combine(temp.Path, "tree");
+        OrchestrationKit.Write(tree, Path.Combine("docs", "source.txt"), "shared\n");
+        outside.WriteFile("source.txt", "shared\n");
+        var copies = new SharedCopies(new LinkedAtOpen(harness.FileSystem, Path.Combine(tree, "docs"), outside.Path), harness.FilePermissions, layout, "ag");
+
+        var why = await copies.KeepAsync(Digest("shared\n"), tree, Path.Combine(tree, "docs", "source.txt"), Token);
+
+        Assert.Contains("link", why);
+        Assert.False(Directory.Exists(copies.Directory) && Directory.EnumerateFileSystemEntries(copies.Directory).Any());
     }
 
     /// <summary>
@@ -362,7 +384,7 @@ public sealed class SharedCopiesTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
         OrchestrationKit.Write(kit.Main, "b.txt", "two\nmain edit\n");
-        var stopping = kit.Harness.Agents(new UncopyableFileSystem(kit.Harness.FileSystem, Path.Combine(kit.Main, "b.txt")), kit.Harness.AnchorRegistryService);
+        var stopping = kit.Harness.Agents(new AgentFoldMergeTests.UnwritableFile(kit.Harness.FileSystem, Path.Combine(kit.Worktree("ag"), "b.txt")), kit.Harness.AnchorRegistryService);
 
         var created = await stopping.CreateAsync(kit.Main, "o1", "ag", "model-b", false, null, Token);
 
@@ -596,7 +618,7 @@ public sealed class SharedCopiesTests
             MakeReadOnly(source);
             MakeReadOnly(again);
 
-            Assert.Null(await copies.KeepAsync(digest, source, Token));
+            Assert.Null(await copies.KeepAsync(digest, root: null, source, Token));
             Assert.False(IsReadOnly(kept), "The kept copy is read-only, as the file it was kept from was.");
 
             // Windows keeps no such bit: what runs there is decided by a file's name.
@@ -606,7 +628,7 @@ public sealed class SharedCopiesTests
             var written = new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc);
             File.SetLastWriteTimeUtc(kept, written);
 
-            Assert.Null(await copies.KeepAsync(digest, again, Token));
+            Assert.Null(await copies.KeepAsync(digest, temp.Path, again, Token));
             Assert.Equal(written, File.GetLastWriteTimeUtc(kept));
             Assert.Equal([digest], Directory.EnumerateFiles(copies.Directory).Select(file => Path.GetFileName(file)));
         }
@@ -690,10 +712,10 @@ public sealed class SharedCopiesTests
             base.CopyFile(source, destination, overwrite);
         }
 
-        public override Task WriteAllBytesAtomicAsync(string path, byte[] contents, CancellationToken cancellationToken = default)
+        public override void WriteAtomic(string path, Action<Stream> write)
         {
             Refuse(path);
-            return base.WriteAllBytesAtomicAsync(path, contents, cancellationToken);
+            base.WriteAtomic(path, write);
         }
 
         private void Refuse(string destination)
@@ -701,30 +723,6 @@ public sealed class SharedCopiesTests
             if (string.Equals(Path.GetDirectoryName(Path.GetFullPath(destination)), Path.GetFullPath(directory), StringComparison.OrdinalIgnoreCase))
             {
                 throw new IOException("There is not enough space on the disk.");
-            }
-        }
-    }
-
-    /// <summary>The real file system, except that one file cannot be copied, as while another program holds it.</summary>
-    private sealed class UncopyableFileSystem(IFileSystem inner, string source) : PassThroughFileSystem(inner)
-    {
-        public override void CopyFile(string from, string destination, bool overwrite = false)
-        {
-            Refuse(from);
-            base.CopyFile(from, destination, overwrite);
-        }
-
-        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
-        {
-            Refuse(asked ?? directory);
-            return base.Hold(anchor, directory, make, asked);
-        }
-
-        private void Refuse(string from)
-        {
-            if (string.Equals(Path.GetFullPath(from), Path.GetFullPath(source), StringComparison.OrdinalIgnoreCase))
-            {
-                throw new IOException($"The process cannot access the file '{from}' because it is being used by another process.");
             }
         }
     }
@@ -740,7 +738,11 @@ public sealed class SharedCopiesTests
 
         public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
         {
-            Refuse(asked ?? directory);
+            if (make)
+            {
+                Refuse(asked ?? directory);
+            }
+
             return base.Hold(anchor, directory, make, asked);
         }
 
@@ -767,14 +769,6 @@ public sealed class SharedCopiesTests
         }
     }
 
-    /// <summary>The real file system, except that one file cannot be read, as while another program holds it.</summary>
-    private sealed class UnreadableFileSystem(IFileSystem inner, string held) : PassThroughFileSystem(inner)
-    {
-        public override Stream OpenRead(string path)
-            => string.Equals(Path.GetFullPath(path), Path.GetFullPath(held), StringComparison.OrdinalIgnoreCase)
-                ? throw new IOException($"The process cannot access the file '{path}' because it is being used by another process.")
-                : base.OpenRead(path);
-    }
 
     /// <summary>The real file system, except that the files named cannot be deleted, as while other programs hold them open.</summary>
     private sealed class HeldFileSystem(IFileSystem inner, params string[] held) : PassThroughFileSystem(inner)

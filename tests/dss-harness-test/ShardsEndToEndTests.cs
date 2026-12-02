@@ -587,20 +587,33 @@ public sealed partial class ShardsEndToEndTests
         int exit,
         string reports,
         params string[] options)
+        => (await EndedAsync(temp, [exit], reports, options)).Tested;
+
+    /// <summary>
+    /// Tests the repository's leg with <paramref name="options"/> as <see cref="TestedAsync"/> does, where it may end with any
+    /// of <paramref name="exits"/> - as a shard run alone fails only where it was dealt a test that fails, which is the
+    /// dealer's to say - and gives which it ended with too.
+    /// </summary>
+    private static async Task<(int Exit, (JsonElement Leg, IReadOnlyList<string> Reported, int? Count, string Said) Tested)> EndedAsync(
+        TempDirectory temp,
+        IReadOnlyCollection<int> exits,
+        string reports,
+        IReadOnlyList<string> options)
     {
         var tested = await CliRunner.RunAsync(["test", "--no-build", "--json", .. options, "-C", temp.Path], TestContext.Current.CancellationToken);
 
-        Assert.True(tested.ExitCode == exit, tested.StandardError + tested.StandardOutput);
+        Assert.True(exits.Contains(tested.ExitCode), tested.StandardError + tested.StandardOutput);
 
         using var document = JsonDocument.Parse(tested.StandardOutput);
         var leg = document.RootElement.GetProperty("legs")[0].Clone();
         var results = Path.Combine(document.RootElement.GetProperty("runDirectory").GetString()!, "debug", "results", "test");
 
         return (
-            leg,
-            ReportedUnder(results, reports),
-            leg.TryGetProperty("testCount", out var count) ? count.GetInt32() : null,
-            tested.StandardError);
+            tested.ExitCode,
+            (leg,
+                ReportedUnder(results, reports),
+                leg.TryGetProperty("testCount", out var count) ? count.GetInt32() : null,
+                tested.StandardError));
     }
 
     /// <summary>

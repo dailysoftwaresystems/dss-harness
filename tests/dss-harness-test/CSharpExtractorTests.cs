@@ -293,6 +293,40 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
         }
         """;
 
+    private const string Affected = """
+        #if NETFRAMEWORK
+        using System.Web;
+        #endif
+        using System.Reflection;
+        using Xunit;
+
+        [assembly: CollectionBehavior(DisableTestParallelization = true)]
+
+        namespace Shapes.Tests;
+
+        [CollectionDefinition(Named)]
+        public class BoardCollection : ICollectionFixture<BoardFixture>
+        {
+            public const string Named = "Boards";
+        }
+
+        public sealed class BoardFixture : IDisposable
+        {
+            public string Source { get; } = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "src", "Shapes", $"{nameof(Shape)}.cs"));
+
+            public void Dispose() => Assembly.Load("Shapes");
+        }
+
+        [Collection(BoardCollection.Named), Trait("Kind", "board")]
+        public abstract class BoardCase<T>
+        {
+            public static IEnumerable<object[]> Rows() => Directory.GetFiles("src/" + "Shapes", "*.cs").Select(file => new object[] { file });
+
+            [Theory(DisplayName = "Draws each board"), MemberData("Rows")]
+            public void DrawsEach(string file) => Assert.Empty(typeof(T).GetProperties());
+        }
+        """;
+
     /// <inheritdoc/>
     public override IReadOnlyList<CodeGraphFixture> Fixtures { get; } =
     [
@@ -453,10 +487,38 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
                 new("csharp:Shapes.Tests.CircleTests.Check(Figure)", "csharp:Shapes.Shape", CodeEdgeKinds.References, 22, CodeConfidences.Exact),
             ],
         },
+        new("tests/Shapes.Tests/BoardCase.cs", Affected)
+        {
+            Nodes =
+            [
+                new("csharp:tests/Shapes.Tests/BoardCase.cs:[assembly]", CodeNodeKinds.Member, (7, 7)),
+                new("csharp:Shapes.Tests.BoardCollection", CodeNodeKinds.Type, (11, 15)),
+                new("csharp:Shapes.Tests.BoardCollection.BoardCollection.Named", CodeNodeKinds.Member, (11, 11)),
+                new("csharp:Shapes.Tests.BoardCollection.\"Boards\"", CodeNodeKinds.Member, (11, 11)),
+                new("csharp:Shapes.Tests.BoardCase`1", CodeNodeKinds.Type, (24, 31)),
+                new("csharp:Shapes.Tests.BoardCase`1.DrawsEach(string)", CodeNodeKinds.Member, (29, 30)),
+            ],
+            Edges =
+            [
+                // A collection by each name it is found by, its definition's type and what that is made with, each name after the first by that.
+                new("csharp:Shapes.Tests.BoardCase`1", "csharp:Shapes.Tests.BoardCollection.BoardCollection.Named", CodeEdgeKinds.Uses, 24, CodeConfidences.Exact),
+                new("csharp:Shapes.Tests.BoardCase`1", "csharp:Shapes.Tests.BoardCollection.\"Boards\"", CodeEdgeKinds.Uses, 24, CodeConfidences.Exact),
+                new("csharp:Shapes.Tests.BoardCase`1", "csharp:Shapes.Tests.BoardCollection", CodeEdgeKinds.References, 24, CodeConfidences.Exact),
+                new("csharp:Shapes.Tests.BoardCollection.\"Boards\"", "csharp:Shapes.Tests.BoardCollection", CodeEdgeKinds.References, 11, CodeConfidences.Exact),
+                new("csharp:Shapes.Tests.BoardCollection.\"Boards\"", "csharp:Shapes.Tests.BoardCollection.BoardCollection.Named", CodeEdgeKinds.References, 11, CodeConfidences.Exact),
+                new("csharp:Shapes.Tests.BoardCollection.BoardCollection.Named", "csharp:Shapes.Tests.BoardFixture", CodeEdgeKinds.References, 12, CodeConfidences.Exact),
+
+                // Where a theory's cases are, by a string; a file its fixture joins the path of, and a directory they list.
+                new("csharp:Shapes.Tests.BoardCase`1.DrawsEach(string)", "csharp:Shapes.Tests.BoardCase`1.Rows()", CodeEdgeKinds.Uses, 29, CodeConfidences.Exact),
+                new("csharp:Shapes.Tests.BoardFixture.Source", "file:src/Shapes/Shape.cs", CodeEdgeKinds.Reads, 19, CodeConfidences.Unique),
+                new("csharp:Shapes.Tests.BoardCase`1.Rows()", "files:src/Shapes/*.cs", CodeEdgeKinds.Reads, 27, CodeConfidences.Unique),
+            ],
+        },
         new("src/App/Program.cs", Program)
         {
             Nodes =
             [
+                new("csharp:src/App/Program.cs:Program", CodeNodeKinds.Type, (3, 12)),
                 new("csharp:src/App/Program.cs:Program.<Main>$(string[])", CodeNodeKinds.Member, (3, 12)),
                 new("csharp:App.Holder`1", CodeNodeKinds.Type, (16, 32)),
                 new("csharp:App.Holder`1.Changed()", CodeNodeKinds.Member, (20, 20)),
@@ -522,8 +584,8 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
         Assert.Equal((1, 2), (nodes["csharp:Shapes.Ext.extension(Board).Count(int)"].MinArity, nodes["csharp:Shapes.Ext.extension(Board).Count(int)"].MaxArity));
         Assert.Equal(("delegate", null), (nodes["csharp:Shapes.Painted"].SubKind, nodes["csharp:Shapes.Painted"].BodyStart));
 
-        // Statements at the file's top are the method the compiler makes of them.
-        Assert.Equal(("<Main>$", "Program.<Main>$", "Program", null), (nodes["csharp:src/App/Program.cs:Program.<Main>$(string[])"].Name, nodes["csharp:src/App/Program.cs:Program.<Main>$(string[])"].Qualified, nodes["csharp:src/App/Program.cs:Program.<Main>$(string[])"].Scope, nodes["csharp:src/App/Program.cs:Program.<Main>$(string[])"].Parent));
+        // Statements at the file's top are the method the compiler makes of them, of the type it makes to hold it.
+        Assert.Equal(("<Main>$", "Program.<Main>$", "Program", "csharp:src/App/Program.cs:Program"), (nodes["csharp:src/App/Program.cs:Program.<Main>$(string[])"].Name, nodes["csharp:src/App/Program.cs:Program.<Main>$(string[])"].Qualified, nodes["csharp:src/App/Program.cs:Program.<Main>$(string[])"].Scope, nodes["csharp:src/App/Program.cs:Program.<Main>$(string[])"].Parent));
     }
 
     /// <summary>
@@ -751,12 +813,85 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
                 (CodeEdgeKinds.Instantiates, "Deep", "Nested"),
                 (CodeEdgeKinds.References, "Local", null),
                 (CodeEdgeKinds.References, "Each", null),
+                (CodeEdgeKinds.References, "Each", null),
                 (CodeEdgeKinds.References, "Caught", null),
                 (CodeEdgeKinds.References, "Outed", null),
                 (CodeEdgeKinds.References, "Target", null),
                 (CodeEdgeKinds.Instantiates, "Target", null),
             ],
             references);
+    }
+
+    /// <summary>
+    /// A type code gives a member as a type argument, whatever the member is called on, is a reference, with each type
+    /// argument of its own - those of every part of a name, left of a dot too - as is one an array, a <c>default</c>, a
+    /// <c>stackalloc</c> or a <c>sizeof</c> is of, a lambda's, an anonymous method's or a local function's parameter, return,
+    /// constraint or attribute names, or a query's range variable is cast to: each once, and of none a type parameter -
+    /// a generic local function's own within it alone - or a built-in type. A change to any of them can break the code
+    /// that names it, and with no reference the walk from it reaches no test.
+    /// </summary>
+    [Theory]
+    [InlineData("ImmutableArray<Cart>.Builder builder = null;", "ImmutableArray`1.Builder Cart")]
+    [InlineData("Dictionary<string, Cart>.ValueCollection values = null;", "Dictionary`2.ValueCollection Cart")]
+    [InlineData("var made = new Outer<Cart>.Inner<Line>();", "Cart Line")]
+    [InlineData("Func<Cart, int> count = (Cart cart) => 1;", "Func`2 Cart Cart")]
+    [InlineData("Func<Cart, int> count = delegate (Cart cart) { return 1; };", "Func`2 Cart Cart")]
+    [InlineData("var make = Cart ([Marked] Line line) => null;", "Cart Line MarkedAttribute")]
+    [InlineData("Cart Count<TItem>(Line line, TItem item) where TItem : Tag => null;", "Cart Tag Line")]
+    [InlineData("void Keep<TItem>() { TItem kept = default; Add<TItem>(); } TItem after = default;", "TItem")]
+    [InlineData("var carts = from Cart cart in thing.All select cart;", "Cart")]
+    [InlineData("var pairs = from Cart cart in thing.All join Line line in thing.Lines on cart.Id equals line.Id select cart;", "Cart Line")]
+    [InlineData("Add<Cart>();", "Cart")]
+    [InlineData("this.Add<Cart, List<Item>>();", "Cart List`1 Item")]
+    [InlineData("Add<Shop.Cart?, (Item, Tag[])>()?.Go<Other>();", "Shop.Cart Item Tag Other")]
+    [InlineData("thing?.Add<Cart>().Done<Other>();", "Cart Other")]
+    [InlineData("Box<Cart>.Open();", "Cart")]
+    [InlineData("var open = Box<Cart>.Opened;", "Cart")]
+    [InlineData("Func<int> add = Add<Cart>;", "Func`1 Cart")]
+    [InlineData("Add<T, int>();", "")]
+    [InlineData("var box = new Box<Cart>();", "Cart")]
+    [InlineData("var of = typeof(Box<Cart>);", "Box`1 Cart")]
+    [InlineData("var carts = new Cart[2, 3];", "Cart")]
+    [InlineData("var carts = new Box<Cart>[2][];", "Box`1 Cart")]
+    [InlineData("var carts = new T[2];", "")]
+    [InlineData("var cart = default(Cart);", "Cart")]
+    [InlineData("var size = sizeof(Cart);", "Cart")]
+    [InlineData("Span<Cart> carts = stackalloc Cart[2];", "Span`1 Cart Cart")]
+    public void ATypeCodeGives_IsAReference(string code, string expected)
+    {
+        var extract = Extractor.Extract(new CodeFileInput("Gives.cs", $"class Gives {{ void Run<T>(Thing thing) {{ {code} }} }}\n"));
+
+        Assert.Equal(
+            $"Thing {expected}".TrimEnd(),
+            string.Join(' ', extract.References.Where(reference => reference.Kind == CodeEdgeKinds.References).Select(reference => ExtractText.Qualify(reference.Qualifier?.Name, reference.Name).Whole())));
+    }
+
+    /// <summary>
+    /// A generic method passed by its name alone - an argument, a value given to a variable - is a use of it, as such a
+    /// name without type arguments is, so a change to it reaches the code that hands it on; a call of it is a call, the
+    /// type a member access goes through no use, and a local function passed so is its member's own code.
+    /// </summary>
+    [Fact]
+    public void AGenericMethodPassedByItsNameAlone_IsAUseOfIt()
+    {
+        var extract = Extractor.Extract(new CodeFileInput("src/Pass.cs", """
+            class Pass
+            {
+                void Run(Thing thing)
+                {
+                    thing.Select(Map<Cart>);
+                    Func<int> add = Add<Cart>;
+                    Map<Cart>();
+                    Box<Cart>.Open();
+                    thing.Go(Keep<Cart>);
+                    int Keep<TItem>() => 0;
+                }
+            }
+            """));
+
+        const string Run = "csharp:Pass.Run(Thing)";
+
+        Assert.Equal([(Run, "Map", 5, ""), (Run, "Add", 6, "")], Uses(extract));
     }
 
     /// <summary>
@@ -844,7 +979,8 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
 
     /// <summary>
     /// What a call cannot be bound to is marked dynamic with its line, and linked to nothing: a call on a <c>dynamic</c>
-    /// value, a delegate's invocation, a member named by a string to reflection and <c>Activator.CreateInstance</c>.
+    /// value and a delegate's invocation, which are handed what they call, and - marked as what finds or makes
+    /// declarations - a member named by a string to reflection and <c>Activator.CreateInstance</c>.
     /// </summary>
     [Fact]
     public void WhatACallCannotBeBoundTo_IsMarkedDynamic()
@@ -859,7 +995,8 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
                 (10, "a type made by Activator.CreateInstance"),
             ],
             extract.Dynamic.Select(mark => (mark.Line, mark.Why)));
-        Assert.Equal(Enumerable.Repeat(CSharpExtractor.DynamicCall, 4), extract.Dynamic.Select(mark => mark.Kind));
+        Assert.Equal([CSharpExtractor.DynamicCall, CSharpExtractor.DynamicCall, CSharpExtractor.Reflection, CSharpExtractor.Reflection], extract.Dynamic.Select(mark => mark.Kind));
+        Assert.Equal([false, false, true, true], extract.Dynamic.Select(mark => mark.Reflects));
         CodeGraphContract.Signed(Extractor, extract, "src/App/Program.cs");
         Assert.DoesNotContain(extract.References, reference => reference.Name is "Spin" or "twice" or "Report");
 
@@ -903,7 +1040,8 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
                 (18, "a member named by a string to reflection (InvokeMember)"),
             ],
             marked.Dynamic.Select(mark => (mark.Line, mark.Why)));
-        Assert.Equal(Enumerable.Repeat(CSharpExtractor.DynamicCall, 10), marked.Dynamic.Select(mark => mark.Kind));
+        Assert.Equal([.. Enumerable.Repeat((CSharpExtractor.DynamicCall, false), 7), .. Enumerable.Repeat((CSharpExtractor.Reflection, true), 3)], marked.Dynamic.Select(mark => (mark.Kind, mark.Reflects)));
+        Assert.DoesNotContain(marked.Dynamic, mark => mark.Unread);
         CodeGraphContract.Signed(Extractor, marked, "C.cs");
         Assert.DoesNotContain(marked.References, reference => reference.Name is "Go" or "Invoke" or "loose" or "handle");
 
@@ -937,9 +1075,12 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
         Assert.Equal([("csharp:A", 1, 5), ("csharp:A.s", 3, 3), ("csharp:A.M()", 4, 4)], extract.Nodes.Select(node => (node.Id.Whole(), node.Start, node.End)));
     }
 
-    /// <summary>Code under a preprocessor branch the parse does not take is not seen: no symbol is defined.</summary>
+    /// <summary>
+    /// Code under a preprocessor branch the parse does not take is not seen - no symbol is defined - and is marked where
+    /// it begins, as code that is no part of the extract.
+    /// </summary>
     [Fact]
-    public void CodeUnderABranchNotTaken_IsNotSeen()
+    public void CodeUnderABranchNotTaken_IsNotSeen_AndIsMarkedWhereItBegins()
     {
         const string Text = """
             class A
@@ -952,7 +1093,11 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
             }
             """;
 
-        Assert.Equal(["csharp:A", "csharp:A.Shown()"], Extractor.Extract(new CodeFileInput("A.cs", Text)).Nodes.Select(node => node.Id.Whole()));
+        var extract = Extractor.Extract(new CodeFileInput("A.cs", Text));
+
+        Assert.Equal(["csharp:A", "csharp:A.Shown()"], extract.Nodes.Select(node => node.Id.Whole()));
+        Assert.Equal([new ExtractDynamic(4, "code under a preprocessor branch the parse does not take", CSharpExtractor.LeftOutBranch) { Unread = true }], extract.Dynamic);
+        CodeGraphContract.Signed(Extractor, extract, "A.cs");
     }
 
     /// <summary>
@@ -1124,7 +1269,7 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
     /// <summary>
     /// Every string the file holds is kept with the node whose code holds it, wherever it is written: a type's, a field's -
     /// its declaration's first variable's - an enum member's and a record's positional parameter's attributes, a delegate's
-    /// parameter's, the file's own for an assembly's attribute; a raw string over lines from the line after its quotes, a
+    /// parameter's, the file's own member for an assembly's attribute; a raw string over lines from the line after its quotes, a
     /// UTF-8 one by its text, an interpolated string's constant parts each one of its own; and an enum member's value
     /// reads what it names.
     /// </summary>
@@ -1159,7 +1304,7 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
 
         Assert.Equal(
             [
-                new LiteralRow("Friends.Tests", 1),
+                new LiteralRow("Friends.Tests", 1, "csharp:src/Orders.cs:[assembly]"),
                 new LiteralRow("api/orders", 5, "csharp:App.Orders"),
                 new LiteralRow("user_id", 8, "csharp:App.Orders.UserId"),
                 new LiteralRow("raw \"text\"", 13, "csharp:App.Orders.Show(int)"),
@@ -1543,7 +1688,7 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
         Assert.Empty(extract.References);
         Assert.Equal(
             [
-                new ExtractDynamic(5, string.Create(CultureInfo.InvariantCulture, $"the file nests {Depth} levels deep here, which no thread can be given the stack to parse (a call {Depth} levels deep, of {CSharpExtractor.FrameBytes} bytes a level, needs {(Depth * CSharpExtractor.FrameBytes) + DeepCalls.SizedBaseBytes} bytes of stack, and a .NET thread's stack is given as an int count of bytes, at most {int.MaxValue}: no one thread can hold it)"), CSharpExtractor.TooDeep),
+                new ExtractDynamic(5, string.Create(CultureInfo.InvariantCulture, $"the file nests {Depth} levels deep here, which no thread can be given the stack to parse (a call {Depth} levels deep, of {CSharpExtractor.FrameBytes} bytes a level, needs {(Depth * CSharpExtractor.FrameBytes) + DeepCalls.SizedBaseBytes} bytes of stack, and a .NET thread's stack is given as an int count of bytes, at most {int.MaxValue}: no one thread can hold it)"), CSharpExtractor.TooDeep) { Unread = true },
             ],
             extract.Dynamic);
         CodeGraphContract.Signed(Extractor, extract, "src/Deep.cs");

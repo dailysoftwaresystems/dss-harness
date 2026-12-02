@@ -410,6 +410,44 @@ public sealed class IsolatedFilesTests
     }
 
     /// <summary>
+    /// What a link names is read of the link the walk holds, by its handle in the directory it is in, as git stores it -
+    /// never of the path again: one outside every hidden place names its target though that target is hidden, and one in a
+    /// hidden place, or reached through one, names nothing, where with nothing hidden each names its own.
+    /// </summary>
+    [Fact]
+    public void WhatALinkNames_IsReadOfTheLinkTheWalkHolds_AndOneInAHiddenPlaceNamesNothing()
+    {
+        using var temp = new TempDirectory();
+        var (way, inside, through) = (temp.Combine("way"), temp.Combine("secrets", "out"), temp.Combine("door", "out"));
+        var said = temp.Combine("plain", "said");
+
+        temp.WriteFile(Path.Combine("secrets", "key.env"), "key");
+        temp.WriteFile(Path.Combine("plain", "x"), "plain");
+        TestLinks.OrSkip(() =>
+        {
+            File.CreateSymbolicLink(way, Path.Combine("secrets", "key.env"));
+            File.CreateSymbolicLink(inside, Path.Combine("..", "plain", "x"));
+        });
+        TestLinks.DirectoryLink(temp.Combine("door"), temp.Combine("secrets"));
+
+        var files = new HarnessFactory().FileSystem;
+        var saying = new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), new Saying(way, said)));
+
+        Assert.Equal<(string?, string?, string?)>(
+            ("secrets/key.env", "../plain/x", "../plain/x"),
+            (files.SymbolicLinkTarget(way), files.SymbolicLinkTarget(inside), files.SymbolicLinkTarget(through)));
+
+        using var held = TestIsolation.Hiding(temp.Combine("secrets"));
+
+        Assert.Equal<(string?, string?, string?)>(
+            ("secrets/key.env", null, null),
+            (files.SymbolicLinkTarget(way), files.SymbolicLinkTarget(inside), files.SymbolicLinkTarget(through)));
+
+        // The handle the walk holds says another target than the disk: what it says is the answer.
+        Assert.Equal(OperatingSystem.IsWindows() ? said.Replace('\\', '/') : said, saying.SymbolicLinkTarget(way));
+    }
+
+    /// <summary>
     /// On Linux and macOS, how a link stands, and when it was made, are the same whether what it leads to in a hidden place
     /// is a directory, a file or nothing: nobody learns from the link which it is.
     /// </summary>
@@ -652,6 +690,56 @@ public sealed class IsolatedFilesTests
         Assert.Throws<ArgumentException>(() => files.OpenRead("a\0b"));
         Assert.Throws<FileNotFoundException>(() => files.OpenRead(temp.Combine("none.txt")));
         Assert.Throws<DirectoryNotFoundException>(() => files.EnumerateFiles(temp.Combine("none"), recursive: true).ToList());
+    }
+
+    /// <summary>
+    /// A blank path is held by no isolation: a path that is empty or whitespace names nothing a walk could judge. While
+    /// isolation is held it is answered as the whole file system answers it - nothing is there, and what the whole refuses
+    /// (an empty path, by the runtime) it refuses - and the held layer, which judges each name by handles, is asked of
+    /// nothing: held, such a path would be walked to a root, and answer by that.
+    /// </summary>
+    [Fact]
+    public void ABlankPath_IsAnsweredAsWithNothingHidden_AndNothingIsHeldForIt()
+    {
+        using var temp = new TempDirectory();
+        var secret = temp.WriteFile("secret.env", "key");
+        var asked = new Asking();
+        var whole = new PhysicalFileSystem(new HarnessFactory().FilePermissions);
+        var files = new IsolatedFiles(new HeldThrough(whole, asked));
+
+        using (TestIsolation.Hiding(secret))
+        {
+            foreach (var blank in new[] { string.Empty, " ", "\t", "\n", " \t" })
+            {
+                // Answered as the whole file system answers: nothing is there; what the whole refuses, it refuses.
+                Assert.Equal(AskedOf(() => whole.FileExists(blank)), AskedOf(() => files.FileExists(blank)));
+                Assert.Equal(AskedOf(() => whole.DirectoryExists(blank)), AskedOf(() => files.DirectoryExists(blank)));
+                Assert.Equal(AskedOf(() => whole.IsLink(blank)), AskedOf(() => files.IsLink(blank)));
+                Assert.False(files.FileExists(blank));
+                Assert.False(files.DirectoryExists(blank));
+                Assert.False(files.IsHidden(blank));
+            }
+
+            // The runtime refuses an empty path outright, and so does the whole file system: no walk is asked to judge it.
+            Assert.Equal(typeof(ArgumentException), AskedOf(() => files.IsLink(string.Empty)));
+        }
+
+        Assert.Empty(asked.Anchors);
+        Assert.Empty(asked.ByName);
+        Assert.Empty(asked.ByBytes);
+
+        // What a question answered, or the type of exception it raised, so that two answers compare whatever they are.
+        static object? AskedOf(Func<bool> question)
+        {
+            try
+            {
+                return question();
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+            {
+                return ex.GetType();
+            }
+        }
     }
 
     /// <summary>
@@ -993,10 +1081,11 @@ public sealed class IsolatedFilesTests
     /// passed through, each attempt kept.
     /// </summary>
     /// <param name="at">The link that says it leads elsewhere.</param>
-    /// <param name="elsewhere">What it says it leads to, a whole path; null to say what it does on disk.</param>
+    /// <param name="elsewhere">What it says it leads to, as <paramref name="kind"/> says; null to say what it does on disk.</param>
     /// <param name="home">The one root to hold, the test's own volume; null to hold each but a share's.</param>
-    /// <param name="nowhere">A place nothing of which may be reached, as <c>/proc</c> is another process's; null for none.</param>
-    private sealed class Saying(string at, string? elsewhere, string? home = null, string? nowhere = null) : PassThroughNative
+    /// <param name="nowhere">A place nothing of which may be reached, the place itself among it, as <c>/proc</c> is another process's; null for none.</param>
+    /// <param name="kind">What <paramref name="elsewhere"/> is: a whole path, or one from the link's directory by its parents.</param>
+    private sealed class Saying(string at, string? elsewhere, string? home = null, string? nowhere = null, LinkTargetKind kind = LinkTargetKind.Whole) : PassThroughNative
     {
         /// <summary>Each root this was asked to hold, by its path.</summary>
         public List<string> Roots { get; } = [];
@@ -1019,7 +1108,7 @@ public sealed class IsolatedFilesTests
 
         public override HeldOpen OpenToPass(SafeFileHandle parent, string name, string path)
         {
-            if (nowhere is not null && path.StartsWith(nowhere + "/", StringComparison.Ordinal))
+            if (nowhere is not null && (path == nowhere || path.StartsWith(nowhere + "/", StringComparison.Ordinal)))
             {
                 Passes.Add(path);
 
@@ -1033,7 +1122,7 @@ public sealed class IsolatedFilesTests
         {
             var said = base.LinkAt(parent, name, path);
 
-            return path == at && elsewhere is not null && said is not null ? new LinkTarget(elsewhere, LinkTargetKind.Whole) : said;
+            return path == at && elsewhere is not null && said is not null ? new LinkTarget(elsewhere, kind) : said;
         }
     }
 
@@ -1107,6 +1196,47 @@ public sealed class IsolatedFilesTests
         try
         {
             var saying = new Saying(way, "/proc/1/environ", home: "/", nowhere: "/proc");
+            var files = new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), saying));
+
+            using var held = TestIsolation.Hiding();
+
+            Assert.False(files.DirectoryExists(way));
+            Assert.Throws<DirectoryNotFoundException>(() => files.EnumerateFiles(way, recursive: true).ToList());
+
+            // Nothing under /proc was passed through, and no root but this one was asked for.
+            Assert.Empty(saying.Passes);
+            Assert.Equal(["/"], saying.Roots.Distinct(StringComparer.Ordinal));
+        }
+        finally
+        {
+            TestLinks.RemoveDirectoryLink(way);
+        }
+    }
+
+    /// <summary>
+    /// On Linux a link that says a path under <c>/proc</c> by its parents - <c>../../../proc/1/environ</c>, from wherever
+    /// the link is - leads where nothing is told, and nothing under it is passed through, as one that says it whole does
+    /// (<see cref="OnLinux_ALinkThatSaysProc_LeadsWhereNothingIsTold_AndNothingUnderProcIsReached"/>): a whole path is
+    /// refused as the walk begins, and each step of a relative one is judged as it comes, so the <c>proc</c> step is hidden
+    /// before anything under it is passed through. The link on disk leads to an empty directory of the test's own and says
+    /// the path only as the system is asked what it leads to; the double refuses any passing into <c>/proc</c> and keeps
+    /// each attempt, so no test reaches a real process's files.
+    /// </summary>
+    [Fact]
+    public void OnLinux_ALinkThatSaysProc_ByItsParents_LeadsWhereNothingIsTold_AndNothingUnderProcIsReached()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux mounts /proc; see HiddenPlacesTests.OnLinux_APathUnderProcOrSys_IsADevices_AndIsFollowedNowhere.");
+
+        using var temp = new TempDirectory();
+        var way = temp.Combine("way");
+        Directory.CreateDirectory(temp.Combine("empty"));
+        TestLinks.DirectoryLink(way, temp.Combine("empty"));
+
+        try
+        {
+            // From the link's directory up to the root, one parent for each name of the test's own directory, then down.
+            var parents = string.Join("/", Enumerable.Repeat("..", Path.GetRelativePath("/", temp.Path).Split(Path.DirectorySeparatorChar).Length));
+            var saying = new Saying(way, parents + "/proc/1/environ", home: "/", nowhere: "/proc", kind: LinkTargetKind.Relative);
             var files = new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), saying));
 
             using var held = TestIsolation.Hiding();

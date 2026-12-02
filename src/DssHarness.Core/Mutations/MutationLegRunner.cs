@@ -1157,9 +1157,10 @@ internal sealed class MutationLegRunner(
                 await _runner._copies.SyncFetchedAsync(_fetched, worker, cancellationToken).ConfigureAwait(false);
 
                 _work.Progress($"worker {number}: building {_leg.Variant.DirectoryName} whole, in '{WorkerBuild(number)}'");
-                var request = Request(number, worker, _records.Named(MutationRecords.WorkersDirectory, $"{number}"), _subject.Project);
+                var request = Request(number, worker, _records.Named(MutationRecords.WorkersDirectory, $"{number}"), _subject.Project, arm: null);
                 var baseline = Noted($"worker {number}'s build of the unmutated tree", await _runner._builder.BuildAsync(_config, request, cancellationToken).ConfigureAwait(false));
 
+                // A phase of it not let start leaves the worker unmade, not admitted, as its own unit's refusal does.
                 if (baseline.Verdict.Verdict != LegVerdict.Passed)
                 {
                     Unmade(number, baseline.Verdict.Verdict, $"its build of the unmutated tree: {baseline.Verdict.Detail}");
@@ -1233,6 +1234,28 @@ internal sealed class MutationLegRunner(
         /// <summary>Why a unit is not admitted once the sweep's machine has refused <paramref name="refused"/>.</summary>
         private static string Unasked(RefusedArm refused)
             => $"the sweep stopped asking its machine once arm '{refused.Arm}' was not admitted: {refused.Refusal}";
+
+        /// <summary>
+        /// Takes one of the sweep's machine's process slots for <paramref name="unit"/>, a phase of a worker's build or a run of
+        /// its binary - asked as every unit of the sweep is (<see cref="AskAsync"/>), so a refusal of one of
+        /// <paramref name="arm"/>'s stops the sweep asking - or the refusal, as the phase runner raises it
+        /// (<see cref="PhaseRequest.ProcessSlot"/>).
+        /// </summary>
+        private async Task<Admission?> SlotAsync(MutationArm? arm, string unit, CancellationToken cancellationToken)
+        {
+            var (taken, refusal) = await AskAsync(UnitAdmission.HeavyProgram(unit), arm, cancellationToken).ConfigureAwait(false);
+
+            return refusal is null ? taken : Admission.Refused(new AdmissionFact(false, 0), refusal);
+        }
+
+        /// <summary>The unit <paramref name="phase"/> of what goes by <paramref name="named"/> (<see cref="LegRecords.Named"/>) asks under: its name below the leg's.</summary>
+        private string UnitOf(string named, string phase) => $"{named[(_work.Leg.Name.Length + 1)..]}/{phase}";
+
+        /// <summary>
+        /// <paramref name="build"/>, unless a phase of it was not let start (<see cref="BuildResult.NotLetStart"/>): raised then,
+        /// so the arm, or the binary, it was built for ends not admitted rather than judged on a build that never ran.
+        /// </summary>
+        private static BuildResult LetStart(BuildResult build) => build.NotLetStart is { } refused ? throw refused : build;
 
         /// <summary>
         /// Drives <paramref name="arm"/> in worker <paramref name="number"/>, under a unit of admission of its own: its
@@ -1357,11 +1380,11 @@ internal sealed class MutationLegRunner(
 
                 await WriteAsync([.. sites.Select(state => (state, state.Mutated!))], buildDirectory, cancellationToken).ConfigureAwait(false);
 
-                var build = Noted(
+                var build = LetStart(Noted(
                     $"the build of arm '{arm.Id}'",
                     await _runner._builder
-                        .BuildAsync(_config, Request(number, worker, named, project), cancellationToken)
-                        .ConfigureAwait(false));
+                        .BuildAsync(_config, Request(number, worker, named, project, arm), cancellationToken)
+                        .ConfigureAwait(false)));
 
                 observation = observation with { Build = Observe(build, before, buildDirectory, preflight.Dependents, graph) };
 
@@ -1372,11 +1395,11 @@ internal sealed class MutationLegRunner(
 
                     await WriteAsync([(sites[0], control!)], buildDirectory, cancellationToken).ConfigureAwait(false);
 
-                    var controlBuild = Noted(
+                    var controlBuild = LetStart(Noted(
                         $"the build of the paired control of arm '{arm.Id}'",
                         await _runner._builder
-                            .BuildAsync(_config, Request(number, worker, _records.Named(MutationRecords.ArmsDirectory, arm.Id, MutationRecords.PairedControlDirectory), project), cancellationToken)
-                            .ConfigureAwait(false));
+                            .BuildAsync(_config, Request(number, worker, _records.Named(MutationRecords.ArmsDirectory, arm.Id, MutationRecords.PairedControlDirectory), project, arm), cancellationToken)
+                            .ConfigureAwait(false)));
 
                     observation = observation with { Control = Observe(controlBuild, controlBefore, buildDirectory, preflight.Dependents, graph) };
                 }
@@ -1392,7 +1415,7 @@ internal sealed class MutationLegRunner(
                         $"the run of arm '{arm.Id}'",
                         "which its bound is held against",
                         await _runner._tests
-                            .RunAsync(RunRequest(named, worker, buildDirectory, graph.ProgramOf(arm.Runner).Path!, records, within, diagnostic), cancellationToken)
+                            .RunAsync(RunRequest(named, worker, buildDirectory, graph.ProgramOf(arm.Runner).Path!, records, within, diagnostic, arm), cancellationToken)
                             .ConfigureAwait(false));
 
                     report = run.Run.Report.Read;
@@ -1412,6 +1435,13 @@ internal sealed class MutationLegRunner(
                 failure = ReachedVerdict.Of(
                     LegVerdict.Stopped,
                     $"a refusal of the run ended the sweep while it was driven, and each site was put back as it was: {ex.Message.TrimEnd('.')}");
+            }
+            catch (ProcessSlotRefusedException ex)
+            {
+                // A build or the run of it its machine did not let start in the time its rule allows: not admitted, nothing of
+                // it judged, and its record stands.
+                ended = true;
+                failure = Failure(ex, "the sweep could not judge this arm");
             }
             catch (Exception ex)
             {
@@ -1610,11 +1640,11 @@ internal sealed class MutationLegRunner(
 
             try
             {
-                var build = Noted(
+                var build = LetStart(Noted(
                     $"the build of the unmutated {runner}",
                     await _runner._builder
-                        .BuildAsync(_config, Request(number, worker, named, _subject.Project.Retargeted([runner], graph.OutputsOf(runner))), cancellationToken)
-                        .ConfigureAwait(false));
+                        .BuildAsync(_config, Request(number, worker, named, _subject.Project.Retargeted([runner], graph.OutputsOf(runner)), arm: null), cancellationToken)
+                        .ConfigureAwait(false)));
                 var observed = new ArmBuild(build.Verdict, [], []);
 
                 if (build.Verdict.Verdict != LegVerdict.Passed)
@@ -1630,7 +1660,7 @@ internal sealed class MutationLegRunner(
                     $"the run of the unmutated {runner}",
                     "which bounds the run of each of its arms",
                     await _runner._tests
-                        .RunAsync(RunRequest(named, worker, buildDirectory, path, records, null, null), cancellationToken)
+                        .RunAsync(RunRequest(named, worker, buildDirectory, path, records, null, null, arm: null), cancellationToken)
                         .ConfigureAwait(false));
 
                 var judged = PristineJudge.Judge(runner, observed, run.Run, run.Duration, _subject.Settings.RunTimeFactor);
@@ -1835,7 +1865,9 @@ internal sealed class MutationLegRunner(
 
         /// <summary>
         /// A build in worker <paramref name="number"/>, which goes by <paramref name="named"/> - the leg's name and where
-        /// below the leg's records its logs are kept (<see cref="LegRecords.Named"/>).
+        /// below the leg's records its logs are kept (<see cref="LegRecords.Named"/>) - each phase of which holds one of the
+        /// machine's process slots for its run, asked as every unit of the sweep is: for <paramref name="arm"/>, where it is
+        /// one's (<see cref="SlotAsync"/>).
         /// </summary>
         /// <remarks>
         /// Configured with the dependency sources the worker has, beneath what the project sets itself: never those in the
@@ -1843,7 +1875,7 @@ internal sealed class MutationLegRunner(
         /// earlier sweep's configure gave the worker's build directory is removed from its cache first, so it holds
         /// nothing a sweep no longer gives.
         /// </remarks>
-        private BuildRequest Request(int number, string worker, string named, ProjectConfig project)
+        private BuildRequest Request(int number, string worker, string named, ProjectConfig project, MutationArm? arm)
             => _leg.BuildRequestFor(
                 _config,
                 _work.RunDirectory,
@@ -1854,13 +1886,16 @@ internal sealed class MutationLegRunner(
                 TreeRoot = worker,
                 BuildDirectory = WorkerBuild(number),
                 UnsetFirst = FetchedSources.Unset,
+                ProcessSlot = (phase, token) => SlotAsync(arm, UnitOf(named, phase), token),
             };
 
         /// <summary>
         /// A whole run of <paramref name="program"/>, built in <paramref name="buildDirectory"/>, as the subject's tests start:
-        /// the leg's, or where the subject has none, in the worker with what the leg's host gives it.
+        /// the leg's, or where the subject has none, in the worker with what the leg's host gives it - holding one of the
+        /// machine's process slots for its run, asked as every unit of the sweep is: for <paramref name="arm"/>, where it is
+        /// one's (<see cref="SlotAsync"/>).
         /// </summary>
-        private ArmRunRequest RunRequest(string named, string worker, string buildDirectory, string program, string records, RunBound? bound, string? diagnostic)
+        private ArmRunRequest RunRequest(string named, string worker, string buildDirectory, string program, string records, RunBound? bound, string? diagnostic, MutationArm? arm)
         {
             var invocation = _subject.Tests is { } settings ? TestInvocationResolver.InvocationFor(settings, _leg.Os) : null;
 
@@ -1875,6 +1910,7 @@ internal sealed class MutationLegRunner(
             {
                 Leg = named,
                 Program = Path.Combine(buildDirectory, program),
+                ProcessSlot = token => SlotAsync(arm, UnitOf(named, ArmTestRunner.PhaseName), token),
                 ReportArgs = _subject.Settings.ReportArgs ?? [],
                 RecordDirectory = records,
                 WorkingDirectory = TestInvocationResolver.StartDirectory(invocation is null ? null : TestInvocationResolver.WorkingDirectoryFor(invocation, paths), worker),

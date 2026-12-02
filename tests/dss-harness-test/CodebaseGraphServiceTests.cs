@@ -232,7 +232,7 @@ public sealed class CodebaseGraphServiceTests
         graph.Write("src/a.toy", "class A\n");
         await graph.CommitAsync();
         await graph.SyncAsync();
-        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile).Replace("\"schema\": 1", "\"schema\": 99", StringComparison.Ordinal));
+        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile).Replace($"\"schema\": {CodeGraphManifest.CurrentSchema}", "\"schema\": 99", StringComparison.Ordinal));
 
         // What only the manifest that does not read named is named by no record once it is written again - an extract
         // of it, as the stray stands for, goes with the sweep, though this process synced the graph before.
@@ -697,7 +697,7 @@ public sealed class CodebaseGraphServiceTests
         await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => graph.SyncAsync()));
 
         Assert.Equal(1, most);
-        Assert.Equal(4, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ListIndexAsync) && call.GetArguments().Length == 2));
+        Assert.Equal(4, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ListIndexAsync) && ListsWhole(call)));
         Assert.Equal(4, graph.SyncLines().Count);
         Assert.Equal(2, graph.Extracts().Count);
         Assert.NotNull(graph.Manifest());
@@ -1906,13 +1906,13 @@ public sealed class CodebaseGraphServiceTests
         graph.Write("a.toy", "class A\n");
         await graph.CommitAsync();
         await graph.SyncAsync();
-        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile).Replace("\"schema\": 1", "\"schema\": 99", StringComparison.Ordinal));
+        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile).Replace($"\"schema\": {CodeGraphManifest.CurrentSchema}", "\"schema\": 99", StringComparison.Ordinal));
         var written = File.ReadAllText(graph.Run.GraphManifestFile);
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => graph.Restarted().SyncPathsAsync("a.toy"));
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
-        Assert.Equal($"'{graph.Run.GraphManifestFile}' is {OrchestrationStore.GraphManifestKind}, and does not read as one: its schema is 99, and this build reads 1. Nothing was changed: a record is never guessed at.", refused.Message);
+        Assert.Equal($"'{graph.Run.GraphManifestFile}' is {OrchestrationStore.GraphManifestKind}, and does not read as one: its schema is 99, and this build reads {CodeGraphManifest.CurrentSchema}. Nothing was changed: a record is never guessed at.", refused.Message);
         Assert.Equal(written, File.ReadAllText(graph.Run.GraphManifestFile));
     }
 
@@ -2604,8 +2604,8 @@ public sealed class CodebaseGraphServiceTests
         var synced = await graph.WithGit(git).SyncAsync();
 
         Assert.Equal(451, synced.Extracted);
-        Assert.Equal(2, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ListIndexAsync) && call.GetArguments().Length == 2));
-        Assert.DoesNotContain(git.ReceivedCalls(), call => call.GetMethodInfo().Name is nameof(IGitClient.ListIndexAsync) or nameof(IGitClient.ListWorkingFilesAsync) && call.GetArguments().Length == 3);
+        Assert.Equal(2, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ListIndexAsync) && ListsWhole(call)));
+        Assert.DoesNotContain(git.ReceivedCalls(), ListsPaths);
         Assert.Equal(1, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ResolveCommitAsync)));
     }
 
@@ -2643,7 +2643,7 @@ public sealed class CodebaseGraphServiceTests
         var synced = (await graph.WithGit(git).SyncPathsAsync(paths))!;
 
         Assert.Equal((450, 450), (synced.Listed, synced.Extracted));
-        Assert.DoesNotContain(git.ReceivedCalls(), call => call.GetMethodInfo().Name is nameof(IGitClient.ListIndexAsync) or nameof(IGitClient.ListWorkingFilesAsync) && call.GetArguments().Length == 2);
+        Assert.DoesNotContain(git.ReceivedCalls(), ListsWhole);
         Assert.DoesNotContain("locked.toy", graph.Manifest().Files.Keys);
     }
 
@@ -2755,7 +2755,7 @@ public sealed class CodebaseGraphServiceTests
         Graph.WriteIn(worktree, "b.toy", "class B\n");
         await graph.SyncViewAsync("w", worktree);
         var record = graph.Run.GraphViewFile("w");
-        File.WriteAllText(record, File.ReadAllText(record).Replace("\"schema\":1,", "\"schema\":99,", StringComparison.Ordinal));
+        File.WriteAllText(record, File.ReadAllText(record).Replace($"\"schema\":{CodeGraphManifest.CurrentSchema},", "\"schema\":99,", StringComparison.Ordinal));
         Assert.Contains("\"schema\":99,", File.ReadAllText(record), StringComparison.Ordinal);
         graph.Write("a.toy", "class A\nclass Moved\n");
         await graph.SyncAsync();
@@ -2866,6 +2866,19 @@ public sealed class CodebaseGraphServiceTests
 
         Assert.Equal(CodeFileStates.Link, graph.Manifest().Files["kept/four.toy"].State);
     }
+
+    /// <summary>
+    /// Whether <paramref name="call"/> lists the whole tree - the index or its working files - rather than paths it names: told
+    /// by what the listing is given second, never by how many arguments it took, which an optional one changes.
+    /// </summary>
+    private static bool ListsWhole(NSubstitute.Core.ICall call)
+        => call.GetMethodInfo() is { Name: nameof(IGitClient.ListIndexAsync) or nameof(IGitClient.ListWorkingFilesAsync) } listing
+            && listing.GetParameters()[1].ParameterType == typeof(CancellationToken);
+
+    /// <summary>Whether <paramref name="call"/> lists the paths it names - of the index or of the working files - and not the whole tree.</summary>
+    private static bool ListsPaths(NSubstitute.Core.ICall call)
+        => call.GetMethodInfo() is { Name: nameof(IGitClient.ListIndexAsync) or nameof(IGitClient.ListWorkingFilesAsync) } listing
+            && listing.GetParameters()[1].ParameterType == typeof(IReadOnlyList<string>);
 
     /// <summary>A git client that hands every call a sync makes to <paramref name="real"/>, for a test to answer otherwise in part.</summary>
     private static IGitClient Forwarding(IGitClient real)

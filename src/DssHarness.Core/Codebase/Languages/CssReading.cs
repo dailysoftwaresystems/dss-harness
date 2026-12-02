@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using DssHarness.Core.Codebase.Languages.Scanning;
 
@@ -64,6 +65,9 @@ internal sealed class CssReading
     /// </summary>
     private static readonly HashSet<string> SpecialFunctions = new(StringComparer.OrdinalIgnoreCase) { "calc", "clamp", "element", "env", "expression", "max", "min", "url", "var" };
 
+    /// <summary>The aliases a bundler reads an address by, each with the separator after it (<see cref="PastAlias"/>).</summary>
+    private static readonly string[] Aliases = ["~/", "~~/", "@/", "@@/", "~@/", "~@@/", "$lib/", "~$lib/"];
+
     /// <summary>The prefixes a vendor writes before an at-rule's word or a property's name, as <c>@-webkit-keyframes</c>.</summary>
     private static readonly string[] Vendors = ["-webkit-", "-moz-", "-ms-", "-o-"];
 
@@ -113,6 +117,9 @@ internal sealed class CssReading
     /// <summary>The fragment of each node's id, by its key: what a node a suffix is written onto it by spells its own with.</summary>
     private readonly Dictionary<QualifiedName, string> _fragments = new();
 
+    /// <summary>The prefix of each import a <c>composes</c> has made: one of each file on each line.</summary>
+    private readonly HashSet<string> _composed = new(StringComparer.Ordinal);
+
     /// <summary>Where the sheet's first scan found each interpolation closes: what the scan of each one's code passes the ones it holds over by.</summary>
     private readonly CssLexer.Closes _closes = new();
 
@@ -158,7 +165,8 @@ internal sealed class CssReading
 
         foreach (var (from, kind, name, line, qualifier) in _references)
         {
-            _extract.Reference(from ?? Top(), kind, name, line, qualifier: qualifier);
+            Work.Step();
+            _extract.Reference(from ?? Top(), kind, OneLine(name), line, qualifier: qualifier);
         }
 
         return _extract.Build();
@@ -256,6 +264,8 @@ internal sealed class CssReading
 
         while (_blocks.TryPeek(out var block))
         {
+            Work.Step();
+
             if (block.At >= block.To)
             {
                 _blocks.Pop();
@@ -480,6 +490,10 @@ internal sealed class CssReading
                 Body(head, place, frame, place.Parents, binds: Included(head, after, place));
                 return;
 
+            case "plugin" when _syntax == StyleSyntax.Less:
+                Plugin(head, after, place);
+                return;
+
             case "extend":
                 // Sass refuses a & in what an @extend names: it stands for nothing there.
                 foreach (var part in Selector(after, head.Stop, [], global: false).Parts)
@@ -633,6 +647,16 @@ internal sealed class CssReading
         if (_scan.Is(at + 1, ".") && Adjacent(at + 1) && _scan.IsName(at + 2) && Adjacent(at + 2))
         {
             _references.Add((place.From, CodeEdgeKinds.Uses, _scan.Text(at + 2), line, new ExtractQualifier(CodeQualifierKinds.Prefix, _scan.Text(at))));
+
+            // Sass's meta.load-css("x"), whatever its module is named here: the rules of x are made part of this sheet, and
+            // none of its variables, mixins and functions.
+            if (_scan.Is(at + 2, "load-css") && _scan.Is(at + 3, "(") && Value(at + 4) is { } loaded)
+            {
+                Loaded(Candidates(loaded, "use", plain: false), new ExtractImport(CodeImportForms.Relative, loaded, line) { Show = [] });
+                Uses(at + 5, stop, place.From, place.Locals);
+                return binds;
+            }
+
             Uses(at + 3, stop, place.From, place.Locals);
             return binds;
         }
@@ -654,7 +678,7 @@ internal sealed class CssReading
         }
 
         var line = LineOf(at);
-        var written = _scan.Source.Slice(_scan[at].Start, _scan[head.Stop - 1].End);
+        var written = ExtractText.Whole(_scan.Source.Slice(_scan[at].Start, _scan[head.Stop - 1].End));
 
         foreach (var word in written.Split((char[])[' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
@@ -690,7 +714,7 @@ internal sealed class CssReading
 
     /// <summary>
     /// The name a <c>@keyframes</c> gives its animation: a name, or a string's value; <see langword="null"/> where an
-    /// interpolation writes it, said as dynamic, or it gives none.
+    /// interpolation writes it, said as dynamic, or it gives none, as a blank string does.
     /// </summary>
     private string? Named(int at, int stop)
     {
@@ -701,9 +725,9 @@ internal sealed class CssReading
 
         if (_scan[at].Kind == ScanTokenKind.Text && _scan.Text(at) is ['"' or '\'', ..])
         {
-            if (_scan.Value(at) is { Length: > 0 } quoted)
+            if (Value(at) is not null)
             {
-                return quoted;
+                return Quoted(at);
             }
         }
         else if (!Interpolated(at, stop))
@@ -757,7 +781,7 @@ internal sealed class CssReading
 
         if (to - from == 1 && _scan[from].Kind == ScanTokenKind.Text)
         {
-            return _scan.Value(from) is { Length: > 0 } quoted ? quoted : null;
+            return Quoted(from);
         }
 
         var words = new List<string>();
@@ -789,16 +813,17 @@ internal sealed class CssReading
 
     /// <summary>
     /// The files an <c>@import</c>, a <c>@use</c> or a <c>@forward</c> from the token at <paramref name="from"/> to
-    /// <paramref name="to"/> names, each of its comma's parts one: an import of each file it may be - the first the tree
-    /// holds taken - by <see cref="Candidates"/>; none of a package, a URL, a host's path or a module the language builds
-    /// in; none where an interpolation writes the path, said as dynamic. What each part writes besides its path - a media
-    /// query, a Less option, the interpolation a path holds - is read for what it uses.
+    /// <paramref name="to"/> names, each of an <c>@import</c>'s comma's parts one, and the first of any other's, which
+    /// name one alone: an import of each file it may be - the first the tree holds taken - by <see cref="Candidates"/>;
+    /// none of a package, a URL, a host's path or a module the language builds in; none where an interpolation writes the
+    /// path, said as dynamic. What each part writes besides its path - a media query, a Less option, the interpolation a
+    /// path holds - is read for what it uses.
     /// </summary>
     private void Imports(Head head, int from, int to, string word, Place place, string? prefix, bool export, IReadOnlyList<string>? show, IReadOnlyList<string>? hide)
     {
         foreach (var (start, end) in Split(from, to))
         {
-            var (token, past, target) = Target(start, end);
+            var (token, past, target) = word == "import" || start == from ? Target(start, end) : (-1, -1, null);
 
             if (token < 0)
             {
@@ -819,14 +844,43 @@ internal sealed class CssReading
             // Sass compiles an import of a url(...) or one a media query follows to CSS's own, and loads no sheet for it.
             var plain = word == "import" && (_scan.Is(token, "url") || _scan.Text(token).StartsWith("url(", StringComparison.OrdinalIgnoreCase) || past < end);
             var line = LineOf(head.Start);
-            var fallback = false;
 
-            foreach (var candidate in Candidates(target, word, plain))
+            Loaded(Candidates(target, word, plain), new ExtractImport(CodeImportForms.Relative, target, line) { Prefix = prefix, Export = export, Show = show, Hide = hide });
+
+            // Only a server or a build knows what a root is: what begins at one is a path, where a file's, and no import.
+            if (FileAddress.Of(target) is { Rooted: true, HasExtension: true } rooted)
             {
-                _extract.Import(new ExtractImport(CodeImportForms.Relative, candidate, line) { Fallback = fallback, Prefix = prefix, Export = export, Show = show, Hide = hide });
-                fallback = true;
+                _extract.Path(new ExtractPath(rooted.Names, line) { Node = place.From });
             }
         }
+    }
+
+    /// <summary>Adds <paramref name="import"/> of each of <paramref name="files"/>, in the order they are tried: the first the tree holds is taken.</summary>
+    private void Loaded(IReadOnlyList<string> files, ExtractImport import)
+    {
+        for (var at = 0; at < files.Count; at++)
+        {
+            _extract.Import(import with { Target = files[at], Fallback = at > 0 });
+        }
+    }
+
+    /// <summary>
+    /// Less's <c>@plugin</c>, from the token at <paramref name="at"/>: an import of the script its string names by a path -
+    /// <c>.js</c> where that has no extension - which declares functions for Less and no name of a sheet's.
+    /// </summary>
+    private void Plugin(Head head, int at, Place place)
+    {
+        var (token, past, target) = Target(at, head.Stop);
+
+        if (token < 0 || target is null || FileAddress.Of(target) is not { Rooted: false } script)
+        {
+            Uses(at, head.Stop, place.From, place.Locals);
+            return;
+        }
+
+        _extract.Import(FileLinks.Apart(new ExtractImport(CodeImportForms.Relative, script.HasExtension ? script.Names : $"{script.Names}.js", LineOf(head.Start))));
+        Uses(at, token, place.From, place.Locals);
+        Uses(past, head.Stop, place.From, place.Locals);
     }
 
     /// <summary>
@@ -923,17 +977,17 @@ internal sealed class CssReading
 
         if (_scan[start].Kind == ScanTokenKind.Text)
         {
-            return (start, start + 1, _scan.Value(start));
+            return (start, start + 1, Value(start));
         }
 
         if (_scan.Is(start, "url") && _scan.Is(start + 1, "(") && start + 2 < end && _scan[start + 2].Kind == ScanTokenKind.Text)
         {
-            return (start, _scan.Bounds(start + 1, end).Past, _scan.Value(start + 2));
+            return (start, _scan.Bounds(start + 1, end).Past, Value(start + 2));
         }
 
         if (_syntax == StyleSyntax.Sass)
         {
-            return (start, end, Interpolated(start, end) ? null : _scan.Source.Slice(_scan[start].Start, _scan[end - 1].End).Trim());
+            return (start, end, Interpolated(start, end) ? null : ExtractText.Whole(_scan.Source.Slice(_scan[start].Start, _scan[end - 1].End)).Trim());
         }
 
         return (-1, -1, null);
@@ -1022,12 +1076,12 @@ internal sealed class CssReading
         return colon > 0 && target[..colon].All(character => char.IsAsciiLetterOrDigit(character) || character is '+' or '-' or '.');
     }
 
-    /// <summary>The namespace a <c>@use</c> of <paramref name="target"/> gives its module where it says none: its file's name, without a partial's <c>_</c> or any extension.</summary>
+    /// <summary>The namespace a <c>@use</c> of <paramref name="target"/> gives its module where it says none: its file's name, without a partial's <c>_</c> or any extension; <see langword="null"/> where that leaves none.</summary>
     private static string? Namespace(string target)
     {
         var name = target[(target.LastIndexOf('/') + 1)..].TrimStart('_');
         var dot = name.IndexOf('.', StringComparison.Ordinal);
-        name = dot >= 0 ? name[..dot] : name;
+        name = (dot >= 0 ? name[..dot] : name).Trim();
         return name.Length > 0 ? name : null;
     }
 
@@ -1839,7 +1893,7 @@ internal sealed class CssReading
             var named = _scan.IsName(at) && _scan.Text(at) is var word && word[0] is not ('$' or '@') && !word.StartsWith("--", StringComparison.Ordinal)
                 && !AnimationWords.Contains(word) && !(_scan.Is(at + 1, "(") && Adjacent(at + 1))
                 ? CssLexer.Unescaped(word)
-                : _scan[at].Kind == ScanTokenKind.Text && _scan.Text(at) is ['"' or '\'', ..] ? _scan.Value(at) : null;
+                : _scan[at].Kind == ScanTokenKind.Text && _scan.Text(at) is ['"' or '\'', ..] ? Quoted(at) : null;
 
             if (named is { Length: > 0 })
             {
@@ -1904,14 +1958,19 @@ internal sealed class CssReading
         var source = Source(from, to);
         string? prefix = null;
 
-        if (source + 1 < to && _scan[source + 1].Kind == ScanTokenKind.Text && _scan.Value(source + 1) is { Length: > 0 } path)
+        if (source + 1 < to && _scan[source + 1].Kind == ScanTokenKind.Text && Quoted(source + 1) is { } path)
         {
-            // The import is reached by the path it is written with, which no namespace a sheet writes spells.
-            prefix = path;
+            var files = Candidates(path, "import", plain: true);
+            var line = LineOf(head.Start);
 
-            foreach (var candidate in Candidates(path, "import", plain: true))
+            // The import is reached by its line and a digest of what it may be, never by its path, which each class it
+            // composes would hold again. No namespace a sheet writes spells that, and of a component's blocks, each read by
+            // itself and all one file's, two say the same only where they make the same import.
+            prefix = string.Create(CultureInfo.InvariantCulture, $"from {line} {CodeGraphIds.Sha256(string.Join('\n', files))}");
+
+            if (_composed.Add(prefix))
             {
-                _extract.Import(new ExtractImport(CodeImportForms.Relative, candidate, LineOf(head.Start)) { Prefix = prefix });
+                Loaded(files, new ExtractImport(CodeImportForms.Relative, path, line) { Prefix = prefix });
             }
         }
 
@@ -1940,10 +1999,11 @@ internal sealed class CssReading
     /// <summary>
     /// What the tokens from <paramref name="from"/> to <paramref name="to"/> use and hold, made from <paramref name="by"/>:
     /// each name <see cref="Used"/> reads a use of - but a name <paramref name="locals"/> declares - each string literal's
-    /// constant parts a literal of the file, and the code of each interpolation they hold, read in its turn as a text of
-    /// its own - one queue of the texts to read, never a call into itself, so interpolations nested to any depth are read,
-    /// each scanned once past the ones it holds (<see cref="CssLexer.Closes"/>). Where <paramref name="names"/> is false,
-    /// only the literals and the interpolations are read.
+    /// constant parts a literal of the file, what an address names (<see cref="Address"/>), and the code of each
+    /// interpolation they hold, read in its turn as a text of its own - one queue of the texts to read, never a call into
+    /// itself, so interpolations nested to any depth are read, each scanned once past the ones it holds
+    /// (<see cref="CssLexer.Closes"/>). Where <paramref name="names"/> is false, as a selector's are, only the literals and
+    /// the interpolations are read.
     /// </summary>
     private void Uses(int from, int to, QualifiedName? by, Locals? locals, bool names = true)
     {
@@ -1953,10 +2013,12 @@ internal sealed class CssReading
         while (pending.TryDequeue(out var run))
         {
             var scan = run.Text.Scan;
+            var addressed = new Addressed(scan);
 
             for (var at = Math.Max(run.From, 0); at < run.To && at < scan.Count; at++)
             {
                 var token = scan[at];
+                var address = addressed.Takes(at) && (names || run.Nested);
 
                 if (token.Kind == ScanTokenKind.Name && (names || run.Nested))
                 {
@@ -1969,12 +2031,19 @@ internal sealed class CssReading
                     continue;
                 }
 
-                foreach (var (value, line) in scan.LiteralParts(token))
+                run.Text.Interpolations.TryGetValue(token.Start, out var spans);
+
+                if (address)
                 {
-                    _extract.Literal(value, line, by);
+                    Address(scan, token, spans, by);
                 }
 
-                if (run.Text.Interpolations.TryGetValue(token.Start, out var spans))
+                foreach (var (value, line) in scan.LiteralParts(token))
+                {
+                    _extract.Literal(value, line, by, joined: address);
+                }
+
+                if (spans is not null)
                 {
                     foreach (var (start, end) in spans)
                     {
@@ -1995,6 +2064,149 @@ internal sealed class CssReading
                     }
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// What the address the string <paramref name="token"/> of <paramref name="scan"/> writes names, its query and fragment
+    /// taken off, made from <paramref name="by"/>: nothing of another place's, and nothing where an escape of it is a
+    /// control character, as no name holds one. CSS reads one beside its sheet, whose file is imported and declares nothing
+    /// the sheet names. Any other is a path, where it says a file by its extension, for only what makes or serves the sheet
+    /// knows where it begins: one at a root, one an alias of a bundler begins, which is left out of it
+    /// (<see cref="PastAlias"/>), and one SCSS, Sass or Less writes, which a compiler leaves as it is in a sheet it writes
+    /// elsewhere - with what an interpolation writes of it not seen.
+    /// </summary>
+    /// <param name="scan">The text the token is of.</param>
+    /// <param name="token">The string.</param>
+    /// <param name="spans">The code it holds, each where it begins and ends; none where it holds none.</param>
+    /// <param name="by">The key of the node that holds it.</param>
+    private void Address(ScannedText scan, ScanToken token, IReadOnlyList<(long Start, long End)>? spans, QualifiedName? by)
+    {
+        var parts = scan.StringParts(token) ?? [];
+
+        // Read before what is not seen is marked, by a control character of its own (PathText.Unseen).
+        if (parts.Any(part => part.Value.Any(character => character < ' ')))
+        {
+            return;
+        }
+
+        var pieces = parts.Concat((spans ?? []).Select(span => (Value: PathText.Unseen, span.Start)));
+        var written = string.Concat(pieces.OrderBy(part => part.Start).Select(part => part.Value)).Trim();
+        var past = PastAlias(written);
+
+        // An alias stands for a root, above which there is nothing.
+        if (FileAddress.Of(past is null ? written : $"/{past.TrimStart('/')}") is not { Folder: false } address)
+        {
+            return;
+        }
+
+        if (_syntax == StyleSyntax.Css && !address.Rooted)
+        {
+            _extract.Import(FileLinks.Apart(new ExtractImport(CodeImportForms.Relative, address.Names, token.Line)));
+        }
+        else if ((address.HasExtension || CodeGraphIds.FileName(address.Names).Contains(PathText.Unseen, StringComparison.Ordinal)) && PathText.Of(address.Names, token.Line, by) is { } path)
+        {
+            _extract.Path(path);
+        }
+    }
+
+    /// <summary>What follows the alias <paramref name="written"/>, an address as it is written, begins with; <see langword="null"/> where it begins with none, and is a name or a root like any other.</summary>
+    /// <remarks>
+    /// <para>
+    /// The aliases are those bundlers read an address by with no more said: <c>~/x</c>, Parcel's nearest package and Nuxt's
+    /// source folder; <c>~~/x</c> and <c>@@/x</c>, Nuxt's root; <c>@/x</c>, the source folder in what Vue, Vite and Nuxt set
+    /// up; and <c>$lib/x</c>, SvelteKit's library. What follows any other <c>~</c> is what webpack, and those that read as
+    /// it does, read as a script's specifier: a package's file, <c>~shop/x</c>, or a scoped one's, <c>~@shop/x</c>, whose
+    /// first name may be an alias all the same - and so may each alias above, <c>~@/x</c>, <c>~@@/x</c> and <c>~$lib/x</c>.
+    /// </para>
+    /// <para>
+    /// Everything else is the file's own name: <c>@2x.png</c>, <c>@2x/a.png</c> and <c>@shop/x</c>, whose <c>@</c> no
+    /// separator follows, and <c>~</c> and <c>~.png</c>, which no package's name follows. An alias a project declares of its
+    /// own is known to its build alone.
+    /// </para>
+    /// </remarks>
+    private static string? PastAlias(string written)
+    {
+        if (Aliases.FirstOrDefault(alias => written.StartsWith(alias, StringComparison.Ordinal)) is { } root)
+        {
+            return written[root.Length..];
+        }
+
+        var name = written.StartsWith("~@", StringComparison.Ordinal) ? 2 : 1;
+
+        return written.StartsWith('~') && written.Length > name && written[name] is not ('/' or '~' or '@' or '.') ? written[name..] : null;
+    }
+
+    /// <summary>
+    /// The addresses <paramref name="declarations"/> - a <c>style</c> attribute's value, CSS's own - writes, each as it
+    /// reads, in order; none an escape writes the mark of a value not seen in (<see cref="PathText.Unseen"/>), which is one
+    /// only where the attribute's own reader put it.
+    /// </summary>
+    internal static IEnumerable<string> Addresses(string declarations)
+    {
+        // Every address is in a function's parentheses.
+        if (!declarations.Contains('(', StringComparison.Ordinal))
+        {
+            yield break;
+        }
+
+        var scan = CssLexer.Scan(declarations, StyleSyntax.Css).Scan;
+        var addressed = new Addressed(scan);
+
+        for (var at = 0; at < scan.Count; at++)
+        {
+            if (addressed.Takes(at) && scan.Value(at) is { } address && Marks(address) == Marks(scan.Text(at)))
+            {
+                yield return address;
+            }
+        }
+
+        static int Marks(string text) => text.Count(character => character == PathText.Unseen[0]);
+    }
+
+    /// <summary>
+    /// Which strings of <paramref name="scan"/> are addresses of files, told as its tokens are passed in order: an unquoted
+    /// <c>url(...)</c>, and each string that stands itself - and no call within it - in the parentheses of a function that
+    /// takes addresses, or the last one in those of one of Less's that takes a file after what it is. Any other string is
+    /// text: what a property shows, a name, the type of an image an <c>image-set()</c> lists.
+    /// </summary>
+    /// <param name="scan">The text.</param>
+    private sealed class Addressed(ScannedText scan)
+    {
+        /// <summary>The functions that take addresses, each with whether only its last string is one.</summary>
+        private static readonly Dictionary<string, bool> Functions = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["url"] = false,
+            ["src"] = false,
+            ["image"] = false,
+            ["image-set"] = false,
+            ["-webkit-image-set"] = false,
+            ["data-uri"] = true,
+            ["image-size"] = true,
+            ["image-width"] = true,
+            ["image-height"] = true,
+        };
+
+        /// <summary>What each parenthesis open takes, the innermost on top: no address, where null.</summary>
+        private readonly Stack<bool?> _open = new();
+
+        /// <summary>Passes the token at <paramref name="at"/>; whether it is an address.</summary>
+        public bool Takes(int at)
+        {
+            if (scan.Is(at, "("))
+            {
+                _open.Push(at > 0 && scan.IsName(at - 1) && scan[at - 1].End == scan[at].Start && Functions.TryGetValue(scan.Text(at - 1), out var last) ? last : null);
+            }
+            else if (scan.Is(at, ")"))
+            {
+                _open.TryPop(out _);
+            }
+            else if (scan.IsString(scan[at]))
+            {
+                return scan.Source[scan[at].Start] is not ('"' or '\'') || (_open.TryPeek(out var takes) && takes is { } last && (!last || scan.Is(at + 1, ")")));
+            }
+
+            return false;
         }
     }
 
@@ -2099,6 +2311,8 @@ internal sealed class CssReading
     /// <summary>Adds the node of <paramref name="name"/>, known by <paramref name="named"/>, its id's fragment <paramref name="fragment"/>; answers its key.</summary>
     private QualifiedName Added((string SubKind, string Name, bool Own) named, string name, string subKind, string fragment, Head head, string signature, bool own, IReadOnlyList<string>? exports, IReadOnlyList<QualifiedName>? suffixOf)
     {
+        (name, fragment) = (OneLine(name), OneLine(fragment));
+
         var start = LineOf(head.Start);
         var end = head.Opens && head.Close < _scan.Count && _scan.Is(head.Close, "}") && _scan.Match(head.Close) == head.Stop
             ? _scan[head.Close].Line
@@ -2249,6 +2463,18 @@ internal sealed class CssReading
 
     /// <summary>The name the token at <paramref name="at"/> writes, escapes read; <see langword="null"/> where an interpolation writes part of it.</summary>
     private string? Plain(int at) => Interpolated(at, _scan.Count) ? null : CssLexer.Unescaped(_scan.Text(at));
+
+    /// <summary>The value of the string at <paramref name="at"/> (<see cref="ScannedText.Value"/>), whole whatever the sheet holds: the one reading of a string that names something.</summary>
+    private string? Value(int at) => _scan.Value(at) is { } value ? ExtractText.Whole(value) : null;
+
+    /// <summary>The name or the path the string at <paramref name="at"/> is (<see cref="Value"/>); <see langword="null"/> where it is blank, which is neither.</summary>
+    private string? Quoted(int at) => Value(at) is { } value && !string.IsNullOrWhiteSpace(value) ? value : null;
+
+    /// <summary>
+    /// <paramref name="name"/> on one line, each line break a space: an escape may stand for one, and the one white space
+    /// that ends an escape may be one. Every node's name and every reference's is read so, so each still names the other.
+    /// </summary>
+    private static string OneLine(string name) => name.ReplaceLineEndings(" ");
 
     /// <summary>Whether the token at <paramref name="at"/> follows the one before it with nothing between.</summary>
     private bool Adjacent(int at) => at > 0 && at < _scan.Count && _scan[at - 1].End == _scan[at].Start;

@@ -72,6 +72,10 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
             : PathKind.File;
     }
 
+    /// <inheritdoc/>
+    public string TemporaryDirectory => Path.GetTempPath();
+
+    /// <inheritdoc/>
     public string CopyToTemporaryFile(string path)
     {
         using var opened = OpenRead(path);
@@ -79,9 +83,10 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         return CopyToTemporaryFile(opened);
     }
 
+    /// <inheritdoc/>
     public string CopyToTemporaryFile(Stream opened)
     {
-        var copy = Path.Combine(Path.GetTempPath(), "dssharness-" + Guid.NewGuid().ToString("N"));
+        var copy = Path.Combine(TemporaryDirectory, "dssharness-" + Guid.NewGuid().ToString("N"));
 
         try
         {
@@ -198,6 +203,8 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     public bool IsLink(string path) => LinkPaths.IsLinkAt(path);
 
     public bool IsHidden(string path) => false;
+
+    public string? SymbolicLinkTarget(string path) => LinkPaths.StoredTargetOf(path);
 
     public long DirectorySize(string path)
     {

@@ -206,7 +206,10 @@ public enum DispatchClassName
 
     /// <summary>
     /// Each shard of a leg's tests, asked for as its runner is about to start and given back as that runner ends, beside the
-    /// <see cref="Heavy"/> slot its leg holds. No other process of a machine step asks the class.
+    /// <see cref="Heavy"/> slot its leg holds; and each heavy program a leg or an agent runs whole, for exactly its run
+    /// (<see cref="PhaseRequest.ProcessSlot"/>) - a phase of a leg's build, its tests where they are not split, the whole work
+    /// of a WSL leg whose tests are not, and a command an agent runs whose program builds or runs tests
+    /// (<see cref="HeavyCommands"/>).
     /// </summary>
     Process,
 
@@ -224,7 +227,8 @@ public enum DispatchClassName
 /// <param name="Waiting">The units waiting, in the order the queue serves them.</param>
 /// <param name="Asked">
 /// Whether any unit asks the class yet: the heavy class's are every heavy leg's, and the process class's each shard of a
-/// leg's tests; the agent class is configured and shown, and asked by nothing until its units are queued.
+/// leg's tests and each heavy program a leg or an agent runs whole; the agent class is configured and shown, and asked by
+/// nothing until its units are queued.
 /// </param>
 public sealed record DispatchClass(
     DispatchClassName Class,

@@ -2041,6 +2041,22 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
+    /// A property of the command line turns the targets on, never a variable: a test that builds something itself
+    /// starts with every variable its leg's tests do, and none of their command line, so what it builds says nothing
+    /// of the leg's build or of its phase's tests. A run of tests is therefore started with neither.
+    /// </summary>
+    [Fact]
+    public void ATestRun_IsStartedWithNeitherPropertyThatTurnsTheTargetsOn()
+    {
+        using var leg = new Leg();
+
+        var started = leg.Witness.Saying(new Dictionary<string, string?>(), []);
+
+        Assert.DoesNotContain("DssHarnessMade", started.Keys);
+        Assert.DoesNotContain("DssHarnessTested", started.Keys);
+    }
+
+    /// <summary>
     /// Where each says it is below the targets file, one argument each, and the same for a file however its path is spelt;
     /// a project's own, and a phase's, whose name is made a directory's.
     /// </summary>

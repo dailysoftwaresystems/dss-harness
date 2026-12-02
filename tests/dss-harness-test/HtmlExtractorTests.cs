@@ -157,6 +157,18 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
         Assert.Equal([("site.css", 5), ("rel.html", 15)], extract.Imports.Select(import => (import.Target, import.Line)));
     }
 
+    /// <summary>A section is named by its id, whole and on one line whatever the page writes, or by its tag where its id is blank.</summary>
+    [Fact]
+    public void ASectionsName_IsItsId_WholeAndOnOneLine()
+    {
+        var text = $"<body><div id=\"a\n  b\">x</div><p id=\"  \">y</p><div id=\"c{(char)0xD800}\">z</div></body>\n";
+        var input = new CodeFileInput("page.html", text);
+        var extract = new HtmlExtractor().Extract(input);
+
+        Assert.Equal(["body", "a b", "p", $"c{(char)0xFFFD}"], extract.Nodes.Select(node => node.Name));
+        Assert.Null(extract.WithDigests(input.Text).Problem("html", input.Lines.Count));
+    }
+
     /// <summary>An href that names no file of the tree - another site's, an absolute path - is no import of it.</summary>
     [Fact]
     public void AnHrefNamingNoFileOfTheTreeIsNoImport()
