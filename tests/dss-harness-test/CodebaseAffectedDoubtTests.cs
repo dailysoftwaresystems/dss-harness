@@ -536,6 +536,61 @@ public sealed class CodebaseAffectedDoubtTests
         Assert.Equal(["csharp:BoxTests.Fills()", "csharp:ShopTests.Shops()"], AffectedTree.Named(unheld.DoubtTests));
     }
 
+    /// <summary>
+    /// A doubt given of what could not be told is met by the changes in its file - by every one, where it names none - and
+    /// walked as each doubt is: it adds the tests of its projects and of those built on them, or leaves every test in doubt
+    /// where it names none, takes none away, and makes no change it meets one with no test. One alike with another is one,
+    /// of the projects of each; one that no change meets is there all the same, with no path - with no change, the doubts
+    /// given are all there is.
+    /// </summary>
+    [Fact]
+    public void ADoubtGivenOfWhatCouldNotBeTold_IsMetByTheChangesInItsFile_AndAddsItsProjectsTests()
+    {
+        var tree = AffectedTree.Of(
+        [
+            .. Projects,
+            (Cart, "public class Cart { public void Add() { } }\n"),
+            ("src/Shop/Box.cs", "public class Box { public void Fill() { } }\n"),
+            ("tests/Shop/BoxTests.cs", "public class BoxTests { [Fact] public void Fills() { var box = new Box(); box.Fill(); } }\n"),
+        ]);
+
+        var add = new GraphAffecting(Cart) { Id = "csharp:Cart.Add()" };
+        var fill = new GraphAffecting("src/Shop/Box.cs") { Id = "csharp:Box.Fill()" };
+        var cart = new GraphAffectedDoubt(GraphAffectedDoubts.Untold, Cart, "a side of it could not be read") { Projects = [Shop] };
+        var again = cart with { Why = "it could not be kept", Projects = ["msbuild:tests/Other/Other.Tests.csproj"] };
+        var affected = CodebaseAffected.Of(tree.Queries, [add, fill], [tree.Before(tree, add, fill)], [cart, again]);
+        var doubt = Assert.Single(affected.Doubts);
+
+        Assert.Equal($"untold {Cart}: a side of it could not be read; {Shop}; msbuild:tests/Other/Other.Tests.csproj", Assert.Single(Doubts(affected)));
+        Assert.Equal(["csharp:BoxTests.Fills()"], AffectedTree.Named(affected.Tests));
+        Assert.Equal(["csharp:OtherTests.Other()", "csharp:ShopTests.Shops()"], AffectedTree.Named(affected.DoubtTests));
+        Assert.Equal([add], affected.ChangesOf(doubt));
+        Assert.Equal(["Cart.Add changed"], AffectedTree.Said(affected.PathOf(doubt)));
+        Assert.Empty(affected.Unbounded);
+        Assert.Empty(affected.Untested);
+
+        // Of no one file: every change meets it, and every test is in doubt.
+        var anywhere = new GraphAffectedDoubt(GraphAffectedDoubts.Untold, string.Empty, "the agent could not be weighed");
+        var whole = CodebaseAffected.Of(tree.Queries, [add, fill], [tree.Before(tree, add, fill)], [anywhere]);
+
+        Assert.Equal([add, fill], whole.ChangesOf(Assert.Single(whole.Doubts)));
+        Assert.Equal(whole.Doubts, whole.Unbounded);
+        Assert.Empty(whole.Untested);
+
+        // With no change, the doubts given are all there is: each with its tests, and none with a path.
+        var alone = CodebaseAffected.Of(tree.Queries, [], [], [cart, anywhere]);
+
+        Assert.Equal([$"untold {Cart}: a side of it could not be read; {Shop}", "untold : the agent could not be weighed"], Doubts(alone));
+        Assert.Equal(["csharp:BoxTests.Fills()", "csharp:ShopTests.Shops()"], AffectedTree.Named(alone.DoubtTests));
+        Assert.Equal([alone.Doubts[1]], alone.Unbounded);
+        Assert.Empty(alone.Tests);
+        Assert.All(alone.Doubts, one =>
+        {
+            Assert.Empty(alone.ChangesOf(one));
+            Assert.Empty(alone.PathOf(one));
+        });
+    }
+
     /// <summary>A doubt no test of a project answers - it names none, or the graph sees no test of those it names - leaves every test in doubt, and a doubt that one answers does not.</summary>
     [Fact]
     public void ADoubtNoProjectsTestsAnswer_LeavesEveryTestInDoubt()
@@ -591,7 +646,7 @@ public sealed class CodebaseAffectedDoubtTests
     /// <summary>Every kind of doubt is listed once.</summary>
     [Fact]
     public void EveryKindOfDoubt_IsListedOnce()
-        => Assert.Equal(["unheld", "notRead", "unreadLanguage", "unreadCode", "generated", "unlinked"], GraphAffectedDoubts.All);
+        => Assert.Equal(["unheld", "notRead", "unreadLanguage", "unreadCode", "generated", "unlinked", "untold"], GraphAffectedDoubts.All);
 
     /// <summary>Each doubt of <paramref name="affected"/> as a line: its kind, what it is of, why, and its projects.</summary>
     private static IReadOnlyList<string> Doubts(CodebaseAffected affected)

@@ -68,7 +68,7 @@ public sealed class CodebaseAffected
     /// <summary>The records given that were made by another build of the graph: kept as none, and said of each change they told (<see cref="Unheld"/>).</summary>
     private readonly IReadOnlyList<GraphBefore> _theirs;
 
-    private CodebaseAffected(CodebaseGraphQueries queries, IReadOnlyList<GraphAffecting> changes, IReadOnlyList<GraphBefore> before)
+    private CodebaseAffected(CodebaseGraphQueries queries, IReadOnlyList<GraphAffecting> changes, IReadOnlyList<GraphBefore> before, IReadOnlyList<GraphAffectedDoubt> untold)
     {
         _queries = queries;
         Changes = changes;
@@ -83,7 +83,7 @@ public sealed class CodebaseAffected
             _orders.TryAdd(changes[order], order);
         }
 
-        var met = Met();
+        var met = Met(untold);
 
         foreach (var one in met)
         {
@@ -157,12 +157,29 @@ public sealed class CodebaseAffected
     /// hold, which no change names, is a doubt said, never dropped; from a declaration the batch took out, it is held.
     /// </param>
     public static CodebaseAffected Of(CodebaseGraphQueries queries, IReadOnlyList<GraphAffecting> changes, IReadOnlyList<GraphBefore> before)
+        => Of(queries, changes, before, []);
+
+    /// <summary>
+    /// The tests <paramref name="changes"/> affect, as <paramref name="queries"/>' view says them, with
+    /// <paramref name="untold"/>: what the view cannot see of what changed.
+    /// </summary>
+    /// <param name="queries">The view.</param>
+    /// <param name="changes">The changes; none is no change.</param>
+    /// <param name="before">What they changed was before (<see cref="Before"/>), as <see cref="Of(CodebaseGraphQueries, IReadOnlyList{GraphAffecting}, IReadOnlyList{GraphBefore})"/> takes it.</param>
+    /// <param name="untold">
+    /// The doubts of what changed that could not be told, so the view cannot see (<see cref="GraphAffectedDoubts.Untold"/>):
+    /// each met by the changes in the file it names - by every one, where it names none (an empty path) - and walked as each
+    /// doubt is, so it adds the tests of its projects, or leaves every test in doubt where it names none. One that none of
+    /// the changes meets is in <see cref="Doubts"/> all the same: with no change, they are all there is.
+    /// </param>
+    public static CodebaseAffected Of(CodebaseGraphQueries queries, IReadOnlyList<GraphAffecting> changes, IReadOnlyList<GraphBefore> before, IReadOnlyList<GraphAffectedDoubt> untold)
     {
         ArgumentNullException.ThrowIfNull(queries);
         ArgumentNullException.ThrowIfNull(changes);
         ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(untold);
 
-        return new CodebaseAffected(queries, changes, before);
+        return new CodebaseAffected(queries, changes, before, untold);
     }
 
     /// <summary>
@@ -272,12 +289,15 @@ public sealed class CodebaseAffected
         return Said(StepOf(doubt.Id ?? CodeGraphIds.FileId(doubt.Path), doubt.Why), steps);
     }
 
-    /// <summary>The best path to <paramref name="doubt"/>, from a change that meets it: that change alone, where it does itself.</summary>
+    /// <summary>
+    /// The best path to <paramref name="doubt"/>, from a change that meets it: that change alone, where it does itself; none
+    /// where no change meets it, as none may a doubt given of what could not be told.
+    /// </summary>
     /// <param name="doubt">One of <see cref="Doubts"/>.</param>
     public IReadOnlyList<GraphAffectedStep> PathOf(GraphAffectedDoubt doubt)
     {
         var met = MetOf(doubt);
-        return met.Place is { } place ? PathTo(place) : [StepOf(Changes[met.Changes[0]])];
+        return met.Place is { } place ? PathTo(place) : met.Changes is [var first, ..] ? [StepOf(Changes[first])] : [];
     }
 
     /// <summary>The best path to <paramref name="program"/>, from a change that reaches it.</summary>
@@ -378,22 +398,33 @@ public sealed class CodebaseAffected
 
     /// <summary>
     /// Each doubt the changes meet, one of a kind for a file or a declaration, of all its projects: those of the changes
-    /// themselves and then those of what they reach, as it is and as it was before. One met both ways is met by the changes
-    /// themselves, and by each that reaches it. A step a record keeps from a place the view still holds to a place it does
-    /// not hold is one too (<see cref="Lost"/>), where it is a loss to tell of (<see cref="Unknown"/>); from a declaration or
-    /// a file the batch took out it is held, the record's own.
+    /// themselves, then those given of what could not be told (<paramref name="untold"/>) - each met by the changes in its
+    /// file, or by every one where it names none - and then those of what they reach, as it is and as it was before. One met
+    /// both ways is met by the changes themselves, and by each that reaches it. A step a record keeps from a place the view
+    /// still holds to a place it does not hold is one too (<see cref="Lost"/>), where it is a loss to tell of
+    /// (<see cref="Unknown"/>); from a declaration or a file the batch took out it is held, the record's own.
     /// </summary>
-    private List<DoubtMet> Met()
+    private List<DoubtMet> Met(IReadOnlyList<GraphAffectedDoubt> untold)
     {
         var itself = Changes
             .SelectMany((change, order) => Unheld(change).Concat(MetBy(_queries, change)).Concat(_places.Was(change).SelectMany(was => was.Doubts).Select(Held))
                 .Select(doubt => new DoubtMet(doubt, [order], null)));
 
+        // Alike ones are one before their changes are listed, so each list is made once for each doubt it ends in.
+        var inFile = Changes.Select((change, order) => (change.Path, Order: order)).ToLookup(one => one.Path, one => one.Order, StringComparer.Ordinal);
+        IReadOnlyList<int> every = [.. Enumerable.Range(0, Changes.Count)];
+        var given = untold
+            .GroupBy(doubt => (doubt.Kind, doubt.Path, doubt.Id))
+            .Select(alike => new DoubtMet(
+                alike.First() with { Projects = Together([.. alike.Select(doubt => doubt.Projects)]) },
+                alike.Key.Path.Length == 0 ? every : [.. inFile[alike.Key.Path]],
+                null));
+
         var reached = _walk.Reached
             .SelectMany(place => MetAt(place).Concat(_places.DoubtsBefore(place).Select(Held)).Concat(LostBefore(place))
                 .Select(doubt => new DoubtMet(doubt, [], place)));
 
-        return [.. itself.Concat(reached)
+        return [.. itself.Concat(given).Concat(reached)
             .GroupBy(met => (met.Doubt.Kind, met.Doubt.Path, met.Doubt.Id))
             .Select(alike => new DoubtMet(
                 alike.First().Doubt with { Projects = Together([.. alike.Select(met => met.Doubt.Projects)]) },
@@ -720,13 +751,22 @@ public static class GraphAffectedDoubts
     /// <summary>Something the graph does not link - reflection, a container, a framework - may be what makes or calls what a change reaches.</summary>
     public const string Unlinked = "unlinked";
 
+    /// <summary>
+    /// What changed of the file - of the tree, where it names none - could not be told, so anything of it may have: never
+    /// one the graph finds, but one given it of what the view cannot see (<see cref="CodebaseAffected.Of(CodebaseGraphQueries, IReadOnlyList{GraphAffecting}, IReadOnlyList{GraphBefore}, IReadOnlyList{GraphAffectedDoubt})"/>).
+    /// </summary>
+    public const string Untold = "untold";
+
     /// <summary>Every kind of doubt.</summary>
-    public static IReadOnlyList<string> All { get; } = [Unheld, NotRead, UnreadLanguage, UnreadCode, Generated, Unlinked];
+    public static IReadOnlyList<string> All { get; } = [Unheld, NotRead, UnreadLanguage, UnreadCode, Generated, Unlinked, Untold];
 }
 
 /// <summary>One place where what a change affects cannot be told.</summary>
 /// <param name="Kind">What cannot be told (<see cref="GraphAffectedDoubts"/>).</param>
-/// <param name="Path">The file it is in, relative to the tree with forward separators.</param>
+/// <param name="Path">
+/// The file it is in, relative to the tree with forward separators; empty where one given of what could not be told
+/// (<see cref="GraphAffectedDoubts.Untold"/>) is of no one file.
+/// </param>
 /// <param name="Why">Why, as a clause that follows the name of what it is of.</param>
 public sealed record GraphAffectedDoubt(string Kind, string Path, string Why)
 {
