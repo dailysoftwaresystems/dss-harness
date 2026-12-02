@@ -1632,6 +1632,24 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
+    /// A project that makes nothing - one that only builds others - is no file a run ran, as it is no file a build made:
+    /// tests that also entered such a project, which the leg's build never said it built, ran nothing the build did not make,
+    /// and prove the build they ran all of.
+    /// </summary>
+    [Fact]
+    public void AProjectThatMakesNothing_IsNoFileTheRunRanThatTheBuildDidNotMake()
+    {
+        using var leg = new Leg();
+
+        leg.Lists(("T", true));
+        leg.Built(("T", "T.dll", true));
+        leg.Tested("T.dll");
+        leg.Says("Builds", "", leg.TestedIn, tests: false);
+
+        Assert.Null(leg.Unproved());
+    }
+
+    /// <summary>
     /// A solution's tests are those of the projects it builds. One it lists and does not build is not asked for, nor is one
     /// listed with no path, as what is no project's file is, nor one another project uses alone, whose build said so as
     /// well; and tests that ran one of those are proved, as the build made it.

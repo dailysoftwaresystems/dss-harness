@@ -268,9 +268,7 @@ internal sealed partial class MSBuildWitness
                 + "nothing says which tests it ran; remove it there";
         }
 
-        // One that only builds others, as some project kinds do, makes nothing of its own.
-        var ran = tested.Select(said => said.Path).Where(path => path.Length > 0).ToHashSet(paths);
-        var elsewhere = ran.Except(made.Select(said => said.Path), paths).Order(paths).ToList();
+        var elsewhere = PathsOf(tested, paths).Except(PathsOf(made, paths), paths).Order(paths).ToList();
 
         if (elsewhere.Count > 0)
         {
@@ -338,13 +336,13 @@ internal sealed partial class MSBuildWitness
     /// <param name="paths">How paths compare where the build directory is.</param>
     private static string? Uncovered(IReadOnlyList<Said> tested, IReadOnlyList<Said> made, Func<string, bool> asked, string? framework, StringComparer paths)
     {
-        var ran = tested.Select(said => said.Path).Where(path => path.Length > 0).ToHashSet(paths);
-        var missed = made
-            .Where(said => said.Tests && asked(said.Project))
-            .Where(said => framework is null || string.Equals(said.Framework, framework, StringComparison.OrdinalIgnoreCase))
-            .Select(said => said.Path)
-            .Where(path => path.Length > 0 && !ran.Contains(path))
-            .Distinct(paths)
+        var ran = PathsOf(tested, paths);
+        var missed = PathsOf(
+                made
+                    .Where(said => said.Tests && asked(said.Project))
+                    .Where(said => framework is null || string.Equals(said.Framework, framework, StringComparison.OrdinalIgnoreCase)),
+                paths)
+            .Where(path => !ran.Contains(path))
             .Order(paths)
             .ToList();
 
@@ -356,6 +354,16 @@ internal sealed partial class MSBuildWitness
                 ? "dotnet test ran no test project, and what the leg builds holds none" + (framework is null ? string.Empty : $" for {framework}")
                 : null;
     }
+
+    /// <summary>
+    /// The files <paramref name="said"/> says its projects' builds make, whole, each once: of what a run ran, as of what a
+    /// build made. A project that only builds others, as some project kinds do, makes nothing of its own and says no path,
+    /// which is never a file that was made or run.
+    /// </summary>
+    /// <param name="said">What projects said, of a build or of a run.</param>
+    /// <param name="paths">How paths compare where the build directory is.</param>
+    private static HashSet<string> PathsOf(IEnumerable<Said> said, StringComparer paths)
+        => said.Select(one => one.Path).Where(path => path.Length > 0).ToHashSet(paths);
 
     /// <summary>
     /// One record of the leg's tests with every process started into it.
