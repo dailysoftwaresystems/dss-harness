@@ -79,7 +79,7 @@ public sealed class CodeTestNamesTests
 
     /// <summary>
     /// Groups nested deep - ten thousand, twenty and thirty - each with a tag and a test of its own, are made, compared, written
-    /// and read in work linear in their number: each name is a counted step (<see cref="Work"/>), and as many steps are taken
+    /// and read in work linear in their number: each name is a counted step (<see cref="DssHarness.Core.Work"/>), and as many steps are taken
     /// from ten thousand to twenty as from twenty to thirty (<see cref="LinearWork.Holds"/>), never a clock.
     /// </summary>
     [Fact]

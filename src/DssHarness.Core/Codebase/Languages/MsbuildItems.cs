@@ -1419,7 +1419,7 @@ internal sealed class MsbuildItems
                 heads = heads.Of(character);
             }
 
-            (heads.Ends ??= []).Add(one);
+            heads.Holds(one);
         }
 
         /// <summary>Those of the file at <paramref name="path"/>; <see langword="null"/> where nothing begins there or below it.</summary>
@@ -1504,6 +1504,10 @@ internal sealed class MsbuildItems
 
             /// <summary>Those whose head is the text read to here, in order.</summary>
             public List<T>? Ends { get; private set; }
+
+            /// <summary>Holds <paramref name="one"/>, whose head is the text read to here, after every one held before it.</summary>
+            /// <param name="one">The glob.</param>
+            public void Holds(T one) => (Ends ??= []).Add(one);
 
             /// <summary>The place <paramref name="character"/> after this goes to, made where it is not yet.</summary>
             public Heads Of(char character)

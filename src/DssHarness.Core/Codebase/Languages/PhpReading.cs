@@ -1855,7 +1855,9 @@ internal sealed class PhpReading
         // a run of its own whose type is the anonymous class.
         if (scan.Is(at, "{") && _classBodies.Contains((scan, at)))
         {
-            var close = scan.Match(at) is var matched and > at ? matched : to;
+            var matched = scan.Match(at);
+            var close = matched > at ? matched : to;
+
             runs.Push(new CodeRun(text, at + 1, close, key, locals) { Owner = AnonymousClass, Describes = run.Describes });
             return close;
         }

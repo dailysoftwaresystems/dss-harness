@@ -1866,7 +1866,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
         Assert.Equal(
             [(CodeEdgeKinds.Uses, "$z", CodeQualifierKinds.Anonymous, 4)],
             Read("src/inside.php", Inside).References.Select(reference => (reference.Kind, reference.Name, reference.Qualifier?.Kind, reference.Line)));
-        Assert.Empty(Link(("src/inside.php", Inside)).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses));
+        Assert.DoesNotContain(Link(("src/inside.php", Inside)).Edges, edge => edge.Kind == CodeEdgeKinds.Uses);
 
         var readonlyClass = Read("src/r.php", "<?php\nfunction f() { return new readonly class extends Base {}; }\nfunction g() { return new #[A] class extends Base {}; }\n");
 
