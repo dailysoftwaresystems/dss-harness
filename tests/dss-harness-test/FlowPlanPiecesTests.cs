@@ -4257,42 +4257,56 @@ public sealed class FlowPlanPiecesTests
     }
 
     /// <summary>
-    /// The steps of <see cref="PlaceSteps"/> with <paramref name="rebuild"/> said of the rebuild, a <c>slow</c> step that
-    /// waits on the place, and <c>remake</c>, raised where a changed item's carrier first ends done, which sends the run
-    /// back to the item's make: a redirect of the item's own scope, which resets the carrier.
+    /// The steps of <see cref="PlaceSteps"/> with <paramref name="rebuild"/> said of the rebuild, and <c>remake</c>, raised
+    /// where a changed item's carrier first ends done, which sends the run back to the item's make: a redirect of the
+    /// item's own scope, which resets the carrier - with a <c>slow</c> step that waits on the place where
+    /// <paramref name="slow"/> says so, which a test holds to hold that redirect back.
     /// </summary>
     /// <param name="rebuild">What the rebuild says beyond its declaration, a line of its own each.</param>
-    private static string SentBackToTheMake(string rebuild)
+    /// <param name="slow">Whether a <c>slow</c> step waits on the place.</param>
+    private static string SentBackToTheMake(string rebuild, bool slow)
     {
         const string Rebuilt = "            prompt: rebuild.md\n            outputs: out.json\n";
         Assert.Contains(Rebuilt, PlaceSteps, StringComparison.Ordinal);
         return PlaceSteps.Replace(Rebuilt, Rebuilt + rebuild, StringComparison.Ordinal)
-            + "          - name: slow\n            type: orient\n            dependsOn: [build]\n"
+            + (slow ? "          - name: slow\n            type: orient\n            dependsOn: [build]\n" : string.Empty)
             + "          - name: remake\n            type: orient\n            on: {step: build, outcome: success}\n"
             + "            when: piece.kind == 'changed' && source.n == 1\n            then: make\n";
     }
 
     /// <summary>
     /// A step that carries a work item, stopped by an issue it reported, whose fix ends while a redirect the run owes is to
-    /// reset it, is not sent back by the fix as well: it runs again once, by that redirect, as a new visit of the place -
-    /// never a second time by a redirect of the fix queued behind it, which would leave that visit before it began.
+    /// reset it, is sent back by the fix all the same, the rerun naming it - and the rerun resets nothing, for that redirect
+    /// has left it by the rerun's turn: it runs again once, by that redirect, as a new visit of the place, and the rerun
+    /// says why it sent nothing back. So across a crash once that redirect is made: the session that takes the run up reads
+    /// the rerun back with the step it sends back, and resets nothing for it - never the visit the redirect drew, which
+    /// would leave it before it began. A rerun an older build's record holds names no step, and is made as it was decided.
     /// </summary>
-    [Fact]
-    public async Task AStepThatCarriesAWorkItem_WhoseFixEndsWhileARedirectTheRunOwesResetsIt_RunsAgainOnceByThatRedirect()
+    /// <param name="crash">
+    /// Where the process ends: null where it never does; else at the write that makes the redirect, its records read back
+    /// as this build wrote them or as an older build's would hold them.
+    /// </param>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("this build's records")]
+    [InlineData("an older build's records")]
+    public async Task AStepThatCarriesAWorkItem_WhoseFixEndsWhileARedirectTheRunOwesResetsIt_RunsAgainOnceByThatRedirect(string? crash)
     {
         using var temp = new TempDirectory();
         const string Named = "name: flow\ninputs:\n";
         Assert.Contains(Named, Flow, StringComparison.Ordinal);
-        var definition = Parse(FlowWithPlace(SentBackToTheMake("            onPreExisting: triage\n"))
+        var definition = Parse(FlowWithPlace(SentBackToTheMake("            onPreExisting: triage\n", slow: true))
             .Replace(Named, "name: flow\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: mend\n      type: orient\ninputs:\n", StringComparison.Ordinal)
             + "\n  - name: triage\n    type: reason\n    prompt: triage.md\n    outputs: pre-existing.json\n    raised: preExisting\n    onAddress: recover\n");
         var (harness, layout, records) = Records("r1", temp.Path, definition);
         var slowStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var slowEnds = new TaskCompletionSource<FlowStepResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var remakeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var mendStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        // Made without asynchronous continuations: the mend's end is posted before its completion returns, so the session
-        // has read it once it has read what is posted after (FlowSettling.SettledAsync).
+        // Made without asynchronous continuations: remake's end and the mend's are each posted before its completion
+        // returns, so the session has read it once it has read what is posted after (FlowSettling.SettledAsync).
+        var remakeEnds = new TaskCompletionSource<FlowStepResult>();
         var mendEnds = new TaskCompletionSource<FlowStepResult>();
         var runner = DoingTheOneItemAgain()
             .On("rebuild", run => run.Visit == 1
@@ -4309,6 +4323,11 @@ public sealed class FlowPlanPiecesTests
                 slowStarted.TrySetResult();
                 return slowEnds.Task;
             })
+            .OnAsync("remake", (_, _) =>
+            {
+                remakeStarted.TrySetResult();
+                return remakeEnds.Task;
+            })
             .OnAsync("mend", (_, _) =>
             {
                 mendStarted.TrySetResult();
@@ -4316,9 +4335,13 @@ public sealed class FlowPlanPiecesTests
             });
         using var counting = new SessionSteps(runner, Token);
 
+        // Where the process ends, it ends at the write that makes remake's redirect: the fix's rerun is all the run owes.
+        var crashing = crash is null ? null : new CrashingRecords(records, _ => false, picksRun: run => run.Redirects is [{ Target: "build" }]);
+        IFlowRecords written = crashing is null ? records : crashing;
+
         using (records)
         {
-            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+            var coordinator = CoordinatorOf(definition, counting, written, harness, layout);
 
             // The pause asks the runner for nothing: nothing runs before it is answered.
             _ = await counting.EndedAsync(coordinator, 0);
@@ -4327,29 +4350,85 @@ public sealed class FlowPlanPiecesTests
             _ = await GoAsync(coordinator, counting, "ask", 9);
             _ = await GoAsync(coordinator, counting, "rounds.items[0].probe", 1);
 
-            // The update, its check and the make of the visit again; the rebuild that carries it reports the issue, the slow
-            // step after it holds, and remake sends the run back to the make - a redirect that waits for the slow step. The
-            // issue is triaged and sent to fix, and the recovery's mend ends while that redirect is owed. Then the slow step
-            // ends, the redirect goes, and the rebuild runs again with the slow step after it.
+            // The update, its check and the make of the visit again, and the rebuild that carries it, which reports the
+            // issue; then the slow step after it, remake, the issue's triage and the recovery's mend; then, once remake's
+            // redirect is made, the rebuild again and the slow step after it.
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("do the one item differently", "amend-orchestrator-request", out var problem), problem ?? "taken");
             counting.WorkIs(10);
             var session = coordinator.RunAsync(counting.Token);
+
+            // remake ends while the slow step is held: its redirect back to the make is decided, and waits for the slow step.
             await slowStarted.Task.WaitAsync(Token);
+            await remakeStarted.Task.WaitAsync(Token);
+            remakeEnds.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            await coordinator.SettledAsync(Token);
+
+            // The mend ends with that redirect owed: the fix sends the rebuild back all the same, its rerun queued behind it.
             await mendStarted.Task.WaitAsync(Token);
             mendEnds.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
             await coordinator.SettledAsync(Token);
+
+            // The slow step ends: remake's redirect goes, and the rerun's turn finds the rebuild it sends back left by it.
             slowEnds.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
             _ = await counting.Ended(session);
+            Assert.True(crashing is null || crashing.Ended);
         }
 
-        Assert.Equal(
-            [
-                ("rounds.items[2].build", "rounds.items.rebuild", nameof(FlowInstanceState.Done), 1, null),
-                ("rounds.items[2].build+2", "rounds.items.rebuild", nameof(FlowInstanceState.Done), 2, null),
-                ("rounds.items[2].withdraw", "rounds.items.withdraw", nameof(FlowInstanceState.Skipped), 1, "not this work item's: it is 'changed', and 'rebuild' carries it"),
-                ("rounds.items[2].withdraw+2", "rounds.items.withdraw", nameof(FlowInstanceState.Skipped), 2, "not this work item's: it is 'changed', and 'rebuild' carries it"),
-            ],
-            PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[2]"));
+        if (crash is not null)
+        {
+            // On disk: the fix's rerun alone owed, naming the rebuild it sends back, which remake's redirect has left.
+            var flow = harness.OrchestrationStore.ReadFlow(layout)!;
+            var owed = Assert.Single(flow.Redirects!);
+            Assert.Equal(("build", "rounds.items[2].build"), (owed.Target, owed.SentBack));
+
+            if (crash == "an older build's records")
+            {
+                // The records as an older build left them: the rerun names no step it sends back.
+                harness.OrchestrationStore.WriteFlow(layout, flow with { Redirects = [owed with { SentBack = null }] });
+            }
+
+            var (_, _, again) = Records("r1", temp.Path, definition);
+
+            using (again)
+            {
+                // The place is drawn again by remake's redirect: the rebuild runs again, the slow step after it - the rerun
+                // read back resetting nothing; named by none, it is made as it was decided, and the place is drawn by it.
+                var resumed = CoordinatorOf(definition, counting, again, harness, layout, ResumeOf(harness, layout, definition));
+
+                if (crash == "this build's records")
+                {
+                    _ = await counting.EndedAsync(resumed, "rounds.items[2].build+2", "rounds.items[2].slow+2");
+                }
+                else
+                {
+                    _ = await counting.EndedAsync(resumed, 2);
+                }
+            }
+        }
+
+        var details = FlowEventLog.Read(harness.FileSystem, layout.EventsFile).Events.Select(read => read.Detail).ToList();
+
+        if (crash == "an older build's records")
+        {
+            Assert.Single(details, detail => detail?.StartsWith("the run was sent to 'build', resetting ", StringComparison.Ordinal) == true);
+            Assert.DoesNotContain(details, detail => detail?.StartsWith("the run was not sent back to ", StringComparison.Ordinal) == true);
+        }
+        else
+        {
+            // The rerun resets nothing, and says why - once.
+            Assert.Equal(
+                ["the run was not sent back to 'rounds.items[2].build': 'rounds.items[2].remake' left it already, and it runs again by that redirect"],
+                details.Where(detail => detail?.StartsWith("the run was not sent back to ", StringComparison.Ordinal) == true));
+            Assert.DoesNotContain(details, detail => detail?.StartsWith("the run was sent to 'build'", StringComparison.Ordinal) == true);
+            Assert.Equal(
+                [
+                    ("rounds.items[2].build", "rounds.items.rebuild", nameof(FlowInstanceState.Done), 1, null),
+                    ("rounds.items[2].build+2", "rounds.items.rebuild", nameof(FlowInstanceState.Done), 2, null),
+                    ("rounds.items[2].withdraw", "rounds.items.withdraw", nameof(FlowInstanceState.Skipped), 1, "not this work item's: it is 'changed', and 'rebuild' carries it"),
+                    ("rounds.items[2].withdraw+2", "rounds.items.withdraw", nameof(FlowInstanceState.Skipped), 2, "not this work item's: it is 'changed', and 'rebuild' carries it"),
+                ],
+                PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[2]"));
+        }
     }
 
     /// <summary>
@@ -4361,7 +4440,7 @@ public sealed class FlowPlanPiecesTests
     public async Task AQuestionOfAStepThatCarriesAWorkItem_NamesWhatWaitsOnItInThisVisit()
     {
         using var temp = new TempDirectory();
-        var definition = Parse(FlowWithPlace(SentBackToTheMake("            onFailure: pause\n")));
+        var definition = Parse(FlowWithPlace(SentBackToTheMake("            onFailure: pause\n", slow: false)));
         var (harness, layout, records) = Records("r1", temp.Path, definition);
         var runner = DoingTheOneItemAgain()
             .On("rebuild", run => run.Visit == 1
@@ -4376,17 +4455,18 @@ public sealed class FlowPlanPiecesTests
             // The pause asks the runner for nothing: nothing runs before it is answered.
             _ = await counting.EndedAsync(coordinator, 0);
 
-            // Each item is made and built, and its slow step runs; the first ends, and the second waits at its probe.
-            _ = await GoAsync(coordinator, counting, "ask", 9);
+            // The first item ends, and the second waits at its probe, so the round goes on.
+            _ = await GoAsync(coordinator, counting, "ask", 7);
             _ = await GoAsync(coordinator, counting, "rounds.items[0].probe", 1);
 
-            // The update, its check and the make of the visit again; the rebuild that carries it ends done, its slow step
-            // runs, and remake sends the run back to the make, whose agent is live: the rebuild runs again, and fails.
-            await AmendAsync(coordinator, counting, "do the one item differently", 7);
+            // The update, its check and the make of the visit again, then the rebuild that carries it, which ends done; its
+            // probe asks, and remake sends the run back to the make, whose agent is live - each the one step free in its
+            // turn - and the rebuild runs again, and fails.
+            await AmendAsync(coordinator, counting, "do the one item differently", 6);
 
-            // Its failure says what waits on the answer: the slow step and the probe, by the visits they are to have.
+            // Its failure says what waits on the answer: the probe, by the visit it is to have.
             Assert.Equal(
-                "'rounds.items[2].slow+2', 'rounds.items[2].probe+2' wait on this",
+                "'rounds.items[2].probe+2' waits on this",
                 coordinator.OpenQuestions.Single(asked => asked.Instance == "rounds.items[2].build+2").Means);
         }
 

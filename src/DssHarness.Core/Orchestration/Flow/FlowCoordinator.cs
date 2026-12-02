@@ -1064,6 +1064,13 @@ public sealed class FlowCoordinator
 
         /// <summary>The question the redirect asked where it would leave an agent open, and none answered yet.</summary>
         public string? Asking { get; set; }
+
+        /// <summary>
+        /// The step a visit of the recovery sends back with this redirect - what it put right, which runs again - where it is
+        /// such a rerun; null for every other redirect, and for one an older build's record holds, which named none. The
+        /// redirect resets nothing where an earlier redirect has left that step by the time it is made (<see cref="ApplyRedirect"/>).
+        /// </summary>
+        public FlowInstance? SentBack { get; init; }
     }
 
     /// <summary>Starts a run of <paramref name="definition"/> over <paramref name="runner"/>.</summary>
@@ -10629,10 +10636,13 @@ public sealed class FlowCoordinator
     /// redirect since: made, given up by a <c>stay</c>, dropped with a work item brought to rest, or resetting nothing; and
     /// for a visit an older build recorded, which sent its reporter back at its end, what that redirect left in the
     /// records - so a <c>stay</c> it was given is never asked again when another triage of the reporter ends; nor is a
-    /// reporter a redirect left already, or one a redirect the run owes resets, sent again, for it runs again by that one;
-    /// nor one in a work item a plan update is bringing or brought to rest, whose work is done again or taken back in the
-    /// item visited in its place (<see cref="EndedForAnUpdateAround"/>, as <see cref="DropWhatItOwes"/> drops what such an
-    /// item owed). A reporter whose issues were all settled with none fixed stays as it ended.
+    /// reporter a redirect left already sent again, for it runs again by that one; nor one in a work item a plan update is
+    /// bringing or brought to rest, whose work is done again or taken back in the item visited in its place
+    /// (<see cref="EndedForAnUpdateAround"/>, as <see cref="DropWhatItOwes"/> drops what such an item owed). One a
+    /// redirect the run owes is to reset is sent back all the same: the rerun names it (<see cref="PendingRedirect.SentBack"/>),
+    /// and resets nothing where that redirect has left it by the rerun's turn (<see cref="ApplyRedirect"/>) - so a
+    /// redirect given up by a <c>stay</c>, or dropped with the handler that decided it, never leaves the reporter unsent.
+    /// A reporter whose issues were all settled with none fixed stays as it ended.
     /// </summary>
     private void RunTheReporterAgain(FlowInstance reporter)
     {
@@ -10645,8 +10655,7 @@ public sealed class FlowCoordinator
             || stopping.SelectMany(FixesOf).Where(visit => visit.State == FlowInstanceState.Done).MaxBy(visit => visit.EndedIn) is not { } fixedLast
             || RerunDecided(fixedLast, reporter)
             || EndedForAnUpdateAround(reporter)
-            || reporter.LeftBy is not null
-            || _redirects.Any(redirect => redirect.Set.Any(entry => ReferenceEquals(entry.Scope, reporter.DeclaredScope) && entry.Declaration.Name == reporter.HeldAs)))
+            || reporter.LeftBy is not null)
         {
             return;
         }
@@ -12640,8 +12649,9 @@ public sealed class FlowCoordinator
     /// <param name="sentBack">The instance a visit of the recovery sends back as what it put right runs again; null for every other redirect.</param>
     private void DecideRedirectOf(FlowInstance handler, Scope targetScope, WorkflowStep targetDeclaration, FlowInstance? sentBack = null)
     {
-        // A redirect decided while others wait is queued behind them, never given up: each is made in its turn.
-        var redirect = new PendingRedirect(handler, targetDeclaration.Name);
+        // A redirect decided while others wait is queued behind them, never given up: each is made in its turn. A rerun
+        // names the step it sends back, in its own record too, so its turn finds whether an earlier one left that step.
+        var redirect = new PendingRedirect(handler, targetDeclaration.Name) { SentBack = sentBack };
         Collect(redirect, targetScope, targetDeclaration);
         FrozenOf(redirect);
 
@@ -12741,10 +12751,20 @@ public sealed class FlowCoordinator
     /// - and the schedule draws each again as a new visit, through its dependencies and its when, as it drew the first:
     /// what depends on the target waits for its new visit. A group entered again begins whole - a repeat at iteration 1
     /// with its bounds intact, a forEach expanded anew. A part of the set in a scope an earlier redirect left is not
-    /// reset: that visit is over.
+    /// reset: that visit is over. A rerun a visit of the recovery decided (<see cref="PendingRedirect.SentBack"/>) resets
+    /// nothing where an earlier redirect has left the step it sends back: that step runs again by that redirect, and
+    /// what depends on it with it - so a rerun decided while another redirect owed was to reset the step goes, or not, by
+    /// what became of that one: made, or given up and dropped, which leave the rerun to send the step back itself.
     /// </summary>
     private void ApplyRedirect(PendingRedirect redirect)
     {
+        if (redirect.SentBack is { LeftBy: { } leftBy } sentBack)
+        {
+            _ = _redirects.Remove(redirect);
+            Record(FlowChangeKind.Step, redirect.Handler, detail: $"the run was not sent back to '{sentBack.Id}': '{leftBy}' left it already, and it runs again by that redirect");
+            return;
+        }
+
         var because = $"the run was sent back to '{redirect.Target}' by '{redirect.Handler.Step.Name}', leaving this visit";
         var reset = 0;
 
@@ -14123,8 +14143,9 @@ public sealed class FlowCoordinator
             // Every issue the visit fixed - the one it was sent for, each joined to it and gone with it, and each duplicate
             // of one of those, which that fix settles - is fixed with it: a reporter one of them stops runs again once,
             // after every issue that stops it is settled - never twice, for the rerun of a reporter decided is a fact of the
-            // record of the visit that decided it, and a reporter a redirect left or one a redirect owed resets is not sent
-            // again (RunTheReporterAgain).
+            // record of the visit that decided it, a reporter a redirect left is not sent again, and one a redirect owed is
+            // to reset is sent back all the same, the rerun resetting nothing where that one has left it by its turn
+            // (RunTheReporterAgain, ApplyRedirect).
             RunTheReportersAgain(TriagesFixedBy(visit));
         }
         else if (RerunOwed(visit) is not { } owed)
@@ -17577,7 +17598,8 @@ public sealed class FlowCoordinator
                     redirect.Handler.Id,
                     redirect.Target,
                     [.. redirect.Set.Select(entry => entry.Scope.Members.GetValueOrDefault(entry.Declaration.Name)?.Id ?? MemberId(entry.Scope, entry.Declaration))],
-                    redirect.Asking))],
+                    redirect.Asking,
+                    redirect.SentBack?.Id))],
             UnderWayUpdate is { } underWay ? new FlowHoldRecord(underWay.Id, underWay.TakenAt) : null,
             _tally.Count == 0 ? null : new WorkflowPreExisting(
                 _tally.Count(entry => entry.State == "listed"),
@@ -18634,9 +18656,16 @@ public sealed class FlowCoordinator
                     asking = named;
                 }
 
+                // The step a rerun sends back is read back with it, so its turn finds whether an earlier redirect left that
+                // step; a record an older build wrote names none, and is made as it was decided.
                 var redirect = new PendingRedirect(handler, owed.Target)
                 {
                     Asking = asking,
+                    SentBack = owed.SentBack is { } sentBack
+                        ? _instances.GetValueOrDefault(sentBack) ?? throw new HarnessException(
+                            HarnessExit.Refused,
+                            $"the redirect by '{owed.Handler}' sends back '{sentBack}', which names no step of the run's state; the run's state and the definition do not agree, and a record is never guessed at")
+                        : null,
                 };
 
                 foreach (var id in owed.Steps)

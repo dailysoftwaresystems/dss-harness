@@ -2777,7 +2777,11 @@ taken once that is answered otherwise than retry, and on retry waits for the iss
 one issue side by side. A step
 two issues stop runs again once (`RunTheReporterAgain`): after every issue that stops it is settled - no triage of one
 still to answer, no fix of one waiting or at work - where a visit fixed one, sent back by the visit that ended last;
-never while a fix of another still works, and never twice. `{run.preExisting}` says each issue in the place it was taken,
+never while a fix of another still works, and never twice. One a redirect the run owes is to reset is sent back all
+the same: the rerun names the step it sends back (`FlowCoordinator.PendingRedirect.SentBack`, written in `flow.json`
+as `sentBack`) and resets nothing where an earlier redirect has left that step by the rerun's turn - it runs again by
+that one (`FlowCoordinator.ApplyRedirect`) - so a redirect given up by `stay`, or dropped with the handler that decided
+it, never leaves the step unsent. `{run.preExisting}` says each issue in the place it was taken,
 whichever visit ended first - the order its triage ended, which a resume rebuilds the tally in from each triage's
 recorded `endedIn`, a listed issue and one owed the next round under their files' own ids, so the words read after a
 resume as before it. An always step starts once no issue's triage or fix is at work beside it - one raised in the
@@ -2827,8 +2831,8 @@ is still being triaged it waits for that triage, and goes with its fix should it
 whose diagnosis - its first step to begin - began after the join ended, in the run's own order, or has not begun
 (`IsWith`), the visit's steps read it in `{source.joined}` (each issue joined with its id, title, description, where
 and proof) and the visit's end settles it: fixed with that issue, a step it stopped run again as the issue it joined
-would be (`RunTheReporterAgain`, which reads the visits that fixed each issue, `FixesOf`, and sends a reporter no
-redirect the run owes resets already). A join that came while a visit of that fix was diagnosing waits for that visit
+would be (`RunTheReporterAgain`, which reads the visits that fixed each issue, `FixesOf`; its rerun resets nothing
+where an earlier redirect has left the reporter by its turn, `ApplyRedirect`). A join that came while a visit of that fix was diagnosing waits for that visit
 to end and then, once it fixed the issue, takes a visit of its own (`SettleNamedIssues`, a step of every pass, `FixOf`) - as
 one to an issue fixed already does at once, a join its refusal takes (`Joining.Due`) - whose
 steps read in `{source.joinedTo}` what that visit did - the issue it joined, by its id, title and where, the visit, and
@@ -5748,7 +5752,9 @@ over such a member, never ended done over it. What the run owed is made before a
 failure recorded `owed` - one that ended while a pause recorded what it left running, or before what
 decides it was written - an ending whose handlers its record holds `owed`, issues a step's record
 holds owed their triage (`issuesOwed`), an issue a triage answered fix for whose recovery was never
-raised, and every redirect in `flow.json`'s `redirects`, each in its turn - a pause and a hard stop
+raised, and every redirect in `flow.json`'s `redirects`, each in its turn (a rerun of the recovery read back with
+the step it sends back, `sentBack`, which it resets nothing for where an earlier redirect has left that step by its
+turn; one an older build wrote names none, and is made as it was decided) - a pause and a hard stop
 alike leave a redirect owed, never making it, for the resume makes it once what they stopped stands
 to be withdrawn. A triage's answer is
 listed and counted before its end is recorded, so the end's one write carries the run's file of
