@@ -173,9 +173,10 @@ public sealed partial class ShardsEndToEndTests
 
     /// <summary>
     /// What keeps a package manager to the packages this machine holds; none where the machine says it is meant to hold
-    /// the runners, whose packages are then fetched.
+    /// the runners, whose packages are then fetched (<see cref="BuildTools.MayFetch(bool)"/>: the runners' variable alone,
+    /// since only such a machine installs the runner).
     /// </summary>
-    private static IEnumerable<string> Offline => BuildTools.HoldsRunners ? [] : ["--offline"];
+    private static IEnumerable<string> Offline => BuildTools.MayFetch(aRunnerInstalls: true) ? [] : ["--offline"];
 
     /// <summary>What has <c>dart</c> and <c>flutter</c> send nothing of the run, before the command it is given to: each sends analytics where the machine's user lets it.</summary>
     private const string Unreported = "--suppress-analytics";

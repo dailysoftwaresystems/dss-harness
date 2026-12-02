@@ -86,6 +86,31 @@ public sealed class BuildToolsTests
     }
 
     /// <summary>
+    /// A test's restore fetches packages only where the machine has declared that tools must be there. A project the .NET
+    /// SDK restores fetches where the machine is meant to hold every build tool or every test runner, either alone; one a
+    /// test runner installs, as npm does a JavaScript project, only where it is meant to hold every test runner - a machine
+    /// that holds every build tool does not hold npm - and nowhere else: a developer's machine fetches nothing.
+    /// </summary>
+    /// <param name="buildTools">What says the machine is meant to hold every build tool.</param>
+    /// <param name="runners">What says it is meant to hold every test runner.</param>
+    /// <param name="aRunnerInstalls">Whether a test runner installs the project.</param>
+    /// <param name="fetches">Whether the restore may then fetch.</param>
+    [Theory]
+    [InlineData(null, null, false, false)]
+    [InlineData("1", null, false, true)]
+    [InlineData(null, "1", false, true)]
+    [InlineData("1", "1", false, true)]
+    [InlineData("1", null, true, false)]
+    [InlineData(null, "1", true, true)]
+    [InlineData("1", "1", true, true)]
+    public void ATestsRestore_FetchesOnlyWhereTheMachineSaysToolsMustBeThere(string? buildTools, string? runners, bool aRunnerInstalls, bool fetches)
+        => Assert.Equal(
+            fetches,
+            BuildTools.MayFetch(
+                name => name == BuildTools.RequiredVariable ? buildTools : name == BuildTools.RunnersVariable ? runners : null,
+                aRunnerInstalls));
+
+    /// <summary>
     /// The suite runs, on one runner at least, where every test runner whose tests the harness splits is meant to be held,
     /// by the very variable the suite reads: the runner they are installed on, and no other.
     /// </summary>

@@ -13,6 +13,10 @@ namespace DssHarness.Tests;
 /// <see cref="RunnersVariable"/> for the second, and fails the test instead: every continuous integration runner sets the
 /// first, and one of them the second, where a runner image that lost a tool would otherwise have every test of it skipped
 /// for good, and nothing say so.
+/// <para>
+/// The same two variables say whether a test's restore may fetch packages (<see cref="MayFetch(bool)"/>): only on a machine
+/// that has so declared that tools must be there, so that no developer's machine downloads anything.
+/// </para>
 /// </remarks>
 internal static class BuildTools
 {
@@ -27,6 +31,23 @@ internal static class BuildTools
 
     /// <summary>Whether this machine says it is meant to hold every test runner (<see cref="RunnersVariable"/>).</summary>
     public static bool HoldsRunners => Says(Environment.GetEnvironmentVariable, RunnersVariable);
+
+    /// <summary>
+    /// Whether a test's restore may fetch packages on this machine: only where the machine has declared, by its variable,
+    /// that tools must be there - a developer's machine takes a package from what it keeps, and a test that cannot skips,
+    /// naming what it lacks. A project the .NET SDK restores may fetch where the machine is meant to hold every build tool
+    /// (<see cref="RequiredVariable"/>: every continuous integration runner) or every test runner
+    /// (<see cref="RunnersVariable"/>); one a test runner installs, as npm does a JavaScript project, only where it is meant
+    /// to hold every test runner (<paramref name="aRunnerInstalls"/>), since only such a machine installs the runner.
+    /// </summary>
+    /// <param name="aRunnerInstalls">Whether a test runner installs the project, as the runners' own tests have one do theirs.</param>
+    public static bool MayFetch(bool aRunnerInstalls = false)
+        => MayFetch(Environment.GetEnvironmentVariable, aRunnerInstalls);
+
+    /// <inheritdoc cref="MayFetch(bool)"/>
+    /// <param name="variable">What an environment variable holds, or <see langword="null"/>.</param>
+    public static bool MayFetch(Func<string, string?> variable, bool aRunnerInstalls = false)
+        => Says(variable, RunnersVariable) || (!aRunnerInstalls && Says(variable, RequiredVariable));
 
     /// <summary>
     /// Skips the test where this machine lacks one of <paramref name="programs"/>, naming each it lacks - or fails it,

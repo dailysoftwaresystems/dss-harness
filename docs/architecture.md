@@ -11268,7 +11268,11 @@ is said on its strategy, and what it printed is kept in `tests/dss-harness-test/
 .NET runners, vitest, Playwright, `dart test` and `flutter test` were measured. Every other runner's strategy is written from its
 documentation and source, and says so: the tests that
 read what those runners write are skipped, each saying what it waits for, until it is captured (`ShardCapturesTests`, of
-the projects in `ShardProjects`), for a capture is never made up.
+the projects in `ShardProjects`), for a capture is never made up. A row that restores or installs a project's packages
+(`ShardsEndToEndTests`) fetches nothing on a developer's machine: a package is taken from what the machine keeps, and a row
+that cannot skips, naming what it lacks. Only where the machine has declared that tools must be there - by the one variable
+on every continuous integration runner, or by the other on the one that installs the runners, which alone fetches for a
+runner's project - does its restore fetch (`BuildTools.MayFetch`).
 
 - **ctest** (`CtestShards`) lists by `--show-only=json-v1`. From 3.29 it is given `--tests-from-file`, and an older one,
   which would pass over the option and run every test in every shard, an escaped `-R`, after its version is asked -

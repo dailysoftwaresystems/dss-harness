@@ -595,10 +595,10 @@ public sealed partial class ShardsEndToEndTests
     /// The NuGet configuration the .NET fixture restores under (<see cref="DotnetRepositoryAsync"/>): the machine's own
     /// sources cleared, whatever its settings add, disable or map, and then none - so a package is taken only from what the
     /// machine keeps of it, and one it keeps not fails the restore, nothing being ever fetched - or nuget.org alone, where
-    /// the machine says the packages of the projects a test runs over may be fetched (<see cref="BuildTools.RunnersVariable"/>),
-    /// as the runners' own tests are offline unless it says so.
+    /// the machine says a test's restore may fetch packages (<see cref="BuildTools.MayFetch(bool)"/>): a continuous
+    /// integration runner, and no developer's machine.
     /// </summary>
-    /// <param name="mayFetch">Whether the machine says packages may be fetched.</param>
+    /// <param name="mayFetch">Whether the machine says a test's restore may fetch packages.</param>
     private static string NuGetConfig(bool mayFetch) => $"""
         <configuration>
           <packageSources>
@@ -617,9 +617,9 @@ public sealed partial class ShardsEndToEndTests
 
     /// <summary>
     /// The .NET fixture's NuGet configuration clears the machine's own sources and then names none, unless the machine says
-    /// the packages of the projects a test runs over may be fetched: a package is restored only from what the machine keeps
-    /// of it, and one it keeps not fails the restore, so nothing is ever fetched here, whatever the machine's settings add,
-    /// disable or map.
+    /// a test's restore may fetch packages (<see cref="BuildTools.MayFetch(bool)"/>): a package is restored only from what
+    /// the machine keeps of it, and one it keeps not fails the restore, so nothing is ever fetched here, whatever the
+    /// machine's settings add, disable or map.
     /// </summary>
     /// <param name="mayFetch">Whether the machine says packages may be fetched.</param>
     /// <param name="sources">What the configuration ends by naming, after clearing the machine's own.</param>
@@ -782,9 +782,9 @@ public sealed partial class ShardsEndToEndTests
 
         temp.WriteFile(Solution, "<Solution>\n  <Project Path=\"First/First.csproj\" />\n  <Project Path=\"Second/Second.csproj\" />\n</Solution>\n");
 
-        // No source unless the machine says packages may be fetched: one this machine keeps is asked of none, and one it
-        // keeps not fails the restore, as the runners' own tests are offline unless it says so.
-        temp.WriteFile("nuget.config", NuGetConfig(BuildTools.HoldsRunners));
+        // No source unless the machine says a test's restore may fetch: a package this machine keeps is asked of none, and
+        // one it keeps not fails the restore. No developer's machine fetches anything.
+        temp.WriteFile("nuget.config", NuGetConfig(BuildTools.MayFetch()));
 
         if (testingPlatform)
         {
