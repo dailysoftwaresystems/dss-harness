@@ -104,13 +104,15 @@ public sealed class FlowItemsTests
         {
             var first = Over(records, resumes: false);
 
-            // A redirect closes the item's agent before the check fails once and sends the run back, and checks again once it is back.
+            // A redirect closes the item's agent before the check fails once and sends the run back; the check and the item's
+            // visit run again as new visits once it is back.
             string[] sentBack =
             [
                 "plan",
                 "items[0].make", "items[0].fold", "items[0].verify", "items[0].close",
                 "check", "back",
                 "items+2[0].make", "items+2[0].fold", "items+2[0].verify", "items+2[0].close",
+                "check+2",
             ];
 
             end = how == "redirect"
@@ -130,14 +132,15 @@ public sealed class FlowItemsTests
             Assert.Equal(FlowRunStatus.Failed, end.Status);
             var settling = false;
 
-            // The retry the resume makes is written, and the process ends there: the visit it opens is never drawn, so no step is asked.
+            // The retry the resume makes is written, and the process ends there on the disk; in memory the session goes on to the
+            // run's end, asking for the retry's visit and the check as the next session does.
             using (var cut = Records())
             {
                 var cutting = new CrashingRecords(cut, _ => false, picksStep: (instance, _) => settling && instance == "items");
                 using var none = new SessionSteps(new Runner(), Token);
                 var second = TestAdvice.Coordinator(definition, none, new RunnerFacts(), new JumpingClock(), records: cutting, place: place, resume: ResumeOf(kit.Harness, kit.Layout, definition));
                 settling = true;
-                _ = await none.EndedAsync(second);
+                _ = await none.EndedAsync(second, "items+2[0].make", "items+2[0].fold", "items+2[0].verify", "check");
                 Assert.True(cutting.Ended);
             }
 
@@ -420,8 +423,9 @@ public sealed class FlowItemsTests
         var (harness, layout) = RunIn(temp.Path);
         using var counting = new SessionSteps(runner, Token);
 
-        // The retry's visit with the build it mends, then the visit a new failure raises with the build that passes.
-        string[] again = [$"{group}+2.remedies[0].work", $"{group}+2.fixed", "build", $"{group}+3.remedies[0].work", $"{group}+3.fixed", "build"];
+        // The retry's visit with the build it mends, then the visit a new failure raises with the build that passes: each build
+        // a new visit, as each raise is.
+        string[] again = [$"{group}+2.remedies[0].work", $"{group}+2.fixed", "build+2", $"{group}+3.remedies[0].work", $"{group}+3.fixed", "build+3"];
         FlowRunRecords Records() => new(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition));
         FlowSessionEnd end;
 
@@ -896,13 +900,13 @@ public sealed class FlowItemsTests
         {
             var coordinator = TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: records);
 
-            // The check is asked once before the run is sent back, and once after it is.
+            // The check is asked once before the run is sent back, and once after it is, as a new visit.
             string[] sentBack =
             [
                 "plan",
                 "items[0].make", "items[0].closing", "items[0].close",
                 "check", "back",
-                "items+2[0].make", "items+2[0].closing", "items+2[0].close", "check",
+                "items+2[0].make", "items+2[0].closing", "items+2[0].close", "check+2",
             ];
             var end = await counting.EndedAsync(coordinator, sentBack);
 
@@ -1164,10 +1168,11 @@ public sealed class FlowItemsTests
 
         using (var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
         {
-            // The visit taken again and the build it mends, then the visit a new failure raises with the build that passes.
+            // The visit taken again and the build it mends, then the visit a new failure raises with the build that passes: each
+            // build a new visit, as each raise is.
             var end = await counting.EndedAsync(
                 TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new JumpingClock(), records: records, resume: ResumeOf(harness, layout, definition)),
-                "recover+2.remedies[0].work", "recover+2.fixed", "build", "recover+3.remedies[0].work", "recover+3.fixed", "build");
+                "recover+2.remedies[0].work", "recover+2.fixed", "build+2", "recover+3.remedies[0].work", "recover+3.fixed", "build+3");
 
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
         }

@@ -72,7 +72,7 @@ internal sealed class SessionSteps(IFlowStepRunner runner, CancellationToken tes
 
         string[] expected = [.. steps.Order(StringComparer.Ordinal)];
         string[] asked = [.. _asked.Skip(_from).Order(StringComparer.Ordinal)];
-        Assert.Equal(expected, asked);
+        Assert.True(expected.SequenceEqual(asked), $"the session asked, in order: {string.Join(", ", asked)}; declared: {string.Join(", ", expected)}");
         return end;
     }
 
