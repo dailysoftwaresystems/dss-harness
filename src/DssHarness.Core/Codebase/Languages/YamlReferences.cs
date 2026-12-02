@@ -42,6 +42,9 @@ internal sealed class YamlReferences
     /// <summary>The two that named each Dockerfile read: what says its folder, and what says its name.</summary>
     private readonly HashSet<(YamlWritten Folder, YamlWritten Name)> _built = [];
 
+    /// <summary>Each folder's names a Dockerfile is named under, by those names: the services that share a context share one text.</summary>
+    private readonly Dictionary<string, string> _folds = new(StringComparer.Ordinal);
+
     /// <summary>Reads the references of one file.</summary>
     /// <param name="input">The file.</param>
     /// <param name="links">What keeps what each names.</param>
@@ -406,7 +409,7 @@ internal sealed class YamlReferences
             var under = FileAddress.OfPath($"{from}/")?.Names
                 ?? (addressed.Names.Length > own.Length && addressed.Names.EndsWith(own, StringComparison.Ordinal) ? addressed.Names[..^own.Length].TrimEnd('/') : ".");
 
-            _links.Under(under.Length == 0 ? "." : under, own, _lineOf(name));
+            _links.Under(under.Length == 0 ? "." : _folds.TryGetValue(under, out var held) ? held : _folds[under] = under, own, _lineOf(name));
         }
     }
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Codebase;
@@ -99,8 +100,11 @@ internal sealed class CodebaseAffectedWalk
 
     /// <summary>
     /// The sources that reach each of <paramref name="places"/>, in order, by the place. What reaches a set of places is
-    /// known before what those lead to is asked, so it takes one pass, which holds the sources of what is still to come
-    /// alone, a bit each, and one array of them, and one list, wherever they are the same.
+    /// known before what those lead to is asked, so it takes one pass: each set keeps the arrays that reached it as they
+    /// are, and takes its own once, when it is asked - one array alone as it is, so a hub's thousand tests hold the one
+    /// array, and what the same sources reach shares one array and one list; more, their union, each walked by the words
+    /// it sets alone. No array is changed once made (<see cref="United"/>), so a list's key never changes, and a set that
+    /// thousands of sources each reach by one bit costs their number, never their number times their width.
     /// </summary>
     /// <typeparam name="TSource">What a source is.</typeparam>
     /// <param name="places">Places; one that is not reached is left out.</param>
@@ -111,7 +115,8 @@ internal sealed class CodebaseAffectedWalk
         ArgumentNullException.ThrowIfNull(sources);
 
         var (sets, setOf) = _sets.Value;
-        var held = new Dictionary<int, ulong[]>();
+        var reached = new Dictionary<int, List<ulong[]>>();
+        var bits = new Dictionary<ulong[], int>(ReferenceEqualityComparer.Instance);
         var found = new Dictionary<string, IReadOnlyList<TSource>>(StringComparer.Ordinal);
         var lists = new Dictionary<ulong[], IReadOnlyList<TSource>>(ReferenceEqualityComparer.Instance);
 
@@ -119,14 +124,20 @@ internal sealed class CodebaseAffectedWalk
         {
             Work.Step();
 
-            // Nothing leads to a source, so it is alone in its set; every other set was led to.
-            var own = SourceOf(sets[at][0]) is { } order ? Alone(order) : held[at];
-            held.Remove(at);
+            // Nothing leads to a source, so it is alone in its set; every other set was led to, by all that leads to it.
+            var own = SourceOf(sets[at][0]) is { } order ? Alone(order, bits) : United(reached[at], bits);
+            reached.Remove(at);
 
             foreach (var to in sets[at].SelectMany(Steps).Select(step => setOf[step.To]).Where(to => to != at).Distinct())
             {
                 Work.Step();
-                held[to] = held.TryGetValue(to, out var had) ? Both(had, own) : own;
+
+                if (!reached.TryGetValue(to, out var by))
+                {
+                    reached[to] = by = [];
+                }
+
+                by.Add(own);
             }
 
             foreach (var place in sets[at].Where(places.Contains))
@@ -152,30 +163,80 @@ internal sealed class CodebaseAffectedWalk
     private static int? SourceOf(string place)
         => CodebaseAffectedPlaces.Parsed(place) is (Source, var order) ? int.Parse(order, NumberStyles.None, CultureInfo.InvariantCulture) : null;
 
-    private static ulong[] Both(ulong[] one, ulong[] other)
+    /// <summary>
+    /// What reaches a set, of the arrays that reached it (<paramref name="reached"/>), none of them changed: one alone as
+    /// it is; else their union, made once - which is one of them again where it equals it, by the bits each sets
+    /// (<paramref name="bits"/>), so what the same sources reach holds one array, and one list. Each array is walked once,
+    /// by the words it sets alone (<see cref="Or"/>); one that reached the set twice is walked once.
+    /// </summary>
+    private static ulong[] United(List<ulong[]> reached, Dictionary<ulong[], int> bits)
     {
-        if (ReferenceEquals(one, other))
+        if (reached.Count == 1)
         {
-            return one;
+            return reached[0];
         }
 
-        var both = new ulong[one.Length];
+        var walked = new HashSet<ulong[]>(ReferenceEqualityComparer.Instance);
 
-        for (var at = 0; at < both.Length; at++)
+        foreach (var one in reached)
         {
-            Work.Step();
-            both[at] = one[at] | other[at];
+            walked.Add(one);
         }
 
-        return both.AsSpan().SequenceEqual(one) ? one : both.AsSpan().SequenceEqual(other) ? other : both;
+        if (walked.Count == 1)
+        {
+            return reached[0];
+        }
+
+        var union = (ulong[])reached[0].Clone();
+        var total = bits[reached[0]];
+
+        foreach (var one in walked.Where(one => !ReferenceEquals(one, reached[0])))
+        {
+            total += Or(union, one);
+        }
+
+        foreach (var one in walked)
+        {
+            if (bits[one] == total)
+            {
+                return one;
+            }
+        }
+
+        bits[union] = total;
+        return union;
+    }
+
+    /// <summary>
+    /// <paramref name="one"/> with each word <paramref name="other"/> sets OR'ed in: the words <paramref name="other"/>
+    /// sets alone are walked, each a step. Answers the bits it set, which were not set before.
+    /// </summary>
+    private static int Or(ulong[] one, ulong[] other)
+    {
+        var set = 0;
+
+        for (var at = 0; at < other.Length; at++)
+        {
+            if (other[at] != 0)
+            {
+                Work.Step();
+                set += BitOperations.PopCount(other[at] & ~one[at]);
+                one[at] |= other[at];
+            }
+        }
+
+        return set;
     }
 
     private IEnumerable<(string From, GraphStep Step)> Onward(string place) => Steps(place).Select(step => (place, step));
 
-    private ulong[] Alone(int source)
+    /// <summary>The array of the source <paramref name="source"/>'s bit alone, its count kept in <paramref name="bits"/>.</summary>
+    private ulong[] Alone(int source, Dictionary<ulong[], int> bits)
     {
         var alone = new ulong[(_sources.Count + 63) / 64];
         alone[source / 64] = 1UL << (source % 64);
+        bits.Add(alone, 1);
         return alone;
     }
 

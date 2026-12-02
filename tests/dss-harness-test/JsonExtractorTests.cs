@@ -420,7 +420,7 @@ public sealed class JsonExtractorTests : CodeGraphExtractorContractTests<JsonExt
                 ("shared/rate.json", Read("shared/rate.json", """{ "$id": "https://example.com/v1/tax.json", "$ref": "thing.json" }""")),
                 ("shared/with space.json", Read("shared/with space.json", """{ "$id": "https://example.com/v1/with%20space.json" }""")),
                 ("other/item.json", Read("other/item.json", """{ "$id": "https://example.com/v2/item.json", "$ref": "item.json#/x" }""")),
-                ("other/tax.json", Read("other/tax.json", """{ "$id": "https://example.com/v2/tax.json", "$ref": "../v1/thing.json" }""")),
+                ("other/tax.json", Read("other/tax.json", """{ "$id": "https://example.com/v2/tax.json", "$ref": "../v1/item.json" }""")),
             }.Select(file => new CodeGraphFile(file.Item1, "json", file.Item2)),
         ]);
 

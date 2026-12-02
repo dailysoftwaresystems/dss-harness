@@ -1135,6 +1135,49 @@ public sealed class CodebaseAffectedTests
         Assert.All(affected.Tests, test => Assert.Same(reaching, affected.ChangesOf(test)));
     }
 
+    /// <summary>
+    /// A test a hub reaches and one of the hub's changes reach too is told by the hub's own list, not a copy of it made
+    /// for what the change added - which was nothing: one list wherever the changes that reach are the same.
+    /// </summary>
+    [Fact]
+    public void ATestReachedByAHubAndByOneOfItsChanges_SharesTheHubsListOfChanges()
+    {
+        var tree = AffectedTree.Of(
+            ("src/Calls.cs", """
+                public static class Calls
+                {
+                    public static void Hub()
+                    {
+                        A();
+                        B();
+                    }
+
+                    public static void A() { }
+                    public static void B() { }
+                }
+                """),
+            ("tests/HubTests.cs", """
+                public class HubTests
+                {
+                    [Fact] public void ByTheHub() { Calls.Hub(); }
+                    [Fact] public void ByTheHubAndByA() { Calls.Hub(); Calls.A(); }
+                }
+                """));
+
+        var a = new GraphAffecting("src/Calls.cs") { Id = "csharp:Calls.A()" };
+        var b = new GraphAffecting("src/Calls.cs") { Id = "csharp:Calls.B()" };
+        var affected = tree.Affected(a, b);
+
+        Assert.Equal(["csharp:HubTests.ByTheHub()", "csharp:HubTests.ByTheHubAndByA()"], AffectedTree.Named(affected.Tests));
+
+        var byTheHub = affected.ChangesOf(affected.Tests[0]);
+        var byBoth = affected.ChangesOf(affected.Tests[1]);
+
+        Assert.Equal([a, b], byTheHub);
+        Assert.Equal([a, b], byBoth);
+        Assert.Same(byTheHub, byBoth);
+    }
+
     /// <summary>An SDK project's text, with <paramref name="items"/> in one group.</summary>
     private static string Project(string items = "") => $"<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup>{items}</ItemGroup></Project>\n";
 

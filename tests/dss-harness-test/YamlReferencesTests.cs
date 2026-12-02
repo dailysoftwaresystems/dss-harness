@@ -48,7 +48,9 @@ public sealed class YamlReferencesTests
         var addressed = Read("api/a.yaml", "$id: https://example.com/v1/a.yaml\n$ref: b.yaml\n---\n$id: https://example.com/v1/c.yaml\n");
 
         Assert.Equal([new ExtractAddressRoot("https://example.com/v1/a.yaml", "a.yaml") { Whole = true }], addressed.AddressRoots);
-        Assert.Equal([("b.yaml", 2, false), ("https://example.com/v1/b.yaml", 2, true)], Files(addressed));
+        // The reference beside the file, and - standing in for it - the same reference read from the file's own address, kept as
+        // written (<see cref="CodeImportForms.RelativeAddress"/>): the linker reads it from the address the extract holds once.
+        Assert.Equal([(CodeImportForms.Relative, "b.yaml", 2, false), (CodeImportForms.RelativeAddress, "b.yaml", 2, true)], addressed.Imports.Select(import => (import.Form, import.Target, import.Line, import.Fallback)));
     }
 
     /// <summary>The schema a file's first comments name is a reference on its comment's line, as editors read it; one after anything else is written is a comment alone.</summary>
@@ -425,7 +427,7 @@ public sealed class YamlReferencesTests
         Assert.Equal(
             [
                 ("one.yaml", 2, false), ("two.yaml", 2, false), ("shared.env", 3, false), ("base.yaml", 6, false), ("web.env", 7, false), ("more.env", 7, false),
-                ("web.labels", 8, false), ("docker/Dockerfile.dev", 11, false), ("config", 13, false), ("../certs", 16, false), ("Dockerfile", 20, false),
+                ("web.labels", 8, false), ("../web/docker/Dockerfile.dev", 11, false), ("config", 13, false), ("../certs", 16, false), ("../api/Dockerfile", 20, false),
                 ("Dockerfile", 26, false), ("nginx.conf", 30, false), ("token.txt", 32, false),
             ],
             Files(extract));
@@ -517,7 +519,8 @@ public sealed class YamlReferencesTests
     }
 
     /// <summary>The files an extract names, each with its line and whether it stands in for the one before it.</summary>
-    private static IEnumerable<(string, int, bool)> Files(FileExtract extract) => extract.Imports.Select(import => (import.Target, import.Line, import.Fallback));
+    /// <summary>The files an extract names, each with its line - a Dockerfile named under its context (<see cref="ExtractImport.Under"/>) by the path it is.</summary>
+    private static IEnumerable<(string, int, bool)> Files(FileExtract extract) => extract.Imports.Select(import => (import.Under is { } under && under != "." ? $"{under}/{import.Target}" : import.Target, import.Line, import.Fallback));
 
     /// <summary>The folders beside its file an extract names, each with what of it is read and its line.</summary>
     private static IEnumerable<(string, string?, int)> Folders(FileExtract extract)

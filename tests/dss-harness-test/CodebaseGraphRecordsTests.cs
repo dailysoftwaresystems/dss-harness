@@ -349,16 +349,18 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Null(back.Nodes[1].Parametrizes);
         Assert.Equal(
             [
-                (CodeImportForms.Relative, "Line", "Line", true, true, false, true, true, false, (string?)null),
-                (CodeImportForms.Relative, null, null, false, true, true, false, false, false, null),
-                (CodeImportForms.Rooted, null, null, false, false, false, false, false, true, null),
-                (CodeImportForms.Directory, null, null, false, false, false, false, false, false, CodeQualifierKinds.Fixture),
-                (CodeImportForms.Relative, null, null, false, false, false, false, false, false, null),
-                (CodeImportForms.Relative, null, null, false, false, false, false, false, false, null),
+                (CodeImportForms.Relative, "Line", null, "Line", true, true, false, true, true, false, (string?)null),
+                (CodeImportForms.Relative, null, null, null, false, true, true, false, false, false, null),
+                (CodeImportForms.Rooted, null, null, null, false, false, false, false, false, true, null),
+                (CodeImportForms.Directory, null, null, null, false, false, false, false, false, false, CodeQualifierKinds.Fixture),
+                (CodeImportForms.Relative, null, null, null, false, false, false, false, false, false, null),
+                (CodeImportForms.Relative, null, null, null, false, false, false, false, false, false, null),
+                (CodeImportForms.Relative, null, "web", null, false, false, false, false, false, false, null),
+                (CodeImportForms.RelativeAddress, null, null, null, false, false, false, false, false, true, null),
             ],
-            back.Imports.Select(import => (import.Form, import.Prefix, import.Show is { } show ? string.Join(',', show) : null, import.Binds, import.Reexports, import.Published, import.Layout, import.Either, import.Fallback, import.Serves)));
-        Assert.Equal([null, null, null, null, "..", null], back.Imports.Select(import => import.From));
-        Assert.Equal([false, false, false, false, false, true], back.Imports.Select(import => import.EveryLevel));
+            back.Imports.Select(import => (import.Form, import.Prefix, import.Under, import.Show is { } show ? string.Join(',', show) : null, import.Binds, import.Reexports, import.Published, import.Layout, import.Either, import.Fallback, import.Serves)));
+        Assert.Equal([null, null, null, null, "..", null, null, null], back.Imports.Select(import => import.From));
+        Assert.Equal([false, false, false, false, false, true, false, false], back.Imports.Select(import => import.EveryLevel));
         Assert.Equal([(true, false), (false, true)], back.References.Select(reference => (reference.Probe, reference.Around)));
         Assert.Equal(["A", "b"], back.Published!);
         Assert.Equal((true, true, true), (back.PublishesTaken, back.BoundWithin, back.FolderUnit));
@@ -844,7 +846,7 @@ public sealed class CodebaseGraphRecordsTests
             new Dictionary<string, int>());
 
         Assert.Null(symbols.Problem());
-        Assert.Equal($"its schema is 3, and this build reads {CodeGraphManifest.CurrentSchema}", (symbols with { Schema = 3 }).Problem());
+        Assert.Equal($"its schema is {CodeGraphManifest.CurrentSchema + 1}, and this build reads {CodeGraphManifest.CurrentSchema}", (symbols with { Schema = CodeGraphManifest.CurrentSchema + 1 }).Problem());
         Assert.Equal("it names no manifest", (symbols with { Graph = "" }).Problem());
         Assert.Equal("it names no linker's revision", (symbols with { Linker = 0 }).Problem());
         const string NoNode = "it holds a node with no id, handle or file, or a set of files that names one";

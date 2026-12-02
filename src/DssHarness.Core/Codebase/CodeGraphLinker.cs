@@ -1045,6 +1045,7 @@ public static class CodeGraphLinker
                     }
 
                     _places[root] = at;
+                    at.Holds(root);
                 }
                 else
                 {
@@ -1764,6 +1765,11 @@ public static class CodeGraphLinker
             Touch(Read.Suffixes, everywhere ? string.Empty : file.Path);
             var found = new List<Declaration>();
 
+            // The places in the name each node stands for a prefix at are found once for all the candidates (<see cref="Writes"/>),
+            // from what each is written onto up: a suffix written onto a chain is read once at each of its links, not once
+            // from each candidate above it.
+            var ends = new Dictionary<(QualifiedName Id, int Form), List<int>?>();
+
             foreach (var length in everywhere ? _suffixes : _suffixesByFile.GetValueOrDefault(file) ?? [])
             {
                 Work.Step();
@@ -1781,7 +1787,7 @@ public static class CodeGraphLinker
                 foreach (var candidate in named.Where(candidate => candidate.Node.SuffixOf is not null))
                 {
                     Work.Step();
-                    if (exported ? Enumerable.Range(0, _mostExports).Any(form => Writes(candidate, name, form)) : Writes(candidate, name, form: -1))
+                    if (exported ? Enumerable.Range(0, _mostExports).Any(form => Writes(candidate, name, form, ends)) : Writes(candidate, name, -1, ends))
                     {
                         found.Add(candidate);
                     }
@@ -1796,61 +1802,105 @@ public static class CodeGraphLinker
         /// (<see cref="ExtractNode.SuffixOf"/>), stands for <paramref name="name"/>: by their names, where
         /// <paramref name="form"/> is below 0 - its suffix past its <c>&amp;</c> the end of the name, and the rest one of
         /// the nodes it is written onto stands for in turn, a name of its own or one written onto others' again - or else by
-        /// the <paramref name="form"/>-th name each is exported by, the last standing for those past it. Walked with a stack,
-        /// each node at each place in the name once, so a node many others are written onto is matched once there however
-        /// many reach it.
+        /// the <paramref name="form"/>-th name each is exported by, the last standing for those past it.
+        /// <see cref="Ends"/> tells.
         /// </summary>
-        private bool Writes(Declaration written, string name, int form)
+        private bool Writes(Declaration written, string name, int form, Dictionary<(QualifiedName Id, int Form), List<int>?> ends)
+            => Ends(written, name, form, ends).Contains(name.Length);
+
+        /// <summary>
+        /// The lengths of the prefixes of <paramref name="name"/> that <paramref name="node"/> stands for, each once, in
+        /// order: by its name - or the <paramref name="form"/>-th name it is exported by, the last standing for those past
+        /// it (<paramref name="form"/> below 0 its own) - where that is the whole prefix; and, where it stands for a suffix
+        /// written onto others' names, by each prefix one of the nodes it is written onto stands for, followed by its
+        /// suffix. Found from what each is written onto up, each node once for every candidate asked of the same name
+        /// (<paramref name="ends"/> keeps them, and that one is being found, which a chain that comes back to itself does):
+        /// a suffix written onto a chain is read once at each of its links, and a node many others are written onto is read
+        /// once however many reach it. Walked with a stack, never a call a link.
+        /// </summary>
+        private List<int> Ends(Declaration node, string name, int form, Dictionary<(QualifiedName Id, int Form), List<int>?> ends)
         {
-            var walked = new HashSet<(QualifiedName Id, int End)>();
-            var pending = new Stack<(Declaration Node, int End)>();
-            pending.Push((written, name.Length));
-            walked.Add((written.Id, name.Length));
+            var pending = new Stack<(Declaration Node, bool Below)>();
+            pending.Push((node, false));
 
             while (pending.TryPop(out var at))
             {
                 Work.Step();
-                var node = at.Node.Node;
-                var own = form < 0 ? node.Name : node.Exports is { Count: > 0 } exports ? exports[Math.Min(form, exports.Count - 1)] : null;
+                var key = (at.Node.Id, form);
 
-                if (own is null)
+                if (at.Below)
                 {
+                    ends[key] = Stood(at.Node, name, form, ends);
                     continue;
                 }
 
-                if (node.SuffixOf is not { } onto)
+                if (ends.ContainsKey(key) || Own(at.Node.Node, form) is not { } own || at.Node.Node.SuffixOf is not { } onto)
                 {
-                    if (own.Length == at.End && name.AsSpan(0, at.End).SequenceEqual(own))
-                    {
-                        return true;
-                    }
-
+                    ends.TryAdd(key, Stood(at.Node, name, form, ends));
                     continue;
                 }
 
-                var suffix = own.AsSpan(1);
-
-                if (suffix.Length >= at.End || !name.AsSpan(0, at.End).EndsWith(suffix))
-                {
-                    continue;
-                }
-
-                var rest = at.End - suffix.Length;
+                // Being found: what it is written onto is found first, a node asked for twice found once.
+                ends[key] = null;
+                pending.Push((at.Node, true));
 
                 foreach (var id in onto)
                 {
                     foreach (var under in PartsOf(id).Where(under => ReferenceEquals(under.File, at.Node.File)))
                     {
-                        if (walked.Add((under.Id, rest)))
+                        pending.Push((under, false));
+                    }
+                }
+            }
+
+            return ends[(node.Id, form)] ?? [];
+        }
+
+        /// <summary>
+        /// What <paramref name="at"/> stands for, once every node it is written onto stands for its prefixes (<paramref name="ends"/>):
+        /// the prefix equal to its name, where it stands for a name of its own; else each prefix of a node it is written
+        /// onto that, followed by its suffix past its <c>&amp;</c>, is one of the name's.
+        /// </summary>
+        private List<int> Stood(Declaration at, string name, int form, Dictionary<(QualifiedName Id, int Form), List<int>?> ends)
+        {
+            var told = new List<int>();
+
+            if (Own(at.Node, form) is not { } own)
+            {
+                return told;
+            }
+
+            if (at.Node.SuffixOf is not { } onto)
+            {
+                return own.Length <= name.Length && name.AsSpan(0, own.Length).SequenceEqual(own) ? [own.Length] : told;
+            }
+
+            var suffix = own.AsSpan(1);
+
+            foreach (var id in onto)
+            {
+                foreach (var under in PartsOf(id).Where(under => ReferenceEquals(under.File, at.File)))
+                {
+                    foreach (var before in ends.GetValueOrDefault((under.Id, form)) ?? [])
+                    {
+                        Work.Step();
+                        var past = before + suffix.Length;
+
+                        if (before > 0 && past <= name.Length && name.AsSpan(0, past).EndsWith(suffix) && !told.Contains(past))
                         {
-                            pending.Push((under, rest));
+                            told.Add(past);
                         }
                     }
                 }
             }
 
-            return false;
+            told.Sort();
+            return told;
         }
+
+        /// <summary>The node's name, or the <paramref name="form"/>-th name it is exported by, the last standing for those past it; its own where <paramref name="form"/> is below 0.</summary>
+        private static string? Own(ExtractNode of, int form)
+            => form < 0 ? of.Name : of.Exports is { Count: > 0 } exports ? exports[Math.Min(form, exports.Count - 1)] : null;
 
         /// <summary>What the repository declares named <paramref name="name"/>: what any file can see, and what <paramref name="from"/>'s own file keeps to itself.</summary>
         private IReadOnlyList<Declaration> Repository(Declaration from, string name, Func<Declaration, bool> accepts)

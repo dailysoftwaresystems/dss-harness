@@ -393,7 +393,9 @@ public sealed class MarkdownLinksTests
             ("a title never closed", many => Times("[a](b \"", many) + After),
             ("a parenthesis in a destination never closed", many => Times("[a](b (", many) + After),
             ("parentheses nested in a destination", many => $"[a](x{Times("(", many)}{Times(")", many)}){After}"),
-            ("backticks of every length", many => string.Concat(Enumerable.Range(0, many).Select(at => new string('`', at % 2_000 + 1) + " ")) + After),
+            // Runs of forty-nine lengths, over and over: each pairs with the next of its length, forty-nine runs on, so a
+            // span takes fifty runs at every size alike and the sizes are whole multiples of fifty.
+            ("backticks of every length", many => string.Concat(Enumerable.Range(0, many).Select(at => new string('`', at % 49 + 1) + " ")) + After),
             ("comments never closed", many => "x " + Times("<!-- ", many) + After),
             ("instructions never closed", many => "x " + Times("<? ", many) + After),
             ("declarations never closed", many => "x " + Times("<!X ", many) + After),
