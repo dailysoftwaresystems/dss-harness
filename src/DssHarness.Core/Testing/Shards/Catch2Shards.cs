@@ -127,6 +127,10 @@ public sealed class Catch2Shards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
+    /// <remarks>None: Catch2's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
+    public bool Reads(string program) => false;
+
+    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

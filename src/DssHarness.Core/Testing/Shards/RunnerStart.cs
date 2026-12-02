@@ -378,7 +378,7 @@ internal sealed record RunnerStart
 
         var arguments = command.Arguments;
 
-        if (Path.GetFileName(command.Program.Replace('\\', '/')) is not ("composer" or "composer.phar" or "composer.bat"))
+        if (!IsComposer(command.Program))
         {
             return Php(command.Program, arguments);
         }
@@ -444,7 +444,7 @@ internal sealed record RunnerStart
                 return new RunnerStart { Program = program, Before = [], Own = arguments };
             }
 
-            if (NameOf(program) is not { } php || !php.StartsWith("php", StringComparison.Ordinal) || php.AsSpan(3).ContainsAnyExcept("0123456789."))
+            if (!IsPhp(program))
             {
                 return null;
             }
@@ -469,9 +469,42 @@ internal sealed record RunnerStart
                 ? new RunnerStart { Program = program, Before = [.. arguments.Take(at + 1)], Own = [.. arguments.Skip(at + 1)] }
                 : null;
         }
-
-        static bool IsPhpUnit(string path) => PhpUnitProgram.IsMatch(Path.GetFileName(path.Replace('\\', '/')));
     }
+
+    /// <summary>
+    /// Whether <paramref name="program"/>, by its name, is one <see cref="OfDart(RunnerTree?, TestCommand, string)"/> reads
+    /// the words of for <paramref name="runner"/>'s tests: it, or fvm, which starts it.
+    /// </summary>
+    /// <param name="program">The program.</param>
+    /// <param name="runner">The runner's program: <c>dart</c> or <c>flutter</c>.</param>
+    public static bool ReadsDart(string program, string runner) => Is(program, runner) || Is(program, Fvm);
+
+    /// <summary>
+    /// Whether <paramref name="program"/>, by its name, is one <see cref="OfNode(RunnerTree?, TestCommand, string, IReadOnlyList{string})"/>
+    /// reads the words of for <paramref name="name"/>'s tests: a package manager that runs a project's scripts or packages
+    /// (npx, npm, pnpm, yarn), Node.js, or the runner's own program.
+    /// </summary>
+    /// <param name="program">The program.</param>
+    /// <param name="name">The runner's program, as a project's dependency installs it.</param>
+    public static bool ReadsNode(string program, string name)
+        => NameOf(program).ToLowerInvariant() is "npx" or "npm" or "pnpm" or "yarn" or "node" || Is(program, name);
+
+    /// <summary>
+    /// Whether <paramref name="program"/>, by its name, is one <see cref="OfPhpUnit(RunnerTree?, TestCommand)"/> reads the
+    /// words of: Composer, PHP, or PHPUnit's own program.
+    /// </summary>
+    /// <param name="program">The program.</param>
+    public static bool ReadsPhpUnit(string program) => IsComposer(program) || IsPhp(program) || IsPhpUnit(program);
+
+    /// <summary>Whether <paramref name="program"/> is Composer, by any of the names it is started by.</summary>
+    private static bool IsComposer(string program) => Path.GetFileName(program.Replace('\\', '/')) is "composer" or "composer.phar" or "composer.bat";
+
+    /// <summary>Whether <paramref name="program"/> is PHP: php, or php with its version after it.</summary>
+    private static bool IsPhp(string program)
+        => NameOf(program) is { } php && php.StartsWith("php", StringComparison.Ordinal) && !php.AsSpan(3).ContainsAnyExcept("0123456789.");
+
+    /// <summary>Whether <paramref name="path"/> names PHPUnit's own program, at a version or as its archive.</summary>
+    private static bool IsPhpUnit(string path) => PhpUnitProgram.IsMatch(Path.GetFileName(path.Replace('\\', '/')));
 
     /// <summary>A command that starts a runner by its own program, or by Node.js: its own arguments and what comes before them.</summary>
     private static RunnerStart? Started(string program, IReadOnlyList<string> arguments, string name, IReadOnlyList<string> modules)

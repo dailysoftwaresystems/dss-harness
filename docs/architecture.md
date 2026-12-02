@@ -1427,10 +1427,17 @@ and waits for no other command. A phase not given its slot in the time its rule 
 A leg's build takes one for each phase (`BuildRequest.ProcessSlot`, made once by `LegWork.BuildRequest` for every command
 that builds a leg) and its tests one where they are not split (`TestService`). A runner's step (`RunnerRunService`) and a
 set-up's line (`LegSetUps`) take one where their program is heavy (`HeavyCommands.SlotOf`), asked as every unit of the
-leg's work is (`LegWork.AdmitUnit`); a set-up's up line given none leaves its leg `not-admitted`. A set-up's line a
-typed `up` or `down` runs (`SetUpService`) takes one the same way where its program is heavy, by `CommandSlots` - the
-rule in force for its tree, charged to its repository - and given none ends the command `not-admitted`, `7`, nothing
-run; one that runs this tool beside a heavy program is refused, `13`. A mutation sweep's
+leg's work is (`LegWork.AdmitUnit`); a set-up's up line given none leaves its leg `not-admitted`. An up line's set-up
+is marked started only as its program is about to start, its slot held (`PhaseRequest.Starting`): one stopped while it
+waits brought nothing up, and nothing is brought down for it. A set-up's down line, which ends what an up line brought
+up, never waits for a slot and is never refused one (`HeavyCommands.FreeSlotOf`, `FreeSlotAsync`): it takes one free at
+once, else runs without one, said on the leg's line, and asks for none once its run is stopping - what it would ask may
+have gone with the run, a WSL leg's dispatcher among them - for nothing a slot holds back is worth what a set-up left up
+leaves running; a WSL leg's down line asks the dispatcher at once (`ShardsNote.AtOnce`), answered by its first look. A
+set-up's up line a typed `up` runs (`SetUpService`) takes one the same way where its program is heavy, by
+`CommandSlots` - the rule in force for its tree, charged to its repository - and given none ends the command
+`not-admitted`, `7`, nothing run; a typed `down`'s line takes one free at once or none, as a leg's down line does;
+one that runs this tool beside a heavy program is refused, `13`. A mutation sweep's
 builds and runs take one each (`MutationLegRunner`), asked as its arms are, so one refused stops the sweep asking: an
 arm's run takes its slot before its bound starts (`ArmRunRequest.ProcessSlot`), so no wait counts against it, and a build
 not let start ends its arm `not-admitted` rather than judged on a build that never ran (`BuildResult.NotLetStart`). A
@@ -1439,15 +1446,27 @@ program, by name, over the note its shards ask by (`ShardsNote.Unit`, sent `Host
 machine holds the slot until that process says the program has ended, or the dispatch ends with it
 (`DispatchedShards.Programs`); its process asks nothing of its own. A command an agent runs takes one where its program
 is heavy (`CommandSlots`), by the rule in force for the run's main checkout and charged to its repository
-(`TreeAdmission`, the one reading `queue` shows the classes by). What is heavy has one owner, `HeavyCommands`, which asks
+(`TreeAdmission`, the one reading `queue` shows the classes by), and hands it to the phase runner as it is taken, nothing
+done between; how long it waited is said in the run's stream as its program is about to start (`PhaseRequest.Starting`),
+so a stream that cannot take it keeps no slot. What is heavy has one owner, `HeavyCommands`, which asks
 the two recognitions there are: each shard strategy's `Matches`, whose runner names the unit, then each build adapter's
 `Builds` - its own program as its phases start it (`cmake` but its `-E`, `-P`, `--install` and `--find-package` modes;
 dotnet's `build`, `clean`, `msbuild`, `pack`, `publish`, `restore`, `test` and `vstest`, and `run` and `watch`, which
 build first, but with `--no-build`, where the program is the project's own and judged as any other is; `dart compile`,
-`dart pub get` and `dart run`) and, for CMake, its generators' tools; one that only asks a version or help is not heavy.
-A command, a step or a line is read as the policy reads it (`CommandAnalysis.Commands`, each program it runs at
-`CommandAnalysis.ProgramsAt`), so `sh -c`, `pwsh -c`, `cmd /c`, `env`, `timeout` and the runners it reads hide no heavy
-program; a runner a strategy cannot read for a file it cannot read is heavy by its own name - a wait, the safe side.
+`dart pub get` and `dart run`) and, for CMake, its generators' tools, each adapter asking a program's name before it
+reads a word of it (`IBuildAdapter.Reads`). A run that only asks a program its version or its help - every option it is
+given such a question, at least one - is not heavy, whichever program it is (`HeavyCommands.OnlyAsks`).
+A command, a step or a line is read as the policy reads it (`CommandAnalysis.Commands`, each program each command runs
+in the end at `CommandAnalysis.ProgramsRun` - every other program of it only runs that one), so `sh -c`, `pwsh -c`,
+`cmd /c`, `env`, `timeout`, cmake's `-E env`, `-E time` and `-E chdir` (`CommandAnalysis.CMakeRuns`, which the policy's
+rules read through too) and the runners it reads hide no heavy program. What the reading cannot tell is heavy by its
+program's name - a wait at most, the safe side: a command it cannot read at all (a script it cannot parse, a program
+named by what the shell fills in), a program the recognitions read the words of (each strategy's and adapter's
+`Reads`) given a word the shell fills in (`sh -c 'dotnet $VERB'`), and a program a strategy cannot read a file it reads
+for (the `global.json` above where dotnet starts); a `package.json` that does not read is no script, as the package
+manager reads none from it either. Each command's words are walked once, through a view of them (`CommandWords`): each
+wrapper's and runner's own words read where it stands, and the program they run in the end asked of the recognitions
+once - linear in the words, however many wrappers stand in it, which the steps it takes pin.
 This tool (`CommandAnalysis.NamesThisTool`: its command or its package's name, in any case, by any path, with a version
 after `@`, run by `dotnet tool run`, `dotnet tool exec` or `dnx`, or as dotnet runs a local tool, `dotnet dssharness`)
 is never held so - it takes its own slots, and under one its legs would be admitted only behind their own command's -
@@ -11939,9 +11958,11 @@ is declared once under `setUp`, by name, as an `up` and a `down` command line:
 `down <name>` its `down` line; each streams the line's output, exits `0` where the line exits `0`
 and `20` otherwise, and under `--json` answers with the line, the values its inputs were given, its
 exit code and how long it took. The name is matched ignoring case, and one `setUp` does not declare
-is a usage error, `10`. A line whose program builds or runs tests first waits for one of this machine's
+is a usage error, `10`. An up line whose program builds or runs tests first waits for one of this machine's
 process slots and holds it while it runs (*Which processes ask the process class*): given none in
-`maxWaitMinutes`, the command is `not-admitted`, `7`, and nothing ran.
+`maxWaitMinutes`, the command is `not-admitted`, `7`, and nothing ran. A down line's never waits for one, nor
+is refused one - bringing a set-up down lowers the load: it takes one free at once and holds it while it runs,
+or runs without one, saying so.
 
 **A set-up's lines take inputs.** A set-up declares the values its lines name under `inputs`, each
 with an optional `default` and a `description`; a line names one as `{name}` in any argument, and
@@ -12002,7 +12023,9 @@ names it (`RemoteLegRunner`). A run asked to set up passes a point of no return
 (`PointOfNoReturn.Holds`), here and on a host (`HostAgentService`): interrupted - while its work
 runs or while a set-up comes up - its legs bring down what they brought up, each down line run to
 its end however long it takes and the wait told every five minutes as `<leg>'s set-ups to come
-down`, since a set-up left up runs on after every run that used it. Only a second interruption,
+down`, since a set-up left up runs on after every run that used it. A down line waits for no process
+slot, and asks for none once its run is stopping; a set-up whose up line was still waiting for its slot
+brought nothing up, and nothing is brought down for it. Only a second interruption,
 the hard stop, ends that, the process with it; what it left up is then said by nothing, and its
 `down` command brings it down.
 
@@ -12359,7 +12382,7 @@ an earlier one, or for another of its own:
   for a slot alone, and nothing that holds a slot there waits for this run's turns. So what is held is always given back.
 - A heavy program a leg or an agent runs whole holds its process slot for its run alone and asks for nothing while it
   holds it: each phase of a leg's build, its tests where they are not split, a runner's step and a set-up's line ask
-  after the leg's heavy slot, a sweep's builds and runs after the sweep's unit, a WSL leg's programs of this machine as
+  after the leg's heavy slot - a down line without a wait - a sweep's builds and runs after the sweep's unit, a WSL leg's programs of this machine as
   its shards do, after the leg's heavy slot, and never while the leg's shards hold theirs; an agent's command holds no
   slot of the heavy class. So each slot comes free as its program ends.
 - A `dssharness` command that a test starts could wait for a slot, memory or room whose holder waits for the slot its own

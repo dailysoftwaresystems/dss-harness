@@ -85,6 +85,10 @@ public sealed class JestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
+    /// <remarks>Jest's own program, Node.js and the package managers that start it (<see cref="RunnerStart.ReadsNode"/>).</remarks>
+    public bool Reads(string program) => RunnerStart.ReadsNode(program, "jest");
+
+    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

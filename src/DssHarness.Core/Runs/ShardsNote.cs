@@ -21,7 +21,12 @@ namespace DssHarness.Core.Runs;
 /// Where it asks for a heavy program's slot rather than for its shards, the program, as the leg's units name it - one slot
 /// asked for (<paramref name="Shards"/> one); <see langword="null"/> otherwise, and where it says the ask has ended.
 /// </param>
-internal sealed record ShardsNote(string Ask, int? Shards = null, HostProcess? Agent = null, string? Unit = null)
+/// <param name="AtOnce">
+/// Where it asks for a heavy program's slot, true where the program does not wait for one - its run lowers the machine's
+/// load, a set-up's down line - so it is answered by the first look: a slot free then, or none
+/// (<see cref="UnitAdmission.Waits"/>); <see langword="null"/> otherwise, and never written.
+/// </param>
+internal sealed record ShardsNote(string Ask, int? Shards = null, HostProcess? Agent = null, string? Unit = null, bool? AtOnce = null)
 {
     /// <summary>The kind of the note.</summary>
     public const string Kind = "shards";
@@ -40,7 +45,8 @@ internal sealed record ShardsNote(string Ask, int? Shards = null, HostProcess? A
         {
             var note = JsonSerializer.Deserialize<ShardsNote>(text, JsonStateFile.LineOptions);
 
-            return note is { Shards: null, Agent: null, Unit: null } or { Shards: > 0, Agent: not null, Unit: null } or { Shards: 1, Agent: not null, Unit.Length: > 0 }
+            return note is { Shards: null, Agent: null, Unit: null, AtOnce: null } or { Shards: > 0, Agent: not null, Unit: null, AtOnce: null }
+                or { Shards: 1, Agent: not null, Unit.Length: > 0, AtOnce: null or true }
                 ? note
                 : null;
         }
@@ -59,18 +65,20 @@ internal sealed record ShardsNote(string Ask, int? Shards = null, HostProcess? A
     /// <param name="shards">How many could run at once, at least one.</param>
     /// <param name="cancellationToken">Stops the wait for its answer.</param>
     public static Task<ShardGrant> AskAsync(HostAsks asks, int shards, CancellationToken cancellationToken)
-        => AskAsync(asks, shards, unit: null, cancellationToken);
+        => AskAsync(asks, shards, unit: null, atOnce: false, cancellationToken);
 
     /// <summary>
     /// Asks the machine that dispatched the leg as <see cref="AskAsync(HostAsks, int, CancellationToken)"/> asks, for its
     /// shards, or, where <paramref name="unit"/> names a heavy program the leg is about to run, for one of its process slots
-    /// for it: told once the program has ended, as what is answered is disposed.
+    /// for it - answered by the first look there where <paramref name="atOnce"/> says the program does not wait: told once
+    /// the program has ended, as what is answered is disposed.
     /// </summary>
     /// <param name="asks">Asks it.</param>
     /// <param name="shards">How many could run at once, at least one: one for a heavy program.</param>
     /// <param name="unit">The heavy program, as the leg's units name it; <see langword="null"/> where the shards are asked for.</param>
+    /// <param name="atOnce">Whether the heavy program takes a slot free at once or none, waiting for none.</param>
     /// <param name="cancellationToken">Stops the wait for its answer.</param>
-    public static async Task<ShardGrant> AskAsync(HostAsks asks, int shards, string? unit, CancellationToken cancellationToken)
+    public static async Task<ShardGrant> AskAsync(HostAsks asks, int shards, string? unit, bool atOnce, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(asks);
         ArgumentOutOfRangeException.ThrowIfLessThan(shards, 1);
@@ -80,12 +88,17 @@ internal sealed record ShardsNote(string Ask, int? Shards = null, HostProcess? A
             throw new ArgumentOutOfRangeException(nameof(shards), shards, "A heavy program asks for one slot.");
         }
 
+        if (atOnce && unit is null)
+        {
+            throw new ArgumentException("Only a heavy program's slot is asked for at once.", nameof(atOnce));
+        }
+
         var ask = HostAgentProtocol.NewNonce();
         ShardsLet let;
 
         try
         {
-            let = ShardsLet.Read(await asks.AskAsync(Kind, ask, new ShardsNote(ask, shards, asks.Agent, unit).Write(), cancellationToken).ConfigureAwait(false));
+            let = ShardsLet.Read(await asks.AskAsync(Kind, ask, new ShardsNote(ask, shards, asks.Agent, unit, atOnce ? true : null).Write(), cancellationToken).ConfigureAwait(false));
         }
         catch
         {

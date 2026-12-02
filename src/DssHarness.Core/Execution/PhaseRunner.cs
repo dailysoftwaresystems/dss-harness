@@ -175,6 +175,14 @@ public sealed record PhaseRequest
     /// phase takes no slot.
     /// </summary>
     public Func<CancellationToken, Task<Admission?>>? ProcessSlot { get; init; }
+
+    /// <summary>
+    /// Told as the phase's program is about to be asked to start - its process slot held, where it takes one (given here, or
+    /// <see langword="null"/>), its log open - and not before: what waits for a slot has not started, and what is told here
+    /// may say so, or say how long it waited. Whatever it throws ends the phase there, nothing started, its slot given back
+    /// as on every other way out. <see langword="null"/> where nothing is told.
+    /// </summary>
+    public Func<Admission?, CancellationToken, Task>? Starting { get; init; }
 }
 
 /// <summary>
@@ -366,6 +374,12 @@ public sealed class PhaseRunner(
             // outlives the isolation's own end of everything inside it.
             Isolation = request.Isolation ?? (request.LeftRunning ? null : PhaseIsolation.Current),
         };
+
+        // Its program is about to start, its slot held: told now, and never while it waited.
+        if (request.Starting is { } starting)
+        {
+            await starting(slot, cancellationToken).ConfigureAwait(false);
+        }
 
         var startedUtc = _wallClock.GetUtcNow();
 

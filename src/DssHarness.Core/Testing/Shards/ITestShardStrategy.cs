@@ -27,6 +27,16 @@ public interface ITestShardStrategy
     bool Matches(SplitTests tests);
 
     /// <summary>
+    /// Whether <paramref name="program"/>, by its name, is one whose words <see cref="Matches"/> reads to tell its runner's
+    /// tests: the runner's own program, or one that starts it - a package manager, Node.js, fvm. Where a word it is given is
+    /// one the shell fills in, which may be any of its commands, such a program is heavy by its name, the safe side
+    /// (<see cref="Execution.HeavyCommands.Read"/>). False for a runner whose tests are a program of their own, known by an
+    /// option only its framework takes whatever it is called, and for one the configuration alone says.
+    /// </summary>
+    /// <param name="program">The program by its name: its last segment, a Windows program's end folded away.</param>
+    bool Reads(string program);
+
+    /// <summary>
     /// Why the leg's tests cannot be run in shards as its command gives them, to end a sentence that names them - an option
     /// that would choose tests again in each shard, or one that has every shard write its report where another writes
     /// its own - or <see langword="null"/> where they can. Known before anything is built.

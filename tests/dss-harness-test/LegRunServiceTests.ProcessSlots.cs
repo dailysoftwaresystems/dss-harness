@@ -64,15 +64,18 @@ public sealed partial class LegRunServiceTests
 
     /// <summary>
     /// A leg run in a WSL distribution for the machine it runs on asks that machine, where it was told to, for one of its
-    /// process slots for a heavy program it is about to run - one slot, by the program's name - and waits for the answer;
-    /// once what it was answered is disposed it says the program has ended; refused, it is given the refusal, and has said
-    /// so already. Told nothing, it asks nothing, and its own machine takes nothing for it.
+    /// process slots for a heavy program it is about to run - one slot, by the program's name, at once where the program
+    /// does not wait for one (a set-up's down line) - and waits for the answer; once what it was answered is disposed it
+    /// says the program has ended; refused, it is given the refusal, and has said so already. Told nothing, it asks
+    /// nothing, and its own machine takes nothing for it.
     /// </summary>
     [Theory]
-    [InlineData(true, null)]
-    [InlineData(true, "not admitted after 1h0m00s waiting for one of this machine's 1 process slot(s)")]
-    [InlineData(false, null)]
-    public async Task AWslLegsHeavyProgram_AsksTheMachineItRunsOn_WhereItIsTold(bool told, string? refused)
+    [InlineData(true, null, true)]
+    [InlineData(true, "not admitted after 1h0m00s waiting for one of this machine's 1 process slot(s)", true)]
+    [InlineData(true, null, false)]
+    [InlineData(true, "not admitted without a wait for one of this machine's 1 process slot(s)", false)]
+    [InlineData(false, null, true)]
+    public async Task AWslLegsHeavyProgram_AsksTheMachineItRunsOn_WhereItIsTold(bool told, string? refused, bool waits)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -106,7 +109,7 @@ public sealed partial class LegRunServiceTests
             asks: asking,
             workAsync: async (work, stopped) =>
             {
-                var taking = work.AdmitUnit(UnitAdmission.HeavyProgram("build"), stopped);
+                var taking = work.AdmitUnit(UnitAdmission.HeavyProgram("build", waits), stopped);
 
                 asked = Noted();
                 var waited = !taking.IsCompleted;
@@ -144,13 +147,52 @@ public sealed partial class LegRunServiceTests
 
         var ask = Assert.Single(asked!);
 
-        Assert.Equal(new ShardsNote(ask.Ask, 1, new HostProcess(harness.Identity.CurrentId, harness.Identity.Current), "build"), ask);
+        Assert.Equal(new ShardsNote(ask.Ask, 1, new HostProcess(harness.Identity.CurrentId, harness.Identity.Current), "build", waits ? null : true), ask);
         Assert.Equal((true, (bool?)(refused is null), refused), slot!.Value);
         ShardsNote[] whileHeld = refused is null ? [ask] : [ask, new ShardsNote(ask.Ask)];
 
         Assert.Equal(whileHeld, held!);
         Assert.Equal([ask, new ShardsNote(ask.Ask)], after!);
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+    }
+
+    /// <summary>
+    /// A heavy program of a WSL leg that does not wait for a slot - a set-up's down line - is answered by this machine's first
+    /// look: refused at once, every process slot held, never held back for one.
+    /// </summary>
+    [Fact]
+    public async Task AWslLegsProgramThatDoesNotWait_IsAnsweredAtOnce()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var processes = MachineDispatchQueue.ProcessPathFor(AdmissionRecord(temp));
+        var waits = 0;
+        ShardsLet? let = null;
+        var (config, inspector) = InWsl(harness, new AdmissionSettings { HeavyLegs = 1, Processes = 1 });
+
+        AdmissionKit.Write(processes, AdmissionKit.Holder(harness, "other/s1of1", slots: 1));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            inspector,
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy },
+            admission: AdmissionKit.Admission(harness, AdmissionRecord(temp), new ScriptedGauge(10), new ManualClock(), onWait: () => waits++),
+            hosts: Passing("remote", async command =>
+            {
+                var host = new AskingHost(command);
+
+                host.Say(new ShardsNote("down", 1, AskingHost.Agent, "set-up a down", AtOnce: true).Write());
+                (_, let) = await host.AnswerAsync(token);
+                host.Ended("down");
+            }));
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.StartsWith("not admitted without a wait for one of this machine's 1 process slot(s), held by ", let!.Refused, StringComparison.Ordinal);
+        Assert.Equal(0, waits);
+        Assert.Equal(["other/s1of1"], AdmissionKit.Read(processes).Select(entry => entry.Leg));
     }
 
     /// <summary>
@@ -251,6 +293,104 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// A leg stopped while its set-up's up line waits for a process slot brought nothing up: no line of it starts - its
+    /// down line least of all - its hold is let go, and the slot it waited for stays its holder's.
+    /// </summary>
+    [Fact]
+    public async Task ALegStoppedWhileItsUpLineWaitsForASlot_BringsNothingDown()
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var harness = new HarnessFactory();
+        var processes = MachineDispatchQueue.ProcessPathFor(AdmissionRecord(temp));
+        var seen = new ProgramsSeen(() => string.Empty);
+        var (setUps, holds) = SetUpsFor(harness, state, phases: seen);
+
+        AdmissionKit.Write(processes, AdmissionKit.Holder(harness, "other/s1of1", slots: 1));
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            HeavySetUp(harness, "dotnet build", new AdmissionSettings { HeavyLegs = 1, Processes = 1 }),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("a") with { SetUp = true } },
+            admission: AdmissionKit.Admission(harness, AdmissionRecord(temp), new ScriptedGauge(10), new ManualClock(), onWait: stop.Cancel),
+            setUps: setUps,
+            cancellationToken: stop.Token);
+
+        Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
+        Assert.Empty(seen.Seen);
+        Assert.Empty(holds.HeldOn("a", temp.Path));
+        Assert.Equal(["other/s1of1"], AdmissionKit.Read(processes).Select(entry => entry.Leg));
+    }
+
+    /// <summary>
+    /// A set-up's down line whose program builds or runs tests never waits for a process slot, nor is refused one: it takes
+    /// one free at once, or - every one held - runs without, its leg's line saying so; and once its run is stopping it asks
+    /// for none, for what it would ask may have gone with the run (a WSL leg's dispatcher), and runs without one all the same.
+    /// </summary>
+    [Theory]
+    [InlineData("free")]
+    [InlineData("held")]
+    [InlineData("stopping")]
+    public async Task ASetUpsHeavyDownLine_NeverWaits_NorIsRefused(string slots)
+    {
+        using var temp = new TempDirectory();
+        using var state = new TempDirectory();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var harness = new HarnessFactory();
+        var processes = MachineDispatchQueue.ProcessPathFor(AdmissionRecord(temp));
+        var seen = new ProgramsSeen(() => string.Join(',', AdmissionKit.Read(processes).Select(entry => entry.Leg)));
+        var waits = 0;
+
+        if (slots == "held")
+        {
+            AdmissionKit.Write(processes, AdmissionKit.Holder(harness, "other/s1of1", slots: 1));
+        }
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            HeavySetUp(harness, "dotnet --info", new AdmissionSettings { HeavyLegs = 1, Processes = 1 }, down: "dotnet build"),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, ["native"]) { Workload = SetUpWorkload("a") with { SetUp = true } },
+            work: leg =>
+            {
+                if (slots == "stopping")
+                {
+                    stop.Cancel();
+                }
+
+                return new LegEntry { Leg = leg.Leg.Name, Verdict = LegVerdict.Passed };
+            },
+            admission: AdmissionKit.Admission(harness, AdmissionRecord(temp), new ScriptedGauge(10), new ManualClock(), onWait: () => waits++),
+            setUps: SetUpsFor(harness, state, phases: seen).SetUps,
+            cancellationToken: stop.Token);
+        var said = harness.StandardOutput.ToString() + harness.StandardError.ToString();
+        const string Without = "native: set-up 'a' down line 'dotnet build' runs without one of this machine's process slots: ";
+
+        Assert.Equal(slots == "stopping" ? HarnessExit.Cancelled : HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(0, waits);
+        Assert.Equal(
+            [("dotnet --info", slots == "held" ? "other/s1of1" : string.Empty), ("dotnet build", slots switch { "free" => "native/set-up a down", "held" => "other/s1of1", _ => string.Empty })],
+            seen.Seen);
+
+        switch (slots)
+        {
+            case "free":
+                Assert.DoesNotContain(Without, said, StringComparison.Ordinal);
+                break;
+            case "held":
+                Assert.Contains($"{Without}not admitted without a wait for one of this machine's 1 process slot(s), held by ", said, StringComparison.Ordinal);
+                break;
+            default:
+                Assert.Contains($"{Without}its run is stopping, and nothing is asked once it is", said, StringComparison.Ordinal);
+                break;
+        }
+    }
+
+    /// <summary>
     /// A set-up's line that runs this tool beside a program that builds or runs tests fails its leg before any set-up is
     /// held or comes up, naming both: the one is never run in a slot, the other only in one.
     /// </summary>
@@ -290,15 +430,15 @@ public sealed partial class LegRunServiceTests
 
     /// <summary>
     /// The leg on this machine, whose run names the set-up <c>a</c>: brought up by <paramref name="up"/> and down by
-    /// <c>dotnet --info</c>, dotnet and sh declared, the machine's admission <paramref name="local"/>.
+    /// <paramref name="down"/>, dotnet and sh declared, the machine's admission <paramref name="local"/>.
     /// </summary>
-    private static HarnessConfig HeavySetUp(HarnessFactory harness, string up, AdmissionSettings? local = null) => new()
+    private static HarnessConfig HeavySetUp(HarnessFactory harness, string up, AdmissionSettings? local = null, string down = "dotnet --info") => new()
     {
         BuildConfigs = { ["debug"] = new BuildConfiguration() },
         Legs = { ["native"] = HostDoubles.Leg(harness.Platform.PlatformKey, harness.Platform.Processor) },
         Hosts = new HostsConfig { Local = new LocalHostConfig { Admission = local } },
         Tools = { new ToolConfig { Name = "dotnet" }, new ToolConfig { Name = "sh" } },
-        SetUp = { ["a"] = new SetUpConfig { Up = up, Down = "dotnet --info" } },
+        SetUp = { ["a"] = new SetUpConfig { Up = up, Down = down } },
     };
 
     /// <summary>

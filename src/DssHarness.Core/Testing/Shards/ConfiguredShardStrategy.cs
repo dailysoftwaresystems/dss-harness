@@ -50,6 +50,10 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
         return tests.Invocation.Shard is not null;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>None: the invocation's own shard form says its runs, whatever program it starts.</remarks>
+    public bool Reads(string program) => false;
+
     /// <summary>
     /// What is wrong with the form <paramref name="invocation"/> declares, as the configuration's reader says it: a form
     /// that could not list its tests, or give a shard its own, or say where a shard's report goes; and a name nothing

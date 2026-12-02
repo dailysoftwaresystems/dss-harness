@@ -236,7 +236,7 @@ public sealed class CommandWordsPolicyTests
     /// <summary>
     /// The mark every program an agent starts carries, which <c>run-side-task</c> refuses itself under, is refused where a
     /// command sets it or takes it away by any form the policy reads - an assignment, empty or not, an unset, env's
-    /// <c>-u</c> in every spelling, a declaration that takes its export away or a name reference to it, fish's, csh's and
+    /// <c>-u</c> in every spelling and cmake <c>-E env</c>'s <c>--unset=</c>, a declaration that takes its export away or a name reference to it, fish's, csh's and
     /// cmd's set, read's, mapfile's and their kind's name, an arithmetic's, PowerShell's env: item however it is named -
     /// and a start with no environment at all, on both grounds; one of those forms given what the shell expands, or a
     /// PowerShell wildcard that may match it, may take it away, and is refused as what it may be; any other word that names
@@ -258,6 +258,7 @@ public sealed class CommandWordsPolicyTests
                 ($"env --unset={marker} dssharness build", $"env --unset={marker} dssharness build", $"--unset={marker}"),
                 ($"env -u{marker} dssharness build", $"env -u{marker} dssharness build", $"-u{marker}"),
                 ($"setsid env -u {marker} dssharness build", $"setsid env -u {marker} dssharness build", marker),
+                ($"cmake -E env --unset={marker} dssharness build", $"cmake -E env --unset={marker} dssharness build", $"--unset={marker}"),
                 ($"unset {marker}", $"unset {marker}", marker),
                 ("v=DSSHARNESS_UNDER_; unset ${v}AGENT", "unset ${v}AGENT", marker),
                 ($"unsetenv {marker}", $"unsetenv {marker}", marker),
