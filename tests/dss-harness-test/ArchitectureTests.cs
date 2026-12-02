@@ -520,7 +520,6 @@ public sealed class ArchitectureTests
 
         // The longest of what is read: what is longer is none of it, so nothing that is read is left out.
         [@"DssHarness.Core\Codebase\Languages\CSharpPaths.cs|MostNames"] = "the longest name read, System.IO's classes by their whole names: a longer chain names none of them",
-        [@"DssHarness.Core\Codebase\Languages\Scanning\ScanPaths.cs|MostNames"] = "the longest value any language names, C++'s std::experimental::filesystem::path::preferred_separator: a longer chain names none of them",
         [@"DssHarness.Core\Codebase\Languages\PyprojectFiles.cs|MostKeys"] = "the most keys a value read stands under, a Hatch target's custom hook: a value under more is none of them",
 
         // A floor, not a cap: the least a wait is, which only ever waits longer and keeps a verdict from resting on a busy

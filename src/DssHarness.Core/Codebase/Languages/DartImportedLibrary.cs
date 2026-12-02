@@ -70,7 +70,15 @@ internal sealed class DartImportedLibrary(IReadOnlyList<string> addresses, IRead
     /// <summary>The names of the chain <paramref name="names"/> past the library's prefix, where the first of them is one the library gives; <see langword="null"/> where it is none.</summary>
     /// <param name="names">The chain, one name at least.</param>
     public IReadOnlyList<string>? Named(IReadOnlyList<string> names)
-        => names.Count > 1 && IsPrefix(names[0]) ? [.. names.Skip(1)]
-            : _shown.Contains(names[0]) || _hidden?.Contains(names[0]) == false ? names
+        => Begins(names) is not { } begins ? null : begins == 0 ? names : [.. names.Skip(begins)];
+
+    /// <summary>
+    /// Where the names the library gives begin in the chain <paramref name="names"/> (<see cref="Named"/>): past its
+    /// prefix, or at the first name; <see langword="null"/> where it gives none of them. Asked of the first name alone.
+    /// </summary>
+    /// <param name="names">The chain, one name at least.</param>
+    public int? Begins(IReadOnlyList<string> names)
+        => names.Count > 1 && IsPrefix(names[0]) ? 1
+            : _shown.Contains(names[0]) || _hidden?.Contains(names[0]) == false ? 0
             : null;
 }
