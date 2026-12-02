@@ -294,10 +294,10 @@ public sealed class ItemChangesTests
         Assert.Contains("Shape.Size", affected.ReachedBy(size).Select(step => step.Name));
         Assert.DoesNotContain(affected.Doubts, doubt => doubt.Kind == GraphAffectedDoubts.Unheld);
 
-        // With none, what reached what changed is not known: each change is in doubt, and reaches nothing.
+        // With none, what reached what changed is not known: each change is in doubt, and reaches its file's text alone.
         var alone = CodebaseAffected.Of(view, changes, []);
         Assert.Equal(changes.Select(change => change.Id), alone.Doubts.Where(doubt => doubt.Kind == GraphAffectedDoubts.Unheld).Select(doubt => doubt.Id));
-        Assert.Empty(alone.ReachedBy(rank));
+        Assert.Equal(["src/Planner.cs"], alone.ReachedBy(rank).Select(step => step.Name));
 
         GraphAffecting Taken(string name)
         {

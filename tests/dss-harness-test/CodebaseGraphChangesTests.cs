@@ -770,11 +770,11 @@ public sealed class CodebaseGraphChangesTests
         Assert.Equal(symbols, File.ReadAllBytes(tree.Run.GraphSymbolsFile));
         Assert.Equal(extracts, tree.Extracts());
 
-        // What reached what was taken out is followed by what was kept, and by nothing else.
+        // What reached what was taken out is followed by what was kept; without it, the change reaches its file's text alone.
         var size = new GraphAffecting("src/Child.cs") { Id = "csharp:Child.Size()" };
         Assert.Contains(size, changes);
         Assert.Contains("User.Use", CodebaseAffected.Of(after, changes, [compared.Before]).ReachedBy(size).Select(step => step.Name));
-        Assert.Empty(CodebaseAffected.Of(after, changes, []).ReachedBy(size));
+        Assert.Equal(["src/Child.cs"], CodebaseAffected.Of(after, changes, []).ReachedBy(size).Select(step => step.Name));
 
         static string Json(GraphBefore? made) => System.Text.Json.JsonSerializer.Serialize(made, DssHarness.Core.FileSystem.JsonStateFile.Options);
     }
