@@ -471,32 +471,31 @@ public sealed partial class ShardsEndToEndTests
 
         return (
             leg,
-            ReportedUnder(temp.Path, results, reports),
+            ReportedUnder(results, reports),
             leg.TryGetProperty("testCount", out var count) ? count.GetInt32() : null,
             tested.StandardError);
     }
 
     /// <summary>
-    /// Every test the <paramref name="reports"/> under <paramref name="results"/> hold, each as often as they do, in order,
-    /// read as the harness reads a shard's (<see cref="ShardReports.Read"/>): what <c>dotnet test</c> merges the
-    /// applications' reports into repeats them and is read of none - no other runner of these rows makes one. That a file
-    /// was loaded is none.
+    /// Every test the <paramref name="reports"/> under <paramref name="results"/> hold, each as often as they do, in order -
+    /// save what <c>dotnet test</c> merges the applications' reports into (<see cref="TestingPlatformShards.MergedReports"/>),
+    /// which repeats them and sits under each run's own directory: the leg's, where it was not split, or a shard's. No other
+    /// runner of these rows makes one. That a file was loaded is none.
     /// </summary>
-    private static IReadOnlyList<string> ReportedUnder(string start, string results, string reports)
+    private static IReadOnlyList<string> ReportedUnder(string results, string reports)
     {
-        var files = new HarnessFactory().FileSystem;
+        var merged = new TestingPlatformShards().MergedReports;
         var reported = new List<ReportedTest>();
 
-        var problem = ShardReports.Read(
-            files,
-            new ShardRun(new TestCommand("dotnet", [], new Dictionary<string, string>()), results),
-            reports,
-            new SourceFiles(files, start),
-            reported.Add,
-            new TestingPlatformShards().MergedReports);
+        foreach (var report in Directory.EnumerateFiles(results, reports, SearchOption.AllDirectories))
+        {
+            if (merged is not null && Path.GetRelativePath(results, report).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Contains(merged, StringComparer.Ordinal))
+            {
+                continue;
+            }
 
-        // Where no shard ran no report was written, so none names a test; a report that could not be read whole is not passed over.
-        Assert.True(problem is null or "it wrote no report of the tests it ran", problem);
+            Assert.Null(ResultFiles.ReadTests(() => File.OpenRead(report), reported.Add));
+        }
 
         return [.. reported.Where(test => !test.Loaded).Select(test => test.Full).Order(StringComparer.Ordinal)];
     }
