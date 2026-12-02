@@ -12713,6 +12713,31 @@ tests start, a run of them whole as each shard - by the one reader of that file
 nothing could say what it asks. VSTest's `dotnet test` hands that option to MSBuild, which refuses it
 (MSB1001, measured with 10.0.115), and is never given it.
 
+What a project asks of its test application through MSBuild - `TestingPlatformCommandLineArguments`,
+`StartArguments` and `RunArguments` (`MSBuildWitness.ArgumentProperties`), a file one of them names, a
+variable the project gives it - nothing reads before the tests start: MSBuild's final values exist only
+as each project's tests are about to start, inside `dotnet test`. So the rule's verdict for each process
+of the leg's tests is worked out before it starts (`DotnetTest.ReportsAtOnceOf`, by the rule's own
+reading of one at a time: one application, `--max-parallel-test-modules 1` given - as the rule gives it
+wherever what it reads asks - or a listing is nothing; otherwise refused where the leg's results are
+read, its `results` or a shard's reports, and said where not), and the targets file is told the verdict,
+never what it is made of, as a variable of that process alone (`MSBuildWitness.RefusesReports`, given by
+`MSBuildWitness.Saying`). It reads each of those properties' final value for an option of xUnit v3's own
+reports (`MSBuildWitness.XunitAsked`: one that starts the value or follows white space or a quote, in its
+case alone), says which ask in its record (`reports`), and where it is told to refuse raises an MSBuild
+error naming the project and the properties, after its record is written and before any test starts
+(`_DssHarnessReportsAtOnce`), in the rule's own words (`DotnetTest.ReportsLost`, `DotnetTest.OneAtATime`).
+After the run, what asked is read of each record a process was started into side by side
+(`MSBuildWitness.AskedAtOnce`): the properties the targets file named, and what it cannot read - an option
+a response file one of them names holds, or that a configuration file one names turns on, by the one
+readers of those, of what they held then, and a variable the project gives the application, by
+`TestingPlatformConfiguration.OptionOf` - each with the strictest way its processes were to meet it;
+refused, it is why the leg's tests prove nothing, and said, a note on the leg's line (`DotnetTest.Lost`).
+What `dotnet test`'s own arguments give before the build is read with them, by the rule's own reading,
+first: one of those properties after any spelling of `-p` or `--property`, word by word
+(`DotnetTest.Handed`), and a variable after `-e` or `--environment`, over the leg's own; so the
+applications already run one at a time when the targets file looks, and it refuses nothing.
+
 A report the leg's tests name one file for - on Microsoft.Testing.Platform an option that begins
 `--report-` and ends `-filename`, xUnit v3's for each format and the TRX extension's, and on VSTest a
 logger's `LogFileName` - wherever it is asked (`DotnetTest.OneFileReports`, over what

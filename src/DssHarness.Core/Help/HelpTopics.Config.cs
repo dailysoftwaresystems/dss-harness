@@ -572,7 +572,14 @@ public static partial class HelpTopics
             + "are given one file's name for - an option that begins --report- and ends -filename, or a VSTest logger's "
             + $"{DotnetTest.LoggerFileName} - each application writes over the one before it, where they share a results "
             + "directory: refused before the tests run where the run's results are read from that file, and said on the leg's "
-            + "line where they are not.");
+            + "line where they are not. Where a project asks for xUnit v3's own report in what MSBuild hands its application - "
+            + "TestingPlatformCommandLineArguments, StartArguments or RunArguments, a file one of those names, or a variable the "
+            + "project gives it - which nothing reads before the tests start, and its applications run side by side, MSBuild "
+            + "refuses that project as its tests are about to start, naming it and the property, where the run's results are "
+            + "read, so no test runs - what a file or a variable asks, which MSBuild does not read, leaves the tests unwitnessed "
+            + "- and it is said on the leg's line where they are not. What the args give before the build - one of those "
+            + "properties after -p:, or a variable after -e - is read with them, and has the applications run one at a time "
+            + "first.");
         builder.AppendLine();
         AppendWrapped(
             builder,

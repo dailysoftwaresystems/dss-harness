@@ -444,7 +444,13 @@ public sealed class TestService(
         // with the response files MSBuild will read for it read before it starts.
         PhaseRequest Starts(string named, TestCommand starting)
         {
-            witness?.BeginTests(starting.Arguments);
+            // How it meets a project that asks for xUnit v3's own report where nothing reads it before it starts: refused by
+            // the targets file, told so here, where the leg's results are read; said after it ran where they are not.
+            var atOnce = witness is null
+                ? null
+                : DotnetTest.ReportsAtOnceOf(starting, invocation, _fileSystem, working, applications.Count, read: sharded is not null || invocation.Results is { Count: > 0 });
+
+            witness?.BeginTests(starting.Arguments, atOnce);
 
             var startedWith = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, starting.Environment);
 
@@ -465,16 +471,13 @@ public sealed class TestService(
                 LogFile = records.PhaseLog(named),
                 ProgramDirectories = request.ProgramDirectories,
                 WorkingDirectory = working,
-                Environment = Saying(startedWith),
+                Environment = witness?.Saying(startedWith, [], atOnce) ?? startedWith,
                 SuccessPattern = invocation.SuccessPattern,
                 StallSeconds = config.Defaults.StallSeconds,
                 TimingPatterns = TimingPatterns(config, request),
                 ClockStepToleranceMilliseconds = config.Defaults.ClockStepToleranceMilliseconds,
             };
         }
-
-        // What a phase is started with, with what has MSBuild say what dotnet test runs where the witness listens.
-        IReadOnlyDictionary<string, string?> Saying(IReadOnlyDictionary<string, string?> environment) => witness?.Saying(environment, []) ?? environment;
 
         LegShards? split = null;
         IReadOnlyList<ShardRan> shards = [];
@@ -538,6 +541,16 @@ public sealed class TestService(
         // Why a pass would prove nothing of the leg's tree - of a split leg as of any other: what MSBuild said of every
         // process of it, held to the leg's own args - of a split leg, as its records are held together: the listing and the
         // whole command each alone, and the shards together where every shard ran here.
+        // What asked side-by-side test applications for xUnit v3's own report where nothing read it before they started: why
+        // the leg's tests prove nothing where its results are read - the targets file refused what MSBuild's final values ask
+        // before any test ran - and said on its line where nothing reads them.
+        var atOnce = witness?.AskedAtOnce() ?? [];
+
+        if (DotnetTest.Lost([.. atOnce.Where(one => one.Meets == ReportsAtOnce.Said).Select(one => one.Asked)], ReportsAtOnce.Said) is { } lost)
+        {
+            _output.Warn(CommandName, $"{request.Leg}: {lost}");
+        }
+
         IReadOnlyList<string?> unproved =
         [
             request.Unproved,
@@ -550,6 +563,7 @@ public sealed class TestService(
                         environment,
                         shards: [.. shards.SelectMany(shard => shard.Processes).Select(process => ShardedTests.PhaseOf(request.PhaseName, process.Results)).Distinct(StringComparer.Ordinal)],
                         everyShardRan: split.Shard is null),
+            DotnetTest.Lost([.. atOnce.Where(one => one.Meets == ReportsAtOnce.Refused).Select(one => one.Asked)], ReportsAtOnce.Refused),
         ];
 
         // A shard a bound stopped names the leg's verdict ahead of one that merely failed beside it.

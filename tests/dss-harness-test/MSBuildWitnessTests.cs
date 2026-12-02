@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using DssHarness.Core.Build;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Testing;
 
 namespace DssHarness.Tests;
 
@@ -313,6 +314,7 @@ public sealed class MSBuildWitnessTests
                 "base $([MSBuild]::Escape($(_DssHarnessBase)))",
                 "named $([MSBuild]::Escape($(_DssHarnessNamedSaid)))",
                 "cli $([MSBuild]::Escape($(_DssHarnessCliSettings)$(_DssHarnessCliOptions)))",
+                "reports $(_DssHarnessReports)",
             ],
             says.Descendants("_DssHarnessSaid").Select(line => (string?)line.Attribute("Include")));
         Assert.Equal(
@@ -2039,6 +2041,134 @@ public sealed class MSBuildWitnessTests
         Assert.Matches("/tested/[^/:]+$", MSBuildWitness.TestedArgument(leg.Project("src/App.slnx"), "a/b:c"));
     }
 
+    /// <summary>
+    /// As each project's tests are about to start on Microsoft.Testing.Platform, the targets file reads MSBuild's final value
+    /// of each property that hands the test application its arguments for an option of xUnit v3's own reports, and says which
+    /// ask for it; it refuses the project, naming it and them, after its record is written and before any test starts, only
+    /// where the harness told it the rule a run of side-by-side applications meets refuses it (<see cref="DotnetTest.ReportsAtOnceOf"/>):
+    /// it is told the verdict, never what the verdict is made of, and says why in the rule's own words.
+    /// </summary>
+    [Fact]
+    public void AProjectAskingForXunitsReport_InWhatMSBuildHandsItsApplication_IsRefusedByTheTargets_WhereTheHarnessSaysSo()
+    {
+        var chooses = TargetNamed("_DssHarnessChooses").Element("PropertyGroup")!;
+        var refuses = TargetNamed("_DssHarnessReportsAtOnce");
+
+        string Read(string property)
+            => $"'$(_DssHarnessStarted)' == 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$({property})', '$(_DssHarnessXunitAsked)'))";
+
+        Assert.Equal(MSBuildWitness.XunitAsked, chooses.Element("_DssHarnessXunitAsked")!.Value);
+        Assert.Equal(
+            [
+                ((string?)null, string.Empty),
+                (Read("TestingPlatformCommandLineArguments"), "TestingPlatformCommandLineArguments"),
+                (Read("StartArguments"), "$(_DssHarnessReports) StartArguments"),
+                (Read("_DssHarnessArguments"), "$(_DssHarnessReports) RunArguments"),
+                ((string?)null, "$(_DssHarnessReports.Trim())"),
+            ],
+            chooses.Elements("_DssHarnessReports").Select(step => ((string?)step.Attribute("Condition"), step.Value)));
+        Assert.Equal(
+            ("_DssHarnessSay", $"'$(DssHarnessTested)' != '' and '$({MSBuildWitness.RefusesReports})' == 'true' and '$(_DssHarnessReports)' != ''"),
+            ((string?)refuses.Attribute("AfterTargets"), (string?)refuses.Attribute("Condition")));
+        Assert.Equal(
+            "dssharness: $(MSBuildProjectName) asks its test application for xUnit v3's own report in its "
+                + $"$(_DssHarnessReports.Replace(' ', ' and ')), {DotnetTest.ReportsLost}; dotnet test runs the applications side by "
+                + $"side, and the leg's results are read from there. No test was run: {DotnetTest.OneAtATime}.",
+            (string?)Assert.Single(refuses.Elements()).Attribute("Text"));
+    }
+
+    /// <summary>
+    /// What the targets file reads for an option of xUnit v3's own reports, as MSBuild's own pattern reads it: one that starts
+    /// the value or follows white space or a quote, as each word of the application's command line does, in its case alone,
+    /// as the rule the leg's own arguments are held to reads one; never another report's, nor one inside another word.
+    /// </summary>
+    /// <param name="value">A property's final value.</param>
+    /// <param name="asks">Whether it asks for the report.</param>
+    [Theory]
+    [InlineData("--report-xunit-trx", true)]
+    [InlineData("--no-progress  --report-xunit-html --report-xunit-html-filename r.html", true)]
+    [InlineData("\"--report-xunit-trx\"", true)]
+    [InlineData("--results-directory x\t--report-xunit-trx", true)]
+    [InlineData("--report-trx --report-trx-filename r.trx", false)]
+    [InlineData("--no--report-xunit-trx", false)]
+    [InlineData("--Report-Xunit-Trx", false)]
+    [InlineData("", false)]
+    public void WhatTheTargetsReadForXunitsReport_IsAnOptionOfItsOwn(string value, bool asks)
+        => Assert.Equal(asks, Regex.IsMatch(value, MSBuildWitness.XunitAsked));
+
+    /// <summary>
+    /// The targets file is told to refuse such a project only of a process the rule refuses it of; of any other, and of a
+    /// build, it is told nothing, and a variable the process would see that tells it so is removed.
+    /// </summary>
+    [Fact]
+    public void TheTargetsAreToldToRefuse_OnlyOfAProcessTheRuleRefuses()
+    {
+        using var leg = new Leg();
+
+        Assert.Equal("true", leg.Witness.Saying(Started(), [], ReportsAtOnce.Refused)[MSBuildWitness.RefusesReports]);
+        Assert.False(leg.Witness.Saying(Started(), [], ReportsAtOnce.Said).ContainsKey(MSBuildWitness.RefusesReports));
+        Assert.False(leg.Witness.Saying(Started(), [leg.BuildDirectory]).ContainsKey(MSBuildWitness.RefusesReports));
+        Assert.Equal(
+            (true, (string?)null),
+            (leg.Witness.Saying(Started((MSBuildWitness.RefusesReports, "true")), [], ReportsAtOnce.Said).TryGetValue(MSBuildWitness.RefusesReports, out var removed), removed));
+    }
+
+    /// <summary>
+    /// What asked side-by-side test applications for xUnit v3's own report where nothing read it before they started is
+    /// said of each record a process was started into so, with the strictest way its processes were to meet it: each
+    /// property the targets file found asking, an option a response file one of them names holds - not a line that starts
+    /// with a #, as the platform skips it - one a configuration file one names turns on, in any case, and a variable a
+    /// project gives the application. Of a record no process was started into so, nothing.
+    /// </summary>
+    [Fact]
+    public void WhatAskedForXunitsReportAtOnce_IsSaidOfEachRecord_WithTheStrictestWayItsProcessesMetIt()
+    {
+        using var leg = new Leg();
+        var run = leg.Whole("run");
+        var response = leg.Write("run/a.rsp", "# --report-xunit-trx\n--no-progress --report-xunit-html\n");
+        var config = leg.Write("run/cfg/x.json", """{ "commandLineOptions": { "Report-Xunit-Trx": true, "report-xunit-html": false } }""");
+        string[] arguments = ["test", MSBuildWitness.TestedArgument(leg.Project("App.slnx"), "test")];
+        var (t, u) = (leg.Project("T"), leg.Project("U"));
+
+        leg.Lists(("T", true), ("U", true));
+        leg.Built(("T", "T.dll", true), ("U", "U.dll", true));
+
+        List<(ReportsAtOnce, string)> Asked(params ReportsAtOnce?[] processes)
+        {
+            var witness = leg.Beside("App.slnx");
+
+            foreach (var atOnce in processes)
+            {
+                witness.BeginTests(arguments, atOnce);
+            }
+
+            leg.Says("T", "T.dll", leg.TestedIn, platform: "true", variables: "PLAIN commandLineOptions__report-xunit-trx", reports: "TestingPlatformCommandLineArguments RunArguments");
+            leg.Says(
+                "U",
+                "U.dll",
+                leg.TestedIn,
+                platform: "true",
+                options: "@a.rsp --config-file=cfg/x.json",
+                @base: run,
+                named: string.Join('|', Hashed(response) + response, Hashed(config) + config));
+
+            return [.. witness.AskedAtOnce().OrderBy(one => one.Asked, StringComparer.Ordinal).Select(one => (one.Meets, one.Asked))];
+        }
+
+        string[] said =
+        [
+            $"'--report-xunit-html' in '{response}', which the TestingPlatformCommandLineArguments of '{u}' names",
+            $"commandLineOptions/Report-Xunit-Trx in '{config}', which the TestingPlatformCommandLineArguments of '{u}' names",
+            $"the RunArguments of '{t}'",
+            $"the TestingPlatformCommandLineArguments of '{t}'",
+            $"the variable commandLineOptions__report-xunit-trx that '{t}' gives it",
+        ];
+
+        Assert.Equal([.. said.Order(StringComparer.Ordinal).Select(asked => (ReportsAtOnce.Refused, asked))], Asked(ReportsAtOnce.Said, ReportsAtOnce.Refused));
+        Assert.Equal([.. said.Order(StringComparer.Ordinal).Select(asked => (ReportsAtOnce.Said, asked))], Asked(ReportsAtOnce.Said, null));
+        Assert.Empty(Asked(null, null));
+    }
+
     /// <summary>A leg's build directory, and what MSBuild says there, as its targets file has it say it.</summary>
     private sealed class Leg : IDisposable
     {
@@ -2168,7 +2298,8 @@ public sealed class MSBuildWitnessTests
             string runs = "",
             string @base = "",
             string named = "",
-            string cli = "")
+            string cli = "",
+            string reports = "")
             => MSBuildWords.Say(
                 directory ?? MadeIn,
                 Project(project),
@@ -2191,7 +2322,8 @@ public sealed class MSBuildWitnessTests
                 runs,
                 @base,
                 named,
-                cli);
+                cli,
+                reports);
 
         /// <summary>Has dotnet test say it entered the target that runs a project's tests, for <paramref name="framework"/>.</summary>
         public void Enters(string project, string framework) => MSBuildWords.Enter(TestedIn, Project(project), framework);

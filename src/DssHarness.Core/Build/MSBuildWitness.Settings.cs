@@ -100,7 +100,11 @@ internal sealed partial class MSBuildWitness
 
     private const string RunArgumentsProperty = "RunArguments";
 
-    private static readonly string[] ArgumentProperties = [PlatformArgumentsProperty, StartArgumentsProperty, RunArgumentsProperty];
+    /// <summary>
+    /// The properties that hand a test application <c>dotnet test</c> starts its arguments, which the arguments it is started
+    /// with are made of: read option by option here, and of a command line that gives one before the run (<see cref="DotnetTest.Handed"/>).
+    /// </summary>
+    internal static readonly string[] ArgumentProperties = [PlatformArgumentsProperty, StartArgumentsProperty, RunArgumentsProperty];
 
     /// <summary>
     /// The properties that give a test application its arguments where the platform's own task starts it
@@ -261,7 +265,7 @@ internal sealed partial class MSBuildWitness
             // in place of the one beside the application; it leaves tests out only where nothing that the args give is.
             foreach (var property in said.OnPlatform ? PlatformArgumentProperties : ArgumentProperties)
             {
-                var (elements, read, configures) = ArgumentsLeavingOut(said, property, ArgumentsOf(said, property), comparison);
+                var (elements, read, configures, _) = ArgumentsLeavingOut(said, property, ArgumentsOf(said, property), comparison);
 
                 named |= configures;
 
@@ -510,26 +514,30 @@ internal sealed partial class MSBuildWitness
     /// is counted, as are words that cannot be told so; a run settings file or a configuration file an option names, read
     /// for what it holds; and a response file, read by its lines (<see cref="TestingPlatformConfiguration.ResponseFileLines"/>) for the arguments it
     /// holds, of which a file is read only where MSBuild hashed it as well, and a response file never. And whether any of
-    /// them names a configuration file, which the application then reads in place of the one beside it.
+    /// them names a configuration file, which the application then reads in place of the one beside it. And each option of
+    /// xUnit v3's own reports such a file asks for - a response file's, or one a configuration file turns on - as a message
+    /// names it: what the targets file does not read (<see cref="ReportsAsked"/>).
     /// </summary>
     /// <param name="said">What the project said as the tests were about to run.</param>
     /// <param name="property">The property, as a message names it.</param>
     /// <param name="words">What MSBuild said of it: each option and file as it is, each other value as <c>_</c>.</param>
     /// <param name="comparison">How paths compare where the build directory is.</param>
-    private (IReadOnlyList<string> Leaving, bool Read, bool Configures) ArgumentsLeavingOut(Said said, string property, string words, StringComparison comparison)
+    private (IReadOnlyList<string> Leaving, bool Read, bool Configures, IReadOnlyList<string> Reports) ArgumentsLeavingOut(Said said, string property, string words, StringComparison comparison)
     {
         var leaving = new SortedSet<string>(StringComparer.Ordinal);
+        var reports = new List<string>();
         var read = true;
         var configures = false;
 
-        Told(words, inFile: false);
+        Told(words, heldIn: null);
 
-        return ([.. leaving], read, configures);
+        return ([.. leaving], read, configures, reports);
 
-        void Told(string text, bool inFile)
+        // Of the words themselves, or of the response file heldIn names, whole.
+        void Told(string text, string? heldIn)
         {
             // The platform reads a response file by its lines, and skips one that is blank or starts with a #.
-            if (inFile)
+            if (heldIn is not null)
             {
                 text = string.Join('\n', TestingPlatformConfiguration.ResponseFileLines(text));
             }
@@ -551,9 +559,9 @@ internal sealed partial class MSBuildWitness
                 {
                     arguing = false;
 
-                    if (!inFile && Held(argument[1..]) is { } held)
+                    if (heldIn is null && Held(argument[1..]) is { } held)
                     {
-                        Told(Decoded(held), inFile: true);
+                        Told(Decoded(held), Whole(argument[1..])!);
                     }
                     else
                     {
@@ -596,6 +604,11 @@ internal sealed partial class MSBuildWitness
                     else
                     {
                         leaving.UnionWith(elements);
+
+                        if (Named(name, TestingPlatformConfiguration.Option.TrimStart('-')))
+                        {
+                            reports.AddRange(ConfigurationReports(held, whole));
+                        }
                     }
 
                     continue;
@@ -603,6 +616,12 @@ internal sealed partial class MSBuildWitness
 
                 // What follows an option, until the next, is its values.
                 arguing = true;
+
+                // An option of xUnit v3's own reports that a response file holds, which nothing read before the tests started.
+                if (heldIn is not null && argument.StartsWith(DotnetTest.XunitReports, StringComparison.Ordinal))
+                {
+                    reports.Add($"'{argument[..(argument.Length - named.Length + name.Length)]}' in '{heldIn}'");
+                }
 
                 if (OptionChooses(name))
                 {
@@ -641,6 +660,54 @@ internal sealed partial class MSBuildWitness
             return text.ReadToEnd();
         }
     }
+
+    /// <summary>
+    /// What in <paramref name="said"/> asks its test application for xUnit v3's own report, each as a message names it: each of
+    /// <see cref="ArgumentProperties"/> whose final value asks for it, as the targets file read it as the project's tests
+    /// started (<see cref="Said.Reports"/>); an option a response file one of them names holds, or that a configuration file
+    /// one names turns on, read as <see cref="ArgumentsLeavingOut"/> reads them, of what they held then; and a variable the
+    /// project gives the application that turns one on, by the one reader of what a variable gives it
+    /// (<see cref="TestingPlatformConfiguration.OptionOf"/>), whose value is never said and so is taken to.
+    /// </summary>
+    /// <param name="said">What the project said as the tests were about to run.</param>
+    /// <param name="comparison">How paths compare where the build directory is.</param>
+    private IEnumerable<string> ReportsAsked(Said said, StringComparison comparison)
+    {
+        foreach (var property in said.Reports)
+        {
+            yield return $"the {property} of '{said.Project}'";
+        }
+
+        foreach (var property in ArgumentProperties)
+        {
+            foreach (var asked in ArgumentsLeavingOut(said, property, ArgumentsOf(said, property), comparison).Reports)
+            {
+                yield return $"{asked}, which the {property} of '{said.Project}' names";
+            }
+        }
+
+        foreach (var name in said.Variables)
+        {
+            if (TestingPlatformConfiguration.OptionOf(name, null) is { On: true } option && option.Name.StartsWith(XunitReportsName, StringComparison.OrdinalIgnoreCase))
+            {
+                yield return $"the variable {name} that '{said.Project}' gives it";
+            }
+        }
+    }
+
+    /// <summary>What every option of xUnit v3's own reports begins with, without its dashes, as a configuration file and a variable name one.</summary>
+    private static string XunitReportsName => DotnetTest.XunitReports.TrimStart('-');
+
+    /// <summary>
+    /// Each option of xUnit v3's own reports the configuration file <paramref name="held"/>, named <paramref name="whole"/>,
+    /// turns on, as a message names it: by the one reader of that file (<see cref="TestingPlatformConfiguration.Entries"/>).
+    /// </summary>
+    private static IEnumerable<string> ConfigurationReports(byte[] held, string whole)
+        => TestingPlatformConfiguration.Entries(held)
+            .Where(entry => entry.On
+                && Named(entry.Section, TestingPlatformConfiguration.OptionsSection)
+                && entry.Name.StartsWith(XunitReportsName, StringComparison.OrdinalIgnoreCase))
+            .Select(entry => $"{entry.Section}/{entry.Name} in '{whole}'");
 
     /// <summary>
     /// Whether <paramref name="word"/> is an option as a test application of Microsoft.Testing.Platform reads one: a word of

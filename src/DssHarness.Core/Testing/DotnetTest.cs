@@ -4,6 +4,7 @@ using System.Text.Json;
 using DssHarness.Core.Build;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Projects;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Shards;
@@ -33,6 +34,30 @@ internal static class DotnetTest
     /// that name their files.
     /// </summary>
     public const string XunitReports = "--report-xunit-";
+
+    /// <summary>
+    /// Why xUnit v3's own report is lost where test applications that write it run side by side: said by every refusal and
+    /// note of it, in the targets file's words as in the harness's own (<see cref="OneApplicationAtATime"/>).
+    /// </summary>
+    public const string ReportsLost =
+        "which xUnit v3 names by the microsecond each application started in, in the one results directory they share: two "
+        + "started together write one file, and the report of one of them is lost";
+
+    /// <summary>What has test applications that write xUnit v3's own report run one at a time: said after every refusal and note of it.</summary>
+    public const string OneAtATime =
+        $"ask for it in the leg's args, or give dotnet test {ParallelApplicationsOption} 1, and they run one at a time";
+
+    /// <summary>The option that has <c>dotnet test</c> list the tests in place of running them.</summary>
+    public const string ListTests = "--list-tests";
+
+    /// <summary>The options of <c>dotnet test</c> that give MSBuild properties: each value one or more, <c>Name=Value</c>, a <c>;</c> between two.</summary>
+    private static readonly string[] PropertyOptions = ["-p", "--property", "-property", "/p", "/property"];
+
+    /// <summary>The options of <c>dotnet test</c> that give each test application a variable: <c>NAME=VALUE</c>.</summary>
+    private static readonly string[] VariableOptions = ["-e", "--environment"];
+
+    /// <summary>What ends a word of a property's value a command line gives: white space, and a quote around it.</summary>
+    private static readonly char[] ValueBreaks = [' ', '\t', '\r', '\n', '"'];
 
     /// <summary>
     /// The option that names the solution tested on Microsoft.Testing.Platform, which the .NET SDK 10.0.115 takes none
@@ -129,8 +154,10 @@ internal static class DotnetTest
 
     /// <summary>
     /// What a <c>dotnet test</c> on Microsoft.Testing.Platform and its test applications are asked, wherever it is asked: what
-    /// <paramref name="arguments"/> give (<see cref="Given"/>); then each option a variable they start with turns on, by its
-    /// name in any case, as the platform reads its variables as its configuration (<see cref="TestingPlatformConfiguration.OptionOf"/>);
+    /// <paramref name="arguments"/> give (<see cref="Given"/>), and what a property they give MSBuild hands the applications
+    /// (<see cref="Handed"/>); then each option a variable they start with turns on - the leg's environment's, and over it
+    /// each one <c>dotnet test</c>'s own <c>-e</c> gives them - by its name in any case, as the platform reads its variables
+    /// as its configuration (<see cref="TestingPlatformConfiguration.OptionOf"/>);
     /// then each option the configuration file of each of <paramref name="applications"/> turns on - the one
     /// <see cref="TestingPlatformConfiguration.Option"/> names, or else the one beside it - as the platform reads that file
     /// (<see cref="TestingPlatformConfiguration.Entries"/>), through no link.
@@ -155,10 +182,28 @@ internal static class DotnetTest
         ArgumentNullException.ThrowIfNull(applications);
         ArgumentNullException.ThrowIfNull(variables);
 
-        var asked = new List<AskedArgument>(Given(arguments, fileSystem, start));
+        var given = Given(arguments, fileSystem, start);
+        var asked = new List<AskedArgument>([.. given, .. Handed(given)]);
+
+        // The variables they start with: the leg's environment's, and over them each one dotnet test's own arguments give
+        // them, as it gives each application its -e over the environment it is started in.
+        var started = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (name, value) in variables)
+        {
+            started[name] = value;
+        }
+
+        foreach (var variable in DotnetOptions.Values([.. given.Where(word => word.Own).Select(word => word.Text)], VariableOptions))
+        {
+            if (variable.IndexOf('=', StringComparison.Ordinal) is > 0 and var at)
+            {
+                started[variable[..at]] = variable[(at + 1)..];
+            }
+        }
 
         // Each option a variable turns on, and what it says of it, as a configuration file's entry is read: in one order.
-        foreach (var (name, value) in variables.OrderBy(variable => variable.Key, StringComparer.Ordinal))
+        foreach (var (name, value) in started.OrderBy(variable => variable.Key, StringComparer.Ordinal))
         {
             if (value is not null && TestingPlatformConfiguration.OptionOf(name, value) is { On: true } entry)
             {
@@ -249,6 +294,44 @@ internal static class DotnetTest
     }
 
     /// <summary>
+    /// What a test application is handed of what <paramref name="given"/>, a <c>dotnet test</c>'s arguments as
+    /// <see cref="Given"/> reads them, give MSBuild before any test starts: the value of each of
+    /// <see cref="MSBuildWitness.ArgumentProperties"/> that a property option of its own names
+    /// (<c>-p:TestingPlatformCommandLineArguments=...</c>, in any of its spellings, a <c>;</c> between two properties), as
+    /// the arguments the application is started with are made of it - word by word, a quote around one left out, each named
+    /// by the property. Read before the build, so the rule its arguments are held to applies to them first
+    /// (<see cref="OneApplicationAtATime"/>); what a project or a response file MSBuild reads gives those properties, the
+    /// targets file reads of MSBuild's final values as each project's tests start (<see cref="ReportsAtOnceOf"/>).
+    /// </summary>
+    /// <param name="given">The command's arguments, as <see cref="Given"/> reads them.</param>
+    public static IReadOnlyList<AskedArgument> Handed(IReadOnlyList<AskedArgument> given)
+    {
+        ArgumentNullException.ThrowIfNull(given);
+
+        var handed = new List<AskedArgument>();
+
+        foreach (var properties in DotnetOptions.Values([.. given.Where(word => word.Own).Select(word => word.Text)], PropertyOptions))
+        {
+            foreach (var property in properties.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var at = property.IndexOf('=', StringComparison.Ordinal);
+                var name = at > 0
+                    ? MSBuildWitness.ArgumentProperties.FirstOrDefault(one => string.Equals(one, property[..at].Trim(), StringComparison.OrdinalIgnoreCase))
+                    : null;
+
+                if (name is not null)
+                {
+                    handed.AddRange(property[(at + 1)..]
+                        .Split(ValueBreaks, StringSplitOptions.RemoveEmptyEntries)
+                        .Select(word => new AskedArgument(word, $"-p:{name}", Own: false)));
+                }
+            }
+        }
+
+        return handed;
+    }
+
+    /// <summary>
     /// <paramref name="arguments"/> of a <c>dotnet test</c> on Microsoft.Testing.Platform, with its test applications run one
     /// at a time - <see cref="ParallelApplicationsOption"/> 1, last of its own arguments - wherever any of them has xUnit v3
     /// write a report of its own (<see cref="XunitReports"/>), asked wherever it is (<paramref name="asked"/>): before
@@ -282,17 +365,14 @@ internal static class DotnetTest
             return arguments;
         }
 
-        IReadOnlyList<string> own = [.. asked.Where(word => word.Own).Select(word => word.Text)];
-        var given = own.Count(argument => DotnetOptions.Is(argument, ParallelApplicationsOption));
+        var (given, values, one) = AtATime([.. asked.Where(word => word.Own).Select(word => word.Text)]);
 
         if (given == 0)
         {
             return DotnetOptions.Added(arguments, ParallelApplicationsOption, "1");
         }
 
-        var values = DotnetOptions.Values(own, ParallelApplicationsOption);
-
-        if (values.Count == given && values.All(value => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count == 1))
+        if (one)
         {
             return arguments;
         }
@@ -300,9 +380,86 @@ internal static class DotnetTest
         throw new HarnessException(
             refusedWith,
             $"The leg's dotnet test gives {ParallelApplicationsOption} {(values.Count == given ? $"'{string.Join("', '", values)}'" : "no value")} "
-            + $"while its test applications write xUnit v3's own report ({report.Said}), which xUnit v3 names by the microsecond "
-            + "each application started in, in the one results directory they share: two started together write one file, and "
-            + "the report of one of them is lost. No test was run; give it 1, or leave it out, and they run one at a time.");
+            + $"while its test applications write xUnit v3's own report ({report.Said}), {ReportsLost}. No test was run; give it 1, "
+            + "or leave it out, and they run one at a time.");
+    }
+
+    /// <summary>
+    /// How often <paramref name="own"/>, a <c>dotnet test</c>'s own arguments, give <see cref="ParallelApplicationsOption"/>,
+    /// the values they give it, and whether that runs its test applications one at a time: given, and 1 each time.
+    /// </summary>
+    private static (int Given, IReadOnlyList<string> Values, bool One) AtATime(IReadOnlyList<string> own)
+    {
+        var given = own.Count(argument => DotnetOptions.Is(argument, ParallelApplicationsOption));
+        var values = DotnetOptions.Values(own, ParallelApplicationsOption);
+
+        return (
+            given,
+            values,
+            given > 0 && values.Count == given && values.All(value => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count == 1));
+    }
+
+    /// <summary>
+    /// How a process of <paramref name="command"/>, a command of <paramref name="invocation"/>, meets a project that asks its
+    /// test application for xUnit v3's own report where nothing reads it before the tests start - in what MSBuild hands the
+    /// application (TestingPlatformCommandLineArguments, StartArguments, RunArguments), a file one of them names, or a
+    /// variable the project gives it - by the rule the run's own arguments are held to (<see cref="OneApplicationAtATime"/>):
+    /// side by side, two that start in one microsecond write one file, and one report is lost. Nothing where its applications
+    /// run one at a time - one alone, or given <see cref="ParallelApplicationsOption"/> 1, as that rule gives it wherever
+    /// what it reads before the run asks for the report - or where the command lists tests in place of running them, or does
+    /// not run <c>dotnet test</c> on Microsoft.Testing.Platform. Otherwise refused where the leg's results are read
+    /// (<paramref name="read"/>): the harness tells the targets file so (<see cref="MSBuildWitness.Saying"/>), which alone sees
+    /// MSBuild's final values, and it refuses the project as its tests are about to start, naming it and the property, so no
+    /// test runs; and said on the leg's line where nothing of the harness reads them. The targets file is told the verdict,
+    /// never what it is made of: the rule stays here, and the targets file reads only what nothing else can.
+    /// </summary>
+    /// <param name="command">The command, as it is started: what the rule its arguments are held to gave it among them.</param>
+    /// <param name="invocation">The invocation it is of, merged for one operating system.</param>
+    /// <param name="fileSystem">What <c>global.json</c> and a response file are read through.</param>
+    /// <param name="start">Where the command starts.</param>
+    /// <param name="applications">How many test applications the leg's build made; none where that is not known.</param>
+    /// <param name="read">Whether the leg's results are read: from the files its results name, or from each shard's reports.</param>
+    public static ReportsAtOnce? ReportsAtOnceOf(TestCommand command, ResolvedTestInvocation invocation, IFileSystem fileSystem, string start, int applications, bool read)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        if (applications == 1 || !IsOnTheTestingPlatform(invocation, fileSystem, start))
+        {
+            return null;
+        }
+
+        IReadOnlyList<string> own = [.. Given(command.Arguments, fileSystem, start).Where(word => word.Own).Select(word => word.Text)];
+
+        return own.Any(argument => DotnetOptions.Is(argument, ListTests)) || AtATime(own).One ? null
+            : read ? ReportsAtOnce.Refused
+            : ReportsAtOnce.Said;
+    }
+
+    /// <summary>
+    /// What is said of <paramref name="asked"/>, each of which asked test applications that ran side by side for xUnit v3's
+    /// own report where nothing read it before they started (<see cref="ReportsAtOnceOf"/>), as <paramref name="meets"/>
+    /// says: why the leg's tests prove nothing, as a sentence that follows another, where its results are read - the
+    /// targets file refuses what MSBuild's final values ask before any test runs, so this is what a file they name or a
+    /// variable a project gives asked; and a note to follow the leg's name, where nothing of the harness reads them.
+    /// <see langword="null"/> where nothing asked.
+    /// </summary>
+    /// <param name="asked">What asked, each as a message names it.</param>
+    /// <param name="meets">How the run was to meet it.</param>
+    public static string? Lost(IReadOnlyList<string> asked, ReportsAtOnce meets)
+    {
+        ArgumentNullException.ThrowIfNull(asked);
+
+        if (asked.Count == 0)
+        {
+            return null;
+        }
+
+        var said = $"{Names.All(asked)} {(asked.Count == 1 ? "asks" : "ask")} the test applications for xUnit v3's own report, "
+            + $"{ReportsLost}; dotnet test ran them side by side, so";
+
+        return meets == ReportsAtOnce.Refused
+            ? $"{said} the results the leg reads may lack one; {OneAtATime}"
+            : $"{said} one of them may be lost. {char.ToUpperInvariant(OneAtATime[0])}{OneAtATime[1..]}.";
     }
 
     /// <summary>
@@ -551,4 +708,17 @@ internal sealed record AskedArgument(string Text, string? In, bool Own, bool Any
     /// <summary>Whether it begins with <paramref name="start"/>, as what reads it reads its name.</summary>
     /// <param name="start">What an option's name begins with, its dashes among it.</param>
     public bool Begins(string start) => Text.StartsWith(start, AnyCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+}
+
+/// <summary>
+/// How a process of <c>dotnet test</c> whose test applications run side by side meets a project that asks for xUnit v3's own
+/// report where nothing reads it before the tests start (<see cref="DotnetTest.ReportsAtOnceOf"/>). The stricter first.
+/// </summary>
+internal enum ReportsAtOnce
+{
+    /// <summary>Refused before any test runs, naming the project and what asks: the leg's results are read where the reports are written.</summary>
+    Refused,
+
+    /// <summary>Said on the leg's line: nothing of the harness reads them.</summary>
+    Said,
 }

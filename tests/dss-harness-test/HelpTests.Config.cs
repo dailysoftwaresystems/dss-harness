@@ -605,4 +605,41 @@ public sealed partial class HelpTests
             config,
             StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// The config topic, the README and the architecture each say that a project asking for xUnit v3's own report in what
+    /// MSBuild hands its application, which nothing reads before the tests start, is refused by MSBuild as its tests start
+    /// where the run's results are read and said where not, and that what the args give before the build is read first.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysMSBuildRefusesAProjectAskingForXunitsReport_WhereItsApplicationsRunSideBySide()
+    {
+        Assert.Contains(
+            "Where a project asks for xUnit v3's own report in what MSBuild hands its application - TestingPlatformCommandLineArguments, "
+                + "StartArguments or RunArguments, a file one of those names, or a variable the project gives it - which nothing reads "
+                + "before the tests start, and its applications run side by side, MSBuild refuses that project as its tests are about "
+                + "to start, naming it and the property, where the run's results are read, so no test runs - what a file or a variable "
+                + "asks, which MSBuild does not read, leaves the tests unwitnessed - and it is said on the leg's line where they are not. "
+                + "What the args give before the build - one of those properties after -p:, or a variable after -e - is read with them, "
+                + "and has the applications run one at a time first.",
+            Prose.Words(HelpText.Of("config").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Where a project asks for xUnit v3's own report in what MSBuild hands its application - `TestingPlatformCommandLineArguments`, "
+                + "`StartArguments` or `RunArguments`, a file one of those names, or a variable the project gives it - which nothing "
+                + "reads before the tests start, and its applications run side by side, MSBuild refuses that project as its tests are "
+                + "about to start, naming it and the property, where the run's results are read, so no test runs",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"and the targets file is told the verdict, never what it is made of, as a variable of that process alone (`{nameof(MSBuildWitness)}."
+                + $"{nameof(MSBuildWitness.RefusesReports)}`, given by `{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.Saying)}`).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"by the rule's own reading, first: one of those properties after any spelling of `-p` or `--property`, word by word (`{nameof(DotnetTest)}."
+                + $"{nameof(DotnetTest.Handed)}`)",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
 }

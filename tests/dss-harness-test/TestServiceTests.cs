@@ -1779,6 +1779,51 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// What dotnet test's own arguments give before any test starts is read before the build, as the rest of them is: a
+    /// property they give MSBuild that hands the applications their arguments - TestingPlatformCommandLineArguments,
+    /// StartArguments or RunArguments, in any spelling of the option and any case of the property, beside others - word by
+    /// word, a quote around one left out; and a variable they give the applications with -e, over the leg's own. Where one
+    /// asks for xUnit v3's own report, they run one at a time - first, so the targets file, which reads MSBuild's final
+    /// values as each project's tests start, finds them so and refuses nothing; where none does, as they are.
+    /// </summary>
+    /// <param name="given">What the args give after <c>test</c>.</param>
+    /// <param name="environmentAsks">Whether the invocation's own variables ask for the report.</param>
+    /// <param name="oneAtATime">Whether the applications run one at a time.</param>
+    [Theory]
+    [InlineData(new[] { "-p:TestingPlatformCommandLineArguments=--report-xunit-trx" }, false, true)]
+    [InlineData(new[] { "--property", "Other=x;startarguments=\"--no-progress --report-xunit-html\"" }, false, true)]
+    [InlineData(new[] { "/p:RunArguments=--report-xunit-trx-filename r.trx" }, false, true)]
+    [InlineData(new[] { "-p:RunArguments=--report-trx" }, false, false)]
+    [InlineData(new[] { "-p:Other=--report-xunit-trx" }, false, false)]
+    [InlineData(new[] { "-e", "commandLineOptions__report-xunit-trx=true" }, false, true)]
+    [InlineData(new[] { "-e:commandLineOptions__report-xunit-trx=false" }, true, false)]
+    public async Task WhatDotnetTestsOwnArgumentsHandTheApplications_AskingForXunitsReport_RunsThemOneAtATime(string[] given, bool environmentAsks, bool oneAtATime)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        temp.WriteFile(Fixture, "fixture");
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+
+        var runner = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
+        var result = await Service(factory, runner).RunAsync(
+            Config(),
+            Request(
+                temp,
+                new TestInvocation
+                {
+                    Runner = "dotnet",
+                    Args = ["test", .. given],
+                    Env = environmentAsks ? new() { ["commandLineOptions__report-xunit-trx"] = "true" } : null,
+                    SuccessPattern = "tests passed",
+                }),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(oneAtATime ? ["test", .. given, "--max-parallel-test-modules", "1"] : ["test", .. given], runner.Started!.Arguments);
+        Assert.Equal(runner.Started.Arguments, result.Command.Arguments);
+    }
+
+    /// <summary>
     /// A variable that asks for xUnit v3's own report beside another number of applications at once - one the leg's host
     /// gives it - is refused before anything is built, naming the report and the variable that asks it.
     /// </summary>
@@ -1969,6 +2014,84 @@ public sealed partial class TestServiceTests
         {
             Assert.Contains($"{Leg}: its {written}: one of them is left there. Leave the file's name out, and each writes one of its own.", noted, StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>
+    /// A dotnet test on Microsoft.Testing.Platform whose test applications run side by side, of a project whose application
+    /// MSBuild's final values ask for xUnit v3's own report, which nothing reads before the tests start: the targets file is
+    /// told to refuse it where the leg's results are read - and where the tests ran all the same, as one the targets file
+    /// cannot read lets them, they prove nothing, naming what asked; where nothing reads the results, it is said on the
+    /// leg's line. Nothing is said, nor the targets file told, where one application runs or they run one at a time; told
+    /// and nothing said where no project asks.
+    /// </summary>
+    /// <param name="args">What the invocation's args give after what names the leg's build.</param>
+    /// <param name="results">What its results are read from; none where <see langword="null"/>.</param>
+    /// <param name="made">How many test applications the leg's build made, each of a project of its own.</param>
+    /// <param name="reports">The properties the first project's record says ask for the report.</param>
+    /// <param name="meets">How the run meets it: refused, said, told alone, or nothing where empty.</param>
+    [Theory]
+    [InlineData(new string[0], "{resultsDir}/*.trx", 2, "TestingPlatformCommandLineArguments", "refused")]
+    [InlineData(new string[0], null, 2, "StartArguments", "said")]
+    [InlineData(new[] { "--max-parallel-test-modules", "1" }, "{resultsDir}/*.trx", 2, "TestingPlatformCommandLineArguments", "")]
+    [InlineData(new string[0], "{resultsDir}/*.trx", 1, "TestingPlatformCommandLineArguments", "")]
+    [InlineData(new string[0], "{resultsDir}/*.trx", 2, "", "told")]
+    public async Task AProjectAskingForXunitsReport_InWhatMSBuildHandsItsApplication_IsRefusedWhereTheResultsAreRead_AndSaidElsewhere(
+        string[] args, string? results, int made, string reports, string meets)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var applications = new[] { "T", "U" }.Take(made).ToList();
+        var directory = Output(temp);
+        var witness = new MSBuildWitness(factory.FileSystem, temp.Path, directory, Built.Project);
+
+        temp.WriteFile(Fixture, "fixture");
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+
+        string Project(string name) => Path.GetFullPath($"/tree/{name}.csproj");
+
+        witness.BeginBuild();
+
+        foreach (var name in applications)
+        {
+            MSBuildWords.Say(MSBuildWords.In(directory, witness.MadeArgument), Project(name), Output(temp, $"{name}.dll"));
+        }
+
+        witness.EndBuild();
+
+        var tested = MSBuildWords.In(directory, MSBuildWitness.TestedArgument(Built.Project, "test"));
+        var runner = new ScriptedRunner(
+            () =>
+            {
+                foreach (var name in applications)
+                {
+                    MSBuildWords.Say(tested, Project(name), Output(temp, $"{name}.dll"), platform: "true", reports: name == "T" ? reports : string.Empty);
+                }
+
+                return Task.CompletedTask;
+            },
+            0,
+            "tests passed");
+        var request = Request(
+            temp,
+            new TestInvocation { Runner = "dotnet", Args = ["test", "{buildProject}", "--no-build", "{buildArgs}", .. args], SuccessPattern = "tests passed" },
+            results: results is null ? null : [results]) with
+        {
+            Build = Built,
+        };
+
+        var result = await Service(factory, runner).RunAsync(Config(), request, TestContext.Current.CancellationToken);
+        var asked = $"the {reports} of '{Project("T")}' asks the test applications for xUnit v3's own report, {DotnetTest.ReportsLost}; "
+            + "dotnet test ran them side by side, so";
+
+        Assert.Equal(meets is "refused" or "told" ? "true" : null, runner.Started!.Environment.GetValueOrDefault(MSBuildWitness.RefusesReports));
+        Assert.Equal(
+            meets == "refused"
+                ? (LegVerdict.Unwitnessed, $"its tests passed, and prove nothing of this leg: {asked} the results the leg reads may lack one; {DotnetTest.OneAtATime}")
+                : (LegVerdict.Passed, string.Empty),
+            (result.Verdict.Verdict, result.Verdict.Detail));
+        Assert.Equal(
+            meets == "said",
+            factory.StandardError.ToString().Contains($"{Leg}: {asked} one of them may be lost. Ask for it in the leg's args", StringComparison.Ordinal));
     }
 
     /// <summary>
