@@ -1196,17 +1196,17 @@ public sealed class CodebaseGraphQueries
     /// <param name="edges">The kinds to follow, each with the side it is followed from.</param>
     internal IReadOnlyList<GraphStep> StepsBySet(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges) => Followed(id, edges, into: null, bySet: true);
 
-    /// <summary>What <see cref="Steps"/> and <see cref="StepsBySet"/> give.</summary>
+    /// <summary>What <see cref="Steps"/> and <see cref="StepsBySet"/> give: each edge of the node looked at, and each one through its sets, a counted step (<see cref="Work.Each{T}"/>).</summary>
     private IReadOnlyList<GraphStep> Followed(string id, IReadOnlyList<(GraphSide Side, string Kind)> edges, string? into, bool bySet)
     {
         ArgumentNullException.ThrowIfNull(edges);
 
         return [.. edges
-            .SelectMany((edge, order) => (edge.Side == GraphSide.Out ? _out[id] : _in[id])
+            .SelectMany((edge, order) => Work.Each(edge.Side == GraphSide.Out ? _out[id] : _in[id])
                 .Where(found => string.Equals(found.Kind, edge.Kind, StringComparison.Ordinal))
                 .Where(found => into is null || string.Equals(SubKindOf(found.To), into, StringComparison.Ordinal))
                 .SelectMany(found => Ends(edge.Side == GraphSide.Out ? found.To : found.From, bySet).Select(to => (To: to, edge.Side, edge.Kind, found.Confidence, Order: order)))
-                .Concat(OfSets(id, edge, bySet).Select(found => (found.To, edge.Side, found.Kind, found.Confidence, Order: order))))
+                .Concat(Work.Each(OfSets(id, edge, bySet)).Select(found => (found.To, edge.Side, found.Kind, found.Confidence, Order: order))))
             .Where(step => _symbols.ContainsKey(step.To) || (bySet && _sets.ContainsKey(step.To)))
             .GroupBy(step => (step.To, step.Side, step.Kind, step.Order))
             .Select(group => new GraphStep(group.Key.To, group.Key.Side, group.Key.Kind, group.Select(step => step.Confidence).Aggregate(CodeConfidences.Surer)) { Order = group.Key.Order })

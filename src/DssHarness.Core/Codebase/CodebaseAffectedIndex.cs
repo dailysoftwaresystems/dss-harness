@@ -7,8 +7,9 @@ namespace DssHarness.Core.Codebase;
 /// What the walk of what changes affect (<see cref="CodebaseAffected"/>) asks of a view besides its edges: which tests a
 /// type runs and which types run a test, what is declared in what, the projects and the tests of a folder, what code the
 /// graph does not link may find, and where code finds declarations as it runs. Each is made once a view, the first time it
-/// is asked for, in one pass over the view's nodes and extracts, and knows no language: it reads the marks each
-/// implementation makes (<see cref="ExtractNode"/>) and nothing else of them.
+/// is asked for, in one pass over the view's nodes and extracts - each node, file and mark it goes through a counted step
+/// (<see cref="Work"/>) - and knows no language: it reads the marks each implementation makes (<see cref="ExtractNode"/>)
+/// and nothing else of them.
 /// </summary>
 internal sealed class CodebaseAffectedIndex
 {
@@ -171,7 +172,7 @@ internal sealed class CodebaseAffectedIndex
     /// <param name="language">An implementation's name.</param>
     /// <param name="folder">A folder, relative to the tree with forward separators; empty for its root.</param>
     public (IReadOnlyCollection<string> Files, IReadOnlyCollection<string> Folders) FilesUnder(string language, string folder)
-        => _byLanguage.GetOrAdd(language, of => new Folders(_queries.Files.Where(file => file.Value.Language == of).Select(file => file.Key))).In(folder);
+        => _byLanguage.GetOrAdd(language, of => new Folders(Work.Each(_queries.Files).Where(file => file.Value.Language == of).Select(file => file.Key))).In(folder);
 
     /// <summary>The implementation that read the file at <paramref name="path"/>; of one the view does not hold, or holds unread, each that may read its name.</summary>
     private IReadOnlyList<ICodeGraphExtractor> ReadersOf(string path)
@@ -190,6 +191,8 @@ internal sealed class CodebaseAffectedIndex
 
         for (var at = folder; ; at = CodeGraphIds.DirectoryOf(at))
         {
+            Work.Step();
+
             // Every project of a kind there, and none of that kind further up.
             var found = (_projects.Value.GetValueOrDefault(at) ?? []).Where(id => !kinds.Contains(LanguageOf(id))).ToList();
             above.AddRange(found);
@@ -204,7 +207,7 @@ internal sealed class CodebaseAffectedIndex
 
     /// <summary>Each project that builds something, rather than only naming others, by the folder of each file that declares it.</summary>
     private Dictionary<string, List<string>> ProjectsByFolder()
-        => _queries.Nodes
+        => Work.Each(_queries.Nodes)
             .Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Project && !IsSolution(id))
             .SelectMany(id => FoldersOf(id).Select(folder => (Folder: folder, Id: id)))
             .GroupBy(project => project.Folder, StringComparer.Ordinal)
@@ -329,7 +332,7 @@ internal sealed class CodebaseAffectedIndex
 
     private Tests TestsDeclared()
     {
-        var tests = _queries.Nodes
+        var tests = Work.Each(_queries.Nodes)
             .Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Member)
             .Order(StringComparer.Ordinal)
             .Select(id => (Id: id, At: _queries.PartsOf(id).FirstOrDefault(part => part.Node.Listed is not null)))
@@ -344,7 +347,7 @@ internal sealed class CodebaseAffectedIndex
 
     private HashSet<string> WithTests()
         => _tests.Value.InNone.Select(tests => tests.Key)
-            .Concat(_queries.Nodes.Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Type && RunsTests(id)).SelectMany(_queries.PartsOf).Select(part => part.Path))
+            .Concat(Work.Each(_queries.Nodes).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Type && RunsTests(id)).SelectMany(_queries.PartsOf).Select(part => part.Path))
             .ToHashSet(StringComparer.Ordinal);
 
     // ---- What the graph does not link ----
@@ -444,7 +447,7 @@ internal sealed class CodebaseAffectedIndex
         => CodeGraphIds.PathOf(id) is { } path ? _queries.TestFile(path) : _queries.PartsOf(id).Any(part => _queries.TestFile(part.Path));
 
     /// <summary>The types and the members marked found, with the type each such member is declared in and every type built on one.</summary>
-    private HashSet<string> Marked() => FoundWith(_queries.Nodes.Where(id => _queries.PartsOf(id).Any(part => part.Node.Found))).ToHashSet(StringComparer.Ordinal);
+    private HashSet<string> Marked() => FoundWith(Work.Each(_queries.Nodes).Where(id => _queries.PartsOf(id).Any(part => part.Node.Found))).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>Each of <paramref name="ids"/> and every type built on one, once.</summary>
     private IEnumerable<string> AndBuilt(IEnumerable<string> ids)
@@ -453,13 +456,13 @@ internal sealed class CodebaseAffectedIndex
     private HashSet<string> HandedOn()
     {
         // The names each type writes of what it is built on: one that none of its linked bases has is of something outside.
-        var written = _queries.Files.Keys
+        var written = Work.Each(_queries.Files.Keys)
             .Where(path => !_queries.IsKeptOut(path))
-            .SelectMany(path => _queries.ExtractOf(path)?.References ?? [])
+            .SelectMany(path => Work.Each(_queries.ExtractOf(path)?.References ?? []))
             .Where(reference => !reference.Probe && reference.Kind is CodeEdgeKinds.Inherits or CodeEdgeKinds.Implements or CodeEdgeKinds.MixesIn)
             .ToLookup(reference => reference.From.Whole(), reference => reference.Name, StringComparer.Ordinal);
 
-        var itself = _queries.Nodes.Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Type && (_queries.PartsOf(id).Any(part => part.Node.Found) || BuiltOutside(id)));
+        var itself = Work.Each(_queries.Nodes).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Type && (_queries.PartsOf(id).Any(part => part.Node.Found) || BuiltOutside(id)));
 
         return AndBuilt(itself).ToHashSet(StringComparer.Ordinal);
 
@@ -471,12 +474,12 @@ internal sealed class CodebaseAffectedIndex
     }
 
     private ILookup<string, string> NamesInGenerated()
-        => _queries.Files.Keys
+        => Work.Each(_queries.Files.Keys)
             .Where(_queries.IsKeptOut)
             .Order(StringComparer.Ordinal)
             .Select(path => (Path: path, Extract: _queries.ExtractOf(path)))
-            .SelectMany(file => (file.Extract?.Nodes ?? []).Select(node => node.Name)
-                .Concat((file.Extract?.References ?? []).Select(reference => reference.Name))
+            .SelectMany(file => Work.Each((file.Extract?.Nodes ?? []).Select(node => node.Name)
+                .Concat((file.Extract?.References ?? []).Select(reference => reference.Name)))
                 .Distinct(StringComparer.Ordinal)
                 .Select(name => (Name: name, file.Path)))
             .ToLookup(named => named.Name, named => named.Path, StringComparer.Ordinal);
@@ -539,11 +542,13 @@ internal sealed class CodebaseAffectedIndex
         {
             foreach (var path in paths)
             {
+                Work.Step();
                 var folder = CodeGraphIds.DirectoryOf(path);
                 Of(folder).Files.Add(path);
 
                 while (folder.Length > 0 && Of(CodeGraphIds.DirectoryOf(folder)).Folders.Add(folder))
                 {
+                    Work.Step();
                     folder = CodeGraphIds.DirectoryOf(folder);
                 }
             }
@@ -622,7 +627,7 @@ internal sealed class CodebaseAffectedIndex
         {
             var named = new HashSet<(string Name, string Id)>();
 
-            foreach (var (path, entry) in queries.Files.Where(file => !queries.IsKeptOut(file.Key)))
+            foreach (var (path, entry) in Work.Each(queries.Files).Where(file => !queries.IsKeptOut(file.Key)))
             {
                 if (queries.ExtractOf(path) is not { } extract || !extract.Dynamic.Any(mark => mark.Reflects))
                 {
@@ -637,7 +642,7 @@ internal sealed class CodebaseAffectedIndex
                 Ids.UnionWith(ids);
                 Languages.Add(entry.Language ?? string.Empty);
 
-                foreach (var literal in extract.Literals ?? [])
+                foreach (var literal in Work.Each(extract.Literals ?? []))
                 {
                     var holding = literal.Places
                         .Select(place => (Node: place.Node?.Whole() ?? itself, place.Line))

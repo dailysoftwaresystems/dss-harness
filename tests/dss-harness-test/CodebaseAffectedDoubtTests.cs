@@ -539,10 +539,10 @@ public sealed class CodebaseAffectedDoubtTests
     /// <summary>
     /// A doubt given of what could not be told is met by the changes in its file - by every one, where it names none - and
     /// walked as each doubt is: it adds the tests of its projects and of those built on them, or leaves every test in doubt
-    /// where it names none - of one file or of none alike -, takes none away, and makes no change it meets one with no
-    /// test. One alike with another is one,
-    /// of the projects of each; one that no change meets is there all the same, with no path - with no change, the doubts
-    /// given are all there is.
+    /// where it names none, or none whose tests the graph sees - of one file or of none alike -, takes none away, and makes
+    /// no change it meets one with no test. One alike with another is one, of the projects of each; one that no change
+    /// meets is there all the same, with no path - with no change, the doubts given are all there is. The architecture says
+    /// so, in the words the code is held to here.
     /// </summary>
     [Fact]
     public void ADoubtGivenOfWhatCouldNotBeTold_IsMetByTheChangesInItsFile_AndAddsItsProjectsTests()
@@ -550,6 +550,7 @@ public sealed class CodebaseAffectedDoubtTests
         var tree = AffectedTree.Of(
         [
             .. Projects,
+            ("src/Alone/Alone.csproj", Sdk),
             (Cart, "public class Cart { public void Add() { } }\n"),
             ("src/Shop/Box.cs", "public class Box { public void Fill() { } }\n"),
             ("tests/Shop/BoxTests.cs", "public class BoxTests { [Fact] public void Fills() { var box = new Box(); box.Fill(); } }\n"),
@@ -585,17 +586,26 @@ public sealed class CodebaseAffectedDoubtTests
         Assert.Equal(["csharp:ShopTests.Shops()"], AffectedTree.Named(shop.DoubtTests));
         Assert.Empty(shop.Unbounded);
 
-        // With no change, the doubts given are all there is: each with its tests, and none with a path.
-        var alone = CodebaseAffected.Of(tree.Queries, [], [], [cart, anywhere]);
+        // Of no one file and of a project whose tests the graph sees none of: every test is in doubt.
+        var alone = CodebaseAffected.Of(tree.Queries, [add, fill], [tree.Before(tree, add, fill)], [anywhere with { Projects = ["msbuild:src/Alone/Alone.csproj"] }]);
 
-        Assert.Equal([$"untold {Cart}: a side of it could not be read; {Shop}", "untold : the agent could not be weighed"], Doubts(alone));
-        Assert.Equal(["csharp:BoxTests.Fills()", "csharp:ShopTests.Shops()"], AffectedTree.Named(alone.DoubtTests));
-        Assert.Equal([alone.Doubts[1]], alone.Unbounded);
-        Assert.Empty(alone.Tests);
-        Assert.All(alone.Doubts, one =>
+        Assert.Equal(alone.Doubts, alone.Unbounded);
+        Assert.Contains(
+            "it adds the tests of the projects the caller says it is of, and leaves every test in doubt where it says none, or none whose tests the graph sees, whether or not it names a file",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+
+        // With no change, the doubts given are all there is: each with its tests, and none with a path.
+        var given = CodebaseAffected.Of(tree.Queries, [], [], [cart, anywhere]);
+
+        Assert.Equal([$"untold {Cart}: a side of it could not be read; {Shop}", "untold : the agent could not be weighed"], Doubts(given));
+        Assert.Equal(["csharp:BoxTests.Fills()", "csharp:ShopTests.Shops()"], AffectedTree.Named(given.DoubtTests));
+        Assert.Equal([given.Doubts[1]], given.Unbounded);
+        Assert.Empty(given.Tests);
+        Assert.All(given.Doubts, one =>
         {
-            Assert.Empty(alone.ChangesOf(one));
-            Assert.Empty(alone.PathOf(one));
+            Assert.Empty(given.ChangesOf(one));
+            Assert.Empty(given.PathOf(one));
         });
     }
 

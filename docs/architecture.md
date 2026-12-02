@@ -5642,7 +5642,9 @@ joins made again whole - each of the view's files taken once and each change onc
 side after the changes, then at its side before them, so the two views differ by just what was compared - a registry's
 rows among it, which no worktree holds, and whatever the agent's tree holds of a file since its sides were read - and
 the two are held to each other. Its work is linear in the view and in the batch, with no term of the two together, as
-counted steps hold (`CodebaseGraphChangesTests.WhatABatchChangedWasBefore_IsToldInWorkLinearInTheViewAndInTheBatch`).
+counted steps hold (`CodebaseGraphChangesTests.WhatABatchChangedWasBefore_IsToldInWorkLinearInTheViewAndInTheBatch`):
+the sync, the two links, and the telling - each way `CodebaseAffected.Before`'s walk follows, each place and step it
+tells, each edge it looks at and each pass over a view what it asks of the view makes (`CodebaseAffectedIndex`) a step.
 Nothing of those links is written. A graph is
 never made for it: a run without one, or whose view cannot be synced, keeps why instead (`FlowOwnChanges.Unheld`), and
 what led from each change of it before is not known.
@@ -6560,7 +6562,9 @@ element's - where the reader takes it for a value (JavaScript and TypeScript by 
 variable, a function, an import's binding but a namespace's and a type-only one's, whatever its case), a conditional's
 branches - as a `uses` reference, qualified as its receiver is where the file says - a chain of
 any length written as links, each name's use qualified by a link to the use of the name before it
-(`ExtractQualifier.Link`, its names spelt back by `FileExtract.Written`), but Python's, whose names past the first member
+(`ExtractQualifier.Link`, its names spelt back by `FileExtract.Written`) - a chain of C++ scopes too, each scope written
+between two `::` a use of its own, a template's name before its arguments among them, and what follows a `::` qualified
+by a link to it, the chain's first scope by its one name - but Python's, whose names past the first member
 are values by no name the file types (below) - one past a C# variable
 of a declared type its first name's use qualified by that type, so it is read through each name's
 type as one past a field is - and reads an enum
@@ -8008,8 +8012,8 @@ and a type or a function in none marked `Found` where nothing but tests does. A 
 too is no doubt, or almost every change would be one. One kind is never the graph's own: what changed that could not be
 told, which no view can see (`untold`), is given with the changes (`CodebaseAffected.Of`'s fourth argument), met by the
 changes in its file - by every one where it names no file - and walked as each doubt is: it adds the tests of the
-projects the caller says it is of, and leaves every test in doubt only where it says none, whether or not it names a
-file; with no change, the doubts given are all there is.
+projects the caller says it is of, and leaves every test in doubt where it says none, or none whose tests the graph
+sees, whether or not it names a file; with no change, the doubts given are all there is.
 
 Each place is gone through once, and what the walk asks of a view besides its edges (`CodebaseAffectedIndex`) is made
 once a view, in one pass: the types a test is run by and the tests a type runs through groups of types that lead to one
