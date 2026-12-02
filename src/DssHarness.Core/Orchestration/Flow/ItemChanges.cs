@@ -524,7 +524,10 @@ public sealed class ItemChanges(
             return Told();
         }
 
-        if (own.Count == 0)
+        // A registry its rows change is a change it brings into the tree as any file is: compared with them.
+        var registries = planned.OwnRegistries;
+
+        if (own.Count == 0 && registries.Count == 0)
         {
             return Told();
         }
@@ -558,27 +561,34 @@ public sealed class ItemChanges(
                 Doubt(path, unplaced!);
             }
 
+            doubts.AddRange(registries.Select(registry => new FlowOwnDoubt(registry.Path, unplaced!)));
             return Told();
         }
 
         var shared = new SharedCopies(fileSystem, permissions, layout, agent);
         var (before, unheld) = ((GraphBefore?)null, (string?)null);
 
-        if (weighed.Count > 0)
+        if (weighed.Count > 0 || registries.Count > 0)
         {
             try
             {
-                var compared = await ComparedAsync(place, context, instance, agent, worktree, shared, contents, weighed.Values, reach, keep, cancellationToken).ConfigureAwait(false);
+                var compared = await ComparedAsync(place, context, instance, agent, worktree, shared, contents, weighed.Values, registries, reach, keep, cancellationToken).ConfigureAwait(false);
 
                 foreach (var file in compared.Files)
                 {
-                    if (file.Uncompared is { } why)
+                    var path = weighed.GetValueOrDefault(file.Path);
+
+                    if (file.Uncompared is not { } why)
                     {
-                        Doubt(weighed[file.Path], why);
+                        Tell(file, path, declarations, files);
+                    }
+                    else if (path is null)
+                    {
+                        doubts.Add(new FlowOwnDoubt(file.Path, why));
                     }
                     else
                     {
-                        Tell(file, weighed[file.Path], declarations, files);
+                        Doubt(path, why);
                     }
                 }
 
@@ -591,6 +601,8 @@ public sealed class ItemChanges(
                 {
                     Doubt(path, $"its sides could not be compared: {ex.Message.TrimEnd('.')}");
                 }
+
+                doubts.AddRange(registries.Select(registry => new FlowOwnDoubt(registry.Path, $"its sides could not be compared: {ex.Message.TrimEnd('.')}")));
             }
         }
 
@@ -625,8 +637,11 @@ public sealed class ItemChanges(
     }
 
     /// <summary>
-    /// Both sides of each of <paramref name="weighed"/> compared, with what their changes changed was before them where
-    /// <paramref name="reach"/> asks it (<see cref="CodebaseGraphCompared.Before"/>); what the agent holds is kept as it is read where <paramref name="keep"/> is to keep it.
+    /// Both sides of each of <paramref name="weighed"/> and of each of <paramref name="registries"/> compared - a registry
+    /// as the main tree held it when its rows were weighed, and as they leave it - with what all their changes changed was
+    /// before them where <paramref name="reach"/> asks it (<see cref="CodebaseGraphCompared.Before"/>): what a fold brings
+    /// into the tree is compared alike, whatever way it came. What the agent holds, and what the rows leave, is kept as it
+    /// is read where <paramref name="keep"/> is to keep it.
     /// </summary>
     private async Task<CodebaseGraphCompared> ComparedAsync(
         FlowRunPlace place,
@@ -637,11 +652,12 @@ public sealed class ItemChanges(
         SharedCopies shared,
         OwnContents contents,
         IReadOnlyCollection<AgentOwnPath> weighed,
+        IReadOnlyList<AgentOwnRegistry> registries,
         bool reach,
         bool keep,
         CancellationToken cancellationToken)
     {
-        var sides = new List<CodeFileSides>(weighed.Count);
+        var sides = new List<CodeFileSides>(weighed.Count + registries.Count);
 
         foreach (var path in weighed)
         {
@@ -654,13 +670,27 @@ public sealed class ItemChanges(
             });
         }
 
+        foreach (var registry in registries)
+        {
+            var after = WholeFiles.BytesOf(registry.After);
+            var digest = FileContentHash.Of(after);
+
+            sides.Add(new CodeFileSides(
+                registry.Path,
+                HeldAt(contents, context.Layout.MainCheckoutRoot, registry.Path, registry.Before, keep),
+                new CodeFileSide.Copied(digest, token => contents.WrittenAsync(digest, after, keep, token))));
+        }
+
         var request = FlowGraphSyncs.RequestOf(context, place, $"{instance}:changes", new CodebaseGraphWorktree(agent, worktree));
 
         return await graph.CompareAsync(request, sides, reach, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Adds what <paramref name="file"/> tells of <paramref name="path"/>: each declaration that changed, and what of the file changed that is none's.</summary>
-    private static void Tell(CodeComparedFile file, AgentOwnPath path, List<FlowOwnDeclaration> declarations, List<FlowOwnFile> files)
+    /// <summary>
+    /// Adds what <paramref name="file"/> tells of <paramref name="path"/>: each declaration that changed, and what of the file
+    /// changed that is none's - of a registry its rows change (<paramref name="path"/> null) as of any file.
+    /// </summary>
+    private static void Tell(CodeComparedFile file, AgentOwnPath? path, List<FlowOwnDeclaration> declarations, List<FlowOwnFile> files)
     {
         // A name declared more than once in one file is one declaration of the graph's, and one here.
         declarations.AddRange(file.Nodes.DistinctBy(node => node.Id, StringComparer.Ordinal)

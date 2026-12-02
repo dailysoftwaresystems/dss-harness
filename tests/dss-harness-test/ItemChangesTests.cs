@@ -2092,7 +2092,8 @@ public sealed class ItemChangesTests
     /// <summary>
     /// A file no declaration tells is told by its path, with why: one that declares nothing, one that is not text, one
     /// added or removed whole, one changed outside every declaration - and the anchor registry the rows the agent filed
-    /// change, which its fold writes and no one edits. Each is the same unfolded and folded.
+    /// change, which its fold writes and no one edits, and whose section the rows go in is told changed, as any file's
+    /// declarations are. Each is the same unfolded and folded.
     /// </summary>
     [Fact]
     public async Task AFileNoDeclarationTells_IsToldByItsPath_WithWhy()
@@ -2117,13 +2118,49 @@ public sealed class ItemChangesTests
         async Task<IEnumerable<(string, string, string, string)>> FilesAsync()
             => (await items.ChangesAsync(ItemSteps.One)).Files.Select(file => (file.Path, file.Change, file.Kind, file.Why)).OrderBy(file => file.Path, StringComparer.Ordinal);
 
+        async Task<IEnumerable<(string, string, string, string?)>> DeclaredAsync()
+            => (await items.ChangesAsync(ItemSteps.One)).Declarations.Select(node => (node.Path, node.Kind, node.Change, node.Fold));
+
         Assert.Equal(files, await FilesAsync());
+        Assert.Equal([(AnchorSettings.DefaultPendingAnchorsPath, CodeNodeKinds.Section, CodeChanges.Changed, (string?)null)], await DeclaredAsync());
 
         await items.FoldAsync($"{ItemSteps.One}.fold", "a1", new FlowAllow([], new FlowList([Row], null), [], null, []));
 
         Assert.Equal(files, await FilesAsync());
-        Assert.Empty((await items.ChangesAsync(ItemSteps.One)).Declarations);
+        Assert.Equal([(AnchorSettings.DefaultPendingAnchorsPath, CodeNodeKinds.Section, CodeChanges.Changed, (string?)"f1")], await DeclaredAsync());
         Assert.All((await items.ChangesAsync(ItemSteps.One)).Files, file => Assert.Equal((true, "f1"), (file.OwnerKnown, file.Fold)));
+    }
+
+    /// <summary>
+    /// The registry an item's rows change is a change its fold brings into the tree, compared as any file is: the section
+    /// the rows go in is told changed, and what the change changed was before it is kept with the fold's, so the graph
+    /// follows it past the fold - never a change nothing says the before of. Red where a fold leaves its rows out of the
+    /// compare.
+    /// </summary>
+    [Fact]
+    public async Task TheRegistryAnItemsRowsChange_IsComparedAsAnyFile_AndKeptAmongWhatWasBefore()
+    {
+        const string Registry = AnchorSettings.DefaultPendingAnchorsPath;
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
+        _ = await items.AgentAsync(ItemSteps.One, "a1");
+        FileRow(kit, "a1");
+
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1", new FlowAllow([], new FlowList([Row], null), [], null, []));
+
+        var folded = await items.ChangesAsync(ItemSteps.One);
+        var section = Assert.Single(folded.Declarations);
+        var kept = Assert.Single(folded.Before);
+        List<GraphAffecting> changes = [new GraphAffecting(Registry), new GraphAffecting(Registry) { Id = section.Id }];
+
+        Assert.Equal((Registry, CodeNodeKinds.Section, CodeChanges.Changed, "f1"), (section.Path, section.Kind, section.Change, section.Fold));
+        Assert.Equal(("f1", (string?)null), (kept.Fold, kept.Unheld));
+        Assert.NotNull(kept.Before);
+        Assert.Equal(changes, kept.Before.Changes.Select(was => was.Change));
+
+        var view = new CodebaseGraphQueries((await kit.Harness.CodebaseGraph.CheckAsync(BaseSync(kit), [], Token)).Read);
+        Assert.DoesNotContain(CodebaseAffected.Of(view, changes, [kept.Before]).Doubts, doubt => doubt.Kind == GraphAffectedDoubts.Unheld);
     }
 
     /// <summary>

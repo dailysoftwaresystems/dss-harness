@@ -5437,7 +5437,10 @@ whole, lines outside every declaration or in one that only moved - `CodeUntoldLi
 line, `CodeHeldLines` -, a file that declares nothing,
 is no text or no graph lists, or its layout alone; `FlowOwnFile` adds whether it can be run and the registry the
 agent's rows change), and which of it is not proved to stand apart from what the main tree made of the file, and so may
-be either's. What its changes changed was before them (`CodebaseAffected.Before`, a `GraphBefore`: what reached
+be either's. A registry the agent's rows change is a change the fold brings into the tree as any file is, and is
+compared alike, whatever way it came: the main tree's file as the rows were weighed against that file with them
+applied (`OwnContents.WrittenAsync` gives the bytes the rows leave as a file), so the section they go in is told and
+the registry is among the changes below. What its changes changed was before them (`CodebaseAffected.Before`, a `GraphBefore`: what reached
 anything they took out of the agent's tree - its callers, what it overrode and so what answers in its place - and all
 else no later view says) is told of all of them together, the changes in the graph's words: every file a graph lists
 that was compared, so a change no side's bytes tell is named too, and every declaration it tells - none of a file that

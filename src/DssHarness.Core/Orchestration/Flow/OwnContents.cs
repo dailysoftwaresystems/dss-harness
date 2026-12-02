@@ -119,6 +119,35 @@ internal sealed class OwnContents(
     }
 
     /// <summary>
+    /// A file that holds <paramref name="contents"/>, bytes no file holds - a registry as rows leave it - under
+    /// <paramref name="digest"/>, theirs: the content the run keeps, kept now where <paramref name="keep"/> asks for it, and
+    /// otherwise one that is gone with this, as <see cref="CopyAsync"/> gives a file of a tree. Or why there is none, to
+    /// follow the side it is.
+    /// </summary>
+    /// <param name="digest">The SHA-256 of <paramref name="contents"/>.</param>
+    /// <param name="contents">The bytes.</param>
+    /// <param name="keep">Whether the run is to keep them.</param>
+    /// <param name="cancellationToken">Stops the writing.</param>
+    public async Task<(string? File, string? Why)> WrittenAsync(string digest, byte[] contents, bool keep, CancellationToken cancellationToken)
+    {
+        if (keep && !(_found.TryGetValue(digest, out var kept) && kept.File is not null))
+        {
+            _ = await KeepBytesAsync(contents, executable: false, link: false, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_found.TryGetValue(digest, out var found) && found.File is not null)
+        {
+            return found;
+        }
+
+        var scratch = _scratch ??= new ScratchDirectory(fileSystem, "changes", warn);
+        var copies = new KeptContents(fileSystem, permissions, name => Path.Combine(scratch.Path, name));
+        var (_, why) = await copies.KeepAsync(contents, cancellationToken).ConfigureAwait(false);
+
+        return why is null ? (Path.Combine(scratch.Path, digest), null) : (null, $"it could not be written as it was weighed: {why}");
+    }
+
+    /// <summary>
     /// Keeps both sides of each of <paramref name="own"/> and answers them, in its order, each with whether some of what lies
     /// between them may be another's (<see cref="MayBeOthers"/>): none of a path whose sides are not given
     /// (<see cref="AgentOwnPath.Unread"/>) or hold the same, nor of one whose sides could not both be kept, which is added
