@@ -145,6 +145,13 @@ public sealed class FlowInstance(string id, WorkflowStep step, string path)
     /// <summary>The declaration's path among the flow.</summary>
     public string Path { get; } = path;
 
+    /// <summary>
+    /// The name its scope holds it under, as its id spells it: its declaration's, or - for the alternative of the
+    /// work-item group that carries a work item - the add step's, in whose place it runs, with that step's dependencies,
+    /// handlers and visits. The name every lookup of a member by name reads (<see cref="FlowCoordinator"/>).
+    /// </summary>
+    internal string HeldAs { get; init; } = step.Name;
+
     /// <summary>How this instance stands.</summary>
     public FlowInstanceState State { get; internal set; } = FlowInstanceState.NotStarted;
 
@@ -3797,6 +3804,16 @@ public sealed class FlowCoordinator
         /// <param name="carrier">The alternative that carries the instance (<see cref="Carrier"/>).</param>
         public IReadOnlyList<WorkflowStep> Drawn(WorkflowStep carrier)
             => [carrier, .. All.Where(step => !ReferenceEquals(step, carrier) && !ReferenceEquals(step, Add)).Distinct(ReferenceEqualityComparer.Instance).Cast<WorkflowStep>()];
+
+        /// <summary>
+        /// The name the place holds <paramref name="step"/>, one of the steps it draws, by where <paramref name="carrier"/>
+        /// carries its instance: the add step's for the carrier, its own for every other - the name its instance is a
+        /// member under (<see cref="FlowInstance.HeldAs"/>), and by which the place says it drawn.
+        /// </summary>
+        /// <param name="step">A step the place draws (<see cref="Drawn"/>).</param>
+        /// <param name="carrier">The alternative that carries the instance (<see cref="Carrier"/>).</param>
+        public string HeldName(WorkflowStep step, WorkflowStep carrier)
+            => ReferenceEquals(step, carrier) ? Add.Name : step.Name;
     }
 
     /// <summary>
@@ -4545,7 +4562,7 @@ public sealed class FlowCoordinator
 
         if (set.Kind == "pause"
             && _instances.GetValueOrDefault(set.Instance) is { DeclaredScope: { } scope } paused
-            && ReferenceEquals(scope.Members.GetValueOrDefault(paused.Step.Name), paused))
+            && ReferenceEquals(scope.Members.GetValueOrDefault(paused.HeldAs), paused))
         {
             // No visit of the pause step was made since the one that asked: the change's own visit is made now.
             RevisitPause(paused, update.ToAnswer!, update.Text);
@@ -4587,11 +4604,11 @@ public sealed class FlowCoordinator
             ? _questions.First(asked => asked.Id == last.Id)
             : null;
 
-    /// <summary>Visits a pause step again, done at once with its changed answer: the visit's output is the answer as the new one reads, so every step that reads the pause from then on reads the new answer.</summary>
+    /// <summary>Visits a pause step again, done at once with its changed answer: the visit's output is the answer as the new one reads, so every step that reads the pause from then on reads the new answer. A pause that carries a work item is visited again under the add step's name, as it was held (<see cref="FlowInstance.HeldAs"/>).</summary>
     private void RevisitPause(FlowInstance paused, string answer, string? text)
     {
         var scope = paused.DeclaredScope ?? _top;
-        var visit = Create(scope, paused.Step, FlowInstanceState.Running, made: visit =>
+        var visit = Create(scope, paused.Step, FlowInstanceState.Running, memberName: paused.HeldAs, made: visit =>
         {
             visit.Output = new JsonObject { ["answer"] = answer, ["text"] = text ?? string.Empty };
             visit.WorksIn = paused.WorksIn;
@@ -5116,8 +5133,7 @@ public sealed class FlowCoordinator
                 }
                 else if (!holds)
                 {
-                    instance.SkippedBecause = "its when read false";
-                    ForgetUnitsOf(instance);
+                    SkippedByItsWhen(instance);
                     End(instance, FlowInstanceState.Skipped, null, null);
                 }
             }
@@ -5141,7 +5157,7 @@ public sealed class FlowCoordinator
             return;
         }
 
-        if (instance.DeclaredScope is { } scope && ReferenceEquals(scope.Members.GetValueOrDefault(instance.Step.Name), instance))
+        if (instance.DeclaredScope is { } scope && NameHeldBy(instance) is { } name)
         {
             if (instance.Step.On is not null && instance.RaisedBy is not null)
             {
@@ -5155,10 +5171,13 @@ public sealed class FlowCoordinator
             // one owner of drawing it - its dependencies, its when, what holds it back - so the new visit is drawn later,
             // and the visit that failed says its retry in the write that settles its failure (Retried): a crash before the
             // draw leaves it its scope's newest still, and the resume draws its new visit (Replay).
+            // A group that carries a work item is held under the add step's name and marks its own drawn too (Create): the
+            // place is drawn again, its carrier a new visit under that name.
             instance.Retried = true;
-            _ = scope.Members.Remove(instance.Step.Name);
+            _ = scope.Members.Remove(name);
+            _ = scope.Instantiated.Remove(name);
             _ = scope.Instantiated.Remove(instance.Step.Name);
-            scope.OpenedAgain[instance.Step.Name] = instance.Id;
+            scope.OpenedAgain[name] = instance.Id;
         }
     }
 
@@ -6796,14 +6815,15 @@ public sealed class FlowCoordinator
     {
         var scope = notRun.DeclaredScope!;
 
-        // Who handles a step's ending, by the step's name: one look over the scope's declarations, never one a link.
+        // Who handles a step's ending, by the name its scope holds it under - read by the walk as HandlersOf reads it: one
+        // look over the scope's declarations, never one a link.
         var handlers = DeclarationsOf(scope)
             .Where(declaration => declaration.On is not null)
             .ToLookup(declaration => declaration.On!.Step, StringComparer.Ordinal);
 
         // Each place-holder's handlers are read before it is taken out of its scope, as the walk reaches it.
         IEnumerable<FlowInstance> FollowersOf(FlowInstance source)
-            => [.. handlers[source.Step.Name]
+            => [.. handlers[source.HeldAs]
                 .Select(declaration => scope.Members.GetValueOrDefault(declaration.Name))
                 .Where(follower => follower is { State: FlowInstanceState.NotRun, RaisedBy: null, RaisedByRecord: null })
                 .Select(follower => follower!)];
@@ -6812,7 +6832,7 @@ public sealed class FlowCoordinator
         {
             // The step that carries a work item is held under the add step's name and marks its own drawn too (Create):
             // both are taken out, so the place is drawn again as it was first.
-            var name = NameHeldBy(drawn) ?? drawn.Step.Name;
+            var name = drawn.HeldAs;
             _ = scope.Members.Remove(name);
             _ = scope.Instantiated.Remove(name);
             _ = scope.Instantiated.Remove(drawn.Step.Name);
@@ -7014,48 +7034,55 @@ public sealed class FlowCoordinator
                 {
                     // The units it keeps are taken out before the skip is recorded, as a retry's are before its end: a crash
                     // between the two then leaves no entry a step that never runs again would hold for ever.
-                    var skipped = Create(scope, declaration, FlowInstanceState.Skipped, made: skipped =>
-                    {
-                        skipped.SkippedBecause = "its when read false";
-                        ForgetUnitsOf(skipped);
-                    });
+                    var skipped = Create(scope, declaration, FlowInstanceState.Skipped, made: SkippedByItsWhen);
                     HandlersFollow(skipped, FlowInstanceState.Skipped);
                     changed = true;
                     continue;
                 }
             }
 
-            if (declaration.IsGroup)
-            {
-                OpenGroup(scope, declaration);
-                changed = true;
-                continue;
-            }
-
-            if (declaration.Type == "push" && declaration.Checkpoint == true && _definition.PushCheckpoints != true)
-            {
-                var off = Create(scope, declaration, FlowInstanceState.Skipped, made: off => off.SkippedBecause = "checkpoint pushes are off (pushCheckpoints)");
-                HandlersFollow(off, FlowInstanceState.Skipped);
-                changed = true;
-                continue;
-            }
-
-            if (declaration.Type == "create-agent" && LiveAgentOf(scope, declaration) is { } live)
-            {
-                // A create-agent step visited again in the same scope, while the agent it made is live, is Done at once
-                // with that agent and makes nothing: the agent's slot passes to the new visit.
-                var made = Create(scope, declaration, FlowInstanceState.NotStarted, made: made => (made.Made, made.MadeModel) = (live.Made, live.MadeModel));
-                _ = _agentsOpen.Remove(live.Id);
-                End(made, FlowInstanceState.Done, HarnessExit.Success, null);
-                changed = true;
-                continue;
-            }
-
-            Create(scope, declaration, FlowInstanceState.NotStarted);
+            _ = DrawToRun(scope, declaration);
             changed = true;
         }
 
         return changed;
+    }
+
+    /// <summary>
+    /// Draws <paramref name="declaration"/> in <paramref name="scope"/> to run, its dependencies freed and its <c>when</c>
+    /// read: a group opened, a checkpoint push skipped where checkpoint pushes are off, a create-agent step visited again
+    /// while the agent it made is live done at once with that agent, and every other step drawn to start. The one owner of
+    /// how a step the schedule frees is drawn - a step of its own name, and the alternative that carries a work item in the
+    /// add step's place under that step's name (<see cref="DrawWorkItemPlace"/>). What it drew.
+    /// </summary>
+    /// <param name="scope">The scope it is declared in.</param>
+    /// <param name="declaration">The declaration drawn.</param>
+    /// <param name="memberName">The name it is a member under, where it runs in another step's place; null for its own.</param>
+    private FlowInstance DrawToRun(Scope scope, WorkflowStep declaration, string? memberName = null)
+    {
+        if (declaration.IsGroup)
+        {
+            return OpenGroup(scope, declaration, memberName);
+        }
+
+        if (declaration.Type == "push" && declaration.Checkpoint == true && _definition.PushCheckpoints != true)
+        {
+            var off = Create(scope, declaration, FlowInstanceState.Skipped, made: off => off.SkippedBecause = "checkpoint pushes are off (pushCheckpoints)", memberName: memberName);
+            HandlersFollow(off, FlowInstanceState.Skipped);
+            return off;
+        }
+
+        if (declaration.Type == "create-agent" && LiveAgentOf(scope, memberName ?? declaration.Name) is { } live)
+        {
+            // A create-agent step visited again in the same scope, while the agent it made is live, is Done at once
+            // with that agent and makes nothing: the agent's slot passes to the new visit.
+            var made = Create(scope, declaration, FlowInstanceState.NotStarted, made: made => (made.Made, made.MadeModel) = (live.Made, live.MadeModel), memberName: memberName);
+            _ = _agentsOpen.Remove(live.Id);
+            End(made, FlowInstanceState.Done, HarnessExit.Success, null);
+            return made;
+        }
+
+        return Create(scope, declaration, FlowInstanceState.NotStarted, memberName: memberName);
     }
 
     /// <summary>
@@ -7075,7 +7102,6 @@ public sealed class FlowCoordinator
         }
 
         var carrier = three.Carrier(KindOf(scope));
-        var place = three.Drawn(carrier);
 
         if (_stopping && !IsAlways(three.Add, scope))
         {
@@ -7131,7 +7157,7 @@ public sealed class FlowCoordinator
 
             if (!holds)
             {
-                foreach (var skipped in DrawPlace(scope, three, FlowInstanceState.Skipped, skipped => skipped.SkippedBecause = "its when read false"))
+                foreach (var skipped in DrawPlace(scope, three, FlowInstanceState.Skipped, SkippedByItsWhen))
                 {
                     HandlersFollow(skipped, FlowInstanceState.Skipped);
                 }
@@ -7144,22 +7170,29 @@ public sealed class FlowCoordinator
         // reckoning, whatever declaration carries it - and every alternative beside it but the add step is Skipped under
         // its own name, saying why. The add step itself, where another carries the instance, is said by the one that runs
         // in its place, and no record of its own is made: the carrier marks both names drawn (Create), so the place is
-        // drawn once.
-        var drawn = DrawInPlace(scope, three, carrier, FlowInstanceState.NotStarted);
-        MarkCarriedBy(scope, drawn);
+        // drawn once a visit (PlaceToDraw): a retry or a redirect that sends the run back to the carrier draws the place
+        // again, a new visit of it whole. The carrier is drawn as any step the schedule frees (DrawToRun) - a group
+        // opened, a create-agent step visited again while its agent is live done with it.
+        var drawn = PlaceToDraw(scope, three, carrier).ToList();
 
-        foreach (var other in place.Where(step => !ReferenceEquals(step, carrier)))
+        foreach (var step in drawn)
         {
+            if (ReferenceEquals(step, carrier))
+            {
+                MarkCarriedBy(scope, DrawToRun(scope, carrier, three.HeldName(carrier, carrier)));
+                continue;
+            }
+
             var skipped = DrawInPlace(
                 scope,
                 three,
-                other,
+                step,
                 FlowInstanceState.Skipped,
                 skipped => skipped.SkippedBecause = $"not this work item's: it is '{KindOf(scope)}', and '{carrier.Name}' carries it");
             HandlersFollow(skipped, FlowInstanceState.Skipped);
         }
 
-        return true;
+        return drawn.Count > 0;
     }
 
     /// <summary>
@@ -7172,25 +7205,11 @@ public sealed class FlowCoordinator
             : instance.Step;
 
     /// <summary>
-    /// The name <paramref name="instance"/>'s scope holds it under as that name's newest visit: its declaration's, or -
-    /// for the alternative that carries a work item - the add step's, in whose place it runs; null where the scope
-    /// holds another visit there, or none.
+    /// The name <paramref name="instance"/>'s scope holds it under (<see cref="FlowInstance.HeldAs"/>), where it is that
+    /// name's newest visit; null where the scope holds another visit there, or none - a step something else sent back.
     /// </summary>
-    private string? NameHeldBy(FlowInstance instance)
-    {
-        if (instance.DeclaredScope is not { } scope)
-        {
-            return null;
-        }
-
-        if (ReferenceEquals(scope.Members.GetValueOrDefault(instance.Step.Name), instance))
-        {
-            return instance.Step.Name;
-        }
-
-        var wired = WiredBy(instance);
-        return !ReferenceEquals(wired, instance.Step) && ReferenceEquals(scope.Members.GetValueOrDefault(wired.Name), instance) ? wired.Name : null;
-    }
+    private static string? NameHeldBy(FlowInstance instance)
+        => instance.DeclaredScope is { } scope && ReferenceEquals(scope.Members.GetValueOrDefault(instance.HeldAs), instance) ? instance.HeldAs : null;
 
     /// <summary>
     /// Creates <paramref name="of"/>, one of the steps <paramref name="scope"/>'s work-item place draws
@@ -7203,39 +7222,37 @@ public sealed class FlowCoordinator
     /// <param name="state">How it begins.</param>
     /// <param name="made">What it is made with beyond its declaration, set before its first record.</param>
     private FlowInstance DrawInPlace(Scope scope, WorkItemSteps three, WorkflowStep of, FlowInstanceState state, Action<FlowInstance>? made = null)
-        => Create(
-            scope,
-            of,
-            state,
-            memberName: ReferenceEquals(of, three.Carrier(KindOf(scope))) && !ReferenceEquals(of, three.Add) ? three.Add.Name : null,
-            made: made);
+        => Create(scope, of, state, memberName: three.HeldName(of, three.Carrier(KindOf(scope))), made: made);
 
     /// <summary>
-    /// Draws <paramref name="scope"/>'s work-item place as <paramref name="state"/>: each step it draws
-    /// (<see cref="WorkItemSteps.Drawn"/>) not drawn yet, under the name the place holds it by, made with
-    /// <paramref name="made"/> before its first record - so a place drawn on any path is the same steps under the same
-    /// names, the add step with no record of its own where another carries the instance, and is drawn once whichever of
-    /// its steps a sweep comes to first. What it drew, in order.
+    /// The steps <paramref name="scope"/>'s work-item place draws now, where <paramref name="carrier"/> carries its
+    /// instance (<see cref="WorkItemSteps.Drawn"/>): every one, as a new visit of the place, where the carrier is not
+    /// drawn - by the add step's name, which a retry, a redirect or a stop's redraw that sends the run back to it takes
+    /// out, where its own may stand (<see cref="FlowInstance.HeldAs"/>) - and otherwise each beside it not drawn yet. The
+    /// one owner of what a drawing of the place draws, on every path: a place is drawn whole, once a visit, whichever of
+    /// its steps a sweep comes to first.
+    /// </summary>
+    private static IEnumerable<WorkflowStep> PlaceToDraw(Scope scope, WorkItemSteps three, WorkflowStep carrier)
+    {
+        var place = three.Drawn(carrier);
+
+        return scope.Instantiated.Contains(three.HeldName(carrier, carrier))
+            ? place.Skip(1).Where(step => !scope.Instantiated.Contains(step.Name))
+            : place;
+    }
+
+    /// <summary>
+    /// Draws <paramref name="scope"/>'s work-item place as <paramref name="state"/>: the steps it draws now
+    /// (<see cref="PlaceToDraw"/>), each under the name the place holds it by, made with <paramref name="made"/> before
+    /// its first record - so a place drawn on any path is the same steps under the same names, the add step with no
+    /// record of its own where another carries the instance. What it drew, in order.
     /// </summary>
     /// <param name="scope">An item scope of the work-item group.</param>
     /// <param name="three">The three alternatives it holds.</param>
     /// <param name="state">How each step drawn begins.</param>
     /// <param name="made">What each is made with beyond its declaration, set before its first record.</param>
     private List<FlowInstance> DrawPlace(Scope scope, WorkItemSteps three, FlowInstanceState state, Action<FlowInstance>? made = null)
-    {
-        var drawn = new List<FlowInstance>();
-
-        // The carrier marks the add step's name and its own drawn (Create): either says it is.
-        foreach (var step in three.Drawn(three.Carrier(KindOf(scope))))
-        {
-            if (!scope.Instantiated.Contains(step.Name))
-            {
-                drawn.Add(DrawInPlace(scope, three, step, state, made));
-            }
-        }
-
-        return drawn;
-    }
+        => [.. PlaceToDraw(scope, three, three.Carrier(KindOf(scope))).ToList().Select(step => DrawInPlace(scope, three, step, state, made))];
 
     /// <summary>
     /// Draws <paramref name="declaration"/>, which <paramref name="scope"/> has not drawn, as <paramref name="state"/>, ended
@@ -7314,24 +7331,30 @@ public sealed class FlowCoordinator
         => _redirects.Any(redirect => redirect.Frozen.TryGetValue(scope.Id, out var held) && (held is null || held.Contains(name)));
 
     /// <summary>
-    /// The visit of a create-agent declaration in <paramref name="scope"/> whose agent is live still, where one is -
-    /// and, where the scope visits one again that a piece of a plan update ended, that scope's, for the agent a
-    /// <c>create-agent</c> step of the old instance made, and that is live, is taken into the new visit.
+    /// The visit of a create-agent step held in <paramref name="scope"/> under <paramref name="name"/> whose agent is live
+    /// still, where one is - and, where the scope visits one again that a piece of a plan update ended, that scope's, for
+    /// the agent a <c>create-agent</c> step of the old instance made, and that is live, is taken into the new visit. A
+    /// step is found by the name its scope holds it under (<see cref="FlowInstance.HeldAs"/>): the work-item place's
+    /// agent by the add step's, whichever alternative made it.
     /// </summary>
-    private FlowInstance? LiveAgentOf(Scope scope, WorkflowStep declaration)
-        => LiveAgentIn(scope, declaration) ?? (scope.AgainOf is { } again ? LiveAgentIn(again, declaration) : null);
+    private FlowInstance? LiveAgentOf(Scope scope, string name)
+        => LiveAgentIn(scope, name) ?? (scope.AgainOf is { } again ? LiveAgentIn(again, name) : null);
 
-    /// <summary>The visit of a create-agent declaration in <paramref name="scope"/> whose agent is live still, where one is.</summary>
-    private FlowInstance? LiveAgentIn(Scope scope, WorkflowStep declaration)
+    /// <summary>The visit of a create-agent step held in <paramref name="scope"/> under <paramref name="name"/> whose agent is live still, where one is.</summary>
+    private FlowInstance? LiveAgentIn(Scope scope, string name)
         => _created.LastOrDefault(visit => ReferenceEquals(visit.DeclaredScope, scope)
-            && visit.Step.Name == declaration.Name
+            && visit.HeldAs == name
             && visit.Made is not null
             && _agentsOpen.ContainsKey(visit.Id));
 
-    /// <summary>Opens a group its dependencies freed: a block runs its members at once, a forEach expands to an item scope for each work item, a repeat makes its first iteration.</summary>
-    private void OpenGroup(Scope scope, WorkflowStep declaration)
+    /// <summary>
+    /// Opens a group its dependencies freed: a block runs its members at once, a forEach expands to an item scope for
+    /// each work item, a repeat makes its first iteration. A group that carries a work item in the add step's place is
+    /// opened under that step's name, <paramref name="memberName"/>. The group's instance.
+    /// </summary>
+    private FlowInstance OpenGroup(Scope scope, WorkflowStep declaration, string? memberName = null)
     {
-        var instance = Create(scope, declaration, FlowInstanceState.Running);
+        var instance = Create(scope, declaration, FlowInstanceState.Running, memberName: memberName);
 
         if (declaration.ForEach is { } items)
         {
@@ -7340,7 +7363,7 @@ public sealed class FlowCoordinator
             if (problem is not null)
             {
                 FailGroup(instance, HarnessExit.ConfigInvalid, Unreadable("forEach", instance.Id, problem), instance.Path);
-                return;
+                return instance;
             }
 
             if (WorkItemGroupOf(instance) && _updates.Updates.Any(update => update.StandingIteration == instance.Id))
@@ -7370,7 +7393,7 @@ public sealed class FlowCoordinator
             if (InstanceBoundOf(instance.Id, scope, declaration, list.Count) is { } bound)
             {
                 FailGroup(instance, HarnessExit.Refused, bound, instance.Path);
-                return;
+                return instance;
             }
 
             // A use inside a forEach fills its inputs per item, for its with values read the item of their own - every
@@ -7384,7 +7407,7 @@ public sealed class FlowCoordinator
 
                 if (!FillUse(item, declaration, instance))
                 {
-                    return;
+                    return instance;
                 }
 
                 opened.Add(item);
@@ -7442,7 +7465,7 @@ public sealed class FlowCoordinator
                 End(instance, FlowInstanceState.Done, null, null);
             }
 
-            return;
+            return instance;
         }
 
         if (declaration.Repeat is { } repeat)
@@ -7450,7 +7473,7 @@ public sealed class FlowCoordinator
             // One of two bounds says how far the loop goes: maxIterations, or rounds with blocking past them. The
             // validator refuses a repeat with neither, and one that says both.
             _ = NextIteration(scope, declaration, instance);
-            return;
+            return instance;
         }
 
         instance.OwnScope = NewScope(instance.Id, PathOf(scope, declaration), scope, declaration, FlowValue.Missing, null, null, null);
@@ -7459,6 +7482,7 @@ public sealed class FlowCoordinator
         // A workflow used as a step runs on what the use fills its inputs with: the values are read in the scope its
         // members run in, and a use inside a forEach reads the item of its own.
         _ = FillUse(instance.OwnScope, declaration, instance);
+        return instance;
     }
 
     /// <summary>
@@ -10578,12 +10602,12 @@ public sealed class FlowCoordinator
             || RerunDecided(fixedLast, reporter)
             || EndedForAnUpdateAround(reporter)
             || reporter.LeftBy is not null
-            || _redirects.Any(redirect => redirect.Set.Any(entry => ReferenceEquals(entry.Scope, reporter.DeclaredScope) && entry.Declaration.Name == reporter.Step.Name)))
+            || _redirects.Any(redirect => redirect.Set.Any(entry => ReferenceEquals(entry.Scope, reporter.DeclaredScope) && entry.Declaration.Name == reporter.HeldAs)))
         {
             return;
         }
 
-        if (reporter.DeclaredScope is { } scope && ResolveStep(scope, reporter.Step.Name) is { } declaration)
+        if (reporter.DeclaredScope is { } scope && ResolveStep(scope, reporter.HeldAs) is { } declaration)
         {
             DecideRedirectOf(fixedLast, scope, declaration, sentBack: reporter);
         }
@@ -11568,6 +11592,15 @@ public sealed class FlowCoordinator
         return _routes.TryGetValue(path, out var routes) ? routes : null;
     }
 
+    /// <summary>
+    /// The handlers of <paramref name="source"/>'s ending, declared in <paramref name="scope"/>, in its order: each whose
+    /// <c>on</c> names the step by the name its scope holds it under (<see cref="FlowInstance.HeldAs"/>) - so the
+    /// alternative that carries a work item in the add step's place raises, owes and leaves the add step's handlers. The
+    /// one owner every reading of an ending's handlers goes through.
+    /// </summary>
+    private IEnumerable<WorkflowStep> HandlersOf(FlowInstance source, Scope scope)
+        => DeclarationsOf(scope).Where(declaration => declaration.On?.Step == source.HeldAs);
+
     /// <summary>Writes what an ending owes its handlers, without raising anything: a pause finds it owed, and the resume makes it. Answers whether it owes any.</summary>
     private bool OweHandlers(FlowInstance instance)
     {
@@ -11576,7 +11609,7 @@ public sealed class FlowCoordinator
             return false;
         }
 
-        var handlers = DeclarationsOf(scope).Where(declaration => declaration.On?.Step == instance.Step.Name).ToList();
+        var handlers = HandlersOf(instance, scope).ToList();
 
         if (handlers.Count == 0)
         {
@@ -11871,7 +11904,7 @@ public sealed class FlowCoordinator
 
         var failed = instance.State == FlowInstanceState.Failed;
         var outcome = failed ? "failure" : "success";
-        var handlers = DeclarationsOf(scope).Where(declaration => declaration.On?.Step == instance.Step.Name).ToList();
+        var handlers = HandlersOf(instance, scope).ToList();
 
         if (handlers.Count == 0)
         {
@@ -12083,8 +12116,8 @@ public sealed class FlowCoordinator
     /// </summary>
     private PendingEnding EndingOf(FlowInstance source, Scope scope)
     {
-        var handlers = DeclarationsOf(scope)
-            .Where(declaration => declaration.On?.Step == source.Step.Name && source._handlers.Any(held => held.Handler == declaration.Name && held.State == "raised"))
+        var handlers = HandlersOf(source, scope)
+            .Where(declaration => source._handlers.Any(held => held.Handler == declaration.Name && held.State == "raised"))
             .Select(declaration => RaisedFor(source, declaration.Name, scope)
                 ?? throw new InvalidOperationException($"'{source.Id}' holds '{declaration.Name}' raised for its ending, and no visit of it raised for that ending is in the run"))
             .ToList();
@@ -12216,7 +12249,7 @@ public sealed class FlowCoordinator
             return;
         }
 
-        foreach (var handler in DeclarationsOf(scope).Where(declaration => declaration.On?.Step == source.Step.Name))
+        foreach (var handler in HandlersOf(source, scope))
         {
             if (scope.Members.ContainsKey(handler.Name))
             {
@@ -14061,8 +14094,8 @@ public sealed class FlowCoordinator
         }
 
         return ScopeLive(scope)
-            && ReferenceEquals(scope.Members.GetValueOrDefault(rerun.Step.Name), rerun)
-            && ResolveStep(scope, rerun.Step.Name) is { } declaration
+            && NameHeldBy(rerun) is not null
+            && ResolveStep(scope, rerun.HeldAs) is { } declaration
                 ? (scope, declaration, false)
                 : null;
     }
@@ -14906,6 +14939,7 @@ public sealed class FlowCoordinator
             declaration,
             PathOf(scope, declaration))
         {
+            HeldAs = member ? name : declaration.Name,
             State = state,
             Visit = visit,
 
@@ -16499,6 +16533,19 @@ public sealed class FlowCoordinator
         {
             ForgetUnits(key);
         }
+    }
+
+    /// <summary>
+    /// Says <paramref name="skipped"/> skipped by a <c>when</c> read false, and takes out the units it keeps
+    /// (<see cref="ForgetUnitsOf"/>) before the skip is recorded, so a crash between the two leaves no entry a step that
+    /// never runs again would hold for ever. The one owner of what a <c>when</c> read false does to a step, wherever it is
+    /// read: as the schedule draws the step, as a retry admits it again, and as a work-item place is drawn, each of its
+    /// steps skipped by the add step's <c>when</c> (<see cref="DrawWorkItemPlace"/>).
+    /// </summary>
+    private void SkippedByItsWhen(FlowInstance skipped)
+    {
+        skipped.SkippedBecause = "its when read false";
+        ForgetUnitsOf(skipped);
     }
 
     /// <summary>Writes the run's record of affected tests as it stands, whole, where the run keeps records; nothing while a resume replays what was.</summary>
