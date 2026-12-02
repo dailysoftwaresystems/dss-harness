@@ -334,17 +334,23 @@ public sealed class FlowItemsTests
 
     /// <summary>
     /// A handler's and a recovery's group raised anew is new work: its items are their own, though of the same value. One
-    /// raised again for the ending it was raised for - a retry of it - carries on the items of the visit that failed.
+    /// raised again for the ending it was raised for - a retry of it - carries on the items of the visit that failed, also
+    /// where a session ends between the failure and the retry, and the next resumes the run from its records.
     /// </summary>
+    /// <param name="raised">Whether an ending's handler raises it, or the recovery is taken.</param>
+    /// <param name="resumed">Whether the run is stopped by the failure and the retry made by a session that resumes it.</param>
     [Theory]
-    [InlineData("handler")]
-    [InlineData("recovery")]
-    public async Task ItemsOfARaiseMadeAgain_CarryOnThoseOfTheOneThatFailed_AndThoseOfANewOneDoNot(string raised)
+    [InlineData("handler", false)]
+    [InlineData("recovery", false)]
+    [InlineData("handler", true)]
+    [InlineData("recovery", true)]
+    public async Task ItemsOfARaiseMadeAgain_CarryOnThoseOfTheOneThatFailed_AndThoseOfANewOneDoNot(string raised, bool resumed)
     {
         using var temp = new TempDirectory();
         var group = raised == "handler" ? "fix" : "recover";
+        var policy = resumed ? "stop" : "pause";
         var definition = Parse(raised == "handler"
-            ? """
+            ? $$"""
                 name: flow
                 steps:
                   - name: plan
@@ -356,7 +362,7 @@ public sealed class FlowItemsTests
                     on: {step: build, outcome: failure}
                     then: build
                     maxVisits: 9
-                    onFailure: pause
+                    onFailure: {{policy}}
                     steps:
                       - name: remedies
                         forEach: plan.items
@@ -367,11 +373,11 @@ public sealed class FlowItemsTests
                         type: build
                         dependsOn: [remedies]
                 """
-            : """
+            : $$"""
                 name: flow
                 recover:
                   onSuccess: failed-step
-                  onFailure: pause
+                  onFailure: {{policy}}
                   maxVisits: 9
                   steps:
                     - name: remedies
@@ -397,17 +403,32 @@ public sealed class FlowItemsTests
             .On("build", _ => Task.FromResult(++builds < 3 ? Red : Green))
             .On("fixed", _ => Task.FromResult(++fixes == 1 ? Red : Green));
         var (harness, layout) = RunIn(temp.Path);
+        FlowRunRecords Records() => new(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition));
+        FlowSessionEnd end;
 
-        using (var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
+        using (var records = Records())
         {
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
-            var end = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
-
-            Assert.Equal(FlowRunStatus.Paused, end.Status);
-            Assert.True(coordinator.TryAnswer(Assert.Single(coordinator.OpenQuestions).Id, "retry", out _));
             end = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
-            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+
+            Assert.Equal(resumed ? FlowRunStatus.Failed : FlowRunStatus.Paused, end.Status);
+
+            if (!resumed)
+            {
+                Assert.True(coordinator.TryAnswer(Assert.Single(coordinator.OpenQuestions).Id, "retry", out _));
+                end = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            }
         }
+
+        if (resumed)
+        {
+            // The failure stopped the run: the retry is made by a session that resumes it from the records alone.
+            using var records = Records();
+            end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, resume: ResumeOf(harness, layout, definition))
+                .RunAsync(Token).WaitAsync(Bound, Token);
+        }
+
+        Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
 
         var flow = harness.OrchestrationStore.ReadFlow(layout)!;
         var items = FlowItems.Of(flow);
