@@ -1567,6 +1567,23 @@ internal sealed partial class TreeMirror : IDisposable
                     continue;
                 }
 
+                // An entry under a name that is no UTF-8 - one git made in the mirror, carried to the tree by its bytes: the
+                // tree's own under such a name is left out, so the mirror holds nothing there, removed by its bytes, never by
+                // what it reads as, which two such names can share.
+                if (!entry.Told)
+                {
+                    if (entry.Kind == PathKind.Directory)
+                    {
+                        level.Mirror.DeleteDirectory(entry, cancellationToken);
+                    }
+                    else
+                    {
+                        level.Mirror.DeleteFile(entry);
+                    }
+
+                    continue;
+                }
+
                 if (!level.Seen.TryGetValue(entry.Name, out var spelled))
                 {
                     Gone(level.Mirror, entry.Name);

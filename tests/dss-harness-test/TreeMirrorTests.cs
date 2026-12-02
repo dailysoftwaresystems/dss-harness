@@ -1933,6 +1933,38 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// What the mirror holds under a name that is no UTF-8 - what git made there, carried to the tree by its bytes - is
+    /// removed at the next sync, by its bytes, as the tree's own under such a name is left out and said: a directory whole,
+    /// and a file under another such name that reads as the tree's does, which a name read as text would take for it.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void WhatTheMirrorHoldsUnderANameThatIsNoUtf8_IsRemoved_AsTheTreesIsLeftOut()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "A name that is no UTF-8 is Linux's: the file systems of macOS refuse one.");
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        using var mirror = Hold(tree, place);
+        mirror.Sync(Token);
+
+        // The tree's, as a sync back carried them by their bytes; the mirror's, as git made them there.
+        foreach (var (root, last) in new[] { (tree, (byte)0xFF), (mirror.Path, (byte)0xFE) })
+        {
+            Assert.True(TestLinks.DirectoryByBytes([.. Encoding.UTF8.GetBytes(root + "/d"), 0xFE]));
+            Assert.True(TestLinks.FileByBytes([.. Encoding.UTF8.GetBytes(root + "/d"), 0xFE, .. "/f.txt"u8], "f"u8.ToArray()));
+            Assert.True(TestLinks.FileByBytes([.. Encoding.UTF8.GetBytes(root + "/a"), last], "a"u8.ToArray()));
+        }
+
+        mirror.Sync(Token);
+
+        Assert.Equal([".git"], Directory.GetFileSystemEntries(mirror.Path).Select(entry => Path.GetFileName(entry)).ToArray());
+        Assert.Equal(
+            ["a name that is no UTF-8, as the system gave it: taken nothing of it, as no name the system takes for it can be told", "a name that is no UTF-8, as the system gave it: taken nothing of it, as no name the system takes for it can be told"],
+            mirror.LeftOut.Select(left => left.Why).ToArray());
+    }
+
+    /// <summary>
     /// A sync back weighs a link and a directory of the tree as it weighs a file, by the very inode the sync held: a link
     /// the work re-aimed meanwhile is left as the work made it, never replaced by git's, and a directory the work removed and
     /// made again meanwhile is left, never removed - each said; and one the work did not touch is carried as git left it.
