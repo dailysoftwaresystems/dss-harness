@@ -246,8 +246,8 @@ public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
 
     /// <summary>
-    /// Says what Pest says of its listing: writes the capture, its project root where the test's own is and as
-    /// <paramref name="changed"/> makes it, exits 0, and keeps the command's line with the listing's path taken out.
+    /// Says what Pest says of its listing: writes the capture as <paramref name="changed"/> makes it, with its files placed
+    /// (<see cref="Placed"/>), exits 0, and keeps the command's line with the listing's path taken out.
     /// </summary>
     private Answers Writing(List<string> asked, Func<string, string>? changed = null)
         => new((command, _) =>
@@ -255,12 +255,32 @@ public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
             var list = command.Arguments.Single(argument => argument.StartsWith("--list-tests-xml=", StringComparison.Ordinal))["--list-tests-xml=".Length..];
 
             asked.Add(Line(command).Replace(list, "{list}", StringComparison.Ordinal));
-            var text = ShardFixtures.Text("pest", "list-tests.xml").Replace(Root, _temp.Path, StringComparison.Ordinal);
+            var text = ShardFixtures.Text("pest", "list-tests.xml");
 
-            File.WriteAllText(list, changed is null ? text : changed(text));
+            File.WriteAllText(list, Placed(changed is null ? text : changed(text)));
 
             return new ShardAnswer(0, string.Empty, string.Empty);
         });
+
+    /// <summary>
+    /// <paramref name="capture"/> as Pest writes it here: each file it names below the project's root (a value of an attribute,
+    /// as every one of the capture's is) below the test's own, with this system's separator - the capture is of Windows.
+    /// </summary>
+    private string Placed(string capture)
+    {
+        var text = new StringBuilder();
+        var at = 0;
+
+        for (var found = capture.IndexOf(Root, StringComparison.Ordinal); found >= 0; found = capture.IndexOf(Root, at, StringComparison.Ordinal))
+        {
+            var end = capture.IndexOf('"', found);
+
+            text.Append(capture, at, found - at).Append(_temp.Path).Append(capture[(found + Root.Length)..end].Replace('\\', Path.DirectorySeparatorChar));
+            at = end;
+        }
+
+        return text.Append(capture, at, capture.Length - at).ToString();
+    }
 
     private SplitTests Tests(string command, Answers? answers = null)
     {
