@@ -295,6 +295,17 @@ public sealed partial class HelpTests
             (architecture, "but one of them always waits for a slot alone, and nothing that holds a slot there waits for this run's turns."),
             (architecture, "form `host-agent: answer <nonce> <question> <base64>` - the request's nonce and the question's own"),
             (architecture, "One process is asked for no match: a shard's whose own reports name its tests and say that none of them ran"),
+            (architecture, "and what its runner merged them into is none (`MergedReports`): `dotnet test` on the 11.0.100 SDK merges two or more "
+                + "applications' reports into `merged/` under the results directory, which repeats every test among them, so each is read once, "
+                + "of the file its own process wrote."),
+            (architecture, "Its `environmentVariables` section is refused whatever it names and in any case of its name: the platform reads it from "
+                + "2.3.3 on, and every variable in it reaches the process that runs the tests, which the leg's command alone is read of - a "
+                + "variable goes in the invocation's `env`. On 1.9.1 the section did nothing, and no version is kept, so it is refused there "
+                + "too, and the refusal says so."),
+            (architecture, "A row that restores or installs a project's packages (`ShardsEndToEndTests`) fetches nothing on a developer's machine: a "
+                + "package is taken from what the machine keeps, and a row that cannot skips, naming what it lacks. Only where the machine has "
+                + "declared that tools must be there - by the one variable on every continuous integration runner, or by the other on the one "
+                + "that installs the runners, which alone fetches for a runner's project - does its restore fetch (`BuildTools.MayFetch`)."),
         ])
         {
             Assert.Contains(said, text, StringComparison.Ordinal);
