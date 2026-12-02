@@ -1631,7 +1631,7 @@ public sealed class GitMirrorTests
         var runner = new Gated(harness.ProcessRunner, verb: null, entered: null, gate: Task.CompletedTask);
         var pinned = new GitClient(runner, output, localVariables: harness.LocalVariables, pins: pins);
 
-        ProcessResult status, parsed, listed, added, committed, last, now;
+        GitCommandResult status, parsed, listed, added, committed, last, now;
         int[] opened;
 
         try

@@ -607,6 +607,10 @@ internal sealed partial class TreeMirror
     /// the inode it is a link of, and the step finished; done already where the git directory holds what the step makes, so
     /// a journal applied again repeats nothing. Each path said from the tree (<see cref="BackRoots.GitSaid"/>).
     /// </summary>
+    /// <param name="native">The handle operations every directory is held by.</param>
+    /// <param name="intoRoot">The root the step's path is below on the real side: the pin's common directory, or the tree.</param>
+    /// <param name="fromRoot">The same root on the mirror's side: the mirror's common directory, or its work tree.</param>
+    /// <param name="step">The step, its path by its bytes from both roots.</param>
     /// <param name="notApplied">Says a step not applied, from why.</param>
     /// <returns>Why it was not applied; null where it was, or was already.</returns>
     private static LeftOutOf? AppliedByLocks(IHeldNative native, string intoRoot, string fromRoot, BackStep step, Func<string, LeftOutOf> notApplied)
