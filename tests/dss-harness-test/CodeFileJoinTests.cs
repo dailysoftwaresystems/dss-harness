@@ -344,7 +344,8 @@ public sealed class CodeFileJoinTests
     /// <summary>
     /// A name a file is embedded by is kept in work linear in its length, however many names it is made of - kept whole
     /// and read backwards, never each of its beginnings and endings apart, which for a name of five thousand names would
-    /// write a hundred megabytes - and a string is still told as its ending or its beginning at a boundary of its names.
+    /// write a hundred megabytes; the join of it allocates 87 kilobytes (measured) - and a string is still told as its
+    /// ending or its beginning at a boundary of its names.
     /// </summary>
     [Fact]
     public void ANameOfThousandsOfNames_IsKept_InWorkLinearInItsLength()
@@ -365,7 +366,7 @@ public sealed class CodeFileJoinTests
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.Equal("unique file:one, unique files:/App.n.*", Told(joined));
-        Assert.True(allocated < 16 * 1024 * 1024, $"joining a name of 5,002 names allocated {allocated} bytes");
+        Assert.True(allocated < 256 * 1024, $"joining a name of 5,002 names allocated {allocated} bytes");
     }
 
     // ---- A tree that changes ----

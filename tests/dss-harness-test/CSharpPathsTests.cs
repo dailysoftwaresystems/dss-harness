@@ -289,7 +289,9 @@ public sealed class CSharpPathsTests
 
     /// <summary>
     /// A long name that is not seen whole, whichever side of its value is long, is read once however many times its path is
-    /// gone up from, two directories at a time, so nothing is made of it each time.
+    /// gone up from, two directories at a time, so nothing is made of it each time: reading a text of 431,572 characters
+    /// allocates 8.6 megabytes - 10 bytes a character of the long name and 9 kilobytes a level of its path, measured at
+    /// each alone - where the name made again a level would be 400.
     /// </summary>
     /// <param name="first">The name, its long part an <c>n</c>.</param>
     [Theory]
@@ -308,7 +310,7 @@ public sealed class CSharpPathsTests
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.Equal([new ExtractPath("b.json", 1) { Node = "csharp:Files.Made(string)" }], extract.Paths);
-        Assert.True(allocated < 64 * 1024 * 1024, $"allocated {allocated:N0} bytes");
+        Assert.True(allocated < 32 * 1024 * 1024, $"allocated {allocated:N0} bytes");
     }
 
     /// <summary>

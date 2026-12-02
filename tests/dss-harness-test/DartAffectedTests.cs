@@ -330,7 +330,8 @@ public sealed class DartAffectedTests
     /// Tests nested 2,500 deep in one another's descriptions - as the code of each, and as that of a string's hole
     /// in each - are one test, named once by all of that, in a child given a small stack: no text of it is part of another's
     /// name. Of ten thousand calls nested in one another's closures, as no helper's test is written, none is one, and none is
-    /// spelled out, which would write some gigabytes: reading them all writes less than a quarter of one.
+    /// spelled out, which would write some gigabytes: reading them all writes 31 megabytes, 3.2 kilobytes a closure at
+    /// every count measured - less than 64.
     /// </summary>
     [Fact]
     public async Task TestsInDescriptions_AndCallsInClosures_AreNamedOnce_HoweverDeepTheyNest()
@@ -339,7 +340,7 @@ public sealed class DartAffectedTests
     /// <summary>
     /// The child of <see cref="TestsInDescriptions_AndCallsInClosures_AreNamedOnce_HoweverDeepTheyNest"/>: of the tests
     /// nested as code, of those nested in holes and of the calls in closures in turn, how many nodes there are and how many
-    /// calls; and whether reading the last allocated less than a quarter of a gigabyte.
+    /// calls; and whether reading the last allocated less than 64 megabytes (31 measured).
     /// </summary>
     internal static string DeepDescriptions() => SmallStack.Run(() =>
     {
@@ -351,7 +352,7 @@ public sealed class DartAffectedTests
         var closures = Read("test/c.dart", "void main() { " + string.Concat(Enumerable.Repeat("a(() { ", Deep * 4)) + string.Concat(Enumerable.Repeat("}); ", Deep * 4)) + "}");
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-        return string.Create(CultureInfo.InvariantCulture, $"{Counts(code)} {Counts(holes)} {Counts(closures)} {allocated < 256 * 1024 * 1024}");
+        return string.Create(CultureInfo.InvariantCulture, $"{Counts(code)} {Counts(holes)} {Counts(closures)} {allocated < 64 * 1024 * 1024}");
 
         static string Counts(FileExtract extract)
             => string.Create(CultureInfo.InvariantCulture, $"{extract.Nodes.Count} {extract.References.Count(reference => reference.Kind == CodeEdgeKinds.Calls)}");
@@ -399,7 +400,8 @@ public sealed class DartAffectedTests
 
     /// <summary>
     /// An import costs the names it hides itself, however many the file's other imports of its library hide: what is hidden
-    /// is what every one of them hides.
+    /// is what every one of them hides. Ten thousand such imports, hiding two names beside another import's hundred
+    /// thousand, allocate 5.7 megabytes - 592 bytes an import, measured.
     /// </summary>
     [Fact]
     public void AnImport_CostsTheNamesItHidesItself()
@@ -423,7 +425,7 @@ public sealed class DartAffectedTests
         Assert.Null(library.Named(["n1"]));
         Assert.Equal(["n2"], library.Named(["n2"]));
         Assert.Equal(["other"], library.Named(["other"]));
-        Assert.True(allocated < 64 * 1024 * 1024, $"it allocated {allocated} bytes");
+        Assert.True(allocated < 16 * 1024 * 1024, $"it allocated {allocated} bytes");
     }
 
     /// <summary>

@@ -155,8 +155,9 @@ public sealed class CodeFileSetTests
     /// its path holds a run of names sets go on with: its names are read once along the folders sets begin with and once by
     /// the runs - never each run of its names, of which a path two thousand names deep has two million - each set of a run
     /// asked the first time the run stands past its folder, its last name read once along what globs end with, and a name
-    /// it is embedded by read once each way. Asking allocates some hundreds of kilobytes, where the work it was wrote
-    /// gigabytes.
+    /// it is embedded by read once each way. Asking allocates about one megabyte, 529 bytes a name (measured for two
+    /// thousand), where the work it was wrote gigabytes; and what may leave out a file of a directory as deep allocates 77
+    /// kilobytes for the directory, once - nothing the next time it is asked.
     /// </summary>
     [Fact]
     public void AFile_IsAskedInWorkLinearInItsNames_HoweverDeepItStands()
@@ -187,7 +188,7 @@ public sealed class CodeFileSetTests
         allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.Equal(["**/*.tmp", "n/n/**/x/*"], below);
-        Assert.True(allocated < 4 * 1024 * 1024, $"what may leave out a file of a directory 2,000 names deep allocated {allocated} bytes");
+        Assert.True(allocated < 256 * 1024, $"what may leave out a file of a directory 2,000 names deep allocated {allocated} bytes");
     }
 
     /// <summary>
