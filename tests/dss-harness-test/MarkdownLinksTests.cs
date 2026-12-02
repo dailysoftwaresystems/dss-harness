@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
 
@@ -345,7 +344,6 @@ public sealed class MarkdownLinksTests
         // What is looked for by a search of many characters at once takes more of them to tell.
         const int More = 600_000;
         const string After = "\n\n[z](z.md)\n";
-        var clock = Stopwatch.StartNew();
 
         Assert.Equal(["a.md", "z.md"], Named(Times("[", Many) + "a" + Times("](a.md)", Many) + After));
         Assert.Equal(Many, Named(Times("![", Many) + Times("](a.png)", Many)).Count());
@@ -369,9 +367,51 @@ public sealed class MarkdownLinksTests
         Assert.Equal(["a.md", "z.md"], Named($"{Times("- ", Many)}[a](a.md){Times("\n", Many)}z\n{After}"));
         Assert.Equal(["a.md", "b.md", "z.md"], Named($"{Times("- ", Many)}[a](a.md)\n\n{Times("  ", Many)}[b](b.md){After}"));
         Assert.Equal(["a.md", "b.md", "z.md"], Named($"{Times(">", Many)}[a](a.md)\n\n{Times("> ", Many)}[b](b.md){After}"));
+    }
 
-        // All of them are a moment's; one walked again from each of its places takes longer than this alone.
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), $"took {clock.Elapsed}");
+    /// <summary>
+    /// Each of those texts is read in work linear in what is written: a line, a container, a mark, a blank, a column, a
+    /// special character, a parenthesis pass, a run of backticks and a definition each a counted step
+    /// (<see cref="DssHarness.Core.Work"/>), so as many steps are taken from a size to its double as from its double to its
+    /// triple (<see cref="LinearWork.Holds"/>), never by a clock.
+    /// </summary>
+    [Fact]
+    public void ATextThatCouldBeWalkedAgainAndAgain_CostsWhatIsWrittenInIt()
+    {
+        const string After = "\n\n[z](z.md)\n";
+
+        static string Times(string text, int count) => string.Concat(Enumerable.Repeat(text, count));
+
+        (string Name, Func<int, string> Text)[] texts =
+        [
+            ("brackets nested", many => Times("[", many) + "a" + Times("](a.md)", many) + After),
+            ("images", many => Times("![", many) + Times("](a.png)", many)),
+            ("brackets never closed", many => Times("[", many) + After),
+            ("brackets closed with no destination", many => Times("[a", many) + Times("]", many) + After),
+            ("parentheses never closed", many => Times("[a](", many) + After),
+            ("an angle destination never closed", many => Times("[a](<", many) + After),
+            ("a title never closed", many => Times("[a](b \"", many) + After),
+            ("a parenthesis in a destination never closed", many => Times("[a](b (", many) + After),
+            ("parentheses nested in a destination", many => $"[a](x{Times("(", many)}{Times(")", many)}){After}"),
+            ("backticks of every length", many => string.Concat(Enumerable.Range(0, many).Select(at => new string('`', at % 2_000 + 1) + " ")) + After),
+            ("comments never closed", many => "x " + Times("<!-- ", many) + After),
+            ("instructions never closed", many => "x " + Times("<? ", many) + After),
+            ("declarations never closed", many => "x " + Times("<!X ", many) + After),
+            ("CDATA never closed", many => "x " + Times("<![CDATA[ ", many) + After),
+            ("values never closed", many => "x " + Times("<a b=\"", many) + After),
+            ("values in values never closed", many => "x " + Times("<a b='<a b=\"", many) + After),
+            ("tags never closed", many => "x " + Times("<a ", many) + After),
+            ("paragraphs of links", many => Times("[a [label]](a.md)\n\n", many) + "[label]: label.md\n"),
+            ("definitions", many => string.Concat(Enumerable.Range(0, many).Select(at => $"[a{at}]: a.md\n"))),
+            ("marks on one line", many => $"{Times("- ", many)}[a](a.md){Times("\n", many)}z\n{After}"),
+            ("blanks on one line", many => $"{Times("- ", many)}[a](a.md)\n\n{Times("  ", many)}[b](b.md){After}"),
+            ("quotes on one line", many => $"{Times(">", many)}[a](a.md)\n\n{Times("> ", many)}[b](b.md){After}"),
+        ];
+
+        foreach (var (name, text) in texts)
+        {
+            LinearWork.Holds(many => () => Named(text(many)).ToList(), 1_000, name);
+        }
     }
 
     /// <summary>

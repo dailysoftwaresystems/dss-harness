@@ -74,6 +74,7 @@ internal sealed class MarkdownInlines
 
         for (var at = 0; at >= 0;)
         {
+            Work.Step();
             var next = text.AsSpan(at).IndexOfAny(Special);
 
             if (next < 0)
@@ -109,6 +110,7 @@ internal sealed class MarkdownInlines
 
         while (run < text.Length && !IsBreak(text[run]))
         {
+            Work.Step();
             run++;
         }
 
@@ -150,11 +152,13 @@ internal sealed class MarkdownInlines
 
         while (next < text.Length && (char.IsAsciiLetterOrDigit(text[next]) || text[next] == '-'))
         {
+            Work.Step();
             next++;
         }
 
         while (true)
         {
+            Work.Step();
             var spaced = next;
             next = PastBlank(text, next);
 
@@ -212,6 +216,7 @@ internal sealed class MarkdownInlines
 
         while (end < text.Length && text[end] > ' ' && text[end] is not ('"' or '\'' or '=' or '<' or '>' or '`'))
         {
+            Work.Step();
             end++;
         }
 
@@ -263,6 +268,7 @@ internal sealed class MarkdownInlines
 
             for (var start = _text.IndexOf('`', at); start >= 0;)
             {
+                Work.Step();
                 var past = PastTicks(_text, start);
 
                 (_ticks.TryGetValue(past - start, out var runs) ? runs : (_ticks[past - start] = new Queue<int>())).Enqueue(start);
@@ -362,6 +368,7 @@ internal sealed class MarkdownInlines
 
         while (colon < text.Length && colon - at <= 32 && (char.IsAsciiLetterOrDigit(text[colon]) || text[colon] is '+' or '.' or '-'))
         {
+            Work.Step();
             colon++;
         }
 
@@ -374,6 +381,7 @@ internal sealed class MarkdownInlines
 
         while (end < text.Length && !IsBreak(text[end]) && text[end] is not ('<' or '>'))
         {
+            Work.Step();
             end++;
         }
 
@@ -518,6 +526,8 @@ internal sealed class MarkdownInlines
 
             for (; at < text.Length && !IsBreak(text[at]); at++)
             {
+                Work.Step();
+
                 if (IsEscape(text, at))
                 {
                     at++;

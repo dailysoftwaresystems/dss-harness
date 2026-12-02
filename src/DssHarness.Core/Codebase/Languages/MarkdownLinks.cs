@@ -122,6 +122,7 @@ internal sealed class MarkdownLinks
     /// <param name="number">Its number, from 1, one more than the line passed before it.</param>
     public void Line(string line, int number)
     {
+        Work.Step();
         (_line, _number, _offset, _column, _next, _nextColumn, _ruled) = (line, number, 0, 0, -1, 0, 0);
         Seek();
 
@@ -168,6 +169,8 @@ internal sealed class MarkdownLinks
 
         for (var at = 0; at < _containers.Count; at++)
         {
+            Work.Step();
+
             if (Blank)
             {
                 // A blank line is of every item, but one nothing is written in, and of no quote.
@@ -232,6 +235,8 @@ internal sealed class MarkdownLinks
     {
         for (; !Blank; (within, interrupts) = (_containers.Count, false))
         {
+            Work.Step();
+
             if (Indent >= CodeIndent)
             {
                 // Indented text goes on in a paragraph, with or without its marks, and is code anywhere else.
@@ -381,6 +386,8 @@ internal sealed class MarkdownLinks
 
         while (MarkdownInlines.Definition(passage.Text, past) is { } definition)
         {
+            Work.Step();
+
             if (_defined.Add(definition.Label))
             {
                 Name(definition.Destination, passage.LineAt(past), folder: true);
@@ -460,6 +467,7 @@ internal sealed class MarkdownLinks
 
         for (; at < _line.Length && (_line[at] == mark || _line[at] is ' ' or '\t'); at++)
         {
+            Work.Step();
             marks += _line[at] == mark ? 1 : 0;
         }
 
@@ -529,6 +537,7 @@ internal sealed class MarkdownLinks
     {
         while (columns > 0 && _offset < _line.Length)
         {
+            Work.Step();
             var width = _line[_offset] == '\t' ? 4 - (_column % 4) : 1;
             var taken = Math.Min(width, columns);
 
@@ -550,6 +559,7 @@ internal sealed class MarkdownLinks
 
         for ((_next, _nextColumn) = (_offset, _column); _next < _line.Length && _line[_next] is ' ' or '\t'; _next++)
         {
+            Work.Step();
             _nextColumn += _line[_next] == '\t' ? 4 - (_nextColumn % 4) : 1;
         }
     }
@@ -561,6 +571,7 @@ internal sealed class MarkdownLinks
 
         while (past < _line.Length && _line[past] == _line[at])
         {
+            Work.Step();
             past++;
         }
 
