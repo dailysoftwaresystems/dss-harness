@@ -3787,12 +3787,12 @@ public sealed class FlowPlanPiecesTests
         using var counting = new SessionSteps(runner, Token);
         var crashing = new CrashingRecords(records, _ => false, lands: false, picksStep: (instance, _) => crash && instance == "rounds.items[1].build+2");
         const string NotRun = nameof(FlowInstanceState.NotRun);
-        const string Blocked = nameof(FlowNotRunCause.DependencyFailed);
+        const string Ended = nameof(FlowNotRunCause.RunEnded);
         (string, string, string, int, string?)[] drawnAdded =
         [
-            ("rounds.items[1].build", "rounds.items.build", NotRun, 1, Blocked),
-            ("rounds.items[1].rebuild", "rounds.items.rebuild", NotRun, 1, Blocked),
-            ("rounds.items[1].withdraw", "rounds.items.withdraw", NotRun, 1, Blocked),
+            ("rounds.items[1].build", "rounds.items.build", NotRun, 1, Ended),
+            ("rounds.items[1].rebuild", "rounds.items.rebuild", NotRun, 1, Ended),
+            ("rounds.items[1].withdraw", "rounds.items.withdraw", NotRun, 1, Ended),
         ];
 
         using (records)
@@ -3822,15 +3822,16 @@ public sealed class FlowPlanPiecesTests
             Assert.True(FlowRunStatus.Failed == end.Status, end.Summary);
         }
 
-        // The old drawing stands, and the new one is a new visit of the place: where the process ended at its first write,
-        // the old drawing alone is on the disk.
+        // The old drawing stands, and the new one is a new visit of the place - drawn after the stop left the item's make
+        // NotRun, so blocked by it, as any step drawn behind a NotRun dependency is: where the process ended at its first
+        // write, the old drawing alone is on the disk.
         (string, string, string, int, string?)[] drawnAgain =
         [
             drawnAdded[0],
-            ("rounds.items[1].build+2", "rounds.items.rebuild", NotRun, 2, Blocked),
+            ("rounds.items[1].build+2", "rounds.items.rebuild", NotRun, 2, nameof(FlowNotRunCause.DependencyFailed)),
             drawnAdded[1],
             drawnAdded[2],
-            ("rounds.items[1].withdraw+2", "rounds.items.withdraw", NotRun, 2, Blocked),
+            ("rounds.items[1].withdraw+2", "rounds.items.withdraw", NotRun, 2, nameof(FlowNotRunCause.DependencyFailed)),
         ];
         Assert.Equal(crash ? drawnAdded : drawnAgain, PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[1]"));
 
@@ -3942,7 +3943,7 @@ public sealed class FlowPlanPiecesTests
     public async Task AnAddedPieceNamingAnItemThatWaits_IsCarriedAsAdded_HoweverTheRunIsTakenUp(string path)
     {
         using var temp = new TempDirectory();
-        const string Scoped = "                scope: 'planning.plan.latest.scope'\n";
+        const string Scoped = "        scope: 'planning.plan.latest.scope'\n";
         Assert.Contains(Scoped, Flow, StringComparison.Ordinal);
         var definition = Parse(Flow.Replace(Scoped, string.Empty, StringComparison.Ordinal)) with { MaxOpenAgents = 1 };
         var (harness, layout, records) = Records("r1", temp.Path, definition);
