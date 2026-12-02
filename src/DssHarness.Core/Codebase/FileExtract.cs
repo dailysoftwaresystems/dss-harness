@@ -1453,8 +1453,15 @@ public static class CodeQualifierKinds
     /// </summary>
     public const string Fixture = "fixture";
 
+    /// <summary>
+    /// A member of an anonymous type the extract holds no node of - an anonymous class's, in the body of one - which
+    /// <c>$this</c>, <c>self</c> and <c>static</c> name there: found nowhere, for no node is that type's, and never in the type
+    /// the code around the body is written in.
+    /// </summary>
+    public const string Anonymous = "anonymous";
+
     /// <summary>Every kind.</summary>
-    public static IReadOnlyList<string> All { get; } = [This, Base, Named, Type, Prefix, Value, Scope, Selector, Key, StyleVariable, StyleMixin, StyleFunction, Keyframes, FontFace, Own, Module, Fixture];
+    public static IReadOnlyList<string> All { get; } = [This, Base, Named, Type, Prefix, Value, Scope, Selector, Key, StyleVariable, StyleMixin, StyleFunction, Keyframes, FontFace, Own, Module, Fixture, Anonymous];
 }
 
 /// <summary>A place an implementation saw something it cannot bind, or stopped reading, and the kind of thing it saw there.</summary>

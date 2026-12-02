@@ -1832,6 +1832,11 @@ public static class CodeGraphLinker
                     // animation's keyframes, a font's face - is found nearest first, of that kind alone, as Takes keeps it.
                     return Styled(from, qualifier.Kind, name, accepts);
 
+                case CodeQualifierKinds.Anonymous:
+                    // A member of an anonymous type the extract holds no node of: found nowhere, and never in the type the code
+                    // around the anonymous body is written in, which is not <c>$this</c>'s there.
+                    return new Finds([], CodeConfidences.Exact);
+
                 case CodeQualifierKinds.Key:
                     // A key qualifier names a configuration key wherever the repository declares one so - the property a
                     // project reads - of its own kind alone, as Takes keeps it; one with a name, of the language it names alone.

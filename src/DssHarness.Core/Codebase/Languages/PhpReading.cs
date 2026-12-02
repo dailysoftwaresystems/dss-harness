@@ -25,7 +25,9 @@ namespace DssHarness.Core.Codebase.Languages;
 /// alone (<see cref="FileExtract.KindsApart"/>), and every class name is found as the whole name it is written out to
 /// (<see cref="FileExtract.WrittenWhole"/>). What a body declares - an anonymous class's bases, traits, members' types and
 /// names, a class a function declares, an enum's cases - is read as declared: the types it names references of the code,
-/// the names it declares no use, a property's hooks' names among them, what its hooks call and read the code's own. A
+/// the names it declares no use, a property's hooks' names among them, what its hooks call and read the code's own - and in
+/// the body of an anonymous class <c>$this</c>, <c>self</c> and <c>static</c> are the anonymous class's own, a type the
+/// extract holds no node of. A
 /// property is named by its variable, <c>$name</c>, as PHP writes it, so it is no method of its name; a constructor is
 /// <c>__construct</c>. A <c>define</c> whose first argument is a text naming a name declares a constant of the namespace
 /// that name writes - the current one does not apply to it.
@@ -193,6 +195,20 @@ internal sealed class PhpReading
     /// before an arrow (<c>$this-&gt;a-&gt;</c>), whose reference the next member's chain is linked to.
     /// </summary>
     private readonly Dictionary<(ScannedText Scan, int At), int> _chained = [];
+
+    /// <summary>
+    /// The brace that opens the body of an anonymous class, by its text and token (<see cref="Instantiated"/>): the body is
+    /// read as a run of its own, whose type is the anonymous class (<see cref="AnonymousClass"/>).
+    /// </summary>
+    private readonly HashSet<(ScannedText Scan, int Open)> _classBodies = [];
+
+    /// <summary>
+    /// The type the code of an anonymous class's body is written in, as <c>$this</c>, <c>self</c>, <c>static</c> and <c>parent</c> name
+    /// it there: the anonymous class, which the extract holds no node of - so a member of it is qualified
+    /// <see cref="CodeQualifierKinds.Anonymous"/> and found nowhere (<see cref="Own"/>), and <c>new self</c> makes no node
+    /// (<see cref="Made"/>). Known by being the very name.
+    /// </summary>
+    private static readonly QualifiedName AnonymousClass = QualifiedName.Of("class");
 
     /// <summary>The classes, and the namespaces, the file's <c>use</c> declarations name, by the name each is reached by - PHP's names of them are alike whatever their case.</summary>
     private readonly Dictionary<string, QualifiedName> _classes = new(StringComparer.OrdinalIgnoreCase);
@@ -1772,6 +1788,12 @@ internal sealed class PhpReading
 
         public Dictionary<int, int>? Typed { get; set; }
 
+        /// <summary>
+        /// The type the run's code is written in, where it is not the one <see cref="Calls"/> reads in: an anonymous class's body,
+        /// whose code is the anonymous class's (<see cref="AnonymousClass"/>); <see langword="null"/> where it is the reading's own.
+        /// </summary>
+        public QualifiedName? Owner { get; init; }
+
         /// <summary>The tokens that name what the code declares - a constant's, a hook's, an enum's case - which no use reads.</summary>
         public HashSet<int>? Declared { get; set; }
 
@@ -1803,6 +1825,9 @@ internal sealed class PhpReading
         var key = run.Key;
         var locals = run.Locals;
 
+        // The code of an anonymous class's body is the anonymous class's, not the type the reading stands in.
+        owner = run.Owner ?? owner;
+
         QualifiedName From() => key ?? ScriptKey();
 
         var token = scan[at];
@@ -1826,6 +1851,15 @@ internal sealed class PhpReading
             return Math.Min(goOn, to) - 1;
         }
 
+        // The body of an anonymous class (<see cref="Instantiated"/>): read before the run goes on, past its closing brace, as
+        // a run of its own whose type is the anonymous class.
+        if (scan.Is(at, "{") && _classBodies.Contains((scan, at)))
+        {
+            var close = scan.Match(at) is var matched and > at ? matched : to;
+            runs.Push(new CodeRun(text, at + 1, close, key, locals) { Owner = AnonymousClass, Describes = run.Describes });
+            return close;
+        }
+
         if (token.Kind == ScanTokenKind.Text)
         {
             // The literal's constant parts - an interpolation's holes are code, read as code - are its data: each a part of
@@ -1846,7 +1880,7 @@ internal sealed class PhpReading
 
                     if (!PhpLexer.NamesVariable(scan.Source, spanStart, spanEnd))
                     {
-                        runs.Push(new CodeRun(() => PhpLexer.Scan(scan.Source, spanStart, spanEnd, text.Lines, text.Closes), key, locals) { Describes = run.Describes });
+                        runs.Push(new CodeRun(() => PhpLexer.Scan(scan.Source, spanStart, spanEnd, text.Lines, text.Closes), key, locals) { Owner = run.Owner, Describes = run.Describes });
                     }
                 }
             }
@@ -1864,7 +1898,7 @@ internal sealed class PhpReading
 
                 for (var index = attributes.Count - 1; index >= 0; index--)
                 {
-                    runs.Push(new CodeRun(text, attributes[index].From, attributes[index].To, key, new Locals()) { Describes = run.Describes });
+                    runs.Push(new CodeRun(text, attributes[index].From, attributes[index].To, key, new Locals()) { Owner = run.Owner, Describes = run.Describes });
                 }
 
                 return Math.Min(past, to) - 1;
@@ -2097,8 +2131,8 @@ internal sealed class PhpReading
         // where that is no text alone, and then the rest, each a run read next.
         if (_testFile && !run.Describes && (TestCalls.Contains(word) || word == "dataset") && (key is null || _extract.Node(key).Test) && Test(scan, at, to, call, key) is { } test)
         {
-            runs.Push(new CodeRun(text, test.From, test.To, test.Key, locals));
-            runs.Push(new CodeRun(text, test.Described, test.From, test.Key, locals) { Describes = true });
+            runs.Push(new CodeRun(text, test.From, test.To, test.Key, locals) { Owner = run.Owner });
+            runs.Push(new CodeRun(text, test.Described, test.From, test.Key, locals) { Owner = run.Owner, Describes = true });
             return test.To - 1;
         }
 
@@ -2387,11 +2421,15 @@ internal sealed class PhpReading
 
     /// <summary>
     /// What <c>$this</c>, <c>self</c> and <c>static</c> qualify a member by where the code stands in the type
-    /// <paramref name="owner"/>: that type's own; outside every type - a Pest test's closure, which <c>uses()</c> binds a
-    /// test case to - a value of no type the file says, so the member is found by its name, a trait's among them.
+    /// <paramref name="owner"/>: that type's own; in the body of an anonymous class (<see cref="AnonymousClass"/>) a member of
+    /// the anonymous class, which the extract holds no node of (<see cref="CodeQualifierKinds.Anonymous"/>); outside every type
+    /// - a Pest test's closure, which <c>uses()</c> binds a test case to - a value of no type the file says, so the member is
+    /// found by its name, a trait's among them.
     /// </summary>
     private static ExtractQualifier Own(QualifiedName? owner)
-        => owner is null ? new ExtractQualifier(CodeQualifierKinds.Value) : new ExtractQualifier(CodeQualifierKinds.This);
+        => owner is null ? new ExtractQualifier(CodeQualifierKinds.Value)
+            : ReferenceEquals(owner, AnonymousClass) ? new ExtractQualifier(CodeQualifierKinds.Anonymous)
+            : new ExtractQualifier(CodeQualifierKinds.This);
 
     /// <summary>
     /// What a call on the receiver before the arrow at <paramref name="arrow"/> is qualified by, where the code stands in the
@@ -2457,7 +2495,10 @@ internal sealed class PhpReading
     /// <summary>
     /// A <c>new</c> at <paramref name="at"/>: an instantiation of the class it names - <c>self</c> and <c>static</c> the type it is
     /// written in - what its arguments call read after; one of a class the code computes, and one of PHP's reflection, marked
-    /// dynamic, an anonymous class's passed over to its body, which is read as the code around it. Answers where reading goes on.
+    /// dynamic. An anonymous class's is passed over to its clauses, read as the code around them, and to its body, which is read
+    /// as a run of its own whose type is the anonymous class (<see cref="AnonymousClass"/>, <see cref="_classBodies"/>): in it
+    /// <c>$this</c>, <c>self</c>, <c>static</c> and <c>parent</c> are the anonymous class's, not the code around's. Answers where
+    /// reading goes on.
     /// </summary>
     private int Instantiated(ScannedText scan, int at, QualifiedName key, Locals locals, QualifiedName? owner)
     {
@@ -2472,6 +2513,18 @@ internal sealed class PhpReading
 
         if (IsWord(scan, name, "class"))
         {
+            // Past the arguments and the clauses, each bracketed group skipped whole, to the brace that opens the body.
+            int next;
+
+            for (next = name + 1; next >= 0 && next < scan.Count && !scan.Is(next, "{"); next = scan.Opens(next) ? scan.Past(next) : scan.Next(next))
+            {
+            }
+
+            if (next >= 0 && next < scan.Count)
+            {
+                _classBodies.Add((scan, next));
+            }
+
             return name + 1;
         }
 
@@ -2496,7 +2549,7 @@ internal sealed class PhpReading
         return name + 1;
     }
 
-    /// <summary>The class a <c>new</c> at <paramref name="at"/> makes, as the model names it - <c>self</c> and <c>static</c> the type it is written in; <see langword="null"/> where it names none the reader knows.</summary>
+    /// <summary>The class a <c>new</c> at <paramref name="at"/> makes, as the model names it - <c>self</c> and <c>static</c> the type it is written in, none where that is an anonymous class, which the extract holds no node of (<see cref="AnonymousClass"/>); <see langword="null"/> where it names none the reader knows.</summary>
     private QualifiedName? Made(ScannedText scan, int at, QualifiedName? owner)
     {
         var name = scan.Next(at);
@@ -2506,7 +2559,7 @@ internal sealed class PhpReading
             return null;
         }
 
-        return IsWord(scan, name, "self") || IsWord(scan, name, "static") ? owner
+        return IsWord(scan, name, "self") || IsWord(scan, name, "static") ? ReferenceEquals(owner, AnonymousClass) ? null : owner
             : IsWord(scan, name, "parent") || IsWord(scan, name, "class") ? null
             : ClassName(scan.Text(name));
     }

@@ -1835,7 +1835,9 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
     /// <summary>
     /// An anonymous class's head, traits and member types are references of the code it is written in - an attributed property's and one a
     /// visibility of setting modifies alike, the attribute and the <c>set</c> of its <c>private(set)</c> no use - and the names it declares
-    /// - its constants, a hooked property's hooks - no use, what a hook calls and reads the code's; <c>new readonly class</c> and
+    /// - its constants, a hooked property's hooks - no use, what a hook calls and reads the code's. Its body is not the code around's:
+    /// <c>$this</c> in a hook of the anonymous class names a member of the anonymous class, which is no node, so the member is linked
+    /// to nothing - never to the type the anonymous class is written in, whose own <c>$z</c> stays apart. <c>new readonly class</c> and
     /// <c>new #[A] class</c> are anonymous classes too, their <c>readonly</c> and their attribute no class and their clauses clauses.
     /// </summary>
     [Fact]
@@ -1853,10 +1855,18 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
                 (CodeEdgeKinds.Uses, "N", "scope", "Made", 10),
                 (CodeEdgeKinds.References, "Foo", "type", "Made", 11), (CodeEdgeKinds.References, "Bar", "type", "Made", 12),
                 (CodeEdgeKinds.References, "Foo", "type", "Made", 13), (CodeEdgeKinds.Calls, "helper", "scope", "Made", 13),
-                (CodeEdgeKinds.Uses, "$z", "this", null, 13),
+                (CodeEdgeKinds.Uses, "$z", CodeQualifierKinds.Anonymous, null, 13),
             ],
             extract.References.Where(reference => reference.From == "php:Made.make")
                 .Select(reference => (reference.Kind, reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier), reference.Line)));
+
+        // In a method of a type that declares a member of the same name, the anonymous class's $this->z is still its own: linked to nothing.
+        const string Inside = "<?php\nclass Outer {\n    public int $z = 1;\n    public function make() {\n        return new class { public int $z { get => $this->z; } };\n    }\n}\n";
+
+        Assert.Equal(
+            [(CodeEdgeKinds.Uses, "$z", CodeQualifierKinds.Anonymous, 4)],
+            Read("src/inside.php", Inside).References.Select(reference => (reference.Kind, reference.Name, reference.Qualifier?.Kind, reference.Line)));
+        Assert.Empty(Link(("src/inside.php", Inside)).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses));
 
         var readonlyClass = Read("src/r.php", "<?php\nfunction f() { return new readonly class extends Base {}; }\nfunction g() { return new #[A] class extends Base {}; }\n");
 

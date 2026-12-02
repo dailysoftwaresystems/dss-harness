@@ -309,14 +309,15 @@ public sealed class YamlReferencesTests
 
     /// <summary>
     /// A wide list many aliases name, and a wide mapping many merge, are each looked through once for each thing they may
-    /// mean, however many reach them: in time that grows with the file.
+    /// mean, however many reach them: in time that grows with the file. The list names a file beside its own, never the file
+    /// that holds it: a file's own name refers to nothing else (<see cref="FileLinks"/>).
     /// </summary>
     [Fact]
     public void AWideListManyAliasesName_AndAWideMappingManyMerge_AreEachLookedThroughOnce()
     {
         const int Wide = 50_000;
         var clock = Stopwatch.StartNew();
-        var listed = Read("a.yml", $"x: &x [{string.Concat(Enumerable.Repeat("a.yml, ", Wide))}]\nall:\n" + string.Concat(Enumerable.Repeat("  - extends: *x\n", Wide)));
+        var listed = Read("all.yml", $"x: &x [{string.Join(", ", Enumerable.Repeat("a.yml", Wide))}]\nall:\n" + string.Concat(Enumerable.Repeat("  - extends: *x\n", Wide)));
 
         Assert.Equal((Wide, 1), (listed.Imports.Count, listed.Imports.Select(import => (import.Target, import.Line)).Distinct().Count()));
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), $"took {clock.Elapsed}");

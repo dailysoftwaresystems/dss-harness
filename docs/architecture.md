@@ -6521,7 +6521,9 @@ is named by its variable (`$name`), a constructor's promoted parameters properti
 hooks call its calls. What a body declares is read as declared: the classes an anonymous class - or a class a function's
 body declares - extends, implements and uses, and the types its properties and constants write, are references of the
 code it is written in; the names it declares, an enum's cases and a property's hooks among them, no use, what a hook
-calls and reads being the code's own; a constructor's promoted parameter is read past its attributes and modifiers as a
+calls and reads being the code's own; the body of an anonymous class is the anonymous class's, not the code around's, so
+`$this`, `self` and `static` in it name a member of the anonymous class (`CodeQualifierKinds.Anonymous`), which is no node and is
+linked to nothing - never a member of the type the anonymous class is written in; a constructor's promoted parameter is read past its attributes and modifiers as a
 type's own member's are, a visibility of setting's `(set)` being one modifier; and `yield from`'s `from` no name. A
 `define` whose first argument is a text naming a name is a constant of the namespace that name writes - the current one
 does not apply - held by that namespace's node, the file's own where it declares the namespace, else one of its own over
