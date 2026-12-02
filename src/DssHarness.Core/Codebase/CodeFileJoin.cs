@@ -99,6 +99,7 @@ internal sealed class CodeFileJoin
 
         foreach (var path in join._paths)
         {
+            Work.Step();
             join.Seen(path);
         }
 
@@ -119,6 +120,7 @@ internal sealed class CodeFileJoin
 
         for (var directory = CodeGraphIds.DirectoryOf(path); _directories.Add(directory) && directory.Length > 0; directory = CodeGraphIds.DirectoryOf(directory))
         {
+            Work.Step();
             _last.Add(CodeGraphIds.FileName(directory));
         }
     }
@@ -128,6 +130,7 @@ internal sealed class CodeFileJoin
     {
         foreach (var file in _files)
         {
+            Work.Step();
             if (file.Extract is not { } extract)
             {
                 continue;
@@ -148,6 +151,7 @@ internal sealed class CodeFileJoin
 
             foreach (var item in extract.Items ?? [])
             {
+                Work.Step();
                 var except = new CodeFilesLeft([.. (item.Except ?? []).Select(written => Taken(directory, written)).OfType<string>().Distinct(StringComparer.Ordinal)]);
                 List<string> taken = [.. item.Files.Select(written => Taken(directory, written)).OfType<string>().Distinct(StringComparer.Ordinal).Where(glob => GlobPattern.IsPattern(glob) || !except.Holds(glob))];
 
@@ -158,6 +162,7 @@ internal sealed class CodeFileJoin
 
                 foreach (var glob in taken)
                 {
+                    Work.Step();
                     var whole = GlobPattern.IsPattern(glob) ? sets[CodeFileSet.Begins(glob)] : null;
 
                     if (whole is not null && whole.Pattern != glob)
@@ -186,6 +191,7 @@ internal sealed class CodeFileJoin
 
                     foreach (var (path, between) in (set is null ? [(glob, string.Empty)] : Matched(set)).Where(one => !left.Holds(one.Path)))
                     {
+                        Work.Step();
                         var seen = item.Seen is { } template ? Filled(template, path, between, null)
                             : directory.Length == 0 || path.StartsWith(directory + "/", StringComparison.Ordinal) ? path[(directory.Length == 0 ? 0 : directory.Length + 1)..]
                             : between + CodeGraphIds.FileName(path);
@@ -205,6 +211,7 @@ internal sealed class CodeFileJoin
 
             foreach (var (path, at) in copied.Where(copy => !string.Equals(copy.Key, copy.Value, StringComparison.Ordinal)))
             {
+                Work.Step();
                 // Projects of one directory may copy a file to one place, where it is one file.
                 if (NamesOf(path).Copied.Add(at))
                 {
@@ -215,6 +222,7 @@ internal sealed class CodeFileJoin
 
             foreach (var (path, name) in embedded.Where(one => one.Value.Length > 0))
             {
+                Work.Step();
                 NamesOf(path).Embedded.Add(name);
             }
         }
@@ -253,6 +261,7 @@ internal sealed class CodeFileJoin
 
         for (var at = from; at < to; at++)
         {
+            Work.Step();
             var path = _paths[at];
 
             if (GlobPattern.Reads(path) && patterns.Holding(path, null).Count > 0)
@@ -361,6 +370,7 @@ internal sealed class CodeFileJoin
 
         foreach (var (path, (_, embedded)) in _names)
         {
+            Work.Step();
             foreach (var name in embedded)
             {
                 (_embedded.TryGetValue(name, out var files) ? files : _embedded[name] = []).Add(path);
@@ -375,6 +385,7 @@ internal sealed class CodeFileJoin
     {
         foreach (var file in _files)
         {
+            Work.Step();
             if (file.Extract is not { } extract)
             {
                 continue;
@@ -385,12 +396,14 @@ internal sealed class CodeFileJoin
 
             foreach (var literal in extract.Literals ?? [])
             {
+                Work.Step();
                 // A part of a path the code makes names nothing of its own; what a file is embedded by is made of no path's names.
                 var named = literal.Places.Any(place => !place.Joined) ? Written(reader, literal.Value) : Found.Nothing;
                 var embedded = EmbeddedAs(literal.Value);
 
                 foreach (var place in named.Ids.Count + embedded.Ids.Count > 0 ? literal.Places : [])
                 {
+                    Work.Step();
                     var from = place.Node?.Whole() ?? itself;
                     Reads(from, place.Joined ? Found.Nothing : named, place.Line);
                     Reads(from, embedded, place.Line);
@@ -399,6 +412,7 @@ internal sealed class CodeFileJoin
 
             foreach (var path in extract.Paths ?? [])
             {
+                Work.Step();
                 Reads(path.Node?.Whole() ?? itself, Meant(reader, path.Names, path.Beside, directory: true, path.Within), path.Line);
             }
         }
@@ -528,11 +542,13 @@ internal sealed class CodeFileJoin
 
         foreach (var place in reader.Places)
         {
+            Work.Step();
             // Below the nearest project, what several paths end with is in their set already.
             string?[] looked = climbs ? [CodeGraphIds.Normalize(CodeGraphIds.In(place, written)), CodeGraphIds.Normalize(CodeGraphIds.In(place, named))] : [CodeGraphIds.Normalize(CodeGraphIds.In(place, written))];
 
             foreach (var at in looked)
             {
+                Work.Step();
                 if (at is not null && !(ended && Endings.IsBelow(at, reader.Project)))
                 {
                     Take(at);
@@ -606,6 +622,7 @@ internal sealed class CodeFileJoin
 
         for (var above = directory; ; above = CodeGraphIds.DirectoryOf(above))
         {
+            Work.Step();
             if (_projects.Contains(above))
             {
                 project ??= above;

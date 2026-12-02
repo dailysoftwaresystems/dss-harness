@@ -413,32 +413,46 @@ public sealed class CodeFileJoinTests
 
     /// <summary>
     /// A tree of forty thousand projects - each with a file of one name, one it embeds and code that names those, what its
-    /// neighbours call alike, and what nothing is called - is joined in time, with an edge for each string that names
-    /// something and one set for what they all name: what a name costs is never how many files have it. Neither is asking
-    /// each file which of those sets it is in.
+    /// neighbours call alike, and what nothing is called - is joined in work linear in them - each file, item, glob, path,
+    /// literal, place and name of a set walked a counted step (<see cref="LinearWork.Holds"/>) - with an edge for each
+    /// string that names something and one set for what they all name: what a name costs is never how many files have it.
+    /// Neither is asking each file which of those sets it is in.
     /// </summary>
     [Fact]
-    public void AHugeTree_IsJoinedInTime_WithAnEdgeForEachStringThatNamesSomething()
+    public void AHugeTree_IsJoinedInWorkLinearInIt_WithAnEdgeForEachStringThatNamesSomething()
     {
-        const int Projects = 40_000;
-
         static string At(int at) => at.ToString(CultureInfo.InvariantCulture);
 
-        var files = Enumerable.Range(0, Projects).SelectMany(at => new[]
-        {
-            new CodeGraphFile($"p{At(at)}/app.project", "project", new FileExtract([ProjectNode($"p{At(at)}/app.project")])
+        static List<CodeGraphFile> Tree(int projects)
+            => Enumerable.Range(0, projects).SelectMany(at => new[]
             {
-                Items = [new ExtractItem(["data/*"], 1) { Embedded = $"App{At(at)}.{{name}}{{ext}}" }],
-            }),
-            new CodeGraphFile($"p{At(at)}/code/main.t", "t", new FileExtract([])
-            {
-                Literals = [.. new[] { "index.json", "shared.json", "absent.json", "data", $"App{At(at)}.index.json", "words of a message" }.Select((text, line) => new ExtractLiteral(text, [new ExtractLiteralPlace(line + 1)]))],
-            }),
-            Held($"p{At(at)}/data/index.json"),
-            Held($"s{At(at)}/shared.json"),
-        }).ToList();
+                new CodeGraphFile($"p{At(at)}/app.project", "project", new FileExtract([ProjectNode($"p{At(at)}/app.project")])
+                {
+                    Items = [new ExtractItem(["data/*"], 1) { Embedded = $"App{At(at)}.{{name}}{{ext}}" }],
+                }),
+                new CodeGraphFile($"p{At(at)}/code/main.t", "t", new FileExtract([])
+                {
+                    Literals = [.. new[] { "index.json", "shared.json", "absent.json", "data", $"App{At(at)}.index.json", "words of a message" }.Select((text, line) => new ExtractLiteral(text, [new ExtractLiteralPlace(line + 1)]))],
+                }),
+                Held($"p{At(at)}/data/index.json"),
+                Held($"s{At(at)}/shared.json"),
+            }).ToList();
 
-        var clock = System.Diagnostics.Stopwatch.StartNew();
+        static (int Sets, int Edges, int Held) Joined(int projects)
+        {
+            var files = Tree(projects);
+            var joined = CodeFileJoin.Of(files);
+            var sets = new CodeFileSets(joined.Sets.Values);
+
+            return (joined.Sets.Count, joined.Edges.Count, files.Sum(file => sets.Holding(file.Path, joined.Names.GetValueOrDefault(file.Path)).Count));
+        }
+
+        LinearWork.Holds(projects => () => Assert.Equal((projects + 2, projects * 5, projects * 3), Joined(projects)), 20, "a tree of projects joined");
+
+        const int Projects = 40_000;
+
+        var files = Tree(Projects);
+
         var joined = CodeFileJoin.Of(files);
         var sets = new CodeFileSets(joined.Sets.Values);
         var held = files.Sum(file => sets.Holding(file.Path, joined.Names.GetValueOrDefault(file.Path)).Count);
@@ -449,16 +463,32 @@ public sealed class CodeFileJoinTests
         Assert.Contains("files:/*index.json", joined.Sets.Keys);
         Assert.Equal(Projects * 5, joined.Edges.Count);
         Assert.Equal(Projects * 3, held);
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), $"took {clock.Elapsed}");
     }
 
     /// <summary>
     /// A project that copies ten thousand files of a folder, and leaves out as many others of it by their paths, is
-    /// joined in time, and so is asking each file whether the set holds it: a path left out is looked up.
+    /// joined in work linear in them - each path, item, glob and file asked a counted step (<see cref="LinearWork.Holds"/>)
+    /// - and so is asking each file whether the set holds it: a path left out is looked up.
     /// </summary>
     [Fact]
     public void ThousandsOfPathsLeftOut_AreLookedUp_AndNeverEachMatched()
     {
+        static void Joined(int files)
+        {
+            var numbers = Enumerable.Range(0, files).Select(at => at.ToString(CultureInfo.InvariantCulture)).ToList();
+            var held = numbers.SelectMany(at => new[] { Held($"src/app/data/in/{at}.json"), Held($"src/app/data/out/{at}.json") })
+                .Append(Project(new ExtractItem(["data/**"], 1) { Except = [.. numbers.Select(at => $"data/out/{at}.json")], Copies = true, Seen = "seen/{name}{ext}" }))
+                .ToList();
+
+            var joined = CodeFileJoin.Of(held);
+            var sets = new CodeFileSets(joined.Sets.Values);
+
+            Assert.Equal(numbers.Select(at => $"src/app/data/in/{at}.json").Order(StringComparer.Ordinal), joined.Names.Keys.Order(StringComparer.Ordinal));
+            Assert.Equal(files, held.Count(file => sets.Holding(file.Path, null).Count > 0));
+        }
+
+        LinearWork.Holds(files => () => Joined(files), 500, "a project's many paths left out, looked up");
+
         const int Files = 10_000;
 
         var numbers = Enumerable.Range(0, Files).Select(at => at.ToString(CultureInfo.InvariantCulture)).ToList();
@@ -466,13 +496,11 @@ public sealed class CodeFileJoinTests
             .Append(Project(new ExtractItem(["data/**"], 1) { Except = [.. numbers.Select(at => $"data/out/{at}.json")], Copies = true, Seen = "seen/{name}{ext}" }))
             .ToList();
 
-        var clock = System.Diagnostics.Stopwatch.StartNew();
         var joined = CodeFileJoin.Of(files);
         var sets = new CodeFileSets(joined.Sets.Values);
 
         Assert.Equal(numbers.Select(at => $"src/app/data/in/{at}.json").Order(StringComparer.Ordinal), joined.Names.Keys.Order(StringComparer.Ordinal));
         Assert.Equal(Files, files.Count(file => sets.Holding(file.Path, null).Count > 0));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), $"took {clock.Elapsed}");
     }
 
     private static string ProjectId => $"project:{App}";

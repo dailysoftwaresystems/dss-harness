@@ -488,6 +488,7 @@ internal sealed class CodeFileSets
         foreach (var folder in folders)
         {
             folder.Below?.Take(asked);
+            Work.Step();
         }
 
         if (_runs.Next.Count == 0)
@@ -500,6 +501,8 @@ internal sealed class CodeFileSets
 
         for (var at = 0; at < names.Length; at++)
         {
+            Work.Step();
+
             while (state != _runs && !state.Next.ContainsKey(names[at]))
             {
                 state = state.Fail!;
@@ -647,6 +650,8 @@ internal sealed class CodeFileSets
         /// </summary>
         public void Take(Rule rule, bool whole)
         {
+            Work.Step();
+
             if (!into.Contains(rule.Id) && (!whole || Matches(rule.Glob, seen)) && !rule.Left.Holds(path))
             {
                 into.Add(rule.Id);
