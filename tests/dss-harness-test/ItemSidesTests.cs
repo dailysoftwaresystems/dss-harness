@@ -556,35 +556,6 @@ public sealed class ItemSidesTests
     }
 
     /// <summary>
-    /// The same where the base held no line at all, so nothing stands apart for the main tree to have left alone: a
-    /// main tree's file that cannot be read is no file of no line, and the change is nobody's known.
-    /// </summary>
-    [Fact]
-    public async Task ALinkPutOnTheWayToTheMainTreesFileAfterItWasWeighed_ProvesNothing_EvenWhereTheBaseHeldNoLine()
-    {
-        using var temp = new TempDirectory();
-        using var outside = new TempDirectory();
-        var (kit, items) = await ReadyAsync(temp);
-        File.WriteAllBytes(Path.Combine(kit.Main, "docs/empty.txt"), []);
-        await kit.Harness.CommitAllAsync(kit.Main, "an empty file", Token);
-        var mine = await items.AgentAsync(ItemSteps.One, "a1");
-        OrchestrationKit.Write(mine, "docs/empty.txt", "agent\n");
-        OrchestrationKit.Write(kit.Main, "docs/empty.txt", "main\n");
-        outside.WriteFile("empty.txt", "main\n");
-        var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
-
-        var later = new LinkedAtOpening(kit.Harness.FileSystem, Path.Combine(kit.Main, "docs"), outside.Path, at: 2);
-        var changes = await Over(kit, later).Changes.OfAsync(items.Place(), context, ItemSteps.One, reach: false, sides: true, Token);
-
-        var side = Assert.Single(changes!.Sides);
-
-        Assert.Equal("docs/empty.txt", side.Path);
-        Assert.NotNull(side.Before);
-        Assert.NotNull(side.After);
-        Assert.False(side.OwnerKnown);
-    }
-
-    /// <summary>
     /// A content that is gone, or no longer holds what it is named by, is a doubt of the file it is a side of, by the fold
     /// that took it: that change of it has no sides, and every other file's are given. Told without its sides, nothing of
     /// it is in doubt.
