@@ -1064,6 +1064,13 @@ public sealed class FlowCoordinator
 
         /// <summary>The question the redirect asked where it would leave an agent open, and none answered yet.</summary>
         public string? Asking { get; set; }
+
+        /// <summary>
+        /// The step a visit of the recovery sends back with this redirect - what it put right, which runs again - where it is
+        /// such a rerun; null for every other redirect, and for one an older build's record holds, which named none. The
+        /// redirect resets nothing where an earlier redirect has left that step by the time it is made (<see cref="ApplyRedirect"/>).
+        /// </summary>
+        public FlowInstance? SentBack { get; init; }
     }
 
     /// <summary>Starts a run of <paramref name="definition"/> over <paramref name="runner"/>.</summary>
@@ -1997,8 +2004,9 @@ public sealed class FlowCoordinator
             // a step spent is counted.
             EachQueued(TakeMessage);
 
-            // A resume beside an open question is not refused where something can run - a step that starts, a
-            // redirect the run owes that can be made now, which draws its steps again and may take the question back,
+            // A resume beside an open question is not refused where something can run - a step that starts, once the
+            // schedule has drawn what the start freed (a group the start runs again among it), a redirect the run owes
+            // that can be made now, which draws its steps again and may take the question back,
             // a plan update under way that moves on without a step - its plan standing, whose pieces placed may take the
             // question back (NextOfTheUpdate) - or the recommendation an open question still owes, which a person is never
             // left to answer without; it is refused only where nothing can until the question is answered - before
@@ -2008,11 +2016,8 @@ public sealed class FlowCoordinator
                 && _sessions == 1
                 && !_answeredAtStart
                 && OpenBudgetQuestion is null
-                && NextIds().Count == 0
-                && RedirectToMake() is null
-                && !(UnderWayUpdate is { } underWay && NextOfTheUpdate(underWay, PlannerOf(underWay)) != UpdateNext.Waits)
-                && !OpenQuestions.Any(asked => OwesAdvice(asked) && _answerable.ContainsKey(asked.Id))
-                && _created.FirstOrDefault(instance => instance.WaitingQuestion is not null) is { } waitsOnOne)
+                && _created.FirstOrDefault(instance => instance.WaitingQuestion is not null) is { } waitsOnOne
+                && NothingGoesOnBesideAQuestion())
             {
                 throw new HarnessException(
                     HarnessExit.Refused,
@@ -5111,10 +5116,12 @@ public sealed class FlowCoordinator
     /// <summary>
     /// <c>retry</c>, wherever it is answered: the step runs again as a new attempt. A step is admitted afresh, its
     /// <c>when</c> read again first - false skips it, unreadable fails it again - for an attempt never runs past a
-    /// when nobody read. A group is opened again whole, as a new visit of it with fresh members, through what opened it -
-    /// the schedule, by its dependencies and its when; for a handler, the ending it was raised for, which waits on the new
-    /// visit in the place of the old (<see cref="RaiseAgain"/>) - and its failed visit stands, settled by the answer. A
-    /// visit of the recovery is given the same failure again: the recovery's next visit, held to its bound.
+    /// when nobody read: the <c>when</c> it is drawn by (<see cref="WiredBy"/>), so the alternative that carries a work
+    /// item reads the add step's, as the place was drawn by it, never one of its own. A group is opened again whole, as a
+    /// new visit of it with fresh members, through what opened it - the schedule, by its dependencies and its when; for a
+    /// handler, the ending it was raised for, which waits on the new visit in the place of the old (<see cref="RaiseAgain"/>)
+    /// - and its failed visit stands, settled by the answer. A visit of the recovery is given the same failure again: the
+    /// recovery's next visit, held to its bound.
     /// </summary>
     private void Retry(FlowInstance instance)
     {
@@ -5122,7 +5129,7 @@ public sealed class FlowCoordinator
         {
             NewAttempt(instance);
 
-            if (instance.Step.When is { } when && instance.DeclaredScope is { } declared)
+            if (WiredBy(instance).When is { } when && instance.DeclaredScope is { } declared)
             {
                 var holds = Holds(when, declared, out var problem, reader: instance);
 
@@ -5307,12 +5314,7 @@ public sealed class FlowCoordinator
         while (changed)
         {
             changed = false;
-
-            foreach (var scope in _scopes.ToList())
-            {
-                changed |= Instantiate(scope);
-            }
-
+            changed |= InstantiateEachScope();
             changed |= EndGroups();
             changed |= CarryTheStop();
             changed |= SettleUpdates();
@@ -5321,6 +5323,53 @@ public sealed class FlowCoordinator
         }
 
         DrawFreed();
+    }
+
+    /// <summary>
+    /// One round of the schedule's drawing: each scope in turn instantiates the declarations its dependencies freed
+    /// (<see cref="Instantiate"/>) - a group opened there has its own steps drawn in the round after. Whether anything was
+    /// drawn. Every pass rounds it until nothing more follows (<see cref="Progress"/>), and so does a resume deciding whether
+    /// anything goes on beside a question (<see cref="NothingGoesOnBesideAQuestion"/>).
+    /// </summary>
+    private bool InstantiateEachScope()
+    {
+        var changed = false;
+
+        foreach (var scope in _scopes.ToList())
+        {
+            changed |= Instantiate(scope);
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// Whether nothing of the run goes on beside an open question at a resume's start: no redirect the run owes can be
+    /// made, no plan update under way moves on without a step, no open question still owes its recommendation, and no
+    /// step starts - once the schedule has drawn what the start freed (<see cref="InstantiateEachScope"/>), for what the
+    /// start runs again is not all drawn by the start itself: a group a failure's stop ended is opened again as a retry
+    /// opens it (<see cref="Retry"/>), by the schedule, and its steps are what starts. The schedule draws here only where
+    /// nothing else goes on; a start that goes on draws what it freed in its first pass, as every session does. The one
+    /// owner of the rule a resume beside a question is refused by.
+    /// </summary>
+    private bool NothingGoesOnBesideAQuestion()
+    {
+        if (RedirectToMake() is not null
+            || (UnderWayUpdate is { } underWay && NextOfTheUpdate(underWay, PlannerOf(underWay)) != UpdateNext.Waits)
+            || OpenQuestions.Any(asked => OwesAdvice(asked) && _answerable.ContainsKey(asked.Id))
+            || NextIds().Count > 0)
+        {
+            return false;
+        }
+
+        var drew = true;
+
+        while (drew)
+        {
+            drew = InstantiateEachScope();
+        }
+
+        return NextIds().Count == 0;
     }
 
     /// <summary>
@@ -7197,7 +7246,9 @@ public sealed class FlowCoordinator
 
     /// <summary>
     /// The declaration whose dependencies and <c>when</c> <paramref name="instance"/> is drawn by: the add step for each
-    /// alternative of the work-item group, which runs in its place, and its own for every other step.
+    /// alternative of the work-item group, which runs in its place, and its own for every other step. The one owner of
+    /// which <c>when</c> decides an instance: what admission says it waits on, the redraw a stop left, and a retry that
+    /// reads its <c>when</c> again (<see cref="Retry"/>) all read it.
     /// </summary>
     private WorkflowStep WiredBy(FlowInstance instance)
         => instance.DeclaredScope is { } scope && WorkItemStepsOf(scope) is { } three && three.All.Any(step => ReferenceEquals(step, instance.Step))
@@ -10585,10 +10636,13 @@ public sealed class FlowCoordinator
     /// redirect since: made, given up by a <c>stay</c>, dropped with a work item brought to rest, or resetting nothing; and
     /// for a visit an older build recorded, which sent its reporter back at its end, what that redirect left in the
     /// records - so a <c>stay</c> it was given is never asked again when another triage of the reporter ends; nor is a
-    /// reporter a redirect left already, or one a redirect the run owes resets, sent again, for it runs again by that one;
-    /// nor one in a work item a plan update is bringing or brought to rest, whose work is done again or taken back in the
-    /// item visited in its place (<see cref="EndedForAnUpdateAround"/>, as <see cref="DropWhatItOwes"/> drops what such an
-    /// item owed). A reporter whose issues were all settled with none fixed stays as it ended.
+    /// reporter a redirect left already sent again, for it runs again by that one; nor one in a work item a plan update is
+    /// bringing or brought to rest, whose work is done again or taken back in the item visited in its place
+    /// (<see cref="EndedForAnUpdateAround"/>, as <see cref="DropWhatItOwes"/> drops what such an item owed). One a
+    /// redirect the run owes is to reset is sent back all the same: the rerun names it (<see cref="PendingRedirect.SentBack"/>),
+    /// and resets nothing where that redirect has left it by the rerun's turn (<see cref="ApplyRedirect"/>) - so a
+    /// redirect given up by a <c>stay</c>, or dropped with the handler that decided it, never leaves the reporter unsent.
+    /// A reporter whose issues were all settled with none fixed stays as it ended.
     /// </summary>
     private void RunTheReporterAgain(FlowInstance reporter)
     {
@@ -10601,8 +10655,7 @@ public sealed class FlowCoordinator
             || stopping.SelectMany(FixesOf).Where(visit => visit.State == FlowInstanceState.Done).MaxBy(visit => visit.EndedIn) is not { } fixedLast
             || RerunDecided(fixedLast, reporter)
             || EndedForAnUpdateAround(reporter)
-            || reporter.LeftBy is not null
-            || _redirects.Any(redirect => redirect.Set.Any(entry => ReferenceEquals(entry.Scope, reporter.DeclaredScope) && entry.Declaration.Name == reporter.HeldAs)))
+            || reporter.LeftBy is not null)
         {
             return;
         }
@@ -12596,8 +12649,9 @@ public sealed class FlowCoordinator
     /// <param name="sentBack">The instance a visit of the recovery sends back as what it put right runs again; null for every other redirect.</param>
     private void DecideRedirectOf(FlowInstance handler, Scope targetScope, WorkflowStep targetDeclaration, FlowInstance? sentBack = null)
     {
-        // A redirect decided while others wait is queued behind them, never given up: each is made in its turn.
-        var redirect = new PendingRedirect(handler, targetDeclaration.Name);
+        // A redirect decided while others wait is queued behind them, never given up: each is made in its turn. A rerun
+        // names the step it sends back, in its own record too, so its turn finds whether an earlier one left that step.
+        var redirect = new PendingRedirect(handler, targetDeclaration.Name) { SentBack = sentBack };
         Collect(redirect, targetScope, targetDeclaration);
         FrozenOf(redirect);
 
@@ -12697,10 +12751,20 @@ public sealed class FlowCoordinator
     /// - and the schedule draws each again as a new visit, through its dependencies and its when, as it drew the first:
     /// what depends on the target waits for its new visit. A group entered again begins whole - a repeat at iteration 1
     /// with its bounds intact, a forEach expanded anew. A part of the set in a scope an earlier redirect left is not
-    /// reset: that visit is over.
+    /// reset: that visit is over. A rerun a visit of the recovery decided (<see cref="PendingRedirect.SentBack"/>) resets
+    /// nothing where an earlier redirect has left the step it sends back: that step runs again by that redirect, and
+    /// what depends on it with it - so a rerun decided while another redirect owed was to reset the step goes, or not, by
+    /// what became of that one: made, or given up and dropped, which leave the rerun to send the step back itself.
     /// </summary>
     private void ApplyRedirect(PendingRedirect redirect)
     {
+        if (redirect.SentBack is { LeftBy: { } leftBy } sentBack)
+        {
+            _ = _redirects.Remove(redirect);
+            Record(FlowChangeKind.Step, redirect.Handler, detail: $"the run was not sent back to '{sentBack.Id}': '{leftBy}' left it already, and it runs again by that redirect");
+            return;
+        }
+
         var because = $"the run was sent back to '{redirect.Target}' by '{redirect.Handler.Step.Name}', leaving this visit";
         var reset = 0;
 
@@ -13757,15 +13821,45 @@ public sealed class FlowCoordinator
         return given > 0 ? $"{tried}, and {given.ToString(System.Globalization.CultureInfo.InvariantCulture)} answer{(given == 1 ? string.Empty : "s")} given already" : tried;
     }
 
-    /// <summary>What the answer changes, as the run's person reads it: which steps wait on this one, by name; null where none do.</summary>
+    /// <summary>What the answer changes, as the run's person reads it: which steps wait on this one (<see cref="WaitingOn"/>), by id; null where none do.</summary>
     private string? MeansOf(FlowInstance instance)
     {
-        var waiting = _created
-            .Where(held => held.DeclaredScope == instance.DeclaredScope && held.Step.DependsOn.Contains(instance.Step.Name, StringComparer.Ordinal))
-            .Select(held => held.Id)
-            .ToList();
+        var waiting = WaitingOn(instance);
 
         return waiting.Count == 0 ? null : $"'{string.Join("', '", waiting)}' wait{(waiting.Count == 1 ? "s" : string.Empty)} on this";
+    }
+
+    /// <summary>
+    /// The steps that wait on <paramref name="instance"/>: each step of its scope that depends on it - by the name the scope
+    /// holds it under (<see cref="FlowInstance.HeldAs"/>), so what depends on the add step waits on the alternative that
+    /// carries a work item in its place - and has not ended in this visit of the scope, in the order the scope declares
+    /// them: one drawn and left of the run (<see cref="FlowInstance.Left"/>) by its id, and one not drawn yet by the id its
+    /// next visit takes (<see cref="FlowInstanceId.OfVisit"/>). One an earlier visit ran, which a redirect took out of the
+    /// scope since, waits as its next visit; one that ended in this visit waits on nothing. The one owner of who waits on a
+    /// step: what a question of it says its answer changes (<see cref="MeansOf"/>).
+    /// </summary>
+    private List<string> WaitingOn(FlowInstance instance)
+    {
+        if (instance.DeclaredScope is not { } scope)
+        {
+            return [];
+        }
+
+        var waiting = new List<string>();
+
+        foreach (var dependent in DeclarationsOf(scope).Where(declaration => declaration.DependsOn.Contains(instance.HeldAs, StringComparer.Ordinal)))
+        {
+            if (scope.Members.GetValueOrDefault(dependent.Name) is not { } drawn)
+            {
+                waiting.Add(FlowInstanceId.OfVisit(MemberId(scope, dependent.Name), scope.Visits.GetValueOrDefault(dependent.Name) + 1));
+            }
+            else if (drawn.Left)
+            {
+                waiting.Add(drawn.Id);
+            }
+        }
+
+        return waiting;
     }
 
     /// <summary>Writes the run's questions and answers, whole, through the records seam: the one owner of what every question said, and of what became of every answer handed over.</summary>
@@ -14049,8 +14143,9 @@ public sealed class FlowCoordinator
             // Every issue the visit fixed - the one it was sent for, each joined to it and gone with it, and each duplicate
             // of one of those, which that fix settles - is fixed with it: a reporter one of them stops runs again once,
             // after every issue that stops it is settled - never twice, for the rerun of a reporter decided is a fact of the
-            // record of the visit that decided it, and a reporter a redirect left or one a redirect owed resets is not sent
-            // again (RunTheReporterAgain).
+            // record of the visit that decided it, a reporter a redirect left is not sent again, and one a redirect owed is
+            // to reset is sent back all the same, the rerun resetting nothing where that one has left it by its turn
+            // (RunTheReporterAgain, ApplyRedirect).
             RunTheReportersAgain(TriagesFixedBy(visit));
         }
         else if (RerunOwed(visit) is not { } owed)
@@ -14935,7 +15030,7 @@ public sealed class FlowCoordinator
             : FlowInstanceId.VisitOf(memberId);
 
         var instance = new FlowInstance(
-            scopeId ?? memberId ?? (visit == 1 ? MemberId(scope, name) : $"{MemberId(scope, name)}+{visit}"),
+            scopeId ?? memberId ?? FlowInstanceId.OfVisit(MemberId(scope, name), visit),
             declaration,
             PathOf(scope, declaration))
         {
@@ -17503,7 +17598,8 @@ public sealed class FlowCoordinator
                     redirect.Handler.Id,
                     redirect.Target,
                     [.. redirect.Set.Select(entry => entry.Scope.Members.GetValueOrDefault(entry.Declaration.Name)?.Id ?? MemberId(entry.Scope, entry.Declaration))],
-                    redirect.Asking))],
+                    redirect.Asking,
+                    redirect.SentBack?.Id))],
             UnderWayUpdate is { } underWay ? new FlowHoldRecord(underWay.Id, underWay.TakenAt) : null,
             _tally.Count == 0 ? null : new WorkflowPreExisting(
                 _tally.Count(entry => entry.State == "listed"),
@@ -18560,9 +18656,16 @@ public sealed class FlowCoordinator
                     asking = named;
                 }
 
+                // The step a rerun sends back is read back with it, so its turn finds whether an earlier redirect left that
+                // step; a record an older build wrote names none, and is made as it was decided.
                 var redirect = new PendingRedirect(handler, owed.Target)
                 {
                     Asking = asking,
+                    SentBack = owed.SentBack is { } sentBack
+                        ? _instances.GetValueOrDefault(sentBack) ?? throw new HarnessException(
+                            HarnessExit.Refused,
+                            $"the redirect by '{owed.Handler}' sends back '{sentBack}', which names no step of the run's state; the run's state and the definition do not agree, and a record is never guessed at")
+                        : null,
                 };
 
                 foreach (var id in owed.Steps)

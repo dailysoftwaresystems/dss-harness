@@ -661,7 +661,12 @@ public sealed record FlowHandlerState(string Handler, string State)
 /// by the id its first visit takes.
 /// </param>
 /// <param name="Question">The question it asks before it goes, where it would leave an agent open and none answered yet; null otherwise.</param>
-public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnlyList<string> Steps, string? Question = null)
+/// <param name="SentBack">
+/// The step a visit of the recovery sends back with it, by its instance id - what it put right runs again - which it
+/// resets nothing for where an earlier redirect has left that step by the time it is made, for the step runs again by that
+/// one; null for every other redirect, and for one a record an older build wrote, which is made as it was decided.
+/// </param>
+public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnlyList<string> Steps, string? Question = null, string? SentBack = null)
 {
     /// <summary>What is wrong with this record; null when nothing is.</summary>
     public string? Problem()
@@ -669,6 +674,7 @@ public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnly
             : string.IsNullOrWhiteSpace(Target) ? "it names no step to go to"
             : Steps.Any(id => !FlowInstanceId.IsWellFormed(id)) ? "it resets an instance its id does not name"
             : Question is not null && !FlowQuestionIds.IsWellFormed(Question) ? $"'{Question}' is not a question's id"
+            : SentBack is not null && !FlowInstanceId.IsWellFormed(SentBack) ? $"'{SentBack}', the step it sends back, is not an instance id"
             : null;
 }
 

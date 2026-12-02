@@ -531,7 +531,7 @@ public sealed class FlowRecordsTests
         Assert.Throws<ArgumentOutOfRangeException>(() => FlowEvent.KindOf((FlowChangeKind)99));
     }
 
-    /// <summary>The records nested in a record are checked with it: a pause asked by nobody the engine knows, a redirect to nowhere, and an engine's handoff that says no why are refused.</summary>
+    /// <summary>The records nested in a record are checked with it: a pause asked by nobody the engine knows, a redirect to nowhere or sending back what is no step, and an engine's handoff that says no why are refused.</summary>
     [Fact]
     public void TheRecordsNestedInARecordAreCheckedWithIt()
     {
@@ -540,6 +540,8 @@ public sealed class FlowRecordsTests
 
         Assert.Equal("its pause: 'someone' is not who asks for a pause", (file with { Pause = new FlowPauseRecord("someone", false, DateTimeOffset.UnixEpoch, []) }).Problem());
         Assert.Equal("its redirects: it names no step to go to", (file with { Redirects = [new FlowRedirectRecord("one", "two", ["one"]), new FlowRedirectRecord("one", " ", [])] }).Problem());
+        Assert.Equal("its redirects: ' ', the step it sends back, is not an instance id", (file with { Redirects = [new FlowRedirectRecord("one", "two", ["one"], SentBack: " ")] }).Problem());
+        Assert.Null((file with { Redirects = [new FlowRedirectRecord("one", "two", ["one"], SentBack: "one")] }).Problem());
         Assert.Equal("its handoff: a handoff the engine wrote says why", (step with { Handoff = new FlowHandoffRecord("engine") }).Problem());
         Assert.Null((step with { Handoff = new FlowHandoffRecord("agent") }).Problem());
     }
