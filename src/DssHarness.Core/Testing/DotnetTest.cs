@@ -996,7 +996,7 @@ internal static class DotnetTest
         return $"{char.ToUpperInvariant(clause[0])}{clause[1..]}.";
     }
 
-    /// <summary>The last <see cref="DotnetOptions.ResultsDirectory"/> <paramref name="arguments"/> give, whole from <paramref name="start"/>; null where they give none.</summary>
+    /// <summary>The last of <paramref name="given"/> (what a command gives <see cref="DotnetOptions.ResultsDirectory"/>), whole from <paramref name="start"/>; null where it gives none.</summary>
     private static string? ResultsDirectoryOf(IReadOnlyList<string> given, string start)
         => given.LastOrDefault() is { Length: > 0 } directory ? SpeltPath.Whole(directory, start) : null;
 

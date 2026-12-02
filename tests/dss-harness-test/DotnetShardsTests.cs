@@ -553,8 +553,7 @@ public sealed class DotnetShardsTests : IDisposable
     /// <param name="said">How the option is named.</param>
     [Theory]
     [InlineData(new[] { "-Report-Xunit-Trx", "-Report-Xunit-Trx-Filename", "r.trx" }, "", "'-Report-Xunit-Trx-Filename'")]
-    [InlineData(new[] { "@a.rsp" }, "--report-xunit-trx --report-xunit-trx-filename r.trx
-", "'--report-xunit-trx-filename' in 'a.rsp'")]
+    [InlineData(new[] { "@a.rsp" }, "--report-xunit-trx --report-xunit-trx-filename r.trx\n", "'--report-xunit-trx-filename' in 'a.rsp'")]
     public async Task A_report_of_one_name_is_refused_over_several_applications_however_the_platform_reads_it(string[] given, string held, string said)
     {
         File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), held);
@@ -579,10 +578,7 @@ public sealed class DotnetShardsTests : IDisposable
     [Fact]
     public async Task What_the_harness_adds_to_dotnets_own_lands_before_a_response_file_that_ends_them()
     {
-        File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), "--
---filter-not-class
-X
-");
+        File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), "--\n--filter-not-class\nX\n");
 
         var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
         var tests = PlatformTests(answers, ["--no-build", "@a.rsp"]);
@@ -600,9 +596,7 @@ X
     [Fact]
     public void Vstest_is_given_its_own_before_a_response_file_that_ends_them()
     {
-        File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), "--
-xUnit.MaxParallelThreads=2
-");
+        File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), "--\nxUnit.MaxParallelThreads=2\n");
 
         var run = Assert.Single(Give(new VstestShards(), Tests(Unasked, ["@a.rsp"]), Unit("A.B", "A.B.C")));
 
