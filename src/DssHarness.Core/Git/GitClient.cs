@@ -2138,12 +2138,14 @@ public sealed partial class GitClient(
         arguments = GitOwnSettings.Arguments(arguments);
         GitOwnSettings.Apply(environment, _system, arguments, hooksRun: hooks is not null, directory, pins);
 
-        // A git over the tree of an isolated agent meets it by its verb's class (GitMirrors): a question is asked over the
-        // mirror of it, never over the tree - the mirror synced now, the copy of the index it keeps named for git, the tree's
-        // pinned git directories given wherever the question was asked in the tree, nothing of the tree's opened by git; a
-        // writer runs over the mirror too, with the tree's own index, what the mirror leaves out left out of what stages from
-        // the work tree, and what it did carried back to the tree once it has run, however it ended; and a verb of no class
-        // is refused, said, and run nowhere. The refresh of the copy is handed where it runs.
+        // A git over the tree of an isolated agent meets it by its verb's class (GitMirrors): every one runs over the mirror of
+        // the tree and of its git directories, never over either - but a verb of worktrees that writes their records where the
+        // isolation seals them, which runs where it is asked - the mirror synced now, the mirrors of the git directories
+        // given wherever git is asked in the tree, nothing of the tree's or of its git directories' opened by git: a question
+        // with the copy of the index the mirror keeps, a verb that reads the git directory alone with the mirror's own index,
+        // and a writer - or a verb that may write the git directory - with that index too, what the mirror leaves out left
+        // out of what stages from the work tree, and what it did carried back once it has run, however it ended; and a verb
+        // of no class is refused, said, and run nowhere. The refresh of the copy is handed where it runs.
         IReadOnlyList<string>? before = null;
         Func<string?>? back = null;
         GitAnswered? mapped = null;
@@ -2175,7 +2177,7 @@ public sealed partial class GitClient(
                 back = met.Back;
                 mapped = met.Answered;
 
-                if (GitMirrors.IsQuestion(arguments) && !arguments.Contains("--no-optional-locks", StringComparer.Ordinal))
+                if (GitMirrors.WritesNothing(arguments) && !arguments.Contains("--no-optional-locks", StringComparer.Ordinal))
                 {
                     arguments = ["--no-optional-locks", .. arguments];
                 }

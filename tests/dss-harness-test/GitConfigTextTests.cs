@@ -172,6 +172,47 @@ public sealed class GitConfigTextTests
         Assert.Equal(GitTransport.Safe.Contains(transport, StringComparer.Ordinal), GitTransport.Refused(address) is null);
     }
 
+    /// <summary>
+    /// The person's configuration of a git directory the isolation seals, made whole for git over the mirror
+    /// (<see cref="GitMirrorSettings.Whole"/>): each include that names a file from the configuration's own directory - an
+    /// include and a conditional one - made whole from it, an include by a whole path or from the home directory kept as
+    /// written, and every other key as it is, in order, each written as the real git lists it back
+    /// (<see cref="GitConfigText.Entry"/>) - a key with no value as one with none; a conditional include whose condition
+    /// names the git directory from the configuration's own said; none made where nothing names a file or the git directory
+    /// from its own directory, or where a key stands before any section, as the tool writes no key under no header.
+    /// </summary>
+    [Fact]
+    public async Task ThePersonsConfiguration_IsMadeWhole_EachPathFromItsOwnDirectoryWhole_NothingElseChanged()
+    {
+        using var temp = new TempDirectory();
+        var directory = temp.Combine(".git");
+        var entries = GitConfigText.Read(
+            "[core]\n\tbare = false\n\tFileMode\n[include]\n\tpath = more.inc\n\tpath = /whole.inc\n\tpath = ~/home.inc\n"
+            + "[includeIf \"gitdir:./\"]\n\tpath = ../up.inc\n[remote \"o\\\"r\"]\n\turl = a b\n");
+
+        var whole = GitMirrorSettings.Whole(entries, directory);
+
+        Assert.NotNull(whole);
+        Assert.Equal(
+            [
+                "includeIf.gitdir:./.path '../up.inc' (a conditional include whose condition names the git directory from the configuration's own "
+                    + "directory, which git over the mirror weighs against the mirror of the git directory)",
+            ],
+            whole.NotCarried);
+        Assert.Equal(
+            new (string, string?)[]
+            {
+                ("core.bare", "false"), ("core.filemode", null), ("include.path", Path.GetFullPath("more.inc", directory)), ("include.path", "/whole.inc"),
+                ("include.path", "~/home.inc"), ("includeif.gitdir:./.path", Path.GetFullPath("../up.inc", directory)), ("remote.o\"r.url", "a b"),
+            },
+            await ListedAsync(whole.Text));
+
+        Assert.Null(GitMirrorSettings.Whole(GitConfigText.Read("[core]\n\tbare = false\n[include]\n\tpath = /whole.inc\n\tpath = ~/home.inc\n"), directory));
+        Assert.Null(GitMirrorSettings.Whole(GitConfigText.Read("k = v\n[include]\n\tpath = more.inc\n"), directory));
+        Assert.Throws<ArgumentException>(() => GitConfigText.Entry(new GitConfigEntry(string.Empty, null, "k", "v")));
+        Assert.Equal("[a \"b\\\"c\"]\n\tk\n", GitConfigText.Entry(new GitConfigEntry("a", "b\"c", "k", null)));
+    }
+
     /// <summary>What the real git lists of <paramref name="text"/>, a file of its own, key by key and in order; null where git refuses it.</summary>
     private static async Task<(string Name, string? Value)[]?> ListedAsync(string text)
     {

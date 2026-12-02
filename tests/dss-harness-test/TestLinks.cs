@@ -242,6 +242,106 @@ internal static class TestLinks
         }
     }
 
+    /// <summary>
+    /// Makes a pipe at <paramref name="path"/> (<see cref="Fifo"/>) with a witness of whether anything opens it to read
+    /// (<see cref="Witness"/>): a name git would open where it opened one the work could have written.
+    /// </summary>
+    /// <param name="path">Where it is made.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static Witness Witnessed(string path)
+    {
+        Fifo(path);
+
+        return new Witness(path);
+    }
+
+    /// <summary>
+    /// A witness of a pipe (<see cref="Witnessed"/>): its write end opened on a thread of the witness's own, again each time
+    /// an open lets it through, so a reader that opens the pipe - git, where it opened a name the work could have written - is
+    /// let through at once, reads nothing and is counted, and none is ever held; until <see cref="Release"/> opens it to read
+    /// itself without waiting (O_NONBLOCK), which lets the thread's last open through and ends it. Nothing is timed, and
+    /// nothing waits for ever: the thread's open waits on a reader, the release is one, and the release waits on that open
+    /// alone. While a reader holds the pipe open, the thread's opens each pass at once: a reader that keeps it is counted
+    /// over and over until it lets it go, never held.
+    /// </summary>
+    [UnsupportedOSPlatform("windows")]
+    public sealed class Witness
+    {
+        private readonly byte[] _path;
+        private readonly Thread _thread;
+        private int _opened;
+        private int _releasing;
+        private string? _failed;
+
+        /// <summary>Starts the witness of the pipe at <paramref name="path"/>.</summary>
+        /// <param name="path">The pipe.</param>
+        internal Witness(string path)
+        {
+            _path = [.. Encoding.UTF8.GetBytes(path), 0];
+            _thread = new Thread(Hold) { IsBackground = true, Name = "pipe witness" };
+            _thread.Start();
+        }
+
+        /// <summary>
+        /// Opens the pipe to read without waiting, which lets the thread's open through, and waits on the thread's end alone;
+        /// the read end closed after.
+        /// </summary>
+        /// <returns>How many times a reader opened the pipe before the release.</returns>
+        /// <exception cref="IOException">The pipe could not be opened, by the release or by the thread.</exception>
+        public int Release()
+        {
+            Volatile.Write(ref _releasing, 1);
+
+            // O_RDONLY, with O_NONBLOCK as each system numbers it.
+            var reader = Open(_path, OperatingSystem.IsMacOS() ? 0x4 : 0x800, 0);
+
+            if (reader < 0)
+            {
+                throw new IOException($"the witness could not open its pipe to read: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
+            }
+
+            try
+            {
+                _thread.Join();
+            }
+            finally
+            {
+                _ = Close(reader);
+            }
+
+            return Volatile.Read(ref _failed) is { } failed ? throw new IOException(failed) : Volatile.Read(ref _opened);
+        }
+
+        /// <summary>Opens the write end, which waits until a reader opens the pipe, and closes it at once, until the release.</summary>
+        private void Hold()
+        {
+            while (Volatile.Read(ref _releasing) == 0)
+            {
+                // O_WRONLY.
+                var writer = Open(_path, 0x1, 0);
+
+                if (writer < 0)
+                {
+                    // EINTR: the open is asked again.
+                    if (Marshal.GetLastPInvokeError() == 4)
+                    {
+                        continue;
+                    }
+
+                    Volatile.Write(ref _failed, $"the witness could not open its pipe to write: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
+                    return;
+                }
+
+                if (Volatile.Read(ref _releasing) == 0)
+                {
+                    Interlocked.Increment(ref _opened);
+                }
+
+                _ = Close(writer);
+            }
+        }
+    }
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]

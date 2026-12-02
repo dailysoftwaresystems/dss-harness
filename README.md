@@ -1816,7 +1816,7 @@ with no isolation - and its `worktrees/`; each linked worktree's `config.worktre
 git directory's `modules/` whole - the common one's and each linked worktree's - which holds the
 submodules' own git directories, so a submodule's git fails inside; and on Linux and macOS each
 tree's place for its mirror, `dssharness-mirror` in its git directory, which holds the mirror of the
-tree and of every repository of its own below it. Written by nobody too are every configuration file git
+tree, of its git directories and of every repository of its own below it. Written by nobody too are every configuration file git
 says it reads there (`git config --show-origin`), every file one includes whether its condition holds
 now or not - an `onbranch:` a later checkout makes true among them - each tree's `.harness-config`,
 the tool's state and the launch's own directory. Each place not there inside a
@@ -1850,25 +1850,38 @@ many refs it lists, told every five minutes while it is waited for
 (`core.fsmonitor=false`), no object replaced (`GIT_NO_REPLACE_OBJECTS=1`) and, in a tree an isolated
 agent or execution works over - a worktree or the main checkout - with the git directories git
 named before it ran (`GIT_DIR`, `GIT_COMMON_DIR`), whatever the tree's own files say later
-(`GitOwnSettings`). On Linux and macOS a question of the tool's over such a tree - a status, a
-listing, a diff, a log - is asked over a mirror of it made in its git directory, which the isolation
-seals (hard links of its regular files, its links as links that lead no further than the mirror,
-no pipe, socket or device), never over the tree, so a pipe the work put where git reads holds
-nothing; in a submodule's or a linked
-worktree's directory over that one's own mirror; in a repository of its own below the tree - an
-orchestrator's agent's below the main checkout, or one the work made - over a mirror of its own that
-holds its git directory too, its configuration made by the tool of the keys that run nothing and
-name no place and of its remotes as data, each address one git reaches by a transport it counts
-safe (http, https, ssh, git), a conditional include and each filter's or driver's key said, a
-write of the configuration refused - every git of the tool's there, a fetch,
-a push and a reading of the configuration among them, its answers naming the tree - so nothing the
-work configured there is read as it stands or run, a program only the user's own, and in a
-submodule's or a linked worktree's of such a repository not at all; and where a `.git` the tool neither made nor
-pinned stands between, not at all. A command of the tool's that writes such a tree runs over the mirror
-too, with the tree's own index, and what it wrote is carried back to the tree through held
-directories - journaled before the first write, so a crash's half is finished at the next start -
-an entry the work changed meanwhile, or the mirror leaves out, left as it is and said; nothing it
-stages is an entry left out. A question there answers no entry the mirror leaves out as gone - git
+(`GitOwnSettings`). On Linux and macOS no git of the tool's opens a name of such a tree or of its
+git directories, which the work could have written: each runs over a mirror made in the tree's git
+directory, which the isolation seals - the tree's files and its git directories' as hard links of
+their regular files, each told regular once linked, the tree's links as links that lead no further
+than the mirror, no pipe, socket or device and no link in a git directory - synced before every git,
+so a pipe the work put where git reads, at a `HEAD`, a ref, the packed refs or the index among them,
+holds nothing. A question - a status, a listing, a diff, a log - is asked with a copy of the tree's
+index; a reading of the git directory alone - `rev-parse`, `for-each-ref`, `cat-file -p`, `ls-files
+-s` and the like - over the mirror of the git directories alone; in a submodule's or a linked
+worktree's directory over that one's own mirror. Where the isolation seals the git directory, its
+configuration is the user's own, kept whole - the very file, or, where it includes another by a
+path from its own directory, one the tool makes with each such path whole - and its alternates kept
+where what they name is a pinned repository's objects or a place the work cannot write. In a
+repository whose git directory the work writes - an orchestrator's agent's, a main checkout a
+side-task works over, one the work made below the tree - the mirror's git directory holds a
+configuration made by the tool of the keys that run nothing and name no place and of its remotes
+as data, each address one git reaches by a transport it counts safe (http, https, ssh, git), a
+conditional include and each filter's or driver's key said - every git of the tool's there, a
+fetch, a push and a reading of the configuration among them, its answers naming the tree and its
+git directories - so nothing the work configured there is read as it stands or run, a program only
+the user's own, and in a submodule's or a linked worktree's of such a repository not at all; a
+write of a configuration the tool made is refused; and where a `.git` the tool neither made nor
+pinned stands between, not at all. A command of the tool's that writes such a tree or its git
+directory - a commit, a fetch, a branch - runs over the mirror too, and what it wrote is carried
+back through held directories - journaled before the first write, so a crash's half is finished at
+the next start - the work tree's an entry at a time, the git directory's by git's own lock
+protocol (each file through its `.lock`, so a git of the work's and the tool's way back exclude
+each other; an object linked in once), an entry the work changed meanwhile, a lock held, or what
+the mirror leaves out, left as it is and said; nothing it stages is an entry left out. A command of
+worktrees that writes their records runs where it is asked with the sealed git directories, and is
+refused where the work writes them; an init runs where it is asked, as it makes a repository there.
+A question there answers no entry the mirror leaves out as gone - git
 leaves each unexamined, as the tree's index holds it - and says what is left out, by name. A git of the tool's whose verb it has not classed by what it opens is
 refused over such a tree, said, and no hook runs over a mirror. None of them runs a submodule's own configuration - a repository an agent
 made in its tree and put in the index is one, its clean filters among it: none recurses into a

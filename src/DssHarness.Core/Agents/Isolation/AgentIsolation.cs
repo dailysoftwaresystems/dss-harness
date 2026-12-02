@@ -792,9 +792,6 @@ public sealed class AgentIsolation(
         // A tree the ground writes that is one of git's linked worktrees - an agent an earlier version of this tool made -
         // is said at the launch: the work writes its own git directory alone there, so git add and git fetch fail inside the
         // isolation, and the remedy names the verbs that give the agent a repository of its own.
-        // A tree the ground writes that is one of git's linked worktrees - an agent an earlier version of this tool made -
-        // is said at the launch: the work writes its own git directory alone there, so git add and git fetch fail inside the
-        // isolation, and the remedy names the verbs that give the agent a repository of its own.
         var legacy = gitPlaces.Directories
             .Where(directory => ground.WritableRoots.Any(writable => comparer.Equals(Real(writable), Real(directory.Tree)))
                 && !comparer.Equals(Real(directory.GitDirectory), Real(directory.CommonDirectory)))
@@ -843,10 +840,21 @@ public sealed class AgentIsolation(
 
         // Each tree's git directories, as git named them now, for every later git of the tool's in it: a linked worktree's
         // .git file, and a commondir a main checkout's .git came to hold, would lead it elsewhere. With them the places the
-        // isolation hides, for the mirror a question is asked over.
-        foreach (var (tree, gitDirectory, commonDirectory, _) in gitPlaces.Directories)
+        // isolation hides, for the mirror every such git is run over; the places the work writes, its own temporary
+        // directory among them, below each of which a sealed place may stand - taken for written all the same, so an
+        // alternate the mirror keeps is one the work writes no part of; and whether the work writes the git directory that
+        // holds the tree's configuration (GitWritten, the one owner of what git directory the work writes, for the seal as
+        // for the mirror), whose configuration the mirror then makes, never the person's kept whole.
+        IReadOnlyList<string> writes = [.. written, Real(caches), .. built.Profile.Temp is { } launchTemp ? [launchTemp] : Array.Empty<string>()];
+
+        foreach (var directory in gitPlaces.Directories)
         {
-            pins?.Pin(tree, gitDirectory, commonDirectory, built.Profile.Hidden);
+            var writesGit = writtenTrees
+                .Where(tree => comparer.Equals(Real(tree.Tree), Real(directory.Tree)))
+                .SelectMany(GitWritten)
+                .Any(gitDirectory => comparer.Equals(Real(gitDirectory), Real(directory.CommonDirectory)));
+
+            pins?.Pin(directory.Tree, directory.GitDirectory, directory.CommonDirectory, built.Profile.Hidden, writes, writesGit);
         }
 
         return new Held(mode, mechanism, built.Profile, built.ClaudeCode, null, null, legacy, temp is null || ground.RunDirectory is not null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)));

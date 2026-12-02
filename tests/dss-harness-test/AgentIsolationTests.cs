@@ -160,7 +160,8 @@ public sealed class AgentIsolationTests
     /// Claude Code launch's whole process is given the outer layer: the same profile, the slots still hidden, but Claude
     /// Code's own directory and file written, and a temporary directory of its own beside the launch's commands' in the
     /// run's temp - named to it by CLAUDE_CODE_TMPDIR - every rule parent first. Its records say the mechanism, its pins
-    /// hold the git directories of the worktree and of the main checkout alike, nothing is said of a linked worktree, and
+    /// hold the git directories of the worktree and of the main checkout alike, with what the work writes - the worktree's
+    /// own git directory among it, which its pin says - nothing is said of a linked worktree, and
     /// its disposal leaves the temporary directory where it is, for the run's life: the run's teardown takes it.
     /// </summary>
     [Fact]
@@ -243,10 +244,16 @@ public sealed class AgentIsolationTests
         Assert.False(Directory.Exists(launch), launch);
         Assert.Empty(isolated.LegacyWorktrees);
 
-        // Each pin carries the launch's hidden places, of which the mirror of its tree holds nothing; a pin is
-        // compared by what it holds, its hidden places as a sequence.
+        // Each pin carries the launch's hidden places, of which the mirror of its tree holds nothing, and the places its work
+        // writes - its caches and its temporary directory among them - which no alternate a sealed git directory's mirror
+        // keeps may name; the worktree's own git directory, which its work writes, mirrored as one the work writes, its
+        // configuration the tool's, and the main checkout's sealed, its configuration the person's. A pin is compared by
+        // what it holds, its hidden places and the places written as sequences.
+        IReadOnlyList<string> written = [worktree, work, own, caches, commands.Temp!];
         Assert.Equal(
-            (new GitDirectoryPin(worktree, own, own) { Hidden = commands.Hidden }, new GitDirectoryPin(kit.Main, git, git) { Hidden = commands.Hidden }),
+            (
+                new GitDirectoryPin(worktree, own, own) { Hidden = commands.Hidden, Written = written, GitMirrored = true },
+                new GitDirectoryPin(kit.Main, git, git) { Hidden = commands.Hidden, Written = written }),
             (pins.Of(worktree), pins.Of(kit.Main)));
         Assert.Equal(new AgentIsolationRecord(AgentIsolationMode.Required) { Mechanism = "test", Version = "1.0" }, isolated.Record);
 
