@@ -5404,7 +5404,8 @@ tree's file declares none of that id; one it took out, where it still declares i
 graph lists - read as text for this alone - where one piece of the whole file does; a file it added, where the main tree
 holds none, and one it took out, where it still holds one; whether it can be run, where the main tree's differs
 (`CodeChangesApart`). The sides are of all of it, however little of a declaration: they are known only where every piece
-stands apart, line by line and byte for byte (`ContentLines`), and whether it can be run with them (`OwnContents`).
+stands apart, line by line and byte for byte (`ContentLines`), and where each entry of the file is known to be the agent's,
+whether it can be run among them (`OwnContents`, with `ItemChanges.KnownOfPart`).
 Nothing is proved of what is not text, was not read, or is no longer what was weighed, nor of the sides of a file the
 main tree added too, or took out; and what the main tree still holds as both trees did, it made nothing of.
 

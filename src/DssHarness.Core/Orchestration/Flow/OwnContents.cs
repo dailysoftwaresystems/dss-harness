@@ -198,7 +198,10 @@ internal sealed class OwnContents(
     /// it is not proved that every piece of the change, however little of a declaration it is, stands apart from all the
     /// main tree made of the file (<see cref="SequenceApart"/>). The three are held to each other line by line and byte for
     /// byte, as they were kept and weighed, so nothing is proved of what is no text in lines, holds other content now or
-    /// cannot be read, nor where the main tree added the file too, or took it out. Whether it can be run is a piece of its own.
+    /// cannot be read, nor where the main tree added the file too, or took it out. Whether it can be run is a piece of its
+    /// own, told of the file's own entry (<see cref="ItemChanges.Tell"/>): where the main tree holds the bit the agent gave
+    /// it, that entry is not known to be the agent's, and the sides are known only where every entry of the path is
+    /// (<c>ItemChanges.KnownOfPart</c>), so they are not weighed for it here.
     /// </summary>
     /// <param name="path">The path, as it was weighed.</param>
     /// <param name="before">What both trees held there, as it is kept; null where that was no file, or it could not be kept.</param>
@@ -211,10 +214,7 @@ internal sealed class OwnContents(
             return false;
         }
 
-        if (path.Main is not { } theirs
-            || before is null or { Link: true }
-            || after is { Link: true }
-            || (after is not null && before.Executable != after.Executable && theirs.Executable == (after.Executable == true)))
+        if (path.Main is not { } theirs || before is null or { Link: true } || after is { Link: true })
         {
             return true;
         }
