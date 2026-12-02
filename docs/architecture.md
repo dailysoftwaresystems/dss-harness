@@ -12691,8 +12691,19 @@ shard; another value of that option, or none, is refused naming it, before the b
 args ask for the report and after the listing where a shard's does (`DotnetTest.OneApplicationAtATime`,
 the one owner, which `TestService` asks of every command of a leg's tests and `ShardedTests` of each
 shard's, and of the whole command they are held to, whatever strategy gave it - a shard form's among
-them). VSTest's `dotnet test` hands that option to MSBuild, which refuses it (MSB1001, measured with
-10.0.115), and is never given it.
+them). What asks for it is read wherever it is (`DotnetTest.Asked`): the command's arguments; in the
+place of one that names a response file after `@`, the lines that file holds, read as `dotnet`'s own
+command line reads one (the SDK's `Parser.TokenPerLine`, read of 10.0.115) and each application does -
+by the one reader of them, `TestingPlatformConfiguration.ResponseFileLines`, which the witness reads a
+response file a project gives its application by too - from where the command starts, one that is not
+there giving nothing, as `dotnet` refuses it before any test runs; and each option the configuration
+file of a test application turns on, by its name in any case - the one `--config-file` names, which is
+read before the build, or else the one beside each test application the leg's build made, as MSBuild
+said them as each project's build ended (`MSBuildWitness.TestApplications`), which is read as the
+tests start, a run of them whole as each shard - by the one reader of that file
+(`TestingPlatformConfiguration.Entries`), through no link; one that cannot be read is refused, for
+nothing could say what it asks. VSTest's `dotnet test` hands that option to MSBuild, which refuses it
+(MSB1001, measured with 10.0.115), and is never given it.
 
 Where a digest goes (`LegStepRunner.Output`, `Execution\LedgerReport.cs`, `Orchestration\Flow\FlowChecks.cs`): every
 red entry of a leg step's output carries one, in `digest`, said for a model - the first error whole with its stack

@@ -27,6 +27,12 @@ internal sealed record ShardedLeg
     /// <summary>Its tests as the strategy reads them, listed into a directory of their own.</summary>
     public required SplitTests Tests { get; init; }
 
+    /// <summary>
+    /// The test applications the leg's build made, whole, where MSBuild said them (<see cref="Build.MSBuildWitness.TestApplications"/>):
+    /// what each reads beside it is read as each process is started (<see cref="DotnetTest.Started"/>). None where nothing said them.
+    /// </summary>
+    public IReadOnlyList<string> Applications { get; init; } = [];
+
     /// <summary>The phase's own results directory, which the listing's and each process's are under.</summary>
     public required string Results { get; init; }
 
@@ -351,7 +357,10 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// them one at a time, and another number of them at once is refused before any test runs (<see cref="DotnetTest.Started"/>).
     /// </summary>
     private static ShardRun Started(ShardedLeg leg, ShardRun run)
-        => run with { Command = DotnetTest.Started(run.Command, leg.Tests.Invocation, leg.Tests.Files, leg.Tests.Start, HarnessExit.CommandFailed) };
+        => run with
+        {
+            Command = DotnetTest.Started(run.Command, leg.Tests.Invocation, leg.Tests.Files, leg.Tests.Start, leg.Tests.Tree, leg.Applications, HarnessExit.CommandFailed),
+        };
 
     /// <summary>
     /// How many of its shards the machine that dispatched <paramref name="leg"/> lets run at once, of
