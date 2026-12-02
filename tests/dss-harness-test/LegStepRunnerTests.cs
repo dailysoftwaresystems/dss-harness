@@ -1030,7 +1030,8 @@ public sealed class LegStepRunnerTests : IDisposable
     /// The item's own newest commit is the newest the ledger holds as made: of two commits of the item the later one -
     /// a rearm's refold, never the first checkpoint - whatever another item committed after it, and never a set still
     /// staged or one git refused, which names no commit. So it is of the instance that does the item's work again, its
-    /// group opened anew; and one that may be doing another's again takes the newest of all it may be, which holds its own.
+    /// group opened anew: the commit that instance's fold made is the item's newest, swept by either instance; and one
+    /// that may be doing another's again takes the newest of all it may be, which holds its own.
     /// </summary>
     [Fact]
     public async Task ASweepOfTheItemsOwnCommit_TakesItsNewestMadeCommit_NoOtherItemsAndNoneUnmade()
@@ -1039,7 +1040,7 @@ public sealed class LegStepRunnerTests : IDisposable
         var layout = OrchestratorLayout.Of(new HarnessLayout(repository.Path, repository.Path), "r1");
         var shas = new List<string>();
 
-        foreach (var text in new[] { "first\n", "refold\n", "another item\n" })
+        foreach (var text in new[] { "first\n", "refold\n", "another item\n", "again\n" })
         {
             OrchestrationKit.Write(repository.Path, "src/rate.cs", text);
             await harness.CommitAllAsync(repository.Path, text.Trim(), Token);
@@ -1108,6 +1109,20 @@ public sealed class LegStepRunnerTests : IDisposable
 
         Assert.Equal("refold\n", await SweptAsync("rounds#1.items[0]"));
         Assert.Equal("refold\n", await SweptAsync("rounds#1.items+2[0]"));
+        Assert.Equal("another item\n", await SweptAsync("rounds#1.items+2[1]"));
+
+        // The instance that carries the item does its work again: its fold, committed, is the item's newest, whichever of
+        // the item's instances sweeps.
+        harness.OrchestrationStore.UpdateFolds(
+            layout,
+            ledger => ledger with
+            {
+                Folds = [.. ledger.Folds, new FlowFoldEntry("f6", "rounds#1.items+2[0].fold", 1, "fold", "a1", FlowFoldEntry.Intended, at, [new FlowFoldPath("src/rate.cs", "written", null)], [])],
+                Commits = [.. ledger.Commits, new FlowCommitEntry("c6", "rounds#1.items+2[0].checkpoint", 1, FlowCommitEntry.Committed, null, [new FlowCommitPath("src/rate.cs", null)], ["f6"], at, at) { Sha = shas[3] }],
+            });
+
+        Assert.Equal("again\n", await SweptAsync("rounds#1.items+2[0]"));
+        Assert.Equal("again\n", await SweptAsync("rounds#1.items[0]"));
         Assert.Equal("another item\n", await SweptAsync("rounds#1.items+2[1]"));
     }
 

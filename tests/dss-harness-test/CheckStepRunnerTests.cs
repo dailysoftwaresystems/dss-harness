@@ -629,8 +629,9 @@ public sealed class CheckStepRunnerTests : IDisposable
 
     /// <summary>
     /// The home's touches are counted since the base, the item's own commits left out - the fold ledger attributes them
-    /// to instances of one item - so a rework of the item's own class after its first send-back is never a second hand,
-    /// and another item's commit is. Where the record carries no home audit and the home was touched by other work, the
+    /// to instances of one item, so the commit the instance that does the item's work again made is its own as much as
+    /// the first one's - so a rework of the item's own class after its first send-back is never a second hand, and
+    /// another item's commit is. Where the record carries no home audit and the home was touched by other work, the
     /// check fails as a home audit (exit 2), its repair <c>home-audit</c> and not a closing of the record - which the
     /// builder's answer, judged at the answer itself, is not held to: the audit is asked for the run's history of the home,
     /// the check's own moment's.
@@ -683,6 +684,16 @@ public sealed class CheckStepRunnerTests : IDisposable
 
         Assert.True(audited.Output!["passed"]!.GetValue<bool>());
 
+        // The item's work done again by the instance that carries it: its fold, committed, touches the home once more.
+        File.WriteAllText(Path.Combine(kit.Main, "src", "Home.cs"), "three\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "the item's own, done again", Token);
+        var again = await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token);
+        kit.Harness.OrchestrationStore.UpdateFolds(layout, ledger => ledger with
+        {
+            Folds = [.. ledger.Folds, new FlowFoldEntry("f2", "rounds#1.items+2[0].fold", 1, "fold", "builder", FlowFoldEntry.Intended, DateTimeOffset.UtcNow, [new FlowFoldPath("src/Home.cs", "written", null)], [])],
+            Commits = [.. ledger.Commits, new FlowCommitEntry("c2", "rounds#1.items+2[0].checkpoint", 1, FlowCommitEntry.Committed, null, [new FlowCommitPath("src/Home.cs", null)], ["f2"], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow) { Sha = again }],
+        });
+
         // The group is opened again: its first item does the first one's work again, so that one's commit is its own. Its
         // other may be doing the second's again, and what may be another item's work counts as other work.
         var opened = new FlowStepRecord("rounds#1.items+2", "rounds.items", Group: true, nameof(FlowInstanceState.Running), 1, 2, [], [], InPlaceOf: "rounds#1.items");
@@ -711,28 +722,28 @@ public sealed class CheckStepRunnerTests : IDisposable
         async Task<int> ByOthersAsync(string item)
             => (await ClosureAsync(kit, agents, graphs, baseCommit, homeAudit: true, instance: $"{item}.class-closure")).Output!["touches"]!.AsArray().Single()!["byOthers"]!.GetValue<int>();
 
-        Assert.Equal((1, 1, 2, 2), (
+        Assert.Equal((1, 1, 3, 3), (
             await ByOthersAsync("rounds#1.items[0]"),
             await ByOthersAsync("rounds#1.items+2[0]"),
             await ByOthersAsync("rounds#1.items[1]"),
             await ByOthersAsync("rounds#1.items+2[1]")));
 
-        kit.Harness.OrchestrationStore.UpdateFolds(layout, ledger => ledger with { Folds = [ledger.Folds[0] with { Instance = "rounds#1.items[1].fold" }] });
+        kit.Harness.OrchestrationStore.UpdateFolds(layout, ledger => ledger with { Folds = [ledger.Folds[0] with { Instance = "rounds#1.items[1].fold" }, ledger.Folds[1]] });
 
-        Assert.Equal((2, 2, 1, 2), (
+        Assert.Equal((2, 2, 2, 3), (
             await ByOthersAsync("rounds#1.items[0]"),
             await ByOthersAsync("rounds#1.items+2[0]"),
             await ByOthersAsync("rounds#1.items[1]"),
             await ByOthersAsync("rounds#1.items+2[1]")));
 
         // Outside every forEach a step is an item of itself: a fold no forEach holds is another step's work, never the
-        // check's own, so both commits are other work's.
-        kit.Harness.OrchestrationStore.UpdateFolds(layout, ledger => ledger with { Folds = [ledger.Folds[0] with { Instance = "notes-fold" }] });
+        // check's own, so every commit is other work's.
+        kit.Harness.OrchestrationStore.UpdateFolds(layout, ledger => ledger with { Folds = [ledger.Folds[0] with { Instance = "notes-fold" }, ledger.Folds[1] with { Instance = "notes-fold" }] });
 
         var outside = await ClosureAsync(kit, agents, graphs, baseCommit, instance: "class-closure");
         var counted = outside.Output!["touches"]!.AsArray().Single();
 
-        Assert.Equal(("src/Home.cs", 2, 2), (counted!["path"]!.GetValue<string>(), counted["byOthers"]!.GetValue<int>(), counted["all"]!.GetValue<int>()));
+        Assert.Equal(("src/Home.cs", 3, 3), (counted!["path"]!.GetValue<string>(), counted["byOthers"]!.GetValue<int>(), counted["all"]!.GetValue<int>()));
 
         return;
 
