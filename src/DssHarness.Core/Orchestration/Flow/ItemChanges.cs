@@ -768,7 +768,7 @@ internal sealed record ItemPartSides(ItemPart Part, FlowOwnSides Named, ItemSide
 /// <param name="Before">
 /// What each part of it changed was before that part, or why that could not be told: of each fold that recorded it, and of
 /// what each agent has not folded where that was asked - oldest first, what is not folded last. One for each part that
-/// changed a file a graph lists; what <see cref="CodebaseAffected.Of"/> is given with the changes.
+/// changed a file a graph lists; what <see cref="CodebaseAffected.Of(CodebaseGraphQueries, IReadOnlyList{GraphAffecting}, IReadOnlyList{GraphBefore}, IReadOnlyList{GraphAffectedDoubt})"/> is given with the changes.
 /// </param>
 /// <param name="Doubts">What could not be told, each with why: it never means that nothing changed.</param>
 public sealed record ItemOwnChanges(

@@ -2686,9 +2686,9 @@ public sealed class CodebaseGraphService(
             return new CodebaseGraphCompared(compared);
         }
 
-        var (before, why) = await BeforeAsync(request, were, changes, cancellationToken).ConfigureAwait(false);
+        var (was, why) = await BeforeAsync(request, were, changes, cancellationToken).ConfigureAwait(false);
 
-        return new CodebaseGraphCompared(compared) { Before = before, Unheld = why };
+        return new CodebaseGraphCompared(compared) { Before = was, Unheld = why };
     }
 
     /// <summary>

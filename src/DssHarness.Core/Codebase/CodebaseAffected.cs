@@ -663,7 +663,7 @@ public sealed class CodebaseAffected
     private string NameOf(string id) => CodeGraphIds.PathOf(id) ?? (_queries.PartsOf(id) is [var part, ..] ? part.Node.Qualified.Whole() : id);
 }
 
-/// <summary>One change whose affected tests are asked (<see cref="CodebaseAffected.Of"/>).</summary>
+/// <summary>One change whose affected tests are asked (<see cref="CodebaseAffected.Of(CodebaseGraphQueries, IReadOnlyList{GraphAffecting}, IReadOnlyList{GraphBefore}, IReadOnlyList{GraphAffectedDoubt})"/>).</summary>
 /// <param name="Path">The file it is in, relative to the tree with forward separators - where it was, for what it takes out.</param>
 public sealed record GraphAffecting(string Path)
 {
