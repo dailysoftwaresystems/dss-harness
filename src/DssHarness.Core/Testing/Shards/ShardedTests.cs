@@ -78,7 +78,12 @@ internal sealed record ShardedLeg
 /// <param name="Results">Its own results directory.</param>
 /// <param name="Shard">The shard it ran, of as many; <see langword="null"/> where the tests were not split.</param>
 /// <param name="NoneRan">Whether its whole reports name tests and say that none of them ran: each was skipped, or disabled.</param>
-internal sealed record TestProcess(PhaseResult Phase, string Results, (int Index, int Count)? Shard = null, bool NoneRan = false);
+/// <param name="Report">
+/// The report it was given in place of what its runner prints (<see cref="ITestShardStrategy.PrintsItsSummary"/>), whose
+/// failures its log does not say: read into the digest beside what the invocation declared; <see langword="null"/> for
+/// any other.
+/// </param>
+internal sealed record TestProcess(PhaseResult Phase, string Results, (int Index, int Count)? Shard = null, bool NoneRan = false, string? Report = null);
 
 /// <summary>A part of a leg's test run, ended: a shard of them, or the whole command its shards were held to.</summary>
 /// <param name="Reached">What it came to.</param>
@@ -693,7 +698,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         }
 
         var reached = ShardRan.Together(came) with { Named = [.. unreported, .. undealt.Select(test => test.Describe())] };
-        List<TestProcess> processes = [.. shard.Ran.Select(ran => new TestProcess(ran.Phase, ran.Run.Results, (dealt.Index, dealt.Count), ran.NoneRan))];
+        List<TestProcess> processes = [.. shard.Ran.Select(ran => new TestProcess(ran.Phase, ran.Run.Results, (dealt.Index, dealt.Count), ran.NoneRan, leg.Strategy.PrintsItsSummary ? null : ran.Run.Report))];
         var passed = reached.Verdict == LegVerdict.Passed;
         var fact = dealt.Fact(LedgerReport.Seconds(took), reached.Verdict) with
         {

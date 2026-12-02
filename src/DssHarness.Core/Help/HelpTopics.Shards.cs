@@ -355,7 +355,9 @@ public static partial class HelpTopics
         builder.AppendLine("of one that failed. A shard its machine did not take never hides one that is red: the");
         builder.AppendLine("leg is red, and says both. It has one count, its shards' together; one phase, as long");
         builder.AppendLine("as at least one of their processes ran; and one digest, each failure in it naming its");
-        builder.AppendLine("shard. The whole command its shards are held to is in that verdict, that time and that");
+        builder.AppendLine("shard. A red shard of doctest, Boost.Test, mocha or jasmine names its failed tests");
+        builder.AppendLine("there from its report, which takes its console's place, read as test.results are.");
+        builder.AppendLine("The whole command its shards are held to is in that verdict, that time and that");
         builder.AppendLine("digest, and not in that count, for the shards ran its tests already. The leg's tree");
         builder.AppendLine("and its build directory are watched as for one process, from before");
         builder.AppendLine("the listing until the last process has ended, and its set-ups come up once.");

@@ -249,6 +249,29 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A red shard of a runner whose report takes the place of what it prints names its failed tests in the leg's digest,
+    /// read from that report by the one reader of results files though the invocation declares none; one whose console says
+    /// them is read from its console alone.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "B.1")]
+    [InlineData(true, "")]
+    public async Task ARedShardsOwnReport_NamesItsFailedTests_WhereItTakesTheConsolesPlace(bool prints, string failed)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Strategy.PrintsItsSummary = prints;
+        kit.Strategy.Made = run => run with { Report = Path.Combine(run.Results, "report.xml") };
+        kit.Exits = _ => 1;
+        kit.Written = report => report.Replace("<testcase name=\"B.1\"/>", "<testcase name=\"B.1\"><failure message=\"broke\"/></testcase>", StringComparison.Ordinal);
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(LegVerdict.Failed, result.Entry.Verdict);
+        Assert.Equal(failed.Length == 0 ? Array.Empty<string>() : [failed], result.Entry.Digest!.Failures.Select(failure => failure.Id));
+    }
+
+    /// <summary>
     /// A process of a runner whose report takes the place of the summary its console would print - which the success pattern
     /// is read from - is held to its report in its place: where it ended well and its report, read whole, names every test it
     /// was dealt, it passes though nothing printed the pattern, a shard run alone too. One that names fewer, or ended

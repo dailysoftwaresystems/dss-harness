@@ -309,7 +309,7 @@ invocation says itself how it is split (its `shard` form, below), and the refusa
 only the listing can tell fails that leg alone. A shard whose reports lack a test it was dealt, or hold
 one it was not, is red, its units and tests named, whatever it exited. A shard of doctest, Boost.Test,
 mocha or jasmine, whose report takes the place of the summary its runner prints, is held to that report
-and its exit in place of `successPattern`. The leg has
+and its exit in place of `successPattern`, and a red one names its failed tests in the digest from it. The leg has
 one verdict - a red shard's before that of one its machine did not take - one count and one digest, and
 its ledger, `--json` and a step's measure say each shard. Each shard takes one of its machine's process
 slots - `processes` of them, or as many as its logical processors where nothing says, whether or not it

@@ -166,6 +166,8 @@ public sealed partial class HelpTests
             "need not match successPattern where another of the leg's does, or where --shard runs one shard alone.",
             "A shard its machine did not take never hides one that is red: the leg is red, and says both.",
             "one phase, as long as at least one of their processes ran; and one digest, each failure in it naming its shard.",
+            "A red shard of doctest, Boost.Test, mocha or jasmine names its failed tests there from its report, which takes its console's place, "
+                + "read as test.results are.",
             "The whole command its shards are held to is in that verdict, that time and that digest, and not in that count,",
             "from before the listing until the last process has ended, and its set-ups come up once.",
             $"and so for the whole command its shards were held to, as {LegWhole.Name}, with the number of its tests.",
@@ -287,7 +289,7 @@ public sealed partial class HelpTests
             (readme, "is declared with the `=` that ends it, and refused without it."),
             (readme, "A shard whose reports lack a test it was dealt, or hold one it was not, is red, its units and tests named, whatever it exited."),
             (readme, "A shard of doctest, Boost.Test, mocha or jasmine, whose report takes the place of the summary its runner prints, is held to "
-                + "that report and its exit in place of `successPattern`."),
+                + "that report and its exit in place of `successPattern`, and a red one names its failed tests in the digest from it."),
             (readme, "and Boost.Test's by how many there are, for no report of its says what a test took."),
             (architecture, "which never takes a command another strategy knows by how it starts, nor a ctest or `dotnet test` one, so no two "
                 + "strategies claim one command by an option's name."),

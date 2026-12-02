@@ -12424,6 +12424,10 @@ verdict outranks both. Its count is its shards' together - each process's read b
 not split is, a `part` added up within it - and never the whole command's, which ran what they did; its phase as long as at
 least one of their processes ran,
 each moment counted once, and its digest one of every red shard's (`PhaseDigest.OfAll`), each failure naming its shard.
+A shard of a runner whose report takes the place of what it prints (`PrintsItsSummary`) - doctest, Boost.Test, mocha,
+jasmine - has that report read into the digest beside what the invocation declares, by the one reader of results files
+(`TestProcess.Report`, `TestResults.Read`'s `own`), each file once: doctest's XML, Boost.Test's report and mocha's JSON
+are read for their failures as a JUnit report is (`ResultFiles.DoctestFailures`, `BoostFailures`, `MochaFailures`).
 The ledger's line, `--json` and a step's measure keep each shard (`LegShards`), and the first two the whole command
 they were held to; every red one's log comes back
 from the host that ran its leg (`LedgerLine.FailingLogs`), and so does why a pass there proved nothing: said by that host's

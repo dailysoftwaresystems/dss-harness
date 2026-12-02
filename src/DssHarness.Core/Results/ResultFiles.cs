@@ -14,8 +14,10 @@ namespace DssHarness.Core.Results;
 /// The structured results a tool writes as data, read where they are: one owner of the forms the tools the tool runs
 /// can be asked to leave behind - a TRX (<c>dotnet test --logger trx</c>, Microsoft's TRX extension's <c>--report-trx</c>, xUnit v3's <c>--report-xunit-trx</c>), the JUnit XML
 /// family (ctest <c>--output-junit</c>, gtest <c>--gtest_output=xml</c>, Catch2, jest-junit, vitest), Dart's
-/// <c>--reporter json</c> stream, and a SARIF log (csc <c>-errorlog</c> in its 1.0 and 2.1 forms, gcc 13 and later
-/// <c>-fdiagnostics-format=sarif-file</c>, clang <c>-fdiagnostics-format=sarif</c>); and, of the tests a run reported
+/// <c>--reporter json</c> stream, a SARIF log (csc <c>-errorlog</c> in its 1.0 and 2.1 forms, gcc 13 and later
+/// <c>-fdiagnostics-format=sarif-file</c>, clang <c>-fdiagnostics-format=sarif</c>), and the reports that take the place of
+/// what their runner prints - doctest's own XML, Boost.Test's XML report and Mocha's JSON - each read for its failures
+/// (<see cref="DoctestFailures"/>, <see cref="BoostFailures"/>, <see cref="MochaFailures"/>); and, of the tests a run reported
 /// alone (<see cref="ReadTests"/>), Catch2's and doctest's own XML, Boost.Test's XML report, and the JSON of jest, vitest,
 /// Playwright and Mocha. A file a tool wrote as data is
 /// gathered ahead of the phase's log, for what a file holds is typed already, and the log is read beside it for what it
@@ -168,6 +170,13 @@ public static partial class ResultFiles
                         }
                     });
 
+                    return null;
+
+                case "doctest":
+                    return DoctestFailures(reader, into);
+
+                case "TestResult":
+                    BoostFailures(reader, into);
                     return null;
 
                 case var root:
@@ -412,7 +421,8 @@ public static partial class ResultFiles
 
     /// <summary>
     /// The JSON forms: Dart's reporter stream by its first line - an object with a <c>type</c> member - read on a line at
-    /// a time; anything else as a SARIF log, read from its stream a result at a time (<see cref="SarifLog"/>).
+    /// a time; Mocha's report by its first member, <c>stats</c> (<see cref="MochaFailures"/>); anything else as a SARIF log,
+    /// read from its stream a result at a time (<see cref="SarifLog"/>).
     /// </summary>
     private static string? Json(TextReader text, Func<Stream> open, ResultDigest.Gathering into)
     {
@@ -423,7 +433,25 @@ public static partial class ResultFiles
             return DartStream.Read(line, text, into);
         }
 
-        return SarifLog.Read(open, into);
+        return FirstMember(open) == "stats" ? MochaFailures(open, into) : SarifLog.Read(open, into);
+    }
+
+    /// <summary>The name of the first member of the JSON object <paramref name="open"/> opens; null where it begins with none, or is no JSON.</summary>
+    private static string? FirstMember(Func<Stream> open)
+    {
+        using var stream = open();
+        var tokens = new JsonTokens(stream);
+
+        try
+        {
+            return tokens.Read() && tokens.TokenType == JsonTokenType.StartObject && tokens.Read() && tokens.TokenType == JsonTokenType.PropertyName
+                ? tokens.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>One line read as a JSON document, or <see langword="null"/> where it is none - a line a stop cut short, or one of a document laid over several.</summary>
