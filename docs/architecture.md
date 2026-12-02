@@ -2880,7 +2880,9 @@ engine reads its units (`FlowCoordinator.UnitsAtStart`): the filter, each unit o
 or it gives none; a blank unit, or a value that is no list of names, fails the step 12; where it keeps them
 (`affected`), the entry under the key it fills is written to the run's `affected-tests.json` (`FlowAffectedTestsFile`,
 through `IFlowRecords.AffectedTests`) before its runner is asked - replaced by a later step under that key, removed
-for a work item a plan update takes back and for a step its `when` skips - and `run.affectedTests` reads every
+for a work item a plan update takes back and for a step its `when` skips, wherever that `when` is read
+(`FlowCoordinator.SkippedByItsWhen`: as the step is drawn, as a retry admits it again, and as a work-item place its add
+step's `when` skips is drawn) - and `run.affectedTests` reads every
 entry's units, each once (`FlowAffectedTestsFile.UnitsOf`), restored at a resume from the record alone; and a filter
 that reads no unit ends the step skipped with its `noTests`, its runner never asked. The runner gives the units to
 `TestService` as a list (`TestRequest.Filters`), and `TestInvocationResolver.CommandFor` joins them into one value
@@ -5200,13 +5202,19 @@ nothing and is counted ended by the engine and the status alike, by the engine's
 a pause or a stop stopped is left, to run again at the resume. Every instance of the group is of one kind, and the step
 its kind names runs in the place of the one `whenAddScope` names - under its name, with its dependencies and its `when` (`FlowCoordinator.DrawWorkItemPlace`) - every
 other alternative but the add step skipped in its instance, saying why. A place the run never runs - its group took a
-failure, the run stopped, a failure it depends on blocks it, its `when` is unreadable or false, its loop decided, or an
+failure, the run stopped, a step it depends on failed or never ran, its `when` is unreadable or false, its loop decided, or an
 update withdrew its instance or ended it - is those same steps under the same names, each saying why it never ran, and
 never a record of the add step's own beside the carrier's (`FlowCoordinator.DrawPlace`, which every sweep that ends what
 is left undrawn draws a place through: `FlowCoordinator.DrawUndrawn`). The place is drawn once: a resume that reads the
 carrier's record back under the add step's name holds the place drawn and runs nothing of it again
 (`FlowCoordinator.Create`), and a place a stop left is drawn again whole by the session that takes the run up, its
-carrier held under the add step's name and waiting on what the add step waits on (`FlowCoordinator.RedrawWhatTheStopLeft`). A read of the add step (`{add.latest}`) or a resume of it
+carrier held under the add step's name and waiting on what the add step waits on (`FlowCoordinator.RedrawWhatTheStopLeft`).
+The carrier is drawn as any step the schedule frees (`FlowCoordinator.DrawToRun`: a group opened, a create-agent step that
+finds its place's agent live done with it), and wherever the run looks a step up by name it is found by the name its
+scope holds it under (`FlowInstance.HeldAs`): its ending raises, owes and leaves the add step's handlers
+(`FlowCoordinator.HandlersOf`); a retry of it, the recovery's rerun of it and a reporter's rerun once its issue is fixed
+each draw the place again under that name - a new visit of the whole place, the alternative beside it skipped again with
+it (`FlowCoordinator.PlaceToDraw`) - and a changed answer to it visits it again there. A read of the add step (`{add.latest}`) or a resume of it
 follows whichever ran (`FlowCoordinator.EndedDoneLastOf`, which `<step>.latest` reads for every step that goes on with
 another's work: the newest answer among the step and every visit whose `resume`, resolved in its own scope or one
 around it as its conversation is, reaches it, directly or through another step that does - wherever that step is
