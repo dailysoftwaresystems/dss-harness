@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DssHarness.Core.Json;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -9,7 +10,7 @@ namespace DssHarness.Tests;
 /// How vitest's tests are listed, given and reported, as the source of 4.1.12 and 3.0.0's command line say; what its
 /// captures hold is in <see cref="ShardCapturesTests"/>.
 /// </summary>
-public sealed class VitestShardsTests : IDisposable
+public sealed class VitestShardsTests : IDisposable, IListsItsFixture<VitestShards>
 {
     private const string Version = "vitest/4.1.12 linux-x64 node-v22.12.0\n";
 
@@ -222,6 +223,26 @@ public sealed class VitestShardsTests : IDisposable
     [Fact]
     public void A_test_was_listed_as_its_file()
         => Assert.Equal(["src/a.test.ts"], _strategy.ListedAs(new ReportedTest("adds", null, 1) { Source = "src/a.test.ts" }));
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// vitest lists the fixture's Vue project as its capture shows (<c>vue-list.json</c>, of where the project stood), below
+    /// where the project is.
+    /// </remarks>
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
+    {
+        const string Stood = "D:/a/app/app/";
+
+        AffectedProjects.CopyTo(AffectedProjects.Folder(nameof(VitestShards)), _temp);
+
+        using var listed = JsonDepth.ParseDocument(ShardFixtures.Text("vitest", "vue-list.json"));
+        var files = listed.RootElement.EnumerateArray().Select(file => file.GetProperty("file").GetString()![Stood.Length..]).ToList();
+
+        return _strategy.ListAsync(Tests("npx|vitest|run", Answering([], _ => files)), cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(VitestShards));
 
     private static TestUnit Unit(string path) => new(path, []) { Source = path, Given = path };
 

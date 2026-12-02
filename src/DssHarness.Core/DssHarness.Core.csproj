@@ -60,6 +60,17 @@
          the Unicode License v3, its notice in THIRD-PARTY-NOTICES. -->
     <None Remove="Codebase/Languages/Scanning/unicode-names.bin" />
     <EmbeddedResource Include="Codebase/Languages/Scanning/unicode-names.bin" LogicalName="DssHarness.Core.UnicodeNames" />
+
+    <!-- The reporters the harness gives a runner that writes no report of each test itself, through that runner's own
+         hook (jasmine's reporter option, node:test's test reporter, unittest's main): each writes one file, in a form the
+         results readers already read, beside a shard's results directory. Embedded so the strategy that gives one is
+         never without it; product code, with its own tests (ShardReporterTests). -->
+    <None Remove="Testing/Shards/Reporters/jasmine-reporter.cjs" />
+    <EmbeddedResource Include="Testing/Shards/Reporters/jasmine-reporter.cjs" LogicalName="DssHarness.Core.Testing.Shards.Reporters.Jasmine" />
+    <None Remove="Testing/Shards/Reporters/node-reporter.mjs" />
+    <EmbeddedResource Include="Testing/Shards/Reporters/node-reporter.mjs" LogicalName="DssHarness.Core.Testing.Shards.Reporters.Node" />
+    <None Remove="Testing/Shards/Reporters/unittest-runner.py" />
+    <EmbeddedResource Include="Testing/Shards/Reporters/unittest-runner.py" LogicalName="DssHarness.Core.Testing.Shards.Reporters.Unittest" />
   </ItemGroup>
 
   <ItemGroup>

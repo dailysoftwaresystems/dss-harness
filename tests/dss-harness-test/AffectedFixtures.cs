@@ -4,8 +4,8 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// The projects of the selection's fixtures (<see cref="AffectedStrategyTests"/>), each by its paths from the tree's root:
-/// the projects of the runners started by no .NET (<see cref="ShardProjects"/>), and the two .NET test applications whose
-/// listings are captured in <c>fixtures/shards</c>.
+/// the projects of the runners started by no .NET (<see cref="ShardProjects"/>), the two .NET test applications whose
+/// listings are captured in <c>fixtures/shards</c>, and those kept as files in <c>fixtures/affected/&lt;type&gt;/project</c>.
 /// </summary>
 internal static class AffectedProjects
 {
@@ -125,6 +125,35 @@ internal static class AffectedProjects
     /// <summary>The files of <paramref name="project"/>, as its runners are given them.</summary>
     /// <param name="project">A project of tests of a runner started by no .NET.</param>
     public static IReadOnlyList<(string Path, string Text)> Of(ShardProject project) => [.. project.Files.Select(file => (file.Path, file.Text + "\n"))];
+
+    /// <summary>The folder of the project kept as files for the strategy whose type is named <paramref name="strategy"/>.</summary>
+    /// <param name="strategy">The strategy's type's name.</param>
+    public static string Folder(string strategy) => Path.Combine(Prose.RepositoryRoot(), "tests", "dss-harness-test", "fixtures", "affected", strategy, "project");
+
+    /// <summary>Every file of the project kept for <paramref name="strategy"/> (<see cref="Folder"/>), by its path there with <c>/</c> between, in that order.</summary>
+    /// <param name="strategy">The strategy's type's name.</param>
+    public static IReadOnlyList<(string Path, string Text)> OnDisk(string strategy)
+    {
+        var folder = Folder(strategy);
+
+        return
+        [
+            .. Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+                .Select(file => (Path.GetRelativePath(folder, file).Replace('\\', '/'), File.ReadAllText(file)))
+                .OrderBy(file => file.Item1, StringComparer.Ordinal),
+        ];
+    }
+
+    /// <summary>Writes every file of <paramref name="project"/> below <paramref name="temp"/>, at its path there: for a runner that finds its tests' files.</summary>
+    /// <param name="project">The project's folder.</param>
+    /// <param name="temp">Where the runner's tests start.</param>
+    public static void CopyTo(string project, TempDirectory temp)
+    {
+        foreach (var file in Directory.EnumerateFiles(project, "*", SearchOption.AllDirectories))
+        {
+            temp.WriteFile(Path.GetRelativePath(project, file), File.ReadAllText(file));
+        }
+    }
 }
 
 /// <summary>
@@ -143,13 +172,13 @@ internal abstract class CapturedFixture(string folder, ShardProject project) : I
     {
         using var captures = new ShardCaptures();
 
-        return (await captures.ListedAsync(folder, cancellationToken)) with { StartsIn = string.Empty };
+        return await captures.ListedAsync(folder, cancellationToken);
     }
 }
 
 /// <summary>
-/// A fixture of a runner none of whose output is captured here yet: listed by the names its end-to-end test holds the
-/// runner to (<see cref="ShardsEndToEndTests"/>), each a unit as <paramref name="unit"/> makes it.
+/// A fixture of a runner whose listing of its project is not captured here: listed by the names its end-to-end test holds
+/// the runner to (<see cref="ShardsEndToEndTests"/>), each a unit as <paramref name="unit"/> makes it.
 /// </summary>
 /// <param name="project">The project.</param>
 /// <param name="unit">The unit of a name.</param>
@@ -161,14 +190,11 @@ internal abstract class NamedFixture(ShardProject project, Func<string, TestUnit
     public IReadOnlyList<(string Path, string Text)> Project { get; } = AffectedProjects.Of(project);
 
     /// <inheritdoc/>
-    public Task<TestListing> ListedAsync(CancellationToken cancellationToken) => Task.FromResult(new TestListing(_units) { StartsIn = string.Empty });
+    public Task<TestListing> ListedAsync(CancellationToken cancellationToken) => Task.FromResult(new TestListing(_units));
 }
 
 /// <summary>jest's (<see cref="JestShards"/>).</summary>
 internal sealed class JestFixture() : CapturedFixture("jest", ShardProjects.Jest), IListsItsFixture<JestShards>;
-
-/// <summary>vitest's (<see cref="VitestShards"/>).</summary>
-internal sealed class VitestFixture() : CapturedFixture("vitest", ShardProjects.Vitest), IListsItsFixture<VitestShards>;
 
 /// <summary>Playwright's (<see cref="PlaywrightShards"/>).</summary>
 internal sealed class PlaywrightFixture() : CapturedFixture("playwright", ShardProjects.Playwright), IListsItsFixture<PlaywrightShards>;
@@ -182,23 +208,11 @@ internal sealed class FlutterFixture() : CapturedFixture("flutter", ShardProject
 /// <summary>PHPUnit 13's, whose listing names each class's file (<see cref="PhpUnitShards"/>).</summary>
 internal sealed class PhpUnitFixture() : CapturedFixture("phpunit", ShardProjects.PhpUnit), IListsItsFixture<PhpUnitShards>;
 
-/// <summary>GoogleTest's (<see cref="GoogleTestShards"/>).</summary>
-internal sealed class GoogleTestFixture() : NamedFixture(ShardProjects.GoogleTest, name => new TestUnit(name, [])), IListsItsFixture<GoogleTestShards>;
+/// <summary>GoogleTest 1.18.0's, of every form it names a test by (<see cref="GoogleTestShards"/>).</summary>
+internal sealed class GoogleTestFixture() : CapturedFixture("googletest", ShardProjects.GoogleTest), IListsItsFixture<GoogleTestShards>;
 
-/// <summary>Catch2's (<see cref="Catch2Shards"/>).</summary>
+/// <summary>Catch2's: what is captured of it is of a program its strategy refuses to list (<see cref="Catch2Shards"/>).</summary>
 internal sealed class Catch2Fixture() : NamedFixture(ShardProjects.Catch2, name => new TestUnit(name, [])), IListsItsFixture<Catch2Shards>;
-
-/// <summary>
-/// ctest's (<see cref="CtestShards"/>), which says no unit holds any test: listed by the very names GoogleTest prints of the
-/// project's tests, each of its one file - the names a strategy that guessed would take.
-/// </summary>
-internal sealed class CtestFixture() : NamedFixture(ShardProjects.GoogleTest, name => new TestUnit(name, []) { Source = "units.cpp" }), IListsItsFixture<CtestShards>;
-
-/// <summary>
-/// A shard form's (<see cref="ConfiguredShardStrategy"/>), which says no unit holds any test: listed by the files of jest's
-/// project, each named as its file - the units a strategy that guessed would take.
-/// </summary>
-internal sealed class FormFixture() : NamedFixture(ShardProjects.Jest, name => new TestUnit(name, []) { Source = name }), IListsItsFixture<ConfiguredShardStrategy>;
 
 /// <summary>VSTest's: the classes of the names it listed of T and U (<c>vstest/names.txt</c>), made as it makes them (<see cref="VstestShards"/>).</summary>
 internal sealed class VstestFixture : IListsItsFixture<VstestShards>
@@ -211,7 +225,7 @@ internal sealed class VstestFixture : IListsItsFixture<VstestShards>
     {
         var names = ShardFixtures.Text("vstest", "names.txt").Split('\n', StringSplitOptions.RemoveEmptyEntries);
 
-        return Task.FromResult(new TestListing(DotnetClasses.Of(names.Select(name => (VstestShards.ClassOf(name), new ListedTest(name, name))))) { StartsIn = string.Empty });
+        return Task.FromResult(new TestListing(DotnetClasses.Of(names.Select(name => (VstestShards.ClassOf(name), new ListedTest(name, name))))));
     }
 }
 
@@ -229,7 +243,7 @@ internal sealed class TestingPlatformFixture : IListsItsFixture<TestingPlatformS
             .. new[] { "T", "U" }.SelectMany(application => TestApplications.ReadPlatform(ShardFixtures.Text("testing-platform", $"{application}.json"), $"{application}.dll").Listed!),
         ];
 
-        return Task.FromResult(new TestListing(TestApplications.UnitsOf(tests, TestApplications.ById)) { StartsIn = string.Empty });
+        return Task.FromResult(new TestListing(TestApplications.UnitsOf(tests, TestApplications.ById)));
     }
 }
 
@@ -244,6 +258,6 @@ internal sealed class XunitFixture : IListsItsFixture<XunitShards>
     {
         var (tests, _) = TestApplications.ReadXunit(ShardFixtures.Text("xunit-v3", "list-4.0.2.json"), "T.dll", explicitly: null);
 
-        return Task.FromResult(new TestListing(TestApplications.UnitsOf(tests!, TestApplications.ById)) { StartsIn = string.Empty });
+        return Task.FromResult(new TestListing(TestApplications.UnitsOf(tests!, TestApplications.ById)));
     }
 }

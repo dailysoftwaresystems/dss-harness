@@ -1418,7 +1418,7 @@ public sealed class ShardedTestsTests
     public void TestsNoStrategySplits_AreRefusedBeforeTheBuild()
     {
         using var kit = new Kit(Units(("A", 1)));
-        using var elsewhere = new Kit(Units(("A", 1))) { Program = "pytest" };
+        using var elsewhere = new Kit(Units(("A", 1))) { Program = "rspec" };
 
         kit.Strategy.Cannot = "its args choose them again";
 
@@ -1432,14 +1432,15 @@ public sealed class ShardedTestsTests
             (cannot.ExitCode, cannot.Message));
         Assert.Equal(
             (HarnessExit.UsageError,
-                $"Leg '{Leg}' runs its tests with 'pytest', whose tests no shard strategy of this build can split, so nothing was run. "
+                $"Leg '{Leg}' runs its tests with 'rspec', whose tests no shard strategy of this build can split, so nothing was run. "
                 + "Shards are for a runner of the test's own. "
                 + "To build a way, declare the workflow 'shard-tests' in config.json's workflows and have 'dssharness init' write its files, unless both are done, "
                 + $"then run 'dssharness run-orchestrator shard-tests --input leg={Leg} --input shards=2'. Or run its tests without --shards."),
             (unserved.ExitCode, unserved.Message));
         Assert.Contains(
-            "Shards are for Catch2, GoogleTest, PHPUnit, Playwright, ctest, dart test, dotnet test on Microsoft.Testing.Platform, dotnet test on VSTest, "
-            + "flutter test, jest, the invocation's shard form, vitest, xUnit v3's own executable. To build a way, ",
+            "Shards are for Boost.Test, Catch2, Cypress, GoogleTest, PHPUnit, Pest, Playwright, ctest, dart test, doctest, "
+            + "dotnet test on Microsoft.Testing.Platform, dotnet test on VSTest, flutter test, jasmine, jest, mocha, node --test, pytest, "
+            + "the invocation's shard form, unittest, vitest, xUnit v3's own executable. To build a way, ",
             shipped.Message,
             StringComparison.Ordinal);
 
@@ -1768,24 +1769,25 @@ public sealed class ShardedTestsTests
                 }
             }
 
-            // Those that run beside others wait until as many as should are here; one that runs after they met waits for none.
-            if (_met is { } met)
-            {
-                await met.Task.WaitAsync(cancellationToken);
-            }
-
-            lock (_gate)
-            {
-                SlotsBeside.Add(Slots);
-            }
-
-            if (SlotsBeside.Count == _meeting)
-            {
-                Together();
-            }
-
             try
             {
+                // Those that run beside others wait until as many as should are here; one that runs after they met waits for
+                // none. One stopped as it waits ran beside them too, and is counted as it ends, as every other is.
+                if (_met is { } met)
+                {
+                    await met.Task.WaitAsync(cancellationToken);
+                }
+
+                lock (_gate)
+                {
+                    SlotsBeside.Add(Slots);
+                }
+
+                if (SlotsBeside.Count == _meeting)
+                {
+                    Together();
+                }
+
                 During(process);
 
                 if (Throws(process) is { } thrown)

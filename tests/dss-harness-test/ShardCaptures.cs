@@ -83,7 +83,7 @@ internal sealed class ShardCaptures : IDisposable
                 (command, _) => Written("list.xml", After(command, "--gtest_output=xml:"), Text(folder, "printed.txt"))),
             "catch2" => new(
                 new Catch2Shards(),
-                ShardProjects.Catch2,
+                ShardProjects.Catch2Names,
                 "./units|--allow-running-no-tests",
                 "report.xml",
                 (command, _) => Written("list.xml", command.Arguments.First(argument => argument.StartsWith("--reporter=xml::out=", StringComparison.Ordinal))["--reporter=xml::out=".Length..], Text(folder, "list.xml"))),

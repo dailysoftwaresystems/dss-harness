@@ -1,4 +1,5 @@
 using System.Text;
+using System.Xml.Linq;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Shards;
 
@@ -11,7 +12,9 @@ namespace DssHarness.Tests;
 /// </summary>
 /// <remarks>
 /// Each is of the project's whole run, or of the listing its strategy asks for, in <c>fixtures/shards</c> by the name
-/// given here; a listing Playwright wrote of one project's file is named for that project as well.
+/// given here; a listing Playwright wrote of one project's file is named for that project as well. GoogleTest's are of
+/// <see cref="ShardProjects.GoogleTest"/>; Catch2's are of <see cref="ShardProjects.Catch2Names"/>, a program its strategy
+/// refuses to split, and so are held to that refusal; PHPUnit's are of 13.4 and of 10.5.
 /// </remarks>
 public sealed class ShardCapturesTests : IDisposable
 {
@@ -27,7 +30,6 @@ public sealed class ShardCapturesTests : IDisposable
     /// <param name="folder">Its captures' directory.</param>
     [Theory]
     [InlineData("googletest")]
-    [InlineData("catch2")]
     [InlineData("jest")]
     [InlineData("vitest")]
     [InlineData("playwright")]
@@ -77,6 +79,35 @@ public sealed class ShardCapturesTests : IDisposable
         var listing = await capture.Strategy.ListAsync(_captures.Tests(printed), TestContext.Current.CancellationToken);
 
         Assert.Equal(capture.Project.Units, listing.Units.Select(unit => unit.Name).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A Catch2 program that lists a test named across two lines is refused as it is listed, naming that test, and no test of
+    /// it is run: no line of the file a shard's tests are given in can choose it. The listing it wrote and printed is the real
+    /// program's, whose every test it names, and its report of its whole run names each of them once.
+    /// </summary>
+    [Fact]
+    public async Task A_Catch2_program_that_lists_a_name_of_two_lines_is_refused_naming_it()
+    {
+        var capture = _captures.Of("catch2");
+
+        ShardCaptures.Need("catch2", capture.Strategy);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => capture.Strategy.ListAsync(_captures.Tests(capture), TestContext.Current.CancellationToken));
+        var reported = new List<ReportedTest>();
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                "Catch2 lists 'over\ntwo lines', and it chooses no test by a name that is empty, begins or ends with '*', begins with 'exclude:' "
+                + "or is of several lines. Give it another name. No test was run."),
+            (refused.ExitCode, refused.Message));
+
+        // The listing is read here as the XML it is, for its strategy reads no further than the name it refuses.
+        Assert.Equal(
+            capture.Project.Units,
+            XDocument.Parse(_captures.Text("catch2", "list.xml")).Descendants("Name").Select(name => name.Value).Order(StringComparer.Ordinal));
+        Assert.Null(ResultFiles.ReadTests(() => new MemoryStream(Encoding.UTF8.GetBytes(_captures.Text("catch2", capture.Report))), reported.Add));
+        Assert.Equal(capture.Project.Reports, reported.Select(test => test.Full).Order(StringComparer.Ordinal));
     }
 
     /// <summary>

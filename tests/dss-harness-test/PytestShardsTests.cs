@@ -1,0 +1,223 @@
+using DssHarness.Core.Results;
+using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Affected;
+using DssHarness.Core.Testing.Shards;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// How pytest's tests are listed, given, held and reported, as 9.2.0 measured them (<c>fixtures/shards/pytest</c>);
+/// what its capture holds is read by <see cref="RunnerReportsTests"/>.
+/// </summary>
+public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShards>
+{
+    /// <summary>What pytest prints of a collection of two, as <c>--collect-only -q</c> measured: a node id a line, a warnings summary, a count.</summary>
+    private const string Collected =
+        "tests/test_cart.py::test_adds\ntests/test_cart.py::test_stacked[a-1]\n\n============================= warnings summary ===============================\n"
+        + "tests/test_cart.py:63: PytestUnknownMarkWarning: Unknown pytest.mark.slow\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n2 tests collected in 0.01s\n";
+
+    private readonly TempDirectory _temp = new();
+
+    private readonly PytestShards _strategy = new();
+
+    /// <inheritdoc/>
+    public void Dispose() => _temp.Dispose();
+
+    /// <summary>pytest is known by its own program, or by Python given <c>-m pytest</c> after Python's own options; by nothing else.</summary>
+    [Theory]
+    [InlineData("pytest", true)]
+    [InlineData("pytest|-q|tests", true)]
+    [InlineData("python|-m|pytest|tests", true)]
+    [InlineData("python|-B|-m|pytest", true)]
+    [InlineData("python|-X|utf8=1|-m|pytest", true)]
+    [InlineData("python|-m|unittest", false)]
+    [InlineData("python|script.py", false)]
+    [InlineData("python", false)]
+    public void It_is_known_by_pytest_or_by_python_given_its_module(string command, bool matches)
+        => Assert.Equal(matches, _strategy.Matches(Tests(command)));
+
+    /// <summary>
+    /// A listing is a collection that runs nothing, asked of the command's own options and directories, and each node id is a unit
+    /// with its file; the warnings summary between the ids and the count is no test.
+    /// </summary>
+    [Fact]
+    public async Task Each_node_id_pytest_collects_is_a_unit_with_its_file()
+    {
+        var asked = new List<string>();
+        var listing = await _strategy.ListAsync(Tests("python|-m|pytest|-k|adds|tests", Saying(asked, 0, Collected)), TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [
+                ("tests/test_cart.py::test_adds", "tests/test_cart.py", "tests/test_cart.py::test_adds"),
+                ("tests/test_cart.py::test_stacked[a-1]", "tests/test_cart.py", "tests/test_cart.py::test_stacked[a-1]"),
+            ],
+            listing.Units.Select(unit => (unit.Name, unit.Source, unit.Tests[0].Given)));
+        Assert.Equal("python -m pytest -k adds --collect-only -q tests", asked.Single());
+    }
+
+    /// <summary>A collection that collects nothing ends 5 and lists no unit; any other ending, or no node id, is refused and no test is read as none.</summary>
+    [Fact]
+    public async Task A_collection_of_nothing_lists_nothing_and_any_other_ending_is_refused()
+    {
+        var none = await _strategy.ListAsync(Tests("pytest|-k|nothing", Saying([], 5, "no tests collected (35 deselected) in 0.02s\n")), TestContext.Current.CancellationToken);
+
+        Assert.Empty(none.Units);
+        Assert.Equal(5, _strategy.NoTests);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => _strategy.ListAsync(Tests("pytest|tests/test_cart.py::matches_nothing", Saying([], 4, "ERROR: not found: tests/test_cart.py::matches_nothing\ncollected 0 items\n")), TestContext.Current.CancellationToken));
+
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal("pytest did not list the tests it collected: it exited 4: ERROR: not found: tests/test_cart.py::matches_nothing. No test was run.", refused.Message);
+    }
+
+    /// <summary>A node id no argument chooses alone - one that begins with '-', or holds '::' inside its brackets - is refused, and no test is read as none.</summary>
+    [Theory]
+    [InlineData("tests/test_cart.py::test_value[a::b]")]
+    [InlineData("-tests/test_cart.py::test_x")]
+    public async Task A_node_id_no_argument_chooses_alone_is_refused(string id)
+    {
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => _strategy.ListAsync(Tests("pytest", Saying([], 0, $"tests/test_cart.py::test_value[a-b]\n{id}\n\n2 tests collected in 0.01s\n")), TestContext.Current.CancellationToken));
+
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal($"pytest lists '{id}', and no argument can choose that node id alone: one that begins with '-' or holds '::' inside its brackets cannot be given. No test was run.", refused.Message);
+    }
+
+    /// <summary>
+    /// A shard is given its units by their node ids in place of the command's own directories, with the JUnit report in the family
+    /// that names each test's file below the shard's results.
+    /// </summary>
+    [Fact]
+    public void A_shards_tests_are_given_by_node_id_with_a_report_that_names_their_files()
+    {
+        var tests = Tests("python|-m|pytest|-k|adds|tests|--color=yes");
+        var run = Assert.Single(_strategy.Give(tests, new TestListing([]), [Unit("tests/test_cart.py::test_adds"), Unit("tests/test_cart.py::test_stacked[a-1]")], Shards.Next(tests)));
+
+        Assert.Equal(Path.Combine(run.Results, PytestShards.ReportName), run.Report);
+        Assert.Equal($"python -m pytest -k adds --color=yes --junitxml={run.Report} -o junit_family=xunit1 tests/test_cart.py::test_adds tests/test_cart.py::test_stacked[a-1]", Line(run.Command));
+    }
+
+    /// <summary>
+    /// What has pytest stop early, choose its tests from its cache, wait for a person, collect or print instead of running, reach a
+    /// network, write a report each shard would write over, or override its configuration, is refused, as are node ids of its own.
+    /// </summary>
+    [Theory]
+    [InlineData("pytest|tests/test_cart.py::test_adds", "its args choose tests by node id, 'tests/test_cart.py::test_adds', and a shard is given node ids in place of the command's own: give a directory or a file")]
+    [InlineData("pytest|-x", "its args give '-x', with which it stops before its last test, and a shard would report fewer than it was dealt")]
+    [InlineData("pytest|--lf", "its args give '--lf', with which it chooses its tests from its cache of the last run, and each shard would write that cache over the others'")]
+    [InlineData("pytest|--collect-only", "its args give '--collect-only', with which it collects its tests and runs none")]
+    [InlineData("pytest|--pdb", "its args give '--pdb', with which it waits for a person")]
+    [InlineData("pytest|-n|2", "its args give '-n', with which it runs its tests in processes of its own, and a shard's report is one process's")]
+    [InlineData("pytest|--pastebin=mode", "its args give '--pastebin', with which it sends its results to a pastebin service, and a leg's tests reach no network")]
+    [InlineData("pytest|--junit-xml=r.xml", "its args give '--junit-xml', with which it writes a report where each shard would write over the others': each shard names its own")]
+    [InlineData("pytest|-o|junit_family=xunit2", "its args give '-o', with which it overrides its configuration, and each shard gives one override of its own for its report: name the override in the configuration file")]
+    [InlineData("pytest|-q|-k|adds|-m|slow|tests", null)]
+    [InlineData("python|-B|-m|pytest|--ignore=tests/sub|tests", null)]
+    public void What_pytest_would_do_otherwise_is_refused(string command, string? problem)
+        => Assert.Equal(problem, _strategy.Problem(Tests(command)));
+
+    /// <summary>
+    /// A test was listed by its node id, built from the file its xunit1 report names, the classes its class names after the
+    /// module's, and its name; a report that names no file lists nothing, so the shard is red rather than wrongly passed.
+    /// </summary>
+    [Fact]
+    public void A_test_was_listed_by_its_node_id_from_the_file_its_report_names()
+    {
+        Assert.Equal(["tests/test_cart.py::TestCart::test_total[a-1]"], _strategy.ListedAs(new ReportedTest("test_total[a-1]", "tests.test_cart.TestCart", 0.001) { Source = @"tests\test_cart.py" }));
+        Assert.Equal(["tests/test_cart.py::test_adds"], _strategy.ListedAs(new ReportedTest("test_adds", "tests.test_cart", 0.001) { Source = "tests/test_cart.py" }));
+        Assert.Equal(["tests/test_cart.py::TestCart::TestInner::test_deep"], _strategy.ListedAs(new ReportedTest("test_deep", "tests.test_cart.TestCart.TestInner", 0.001) { Source = "tests/test_cart.py" }));
+        Assert.Empty(_strategy.ListedAs(new ReportedTest("test_adds", "other.test_cart", 0.001) { Source = "tests/test_cart.py" }));
+    }
+
+    /// <summary>
+    /// Every test the whole run's xunit1 report names - a function of the module and a test of a class among them - was listed
+    /// by a unit its collection lists, for the two were measured of one project: what a leg's shards are held to.
+    /// </summary>
+    [Fact]
+    public async Task Every_test_of_the_whole_report_was_listed_by_a_unit_it_collected()
+    {
+        var listing = await _strategy.ListAsync(Tests("python|-B|-m|pytest", Saying([], 0, ShardFixtures.Text("pytest", "collect-quiet.txt"))), TestContext.Current.CancellationToken);
+        var names = listing.Units.Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
+        var reported = new List<ReportedTest>();
+
+        Assert.Null(ResultFiles.ReadTests(() => new MemoryStream(System.Text.Encoding.UTF8.GetBytes(ShardFixtures.Text("pytest", "whole-xunit1.xml"))), reported.Add));
+        Assert.Contains(reported, test => test.Class == "tests.test_cart");
+        Assert.Contains(reported, test => test.Class == "tests.test_cart.TestCart");
+        Assert.All(reported, test => Assert.Contains(Assert.Single(_strategy.ListedAs(test)), names));
+        Assert.Empty(_strategy.ListedAs(new ReportedTest("test_adds", "tests.test_cart", 0.001)));
+    }
+
+    /// <summary>
+    /// A graph test is held by the unit of its file, types and name joined as a node id, and by those whose id goes on in
+    /// brackets, its cases, whether or not the graph saw what made them (a fixture's params, a hook); a name the id only
+    /// begins with, a file of another unit's, and a name code makes hold nothing.
+    /// </summary>
+    [Fact]
+    public async Task A_graph_test_is_held_by_the_unit_of_its_file_types_and_name()
+    {
+        var listing = await _strategy.ListAsync(
+            Tests("pytest", Saying([], 0, "tests/test_cart.py::test_adds\ntests/test_cart.py::TestCart::test_total[a-1]\ntests/test_cart.py::TestCart::test_total[a-2]\n3 tests collected in 0.01s\n")),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["tests/test_cart.py::TestCart::test_total[a-1]", "tests/test_cart.py::TestCart::test_total[a-2]"], Named(_strategy.Holding(listing, "tests/test_cart.py", ["TestCart"], "test_total")));
+        Assert.Empty(_strategy.Holding(listing, "tests/test_cart.py", ["TestCart"], "test_tot"));
+        Assert.Equal(["tests/test_cart.py::test_adds"], Named(_strategy.Holding(listing, "tests/test_cart.py", [], "test_adds")));
+        Assert.Empty(_strategy.Holding(listing, "src/shop/cart.py", [], "test_adds"));
+        Assert.Empty(_strategy.Holding(listing, "tests/test_cart.py", ["TestCart"], null));
+    }
+
+    /// <summary>
+    /// A test a base class declares in one file is held by the unit of each class built on it, by the files that declare the
+    /// type that runs it, which may be another; a function no type runs, by its own file.
+    /// </summary>
+    [Fact]
+    public async Task A_test_a_base_class_declares_is_held_by_the_units_of_the_classes_that_run_it()
+    {
+        var listing = await _strategy.ListAsync(
+            Tests("pytest", Saying([], 0, "tests/test_sub.py::TestSub::test_shared\ntests/base.py::test_alone\n2 tests collected in 0.01s\n")),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(["tests/test_sub.py::TestSub::test_shared"], Named(_strategy.Holding(listing, Graph("tests/base.py", ["TestSub"], "test_shared", ["tests/test_sub.py"]))));
+        Assert.Empty(_strategy.Holding(listing, Graph("tests/base.py", ["TestSub"], "test_shared", ["tests/base.py"])));
+        Assert.Equal(["tests/base.py::test_alone"], Named(_strategy.Holding(listing, Graph("tests/base.py", [], "test_alone", ["tests/base.py"]))));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>pytest collects the fixture's project as its capture shows (<c>collect-quiet.txt</c>), wherever the project is.</remarks>
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
+        => _strategy.ListAsync(Tests("python|-B|-m|pytest", Saying([], 0, ShardFixtures.Text("pytest", "collect-quiet.txt"))), cancellationToken);
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(PytestShards));
+
+    /// <summary>A graph test of pytest's at <paramref name="path"/>, run by the last of <paramref name="types"/>, which <paramref name="files"/> declare.</summary>
+    private static AffectedTest Graph(string path, IReadOnlyList<string> types, string name, IReadOnlyList<string> files)
+        => new($"{path}:{name}", name, path, 1, 2, ["pytest"]) { Name = name, RunBy = types.LastOrDefault(), Types = types, Files = files };
+
+    private static TestUnit Unit(string id) => new(id, [new ListedTest(id, id)]) { Given = id };
+
+    private static IEnumerable<string> Named(IEnumerable<TestUnit> units) => units.Select(unit => unit.Name);
+
+    private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
+
+    /// <summary>Says what pytest says of its collection: the given output, the given exit, and keeps every command's line with the listing's path taken out.</summary>
+    private Answers Saying(List<string> asked, int exit, string output)
+        => new((command, _) =>
+        {
+            asked.Add(Line(command));
+
+            return new ShardAnswer(exit, output, string.Empty);
+        });
+
+    private SplitTests Tests(string command, Answers? answers = null)
+    {
+        var words = command.Split('|');
+
+        return Shards.Tests(
+            _temp.Path,
+            words[0],
+            results => [.. words[1..].Select(word => word.Replace("{results}", results, StringComparison.Ordinal))],
+            answers ?? new Answers((_, _) => throw new InvalidOperationException("Nothing is asked.")));
+    }
+}

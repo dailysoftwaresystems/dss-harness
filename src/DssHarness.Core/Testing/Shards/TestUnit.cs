@@ -41,8 +41,8 @@ public sealed record TestUnit(string Name, IReadOnlyList<ListedTest> Tests)
     /// <summary>
     /// Every source file its tests are in, each once, as <see cref="Source"/> names one: the one file of a unit that is a file,
     /// and each file a unit of several files holds tests in - a class over two partials, an inherited test, whatever a
-    /// <c>shard</c> form's list names. Where none is given it is <see cref="Source"/> alone, and empty where the unit names
-    /// none.
+    /// <c>shard</c> form's list names (<see cref="ConfiguredShardStrategy"/>). Where none is given it is <see cref="Source"/>
+    /// alone, and empty where the unit names none: a listing names one file at most, and a form's list names every one.
     /// </summary>
     public IReadOnlyList<string> Sources
     {

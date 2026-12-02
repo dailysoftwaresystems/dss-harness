@@ -1,0 +1,5 @@
+{
+  "name": "jasmine-fixture",
+  "private": true,
+  "description": "Specs jasmine 7.0.0 was measured over; jasmine itself is not installed here."
+}

@@ -184,7 +184,9 @@ internal sealed partial class TreeMirror
     /// syncs knew forgotten, as the mirror's work tree was written by another. A step whose entry the work changed in the
     /// tree since the baseline - or whose name the mirror left out, which the tree holds as something git never saw - is not
     /// applied, nothing else changed for it, and said. Linear in the entries; never stopped part way once begun but by a
-    /// crash, which the next hold of the mirror finishes (<see cref="Finished"/>).
+    /// crash, which the next hold of the mirror finishes (<see cref="Finished"/>). What the syncs knew is forgotten however
+    /// it ends - a failure among it - as git wrote the mirror's directories whatever was carried, and a directory stood by the
+    /// tree's times would else keep git's writes as the tree's.
     /// </summary>
     /// <param name="baseline">The mirror's work tree as it was listed before the command.</param>
     /// <returns>Each entry not applied, by its path and why.</returns>
@@ -193,33 +195,38 @@ internal sealed partial class TreeMirror
     {
         ArgumentNullException.ThrowIfNull(baseline);
 
-        var now = Listed(CancellationToken.None);
-        var steps = Planned(baseline, now);
-
-        // A file the tool made that git rewrote or removed is the tool's, never carried, and said.
-        var left = baseline.Made
-            .Where(pair => !now.Made.TryGetValue(pair.Key, out var after) || after is null || pair.Value is null || !after.AsSpan().SequenceEqual(pair.Value))
-            .Select(pair => new LeftOutOf(pair.Key, MadeNotCarried))
-            .ToList();
-
-        if (steps.Count > 0)
+        try
         {
-            using (var own = HeldDirectory.Hold(_native, _place, _place, make: false))
+            var now = Listed(CancellationToken.None);
+            var steps = Planned(baseline, now);
+
+            // A file the tool made that git rewrote or removed is the tool's, never carried, and said.
+            var left = baseline.Made
+                .Where(pair => !now.Made.TryGetValue(pair.Key, out var after) || after is null || pair.Value is null || !after.AsSpan().SequenceEqual(pair.Value))
+                .Select(pair => new LeftOutOf(pair.Key, MadeNotCarried))
+                .ToList();
+
+            if (steps.Count > 0)
             {
-                own.Write(Journal, stream => Journaled(stream, steps));
+                using (var own = HeldDirectory.Hold(_native, _place, _place, make: false))
+                {
+                    own.Write(Journal, stream => Journaled(stream, steps));
+                }
+
+                left.AddRange(AppliedAll(_native, _tree, Path, steps));
+
+                using (var own = HeldDirectory.Hold(_native, _place, _place, make: false))
+                {
+                    own.DeleteFile(Journal);
+                }
             }
 
-            left.AddRange(AppliedAll(_native, _tree, Path, steps));
-
-            using (var own = HeldDirectory.Hold(_native, _place, _place, make: false))
-            {
-                own.DeleteFile(Journal);
-            }
+            return left;
         }
-
-        Forget();
-
-        return left;
+        finally
+        {
+            Forget();
+        }
     }
 
     /// <summary>

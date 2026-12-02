@@ -1,4 +1,28 @@
 {
-  "none": "the codebase graph reads no CMake, so nothing says which entry runs which test",
-  "units": []
+  "units": [
+    { "unit": "doc", "file": "units.cpp", "line": 27 },
+    { "unit": "doc", "file": "units.cpp", "line": 32 },
+    { "unit": "doc", "file": "units.cpp", "line": 44 },
+    { "unit": "doc", "file": "units.cpp", "line": 46 },
+    { "unit": "doc", "file": "units.cpp", "line": 50 },
+    { "unit": "doc", "file": "units.cpp", "line": 59 },
+    { "unit": "doc", "file": "units.cpp", "line": 62 },
+    { "unit": "doc", "file": "units.cpp", "line": 64 },
+    { "unit": "doc", "file": "units.cpp", "line": 69 },
+    { "unit": "doc", "file": "units.cpp", "line": 75 },
+    { "unit": "doc", "file": "units.cpp", "line": 85 },
+    { "unit": "doc", "file": "units.cpp", "line": 87 },
+    { "unit": "doc", "file": "units.cpp", "line": 90 },
+    { "unit": "doc", "file": "units.cpp", "line": 91 },
+    { "unit": "doc", "file": "units.cpp", "line": 92 },
+    { "unit": "doc", "file": "units.cpp", "line": 93 },
+    { "unit": "doc", "file": "units.cpp", "line": 94 },
+    {
+      "unit": "doc", "file": "units.cpp", "line": 97,
+      "unheld": "the doc entry's program lists this test by a name no test the graph names has: doctest's listing writes a name of two lines in an XML attribute, which a reader reads with a blank for the line's end, and no filter of doctest's chooses the test by that name"
+    },
+    { "unit": "doc", "file": "units.cpp", "line": 99 },
+    { "unit": "doc", "file": "units.cpp", "line": 103 },
+    { "unit": "doc", "file": "units.cpp", "line": 107 }
+  ]
 }

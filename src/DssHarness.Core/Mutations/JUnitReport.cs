@@ -18,7 +18,10 @@ namespace DssHarness.Core.Mutations;
 /// What its failure or error said: the <c>message</c> attribute the runner gave it, else the first line of its body;
 /// null where it passed or said nothing.
 /// </param>
-/// <param name="File">The file it names - the case's own <c>file</c> attribute (GoogleTest's), else one its body places itself in (doctest's <c>path(line):</c>); null where neither does.</param>
+/// <param name="File">
+/// The file it names - the case's own <c>file</c> attribute (GoogleTest's, pytest's xunit1, PHPUnit's), whether it passed or
+/// failed; else, where it failed, one its body places itself in (doctest's <c>path(line):</c>); null where neither does.
+/// </param>
 /// <param name="Line">The line its <paramref name="File"/> names; null where none was named.</param>
 /// <param name="Outcome">
 /// How it failed: <c>errored</c> where it holds an <c>error</c>; where a <c>failure</c>, how CTest says the test ended
@@ -259,6 +262,10 @@ public sealed class JUnitReport
         var failed = @case.Elements().FirstOrDefault(child => child.Name.LocalName is "failure" or "error");
         var ran = (string?)@case.Attribute("status") is not ("notrun" or "disabled");
 
+        // Where it was: the case's own place where the runner wrote one, whatever it came to.
+        var file = (string?)@case.Attribute("file");
+        var line = int.TryParse((string?)@case.Attribute("line"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var placed) ? placed : (int?)null;
+
         if (failed is null)
         {
             return new(
@@ -266,6 +273,8 @@ public sealed class JUnitReport
                 ran,
                 Red: false,
                 Time: SecondsIn(@case),
+                File: file,
+                Line: file is null ? null : line,
                 Skipped: !ran || @case.Elements().Any(child => child.Name.LocalName == "skipped"));
         }
 
@@ -276,12 +285,9 @@ public sealed class JUnitReport
             : body.FirstOrDefault(line => line.Trim().Length > 0)?.Trim();
         var ctest = string.Equals((string?)@case.Attribute("status"), "fail", StringComparison.Ordinal);
 
-        // Where it was: the case's own place where the runner wrote one (GoogleTest's attributes), else the first
-        // place its body names (doctest writes its failures as `path(line): what failed`).
-        var file = (string?)@case.Attribute("file");
-        var line = int.TryParse((string?)@case.Attribute("line"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var placed) ? placed : (int?)null;
-
-        // A place whose line is no whole number an int holds names no line, never a failure of the reading.
+        // Where it failed: the case's own place, else the first place its body names (doctest writes its failures as
+        // `path(line): what failed`). A place whose line is no whole number an int holds names no line, never a failure
+        // of the reading.
         if (file is null && body.FirstOrDefault(Place.IsMatch) is { } named)
         {
             var found = Place.Match(named);

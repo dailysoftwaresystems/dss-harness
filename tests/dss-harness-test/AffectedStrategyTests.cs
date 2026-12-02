@@ -58,9 +58,23 @@ public sealed class AffectedStrategyTests
 
         var fixture = Fixture.Read(holds);
         var lister = (IListsItsFixture)Activator.CreateInstance(listers[0])!;
-        var listing = await lister.ListedAsync(TestContext.Current.CancellationToken);
-        var tree = AffectedTree.Of([.. lister.Project]);
-        var tests = tree.Affected([.. lister.Project.Select(file => new GraphAffecting(file.Path))]).Tests;
+        IReadOnlyList<(string Path, string Text)> project;
+        TestListing listing;
+
+        try
+        {
+            project = lister.Project;
+
+            // Its tests start at the project's root, which is the tree's, as a leg's listing says where they start in its tree.
+            listing = (await lister.ListedAsync(TestContext.Current.CancellationToken)) with { StartsIn = string.Empty };
+        }
+        finally
+        {
+            (lister as IDisposable)?.Dispose();
+        }
+
+        var tree = AffectedTree.Of([.. project]);
+        var tests = tree.Affected([.. project.Select(file => new GraphAffecting(file.Path))]).Tests;
 
         Assert.NotEmpty(tests);
 

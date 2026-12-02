@@ -6,7 +6,7 @@ using DssHarness.Core.Testing.Shards;
 namespace DssHarness.Tests;
 
 /// <summary>How the tests of an invocation that says itself how they are split are listed, given and reported.</summary>
-public sealed class ConfiguredShardStrategyTests : IDisposable
+public sealed class ConfiguredShardStrategyTests : IDisposable, IListsItsFixture<ConfiguredShardStrategy>
 {
     private readonly TempDirectory _temp = new();
     private readonly ConfiguredShardStrategy _strategy = new();
@@ -15,8 +15,9 @@ public sealed class ConfiguredShardStrategyTests : IDisposable
     public void Dispose() => _temp.Dispose();
 
     /// <summary>
-    /// Each line of its list that is not blank is one test, by its own name, or the unit it can be run in and its name. It
-    /// is asked by the whole command and the list's arguments after it, with nothing of what a run is given.
+    /// Each line of its list that is not blank is one test, by its own name, or the unit it can be run in and its name, and
+    /// then may be the test's file: a third column, after a second tab. It is asked by the whole command and the list's
+    /// arguments after it, with nothing of what a run is given.
     /// </summary>
     [Fact]
     public async Task Each_line_of_its_list_is_a_test_or_its_unit_and_the_test()
@@ -25,14 +26,38 @@ public sealed class ConfiguredShardStrategyTests : IDisposable
         var listing = await _strategy.ListAsync(Tests(answers), TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            [" adds, twice: [ adds, twice]", "units.py: [first][third\tof it]", "second: [second][second]"],
-            listing.Units.Select(unit => $"{unit.Name}: {string.Concat(unit.Tests.Select(test => $"[{test.Name}]"))}"));
+            [" adds, twice: [ adds, twice] ()", "units.py: [first][third] (of it)", "second: [second][second] ()"],
+            listing.Units.Select(unit => $"{unit.Name}: {string.Concat(unit.Tests.Select(test => $"[{test.Name}]"))} ({string.Join(' ', unit.Sources)})"));
         Assert.Equal("what its shard form's list prints for a test must be the name its report gives it", listing.MayBeGone);
 
         var asked = Assert.Single(answers.Asked);
 
         Assert.Equal(("mytool", "--all --list {name}"), (asked.Program, string.Join(' ', asked.Arguments)));
         Assert.Equal([("OWN", "the leg's")], asked.Environment.Select(variable => (variable.Key, variable.Value)));
+    }
+
+    /// <summary>
+    /// Every file a unit's lines name is the unit's, each once, by its path from where the tests start however the list wrote
+    /// it, and a test the graph places in one of them - by its path from the tree's root, which may begin above where the
+    /// tests start - is held by each such unit and no other. A unit whose lines name no file holds none, which is a doubt:
+    /// its leg runs whole. A form's unit keeps no one file of its own, so a shard of it is held to its tests as before.
+    /// </summary>
+    [Fact]
+    public async Task A_line_may_name_its_tests_file_and_a_graph_test_is_held_by_the_units_of_its_file()
+    {
+        var whole = Path.Combine(_temp.Path, "tests", "whole.py");
+        var listing = await _strategy.ListAsync(
+            Tests(Printing($"Cart\tadds\ttests/cart.py\nCart\tholds\ttests/cart_more.py\nCart\tremoves\ttests/cart.py\nOrder\tkeeps\ttests/order.py\nWhole\tw\t{whole}\nloose\n")),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [("Cart", "tests/cart.py tests/cart_more.py"), ("Order", "tests/order.py"), ("Whole", "tests/whole.py"), ("loose", string.Empty)],
+            listing.Units.Select(unit => (unit.Name, string.Join(' ', unit.Sources))));
+        Assert.All(listing.Units, unit => Assert.Null(unit.Source));
+        Assert.Equal(["Cart"], _strategy.Holding(listing, "tests/cart_more.py").Select(unit => unit.Name));
+        Assert.Equal(["Order"], _strategy.Holding(listing, "app/tests/order.py").Select(unit => unit.Name));
+        Assert.Empty(_strategy.Holding(listing, "tests/other.py"));
+        Assert.Empty(_strategy.Holding(listing, "loose"));
     }
 
     /// <summary>A list of no test is one: that its command chooses none is for whoever deals them to say.</summary>
@@ -50,8 +75,10 @@ public sealed class ConfiguredShardStrategyTests : IDisposable
     /// </summary>
     [Theory]
     [InlineData(2, "adds\n", "could not list its tests by its shard form's list: it exited 2: adds")]
-    [InlineData(0, "units.py\t \n", "printed 'units.py\\t ' for its shard form's list, where a line is a test's name, or its unit's, a tab and the test's")]
-    [InlineData(0, "\tfirst\n", "printed '\\tfirst' for its shard form's list, where a line is a test's name, or its unit's, a tab and the test's")]
+    [InlineData(0, "units.py\t \n", "printed 'units.py\\t ' for its shard form's list, where a line is a test's name, or its unit's, a tab and the test's, and then may be a tab and the test's file, from where the tests start")]
+    [InlineData(0, "\tfirst\n", "printed '\\tfirst' for its shard form's list, where a line is a test's name, or its unit's, a tab and the test's, and then may be a tab and the test's file, from where the tests start")]
+    [InlineData(0, "units.py\tfirst\t \n", "printed 'units.py\\tfirst\\t ' for its shard form's list, where a line is a test's name, or its unit's, a tab and the test's, and then may be a tab and the test's file, from where the tests start")]
+    [InlineData(0, "units.py\tfirst\ta.py\tmore\n", "printed 'units.py\\tfirst\\ta.py\\tmore' for its shard form's list, where a line is a test's name, or its unit's, a tab and the test's, and then may be a tab and the test's file, from where the tests start")]
     [InlineData(0, "a.py\tfirst\nb.py\tfirst\n", "names the test 'first' in two units, 'a.py' and 'b.py', by its shard form's list, and its report would not say whose it ran: have the list, and the report, name each apart")]
     public async Task What_is_no_whole_list_is_refused(int exit, string output, string why)
     {
@@ -104,6 +131,17 @@ public sealed class ConfiguredShardStrategyTests : IDisposable
         Assert.Equal(["Math.adds"], _strategy.ListedAs(new ReportedTest("adds", "Math", null)));
         Assert.Equal(["adds"], _strategy.ListedAs(new ReportedTest("adds", null, null)));
     }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The form's list prints what its fixture's <c>listed.txt</c> holds beside the project: each test of a unittest project
+    /// by its class, its dotted id and its file.
+    /// </remarks>
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
+        => _strategy.ListAsync(Tests(Printing(File.ReadAllText(Path.Combine(Path.GetDirectoryName(AffectedProjects.Folder(nameof(ConfiguredShardStrategy)))!, "listed.txt")))), cancellationToken);
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(ConfiguredShardStrategy));
 
     private static Answers Printing(string output) => new((_, _) => new ShardAnswer(0, output, "a warning\n"));
 

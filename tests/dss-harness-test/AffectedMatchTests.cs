@@ -46,13 +46,21 @@ public sealed class AffectedMatchTests
     [Fact]
     public void AGoogleTestCase_IsEveryUnitItsRunnerMakesOfIt()
     {
+        // Every name GoogleTest 1.18.0 was measured to list (ShardProjects.GoogleTest), and two more a prefix would mistake.
         var listing = new TestListing([.. ShardProjects.GoogleTest.Units.Append("Mine/TypedP/0.Holds").Append("Typed/0.HoldsMore").Select(name => new TestUnit(name, []))]);
         var strategy = new GoogleTestShards();
 
         Assert.Equal(["Math.Adds"], Held(strategy, listing, Test("units.cpp", [CodeTestFrameworks.GoogleTest]) with { Groups = ["Math"], Name = "Adds" }));
         Assert.Equal(["Typed/0.Holds", "Typed/1.Holds"], Held(strategy, listing, Test("units.cpp", [CodeTestFrameworks.GoogleTest]) with { Groups = ["Typed"], Name = "Holds", Cases = true }));
-        Assert.Equal(["Some/ByValue.Holds/0", "Some/ByValue.Holds/1"], Held(strategy, listing, Test("units.cpp", [CodeTestFrameworks.GoogleTest]) with { Groups = ["ByValue"], Name = "Holds", Cases = true }));
+        Assert.Equal(
+            [
+                "Both_/ByValue.IsPositive/0", "ByValue.IsPositive/0", "Custom/ByValue.IsPositive/case0", "Named/ByValue.IsPositive/3",
+                "Named/ByValue.IsPositive/4", "Some/ByValue.IsPositive/0", "Some/ByValue.IsPositive/1",
+            ],
+            Held(strategy, listing, Test("units.cpp", [CodeTestFrameworks.GoogleTest]) with { Groups = ["ByValue"], Name = "IsPositive", Cases = true }));
+        Assert.Equal(["Combine/Combined.Holds/0", "Combine/Combined.Holds/1"], Held(strategy, listing, Test("units.cpp", [CodeTestFrameworks.GoogleTest]) with { Groups = ["Combined"], Name = "Holds", Cases = true }));
         Assert.Equal(["Mine/TypedP/0.Holds"], Held(strategy, listing, Test("units.cpp", [CodeTestFrameworks.GoogleTest]) with { Groups = ["TypedP"], Name = "Holds", Cases = true }));
+        Assert.Equal(["Mine/TypedP/0.Shrinks", "Mine/TypedP/1.Shrinks"], Held(strategy, listing, Test("units.cpp", [CodeTestFrameworks.GoogleTest]) with { Groups = ["TypedP"], Name = "Shrinks", Cases = true }));
         Assert.Empty(Held(strategy, listing, Test("units.cpp", [CodeTestFrameworks.GoogleTest]) with { Groups = ["Typed"], Name = "Holds" }));
         Assert.Empty(Held(strategy, listing, Test("units.cpp", [CodeTestFrameworks.GoogleTest]) with { Groups = [null], Name = "Holds", Cases = true }));
     }

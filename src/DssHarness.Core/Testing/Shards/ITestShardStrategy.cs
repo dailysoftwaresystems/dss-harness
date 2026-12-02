@@ -114,9 +114,9 @@ public interface ITestShardStrategy
 
     /// <summary>
     /// Which of <paramref name="listing"/>'s units hold <paramref name="test"/>: every unit whose tests would run it, or none
-    /// where none does - which the selection (<see cref="AffectedTests"/>) takes as a doubt, never a wrong pass. Only a unit
-    /// of the listing is ever answered, and the rule is the strategy's own: how its runner prints a test, which its listing
-    /// names. A strategy that cannot say leaves this default, and the registry test fails it for that.
+    /// where none does - which the selection (<c>AffectedTests</c>) takes as a doubt, never a wrong pass. Only a unit of the
+    /// listing is ever answered, and the rule is the strategy's own: how its runner prints a test, which its listing names.
+    /// A strategy that cannot say leaves this default, and the registry test fails it for that.
     /// </summary>
     /// <param name="listing">What the strategy listed of the leg's tests.</param>
     /// <param name="test">A test the codebase graph says a change reaches, with what a runner lists it by.</param>
@@ -165,7 +165,21 @@ public sealed record TestListing(IReadOnlyList<TestUnit> Units, params IReadOnly
     /// outside the tree, or it is not known: a unit's file then holds every file whose path ends with its name.
     /// </summary>
     public string? StartsIn { get; init; }
+
+    /// <summary>
+    /// For each unit that runs a test program another strategy knows, by the unit's name: that strategy, and what it listed
+    /// of the program as the unit starts it - how a runner whose units start other runners' programs (ctest's entries) says
+    /// which of its units holds a test, by the rule of the program's own strategy. A unit it does not name is one whose
+    /// program no strategy knows; empty for every runner whose units are its own tests.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<ProgramListing>> Programs { get; init; }
+        = new Dictionary<string, IReadOnlyList<ProgramListing>>(StringComparer.Ordinal);
 }
+
+/// <summary>A test program a unit starts, as the one strategy that knows it listed it, with the unit's own command.</summary>
+/// <param name="Strategy">The strategy whose runner the program is.</param>
+/// <param name="Listing">What it listed of the program.</param>
+public sealed record ProgramListing(ITestShardStrategy Strategy, TestListing Listing);
 
 /// <summary>A leg's tests, as its whole command would run them in one process: what a strategy splits.</summary>
 public sealed record SplitTests
