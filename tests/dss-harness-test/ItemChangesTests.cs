@@ -2173,7 +2173,7 @@ public sealed class ItemChangesTests
     [Fact]
     public async Task WhatAnItemsRowsChangedWasBefore_IsToldOfTheRegistryAsTheMainTreeHeldIt_AndAsTheyLeaveIt()
     {
-        var rows = new FlowAllow([], new FlowList([Row], null), [], null, []);
+        var (added, changed) = (new FlowAllow([], new FlowList([Row], null), [], null, []), new FlowAllow([], null, [], null, []));
         using var temp = new TempDirectory();
         var (kit, items) = await ReadyAsync(temp);
         _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
@@ -2182,14 +2182,15 @@ public sealed class ItemChangesTests
         // Since the agent's base, the main tree's registry took another item's row.
         _ = await items.AgentAsync(ItemSteps.Two, "a2");
         FileRow(kit, "a2");
-        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2", rows);
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2", added);
 
+        // A cell's text kept word for word, and more after it: no stored text is lost.
         kit.FileRow("a1", Row, new Dictionary<string, string>
         {
             ["status"] = "open",
             ["priority"] = "P2",
             ["trigger"] = "something the agent found",
-            ["closing"] = "another fix",
+            ["closing"] = "the fix and another one",
             ["cross-refs"] = "a.txt",
         });
 
@@ -2197,7 +2198,7 @@ public sealed class ItemChangesTests
         _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
         var then = new CodebaseGraphQueries((await kit.Harness.CodebaseGraph.CheckAsync(BaseSync(kit), [], Token)).Read);
 
-        await items.FoldAsync($"{ItemSteps.One}.fold", "a1", rows);
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1", changed);
         _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
         var now = new CodebaseGraphQueries((await kit.Harness.CodebaseGraph.CheckAsync(BaseSync(kit), [], Token)).Read);
         var folded = await items.ChangesAsync(ItemSteps.One);

@@ -182,7 +182,9 @@ public sealed class ScanPathsTests
     /// newest name: however many of its names could end a value, and however long the runs of names before them that a
     /// value may stand behind - a C++ separator behind a namespace written again and again, a JavaScript chain that goes on
     /// past a name of <c>path</c> through its <c>posix</c> again and again, a Dart one past <c>package:path</c>'s through
-    /// its <c>context</c>, and a Python one whose every name ends the dotted name of a value.
+    /// its <c>context</c>, and a Python one whose every name ends the dotted name of a value. The whole file is read so, its
+    /// calls and references too: each C++ name of the chain qualified by the scopes before it, and a Dart chain's members
+    /// never asked for a declaration's type.
     /// </summary>
     /// <param name="path">The file.</param>
     /// <param name="head">What the code begins with.</param>
