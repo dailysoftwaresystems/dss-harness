@@ -2272,6 +2272,63 @@ public sealed class FlowPlanToldTests
     }
 
     /// <summary>
+    /// A redo's account of what it starts from, read in an item an earlier release recorded - saying no instance whose
+    /// work item it carries on - names the newest item named alike: whether it is that one's cannot be told, but the
+    /// account says whose it may be. Never nothing, as the account of an item of its own reads.
+    /// </summary>
+    [Fact]
+    public async Task APieceAnEarlierReleaseRecorded_OnAnItemItSaidNoCarriesOn_BeforeNamesTheNewestNamedAlike()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(Ended().Replace("'{piece.kind}|{piece.changed}'", "'{piece.kind}|{piece.before}'", StringComparison.Ordinal));
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+
+        // The process ends once the update's entry says where it placed the piece: the item made for it is recorded, and
+        // none of its work is.
+        var crashing = new CrashingRecords(records, updates => updates.Updates.Any(update => update.ThePieces.Any(piece => piece.Placed == "rounds.items+2[0]")));
+
+        static JsonNode? Doing()
+        {
+            var one = Item("one");
+            one["title"] = "The one item, changed";
+            return Concluded(new JsonArray(Piece("changed", one.DeepClone(), "the one item is changed")), one, Item("two"));
+        }
+
+        var runner = AddingThree([]).On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Doing()));
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: crashing, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
+
+            // The round runs and ends, and the audit after it asks: the amendment is given there.
+            _ = await coordinator.RunAsync(Token);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            var audit = await UntilAskedAsync(coordinator, "anything else?");
+
+            Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("the one item is changed", "amend-orchestrator-request", out var problem), problem ?? "taken");
+            Assert.True(coordinator.TryAnswer(audit.Id, "go", null, out _));
+            _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            Assert.True(crashing.Ended);
+        }
+
+        // On disk: the item made for the piece, saying which it carries on; read back as an earlier release wrote it, it
+        // says none of that.
+        Assert.Equal(("u1", "rounds.items[0]"), (StepOf(harness, layout, "rounds.items+2[0]").PieceOf, StepOf(harness, layout, "rounds.items+2[0]").CarriesOn));
+        Assert.True(EarlierRelease.Steps(layout) > 0, "the record held nothing an earlier release did not write");
+
+        var (_, _, again) = Records("r1", temp.Path, definition);
+
+        using (again)
+        {
+            var resumed = TestAdvice.Coordinator(definition, AddingThree([]), new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: again, resume: new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition), updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
+            var end = await DriveAsync(resumed);
+
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+            Assert.Equal("changed|the work item was carried by 'rounds.items[0]'", resumed.Questions.Single(question => question.Instance == "rounds.items+2[0].probe").Problem.Split(';')[0]);
+        }
+    }
+
+    /// <summary>
     /// A removed piece whose work item no instance carries withdraws the work an earlier update owes a round under that
     /// name: an update queued behind the one that added a round for "three" takes it back before that round opens, so
     /// no round builds it - never the item the plan took back - and, nothing owed the round any more, the round is taken
