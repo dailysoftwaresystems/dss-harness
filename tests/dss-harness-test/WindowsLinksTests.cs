@@ -53,7 +53,7 @@ public sealed class WindowsLinksTests
     {
         foreach (var tag in new[] { Junction, SymbolicLink })
         {
-            Assert.Equal(new LinkTarget(path, Enum.Parse<LinkTargetKind>(kind)), WindowsLinks.Parse(Data(tag, said), "way"));
+            Assert.Equal(new LinkTarget(path, Enum.Parse<LinkTargetKind>(kind)) with { Junction = tag == Junction }, WindowsLinks.Parse(Data(tag, said), "way"));
         }
     }
 
@@ -82,7 +82,7 @@ public sealed class WindowsLinksTests
         {
             foreach (var tag in new[] { Junction, SymbolicLink })
             {
-                Assert.Equal(new LinkTarget(said, LinkTargetKind.NoPlace), WindowsLinks.Parse(Data(tag, said), "way"));
+                Assert.Equal(new LinkTarget(said, LinkTargetKind.NoPlace) with { Junction = tag == Junction }, WindowsLinks.Parse(Data(tag, said), "way"));
             }
         }
     }
@@ -94,7 +94,8 @@ public sealed class WindowsLinksTests
     [Fact]
     public void TheNameWindowsFollows_IsTheOneThatIsRead_AndNothingElseIsALink()
     {
-        Assert.Equal(new LinkTarget(@"C:\a", LinkTargetKind.Whole), WindowsLinks.Parse(Data(Junction, @"\??\C:\a", shown: @"D:\shown"), "way"));
+        // A junction says a whole path as a symbolic link with a whole target does: the tag alone tells them apart, and is said.
+        Assert.Equal(new LinkTarget(@"C:\a", LinkTargetKind.Whole) with { Junction = true }, WindowsLinks.Parse(Data(Junction, @"\??\C:\a", shown: @"D:\shown"), "way"));
         Assert.Equal(new LinkTarget("a", LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a", flags: 1, shown: "shown", shownFirst: true), "way"));
         Assert.Equal(new LinkTarget("a", LinkTargetKind.Relative), WindowsLinks.Parse(Data(SymbolicLink, "a", flags: 0x8000_0001), "way"));
 
@@ -145,7 +146,7 @@ public sealed class WindowsLinksTests
         var file = temp.WriteFile(Path.Combine("held", "f.txt"), "f");
 
         TestLinks.Junction(temp.Combine("junction"), temp.Combine("held"));
-        Assert.Equal(new LinkTarget(temp.Combine("held"), LinkTargetKind.Whole), WindowsLinks.TargetOf(temp.Combine("junction")));
+        Assert.Equal(new LinkTarget(temp.Combine("held"), LinkTargetKind.Whole) with { Junction = true }, WindowsLinks.TargetOf(temp.Combine("junction")));
         Assert.True(WindowsLinks.IsLink(temp.Combine("junction")));
 
         foreach (var none in new[] { file, temp.Combine("held"), temp.Combine("absent"), temp.Combine("absent", "f.txt"), Path.Combine(file, "f.txt") })
