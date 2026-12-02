@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
@@ -48,6 +49,9 @@ public sealed class CtestShards : ITestShardStrategy
 
     /// <summary>What a pattern of ctest's reads as anything but itself.</summary>
     private const string Special = @"^$.[]-*+?|()\";
+
+    /// <summary>How the listing's <c>About</c> keeps an entry whose program no strategy can say the tests of.</summary>
+    internal const string Unknown = "unknown=";
 
     /// <inheritdoc/>
     public string Runner => Ctest.Program;
@@ -99,10 +103,131 @@ public sealed class CtestShards : ITestShardStrategy
 
         var read = string.IsNullOrWhiteSpace(answer.Output) ? CtestRead.Refused("it wrote nothing") : CtestEntries.Read(answer.Output);
 
-        return read.Tests is { } listed ? new TestListing(UnitsOf(listed), version.ToString()) : throw Unlisted(read.Why!);
+        if (read.Tests is not { } listed)
+        {
+            throw Unlisted(read.Why!);
+        }
+
+        var (programs, unknown) = await ProgramsAsync(tests, listed, cancellationToken).ConfigureAwait(false);
+
+        return new TestListing(UnitsOf(listed), [version.ToString(), .. unknown.Select(name => $"{Unknown}{name}")]) { Programs = programs };
 
         static HarnessException Unlisted(string why)
             => new(HarnessExit.CommandFailed, $"ctest could not list the tests to split into shards: {why}. No test was run.");
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A ctest entry runs a program, and which tests that holds is the program's own strategy's to say, by its own printed
+    /// name (<see cref="TestListing.Programs"/>): an entry holds a test where that strategy's <c>Holding</c> answers any unit
+    /// of what it listed of the entry's command. Where any entry's program is known to no strategy - a command that names no
+    /// framework's own option, a script, an entry of an environment of its own - that entry may hold any test, so none is
+    /// answered for any: a doubt, and the leg runs whole; which entries those are the listing keeps.
+    /// </remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(test);
+
+        if (listing.Units.Any(unit => !listing.Programs.ContainsKey(unit.Name)))
+        {
+            return [];
+        }
+
+        return listing.Units.Where(unit => listing.Programs[unit.Name].Any(program => program.Strategy.Holding(program.Listing, test).Any()));
+    }
+
+    /// <summary>
+    /// What the program of each entry is, as the one strategy whose <see cref="ITestShardStrategy.Matches"/> holds for the
+    /// entry's own command listed it - asked once for each command, by that strategy's own listing, which runs no test - and
+    /// the names of the entries no strategy can say that of: one whose command no strategy, or more than one, knows; one it
+    /// would refuse as it stands; one that sets its own environment or names no directory it starts in, which the listing
+    /// could not start as ctest does; and one whose listing failed.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    /// <param name="listed">The entries ctest listed.</param>
+    /// <param name="cancellationToken">Stops the listings.</param>
+    private static async Task<(IReadOnlyDictionary<string, IReadOnlyList<ProgramListing>> Programs, IReadOnlyList<string> Unknown)> ProgramsAsync(
+        SplitTests tests,
+        IReadOnlyList<CtestTest> listed,
+        CancellationToken cancellationToken)
+    {
+        var asked = new Dictionary<string, ProgramListing?>(StringComparer.Ordinal);
+        var programs = new Dictionary<string, List<ProgramListing>>(StringComparer.Ordinal);
+        var unknown = new List<string>();
+
+        foreach (var entry in listed)
+        {
+            var program = await ProgramOfAsync(tests, entry, asked, cancellationToken).ConfigureAwait(false);
+
+            if (program is null)
+            {
+                if (!unknown.Contains(entry.Name, StringComparer.Ordinal))
+                {
+                    unknown.Add(entry.Name);
+                }
+
+                continue;
+            }
+
+            if (!programs.TryGetValue(entry.Name, out var held))
+            {
+                programs[entry.Name] = held = [];
+            }
+
+            held.Add(program);
+        }
+
+        // A name one of whose entries is unknown is unknown whole: any of them may be the one that holds a test.
+        return (
+            programs.Where(name => !unknown.Contains(name.Key, StringComparer.Ordinal)).ToDictionary(name => name.Key, name => (IReadOnlyList<ProgramListing>)name.Value, StringComparer.Ordinal),
+            unknown);
+    }
+
+    /// <summary>The entry's program as its one strategy listed it; null where no strategy can say (<see cref="ProgramsAsync"/>).</summary>
+    private static async Task<ProgramListing?> ProgramOfAsync(SplitTests tests, CtestTest entry, Dictionary<string, ProgramListing?> asked, CancellationToken cancellationToken)
+    {
+        if (entry.Command is not { Count: > 0 } whole
+            || entry.Property("ENVIRONMENT") is not null
+            || entry.Property("ENVIRONMENT_MODIFICATION") is not null
+            || entry.Property("WORKING_DIRECTORY")?.Value.Shown is not [var start])
+        {
+            return null;
+        }
+
+        var program = whole[0];
+        IReadOnlyList<string> arguments = [.. whole.Skip(1)];
+        var key = string.Join('\n', whole.Prepend(start));
+
+        if (asked.TryGetValue(key, out var known))
+        {
+            return known;
+        }
+
+        var command = new TestCommand(program, arguments, tests.Command.Environment, start);
+        var own = tests with
+        {
+            Invocation = tests.Invocation with { Runner = program, Args = arguments, FilterArg = null, ExcludeArg = null, LabelArg = null, WorkingDirectory = start, Shard = null },
+            Command = command,
+            Start = start,
+        };
+        var serving = TestShardStrategies.Serving([.. TestShardStrategies.All.Where(strategy => strategy is not CtestShards)], own);
+        ProgramListing? found = null;
+
+        if (serving is [var strategy] && strategy.Problem(own) is null)
+        {
+            try
+            {
+                found = new ProgramListing(strategy, await strategy.ListAsync(own, cancellationToken).ConfigureAwait(false));
+            }
+            catch (HarnessException)
+            {
+                // A program whose listing failed says nothing of what it holds: its entry is unknown, and the leg runs whole.
+            }
+        }
+
+        asked[key] = found;
+        return found;
     }
 
     /// <inheritdoc/>

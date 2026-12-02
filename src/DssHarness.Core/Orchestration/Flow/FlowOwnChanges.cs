@@ -115,7 +115,8 @@ public sealed record FlowOwnDeclaration(string Id, string Kind, string Name, str
 {
     /// <summary>
     /// Where it differs among its own lines as the agent's worktree holds them now (<see cref="CodeChangedNode.Lines"/>):
-    /// kept in no record, for it is of one moment of one worktree; none of a recorded change.
+    /// kept in no record, for it is of one moment of one worktree; none of a recorded change, nor of a registry the agent's
+    /// rows change, which no worktree holds with them.
     /// </summary>
     [JsonIgnore]
     public IReadOnlyList<CodeLineHunk> Lines { get; init; } = [];

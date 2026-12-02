@@ -2951,7 +2951,8 @@ or it gives none; a blank unit, or a value that is no list of names, fails the s
 (`affected`), the entry under the key it fills is written to the run's `affected-tests.json` (`FlowAffectedTestsFile`,
 through `IFlowRecords.AffectedTests`) before its runner is asked - replaced by a later step under that key, removed
 for a work item a plan update takes back and for a step its `when` skips, wherever that `when` is read
-(`FlowCoordinator.SkippedByItsWhen`: as the step is drawn, as a retry admits it again, and as a work-item place its add
+(`FlowCoordinator.SkippedByItsWhen`: as the step is drawn, as a retry or the session that goes on after a failure
+that ended the run admits it again (`FlowCoordinator.AdmitByItsWhen`), and as a work-item place its add
 step's `when` skips is drawn) - and `run.affectedTests` reads every
 entry's units, each once (`FlowAffectedTestsFile.UnitsOf`), restored at a resume from the record alone; and a filter
 that reads no unit ends the step skipped with its `noTests`, its runner never asked. The runner gives the units to
@@ -4469,9 +4470,9 @@ stages from an answer never stages a removal it did not make; an entry the tool 
 unmarked, one the tree's own index marks left as it is; and what is left out is said once for each set of it, by path
 and why - the doubt the answers carry, for one the index does not hold is in no answer. Every git
 over a mirror, the copy's refresh as a question, is given where it works by one owner (`GitOver.Given`: `GIT_DIR`,
-`GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, and `-c core.worktree=` the mirror on the command line, where a
-quote in a path is no matter), so neither a discovery through the mirror's `.git` link nor a `core.worktree` a
-configuration names leads git to the tree. A question in a directory below the tree is asked in that directory of the
+`GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`), the work tree by `GIT_WORK_TREE` alone, which git ranks above a
+`core.worktree` any configuration names and above a discovery through the mirror's `.git` link, so neither leads git to
+the tree. A question in a directory below the tree is asked in that directory of the
 mirror, unless a `.git` stands on the way to it (`GitDirectoryPins.Above`, which holds each directory on the way by its
 handle and reads each `.git` met as git does, judged against the pin in force there): one in a submodule's directory -
 its `.git` a file naming a git directory strictly inside the pinned modules directory - or in a linked worktree's of
@@ -4486,8 +4487,8 @@ git as `GIT_DIR` and `GIT_COMMON_DIR`, a writer's index the mirror's. A git dire
 repository's own in its mirror, and one of a repository nested in any tree's - is held by its inodes but for what
 leads git elsewhere or runs what the work configured: its `config` made by the tool (`GitMirrorSettings`, written with
 `GitConfigText.Section` and `GitConfigText.Subsection`) of the keys that run nothing and name no place - the
-repository's format and every extension, its index, how its files read, who writes its commits, that no housekeeping
-starts - and of its remotes as data (`remote.<name>.url`, `pushurl`, `fetch`, `push`; `branch.<name>.remote`,
+repository's format and every extension, its index, how its files read, who writes its commits - and of its remotes as
+data (`remote.<name>.url`, `pushurl`, `fetch`, `push`; `branch.<name>.remote`,
 `pushremote`, `merge`, which `GitRemotes.TrackedRemoteAsync` reads; `remote.pushDefault`), each address judged by the
 transport git would reach it by as git's transport layer reads one (`GitTransport.Of`: a `<helper>::`, a `<scheme>://`,
 the scp-like form, a path) and carried only where that is one git counts safe (`GitTransport.Safe`: http, https, ssh,
@@ -4499,7 +4500,11 @@ configuration, as for any git the tool starts - and every git over such a mirror
 (`GitConfigText.Read`), each `include.path` followed in its place as git follows one, by handles, a link followed,
 never into a hidden place and never waiting on what is no regular file, `~/` from `HOME`, none deeper than git's ten
 and a conditional include not at all, but said (`TreeMirror` `Settings`, `TreeMirror.Narrowed`, said once a set by
-`GitMirrors`), the whole left out and said where it is none git reads;
+`GitMirrors`), the whole left out and said where it is none git reads; each key of a filter, a diff or a merge driver
+and the repository's `core.attributesFile` said too, as an answer over the mirror reads such a file as it is stored
+(`GitMirrorSettings.Made`); a write of the configuration there refused, said (`GitMirrors.WritesConfiguration`: every
+form of `git config` but a reading one), as it would answer done and be lost; no object fetched as it is read
+(`GIT_NO_LAZY_FETCH`, `GitOver.Given`), so a partial clone of the work's reaches its remote from no question;
 its `objects/info/alternates` kept as a copy only where each directory it names is a pinned repository's objects
 (`GitDirectoryPins.ObjectDirectories`); a worktree's own files (`config.worktree`, `commondir`, `gitdir`), each remote
 it records the old way (in `remotes/`, `branches/`), its submodules' and linked worktrees' git directories (`modules/`,
@@ -4528,9 +4533,16 @@ its index runs over the mirror as well, synced before it, with the tree's own in
 in the tree, the mirror held for it alone until it is done: a command that stages from the work tree is given every path
 but those the mirror leaves out, each a name and never a pattern (`TreeMirror.Pathspecs`, `--pathspec-from-file` with
 `:(top)` and `:(top,literal,exclude)<path>`, NUL-ended, so no name needs quoting and none is too long for a command
-line), `commit -a` runs as `add -u` so given and then `commit` without it, and one that names an entry left out is
-refused, said (`GitMirrors.Staged`) - an entry left out reads as gone to git over the mirror, and would be staged as
-removed; none inside a git directory the mirror holds is weighed, named or marked (`TreeMirror.LeftOutNamed`,
+line), `commit -a` runs as `add -u` so given and then `commit` without it, and one that names an entry left out, a
+directory above one or a path below one is refused, said (`GitMirrors.Staged`, `update-index`, `rm` and `mv` weighed by
+the paths they name, `NamedAlone`) - an entry left out reads as gone to git over the mirror, and would be staged as
+removed; a stash (but its forms that read a stash), `update-index --again` or `--stdin`, and an interactive `add` or
+`commit`, which stage what they do not name, are refused, said. No housekeeping starts over a mirror
+(`GitOwnSettings.NoHousekeeping`: `gc.auto=0`, `gc.autoDetach=false`, `maintenance.auto=false`, after the tool's own
+settings, whatever a configuration says), as a `gc --auto` would repack and prune a held git directory under the next
+sync and its sync back; the copy's refresh and marks are run with `--no-split-index`, so no shared index is written
+beside the pinned git directory; and the person's `GIT_*_PATHSPECS` reach no git of the tool's
+(`GitOwnSettings.PathspecVariables`), as they would read the tool's pathspecs otherwise than written; none inside a git directory the mirror holds is weighed, named or marked (`TreeMirror.LeftOutNamed`,
 `TreeMirror.LeftOutPaths`), for git names no path through a `.git`.
 What the writer did to the mirror's work tree is then carried to the tree (`TreeMirror.SyncBack`): the mirror
 listed by handles before the command (the baseline) and after it, O(entries), each difference a step - a removal, the
@@ -5385,13 +5397,16 @@ nothing and is counted ended by the engine and the status alike, by the engine's
 a pause or a stop stopped is left, to run again at the resume. Every instance of the group is of one kind, and the step
 its kind names runs in the place of the one `whenAddScope` names - under its name, with its dependencies and its `when` (`FlowCoordinator.DrawWorkItemPlace`) - every
 other alternative but the add step skipped in its instance, saying why. A place the run never runs - its group took a
-failure, the run stopped, a step it depends on failed or never ran, its `when` is unreadable or false, its loop decided, or an
+failure, the run stopped, a step it depends on failed or never ran, its `when` is false, its loop decided, or an
 update withdrew its instance or ended it - is those same steps under the same names, each saying why it never ran, and
 never a record of the add step's own beside the carrier's (`FlowCoordinator.DrawPlace`, which every sweep that ends what
-is left undrawn draws a place through: `FlowCoordinator.DrawUndrawn`). The place is drawn once: a resume that reads the
+is left undrawn draws a place through: `FlowCoordinator.DrawUndrawn`). One whose `when` cannot be read is drawn as it
+runs, its carrier failed in place of running and every other alternative skipped as not the item's: only the carrier is
+ever the item's step, so no step that is not is ever failed, retried or run again at a resume. The place is drawn once: a resume that reads the
 carrier's record back under the add step's name holds the place drawn and runs nothing of it again
 (`FlowCoordinator.Create`), and a place a stop left is drawn again whole by the session that takes the run up, its
-carrier held under the add step's name and waiting on what the add step waits on (`FlowCoordinator.RedrawWhatTheStopLeft`).
+carrier held under the add step's name and waiting on what the add step waits on (`FlowCoordinator.RedrawWhatTheStopLeft`),
+the steps the same drawing made beside a carrier the stop caught before it started taken back with it, under the same ids.
 The carrier is drawn as any step the schedule frees (`FlowCoordinator.DrawToRun`: a group opened, a create-agent step that
 finds its place's agent live done with it), and wherever the run looks a step up by name it is found by the name its
 scope holds it under (`FlowInstance.HeldAs`): its ending raises, owes and leaves the add step's handlers
@@ -5641,12 +5656,13 @@ anything they took out of the agent's tree - its callers, what it overrode and s
 else no later view says) is told of all of them together, the changes in the graph's words: every file a graph lists
 that was compared, so a change no side's bytes tell is named too, and every declaration it tells - none of a file that
 was not compared, whose change is not known. The agent's view is synced whole for it, and made where the run had made
-none, then linked again in memory with every file compared put back as it was (`CodeGraphLinker.Relink`: only what the
-changes concern is found again, the joins made again whole - each of the view's files taken once and each change once),
-and the two views are held to each other. Its cost is linear in the view and in the batch, with no term of the two
-together: measured on a chain of C# files, ten counted steps a file of the view and seventeen a change, and about 40 KB
-allocated a file and 0.3 MB a change more than the compare alone, from views of 200 to 3,200 files and batches of 10 to 80
-changes at views of 400 and 1,600. Nothing of that link is written. A graph is
+none, then linked again in memory twice (`CodeGraphLinker.Relink`: only what the changes concern is found again, the
+joins made again whole - each of the view's files taken once and each change once): with every file compared at its
+side after the changes, then at its side before them, so the two views differ by just what was compared - a registry's
+rows among it, which no worktree holds, and whatever the agent's tree holds of a file since its sides were read - and
+the two are held to each other. Its work is linear in the view and in the batch, with no term of the two together, as
+counted steps hold (`CodebaseGraphChangesTests.WhatABatchChangedWasBefore_IsToldInWorkLinearInTheViewAndInTheBatch`).
+Nothing of those links is written. A graph is
 never made for it: a run without one, or whose view cannot be synced, keeps why instead (`FlowOwnChanges.Unheld`), and
 what led from each change of it before is not known.
 
@@ -5936,8 +5952,11 @@ was given - the next id after the highest of any state, and what a configuration
 spent and every `more` a bound was granted counted again from the answers - and a step waits on each
 one still open. What was running or stopped runs again as a new attempt, and so does a failure that
 ended the run (its record's `failure` is `endedRun`) save one an answer `fail` ended, which stands and
-keeps the run stopped; what that stop left NotRun (`notRunCause` `RunEnded`, or `DependencyFailed`
-where the failure no longer blocks it) is drawn again under the same id, and a group stands open
+keeps the run stopped - its `when` read again first, as a retry reads it, so no attempt runs past a `when`
+nobody read: false skips it, unreadable fails it again (`FlowCoordinator.AdmitByItsWhen`); what that stop left
+NotRun (`notRunCause` `RunEnded`, or `DependencyFailed` where the failure no longer blocks it) is drawn again
+under the same id - a step of a work-item place with every step the same drawing of its place made, so the place
+is drawn again as one, never half of it as a new visit (`FlowCoordinator.DrawnWith`) - and a group stands open
 over such a member, never ended done over it. What the run owed is made before anything runs: a
 failure recorded `owed` - one that ended while a pause recorded what it left running, or before what
 decides it was written - an ending whose handlers its record holds `owed`, issues a step's record
@@ -6023,8 +6042,10 @@ takes it up before its session - over a step a pause or a stop stopped, which ru
 failure or a handler's raise owed to the next session. What the session's start writes is held, in the
 order made and each with the run as it stood, until it is known the session goes on: a resume beside
 an open question is refused only where nothing can run until a question is answered - no step that starts (once the
-schedule has drawn what the start freed, a group a failure's stop ended and the start opens again as a retry opens it
-among it: `FlowCoordinator.NothingGoesOnBesideAQuestion`), no redirect
+schedule has made its round of decisions over what the start freed, as every pass makes it before it draws - drawn
+it, ended the groups it ended, settled what it settled: `FlowCoordinator.DecideWhatFollows` - a group a failure's
+stop ended and the start opens again as a retry opens it among it, and a step that group's ending frees where its
+members all end as they are drawn: `FlowCoordinator.NothingGoesOnBesideAQuestion`), no redirect
 owed that can be made, no plan update under way that moves on without a step (its planning step raised where a crash
 cut the raise off, its end, its `then`, or its pieces placed where its plan stands, `FlowCoordinator.NextOfTheUpdate`,
 the one owner of when an update moves on, which `SettleUpdates` carries out) - and then it has
@@ -8005,8 +8026,9 @@ own, where nothing linked makes or names it and it is handed on, or code of its 
 and a type or a function in none marked `Found` where nothing but tests does. A type marked so that the product names
 too is no doubt, or almost every change would be one. One kind is never the graph's own: what changed that could not be
 told, which no view can see (`untold`), is given with the changes (`CodebaseAffected.Of`'s fourth argument), met by the
-changes in its file - by every one where it names no file, which leaves every test in doubt - and walked as each doubt
-is; with no change, the doubts given are all there is.
+changes in its file - by every one where it names no file - and walked as each doubt is: it adds the tests of the
+projects the caller says it is of, and leaves every test in doubt only where it says none, whether or not it names a
+file; with no change, the doubts given are all there is.
 
 Each place is gone through once, and what the walk asks of a view besides its edges (`CodebaseAffectedIndex`) is made
 once a view, in one pass: the types a test is run by and the tests a type runs through groups of types that lead to one
@@ -12073,8 +12095,8 @@ them in its report. It lists without dealing or running anything (`ListAsync`): 
 its whole command chooses, filters, exclusions and labels included. It turns any choice of what it listed into what the
 runner is given (`Give`), every unit of it however many there are: a file where the runner reads one, else as many runs
 as hold them (`GivenText`), never one unit cut off. A unit is the least that is ever chosen - a test for ctest,
-GoogleTest and Catch2, a class for the .NET runners and PHPUnit, what its list says for a form, a source file for the
-others - and says which tests it
+GoogleTest, Catch2, doctest, Boost.Test, mocha, jasmine, pytest and unittest, a class for the .NET runners and PHPUnit,
+what its list says for a form, a source file for the others - and says which tests it
 holds, by the name a report gives each, or, where its runner lists files alone, none: such a file is told by each test a
 report says is of it, or by the report's word that it was loaded (`ReportedTest.Loaded`). That word is no test: where it
 names no unit of the listing - as for a form whose list names tests and whose report is jest's - a shard is not held to
@@ -12085,10 +12107,12 @@ hold its shards to. Tests that two strategies would serve are refused, naming bo
 own is served by that alone, whatever its runner may be taken for (`TestShardStrategies.Serving`, below). What each
 runner was measured to do
 is said on its strategy, and what it printed is kept in `tests/dss-harness-test/fixtures/shards/<runner>/`. ctest, the
-.NET runners, vitest, Playwright, `dart test` and `flutter test` were measured. Every other runner's strategy is written from its
+.NET runners, vitest, Playwright, `dart test`, `flutter test`, doctest, Boost.Test, mocha, jasmine, `node --test`, Pest,
+pytest and unittest were measured, and what GoogleTest and Catch2 list and report. Every other runner's strategy is written from its
 documentation and source, and says so: the tests that
 read what those runners write are skipped, each saying what it waits for, until it is captured (`ShardCapturesTests`, of
-the projects in `ShardProjects`), for a capture is never made up. A row that restores or installs a project's packages
+the projects in `ShardProjects`), for a capture is never made up. Cypress alone is never measured, and its strategy says
+so in its first sentence. A row that restores or installs a project's packages
 (`ShardsEndToEndTests`) fetches nothing on a developer's machine: a package is taken from what the machine keeps, and a row
 that cannot skips, naming what it lacks. Only where the machine has declared that tools must be there - by the one variable
 on every continuous integration runner, or by the other on the one that installs the runners, which alone fetches for a
@@ -12101,7 +12125,14 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   ctest keeps only within one process keeps its tests in one shard, by the properties it lists: a fixture that is set up
   or cleaned up, a dependency, a `RESOURCE_LOCK`, `RESOURCE_GROUPS`. `RUN_SERIAL` is kept across them (`TestUnit.Alone`):
   such a test runs once every other shard's have ended, one process at a time. Four ctests in one build directory
-  reported rightly and left its `CTestCostData.txt` corrupt, so what a test takes is read from the reports.
+  reported rightly and left its `CTestCostData.txt` corrupt, so what a test takes is read from the reports. Which entry
+  holds a test a change reaches is its program's to say (`TestListing.Programs`): as ctest is listed, each entry whose
+  command one other strategy knows by its own options is listed by that strategy, once for each command and directory,
+  and holds a test where that strategy's `Holding` says so. An entry whose command names no framework's option - the
+  bare program `add_test` usually declares - may hold any test, and asking it another framework's listing option would
+  run it (doctest runs its tests given an option it does not know), so it is known to none: then no entry is said to
+  hold any test, and the leg runs whole. Which program was built from which sources is the build's to record, and no
+  strategy reads CMake's model of it.
 - **`dotnet test` on VSTest** (`VstestShards`) shows a test by its display name, which need say neither its class nor
   its method, so each assembly it names is asked again, by itself, through `dotnet vstest --ListFullyQualifiedTests`,
   so one of whose tests none is named is known. Each is asked with what its own project gives VSTest - its framework,
@@ -12178,10 +12209,46 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   `--filter`, with the command's own held in front of them as it would be read alone. A test that depends on one of
   another class is skipped, and its run passes, where another shard runs that one. No listing says what depends on what
   and no report says why a test was skipped, so each run also keeps PHPUnit's own log, and is red where that says it
-  skipped a test for want of one it was not given (`Otherwise`).
+  skipped a test for want of one it was not given (`Otherwise`). That log has one reader, which Pest's strategy shares
+  (`DependenceSkips`).
+- **doctest** (`DoctestShards`) is a program known by an option only doctest takes, with its `dt-` prefix or without. It
+  lists its test cases by `--list-test-cases` as its XML reporter writes them, and is given a shard's names in one
+  `--test-case=`, a comma and a backslash escaped: of several it reads the last, so the shard's takes the place of the
+  command's. Its filters are wildcards matched without regard to case, so the tests one name would choose beside its own
+  are tied to it in one shard (`Ties`). Its own XML report is read back, which names every test case of the program, the
+  ones a shard was not given as skipped with no results: those are read as loaded, not run. A name written across two
+  lines comes back from the listing with a blank for the break, so a shard dealt it runs nothing of it and is red.
+- **Boost.Test** (`BoostTestShards`) is a program known by an option only Boost.Test takes. It lists its tests by
+  `--list_content` to its report sink, each test case a unit by its path from the master suite, and is given a shard's
+  paths in one `--run_test`. Boost itself makes every name expressible as a path. A unit it lists as disabled is dealt to
+  no shard, for one named by its path runs. A test case that depends on another has that one run first in its own shard,
+  which the listing does not say, so a shard whose XML report names a listed test it was not given is red, naming it
+  (`Otherwise`). Its XML report is read back; its JUnit log names every unit, the ones not run too, and is not.
+- **mocha** (`MochaShards`) lists by a dry run as its `json` reporter writes it, each test a unit by its full title with
+  its file, and is given a shard's titles in one anchored, escaped `--grep`, its JSON report written by
+  `--reporter-option output=`. **jasmine** (`JasmineShards`) lists by its `enumerate` command, told its configuration by
+  `JASMINE_CONFIG_PATH`, each spec a unit by its full name, and is given them in one anchored `--filter`. A command's own
+  `--grep` or `--filter` is refused, for of several the last alone is read.
+- **`node --test`** (`NodeTestShards`) lists nothing: its files are found by the names Node takes, each file a unit.
+  **Cypress** (`CypressShards`) lists nothing either: its spec files are found by its configuration's `specPattern`
+  where that is written plainly, each a run of its own - written from its documentation alone, as it says.
+- **Pest** (`PestShards`) lists by PHPUnit's `--list-tests-xml`, each test file a unit by the class Pest makes of it,
+  whose file is found by Pest's own rule from the files below its test directory; a shard is given its classes in one
+  `--filter`, as Pest reads a test's name. It was measured with its plugins registered and without, alike.
+- **pytest** (`PytestShards`) lists by `--collect-only -q`, each node id a unit, and is given a shard's ids as its
+  arguments, with `-o junit_family=xunit1` so that its JUnit report names each test's file. **unittest**
+  (`UnittestShards`) is listed by its own loader through its `main`, given a runner that lists and runs nothing, and is
+  given a shard's ids.
+- No report of jasmine's or of `node --test`'s names each test's file, and `python -m unittest` writes none, so a shard
+  of theirs runs a reporter of this tool's through the runner's own hook - jasmine's `--reporter=`, Node's
+  `--test-reporter`, unittest's `main` - embedded in the tool and written beside the shard's results (`ShardReporters`,
+  the one owner of them), each writing a form a reader already reads.
+- doctest's XML report, Boost.Test's XML report and mocha's JSON report are read as any report is, each by its own shape
+  (`ResultFiles.ReadTests`).
 
-A GoogleTest or Catch2 program is told as xUnit v3's own executable is, by one rule (`OwnProgram`). What starts jest,
-vitest, Playwright, PHPUnit or Dart's tests is read by another (`RunnerStart`): its own program, `node` or `php` and its
+A GoogleTest, Catch2, doctest or Boost.Test program is told as xUnit v3's own executable is, by one rule (`OwnProgram`).
+What starts jest, vitest, Playwright, mocha, jasmine, Cypress, PHPUnit or Dart's tests is read by another (`RunnerStart`):
+its own program, `node` or `php` and its
 file, `npx`, `npm`, `pnpm`, `yarn`, Composer, `dart run` or `fvm`, or a project's script that is one command of plain
 words - each only where every
 argument added is sure to reach the runner, for one that did not would have each shard run everything. A command is read
@@ -12189,7 +12256,9 @@ by the options its runner takes (`RunnerOptions`), so that what is left is what 
 knows, followed by what may be its value, is refused rather than guessed, and so is `true` or `false` after one that
 takes none, which jest's and vitest's parsers may read as its value. Nothing is started, a listing or a shard, where
 cmd.exe would read again as its own an argument of a batch file or, on Windows, one that `fvm` hands on
-(`RunnerStart.Reread`).
+(`RunnerStart.Reread`). Pest is known by `php` given its file, or its own program, a batch file of it refused so too;
+`node --test` by `node` given `--test` before any file; pytest by itself or `python -m pytest`, and unittest by
+`python -m unittest` alone, Python's own options before the module read by one rule (`PythonStart`).
 
 A run whose strategy knows its report by name says so (`ShardRun.Report`), and only that file is read: coverage, or
 another program's report, may stand beside it. A report the command writes has to be below `{resultsDir}`, each shard's
@@ -12217,7 +12286,10 @@ what a project sets is, as of any run.
 
 **A form of its own** (`ConfiguredShardStrategy`). Where nothing here knows how to split a runner's tests, its invocation
 may say it in that runner's terms (`ShardForm`, its `shard`). `list` follows the whole command, and prints each test it
-chooses on a line, by the name its report gives it, or by its unit, a tab and that name. `run` and `env` give a shard its
+chooses on a line, by the name its report gives it, or by its unit, a tab and that name, and then may give a tab and the
+test's file from where the tests start: every file a unit's lines name is the unit's (`TestUnit.Sources`), and a test a
+change reaches is held by the units of its file (`Holding`), as no name of a form's could say; a form whose list names no
+file holds none, and its leg runs whole. A line of more columns is refused. `run` and `env` give a shard its
 units in a file (`{units}`), which holds any number of them, and say which shard of how many it is. `report` has the
 report written below `{resultsDir}`, every file of which is read. The strategy is told by the form and never by the
 runner, and is the one owner of what a form may say (`Misread`): the configuration's reader asks it, and so does what is

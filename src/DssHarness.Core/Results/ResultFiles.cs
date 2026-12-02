@@ -101,13 +101,20 @@ public static partial class ResultFiles
                     {
                         var (_, name, owner) = Named(@case);
 
-                        each(new ReportedTest(name, owner, @case.Time, !@case.Skipped));
+                        each(new ReportedTest(name, owner, @case.Time, !@case.Skipped) { Source = @case.File });
                     });
 
                     return null;
 
                 case "Catch2TestRun":
                     Catch2Tests(reader, each);
+                    return null;
+
+                case "doctest":
+                    return DoctestTests(reader, each);
+
+                case "TestResult":
+                    BoostTests(reader, each);
                     return null;
 
                 case var root:

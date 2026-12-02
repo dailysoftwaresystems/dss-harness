@@ -1,0 +1,299 @@
+using System.Text.RegularExpressions;
+using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
+
+namespace DssHarness.Core.Testing.Shards;
+
+/// <summary>
+/// pytest's tests in shards, each node id a unit: listed by its <c>--collect-only -q</c>, given by their node ids on the
+/// command line, and read back from its JUnit report in the xunit1 family, which names each test's file. It is known by
+/// <c>pytest</c> started itself or through <c>python -m pytest</c>.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Measured with pytest 9.2.0 on Python 3.14.3 (<c>fixtures/shards/pytest</c>). The listing prints a node id a line, from
+/// where pytest was started - a function's <c>path::name</c>, a method's <c>path::Class::name</c>, a parameterized one's with
+/// its id in brackets - and ends with a warnings summary where there are warnings and a count. A node id given as an argument
+/// selects exactly that test, in every form its id takes; one pytest does not know is a usage error (4), and a run or a
+/// listing that collects nothing ends 5 (<see cref="NoTests"/>). <c>-k</c>, <c>-m</c>, <c>--ignore</c> and
+/// <c>--deselect</c> narrow the collection, and the listing is made with them; the command's own positional arguments, where
+/// they are node ids, would narrow it in a way a shard's ids replace, and are refused. A nested class is not collected.
+/// </para>
+/// <para>
+/// pytest's default JUnit family names no file; the xunit1 family does (<c>file</c> and <c>line</c>), so each shard's command
+/// is given <c>-o junit_family=xunit1</c> beside the report's path, and a reported test is told its node id by the class
+/// (the module and the classes, dotted) and the name the report gives it. A run leaves <c>.pytest_cache/</c> below where it
+/// starts, as the whole run would.
+/// </para>
+/// </remarks>
+public sealed class PytestShards : ITestShardStrategy
+{
+    /// <summary>What a run's report is called where the leg's command names none of its own.</summary>
+    public const string ReportName = "pytest-junit.xml";
+
+    private const string Program = "pytest";
+
+    private const string Module = "-m";
+
+    private const string Report = "--junitxml";
+    private const string Alternative = "--junit-xml";
+    private const string Family = "junit_family=xunit1";
+    private const string Separator = "::";
+
+    private static readonly RunnerOptions Options = new()
+    {
+        Valued = RunnerOptions.Set(
+            "--maxfail --pdbcls --capture --cache-show --lfnf --last-failed-no-failures --durations --durations-min --verbosity -r --report-chars "
+            + "--tb --show-capture --color --code-highlight --pastebin --junitxml --junit-xml --junitprefix --junit-prefix -W --pythonwarnings "
+            + "--max-warnings --ignore --ignore-glob --deselect --confcutdir --import-mode --doctest-report --doctest-glob -c --config-file "
+            + "--rootdir --basetemp --debug -o --override-ini --assert --log-level --log-format --log-date-format --log-cli-level "
+            + "--log-cli-format --log-cli-date-format --log-file --log-file-mode --log-file-level --log-file-format --log-file-date-format "
+            + "--log-auto-indent --log-disable -k -m -n --numprocesses --dist --maxprocesses --rsyncdir"),
+        Flags = RunnerOptions.Set(
+            "-x --exitfirst --strict-config --strict-markers --strict --fixtures --funcargs --fixtures-per-test --pdb --trace --runxfail --lf "
+            + "--last-failed --ff --failed-first --nf --new-first --cache-clear --sw --stepwise --sw-skip --stepwise-skip --sw-reset "
+            + "--stepwise-reset -v --verbose --no-header --no-summary --no-fold-skipped --force-short-summary -q --quiet --disable-warnings "
+            + "--disable-pytest-warnings -l --showlocals --no-showlocals --xfail-tb --full-trace -V --version -h --help --collect-only --co "
+            + "--pyargs --noconftest --keep-duplicates --collect-in-virtualenv --continue-on-collection-errors --doctest-modules "
+            + "--doctest-ignore-import-errors --doctest-continue-on-failure --disable-plugin-autoload --trace-config --setup-only "
+            + "--setup-show --setup-plan --no-cov"),
+    };
+
+    private static readonly Dictionary<string, string> Refused = new(StringComparer.Ordinal)
+    {
+        ["-x"] = Stops,
+        ["--exitfirst"] = Stops,
+        ["--maxfail"] = Stops,
+        ["--lf"] = Cache,
+        ["--last-failed"] = Cache,
+        ["--ff"] = Cache,
+        ["--failed-first"] = Cache,
+        ["--nf"] = Cache,
+        ["--new-first"] = Cache,
+        ["--sw"] = Cache,
+        ["--stepwise"] = Cache,
+        ["--sw-skip"] = Cache,
+        ["--stepwise-skip"] = Cache,
+        ["--sw-reset"] = Cache,
+        ["--stepwise-reset"] = Cache,
+        ["--lfnf"] = Cache,
+        ["--last-failed-no-failures"] = Cache,
+        ["--pdb"] = Waits,
+        ["--trace"] = Waits,
+        ["--pdbcls"] = Waits,
+        ["--collect-only"] = "with which it collects its tests and runs none",
+        ["--co"] = "with which it collects its tests and runs none",
+        ["--setup-only"] = "with which it sets its fixtures up and runs no test",
+        ["--setup-plan"] = "with which it prints its plan and runs no test",
+        ["--fixtures"] = "with which it lists its fixtures and runs no test",
+        ["--funcargs"] = "with which it lists its fixtures and runs no test",
+        ["--fixtures-per-test"] = "with which it lists its fixtures and runs no test",
+        ["--markers"] = "with which it lists its markers and runs no test",
+        ["-V"] = "with which it prints its version and runs no test",
+        ["--version"] = "with which it prints its version and runs no test",
+        ["-h"] = "with which it prints its help and runs no test",
+        ["--help"] = "with which it prints its help and runs no test",
+        ["--pastebin"] = "with which it sends its results to a pastebin service, and a leg's tests reach no network",
+        [Report] = "with which it writes a report where each shard would write over the others': each shard names its own",
+        [Alternative] = "with which it writes a report where each shard would write over the others': each shard names its own",
+        ["--junitprefix"] = "with which it changes the names its report gives tests, by which each shard is held to what it was dealt",
+        ["--junit-prefix"] = "with which it changes the names its report gives tests, by which each shard is held to what it was dealt",
+        ["-n"] = Workers,
+        ["--numprocesses"] = Workers,
+        ["--dist"] = Workers,
+        ["--maxprocesses"] = Workers,
+        ["-o"] = "with which it overrides its configuration, and each shard gives one override of its own for its report: name the override in the configuration file",
+        ["--override-ini"] = "with which it overrides its configuration, and each shard gives one override of its own for its report: name the override in the configuration file",
+    };
+
+    private const string Stops = "with which it stops before its last test, and a shard would report fewer than it was dealt";
+    private const string Cache = "with which it chooses its tests from its cache of the last run, and each shard would write that cache over the others'";
+    private const string Waits = "with which it waits for a person";
+    private const string Workers = "with which it runs its tests in processes of its own, and a shard's report is one process's";
+
+    /// <inheritdoc/>
+    public string Runner => "pytest";
+
+    /// <inheritdoc/>
+    public int? NoTests => 5;
+
+    /// <inheritdoc/>
+    public bool Matches(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        return StartOf(tests.Command) is not null;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>pytest's own program, and Python, which starts it as a module (<see cref="PythonStart.Reads"/>).</remarks>
+    public bool Reads(string program) => string.Equals(program, Program, StringComparison.OrdinalIgnoreCase) || PythonStart.Reads(program);
+
+    /// <inheritdoc/>
+    public string? Problem(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var start = StartOf(tests.Command)!;
+        var words = Options.Read(start.Own);
+
+        return start.Problem
+            ?? words.UnclearProblem
+            ?? words.Refused(Refused)
+            ?? (words.Targets.FirstOrDefault(target => target.Contains(Separator, StringComparison.Ordinal)) is { } node
+                ? $"its args choose tests by node id, '{node}', and a shard is given node ids in place of the command's own: give a directory or a file"
+                : null);
+    }
+
+    /// <inheritdoc/>
+    public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var start = StartOf(tests.Command)!;
+        var answer = await tests.Ask(start.Giving(tests.Command, Options.Read(start.Own).With(["--collect-only", "-q"], null, "--collect-only", "-co", Report, Alternative)), cancellationToken).ConfigureAwait(false);
+        var ids = answer.Output.Split('\n').Select(line => line.TrimEnd('\r')).TakeWhile(line => line.Length > 0).Where(line => line.Contains(Separator, StringComparison.Ordinal)).ToList();
+
+        if (answer.ExitCode == NoTests && ids.Count == 0)
+        {
+            return new TestListing([]);
+        }
+
+        if (answer.ExitCode != 0 || ids.Count == 0)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"pytest did not list the tests it collected: {answer.Said}. No test was run.");
+        }
+
+        if (ids.FirstOrDefault(id => !Nameable(id)) is { } unnameable)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"pytest lists '{unnameable}', and no argument can choose that node id alone: one that begins with '-' or holds '::' inside its brackets cannot be given. No test was run.");
+        }
+
+        var sources = new SourceFiles(tests.Files, tests.Start);
+
+        return new TestListing([.. ids.Select(id => new TestUnit(id, [new ListedTest(id, id)]) { Source = sources.Name(id[..id.IndexOf(Separator, StringComparison.Ordinal)]) })]);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> units, Func<ShardRun> next)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(units);
+        ArgumentNullException.ThrowIfNull(next);
+        ArgumentOutOfRangeException.ThrowIfZero(units.Count);
+
+        return GivenText.Runs(
+            Runner,
+            units,
+            unit => unit.Tests[0].Given,
+            GivenText.RoomOf(tests.Command),
+            ids =>
+            {
+                var run = next();
+                var start = StartOf(run.Command)!;
+                var report = Path.Combine(run.Results, ReportName);
+
+                return run with
+                {
+                    Command = start.Giving(run.Command, Options.Read(start.Own).With([$"{Report}={report}", "-o", Family], [.. ids], Report, Alternative)),
+                    Report = ShardReports.At(tests, report, tests.Start),
+                };
+            },
+            id => id.Length + 1);
+    }
+
+    /// <inheritdoc/>
+    public IEnumerable<string> ListedAs(ReportedTest test)
+    {
+        ArgumentNullException.ThrowIfNull(test);
+
+        // The xunit1 report names the file; its class is the module and the classes dotted - the module alone for a function -
+        // its name the test with its id. A node id joins the classes as it joins the file and the name.
+        if (test.Source is not { } file || test.Class is not { } owner || ModuleOf(file) is not { } module)
+        {
+            return [];
+        }
+
+        var path = file.Replace('\\', '/');
+
+        return owner == module
+            ? [$"{path}{Separator}{test.Name}"]
+            : owner.StartsWith($"{module}.", StringComparison.Ordinal)
+                ? [$"{path}{Separator}{owner[(module.Length + 1)..].Replace(".", Separator, StringComparison.Ordinal)}{Separator}{test.Name}"]
+                : [];
+    }
+
+    /// <summary>The module a test file names: its path with dots for its separators, without <c>.py</c>.</summary>
+    /// <param name="file">The file as the report names it.</param>
+    private static string? ModuleOf(string file)
+    {
+        var whole = file.Replace('\\', '/');
+
+        return whole.EndsWith(".py", StringComparison.Ordinal) ? whole[..^3].Replace('/', '.') : null;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// By the files that declare the type that runs it (<see cref="AffectedTest.Files"/>): a test a base class declares is
+    /// run by each class built on it, its node id naming the file of that class, which may be another; by its own file
+    /// where no type runs it.
+    /// </remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
+    {
+        ArgumentNullException.ThrowIfNull(test);
+
+        IReadOnlyList<string> files = test.Files.Count > 0 ? test.Files : [test.Path];
+
+        return files.SelectMany(file => Holding(listing, file, test.Types, test.Name)).Distinct();
+    }
+
+    /// <summary>
+    /// The units that hold a test the graph places in the file at <paramref name="path"/>, declared in the types
+    /// <paramref name="types"/> and named <paramref name="name"/>: those whose node id is the file's path, the types and the
+    /// name joined by <c>::</c>, or that and its case's id in brackets: a name of Python's never holds one, so an id that goes on
+    /// in brackets is a case of the test, whatever made its cases - a mark on it, a fixture's <c>params</c>, a hook of a
+    /// <c>conftest.py</c>, which the test's own declaration may not say. A name code makes answers none.
+    /// </summary>
+    /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
+    /// <param name="path">The test's file, from the tree's root, with <c>/</c> between.</param>
+    /// <param name="types">The running type's name after the types around it, outermost first.</param>
+    /// <param name="name">The test's own name.</param>
+    internal IEnumerable<TestUnit> Holding(TestListing listing, string path, IReadOnlyList<string> types, string? name)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(types);
+
+        if (name is null)
+        {
+            return [];
+        }
+
+        var expected = string.Join(Separator, [.. types, name]);
+
+        return listing.Units.Where(unit => SourceFiles.Holds(unit.Source, path)
+            && unit.Name[(unit.Name.IndexOf(Separator, StringComparison.Ordinal) + Separator.Length)..] is { } rest
+            && (rest == expected || (rest.Length > expected.Length && rest.StartsWith(expected, StringComparison.Ordinal) && rest[expected.Length] == '[')));
+    }
+
+    /// <summary>Whether <paramref name="command"/> starts pytest: by its own program, or by Python given <c>-m pytest</c>.</summary>
+    /// <param name="command">The command.</param>
+    private static RunnerStart? StartOf(TestCommand command)
+    {
+        var name = Path.GetFileName(command.Program.Replace('\\', '/'));
+        var stem = name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
+
+        return string.Equals(stem, Program, StringComparison.OrdinalIgnoreCase)
+            ? new RunnerStart { Program = command.Program, Before = [], Own = command.Arguments }
+            : PythonStart.Of(command, Program);
+    }
+
+    /// <summary>Whether a node id can be given as one argument that chooses it alone.</summary>
+    /// <param name="id">The node id.</param>
+    private static bool Nameable(string id)
+    {
+        var bracket = id.IndexOf('[', StringComparison.Ordinal);
+
+        return id[0] != '-' && (bracket < 0 || id[(bracket + 1)..].IndexOf(Separator, StringComparison.Ordinal) < 0);
+    }
+}

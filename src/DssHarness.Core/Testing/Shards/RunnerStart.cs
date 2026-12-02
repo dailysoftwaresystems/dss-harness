@@ -380,7 +380,7 @@ internal sealed record RunnerStart
 
         if (!IsComposer(command.Program))
         {
-            return Php(command.Program, arguments);
+            return OfPhp(command.Program, arguments, IsPhpUnit);
         }
 
         var at = 0;
@@ -421,7 +421,7 @@ internal sealed record RunnerStart
             || (at + 1 < arguments.Count && arguments[at + 1] != RunnerOptions.Ends)
             || WordsOf(Scripts(tree, "composer.json").GetValueOrDefault(arguments[at])) is not (var program, var words)
             || words.Any(word => word.StartsWith('@'))
-            || Php(program == "@php" ? "php" : program, words) is not { } started)
+            || OfPhp(program == "@php" ? "php" : program, words, IsPhpUnit) is not { } started)
         {
             return null;
         }
@@ -436,39 +436,54 @@ internal sealed record RunnerStart
                 Own = [.. arguments.Skip(from)],
                 ByShell = true,
             };
+    }
 
-        static RunnerStart? Php(string program, IReadOnlyList<string> arguments)
+    /// <summary>
+    /// How <paramref name="command"/> starts a PHP script that <paramref name="isScript"/> knows by its path: the script as its
+    /// own program, or PHP given it after PHP's own <c>-d</c>, <c>-c</c> and <c>-n</c>; null where it does not.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <param name="isScript">Whether a path is the script's.</param>
+    public static RunnerStart? OfPhp(TestCommand command, Func<string, bool> isScript)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(isScript);
+
+        return OfPhp(command.Program, command.Arguments, isScript);
+    }
+
+    /// <summary>How <paramref name="program"/> given <paramref name="arguments"/> starts a PHP script (<see cref="OfPhp(TestCommand, Func{string, bool})"/>).</summary>
+    private static RunnerStart? OfPhp(string program, IReadOnlyList<string> arguments, Func<string, bool> isScript)
+    {
+        if (isScript(program))
         {
-            if (IsPhpUnit(program))
-            {
-                return new RunnerStart { Program = program, Before = [], Own = arguments };
-            }
+            return new RunnerStart { Program = program, Before = [], Own = arguments };
+        }
 
-            if (!IsPhp(program))
+        if (!IsPhp(program))
+        {
+            return null;
+        }
+
+        var at = 0;
+
+        while (at < arguments.Count && arguments[at].StartsWith('-'))
+        {
+            if (arguments[at] is "-d" or "-c")
+            {
+                at++;
+            }
+            else if (arguments[at] != "-n" && !arguments[at].StartsWith("-d", StringComparison.Ordinal))
             {
                 return null;
             }
 
-            var at = 0;
-
-            while (at < arguments.Count && arguments[at].StartsWith('-'))
-            {
-                if (arguments[at] is "-d" or "-c")
-                {
-                    at++;
-                }
-                else if (arguments[at] != "-n" && !arguments[at].StartsWith("-d", StringComparison.Ordinal))
-                {
-                    return null;
-                }
-
-                at++;
-            }
-
-            return at < arguments.Count && IsPhpUnit(arguments[at])
-                ? new RunnerStart { Program = program, Before = [.. arguments.Take(at + 1)], Own = [.. arguments.Skip(at + 1)] }
-                : null;
+            at++;
         }
+
+        return at < arguments.Count && isScript(arguments[at])
+            ? new RunnerStart { Program = program, Before = [.. arguments.Take(at + 1)], Own = [.. arguments.Skip(at + 1)] }
+            : null;
     }
 
     /// <summary>
@@ -494,7 +509,20 @@ internal sealed record RunnerStart
     /// words of: Composer, PHP, or PHPUnit's own program.
     /// </summary>
     /// <param name="program">The program.</param>
-    public static bool ReadsPhpUnit(string program) => IsComposer(program) || IsPhp(program) || IsPhpUnit(program);
+    public static bool ReadsPhpUnit(string program) => IsComposer(program) || ReadsPhp(program, IsPhpUnit);
+
+    /// <summary>
+    /// Whether <paramref name="program"/>, by its name, is one <see cref="OfPhp(TestCommand, Func{string, bool})"/> reads the
+    /// words of for the script <paramref name="isScript"/> knows: PHP, or the script itself.
+    /// </summary>
+    /// <param name="program">The program.</param>
+    /// <param name="isScript">Whether a path is the script's.</param>
+    public static bool ReadsPhp(string program, Func<string, bool> isScript)
+    {
+        ArgumentNullException.ThrowIfNull(isScript);
+
+        return IsPhp(program) || isScript(program);
+    }
 
     /// <summary>Whether <paramref name="program"/> is Composer, by any of the names it is started by.</summary>
     private static bool IsComposer(string program) => Path.GetFileName(program.Replace('\\', '/')) is "composer" or "composer.phar" or "composer.bat";

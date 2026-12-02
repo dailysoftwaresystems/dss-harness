@@ -3,6 +3,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
 
 namespace DssHarness.Core.Testing.Shards;
 
@@ -125,10 +126,11 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
             throw Unlisted($"could not list its tests by its {Key} form's list: {answer.Said}");
         }
 
+        var sources = new SourceFiles(tests.Files, tests.Start);
         var listed = answer.Output.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => !string.IsNullOrWhiteSpace(line)).Select(ReadLine).ToList();
         var unitOf = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        foreach (var (unit, test) in listed)
+        foreach (var (unit, test, _) in listed)
         {
             // A report says a test's name and no unit's: of two tests of one name, one that ran twice would stand for both.
             if (!unitOf.TryAdd(test, unit) && unitOf[test] != unit)
@@ -138,22 +140,34 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
             }
         }
 
+        // A unit's files are each that a line of it names, once; its one Source is left to the runners whose unit is a file,
+        // so a form's units are held to their tests as before, and its files say only which unit holds a test (Holding).
         return new TestListing([.. listed
             .GroupBy(test => test.Unit, StringComparer.Ordinal)
-            .Select(unit => new TestUnit(unit.Key, [.. unit.Select(test => new ListedTest(test.Test, test.Test))]))])
+            .Select(unit => new TestUnit(unit.Key, [.. unit.Select(test => new ListedTest(test.Test, test.Test))])
+            {
+                Sources = [.. unit.Select(test => test.Source).OfType<string>().Distinct(StringComparer.Ordinal)],
+            })])
         {
             MayBeGone = $"what its {Key} form's list prints for a test must be the name its report gives it",
         };
 
-        (string Unit, string Test) ReadLine(string line)
+        (string Unit, string Test, string? Source) ReadLine(string line)
         {
-            var at = line.IndexOf(Between);
-            var (unit, test) = at < 0 ? (line, line) : (line[..at], line[(at + 1)..]);
+            var columns = line.Split(Between);
+            (string Unit, string Test, string? Source) read = columns.Length switch
+            {
+                1 => (line, line, null),
+                2 => (columns[0], columns[1], null),
+                3 => (columns[0], columns[1], columns[2]),
+                _ => (string.Empty, string.Empty, null),
+            };
+            var (unit, test, source) = read;
 
-            return string.IsNullOrWhiteSpace(unit) || string.IsNullOrWhiteSpace(test)
+            return string.IsNullOrWhiteSpace(unit) || string.IsNullOrWhiteSpace(test) || (source is not null && string.IsNullOrWhiteSpace(source))
                 ? throw Unlisted($"printed '{line.Replace("\t", "\\t", StringComparison.Ordinal)}' for its {Key} form's list, where a line is a test's name, "
-                    + "or its unit's, a tab and the test's")
-                : (unit, test);
+                    + "or its unit's, a tab and the test's, and then may be a tab and the test's file, from where the tests start")
+                : (unit, test, source is null ? null : sources.Name(source));
         }
 
         HarnessException Unlisted(string why)
@@ -191,6 +205,29 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(test);
 
         return [test.Full];
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// By the file a test is in, which the graph and the form's list both know: the units any of whose lines name the test's
+    /// file. A form whose list names no file holds no test, a doubt the selection runs the whole leg for, never a wrong pass.
+    /// </remarks>
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
+    {
+        ArgumentNullException.ThrowIfNull(test);
+
+        return Holding(listing, test.Path);
+    }
+
+    /// <summary>The units that hold a test the graph places in the file at <paramref name="path"/>: each a line of which names that file.</summary>
+    /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
+    /// <param name="path">The test's file, from the tree's root, with <c>/</c> between.</param>
+    internal IEnumerable<TestUnit> Holding(TestListing listing, string path)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(path);
+
+        return listing.Units.Where(unit => unit.Sources.Any(source => SourceFiles.Holds(source, path)));
     }
 
     /// <summary>

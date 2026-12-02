@@ -370,7 +370,8 @@ public sealed class FlowStepGraph
     /// any change of the item's added it there, else changed - whatever another item did to it since. One it does not is
     /// taken out where the item's newest change of it took it out, and is left out otherwise: another took it out, or the
     /// view is of a tree that holds none of it yet. Where a declaration's lines differ is told only where its one change
-    /// is the worktree's this view is of: a folded change's lines have moved since. A doubt of one file is a file that
+    /// is the worktree's this view is of: a folded change's lines have moved since, and a registry's rows tell none, for
+    /// their lines are of the main tree's file (<see cref="ItemDeclaration.Lines"/>). A doubt of one file is a file that
     /// could not be compared, with why, and every other doubt is of no one file.
     /// </summary>
     /// <param name="own">What the item changed itself.</param>

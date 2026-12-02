@@ -1,0 +1,362 @@
+{
+  "stats": {
+    "suites": 8,
+    "tests": 18,
+    "passes": 13,
+    "pending": 3,
+    "failures": 2,
+    "start": "2026-12-02T13:47:48.912Z",
+    "end": "2026-12-02T13:47:48.915Z",
+    "duration": 3
+  },
+  "tests": [
+    {
+      "title": "adds",
+      "fullTitle": "cart adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "removes",
+      "fullTitle": "cart removes",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "waits",
+      "fullTitle": "cart waits",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "fails",
+      "fullTitle": "cart fails",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 1,
+      "currentRetry": 0,
+      "err": {
+        "stack": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n1 !== 2\n\n    at Context.<anonymous> (test\\cart.spec.js:25:36)\n    at callFn (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:360:23)\n    at Test.run (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:348:7)\n    at Runner.runTest (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:809:10)\n    at file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:949:12\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:724:14)\n    at file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:734:7\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:595:14)\n    at cbHookRun (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:682:7)\n    at done (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:304:7)\n    at callFn (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:385:9)\n    at Hook.run (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:348:7)\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:619:10)\n    at Immediate._onImmediate (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:702:5)\n    at process.processImmediate (node:internal/timers:491:21)",
+        "message": "Expected values to be strictly equal:\n\n1 !== 2\n",
+        "generatedMessage": true,
+        "name": "AssertionError",
+        "code": "ERR_ASSERTION",
+        "actual": "1",
+        "expected": "2",
+        "operator": "strictEqual"
+      }
+    },
+    {
+      "title": "counts nothing",
+      "fullTitle": "cart when empty counts nothing",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "counts nothing",
+      "fullTitle": "cart when empty deeply counts nothing",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "adds",
+      "fullTitle": "order adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "adds",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "adds more",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / adds more",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "café ✓",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / café ✓",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "is pending by name",
+      "fullTitle": "pending is pending by name",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "err": {
+        "stack": "AssertionError [ERR_ASSERTION]: it ran\n    at Context.<anonymous> (test\\sub\\b.spec.js:5:49)\n    at callFn (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:360:23)\n    at Test.run (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:348:7)\n    at Runner.runTest (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:809:10)\n    at file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:949:12\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:724:14)\n    at file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:734:7\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:595:14)\n    at Immediate._onImmediate (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:702:5)\n    at process.processImmediate (node:internal/timers:491:21)",
+        "message": "it ran",
+        "generatedMessage": false,
+        "name": "AssertionError",
+        "code": "ERR_ASSERTION",
+        "operator": "fail"
+      }
+    },
+    {
+      "title": "is pending by xit",
+      "fullTitle": "pending is pending by xit",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "err": {}
+    },
+    {
+      "title": "skips itself",
+      "fullTitle": "pending skips itself",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "err": {}
+    },
+    {
+      "title": "multiplies",
+      "fullTitle": "pending multiplies",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "never runs",
+      "fullTitle": "a pending group never runs",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "err": {}
+    },
+    {
+      "title": "holds a|b",
+      "fullTitle": "rows holds a|b",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "holds c & d",
+      "fullTitle": "rows holds c & d",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    }
+  ],
+  "pending": [
+    {
+      "title": "is pending by xit",
+      "fullTitle": "pending is pending by xit",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "err": {}
+    },
+    {
+      "title": "skips itself",
+      "fullTitle": "pending skips itself",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "err": {}
+    },
+    {
+      "title": "never runs",
+      "fullTitle": "a pending group never runs",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "err": {}
+    }
+  ],
+  "failures": [
+    {
+      "title": "fails",
+      "fullTitle": "cart fails",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 1,
+      "currentRetry": 0,
+      "err": {
+        "stack": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n1 !== 2\n\n    at Context.<anonymous> (test\\cart.spec.js:25:36)\n    at callFn (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:360:23)\n    at Test.run (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:348:7)\n    at Runner.runTest (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:809:10)\n    at file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:949:12\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:724:14)\n    at file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:734:7\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:595:14)\n    at cbHookRun (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:682:7)\n    at done (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:304:7)\n    at callFn (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:385:9)\n    at Hook.run (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:348:7)\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:619:10)\n    at Immediate._onImmediate (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:702:5)\n    at process.processImmediate (node:internal/timers:491:21)",
+        "message": "Expected values to be strictly equal:\n\n1 !== 2\n",
+        "generatedMessage": true,
+        "name": "AssertionError",
+        "code": "ERR_ASSERTION",
+        "actual": "1",
+        "expected": "2",
+        "operator": "strictEqual"
+      }
+    },
+    {
+      "title": "is pending by name",
+      "fullTitle": "pending is pending by name",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "err": {
+        "stack": "AssertionError [ERR_ASSERTION]: it ran\n    at Context.<anonymous> (test\\sub\\b.spec.js:5:49)\n    at callFn (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:360:23)\n    at Test.run (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:348:7)\n    at Runner.runTest (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:809:10)\n    at file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:949:12\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:724:14)\n    at file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:734:7\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:595:14)\n    at Immediate._onImmediate (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:702:5)\n    at process.processImmediate (node:internal/timers:491:21)",
+        "message": "it ran",
+        "generatedMessage": false,
+        "name": "AssertionError",
+        "code": "ERR_ASSERTION",
+        "operator": "fail"
+      }
+    }
+  ],
+  "passes": [
+    {
+      "title": "adds",
+      "fullTitle": "cart adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "removes",
+      "fullTitle": "cart removes",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "waits",
+      "fullTitle": "cart waits",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "counts nothing",
+      "fullTitle": "cart when empty counts nothing",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "counts nothing",
+      "fullTitle": "cart when empty deeply counts nothing",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "adds",
+      "fullTitle": "order adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "adds",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "adds more",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / adds more",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "café ✓",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / café ✓",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "multiplies",
+      "fullTitle": "pending multiplies",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "holds a|b",
+      "fullTitle": "rows holds a|b",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "holds c & d",
+      "fullTitle": "rows holds c & d",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    }
+  ]
+}

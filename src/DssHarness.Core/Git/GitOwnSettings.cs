@@ -67,8 +67,26 @@ public static class GitOwnSettings
     /// <summary>The setting that keeps git from starting the file-system monitor a repository's configuration names.</summary>
     public const string NoMonitor = "core.fsmonitor=false";
 
+    /// <summary>
+    /// The settings that keep housekeeping from starting in a git directory a mirror holds: no <c>gc --auto</c> after a
+    /// commit, a merge or a fetch, none left running in the background past the git that started it, and no
+    /// <c>maintenance run --auto</c> - each would repack and prune the mirror's objects while the next sync and sync back
+    /// list them, and a sync back would carry what it removed. Given to every git over a mirror
+    /// (<see cref="GitOver.Given"/>), above whatever a configuration says, the work's or the person's.
+    /// </summary>
+    public static IReadOnlyList<string> NoHousekeeping { get; } = ["gc.auto=0", "gc.autoDetach=false", "maintenance.auto=false"];
+
     /// <summary>The variable that keeps git from reading an object through a replacement ref.</summary>
     public const string NoReplaceVariable = "GIT_NO_REPLACE_OBJECTS";
+
+    /// <summary>
+    /// The variables by which a person's environment has git read every pathspec otherwise than written - each literal, each
+    /// a glob, none a glob, each in any letter case - which git calls no repository's (<c>rev-parse --local-env-vars</c>
+    /// names none of them), so the clearing of the inherited ones leaves them: a pathspec of the tool's - the
+    /// <c>:(top,literal,exclude)</c> a mirror's staging is given among them - would then name other entries than it says.
+    /// None reaches a git of the tool's (<see cref="Apply"/>); a command that wants its paths literal says so itself.
+    /// </summary>
+    public static IReadOnlyList<string> PathspecVariables { get; } = ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"];
 
     /// <summary>
     /// The setting that keeps a checkout, a reset, a read of a tree, a fetch or a push from recursing into a submodule -
@@ -163,7 +181,8 @@ public static class GitOwnSettings
 
     /// <summary>
     /// Sets in <paramref name="environment"/>, the inherited git variables already cleared, the tool's own settings for the
-    /// command <paramref name="arguments"/> run - no file-system monitor and no object replaced; where <paramref name="hooksRun"/> is
+    /// command <paramref name="arguments"/> run - no file-system monitor, no object replaced, and no way of reading every
+    /// pathspec the person's environment names (<see cref="PathspecVariables"/>); where <paramref name="hooksRun"/> is
     /// false, no recursion into a submodule, and no hook where the command is no question (<see cref="GitHooks.Off"/>), while a
     /// command that runs the hooks, inside the isolation, runs as the user's configuration says; on Windows, long paths
     /// (<see cref="LongPaths"/>), whether it runs the hooks or not; the untranslated locale but for a command that runs the
@@ -191,9 +210,14 @@ public static class GitOwnSettings
             settings = [.. settings, LongPaths];
         }
 
-        // Each as git itself writes one there: in single quotes, which hold every other character as it is.
-        environment[ParametersVariable] = string.Join(' ', settings.Select(setting => $"'{setting}'"));
+        environment[ParametersVariable] = Quoted(settings);
         environment[NoReplaceVariable] = "1";
+
+        foreach (var name in PathspecVariables)
+        {
+            environment[name] = null;
+        }
+
         Untranslated(environment, arguments, hooksRun);
 
         if (pins?.Of(directory) is { } pin)
@@ -203,4 +227,26 @@ public static class GitOwnSettings
             environment["GIT_WORK_TREE"] = pin.Tree;
         }
     }
+
+    /// <summary>
+    /// Adds <paramref name="settings"/> after those <paramref name="environment"/> hands git already
+    /// (<see cref="ParametersVariable"/>, as <see cref="Apply"/> set them), so each outranks a configuration as those do.
+    /// </summary>
+    /// <param name="environment">The command's environment.</param>
+    /// <param name="settings">The settings, each <c>key=value</c>.</param>
+    internal static void Added(IDictionary<string, string?> environment, IReadOnlyList<string> settings)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentNullException.ThrowIfNull(settings);
+
+        environment[ParametersVariable] = environment.TryGetValue(ParametersVariable, out var given) && !string.IsNullOrEmpty(given)
+            ? $"{given} {Quoted(settings)}"
+            : Quoted(settings);
+    }
+
+    /// <summary>
+    /// Settings as git itself writes them in <see cref="ParametersVariable"/>: each in single quotes, which hold every other
+    /// character as it is.
+    /// </summary>
+    private static string Quoted(IEnumerable<string> settings) => string.Join(' ', settings.Select(setting => $"'{setting}'"));
 }

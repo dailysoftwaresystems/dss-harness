@@ -291,14 +291,18 @@ nothing.
 A leg's tests can be split into shards: `test --shards 4`, and `shards` on a workflow's `test` step,
 run them in four processes at once, over the leg's one build, its one tree and one instance of its
 set-ups. The runner lists the tests the leg's command chooses, running none, and each unit it lists - a
-test for ctest, GoogleTest and Catch2 3; a test class for `dotnet test`, on VSTest or on
-Microsoft.Testing.Platform, for xUnit v3's own executable and for PHPUnit; a source file for jest,
-vitest, Playwright, `dart test` and `flutter test` - is dealt to one shard, by how long each took when
+test for ctest, GoogleTest, Catch2 3, doctest, Boost.Test, mocha, jasmine, pytest and unittest; a test
+class for `dotnet test`, on VSTest or on Microsoft.Testing.Platform, for xUnit v3's own executable and
+for PHPUnit; a source file for jest, vitest, Playwright, Pest, `node --test`, Cypress, `dart test` and
+`flutter test` - is dealt to one shard, by how long each took when
 a shard last reported it (`test-costs.json`, beside the tree's runs). `--shard 2` runs that one alone,
 and deals by how many tests each unit names, so every job of a CI matrix deals the same tests alike;
 each says a fingerprint of what it dealt, and they ran every test between them only where those are the
 same. A runner started by `npx`, `npm`, `pnpm`, `yarn` or Composer, or by a script of the project's, or
-`dart run test` or fvm, is known where what a shard is given is sure to reach it. Dart's and Flutter's
+`dart run test` or fvm, is known where what a shard is given is sure to reach it. Pest is known where
+PHP is given its file or its own program is started, `node --test` where Node is given `--test` before
+any file, pytest where it is started itself or by `python -m pytest`, and unittest by
+`python -m unittest`, and in no other way. Dart's and Flutter's
 shards run one at a time, and their leg's line says why. Any other is refused before the build, unless its
 invocation says itself how it is split (its `shard` form, below), and the refusal says how a way is built; what
 only the listing can tell fails that leg alone. A shard whose reports lack a test it was dealt, or hold
@@ -1864,7 +1868,8 @@ worktree's directory over that one's own mirror; in a repository of its own belo
 orchestrator's agent's below the main checkout, or one the work made - over a mirror of its own that
 holds its git directory too, its configuration made by the tool of the keys that run nothing and
 name no place and of its remotes as data, each address one git reaches by a transport it counts
-safe (http, https, ssh, git), a conditional include said - every git of the tool's there, a fetch,
+safe (http, https, ssh, git), a conditional include and each filter's or driver's key said, a
+write of the configuration refused - every git of the tool's there, a fetch,
 a push and a reading of the configuration among them, its answers naming the tree - so nothing the
 work configured there is read as it stands or run, a program only the user's own, and in a
 submodule's or a linked worktree's of such a repository not at all; and where a `.git` the tool neither made nor

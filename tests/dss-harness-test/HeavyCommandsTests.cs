@@ -181,9 +181,12 @@ public sealed class HeavyCommandsTests : IDisposable
             ["cmake: CMake ninja MSBuild", "dart: dart", "dotnet: DOTNET"],
             BuildAdapters.All.Select(adapter => $"{adapter.Type}: {string.Join(' ', programs.Where(adapter.Reads))}").Order(StringComparer.Ordinal));
         Assert.Equal(
-            ["PHPUnit", "Playwright", "ctest", "dart test", "dotnet test on Microsoft.Testing.Platform", "dotnet test on VSTest", "flutter test", "jest", "vitest"],
+            [
+                "Cypress", "PHPUnit", "Pest", "Playwright", "ctest", "dart test", "dotnet test on Microsoft.Testing.Platform", "dotnet test on VSTest",
+                "flutter test", "jasmine", "jest", "mocha", "node --test", "pytest", "unittest", "vitest",
+            ],
             TestShardStrategies.All
-                .Where(strategy => new[] { "ctest", "dotnet", "dart", "flutter", "npm", "npx", "php", "composer" }.Any(strategy.Reads))
+                .Where(strategy => new[] { "ctest", "dotnet", "dart", "flutter", "npm", "npx", "node", "php", "composer", "python3" }.Any(strategy.Reads))
                 .Select(strategy => strategy.Runner)
                 .Order(StringComparer.Ordinal));
         Assert.DoesNotContain(TestShardStrategies.All, strategy => strategy.Reads("tests") || strategy.Reads("git"));

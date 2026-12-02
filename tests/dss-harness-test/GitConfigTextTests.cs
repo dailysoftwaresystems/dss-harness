@@ -55,11 +55,11 @@ public sealed class GitConfigTextTests
     }
 
     /// <summary>
-    /// The configuration a mirror makes takes the keys that say how the repository is kept and how its files read, who
-    /// writes its commits and that no housekeeping starts, each written as git reads it back, a key with no value as true -
-    /// and none that runs a program or names a place: a file-system monitor, a hook's place, a filter, a program ssh is run
-    /// by; and none of a section's subsection, though its section is taken whole. A remote on this machine is not carried,
-    /// and said.
+    /// The configuration a mirror makes takes the keys that say how the repository is kept and how its files read and who
+    /// writes its commits, each written as git reads it back, a key with no value as true - and none that runs a program or
+    /// names a place: a file-system monitor, a hook's place, a filter, a program ssh is run by, a housekeeping setting (the
+    /// tool keeps housekeeping off over a mirror itself); and none of a section's subsection, though its section is taken
+    /// whole. A remote on this machine and a filter's key are not carried, and said.
     /// </summary>
     [Fact]
     public void TheMadeConfiguration_TakesTheKeysThatRunNothingAndNameNoPlace_Alone()
@@ -67,7 +67,8 @@ public sealed class GitConfigTextTests
         var entries = GitConfigText.Read(
             "[core]\n\trepositoryformatversion = 1\n\tfilemode\n\tfsmonitor = run-me\n\thooksPath = /elsewhere\n\tsshCommand = run-me\n"
             + "[extensions]\n\tobjectFormat = sha256\n[extensions \"x\"]\n\tk = v\n[index]\n\tversion = 4\n"
-            + "[filter \"x\"]\n\tclean = run-me\n[remote \"origin\"]\n\turl = /elsewhere\n[user]\n\tname = A \\\"B\\\"\n");
+            + "[filter \"x\"]\n\tclean = run-me\n[remote \"origin\"]\n\turl = /elsewhere\n[user]\n\tname = A \\\"B\\\"\n"
+            + "[gc]\n\tauto = 1\n[maintenance]\n\tauto = true\n");
 
         var made = GitMirrorSettings.Made(entries);
 
@@ -76,8 +77,12 @@ public sealed class GitConfigTextTests
             + "[index]\n\tversion = \"4\"\n[user]\n\tname = \"A \\\"B\\\"\"\n",
             made.Text);
         Assert.Equal(
-            ["remote 'origin' (url '/elsewhere': its transport 'file' is none of the 4 git counts safe (http, https, ssh, git): it reaches a repository on this machine, "
-                + "where git runs under that repository's configuration and, for a push, its hooks)"],
+            [
+                "filter.x.clean 'run-me' (a filter's or a driver's, a program git runs to read, compare or join a file, which runs nothing over the mirror: "
+                    + "an answer there reads such a file as it is stored)",
+                "remote 'origin' (url '/elsewhere': its transport 'file' is none of the 4 git counts safe (http, https, ssh, git): it reaches a repository on this machine, "
+                    + "where git runs under that repository's configuration and, for a push, its hooks)",
+            ],
             made.NotCarried);
     }
 

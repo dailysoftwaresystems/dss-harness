@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="21" name="AllTests">
+  <testsuite name="Math" tests="6">
+    <testcase name="Adds" file="units.cpp" line="9" />
+    <testcase name="DISABLED_Divides" file="units.cpp" line="11" />
+    <testcase name="Skips" file="units.cpp" line="13" />
+    <testcase name="Fails" file="units.cpp" line="15" />
+    <testcase name="Holds" file="units.cpp" line="17" />
+    <testcase name="DISABLED_SkipsToo" file="units.cpp" line="19" />
+  </testsuite>
+  <testsuite name="CartTest" tests="1">
+    <testcase name="IsEmpty" file="units.cpp" line="27" />
+  </testsuite>
+  <testsuite name="Typed/0" tests="1">
+    <testcase name="Holds" type_param="int" file="units.cpp" line="64" />
+  </testsuite>
+  <testsuite name="Typed/1" tests="1">
+    <testcase name="Holds" type_param="char" file="units.cpp" line="64" />
+  </testsuite>
+  <testsuite name="Mine/TypedP/0" tests="1">
+    <testcase name="Shrinks" type_param="int" file="units.cpp" line="71" />
+  </testsuite>
+  <testsuite name="Mine/TypedP/1" tests="1">
+    <testcase name="Shrinks" type_param="char" file="units.cpp" line="71" />
+  </testsuite>
+  <testsuite name="WithUnderscore" tests="1">
+    <testcase name="DISABLED_HasUnderscore" file="units.cpp" line="79" />
+  </testsuite>
+  <testsuite name="Some/ByValue" tests="2">
+    <testcase name="IsPositive/0" value_param="1" file="units.cpp" line="32" />
+    <testcase name="IsPositive/1" value_param="2" file="units.cpp" line="32" />
+  </testsuite>
+  <testsuite name="Named/ByValue" tests="2">
+    <testcase name="IsPositive/3" value_param="3" file="units.cpp" line="32" />
+    <testcase name="IsPositive/4" value_param="4" file="units.cpp" line="32" />
+  </testsuite>
+  <testsuite name="Custom/ByValue" tests="1">
+    <testcase name="IsPositive/case0" value_param="7" file="units.cpp" line="32" />
+  </testsuite>
+  <testsuite name="ByValue" tests="1">
+    <testcase name="IsPositive/0" value_param="5" file="units.cpp" line="32" />
+  </testsuite>
+  <testsuite name="Both_/ByValue" tests="1">
+    <testcase name="IsPositive/0" value_param="9" file="units.cpp" line="32" />
+  </testsuite>
+  <testsuite name="Combine/Combined" tests="2">
+    <testcase name="Holds/0" value_param="(1, &apos;a&apos; (97, 0x61))" file="units.cpp" line="53" />
+    <testcase name="Holds/1" value_param="(1, &apos;b&apos; (98, 0x62))" file="units.cpp" line="53" />
+  </testsuite>
+</testsuites>

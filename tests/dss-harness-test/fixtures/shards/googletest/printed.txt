@@ -1,0 +1,35 @@
+Running main() from D:\a\tools\googletest-1.18.0\src\googletest\src\gtest_main.cc
+Math.
+  Adds
+  DISABLED_Divides
+  Skips
+  Fails
+  Holds
+  DISABLED_SkipsToo
+CartTest.
+  IsEmpty
+Typed/0.  # TypeParam = int
+  Holds
+Typed/1.  # TypeParam = char
+  Holds
+Mine/TypedP/0.  # TypeParam = int
+  Shrinks
+Mine/TypedP/1.  # TypeParam = char
+  Shrinks
+WithUnderscore.
+  DISABLED_HasUnderscore
+Some/ByValue.
+  IsPositive/0  # GetParam() = 1
+  IsPositive/1  # GetParam() = 2
+Named/ByValue.
+  IsPositive/3  # GetParam() = 3
+  IsPositive/4  # GetParam() = 4
+Custom/ByValue.
+  IsPositive/case0  # GetParam() = 7
+ByValue.
+  IsPositive/0  # GetParam() = 5
+Both_/ByValue.
+  IsPositive/0  # GetParam() = 9
+Combine/Combined.
+  Holds/0  # GetParam() = (1, 'a' (97, 0x61))
+  Holds/1  # GetParam() = (1, 'b' (98, 0x62))

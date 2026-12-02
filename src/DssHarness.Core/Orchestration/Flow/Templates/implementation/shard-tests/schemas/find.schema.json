@@ -27,7 +27,7 @@
           "properties": {
             "list": {
               "type": "array",
-              "description": "The arguments that follow the leg's whole command to have its runner print each test that command chooses, one to a line - its name as the report gives it, or its unit, a tab and that name - run none of them, and end with 0. At least one, and none holds a name in braces.",
+              "description": "The arguments that follow the leg's whole command to have its runner print each test that command chooses, one to a line - its name as the report gives it; or its unit, a tab and that name, and, where the runner can say it, a tab and the file the test is in, from where the tests start - run none of them, and end with 0. At least one, and none holds a name in braces.",
               "items": {
                 "type": "string"
               }

@@ -3731,6 +3731,32 @@ public sealed class GitClientProtocolTests
     }
 
     /// <summary>
+    /// The person's ways of reading every pathspec - literal, a glob, none a glob, any letter case - which git calls no
+    /// repository's, reach no git of the tool's, one that runs the hooks among them: a pathspec of the tool's would else name
+    /// other entries than it says.
+    /// </summary>
+    [Fact]
+    public void ThePersonsWaysOfReadingEveryPathspec_ReachNoGitOfTheTools()
+    {
+        foreach (var hooksRun in new[] { false, true })
+        {
+            var environment = new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["GIT_LITERAL_PATHSPECS"] = "1",
+                ["GIT_GLOB_PATHSPECS"] = "1",
+                ["GIT_NOGLOB_PATHSPECS"] = "1",
+                ["GIT_ICASE_PATHSPECS"] = "1",
+            };
+
+            GitOwnSettings.Apply(environment, PlatformId.Linux, ["add", "-A"], hooksRun, "/r", pins: null);
+
+            Assert.Equal(
+                new (string, string?)[] { ("GIT_GLOB_PATHSPECS", null), ("GIT_ICASE_PATHSPECS", null), ("GIT_LITERAL_PATHSPECS", null), ("GIT_NOGLOB_PATHSPECS", null) },
+                environment.Where(pair => pair.Key.EndsWith("_PATHSPECS", StringComparison.Ordinal)).Select(pair => (pair.Key, pair.Value)).OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray());
+        }
+    }
+
+    /// <summary>
     /// On Windows every git of the tool's reaches a path past 260 characters as it reaches any other - one that runs the
     /// hooks as well - and on no other system is it told to, whose git needs no telling: git for Windows without it stops
     /// part way through removing, adding or listing the status of a worktree whose build holds a path that long.

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="D:\a\app\app\build\units" errors="0" failures="2" tests="26" time="0" timestamp="2026-12-02T13:59:15Z" doctest_version="2.5.3">
+    <testcase classname="units.cpp" name="adds" time="0" status="run"/>
+    <testcase classname="units.cpp" name="  Scenario: a cart empties/   Given: a cart/    When: it is cleared" time="0" status="run"/>
+    <testcase classname="units.cpp" name="  Scenario: a cart empties/   Given: a cart/    Then: it holds nothing" time="0" status="run"/>
+    <testcase classname="units.cpp" name="in a suite" time="0" status="run"/>
+    <testcase classname="units.cpp" name="decorated" time="0" status="run"/>
+    <testcase classname="units.cpp" name="  Scenario: nested scenario/once" time="0" status="run"/>
+    <testcase classname="units.cpp" name="  Scenario: nested scenario/twice" time="0" status="run"/>
+    <testcase classname="units.cpp" name="in a begun suite" time="0" status="run"/>
+    <testcase classname="units.cpp" name="in a decorated suite" time="0" status="run"/>
+    <testcase classname="units.cpp" name="holds a fixture" time="0" status="run"/>
+    <testcase classname="units.cpp" name="sizes&lt;int>" time="0" status="run"/>
+    <testcase classname="units.cpp" name="sizes&lt;double>" time="0" status="run"/>
+    <testcase classname="units.cpp" name="shapes&lt;char>" time="0" status="run"/>
+    <testcase classname="units.cpp" name="shapes&lt;long>" time="0" status="run"/>
+    <testcase classname="units.cpp" name="shapes&lt;float>" time="0" status="run"/>
+    <testcase classname="units.cpp" name="shapes&lt;short>" time="0" status="run"/>
+    <testcase classname="units.cpp" name="expected failure" time="0" status="run">
+      <failure message="1 == 2" type="CHECK">
+units.cpp(85):
+CHECK( 1 == 2 ) is NOT correct!
+  values: CHECK( 1 == 2 )
+
+      </failure>
+    </testcase>
+    <testcase classname="units.cpp" name="fails" time="0" status="run">
+      <failure message="1 == 2" type="CHECK">
+units.cpp(87):
+CHECK( 1 == 2 ) is NOT correct!
+  values: CHECK( 1 == 2 )
+
+      </failure>
+    </testcase>
+    <testcase classname="units.cpp" name="with a, comma and \ backslash" time="0" status="run"/>
+    <testcase classname="units.cpp" name="with * stars? and" time="0" status="run"/>
+    <testcase classname="units.cpp" name="Adds" time="0" status="run"/>
+    <testcase classname="units.cpp" name="a &quot;quoted&quot; name" time="0" status="run"/>
+    <testcase classname="units.cpp" name="with : colons and / slashes" time="0" status="run"/>
+    <testcase classname="units.cpp" name="over
+two lines" time="0" status="run"/>
+    <testcase classname="units.cpp" name="café ✓" time="0" status="run"/>
+    <testcase classname="units.cpp" name="twice" time="0" status="run"/>
+    <testcase classname="units.cpp" name="twice" time="0" status="run"/>
+  </testsuite>
+</testsuites>
