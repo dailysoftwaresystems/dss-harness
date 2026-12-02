@@ -2157,6 +2157,7 @@ public sealed partial class GitClient(
                 directory,
                 arguments,
                 nested,
+                indexFile,
                 cancellationToken,
                 given => RefreshAsync(given, cancellationToken),
                 (given, leftOut, marked) => MarkAsync(given, leftOut, marked, cancellationToken),

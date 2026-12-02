@@ -565,6 +565,81 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// A question that names its own index - a listing of what the tree holds as at a commit, which builds one of the
+    /// tool's - answers a tracked entry the mirror leaves out as that index holds it, never as changed, over the real git:
+    /// what the mirror leaves out is marked in the index git reads, not only in the mirror's copy, so the pipe the work put at
+    /// a tracked file is answered held as at the commit, and said left out.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task AQuestionThatNamesItsOwnIndex_AnswersAnEntryTheMirrorLeavesOutAsThatIndexHoldsIt_OverTheRealGit()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        File.WriteAllText(Path.Combine(tree, "b.txt"), "b");
+        await harness.RunGitAsync(tree, ["add", "-A"], token);
+        await harness.RunGitAsync(tree, ["commit", "-q", "-m", "b"], token);
+        var head = Assert.Single((await harness.RunGitAsync(tree, ["rev-parse", "HEAD"], token)).OutputLines);
+        File.Delete(Path.Combine(tree, "b.txt"));
+        TestLinks.Fifo(Path.Combine(tree, "b.txt"));
+        var git = Path.Combine(tree, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git);
+        var output = Substitute.For<IHarnessOutput>();
+        var client = new GitClient(harness.ProcessRunner, output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+
+        var held = await client.ListHeldAsAtAsync(tree, head, ["a.txt", "b.txt"], token);
+
+        Assert.Equal(["a.txt", "b.txt"], held.Order(StringComparer.Ordinal).ToArray());
+        output.Received(1).Warn(
+            "git",
+            $"git's answers over the mirror of '{tree}' say nothing of what stands at the 1 entry(ies) the mirror leaves out: git answers each as the "
+            + "tree's index holds it, never as gone, and one the index does not hold not at all - 'b.txt' (a pipe, a socket or a device, which an "
+            + "open would wait on or that would act as it is opened)");
+    }
+
+    /// <summary>
+    /// A nested repository's index listed by the tree's git over the mirror lists an entry the mirror leaves out as that
+    /// index holds it, over the real git - a listing reads the index's entries, never the work tree for them - and the
+    /// index, the repository's own (a submodule's is read so), is never written: nothing is marked in it.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task ANestedRepositorysIndex_ListedOverTheMirror_ListsAnEntryTheMirrorLeavesOut_AndIsNeverWritten_OverTheRealGit()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var inner = Path.Combine(tree, "inner");
+        Directory.CreateDirectory(inner);
+        await harness.InitializeGitRepositoryAsync(inner, token);
+        File.WriteAllText(Path.Combine(inner, "n.txt"), "n");
+        File.WriteAllText(Path.Combine(inner, "o.txt"), "o");
+        await harness.RunGitAsync(inner, ["add", "-A"], token);
+        await harness.RunGitAsync(inner, ["commit", "-q", "-m", "n"], token);
+        File.Delete(Path.Combine(inner, "n.txt"));
+        TestLinks.Fifo(Path.Combine(inner, "n.txt"));
+        var own = Path.Combine(inner, ".git", "index");
+        var before = File.ReadAllBytes(own);
+        var git = Path.Combine(tree, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git);
+        var client = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+
+        var listed = await client.ListIndexAsync(tree, token, new NestedRepository(inner, Path.Combine(inner, ".git")));
+
+        Assert.Equal([('H', "n.txt"), ('H', "o.txt")], listed.Select(entry => (entry.Tag, entry.Name.Text)).ToArray());
+        Assert.Equal(before, File.ReadAllBytes(own));
+    }
+
+    /// <summary>
     /// The copy of a split index a question reads is refreshed and marked whole, over the real git: where the tree's index
     /// is split, the refresh of the copy - every entry's change time moved by the mirror's links - and the marks of a tracked
     /// entry the mirror leaves out write the copy as one file, never a shared index beside the git directory a question is

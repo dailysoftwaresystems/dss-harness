@@ -210,6 +210,11 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// <param name="directory">The directory git is run in.</param>
     /// <param name="arguments">The command's arguments, as git takes them.</param>
     /// <param name="nested">The repository nested in the tree whose files a question lists, by the tree's git; none where null.</param>
+    /// <param name="index">
+    /// The index the caller names for git to read - one of the tool's own, made for the question; none where null. A question
+    /// over the tree given one reads it, not the mirror's copy, so what the mirror leaves out is marked in it too
+    /// (<see cref="Unmet"/>): each answer then says nothing of what is left out, never that it is gone.
+    /// </param>
     /// <param name="cancellationToken">Stops the sync between entries.</param>
     /// <param name="refresh">Runs git's refresh of the copy over the mirror's work tree; given where git runs over the mirror.</param>
     /// <param name="mark">
@@ -227,6 +232,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         string directory,
         IReadOnlyList<string> arguments,
         NestedRepository? nested,
+        string? index,
         CancellationToken cancellationToken,
         Func<GitOver, Task> refresh,
         Func<GitOver, IReadOnlyList<string>, IReadOnlySet<string>, Task<IReadOnlySet<string>>> mark,
@@ -430,8 +436,8 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             over = over with { Directory = mirror.Path, IndexPath = copy.Path };
 
             // What the mirror leaves out is never answered as gone: marked in the copy before its refresh, which then leaves
-            // it too, and said.
-            await Unmet(held, mirror, copy.Fresh, over, pin.Tree, mark, say).ConfigureAwait(false);
+            // it too, and in an index the caller names for the tree, which git then reads instead; and said.
+            await Unmet(held, mirror, copy.Fresh, over, nested is null ? index : null, pin.Tree, mark, say).ConfigureAwait(false);
 
             if (copy.Fresh)
             {
@@ -443,8 +449,10 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 return new GitMet(over with { Directory = asked }, null) { Answered = answered };
             }
 
-            // A nested repository's files listed by the tree's git: its work tree as the mirror holds it, and the copy of its
-            // index the caller made.
+            // A nested repository's files listed by the tree's git: its work tree as the mirror holds it, and the index the
+            // caller names - a copy of its own, or the repository's own, a submodule's, which the tool never writes. Nothing is
+            // marked in it: a nested listing lists the index's entries as it holds them (ls-files --cached, --stage) and only
+            // the files it does not hold from the work tree, so an entry the mirror leaves out is listed as the index holds it.
             return InMirror(nested.WorkTree) is { } nestedTree
                 ? new GitMet(over with { Directory = asked, WorkTree = nestedTree, IndexPath = nested.Index }, null) { Answered = answered }
                 : new GitMet(null, $"the repository at '{nested.WorkTree}' is not in the tree '{pin.Tree}', whose mirror a question of the tool's is asked over");
@@ -651,13 +659,16 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// the tree's own index marks is left as it is. Marked again where the copy was made now (<paramref name="fresh"/>) or
     /// what is left out changed, through <paramref name="mark"/>, the git that marks it; and what is left out said once for
     /// each set of it, each entry by its path and why: the doubt the answers carry, for git answers an entry left out as
-    /// the index holds it, and one the index does not hold not at all.
+    /// the index holds it, and one the index does not hold not at all. An index the caller names for the tree
+    /// (<paramref name="index"/>) is the one git then reads, not the copy: one of the tool's own, made for that question
+    /// alone, so each entry left out is marked in it too, every time, and nothing of it is ever unmarked.
     /// </summary>
     private static async Task Unmet(
         Held held,
         TreeMirror mirror,
         bool fresh,
         GitOver over,
+        string? index,
         string tree,
         Func<GitOver, IReadOnlyList<string>, IReadOnlySet<string>, Task<IReadOnlySet<string>>> mark,
         Action<string> say)
@@ -680,6 +691,11 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             }
 
             held.MarkedFor = set;
+        }
+
+        if (index is not null && paths.Count > 0)
+        {
+            await mark(over with { IndexPath = index }, paths, new HashSet<string>(StringComparer.Ordinal)).ConfigureAwait(false);
         }
 
         // Said by every entry left out and why, in the order of their paths - those in a git directory the mirror holds among

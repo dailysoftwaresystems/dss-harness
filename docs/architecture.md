@@ -4463,8 +4463,11 @@ say nothing of it): each entry of the copy at a path left out, or below one, is 
 unexamined in the work tree (skip-worktree, by git's own `update-index` after an `ls-files -t` of the copy, linear in its
 entries), before the refresh, so a status or a difference answers it as the tree's index holds it and a caller that
 stages from an answer never stages a removal it did not make; an entry the tool marked that the mirror holds again is
-unmarked, one the tree's own index marks left as it is; and what is left out is said once for each set of it, by path
-and why - the doubt the answers carry, for one the index does not hold is in no answer. Every git
+unmarked, one the tree's own index marks left as it is; a question that names an index of the tool's own for the tree
+(`ListHeldAsAtAsync`'s, the copy whose marks a status clears) reads that one instead, and each entry left out is marked
+in it too, nothing of it unmarked; a nested repository's listing marks nothing in the index it names, which may be that
+repository's own, as it lists the index's entries as the index holds them; and what is left out is said once for each
+set of it, by path and why - the doubt the answers carry, for one the index does not hold is in no answer. Every git
 over a mirror, the copy's refresh as a question, is given where it works by one owner (`GitOver.Given`: `GIT_DIR` and
 `GIT_COMMON_DIR` the mirror's, `GIT_WORK_TREE`, `GIT_INDEX_FILE`), the work tree by `GIT_WORK_TREE` alone, which git ranks above a
 `core.worktree` any configuration names and above a discovery through the mirror's `.git` link, so neither leads git to
