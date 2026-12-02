@@ -1096,6 +1096,8 @@ public sealed class FlowItemsTests
         // An earlier release named no attempt on a recovery's record, and said neither whose place a visit took nor whose
         // work item an item carries on: the failed visit is read back as that release wrote it.
         Assert.True(EarlierRelease.Steps(layout) > 0, "the record held nothing an earlier release did not write");
+        var stripped = harness.OrchestrationStore.ReadFlow(layout)!;
+        Assert.Equal(("build", null, nameof(FlowInstanceState.Failed)), (Step(stripped, "recover").RaisedBy, Step(stripped, "recover").RaisedByAttempt, Step(stripped, "recover").State));
 
         using (var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
         {
@@ -1108,6 +1110,8 @@ public sealed class FlowItemsTests
         var flow = harness.OrchestrationStore.ReadFlow(layout)!;
         var items = FlowItems.Of(flow);
 
+        // The earlier release's visit is read back without an attempt; the visit taken again names its source's.
+        Assert.Equal((null, 1), (Step(flow, "recover").RaisedByAttempt, Step(flow, "recover+2").RaisedByAttempt));
         Assert.Equal((null, "recover+3"), (Step(flow, "recover+2").InPlaceOf, Step(flow, "recover+3").InPlaceOf));
         Assert.Null(Step(flow, "recover+2.remedies[0]").CarriesOn);
         Assert.Equal(("recover.remedies[0]", null), (items.ItemOf("recover+2.remedies[0]"), items.OwnerNamed("recover+2.remedies[0]")));
