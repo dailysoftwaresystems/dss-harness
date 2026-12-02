@@ -1848,6 +1848,41 @@ public sealed class AgentServiceTests
     }
 
     /// <summary>
+    /// A link the agent holds where its seed records both trees without a file is the agent's own change, never the
+    /// absence it was handed: seeding it again refuses, naming the path, and the link stays. Read as an absence, the seed
+    /// would find nothing of the agent's to protect, hand the deletion it already shares over it and take the link away.
+    /// </summary>
+    [Fact]
+    public async Task ALinkTheAgentHoldsWhereItsSeedRecordsAnAbsence_IsItsOwnChange_AndSeedingAgainRefuses()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+
+        // A deletion of the main tree's, handed over, is recorded as an absence both trees share.
+        File.Delete(Path.Combine(kit.Main, "a.txt"));
+        var seeded = await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+
+        Assert.True(seeded.Succeeded, OrchestrationKit.Describe(seeded));
+        Assert.Equal(["a.txt"], kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "ag")!.Absent);
+
+        var link = Path.Combine(worktree, "a.txt");
+        var led = Path.Combine(kit.Main, "docs", "x.md");
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(link, led));
+
+        var refused = await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
+
+        Assert.True(refused.ExitCode == HarnessExit.Refused, OrchestrationKit.Describe(refused));
+        Assert.Equal(
+            "Agent 'ag' of 'o1' already holds 1 changed path(s) of its own - a.txt - and seeding it now would overwrite them. Seed an agent before it starts; "
+            + "--empty hands it nothing more, and --force seeds it anyway.",
+            refused.Message);
+        Assert.Equal(led, new FileInfo(link).LinkTarget);
+        Assert.Equal("x\n", OrchestrationKit.Read(kit.Main, "docs/x.md"));
+        Assert.Equal(["a.txt"], kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "ag")!.Absent);
+    }
+
+    /// <summary>
     /// What the main tree holds below a link of its own is never handed to an agent as the tree's. A junction, which git
     /// looks through, refuses a refresh, a seeding and the making of an agent before anything is written, named itself
     /// once however many of its files git sees changed, and its files are no deletion; once it is committed past, or out
