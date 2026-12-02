@@ -1080,7 +1080,8 @@ public sealed class MSBuildWitnessTests
     /// <summary>
     /// A file that what a test application is started with names is read for what it holds, where it holds what it did as
     /// the tests were about to run, through no link, from where the application starts: a response file for the arguments it
-    /// holds, read by its lines as the platform reads it, a line that is blank or starts with a <c>#</c> skipped; a run
+    /// holds, read by the words of its lines as the platform reads it, a line that is blank or starts with a <c>#</c> skipped
+    /// and a double quote holding a word whole - an option among them read as any is; a run
     /// settings file for each element of it that leaves tests out, and a configuration file for each entry, each named in a
     /// response file too where it was hashed as well. One that cannot be read so has nothing
     /// proved: changed, not there then, hidden by the isolation, read through a link, no XML or JSON as it is to be, named
@@ -1094,7 +1095,7 @@ public sealed class MSBuildWitnessTests
         var run = leg.Whole("run");
         var plain = leg.Write("run/plain.rsp", "--no-progress\n  --report-trx --results-directory x");
         var more = leg.Write("run/more.rsp", "--no-progress --filter-uid x");
-        var quoted = leg.Write("run/quoted.rsp", "--timeout \"1h\"");
+        var quoted = leg.Write("run/quoted.rsp", "--timeout \"1h\" \"--filter-uid\" x");
         var notes = leg.Write("run/notes.rsp", "--no-progress\r\n# --filter-uid x\r\n\n  --no-ansi  \r\n");
         var nested = leg.Write("run/nested.rsp", "@plain.rsp");
         var naming = leg.Write("run/naming.rsp", "--config-file cfg/x.json");
@@ -1128,7 +1129,7 @@ public sealed class MSBuildWitnessTests
 
         Assert.Null(Unproved("--results-directory=out @plain.rsp", run, Held(plain)));
         Assert.Equal(Leaving("TestingPlatformCommandLineArguments (--filter-uid)"), Unproved("@more.rsp", run, Held(plain), Held(more)));
-        Assert.Equal(Leaving("TestingPlatformCommandLineArguments"), Unproved("@quoted.rsp", run, Held(quoted)));
+        Assert.Equal(Leaving("TestingPlatformCommandLineArguments (--filter-uid)"), Unproved("@quoted.rsp", run, Held(quoted)));
         Assert.Null(Unproved("@notes.rsp", run, Held(notes)));
         Assert.Equal(Leaving("TestingPlatformCommandLineArguments (RunConfiguration/TestCaseFilter)"), Unproved("--settings=a.runsettings", run, Held(settings)));
         Assert.Equal(Leaving("TestingPlatformCommandLineArguments (RunConfiguration/TestCaseFilter)"), Unproved("--settings a.runsettings", run, Held(settings)));
