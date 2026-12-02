@@ -2145,6 +2145,32 @@ public sealed class ItemChangesTests
     }
 
     /// <summary>
+    /// A link put on the way to an agent's file after the fold weighed it, as the write copies the file into the main tree,
+    /// writes nothing: the file it leads to is never read, though it holds the very same bytes, and the fold says why.
+    /// </summary>
+    [Fact]
+    public async Task ALinkPutOnTheWayToAnAgentsFileAfterItWasWeighed_AsTheWriteCopiesItIn_WritesNothing()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, "docs/new.md", "mine\n");
+        outside.WriteFile("new.md", "mine\n");
+        var (intent, planned) = await IntendAsync(kit, items, $"{ItemSteps.One}.fold", "a1");
+
+        // The apply weighs the file first; the link stands before the open after that, the one that copies it in.
+        var linking = new LinkedAtOpening(kit.Harness.FileSystem, Path.Combine(mine, "docs"), outside.Path, at: 2);
+        var applied = await kit.Harness.Agents(linking, kit.Harness.AnchorRegistryService).FoldAsync(
+            Request(kit, "a1", apply: true) with { Expected = planned, Intent = new FoldIntent(kit.Harness.FoldLedger, kit.Layout, intent) },
+            Token);
+
+        Assert.False(applied.Outcome.Succeeded, OrchestrationKit.Describe(applied.Outcome));
+        Assert.Contains("link", OrchestrationKit.Describe(applied.Outcome), StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(kit.Main, "docs/new.md")));
+    }
+
+    /// <summary>
     /// A declaration's lines are told of what the agent holds unfolded alone, and kept in no record; each of an item's
     /// changes carries its fold, and one changed by two folds is there for each.
     /// </summary>
