@@ -78,8 +78,8 @@ public sealed class CypressShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        // Cypress without `run` opens its console application or prints its help: no leg's tests run so.
-        return StartOf(tests, tests.Command) is { } start && Options.Read(start.Own).Targets.FirstOrDefault() is null or Run;
+        // Known by how it is started, whatever its command: one that is not `run` is refused by Problem, naming why.
+        return StartOf(tests, tests.Command) is not null;
     }
 
     /// <inheritdoc/>
@@ -93,7 +93,13 @@ public sealed class CypressShards : ITestShardStrategy
         return start.Problem
             ?? words.UnclearProblem
             ?? words.Refused(Refused)
-            ?? (words.Targets.FirstOrDefault() is { } first && first != Run ? $"its args have cypress run '{first}', and not its specs alone" : null)
+            // Without `run` Cypress opens its console application or prints its help: no leg's tests run so.
+            ?? (words.Targets.FirstOrDefault() switch
+            {
+                Run => null,
+                null => $"its args give cypress no command, and it runs its specs given '{Run}' alone",
+                var first => $"its args have cypress run '{first}', and not its specs alone: give '{Run}'",
+            })
             ?? (Configuration(tests) is { } file && Literals(tests.Files.ReadAllText(Path.Combine(tests.Start, file)), "specPattern") is not { Count: > 0 }
                 ? $"'{file}' writes its specPattern in a way that cannot be read as text, and the spec files are found by it: write the pattern as a string or an array of strings"
                 : null);
@@ -135,9 +141,13 @@ public sealed class CypressShards : ITestShardStrategy
                 var start = StartOf(tests, run.Command)!;
                 var report = Path.Combine(run.Results, ReportName);
 
+                var words = Options.Read(start.Own);
+
+                // Its targets begin with its command, `run`, and come before its options as the command gives them; the
+                // spec is given by its option.
                 return run with
                 {
-                    Command = start.Giving(run.Command, Options.Read(start.Own).With([Spec, unit.Given!, "--reporter", "json", "--reporter-options", $"output={report}"], [])),
+                    Command = start.Giving(run.Command, [.. words.Targets, .. words.With([Spec, unit.Given!, "--reporter", "json", "--reporter-options", $"output={report}"], [])]),
                     Report = ShardReports.At(tests, report, tests.Start),
                 };
             }),

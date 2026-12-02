@@ -53,7 +53,7 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
         Assert.Equal(Names, listing.Units.Select(unit => unit.Name));
         Assert.Equal(
             [
-                ("adds", "Adds"), ("Adds", "Adds"), ("with * stars? and", (string?)null), ("twice", null), ("sizes<int>", null),
+                ("adds", "Adds"), ("sizes<int>", (string?)null), ("with * stars? and", null), ("Adds", "Adds"), ("twice", null),
             ],
             listing.Units.Where(unit => unit.Name is "adds" or "Adds" or "with * stars? and" or "twice" or "sizes<int>").Select(unit => (unit.Name, unit.Together)));
         Assert.Equal(
@@ -112,6 +112,21 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
 
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal("doctest did not list its tests as XML, as its XML reporter does: it exited 1: something went wrong. No test was run.", refused.Message);
+    }
+
+    /// <summary>A listing that holds a test case of no name is refused, for no filter chooses it alone; one whose names are all there is not.</summary>
+    [Fact]
+    public async Task A_listing_of_a_test_case_of_no_name_is_refused()
+    {
+        const string Named = "<doctest binary=\"units\"><TestCase name=\"adds\" filename=\"units.cpp\" line=\"1\"/>";
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => _strategy.ListAsync(Tests("units", Writing([], $"{Named}<TestCase name=\"\" filename=\"units.cpp\" line=\"2\"/></doctest>")), TestContext.Current.CancellationToken));
+        var listing = await _strategy.ListAsync(Tests("units", Writing([], $"{Named}</doctest>")), TestContext.Current.CancellationToken);
+
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal("doctest lists a test case of no name, and no test-case filter chooses it alone. Give it a name. No test was run.", refused.Message);
+        Assert.Equal(["adds"], listing.Units.Select(unit => unit.Name));
     }
 
     /// <summary>

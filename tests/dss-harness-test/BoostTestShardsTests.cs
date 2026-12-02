@@ -31,7 +31,7 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
     [InlineData("units|--run_test=shop/*", true)]
     [InlineData("units|--log_level=test_suite", true)]
     [InlineData("units|--list_content", true)]
-    [InlineData("units|--no-color_output", true)]
+    [InlineData("units|--no_color_output", true)]
     [InlineData("units|--help|--version", false)]
     [InlineData("units", false)]
     [InlineData("dotnet|test|--run_test=x", false)]
@@ -80,7 +80,7 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
     [InlineData("units|--logger=HRF,all", "its args give 'logger', with which it names the log and the report together, and each shard is given a report of its own")]
     [InlineData("units|--run_test=@slow", "its args give 'run_test' as '@slow', which chooses by label or excludes a unit, and each shard is given whole paths")]
     [InlineData("units|--run_test=!shop/adds", "its args give 'run_test' as '!shop/adds', which chooses by label or excludes a unit, and each shard is given whole paths")]
-    [InlineData("units|--run_test=shop/adds:outer/inner/deep|--no-color_output", null)]
+    [InlineData("units|--run_test=shop/adds:outer/inner/deep|--no_color_output", null)]
     public void What_boost_would_do_otherwise_is_refused(string command, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests(command)));
 

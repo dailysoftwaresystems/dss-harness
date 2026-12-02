@@ -37,9 +37,14 @@ public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
     /// <inheritdoc/>
     public void Dispose() => _temp.Dispose();
 
-    /// <summary>Pest is known by how it is started: PHP given Pest's file, by either of its paths, or its own program; not by a batch file's name, nor by PHPUnit's.</summary>
+    /// <summary>
+    /// Pest is known by how it is started: PHP given Pest's file, by either of its paths, or its own program; either of them its
+    /// batch file, which is refused. Not by PHPUnit's.
+    /// </summary>
     [Theory]
     [InlineData("php|vendor/bin/pest", true)]
+    [InlineData("vendor/bin/pest.bat", true)]
+    [InlineData("php|vendor/bin/pest.bat", true)]
     [InlineData("php|vendor/pestphp/pest/bin/pest|--compact", true)]
     [InlineData("php|-d|x=y|vendor/bin/pest", true)]
     [InlineData("pest", true)]
@@ -123,12 +128,21 @@ public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
     public void What_pest_would_do_otherwise_is_refused(string command, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests(command)));
 
-    /// <summary>PHPUnit's batch file is refused outright, before anything is built: cmd.exe would read each shard's filter again.</summary>
+    /// <summary>
+    /// Pest's batch file is refused outright, before anything is built: started, cmd.exe would read each shard's filter again;
+    /// given to PHP, it is text PHP prints, and no test runs.
+    /// </summary>
     [Fact]
     public void A_batch_file_is_refused()
-        => Assert.Equal(
-            "php vendor/bin/pest.bat is a batch file, whose arguments cmd.exe reads again, and each shard's filter holds what cmd reads as its own: start PHP, and give it the path of Pest",
-            _strategy.Problem(Tests("php|vendor/bin/pest.bat")));
+    {
+        Assert.Equal(
+            "'vendor/bin/pest.bat' is a batch file, whose arguments cmd.exe reads again, and each shard's filter holds what cmd reads as its own: start PHP, and give it the path of Pest",
+            _strategy.Problem(Tests("vendor/bin/pest.bat|--compact")));
+        Assert.Equal(
+            "'vendor/bin/pest.bat' is a batch file, which PHP prints as text and runs no test of: give PHP the path of Pest",
+            _strategy.Problem(Tests("php|-n|vendor/bin/pest.bat|--compact")));
+        Assert.Null(_strategy.Problem(Tests("php|-n|vendor/bin/pest|--compact")));
+    }
 
     /// <summary>A listing that is no PHPUnit XML is refused, and no test is read as none.</summary>
     [Fact]
@@ -139,6 +153,22 @@ public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
 
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal("Pest did not list its tests as XML: it exited 1: Pest\\Exceptions\\TestCaseClassOrTraitNotFound. No test was run.", refused.Message);
+    }
+
+    /// <summary>
+    /// A test class the listing gives no file of its own - only eval'd code, as it gives a closure file's - is refused, for no
+    /// unit could be given for it; a closure file's class is computed forward, and is not.
+    /// </summary>
+    [Fact]
+    public async Task A_test_class_listed_with_no_file_is_refused()
+    {
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => _strategy.ListAsync(
+                Tests("php|vendor/bin/pest", Writing([], text => text.Replace(@"\shop\tests\Unit\CartClassTest.php""", @"\vendor\pestphp\pest\src\Factories\TestCaseFactory.php(175) : eval()'d code""", StringComparison.Ordinal))),
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(@"Pest lists the class 'Tests\Unit\CartClassTest' with no file, and no unit can be given for it. No test was run.", refused.Message);
     }
 
     /// <summary>
@@ -215,14 +245,19 @@ public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
 
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
 
-    /// <summary>Says what Pest says of its listing: writes the capture, its project root where the test's own is, exits 0, and keeps the command's line with the listing's path taken out.</summary>
-    private Answers Writing(List<string> asked)
+    /// <summary>
+    /// Says what Pest says of its listing: writes the capture, its project root where the test's own is and as
+    /// <paramref name="changed"/> makes it, exits 0, and keeps the command's line with the listing's path taken out.
+    /// </summary>
+    private Answers Writing(List<string> asked, Func<string, string>? changed = null)
         => new((command, _) =>
         {
             var list = command.Arguments.Single(argument => argument.StartsWith("--list-tests-xml=", StringComparison.Ordinal))["--list-tests-xml=".Length..];
 
             asked.Add(Line(command).Replace(list, "{list}", StringComparison.Ordinal));
-            File.WriteAllText(list, ShardFixtures.Text("pest", "list-tests.xml").Replace(Root, _temp.Path, StringComparison.Ordinal));
+            var text = ShardFixtures.Text("pest", "list-tests.xml").Replace(Root, _temp.Path, StringComparison.Ordinal);
+
+            File.WriteAllText(list, changed is null ? text : changed(text));
 
             return new ShardAnswer(0, string.Empty, string.Empty);
         });

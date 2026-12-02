@@ -58,7 +58,7 @@ public sealed class ShardStrategiesTests : IDisposable
     [InlineData("npx|playwright|show-report", null, null)]
     [InlineData("node|app.js", null, null)]
     [InlineData("node|--test-only|x", null, null)]
-    [InlineData("cypress|open", null, null)]
+    [InlineData("cypress|open", "--spec", "Cypress")]
     [InlineData("php|vendor/bin/phpunit.bat|--filter", "--filter", "PHPUnit")]
     [InlineData("php|app/tests", null, null)]
     [InlineData("python|-m|unittest|app", "-k", "unittest")]

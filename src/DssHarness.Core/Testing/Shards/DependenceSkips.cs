@@ -36,7 +36,8 @@ internal static class DependenceSkips
 
         try
         {
-            using var text = new StreamReader(UnfollowedFiles.OpenRead(files, run.Results, log), Encoding.UTF8);
+            // The place's file is named whole below its root, as every other read of a shard's results names it.
+            using var text = new StreamReader(UnfollowedFiles.OpenRead(files, run.Results, Path.Combine(run.Results, log)), Encoding.UTF8);
 
             while (text.ReadLine() is { } line)
             {

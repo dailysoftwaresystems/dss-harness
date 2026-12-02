@@ -17,12 +17,12 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     /// <inheritdoc/>
     public void Dispose() => _temp.Dispose();
 
-    /// <summary>Cypress's runner is known by how it is started, given <c>run</c> or nothing before its options.</summary>
+    /// <summary>Cypress's runner is known by how it is started, whatever its command: one that is not <c>run</c> is refused, naming why.</summary>
     [Theory]
     [InlineData("cypress|run", true)]
     [InlineData("cypress|--headed", true)]
     [InlineData("npx|cypress|run", true)]
-    [InlineData("cypress|open", false)]
+    [InlineData("cypress|open", true)]
     [InlineData("cypress", true)]
     [InlineData("jest", false)]
     public void It_is_known_by_how_it_is_started(string command, bool matches)
@@ -52,22 +52,24 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
     }
 
     /// <summary>
-    /// A configuration that computes its pattern, and a command that names its own spec files, its own configuration, or what
-    /// Cypress's service does with them, is refused before anything is built.
+    /// A configuration that computes its pattern, and a command that names its own spec files, its own configuration, what
+    /// Cypress's service does with them, or a command of Cypress's that is not <c>run</c>, is refused before anything is built.
     /// </summary>
     [Fact]
     public void What_cypress_would_do_otherwise_is_refused()
     {
+        Assert.Equal("its args give '--spec', with which it chooses its spec files again in each shard", _strategy.Problem(Tests("cypress|run|--spec|cypress/e2e/a.cy.js")));
+        Assert.Equal("its args give '--parallel', with which Cypress's service splits the spec files itself", _strategy.Problem(Tests("cypress|run|--parallel")));
+        Assert.Equal("its args give '--reporter', with which it names a reporter of its own, and each shard is given the one that writes its report", _strategy.Problem(Tests("cypress|run|--reporter|junit")));
+        Assert.Equal("its args have cypress run 'open', and not its specs alone: give 'run'", _strategy.Problem(Tests("cypress|open")));
+        Assert.Equal("its args give cypress no command, and it runs its specs given 'run' alone", _strategy.Problem(Tests("cypress|--quiet")));
+        Assert.Null(_strategy.Problem(Tests("cypress|run|--browser|electron|--quiet")));
+
         _temp.WriteFile("cypress.config.js", "const root = process.cwd();\nmodule.exports = { e2e: { specPattern: root + '/**/*.cy.js' } };\n");
 
         Assert.Equal(
             "'cypress.config.js' writes its specPattern in a way that cannot be read as text, and the spec files are found by it: write the pattern as a string or an array of strings",
             _strategy.Problem(Tests("cypress|run")));
-        Assert.Equal("its args give '--spec', with which it chooses its spec files again in each shard", _strategy.Problem(Tests("cypress|run|--spec|cypress/e2e/a.cy.js")));
-        Assert.Equal("its args give '--parallel', with which Cypress's service splits the spec files itself", _strategy.Problem(Tests("cypress|run|--parallel")));
-        Assert.Equal("its args give '--reporter', with which it names a reporter of its own, and each shard is given the one that writes its report", _strategy.Problem(Tests("cypress|run|--reporter|junit")));
-        Assert.Equal("its args have cypress run 'open', and not its specs alone", _strategy.Problem(Tests("cypress|open")));
-        Assert.Null(_strategy.Problem(Tests("cypress|run|--browser|electron|--quiet")));
     }
 
     /// <summary>

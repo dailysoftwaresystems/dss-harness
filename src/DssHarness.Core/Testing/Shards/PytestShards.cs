@@ -203,10 +203,20 @@ public sealed class PytestShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(test);
 
-        // The xunit1 report names the file; its class is the module and the classes dotted, its name the test with its id.
-        return test.Source is { } file && test.Class is { } owner && ModuleOf(file) is { } module && owner.StartsWith($"{module}.", StringComparison.Ordinal)
-            ? [$"{file.Replace('\\', '/')}{Separator}{owner[(module.Length + 1)..].Replace('.', ':')}{Separator}{test.Name}"]
-            : [];
+        // The xunit1 report names the file; its class is the module and the classes dotted - the module alone for a function -
+        // its name the test with its id. A node id joins the classes as it joins the file and the name.
+        if (test.Source is not { } file || test.Class is not { } owner || ModuleOf(file) is not { } module)
+        {
+            return [];
+        }
+
+        var path = file.Replace('\\', '/');
+
+        return owner == module
+            ? [$"{path}{Separator}{test.Name}"]
+            : owner.StartsWith($"{module}.", StringComparison.Ordinal)
+                ? [$"{path}{Separator}{owner[(module.Length + 1)..].Replace(".", Separator, StringComparison.Ordinal)}{Separator}{test.Name}"]
+                : [];
     }
 
     /// <summary>The module a test file names: its path with dots for its separators, without <c>.py</c>.</summary>

@@ -215,7 +215,8 @@ public sealed class UnittestShards : ITestShardStrategy
 
     /// <summary>
     /// <paramref name="command"/> as it has Python run <paramref name="program"/> in the place of the module: Python's own options,
-    /// then <c>-c</c>, the program and the module's arguments, in the command's environment or the one given.
+    /// then <c>-c</c>, the program and the module's arguments - <c>-m unittest</c> left out - in the command's environment or the
+    /// one given.
     /// </summary>
     /// <param name="command">The command: the leg's, or a shard's.</param>
     /// <param name="start">How it starts the module.</param>
@@ -223,5 +224,5 @@ public sealed class UnittestShards : ITestShardStrategy
     /// <param name="own">The module's arguments.</param>
     /// <param name="environment">The environment it runs with; the command's own where left out.</param>
     private static TestCommand Asked(TestCommand command, RunnerStart start, string program, IReadOnlyList<string> own, IReadOnlyDictionary<string, string>? environment = null)
-        => command with { Arguments = [.. start.Before, Code, program, .. own], Environment = environment ?? command.Environment };
+        => command with { Arguments = [.. PythonStart.OptionsOf(start), Code, program, .. own], Environment = environment ?? command.Environment };
 }

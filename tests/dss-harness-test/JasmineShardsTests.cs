@@ -53,11 +53,11 @@ public sealed class JasmineShardsTests : IDisposable, IListsItsFixture<JasmineSh
         {
             Assert.Null(unit.Source);
             Assert.False(unit.Tests[0].Off);
-            Assert.Equal(unit.Name, unit.Given);
+            Assert.Equal(unit.Name, unit.Tests[0].Given);
         });
         var command = Assert.Single(asked);
 
-        Assert.Equal("jasmine", string.Join(' ', [command.Program, .. command.Arguments]));
+        Assert.Equal("jasmine enumerate", string.Join(' ', [command.Program, .. command.Arguments]));
         Assert.Equal(Path.Combine(_temp.Path, "spec", "support", "jasmine.json"), command.Environment["JASMINE_CONFIG_PATH"]);
     }
 

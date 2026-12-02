@@ -30,7 +30,7 @@ public sealed class UnshardedLegsTests : IDisposable
     [Fact]
     public void Legs_that_run_one_command_by_one_setting_are_one_ways()
         => Assert.Equal(
-            ["release, debug, mac: pytest in 6", "windows: py in 2", "own: pytest in 4"],
+            ["release, debug, mac: rspec in 6", "windows: py in 2", "own: rspec in 4"],
             Unsharded(("release", 2), ("windows", 2), ("DEBUG", 6), ("own", 4), ("debug", 3), ("mac", 2)));
 
     /// <summary>
@@ -40,8 +40,8 @@ public sealed class UnshardedLegsTests : IDisposable
     [Fact]
     public void A_way_is_every_legs_that_would_use_it()
     {
-        Assert.Equal(["release, debug: pytest in 2"], Unsharded(("release", 2)));
-        Assert.Equal(["mac: pytest in 3"], Unsharded(("mac", 3)));
+        Assert.Equal(["release, debug: rspec in 2"], Unsharded(("release", 2)));
+        Assert.Equal(["mac: rspec in 3"], Unsharded(("mac", 3)));
         Assert.Empty(Unsharded());
     }
 
@@ -77,7 +77,7 @@ public sealed class UnshardedLegsTests : IDisposable
                 {
                   "name": "app", "type": "dotnet", "path": "app.csproj",
                   "test": {
-                    "all": { "runner": "pytest", "successPattern": "passed" },
+                    "all": { "runner": "rspec", "successPattern": "passed" },
                     "linux": { "shard": { "list": ["--list"], "run": ["{units}"] } },
                     "macos": { "shard": { "run": ["{units}"], "list": ["{{mac}}"] } }
                   }
@@ -141,7 +141,7 @@ public sealed class UnshardedLegsTests : IDisposable
             {
               "name": "app", "type": "dotnet", "path": "app.csproj",
               "test": {
-                "all": { "runner": "pytest", "args": ["-q"], "successPattern": "passed" },
+                "all": { "runner": "rspec", "args": ["-q"], "successPattern": "passed" },
                 "windows": { "runner": "py", "args": ["-m", "pytest"] }
               }
             },
@@ -155,7 +155,7 @@ public sealed class UnshardedLegsTests : IDisposable
             "windows": { "os": "windows", "processor": "x86_64", "config": "debug" },
             "own": {
               "os": "linux", "processor": "x86_64", "config": "debug",
-              "test": { "all": { "runner": "pytest", "args": ["-q"], "successPattern": "passed" } }
+              "test": { "all": { "runner": "rspec", "args": ["-q"], "successPattern": "passed" } }
             },
             "known": {
               "os": "linux", "processor": "x86_64", "config": "debug",
@@ -163,7 +163,7 @@ public sealed class UnshardedLegsTests : IDisposable
             },
             "formed": {
               "os": "linux", "processor": "x86_64", "config": "debug",
-              "test": { "all": { "runner": "pytest", "successPattern": "passed", "shard": { "list": ["--list"], "run": ["{units}"] } } }
+              "test": { "all": { "runner": "rspec", "successPattern": "passed", "shard": { "list": ["--list"], "run": ["{units}"] } } }
             },
             "either": {
               "os": "linux", "processor": "x86_64", "config": "debug",

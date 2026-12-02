@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using DssHarness.Core.Mutations;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 
@@ -191,7 +192,11 @@ public sealed class PestShards : ITestShardStrategy
         var start = StartOf(tests.Command)!;
         var words = Options.Read(start.Own);
 
-        return start.Problem
+        return (IsBatch(start.Program)
+                ? $"'{start.Program}' is a batch file, whose arguments cmd.exe reads again, and each shard's filter holds what cmd reads as its own: start PHP, and give it the path of Pest"
+                : start.Before is [.., var script] && IsBatch(script)
+                    ? $"'{script}' is a batch file, which PHP prints as text and runs no test of: give PHP the path of Pest"
+                    : null)
             ?? words.UnclearProblem
             ?? words.Refused(Refused);
     }
@@ -253,9 +258,10 @@ public sealed class PestShards : ITestShardStrategy
             throw Unlisted($"could not list its tests: {problem}");
         }
 
-        if (classes.FirstOrDefault(group => !group.Name.StartsWith(Prefix, StringComparison.Ordinal) && group.File is null) is { } unplaced)
+        // The classes are value tuples, whose default is never null: the name says whether one was found.
+        if (classes.Where(group => !group.Name.StartsWith(Prefix, StringComparison.Ordinal) && group.File is null).Select(group => group.Name).FirstOrDefault() is { } unplaced)
         {
-            throw Unlisted($"lists the class '{unplaced.Name}' with no file, and no unit can be given for it");
+            throw Unlisted($"lists the class '{unplaced}' with no file, and no unit can be given for it");
         }
 
         var sources = new SourceFiles(tests.Files, tests.Start);
@@ -265,7 +271,8 @@ public sealed class PestShards : ITestShardStrategy
             [.. classes.Select(group => new TestUnit(group.Name, [])
             {
                 Source = sources.Name(group.File ?? files.GetValueOrDefault(group.Name) ?? throw Unlisted($"lists the class '{group.Name}', and no file below its test directory has that name in Pest's way: name the file as its class, or start Pest with its --test-directory")),
-                Given = System.Text.RegularExpressions.Regex.Escape(group.Name[Prefix.Length..]),
+                // A closure file's class is given without the prefix, as Pest reads a test's name; a test class's by its own.
+                Given = Regex.Escape(group.Name.StartsWith(Prefix, StringComparison.Ordinal) ? group.Name[Prefix.Length..] : group.Name),
             })],
             [.. methods.Select(method => $"{Method}{method.Class}::{method.Name}")]);
 
@@ -368,62 +375,17 @@ public sealed class PestShards : ITestShardStrategy
         return listing.Units.Where(unit => SourceFiles.Holds(unit.Source, path));
     }
 
-    /// <summary>How <paramref name="command"/> starts Pest: PHP given Pest's file, or Pest's own program; null where it does not.</summary>
+    /// <summary>
+    /// How <paramref name="command"/> starts Pest: PHP given Pest's file, or Pest's own program; either of them Composer's batch
+    /// file beside it, which <see cref="Problem"/> refuses. Null where it does not.
+    /// </summary>
     /// <param name="command">The command.</param>
-    private static RunnerStart? StartOf(TestCommand command)
-    {
-        var arguments = command.Arguments;
+    private static RunnerStart? StartOf(TestCommand command) => RunnerStart.OfPhp(command, path => IsScript(path) || IsBatch(path));
 
-        if (IsPest(command.Program))
-        {
-            return new RunnerStart { Program = command.Program, Before = [], Own = arguments, Problem = command.Program.EndsWith(".bat", StringComparison.OrdinalIgnoreCase) ? $"'{command.Program}' {Batch}" : null };
-        }
+    private static bool IsScript(string path) => string.Equals(Path.GetFileName(path.Replace('\\', '/')), Program, StringComparison.OrdinalIgnoreCase);
 
-        if (Path.GetFileName(command.Program.Replace('\\', '/')) is not { } name || !IsPhp(name))
-        {
-            return null;
-        }
-
-        var at = 0;
-
-        while (at < arguments.Count && arguments[at].StartsWith('-'))
-        {
-            if (arguments[at] is "-d" or "-c")
-            {
-                at++;
-            }
-            else if (arguments[at] != "-n" && !arguments[at].StartsWith("-d", StringComparison.Ordinal))
-            {
-                return null;
-            }
-
-            at++;
-        }
-
-        return at < arguments.Count && IsPest(arguments[at])
-            ? new RunnerStart
-            {
-                Program = command.Program,
-                Before = [.. arguments.Take(at + 1)],
-                Own = [.. arguments.Skip(at + 1)],
-                Problem = arguments[at].EndsWith(".bat", StringComparison.OrdinalIgnoreCase) ? $"'{command.Program} {arguments[at]}' {Batch}" : null,
-            }
-            : null;
-    }
-
-    private const string Batch = "is a batch file, whose arguments cmd.exe reads again, and each shard's filter holds what cmd reads as its own: start PHP, and give it the path of Pest";
-
-    private static bool IsPest(string path) => string.Equals(Path.GetFileName(path.Replace('\\', '/')), Program, StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>Whether <paramref name="name"/> is PHP's program: <c>php</c>, a version's, with <c>.exe</c> or without.</summary>
-    /// <param name="name">The program's file name.</param>
-    private static bool IsPhp(string name)
-    {
-        var stem = name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
-
-        return string.Equals(stem, "php", StringComparison.OrdinalIgnoreCase)
-            || (stem.StartsWith("php", StringComparison.OrdinalIgnoreCase) && stem[3..].All(character => char.IsDigit(character) || character is '.' or '-'));
-    }
+    /// <summary>Whether <paramref name="path"/> is Pest's batch file, which Composer writes beside its script on Windows.</summary>
+    private static bool IsBatch(string path) => BatchFiles.Is(path) && IsScript(Path.GetFileNameWithoutExtension(path.TrimEnd('.', ' ')));
 
     /// <summary>
     /// The file of each class Pest makes of a file below its test directory, computed forward as Pest names it; a class whose

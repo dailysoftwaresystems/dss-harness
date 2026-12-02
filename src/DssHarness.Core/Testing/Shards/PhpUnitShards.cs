@@ -297,7 +297,8 @@ public sealed class PhpUnitShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(run);
 
         var log = Path.GetRelativePath(run.Results, run.About[0]).Replace('\\', '/');
-        var (wanted, unread) = DependenceSkips.Read(tests.Files, run, log, run.About.Skip(1).ToHashSet(StringComparer.Ordinal));
+        // The classes it was given are kept as its filter quotes them; the log names them as PHPUnit does.
+        var (wanted, unread) = DependenceSkips.Read(tests.Files, run, log, run.About.Skip(1).Select(Unquoted).ToHashSet(StringComparer.Ordinal));
 
         if (unread is not null)
         {
@@ -317,6 +318,9 @@ public sealed class PhpUnitShards : ITestShardStrategy
 
     /// <summary>The expression that is <paramref name="name"/> alone, which holds nothing else one reads as its own.</summary>
     private static string Quoted(string name) => name.Replace(@"\", @"\\", StringComparison.Ordinal);
+
+    /// <summary>A class as PHPUnit names it, from its name as <see cref="Quoted"/> gave it.</summary>
+    private static string Unquoted(string given) => given.Replace(@"\\", @"\", StringComparison.Ordinal);
 
     /// <summary>
     /// Tells <paramref name="each"/> every class of a listing, and every test of another kind, and answers why it is none;

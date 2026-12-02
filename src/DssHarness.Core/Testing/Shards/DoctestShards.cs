@@ -219,7 +219,7 @@ public sealed class DoctestShards : ITestShardStrategy
             throw Unlisted($"could not list its tests: {problem}");
         }
 
-        if (cases.FirstOrDefault(test => test.Name.Length == 0) is { } unnameable)
+        if (cases.Exists(test => test.Name.Length == 0))
         {
             throw Unlisted($"lists a test case of no name, and no test-case filter chooses it alone. Give it a name");
         }

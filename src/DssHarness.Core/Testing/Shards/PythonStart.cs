@@ -46,4 +46,13 @@ internal static class PythonStart
             ? new RunnerStart { Program = command.Program, Before = [.. command.Arguments.Take(before + 2)], Own = [.. command.Arguments.Skip(before + 2)] }
             : null;
     }
+
+    /// <summary>Python's own options of a start <see cref="Of"/> read: what comes before <c>-m</c> and the module.</summary>
+    /// <param name="start">The start, as <see cref="Of"/> read it.</param>
+    public static IReadOnlyList<string> OptionsOf(RunnerStart start)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+
+        return [.. start.Before.Take(start.Before.Count - 2)];
+    }
 }

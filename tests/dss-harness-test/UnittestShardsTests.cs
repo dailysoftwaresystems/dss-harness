@@ -44,7 +44,7 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
         var listing = await _strategy.ListAsync(Tests("python|-B|-m|unittest|-k|deep|tests.test_cart", Saying(asked, 0, Ids)), TestContext.Current.CancellationToken);
 
         Assert.Equal(["tests.test_cart.Nested.test_deep", "tests.sub.test_deep.Deep.test_deep"], listing.Units.Select(unit => unit.Name));
-        Assert.All(listing.Units, unit => Assert.Equal(unit.Name, unit.Given));
+        Assert.All(listing.Units, unit => Assert.Equal(unit.Name, unit.Tests[0].Given));
         var command = asked.Single();
 
         Assert.Equal("python", command.Program);
