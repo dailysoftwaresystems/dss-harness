@@ -88,16 +88,29 @@ public sealed class CodebaseGraphFilesTests
 
     /// <summary>
     /// A walk of one relation goes through a set once, whatever nodes come to it, as no hop of its own: of five thousand
-    /// files that each read the directory they all stand in, what one reads and what reads it is told in time to them.
+    /// files that each read the directory they all stand in, what one reads and what reads it is told in work linear in
+    /// them - each node walked from and each one reached a counted step (<see cref="LinearWork.Holds"/>).
     /// </summary>
     [Fact]
     public void AWalkOfOneRelation_GoesThroughASetOnce()
     {
+        static void Told(int files)
+        {
+            var reads = new FileExtract([]) { Paths = [new ExtractPath(".", 1) { Beside = true, Within = "**" }] };
+            var queries = AffectedTree.Of().With([.. Enumerable.Range(0, files).Select(at => ($"data/{at}.toy", reads))]).Queries;
+
+            foreach (var relation in new[] { GraphRelations.Reads, GraphRelations.Readers })
+            {
+                Assert.Equal(files - 1, queries.Related("file:data/0.toy", relation, 3).Count);
+            }
+        }
+
+        LinearWork.Holds(Told, 500, "a walk of one relation through a set");
+
         const int Files = 5_000;
 
         var reads = new FileExtract([]) { Paths = [new ExtractPath(".", 1) { Beside = true, Within = "**" }] };
         var queries = AffectedTree.Of().With([.. Enumerable.Range(0, Files).Select(at => ($"data/{at}.toy", reads))]).Queries;
-        var watch = System.Diagnostics.Stopwatch.StartNew();
 
         foreach (var relation in new[] { GraphRelations.Reads, GraphRelations.Readers })
         {
@@ -106,8 +119,6 @@ public sealed class CodebaseGraphFilesTests
             Assert.Equal(Files - 1, reached.Count);
             Assert.All(reached, one => Assert.Equal(1, one.Distance));
         }
-
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"it took {watch.Elapsed}");
     }
 
     /// <summary>A set of files is known by its own id, as what it holds, and is no node of the view: none an answer names, finds or counts.</summary>

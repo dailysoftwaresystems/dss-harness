@@ -171,21 +171,25 @@ public sealed class CodebaseGraphChangesTests
         Assert.Equal([new CodeLineHunk(1, 0, 2, 1), new CodeLineHunk(5, 2, 0, 7)], changed[1].Lines);
     }
 
-    /// <summary>Each of thirty thousand declarations of one file that changed is compared with the changes of its own lines, and not with every other's.</summary>
+    /// <summary>
+    /// Each of thirty thousand declarations of one file that changed is compared with the changes of its own lines, and not
+    /// with every other's: in work linear in them, each declaration and each of its hunks a counted step (<see cref="LinearWork.Holds"/>).
+    /// </summary>
     [Fact]
-    public void AFileOfThirtyThousandChangedDeclarations_IsComparedInTimeToThem()
+    public void AFileOfThirtyThousandChangedDeclarations_IsComparedInWorkLinearInThem()
     {
+        static FileExtract Read(int many, string digest) => Extract([.. Enumerable.Range(0, many).Select(at => ($"M{at}", CodeNodeKinds.Member, (at * 2) + 1, (at * 2) + 2, (string?)null, $"{digest}{at}"))]);
+        static string[] Lines(int many, string body) => [.. Enumerable.Range(0, many).SelectMany(at => new[] { $"M{at}", $"{body}{at}" })];
+
+        static void Compared(int many) => CodebaseGraphChanges.Compared("t.cs", Read(many, "0"), Lines(many, "before"), Read(many, "1"), Lines(many, "after"));
+
+        LinearWork.Holds(many => () => Compared(many), 1_000, "a file of many changed declarations");
+
         const int Many = 30_000;
-
-        static FileExtract Read(string digest) => Extract([.. Enumerable.Range(0, Many).Select(at => ($"M{at}", CodeNodeKinds.Member, (at * 2) + 1, (at * 2) + 2, (string?)null, $"{digest}{at}"))]);
-        static string[] Lines(string body) => [.. Enumerable.Range(0, Many).SelectMany(at => new[] { $"M{at}", $"{body}{at}" })];
-
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var changed = CodebaseGraphChanges.Compared("t.cs", Read("0"), Lines("before"), Read("1"), Lines("after"));
+        var changed = CodebaseGraphChanges.Compared("t.cs", Read(Many, "0"), Lines(Many, "before"), Read(Many, "1"), Lines(Many, "after"));
 
         Assert.Equal(Many, changed.Count);
         Assert.All(changed, node => Assert.Equal([new CodeLineHunk(node.End, 1, 1, node.End)], node.Lines));
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"it took {watch.Elapsed}");
     }
 
     /// <summary>

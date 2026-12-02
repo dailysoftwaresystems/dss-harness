@@ -1131,8 +1131,11 @@ public sealed class CodebaseGraphQueries
 
             foreach (var from in frontier)
             {
+                Work.Step();
+
                 foreach (var steps in Followed(from, edges, into, bySet: true).SelectMany(Through).GroupBy(step => step.To, StringComparer.Ordinal).OrderBy(alike => alike.Key, StringComparer.Ordinal))
                 {
+                    Work.Step();
                     var to = steps.Key;
 
                     if (!seen.Add(to))

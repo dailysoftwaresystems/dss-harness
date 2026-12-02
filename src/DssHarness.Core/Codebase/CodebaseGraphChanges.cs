@@ -50,6 +50,8 @@ public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Fil
 
         foreach (var node in now)
         {
+            Work.Step();
+
             if (was[node.Id].FirstOrDefault() is not { } old)
             {
                 changed.Add(Changed(path, node, CodeChanges.Added, [new CodeLineHunk(node.Start, node.End - node.Start + 1, 0, 0)]));
@@ -121,6 +123,7 @@ public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Fil
 
         foreach (var hunk in now.Union(then).Order().Select(at => hunks[at]))
         {
+            Work.Step();
             var runs = lines.Runs(Math.Max(hunk.Start, node.Start), Math.Min(hunk.End, node.End));
 
             if (runs.Count > 0)
