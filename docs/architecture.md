@@ -4603,7 +4603,9 @@ finds - made again and renamed where the step applies, removed where it does not
 the entry (its bytes copied where the system refuses the link), a link made
 again, each name by its bytes where git made one that is no UTF-8 (`HeldName.Bytes`) - applied through handle-held
 directories, never through a link, and only where the tree still holds what it held
-at the baseline: an entry the work changed meanwhile, or one the mirror leaves out, is left as the tree holds it and
+at the baseline - the very inode, a file's as the mirror took it, a link's and a directory's as the sync held them
+(`TreeMirror.Known.Links`, `Known.Identity`), since the mirror's link is a copy and its directory its own: an entry the
+work changed meanwhile, a link it re-aimed or a directory it made anew among them, or one the mirror leaves out, is left as the tree holds it and
 said, as is every entry left out, which git never met. The git directory's are carried by git's own lock protocol
 (`TreeMirror` `PlannedGit`, `AppliedByLocks`), so a git of the work's and the tool's way back
 exclude each other as two gits do: a file git locks to write - a ref, `HEAD`, `packed-refs`, the index, a reflog git

@@ -557,8 +557,8 @@ public sealed class TreeMirrorTests
 
     /// <summary>
     /// A linked worktree's mirror holds its common git directory whole, its own record in it where git looks for it - the
-    /// mirror's own .git leading there - and its index read from that record; the mirror's own place in the record, and every
-    /// other mirror's place, passed in silence.
+    /// mirror's own .git leading there, never the tree's own .git file, which the walk of the tree passes - and its index read
+    /// from that record; the mirror's own place in the record, and every other mirror's place, passed in silence.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -580,8 +580,12 @@ public sealed class TreeMirrorTests
         File.WriteAllText(Path.Combine(record, "commondir"), "../..\n");
         File.WriteAllBytes(Path.Combine(record, "index"), [7]);
 
+        // The tree's own .git, a file leading to its record: never the mirror's, whose own link stands for it.
+        File.WriteAllText(Path.Combine(tree, GitFile.Name), $"gitdir: {record}\n");
+
         using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, record, place, commonDirectory: common);
         mirror.SyncGit(Token);
+        mirror.Sync(Token);
 
         Assert.Equal(["HEAD", "worktrees/tree/HEAD", "worktrees/tree/commondir", "worktrees/tree/index"], GitMirror(place));
         Assert.Equal(Path.Combine(place, "git", "worktrees", "tree"), mirror.GitDirectoryPath);
@@ -1926,6 +1930,58 @@ public sealed class TreeMirrorTests
         Assert.Equal([new LeftOutOf("a.txt", "the tree's entry is not what the mirror held before git was asked: the work changed it since, or the mirror leaves it out")], fourth.Finished);
         Assert.Equal("work", File.ReadAllText(Path.Combine(tree, "a.txt")));
         Assert.Equal([".git", "a.txt", "b.txt"], Directory.GetFileSystemEntries(tree).Select(entry => Path.GetFileName(entry)).Order(StringComparer.Ordinal).ToArray());
+    }
+
+    /// <summary>
+    /// A sync back weighs a link and a directory of the tree as it weighs a file, by the very inode the sync held: a link
+    /// the work re-aimed meanwhile is left as the work made it, never replaced by git's, and a directory the work removed and
+    /// made again meanwhile is left, never removed - each said; and one the work did not touch is carried as git left it.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ALinkOrADirectoryTheWorkMadeAnewMeanwhile_IsLeftAsTheWorkMadeIt_AndSaid()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "a", "a");
+        Write(temp, "b", "b");
+        File.CreateSymbolicLink(Path.Combine(tree, "l"), "a");
+        File.CreateSymbolicLink(Path.Combine(tree, "m"), "a");
+        Directory.CreateDirectory(Path.Combine(tree, "e"));
+        Directory.CreateDirectory(Path.Combine(tree, "f"));
+        using var mirror = Hold(tree, place);
+        mirror.Sync(Token);
+        var baseline = mirror.Listed(Token);
+
+        // As git leaves the mirror: both links re-aimed, both empty directories removed.
+        foreach (var name in new[] { "l", "m" })
+        {
+            File.Delete(Path.Combine(mirror.Path, name));
+            File.CreateSymbolicLink(Path.Combine(mirror.Path, name), "b");
+        }
+
+        Directory.Delete(Path.Combine(mirror.Path, "e"));
+        Directory.Delete(Path.Combine(mirror.Path, "f"));
+
+        // Meanwhile the work re-aims one link and makes one directory anew.
+        File.Delete(Path.Combine(tree, "l"));
+        File.CreateSymbolicLink(Path.Combine(tree, "l"), "c");
+        Directory.Delete(Path.Combine(tree, "e"));
+        Directory.CreateDirectory(Path.Combine(tree, "e"));
+
+        var left = mirror.SyncBack(baseline);
+
+        Assert.Equal(
+            [
+                new LeftOutOf("e", "the tree's entry is not what the mirror held before git was asked: the work changed it since, or the mirror leaves it out"),
+                new LeftOutOf("l", "the tree's entry is not what the mirror held before git was asked: the work changed it since, or the mirror leaves it out"),
+            ],
+            left.OrderBy(one => one.Path, StringComparer.Ordinal));
+        Assert.Equal(("c", "b"), (new FileInfo(Path.Combine(tree, "l")).LinkTarget, new FileInfo(Path.Combine(tree, "m")).LinkTarget));
+        Assert.True(Directory.Exists(Path.Combine(tree, "e")));
+        Assert.False(Directory.Exists(Path.Combine(tree, "f")));
     }
 
     /// <summary>

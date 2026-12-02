@@ -190,7 +190,7 @@ internal sealed partial class TreeMirror
                     break;
 
                 case HeldWalkKind.Entering:
-                    entries[key] = new MirrorEntry(PathKind.Directory, step.Child!.Identity(), null, bytes);
+                    entries[key] = new MirrorEntry(PathKind.Directory, step.Child!.Identity(), told ? KnownOf(known, said)?.Identity : null, bytes);
                     at.Push((bytes, told));
                     break;
 
@@ -210,7 +210,16 @@ internal sealed partial class TreeMirror
                         break;
                     }
 
-                    entries[key] = new MirrorEntry(step.Entry.Kind, identity, step.Entry.Kind == PathKind.File ? (told ? CopiedFrom(known, said) : null) ?? identity : null, bytes);
+                    entries[key] = new MirrorEntry(
+                        step.Entry.Kind,
+                        identity,
+                        step.Entry.Kind switch
+                        {
+                            PathKind.File => (told ? CopiedFrom(known, said) : null) ?? identity,
+                            PathKind.Link when told && KnownOf(known, System.IO.Path.GetDirectoryName(said) ?? string.Empty) is { } at && at.Links.TryGetValue(step.Entry.Name, out var linked) => linked,
+                            _ => null,
+                        },
+                        bytes);
                     break;
             }
         }
@@ -314,7 +323,7 @@ internal sealed partial class TreeMirror
         {
             if (!now.TryGetValue(key, out var stands) || stands.Kind != was.Kind)
             {
-                removed.Add(new BackStep(BackAct.Remove, Unkeyed(key), was.Bytes, was.Kind, was.Kind == PathKind.File ? was.TreeIdentity : null, null));
+                removed.Add(new BackStep(BackAct.Remove, Unkeyed(key), was.Bytes, was.Kind, was.TreeIdentity, null));
             }
         }
 
@@ -358,7 +367,7 @@ internal sealed partial class TreeMirror
                     break;
 
                 case PathKind.Link when !had || !Same(was.Identity, stands.Identity):
-                    made.Add(new BackStep(BackAct.Relink, path, stands.Bytes, had ? PathKind.Link : PathKind.None, null, stands.Identity));
+                    made.Add(new BackStep(BackAct.Relink, path, stands.Bytes, had ? PathKind.Link : PathKind.None, had ? was.TreeIdentity : null, stands.Identity));
                     break;
             }
         }
@@ -980,15 +989,37 @@ internal sealed partial class TreeMirror
     private static bool SameLink(HeldDirectory from, HeldDirectory into, HeldName entry)
         => entry.Told ? Equals(into.LinkOf(entry.Name), from.LinkOf(entry.Name)) : Same(into.LinkSays(entry), from.LinkSays(entry));
 
-    /// <summary>Whether the entry <paramref name="entry"/> of <paramref name="into"/>, of <paramref name="kind"/>, is what <paramref name="step"/> says the tree held at the baseline.</summary>
+    /// <summary>
+    /// Whether the entry <paramref name="entry"/> of <paramref name="into"/>, of <paramref name="kind"/>, is what
+    /// <paramref name="step"/> says the tree held at the baseline: of the same kind, and the very inode - a file by the one
+    /// the mirror took, a link or a directory by the one the sync held, where the system told it - so one the work made anew
+    /// meanwhile, a link re-aimed or a directory removed and made again, is not.
+    /// </summary>
     private static bool AsAtBaseline(HeldDirectory into, HeldName entry, PathKind kind, BackStep step)
-        => kind == step.Expected && (step.Expected != PathKind.File || Same(into.IdentityOf(entry), step.ExpectedIdentity));
+        => kind == step.Expected
+            && (step.Expected == PathKind.File ? Same(into.IdentityOf(entry), step.ExpectedIdentity) : step.ExpectedIdentity is null || Same(into.IdentityOf(entry), step.ExpectedIdentity));
 
     /// <summary>A step not applied, said by its path and why.</summary>
     private static LeftOutOf NotApplied(BackStep step, string why) => new(step.Path, why);
 
     /// <summary>Whether two identities are both told and the same.</summary>
     private static bool Same(byte[]? one, byte[]? other) => one is not null && other is not null && one.AsSpan().SequenceEqual(other);
+
+    /// <summary>The record the syncs keep of the directory at <paramref name="path"/>, its names parted by <c>/</c>, below <paramref name="known"/>'s; null where they keep none.</summary>
+    private static Known? KnownOf(Known known, string path)
+    {
+        foreach (var name in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!known.Below.TryGetValue(name, out var below))
+            {
+                return null;
+            }
+
+            known = below;
+        }
+
+        return known;
+    }
 
     /// <summary>
     /// What told the real regular file at <paramref name="path"/> from every other where the mirror holds a copy of it, as

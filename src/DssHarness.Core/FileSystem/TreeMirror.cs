@@ -956,11 +956,16 @@ internal sealed partial class TreeMirror : IDisposable
                 : Names.Equals(name, GitFile.Name) ? string.Empty
                 : null;
 
-            return new Level(top.Mirror.Below(name, make: true), relative, named, standing, was, listed, owner._hidden.AnyBelow(named))
+            var level = new Level(top.Mirror.Below(name, make: true), relative, named, standing, was, listed, owner._hidden.AnyBelow(named))
             {
                 InGit = inGit,
                 Own = top.InGit is null || top.Own,
             };
+
+            // What tells the tree's directory from every other, as the sync held it: a sync back weighs it before removing it.
+            level.Now.Identity = child.Identity();
+
+            return level;
         }
 
         /// <summary>
@@ -1847,6 +1852,13 @@ internal sealed partial class TreeMirror : IDisposable
                 }
             }
 
+            // The mirror's link is a copy, another inode: what tells the tree's own from every other kept beside it, for a sync
+            // back to weigh the tree's link by before it replaces or removes it.
+            if (real.IdentityOf(entry.Name) is { } identity)
+            {
+                level.Now.Links[entry.Name] = identity;
+            }
+
             _says.Add(new Saying(level.Now, entry.Name, full, target.Path, LinkThrough));
         }
 
@@ -1965,6 +1977,12 @@ internal sealed partial class TreeMirror : IDisposable
 
         /// <summary>Each entry of it the mirror holds as a copy for a refused hard link, by name (<see cref="Copy"/>).</summary>
         public Dictionary<string, Copy> Copies { get; } = new(Names);
+
+        /// <summary>Each link of it the mirror holds - a copy, another inode - by name, with what told the tree's link from every other as the sync held it.</summary>
+        public Dictionary<string, byte[]> Links { get; } = new(Names);
+
+        /// <summary>What told the tree's directory from every other as the sync held it; null for the root, or where the system cannot say.</summary>
+        public byte[]? Identity { get; set; }
 
         /// <summary>
         /// The bytes each entry left out for a name that is no UTF-8 is named by, by the name it is said by
