@@ -646,10 +646,63 @@ public sealed partial class ShardsEndToEndTests
             NuGetConfig(mayFetch));
 
     /// <summary>
+    /// Under the fixture's configuration with no source (<see cref="NuGetConfig"/>), a restore takes only what the machine
+    /// keeps: a project naming a package no cache holds fails its restore, naming it, and the package is not in the
+    /// machine's packages folder afterwards. Needs dotnet; restores once, offline.
+    /// </summary>
+    [Fact]
+    public async Task APackageTheMachineKeepsNot_FailsTheRestore_AndIsInNoCacheAfterwards()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a real restore", "dotnet");
+
+        using var temp = new TempDirectory();
+
+        temp.WriteFile("nuget.config", NuGetConfig(false));
+        temp.WriteFile(
+            "Proof.csproj",
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+                <NuGetAudit>false</NuGetAudit>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="DssHarness.Proof.NeverCached" Version="1.0.0" />
+              </ItemGroup>
+            </Project>
+
+            """);
+
+        using var artifacts = new TempDirectory();
+        var restored = await harness.ProcessRunner.RunAsync(
+            new ProcessRequest
+            {
+                FileName = TestHost.DotnetExecutable,
+                Arguments = ["restore", "Proof.csproj", "--artifacts-path", artifacts.Path, "-nodeReuse:false"],
+                WorkingDirectory = temp.Path,
+                Timeout = TimeSpan.FromMinutes(5),
+            },
+            TestContext.CurrentCancellationToken);
+        var said = restored.StandardOutput + restored.StandardError;
+
+        Assert.NotEqual(0, restored.ExitCode);
+        Assert.Contains("DssHarness.Proof.NeverCached", said, StringComparison.Ordinal);
+
+        var kept = Environment.GetEnvironmentVariable("NUGET_PACKAGES") is { Length: > 0 } packages
+            ? packages
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+
+        Assert.False(Directory.Exists(Path.Combine(kept, "dssharness.proof.nevercached")));
+    }
+
+    /// <summary>
     /// A repository of two .NET test projects in a solution, with one leg, tested as <paramref name="tests"/> makes of what
     /// init seeds. Their packages are restored here first, and only from what this machine keeps of them (<see cref="NuGetConfig"/>):
-    /// one that can restore none lacks what the test needs, as one without dotnet does, and nothing is ever fetched, save
-    /// where the machine says packages may be fetched.
+    /// one that can restore none lacks what the test needs and is skipped - or fails, where the machine says it is meant to
+    /// hold every test runner and that packages may be fetched (<see cref="BuildTools.LacksRunner"/>), as the runners' own
+    /// tests are - and nothing is ever fetched, save where the machine says so.
     /// </summary>
     /// <param name="temp">Where it is made.</param>
     /// <param name="testingPlatform">
@@ -755,7 +808,9 @@ public sealed partial class ShardsEndToEndTests
 
         if (restored.ExitCode != 0)
         {
-            BuildTools.Lacks($"This machine could not restore {string.Join(", ", packages)}: {restored.StandardOutput.Trim()} {restored.StandardError.Trim()}");
+            // The runner's rule, not the build tool's: what the restore lacks is a runner's packages, and a machine that has
+            // not said they may be fetched is not meant to hold them.
+            BuildTools.LacksRunner($"This machine could not restore {string.Join(", ", packages)}: {restored.StandardOutput.Trim()} {restored.StandardError.Trim()}");
         }
     }
 }
