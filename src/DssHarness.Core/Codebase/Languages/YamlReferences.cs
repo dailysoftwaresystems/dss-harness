@@ -400,8 +400,13 @@ internal sealed class YamlReferences
                 return;
             }
 
-            // Under its context: the context's names once, by the folder, whatever services name a file under them.
-            _links.Under(FileAddress.OfPath($"{from}/")?.Names ?? ".", FileAddress.OfPath(file)?.Names ?? file, _lineOf(name));
+            // Under its context: the context's names once, by the folder, whatever services name a file under them. The folder
+            // is what is left of the whole path past the file's own names, so one the file climbs out of is the file's beside.
+            var own = FileAddress.OfPath(file)?.Names ?? file;
+            var under = FileAddress.OfPath($"{from}/")?.Names
+                ?? (addressed.Names.Length > own.Length && addressed.Names.EndsWith(own, StringComparison.Ordinal) ? addressed.Names[..^own.Length].TrimEnd('/') : ".");
+
+            _links.Under(under.Length == 0 ? "." : under, own, _lineOf(name));
         }
     }
 

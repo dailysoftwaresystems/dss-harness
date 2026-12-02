@@ -434,6 +434,11 @@ public sealed class YamlReferencesTests
         // Each Dockerfile is named under its context, by the context's names beside the file.
         Assert.Equal([("../web", 11), ("../api", 20), (".", 26)], extract.Imports.Where(import => import.Under is not null).Select(import => (import.Under, import.Line)));
 
+        // A context that is the directory above, by itself, is a climb: the Dockerfile is named under it, which names no folder.
+        Assert.Equal(
+            [("Dockerfile", 3, false, "..")],
+            Read("deploy/compose.yaml", "services:\n  parent:\n    build: ..\n").Imports.Select(import => (import.Target, import.Line, import.Fallback, import.Under)));
+
         // What services merge is read once, where it is written, and what one writes itself beside it.
         Assert.Equal(
             [("base.env", 2, false), ("own.env", 5, false)],
