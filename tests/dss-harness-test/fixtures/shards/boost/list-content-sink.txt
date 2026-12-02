@@ -1,0 +1,37 @@
+shop*
+    adds*
+    cart*
+        holds*
+        sells 
+        decorated*: with decorators
+sizes<int>*
+sizes<char>*
+fills<int>*
+fills<char>*
+prices*
+    _0*
+    _1*
+    _2*
+pairs*
+    _0*
+    _1*
+totals*
+    _0*
+    _1*
+named*
+    _0*
+    _1*
+expected*
+fails*
+outside_every_suite*
+outer*
+    inner*
+        deep*
+registered*
+adds two*
+Shop__sell*
+with_value_0*
+with_value_1*
+grows<int>*
+grows<long>*
+a_ b _ c _ d _ e _ f _ g_ h*

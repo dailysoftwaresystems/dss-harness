@@ -33,6 +33,8 @@ public static partial class ResultFiles
         using var stream = open();
         var tokens = new JsonTokens(stream);
         var found = false;
+        List<JsonNode> tests = [];
+        List<JsonNode> pending = [];
 
         try
         {
@@ -54,24 +56,56 @@ public static partial class ResultFiles
 
                 tokens.Read();
 
-                if (name != "testResults" || tokens.TokenType != JsonTokenType.StartArray)
+                if (name == "testResults" && tokens.TokenType == JsonTokenType.StartArray)
                 {
-                    tokens.Skip();
+                    found = true;
+
+                    while (tokens.Read() && tokens.TokenType != JsonTokenType.EndArray)
+                    {
+                        FileTests(tokens.TakeNode(), each);
+                    }
+
                     continue;
                 }
 
-                found = true;
-
-                while (tokens.Read() && tokens.TokenType != JsonTokenType.EndArray)
+                // Mocha's reporter names its tests, and its pending ones again, in lists: read here, told once below.
+                if (name is ("tests" or "pending") && tokens.TokenType == JsonTokenType.StartArray)
                 {
-                    FileTests(tokens.TakeNode(), each);
+                    var into = name == "tests" ? tests : pending;
+
+                    found |= name == "tests";
+
+                    while (tokens.Read() && tokens.TokenType != JsonTokenType.EndArray)
+                    {
+                        // A null in the list is no test.
+                        if (tokens.TakeNode() is { } test)
+                        {
+                            into.Add(test);
+                        }
+                    }
+
+                    continue;
                 }
+
+                tokens.Skip();
+            }
+
+            if (tests.Count > 0)
+            {
+                MochaTests(tests, pending, each);
             }
 
             return found ? null : "it is JSON, and names no test results";
         }
         catch (JsonException ex)
         {
+            // Mocha's tests are told once its lists are read: a break after it holds some names those, as far as its
+            // pending ones were read, and the break is said, so no shard passes over a report that is not whole.
+            if (tests.Count > 0)
+            {
+                MochaTests(tests, pending, each);
+            }
+
             return $"it is no whole JSON document: {ex.Message}";
         }
     }

@@ -55,31 +55,113 @@ internal static class ShardProjects
         });
         """;
 
-    /// <summary>A disabled, a skipped, two typed and two parameterised tests, one of whose values is printed as a listing's own marks are.</summary>
+    /// <summary>
+    /// Every way GoogleTest 1.18.0 names a test it was measured to - a value-parameterised suite with a prefix, with none,
+    /// with the values' own names and with a generator's, a <c>Combine</c>, typed suites with and without a prefix of their
+    /// own - and a test that fails, one that skips itself, and three that are disabled, one of them by a name that holds the
+    /// underscore a filter reads. Its whole run fails, as a project's that has a failing test does.
+    /// </summary>
     public static ShardProject GoogleTest { get; } = new()
     {
         Files =
         [
             ("CMakeLists.txt", Linking("GTest", "GTest::gtest_main")),
             ("units.cpp", """
+                // GoogleTest 1.18.0: every form its listing names a test by - a prefix, none, a custom name generator,
+                // Combine, typed suites with and without a prefix - beside tests that fail, skip themselves and are disabled,
+                // and a name that holds what a filter reads as its own.
                 #include <gtest/gtest.h>
 
+                #include <string>
+                #include <tuple>
+
                 TEST(Math, Adds) { EXPECT_EQ(2, 1 + 1); }
+
                 TEST(Math, DISABLED_Divides) { FAIL(); }
+
                 TEST(Math, Skips) { GTEST_SKIP() << "not today"; }
 
-                template <typename T> class Typed : public testing::Test {};
-                using Types = testing::Types<int, char>;
-                TYPED_TEST_SUITE(Typed, Types);
-                TYPED_TEST(Typed, Holds) { EXPECT_EQ(TypeParam(), TypeParam()); }
+                TEST(Math, Fails) { EXPECT_EQ(1, 2); }
 
-                class ByValue : public testing::TestWithParam<const char*> {};
-                TEST_P(ByValue, Holds) { EXPECT_NE(nullptr, GetParam()); }
-                INSTANTIATE_TEST_SUITE_P(Some, ByValue, testing::Values("a:b", "c  # GetParam() = d"));
+                GTEST_TEST(Math, Holds) {}
+
+                TEST(Math, DISABLED_SkipsToo) { GTEST_SKIP(); }
+
+                class CartTest : public testing::Test
+                {
+                protected:
+                    int count = 0;
+                };
+
+                TEST_F(CartTest, IsEmpty) { EXPECT_EQ(0, count); }
+
+                class ByValue : public testing::TestWithParam<int>
+                {};
+
+                TEST_P(ByValue, IsPositive) { EXPECT_GT(GetParam(), 0); }
+
+                INSTANTIATE_TEST_SUITE_P(Some, ByValue, testing::Values(1, 2));
+                INSTANTIATE_TEST_SUITE_P(Named, ByValue, testing::Values(3, 4), testing::PrintToStringParamName());
+
+                struct ByIndex
+                {
+                    template <class T>
+                    std::string operator()(const testing::TestParamInfo<T>& info) const
+                    {
+                        return "case" + std::to_string(info.index);
+                    }
+                };
+
+                INSTANTIATE_TEST_SUITE_P(Custom, ByValue, testing::Values(7), ByIndex());
+
+                INSTANTIATE_TEST_SUITE_P(, ByValue, testing::Values(5));
+
+                class Combined : public testing::TestWithParam<std::tuple<int, char>>
+                {};
+
+                TEST_P(Combined, Holds) {}
+
+                INSTANTIATE_TEST_SUITE_P(Combine, Combined, testing::Combine(testing::Values(1), testing::Values('a', 'b')));
+
+                template <typename T>
+                class Typed : public testing::Test
+                {};
+
+                using Types = testing::Types<int, char>;
+
+                TYPED_TEST_SUITE(Typed, Types);
+                TYPED_TEST(Typed, Holds) {}
+
+                template <typename T>
+                class TypedP : public testing::Test
+                {};
+
+                TYPED_TEST_SUITE_P(TypedP);
+                TYPED_TEST_P(TypedP, Shrinks) {}
+                REGISTER_TYPED_TEST_SUITE_P(TypedP, Shrinks);
+                INSTANTIATE_TYPED_TEST_SUITE_P(Mine, TypedP, Types);
+                // A typed suite's prefix may not be empty (a static assertion in 1.18.0): only INSTANTIATE_TEST_SUITE_P's may.
+
+                INSTANTIATE_TEST_SUITE_P(Both_, ByValue, testing::Values(9));
+
+                // A test whose name holds what a filter reads as its own (the underscore of a disabled one).
+                TEST(WithUnderscore, DISABLED_HasUnderscore) {}
                 """),
         ],
-        Units = ["Math.Adds", "Math.DISABLED_Divides", "Math.Skips", "Some/ByValue.Holds/0", "Some/ByValue.Holds/1", "Typed/0.Holds", "Typed/1.Holds"],
-        Reports = ["Math.Adds", "Math.DISABLED_Divides", "Math.Skips", "Some/ByValue.Holds/0", "Some/ByValue.Holds/1", "Typed/0.Holds", "Typed/1.Holds"],
+        Units =
+        [
+            "Both_/ByValue.IsPositive/0", "ByValue.IsPositive/0", "CartTest.IsEmpty", "Combine/Combined.Holds/0", "Combine/Combined.Holds/1",
+            "Custom/ByValue.IsPositive/case0", "Math.Adds", "Math.DISABLED_Divides", "Math.DISABLED_SkipsToo", "Math.Fails", "Math.Holds", "Math.Skips",
+            "Mine/TypedP/0.Shrinks", "Mine/TypedP/1.Shrinks", "Named/ByValue.IsPositive/3", "Named/ByValue.IsPositive/4", "Some/ByValue.IsPositive/0",
+            "Some/ByValue.IsPositive/1", "Typed/0.Holds", "Typed/1.Holds", "WithUnderscore.DISABLED_HasUnderscore",
+        ],
+        Reports =
+        [
+            "Both_/ByValue.IsPositive/0", "ByValue.IsPositive/0", "CartTest.IsEmpty", "Combine/Combined.Holds/0", "Combine/Combined.Holds/1",
+            "Custom/ByValue.IsPositive/case0", "Math.Adds", "Math.DISABLED_Divides", "Math.DISABLED_SkipsToo", "Math.Fails", "Math.Holds", "Math.Skips",
+            "Mine/TypedP/0.Shrinks", "Mine/TypedP/1.Shrinks", "Named/ByValue.IsPositive/3", "Named/ByValue.IsPositive/4", "Some/ByValue.IsPositive/0",
+            "Some/ByValue.IsPositive/1", "Typed/0.Holds", "Typed/1.Holds", "WithUnderscore.DISABLED_HasUnderscore",
+        ],
     };
 
     /// <summary>Names that differ in their case alone, one of what Catch2 reads as its own, a test of sections, one of a generator, one that asserts nothing, one that is skipped and one that is hidden.</summary>
@@ -111,6 +193,115 @@ internal static class ShardProjects
         ],
         Units = ["Adds", "a \"quoted\", [tagged] ~name\\with *stars* in it", "adds", "asserts nothing", "skips"],
         Reports = ["Adds", "a \"quoted\", [tagged] ~name\\with *stars* in it", "adds", "asserts nothing", "skips"],
+    };
+
+    /// <summary>
+    /// What Catch2 3.16.1 was measured to name: tags, a scenario, templates of each kind, fixtures, an anonymous test, one
+    /// registered at run time, and names that hold what its name filter reads as its own - one of them of two lines, which no
+    /// line of the file a shard is given can choose, so no leg of it is split (<see cref="ShardCapturesTests"/>). Built from
+    /// the two amalgamated files Catch2 publishes, put beside it, and by no leg here.
+    /// </summary>
+    public static ShardProject Catch2Names { get; } = new()
+    {
+        Files =
+        [
+            ("units.cpp", """
+                // Catch2 3.16.1, its two amalgamated files: how it names tags, a scenario, templates and fixtures, and names
+                // that hold what its name filter reads as its own - one of them of two lines, which no name filter chooses.
+                #include "catch_amalgamated.hpp"
+
+                #include <list>
+                #include <string>
+                #include <vector>
+
+                namespace {
+
+                struct Cart
+                {
+                    void check() { REQUIRE(true); }
+                };
+
+                void registered()
+                {
+                    REQUIRE(true);
+                }
+
+                } // namespace
+
+                TEST_CASE("adds", "[math][fast]")
+                {
+                    SECTION("small") { REQUIRE(1 + 1 == 2); }
+                    SECTION("large") { REQUIRE(1000 + 1000 == 2000); }
+                }
+
+                SCENARIO("a cart empties", "[cart]")
+                {
+                    GIVEN("a cart")
+                    {
+                        WHEN("it is cleared") { REQUIRE(true); }
+                    }
+                }
+
+                TEST_CASE_METHOD(Cart, "holds", "[.][cart]") { REQUIRE(true); }
+
+                SCENARIO_METHOD(Cart, "sells") { REQUIRE(true); }
+
+                TEST_CASE_PERSISTENT_FIXTURE(Cart, "keeps") { REQUIRE(true); }
+
+                TEMPLATE_TEST_CASE("sizes", "[list]", int, double) { REQUIRE(sizeof(TestType) > 0); }
+
+                TEMPLATE_TEST_CASE_SIG("counts", "[n]", ((int N), N), 1, 2) { REQUIRE(N > 0); }
+
+                TEMPLATE_PRODUCT_TEST_CASE("fills", "", (std::vector, std::list), int) { REQUIRE(true); }
+
+                TEST_CASE() { REQUIRE(true); }
+
+                METHOD_AS_TEST_CASE(Cart::check, "checks", "[cart]")
+
+                // REGISTER_TEST_CASE is a statement (a do/while): it registers from inside a function, here at static initialization.
+                namespace
+                {
+                    struct Register
+                    {
+                        Register() { REGISTER_TEST_CASE(registered, "adds by itself"); }
+                    } const register_;
+                }
+
+                TEST_CASE("skips") { SKIP("not today"); }
+
+                TEST_CASE("fails") { REQUIRE(1 == 2); }
+
+                TEST_CASE("asserts nothing", "[odd]") {}
+
+                TEST_CASE("is hidden", "[.][odd]") { FAIL(); }
+
+                // What the name filter reads as its own.
+                TEST_CASE("with a, comma") { REQUIRE(true); }
+                TEST_CASE("a \"quoted\" \\ backslash") { REQUIRE(true); }
+                TEST_CASE("with * stars? and") { REQUIRE(true); }
+                TEST_CASE("Adds", "[math]") { REQUIRE(true); }
+
+                TEST_CASE(R"(over
+                two lines)", R"([fa
+                st][slow])") { REQUIRE(true); }
+
+                TEST_CASE("caf\xc3\xa9 \xe2\x9c\x93", "[unicode]") { REQUIRE(true); }
+
+                TEST_CASE("two [brackets] in the name", "[tagged]") { REQUIRE(true); }
+                """),
+        ],
+        Units =
+        [
+            "Adds", "Anonymous test case 1", "Scenario: a cart empties", "Scenario: sells", "a \"quoted\" \\ backslash", "adds", "adds by itself",
+            "asserts nothing", "café ✓", "checks", "counts - 1", "counts - 2", "fails", "fills - std::list<int>", "fills - std::vector<int>", "keeps",
+            "over\ntwo lines", "sizes - double", "sizes - int", "skips", "two [brackets] in the name", "with * stars? and", "with a, comma",
+        ],
+        Reports =
+        [
+            "Adds", "Anonymous test case 1", "Scenario: a cart empties", "Scenario: sells", "a \"quoted\" \\ backslash", "adds", "adds by itself",
+            "asserts nothing", "café ✓", "checks", "counts - 1", "counts - 2", "fails", "fills - std::list<int>", "fills - std::vector<int>", "keeps",
+            "over two lines", "sizes - double", "sizes - int", "skips", "two [brackets] in the name", "with * stars? and", "with a, comma",
+        ],
     };
 
     /// <summary>jest's: five files, two named alike in two directories, one of tests of rows, and one whose only test is skipped.</summary>

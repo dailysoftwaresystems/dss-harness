@@ -1,0 +1,71 @@
+{
+  "stats": {
+    "suites": 1,
+    "tests": 2,
+    "passes": 1,
+    "pending": 0,
+    "failures": 1,
+    "start": "2026-12-02T13:47:51.045Z",
+    "end": "2026-12-02T13:47:51.047Z",
+    "duration": 2
+  },
+  "tests": [
+    {
+      "title": "adds",
+      "fullTitle": "cart adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "fails",
+      "fullTitle": "cart fails",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "err": {
+        "stack": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n1 !== 2\n\n    at Context.<anonymous> (test\\cart.spec.js:25:36)\n    at callFn (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:360:23)\n    at Test.run (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:348:7)\n    at Runner.runTest (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:809:10)\n    at file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:949:12\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:724:14)\n    at file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:734:7\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:595:14)\n    at cbHookRun (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:682:7)\n    at done (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:304:7)\n    at callFn (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:385:9)\n    at Hook.run (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:348:7)\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:619:10)\n    at Immediate._onImmediate (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:702:5)\n    at process.processImmediate (node:internal/timers:491:21)",
+        "message": "Expected values to be strictly equal:\n\n1 !== 2\n",
+        "generatedMessage": true,
+        "name": "AssertionError",
+        "code": "ERR_ASSERTION",
+        "actual": "1",
+        "expected": "2",
+        "operator": "strictEqual"
+      }
+    }
+  ],
+  "pending": [],
+  "failures": [
+    {
+      "title": "fails",
+      "fullTitle": "cart fails",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "err": {
+        "stack": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n1 !== 2\n\n    at Context.<anonymous> (test\\cart.spec.js:25:36)\n    at callFn (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:360:23)\n    at Test.run (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:348:7)\n    at Runner.runTest (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:809:10)\n    at file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:949:12\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:724:14)\n    at file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:734:7\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:595:14)\n    at cbHookRun (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:682:7)\n    at done (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:304:7)\n    at callFn (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:385:9)\n    at Hook.run (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runnable.js:348:7)\n    at next (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:619:10)\n    at Immediate._onImmediate (file:///D:/a/tools/mocha-12.0.3/node_modules/mocha/lib/runner.js:702:5)\n    at process.processImmediate (node:internal/timers:491:21)",
+        "message": "Expected values to be strictly equal:\n\n1 !== 2\n",
+        "generatedMessage": true,
+        "name": "AssertionError",
+        "code": "ERR_ASSERTION",
+        "actual": "1",
+        "expected": "2",
+        "operator": "strictEqual"
+      }
+    }
+  ],
+  "passes": [
+    {
+      "title": "adds",
+      "fullTitle": "cart adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "duration": 0,
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    }
+  ]
+}
