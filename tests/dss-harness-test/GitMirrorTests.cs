@@ -435,11 +435,14 @@ public sealed class GitMirrorTests
     /// <summary>
     /// The person's configuration of a git directory the isolation seals, its conditional includes on the git directory of
     /// every shape, reads over the mirror as it reads where it stands, over the real git: every key of the repository's own
-    /// scope that <c>git config --list --show-origin --show-scope</c> lists, its value the same - an include's own key aside,
-    /// which the tool writes with no condition where the condition matches and leaves out where it does not - each file a
-    /// condition lets in read, an exact git directory, a directory above it, a name at any depth and one folded among them,
-    /// and none it keeps out, the configuration's own directory and one that names no git directory; and the includes on the
-    /// branch and on a remote's address, which git weighs over the mirror as it does where it stands, read alike.
+    /// scope that <c>git config --list --show-origin --show-scope</c> lists, its value and the file it is read from the same
+    /// - an include's own key aside, which the tool writes naming its copy, with no condition where the condition matches,
+    /// and leaves out where it does not - each file a condition lets in read, an exact git directory, a directory above it, a
+    /// name at any depth and one folded among them, and none it keeps out, the configuration's own directory and one that
+    /// names no git directory; the includes on the branch and on a remote's address, which git weighs over the mirror as it
+    /// does where it stands, read alike; and a file included that includes on an exact git directory in turn, read alike -
+    /// the tool's copy of it weighs its condition against the git directory itself, where the file as it stands would be
+    /// weighed against the mirror's.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -469,6 +472,10 @@ public sealed class GitMirrorTests
             text.Append($"[includeIf \"{condition}\"]\n\tpath = {file}\n");
         }
 
+        // A file included whole that includes on the exact git directory in turn, from its own directory.
+        File.WriteAllText(Path.Combine(elsewhere.Path, "nest.inc"), $"[test]\n\tnest = 1\n[includeIf \"gitdir:{git}\"]\n\tpath = nested.inc\n");
+        File.WriteAllText(Path.Combine(elsewhere.Path, "nested.inc"), "[test]\n\tnested = 1\n");
+        text.Append($"[include]\n\tpath = {Path.Combine(elsewhere.Path, "nest.inc")}\n");
         File.AppendAllText(Path.Combine(git, "config"), text.ToString());
         var pins = new GitDirectoryPins();
         pins.Pin(tree, git, git);
@@ -480,19 +487,81 @@ public sealed class GitMirrorTests
 
         Assert.Equal(real, mirrored);
         Assert.Equal(
-            ["test.above=1", "test.anydepth=1", "test.branch=1", "test.exact=1", "test.folded=1", "test.remote=1"],
-            real.Where(line => line.StartsWith("test.", StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToArray());
+            [
+                $"file:{Path.Combine(elsewhere.Path, "above.inc")}\ttest.above=1", $"file:{Path.Combine(elsewhere.Path, "anydepth.inc")}\ttest.anydepth=1",
+                $"file:{Path.Combine(elsewhere.Path, "branch.inc")}\ttest.branch=1", $"file:{Path.Combine(elsewhere.Path, "exact.inc")}\ttest.exact=1",
+                $"file:{Path.Combine(elsewhere.Path, "folded.inc")}\ttest.folded=1", $"file:{Path.Combine(elsewhere.Path, "nest.inc")}\ttest.nest=1",
+                $"file:{Path.Combine(elsewhere.Path, "nested.inc")}\ttest.nested=1", $"file:{Path.Combine(elsewhere.Path, "remote.inc")}\ttest.remote=1",
+            ],
+            real.Where(line => line.Contains("\ttest.", StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToArray());
 
-        // Each key of the repository's own scope and its value, as listed, where it was read from aside, and no include's own.
-        static string[] Local(string listing)
+        // Each key of the repository's own scope, the file it is read from - whole from the tree where git names it from
+        // there - and its value, as listed, and no include's own.
+        string[] Local(string listing)
             =>
             [
                 .. listing.Split('\n')
                     .Select(line => line.Split('\t'))
-                    .Where(parts => parts.Length == 3 && (parts[0] == "local" || parts[1] == "local"))
-                    .Select(parts => parts[2])
-                    .Where(line => !line.StartsWith("include.", StringComparison.Ordinal) && !line.StartsWith("includeif.", StringComparison.Ordinal)),
+                    .Where(parts => parts.Length == 3 && parts[0] == "local" && parts[1].StartsWith("file:", StringComparison.Ordinal))
+                    .Where(parts => !parts[2].StartsWith("include.", StringComparison.Ordinal) && !parts[2].StartsWith("includeif.", StringComparison.Ordinal))
+                    .Select(parts => $"file:{Path.GetFullPath(parts[1]["file:".Length..], tree)}\t{parts[2]}"),
             ];
+    }
+
+    /// <summary>
+    /// The includes of the person's configuration of a git directory the isolation seals are followed over the mirror as
+    /// deep as git follows them where it stands, over the real git: a chain of ten read alike; where the eleventh is there,
+    /// git refuses the configuration over the mirror as where it stands, naming the same file - the tool leaves the tenth's
+    /// include of it naming it, having read nothing of it, and adds no bound of its own; and where the eleventh is not there,
+    /// git passes it in silence in both, and every key reads alike.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task AConfigurationsIncludes_AreFollowedOverTheMirrorAsDeepAsGitFollowsThem_OverTheRealGit()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var git = Path.Combine(tree, ".git");
+
+        for (var at = 1; at <= 10; at++)
+        {
+            File.WriteAllText(Path.Combine(elsewhere.Path, $"{at}.inc"), $"[test]\n\tat{at} = 1\n[include]\n\tpath = {at + 1}.inc\n");
+        }
+
+        File.AppendAllText(Path.Combine(git, "config"), $"[include]\n\tpath = {Path.Combine(elsewhere.Path, "1.inc")}\n");
+        File.WriteAllText(Path.Combine(elsewhere.Path, "11.inc"), "[test]\n\tat11 = 1\n");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git);
+        var client = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+        string[] arguments = ["config", "--list", "--show-scope"];
+
+        var real = await harness.GitClient.RunAsync(tree, arguments, cancellationToken: token);
+        var mirrored = await client.RunAsync(tree, arguments, cancellationToken: token);
+
+        Assert.Equal(
+            (128, $"fatal: exceeded maximum include depth (10) while including\n\t{Path.Combine(elsewhere.Path, "11.inc")}"),
+            (real.ExitCode, string.Join('\n', real.StandardError.Split('\n').Take(2))));
+        Assert.Equal((real.ExitCode, string.Join('\n', real.StandardError.Split('\n').Take(2))), (mirrored.ExitCode, string.Join('\n', mirrored.StandardError.Split('\n').Take(2))));
+
+        File.Delete(Path.Combine(elsewhere.Path, "11.inc"));
+
+        real = await harness.GitClient.RunAsync(tree, arguments, cancellationToken: token);
+        mirrored = await client.RunAsync(tree, arguments, cancellationToken: token);
+
+        Assert.True(real.Succeeded, real.StandardError);
+        Assert.Equal(
+            [.. Enumerable.Range(1, 10).Select(at => $"local\ttest.at{at}=1")],
+            real.OutputLines.Where(line => line.StartsWith("local\ttest.", StringComparison.Ordinal)).ToArray());
+        Assert.Equal(Local(real), Local(mirrored));
+
+        // Each key of the repository's own scope and its value, as listed, and no include's own.
+        static string[] Local(GitCommandResult listed)
+            => [.. listed.OutputLines.Where(line => line.StartsWith("local\t", StringComparison.Ordinal) && !line.StartsWith("local\tinclude", StringComparison.Ordinal))];
     }
 
     /// <summary>
@@ -1234,6 +1303,72 @@ public sealed class GitMirrorTests
         File.Delete(file);
 
         Assert.True(pins.Of(tree)!.GitMirrored);
+    }
+
+    /// <summary>
+    /// Whether the process of a record still runs is asked of the machine, through the process identity the tool reads: a
+    /// second process - this test program, started as a child - records in the one file that its launch's work writes a
+    /// git directory the first's launch seals, and stays; while it runs the git directory is the work's; once it has
+    /// ended, its record is read no more and the git directory is sealed - its record still in the file until the first's
+    /// next change sweeps it.
+    /// </summary>
+    [Fact]
+    public async Task ARecordOfAProcessThatHasEnded_IsReadNoMore_AsTheMachineTellsIt()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var git = Directory.CreateDirectory(temp.Combine("r", ".git")).FullName;
+        var whole = Path.TrimEndingDirectorySeparator(harness.FileSystem.ResolveLinks(git));
+        var file = temp.Combine("isolation", GitWorkRecords.FileName);
+        var identity = new ProcessIdentity(new HostPlatform());
+        var records = new GitWorkRecords(harness.FileSystem, identity, file);
+        records.Record([whole], [temp.Combine("work")]);
+
+        Assert.True(records.Seals(git));
+
+        var start = TestHost.StartOf(TestHost.ChildRequest("record-git-work", file, whole));
+        start.RedirectStandardInput = true;
+        start.RedirectStandardOutput = true;
+        using var child = System.Diagnostics.Process.Start(start)!;
+        bool whileItRuns;
+        string? said;
+
+        try
+        {
+            said = await child.StandardOutput.ReadLineAsync(token);
+            whileItRuns = records.Seals(git);
+        }
+        finally
+        {
+            // Its input ended however the test went, which is what ends it.
+            child.StandardInput.Close();
+            await child.WaitForExitAsync(token);
+        }
+
+        Assert.Equal($"recorded {child.Id}", said);
+        Assert.False(whileItRuns);
+        Assert.Equal(0, child.ExitCode);
+        Assert.Equal([Environment.ProcessId, child.Id], JsonStateFile.Read<GitWorkRecordFile>(harness.FileSystem, file)!.Records.Select(record => record.ProcessId).ToArray());
+        Assert.True(records.Seals(git));
+
+        records.Record([whole], [temp.Combine("work")]);
+
+        Assert.Equal([Environment.ProcessId], JsonStateFile.Read<GitWorkRecordFile>(harness.FileSystem, file)!.Records.Select(record => record.ProcessId).ToArray());
+    }
+
+    /// <summary>
+    /// The child of <see cref="ARecordOfAProcessThatHasEnded_IsReadNoMore_AsTheMachineTellsIt"/>: records, in the file
+    /// <c>arguments[0]</c>, that its launch's work writes <c>arguments[1]</c>, through the machine's own process identity, says
+    /// so with its id, and ends once its input does.
+    /// </summary>
+    internal static int RecordGitWork(TextWriter output, string[] arguments)
+    {
+        new GitWorkRecords(new PhysicalFileSystem(FilePermissionsFactory.Create()), new ProcessIdentity(new HostPlatform()), arguments[0]).Record([], [arguments[1]]);
+        output.Write($"recorded {Environment.ProcessId}\n");
+        Console.OpenStandardInput().CopyTo(Stream.Null);
+
+        return 0;
     }
 
     /// <summary>A process of the test's own, by its id, running while <paramref name="running"/> holds it, on this machine.</summary>

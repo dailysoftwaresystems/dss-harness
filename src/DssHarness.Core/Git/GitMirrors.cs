@@ -380,7 +380,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
             // Every answer as the tree's and its git directories': the mirror's work tree and the mirrors of the git directories
             // named by either spelling - as made, and as the system names each, which git names a directory by - as the tree's
-            // own, the longest first.
+            // own, and each copy of a file the configuration includes as that file, the longest first.
             using var top = HeldDirectory.Hold(_native, mirror.Path, mirror.Path, make: false);
             using var common = HeldDirectory.Hold(_native, mirror.GitPath, mirror.GitPath, make: false);
             using var own = HeldDirectory.Hold(_native, mirror.GitDirectoryPath, mirror.GitDirectoryPath, make: false);
@@ -389,6 +389,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 new(mirror.Path, pin.Tree), new(top.FinalPath(), pin.Tree),
                 new(mirror.GitPath, pin.CommonDirectory), new(common.FinalPath(), pin.CommonDirectory),
                 new(mirror.GitDirectoryPath, pin.GitDirectory), new(own.FinalPath(), pin.GitDirectory),
+                .. mirror.Included,
             ]);
 
             // Where git works over the mirror: the git directories' mirrors, the index of the one of the tree's own git directory.

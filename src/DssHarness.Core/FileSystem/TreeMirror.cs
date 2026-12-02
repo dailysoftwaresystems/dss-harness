@@ -45,10 +45,11 @@ namespace DssHarness.Core.FileSystem;
 /// (<c>modules</c>, <c>worktrees</c>) and, where the git directory held is the tree's own, every <c>.git</c> file in its work
 /// tree, as the tool mirrors no submodule or linked worktree of such a repository (<see cref="OthersOut"/>). Where the
 /// isolation seals it from the work, the configuration is the person's own, kept whole: the file itself, by its inode, or,
-/// where it includes another by a path from its own directory - which git over the mirror would read from the mirror's -
-/// or holds a conditional include on the git directory - which git over the mirror would weigh against the mirror's -
-/// made by the tool with each such path whole, each such condition weighed as git weighs it against the git directory
-/// itself, and nothing else changed (<see cref="GitMirrorSettings.Whole"/>), as is a
+/// where it includes another - which git over the mirror would read as it stands - or holds a conditional include on the
+/// git directory - which git over the mirror would weigh against the mirror's - made by the tool with each such condition
+/// weighed as git weighs it against the git directory itself, each include naming the tool's copy of its file in the
+/// mirror's own place, made the same way, at every depth git follows, and nothing else changed
+/// (<see cref="GitMirrorSettings.Whole"/>), as is a
 /// worktree's own <c>config.worktree</c>; its submodules' git directories and its own <c>commondir</c> passed in silence,
 /// as no git over the mirror reads them; and the records of its linked worktrees held as data, which git reads to tell
 /// which branch each holds.
@@ -90,6 +91,15 @@ internal sealed partial class TreeMirror : IDisposable
 
     /// <summary>The directory a common git directory keeps the records of its linked worktrees in.</summary>
     private const string Worktrees = "worktrees";
+
+    /// <summary>
+    /// What the copies of the files a sealed git directory's configuration includes are kept in, in the mirror's own place
+    /// (<see cref="Walking.Included"/>): beside the mirrors, never in the mirror of a git directory, which a sync back carries.
+    /// </summary>
+    private const string IncludedRoot = "included";
+
+    /// <summary>How deep git follows includes from a configuration file: git's own bound (its <c>MAX_INCLUDE_DEPTH</c>), the eleventh refused with the configuration.</summary>
+    private const int MaximumIncludeDepth = 10;
 
     /// <summary>Why a link in a git directory the mirror holds is left out, as a refusal says it.</summary>
     private const string GitLink = "a link in a git directory, which git writes none of: the tool follows no link there";
@@ -576,7 +586,32 @@ internal sealed partial class TreeMirror : IDisposable
 
         _knownGit = walking.Take(real, mirror, string.Empty, walking.TreeNamed, _knownGit, root: false, inGit: string.Empty, own: _gitMirrored);
         walking.Weighed(mirror);
+        Included = walking.IncludedNamed;
+
+        // The copies of included files an earlier sync made that this one did not: no configuration the mirror holds names one.
+        using var place = HeldDirectory.Hold(_native, _place, _place, make: false);
+
+        if (place.KindOf(IncludedRoot) == PathKind.Directory)
+        {
+            using var copies = place.Below(IncludedRoot, make: false);
+
+            foreach (var entry in copies.Entries())
+            {
+                if (!int.TryParse(entry.Name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var made)
+                    || made >= walking.CopiesMade || !string.Equals(entry.Name, made.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal))
+                {
+                    Gone(copies, entry.Name);
+                }
+            }
+        }
     }
+
+    /// <summary>
+    /// Each copy the last <see cref="SyncGit"/> made of a file a sealed git directory's configuration includes, by both its
+    /// spellings - as made, and as the system names it - with the file it is a copy of, as found: what an answer naming the
+    /// copy names instead.
+    /// </summary>
+    public IReadOnlyList<KeyValuePair<string, string>> Included { get; private set; } = [];
 
     /// <summary>What tells the directory <paramref name="directory"/> from every other, read by its handle; null where this system cannot say.</summary>
     private byte[]? IdentityAt(string directory)
@@ -719,6 +754,15 @@ internal sealed partial class TreeMirror : IDisposable
     {
         /// <summary>Each link and <c>.git</c> file the mirror holds this sync, with what it says (<see cref="Weighed"/>).</summary>
         private readonly List<Saying> _says = [];
+
+        /// <summary>Each copy of a file a configuration includes this sync made, by both its spellings, with the file it is a copy of (<see cref="Copied"/>).</summary>
+        private readonly List<KeyValuePair<string, string>> _copies = [];
+
+        /// <summary>How many copies of files a configuration includes this sync made: the name of the next.</summary>
+        private int _copied;
+
+        /// <summary>How many copies of files a configuration includes this sync made, named <c>0</c> on.</summary>
+        public int CopiesMade => _copied;
 
         /// <summary>The tree's root as the system names it.</summary>
         public string TreeNamed => treeNamed;
@@ -1035,12 +1079,13 @@ internal sealed partial class TreeMirror : IDisposable
         /// <summary>
         /// The configuration <paramref name="name"/> of a git directory the isolation seals from the work (<paramref name="level"/>'s),
         /// the person's own, kept whole: the very file, hard-linked as any of git's, where git over the mirror reads it as it
-        /// would where it stands - every key the same, and each file it includes by a whole path or from the home directory
-        /// read from there; and where it includes one by a path from its own directory, which git over the mirror would read
-        /// from the mirror's, or holds a conditional include on the git directory, which git over the mirror would weigh against
-        /// the mirror's, a file the tool makes of it with each such path whole, each such condition weighed as git weighs it
-        /// against the tree's own git directory, and nothing else changed (<see cref="GitMirrorSettings.Whole"/>), what that
-        /// cannot carry said (<see cref="Known.Narrowed"/>). One the tool cannot
+        /// would where it stands - it includes nothing and weighs nothing of the git directory; and where it includes a file,
+        /// which git over the mirror would read as it stands - from the mirror's directory where it is named from the
+        /// configuration's own - or holds a conditional include on the git directory, which git over the mirror would weigh
+        /// against the mirror's, a file the tool makes of it with each such condition weighed as git weighs it against the
+        /// tree's own git directory, each include naming the tool's copy of its file, made the same way, at every depth git
+        /// follows (<see cref="WholeOf"/>, <see cref="Included"/>), and nothing else changed
+        /// (<see cref="GitMirrorSettings.Whole"/>), what that cannot carry said (<see cref="Known.Narrowed"/>). One the tool cannot
         /// read as git does is kept as it is: git reads it as it reads it where it stands. Its directory is listed at each sync,
         /// as a file made of it can change with nothing of the directory's times.
         /// </summary>
@@ -1058,32 +1103,28 @@ internal sealed partial class TreeMirror : IDisposable
                     return;
                 }
 
-                GitMadeConfiguration? whole;
+                // A condition on the git directory weighed as git weighs it where it stands: the tree's own git directory as named
+                // and whole, the home directory git reads - and the directory of each file the condition is in, whole.
+                GitDirectoryNames names;
 
-                try
+                using (var own = HeldDirectory.Hold(owner._native, owner._gitDirectory, owner._gitDirectory, make: false))
                 {
-                    // A condition on the git directory weighed as git weighs it where it stands: the tree's own git directory as
-                    // named and whole, this file's directory whole, the home directory git reads.
-                    using var own = HeldDirectory.Hold(owner._native, owner._gitDirectory, owner._gitDirectory, make: false);
-                    var names = new GitDirectoryNames(System.IO.Path.TrimEndingDirectorySeparator(owner._gitDirectory), own.FinalPath(), real.FinalPath(), Home);
-                    whole = GitMirrorSettings.Whole(GitConfigText.Read(StrictUtf8.GetString(bytes)), System.IO.Path.GetDirectoryName(path)!, names);
-                }
-                catch (Exception ex) when (ex is FormatException or DecoderFallbackException)
-                {
-                    whole = null;
+                    names = new GitDirectoryNames(System.IO.Path.TrimEndingDirectorySeparator(owner._gitDirectory), own.FinalPath(), real.FinalPath(), Home);
                 }
 
-                if (whole is null)
+                var notCarried = new List<string>();
+
+                if (WholeOf(bytes, path, names, depth: 0, notCarried) is not { } whole)
                 {
                     Filed(level, real, name, name);
                     return;
                 }
 
-                Made(level, name, Encoding.UTF8.GetBytes(whole.Text));
+                Made(level, name, Encoding.UTF8.GetBytes(whole));
 
-                if (whole.NotCarried.Count > 0)
+                if (notCarried.Count > 0)
                 {
-                    level.Now.Narrowed[name] = string.Join("; ", whole.NotCarried);
+                    level.Now.Narrowed[name] = string.Join("; ", notCarried);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -1091,6 +1132,137 @@ internal sealed partial class TreeMirror : IDisposable
                 LeaveOut(level, name, $"a git directory's configuration the tool could not read: {Why(ex)}");
             }
         }
+
+        /// <summary>
+        /// The configuration file at <paramref name="path"/> of a git directory the isolation seals, or one it includes, read
+        /// as <paramref name="bytes"/>, made whole (<see cref="GitMirrorSettings.Whole"/>): its conditions on the git
+        /// directory weighed from its own directory, whole (<paramref name="names"/>'s, made so), and each file it includes
+        /// named by the tool's copy of it (<see cref="Included"/>), at <paramref name="depth"/> and one deeper; what it does
+        /// not carry added to <paramref name="notCarried"/>, said from the file where it is not the configuration itself.
+        /// Null where nothing of it is made - git reads it as it stands - or where the tool cannot read it as git does.
+        /// </summary>
+        /// <exception cref="IOException">A file it includes is in a hidden place, or is no regular file, or could not be read.</exception>
+        /// <exception cref="UnauthorizedAccessException">This process may not read a file it includes, or one is a directory.</exception>
+        private string? WholeOf(byte[] bytes, string path, GitDirectoryNames names, int depth, List<string> notCarried)
+        {
+            GitMadeConfiguration? whole;
+
+            try
+            {
+                whole = GitMirrorSettings.Whole(GitConfigText.Read(StrictUtf8.GetString(bytes)), System.IO.Path.GetDirectoryName(path)!, names, file => Included(file, depth + 1, names, notCarried));
+            }
+            catch (Exception ex) when (ex is FormatException or DecoderFallbackException)
+            {
+                return null;
+            }
+
+            if (whole is null)
+            {
+                return null;
+            }
+
+            notCarried.AddRange(depth == 0 ? whole.NotCarried : whole.NotCarried.Select(said => $"in '{path}', {said}"));
+
+            return whole.Text;
+        }
+
+        /// <summary>
+        /// What an include of the file <paramref name="path"/>, found as git finds it, names in the configuration the tool
+        /// makes, where git reads that file at <paramref name="depth"/> - one for the configuration's own includes: null where
+        /// nothing is there, as git passes such an include in silence; the file itself where git refuses to read it, deeper
+        /// than git follows (ten, git's own bound: the eleventh include refused, and the configuration with it), so git over the
+        /// mirror refuses it as git does where it stands, having opened nothing of it; and else the tool's copy of it, in the
+        /// mirror's own place (<see cref="IncludedRoot"/>) - made whole as the configuration is, its conditions weighed from its
+        /// own directory and the files it includes copied in turn (<see cref="WholeOf"/>), or its very bytes where nothing of
+        /// it is made, or the file itself where the tool cannot read it as git does, said - so git over the mirror reads no
+        /// include as the work could have left it, whatever place it is in.
+        /// </summary>
+        /// <exception cref="IOException">The file is in a hidden place, or is no regular file, or could not be read.</exception>
+        /// <exception cref="UnauthorizedAccessException">This process may not read it, or it is a directory.</exception>
+        private string? Included(string path, int depth, GitDirectoryNames names, List<string> notCarried)
+        {
+            byte[] bytes;
+            string directory;
+
+            using (var reach = owner._hidden.Reach(path, itself: false))
+            {
+                if (reach.Hidden)
+                {
+                    throw new IOException($"'{path}', which it includes, leads into a hidden place, which the tool reads nothing of");
+                }
+
+                if (reach.Kind == PathKind.None)
+                {
+                    return null;
+                }
+
+                // As git: the eleventh include deep is refused - once the file is there - and the configuration with it.
+                if (depth > MaximumIncludeDepth)
+                {
+                    return path;
+                }
+
+                if (reach.Parent is not { } parent || reach.Name is not { } name)
+                {
+                    throw new IOException($"'{path}', which it includes, leads to no file");
+                }
+
+                using (var opened = parent.OpenRead(name))
+                using (var whole = new MemoryStream())
+                {
+                    opened.CopyTo(whole);
+                    bytes = whole.ToArray();
+                }
+
+                // As git weighs a ./ in a condition: from the directory of the file as the system names it, each link followed.
+                directory = parent.FinalPath();
+            }
+
+            var made = WholeOf(bytes, path, names with { ConfigurationDirectory = directory }, depth, notCarried);
+
+            if (made is null && !Readable(bytes))
+            {
+                notCarried.Add($"include '{path}' (a file the tool cannot read as git does: git over the mirror reads it as it stands, and weighs each condition on the git directory in it against the mirror of the git directory)");
+                return path;
+            }
+
+            return Copied(made is null ? bytes : Encoding.UTF8.GetBytes(made), path);
+
+            static bool Readable(byte[] bytes)
+            {
+                try
+                {
+                    GitConfigText.Read(StrictUtf8.GetString(bytes));
+                    return true;
+                }
+                catch (Exception ex) when (ex is FormatException or DecoderFallbackException)
+                {
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Writes <paramref name="bytes"/> as the next copy of a file a configuration includes, in the mirror's own place
+        /// (<see cref="IncludedRoot"/>), named by its order in this sync, and keeps it for the answers to name as
+        /// <paramref name="path"/> (<see cref="IncludedNamed"/>).
+        /// </summary>
+        /// <returns>The copy, as git over the mirror is to name it.</returns>
+        private string Copied(byte[] bytes, string path)
+        {
+            using var own = HeldDirectory.Hold(owner._native, owner._place, owner._place, make: false);
+            using var copies = own.Below(IncludedRoot, make: true);
+            var name = _copied++.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            copies.Write(name, stream => stream.Write(bytes));
+            var copy = System.IO.Path.Join(owner._place, IncludedRoot, name);
+            _copies.Add(new(copy, path));
+            _copies.Add(new(System.IO.Path.Join(copies.FinalPath(), name), path));
+
+            return copy;
+        }
+
+        /// <summary>Each copy of a file a configuration includes this sync made (<see cref="Copied"/>), by both its spellings, with the file it is a copy of.</summary>
+        public IReadOnlyList<KeyValuePair<string, string>> IncludedNamed => _copies;
 
         /// <summary>
         /// Whether <paramref name="inGit"/>, a directory's path from the git directory the mirror holds it in, is one where git
@@ -1139,7 +1311,8 @@ internal sealed partial class TreeMirror : IDisposable
         /// hidden place and never waiting on what is no regular file (<see cref="HiddenPlaces.Reach"/>); and each
         /// <c>include.path</c> it holds followed in its place, as git follows one - a path whole, from the home directory where
         /// it starts at <c>~/</c>, or from the file's own directory - one not there passed in silence, each read each time it
-        /// is named, and none deeper than git follows (ten, <paramref name="depth"/> the file's). A conditional include
+        /// is named, and one there deeper than git follows refused as git refuses it (ten, <see cref="MaximumIncludeDepth"/>,
+        /// <paramref name="depth"/> the file's). A conditional include
         /// (<c>includeIf</c>) is not followed: the made configuration holds nothing of it, and says so (<see cref="GitMirrorSettings.Made"/>).
         /// </summary>
         /// <exception cref="FormatException">A file is none git reads, or no UTF-8; or the includes go deeper than git follows, or one starts at another user's home, or at a home where none is set.</exception>
@@ -1147,16 +1320,16 @@ internal sealed partial class TreeMirror : IDisposable
         /// <exception cref="UnauthorizedAccessException">This process may not read a file, or one is a directory.</exception>
         private void Settings(string path, List<GitConfigEntry> entries, int depth)
         {
-            // As git: the eleventh include deep is refused, and git reads none of the configuration.
-            if (depth > 10)
-            {
-                throw new FormatException($"its includes go deeper than git follows (ten), at '{path}'");
-            }
-
             if (Bytes(path) is not { } bytes)
             {
                 // Not there: git passes an include in silence, and a configuration gone since it was listed holds nothing.
                 return;
+            }
+
+            // As git: the eleventh include deep is refused - once the file is there - and git reads none of the configuration.
+            if (depth > MaximumIncludeDepth)
+            {
+                throw new FormatException($"its includes go deeper than git follows (ten), at '{path}'");
             }
 
             string text;

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.Versioning;
 using System.Text;
 using DssHarness.Core.Agents.Isolation;
@@ -354,25 +355,50 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
-    /// The person's configuration of a git directory the isolation seals is kept whole, and where it includes a file by a
-    /// path from its own directory - which git over the mirror would read from the mirror's - the tool makes it with each such
-    /// path whole from the real git directory and nothing else changed (<see cref="GitMirrorSettings.Whole"/>): an include
-    /// by a whole path kept as written, each conditional include on the git directory weighed as git weighs it against the
-    /// git directory itself - one that matches kept with no condition, one that does not, as the configuration's own
-    /// directory with a slash after it is no git directory's start, left out - nothing said; the file included held by its inode.
+    /// The person's configuration of a git directory the isolation seals is kept whole, and where it includes a file, the
+    /// tool makes it with each include naming the tool's copy of the file and nothing else changed
+    /// (<see cref="GitMirrorSettings.Whole"/>), each copy in the mirror's own place, said as the file it is a copy of: a file
+    /// from the configuration's own directory found from the real git directory, one by a whole path, one a condition on the
+    /// git directory lets in - weighed as git weighs it against the git directory itself - each copied; one the condition
+    /// keeps out, as the configuration's own directory with a slash after it is no git directory's start, left out, and one
+    /// not there left out, as git passes it in silence; a file included that includes in turn made whole the same way, its
+    /// conditions weighed from its own directory - an exact git directory lets one in, its own directory with a slash keeps
+    /// one out - at every depth git follows: ten. The eleventh deep, where it is there, is left naming the file, so git over
+    /// the mirror refuses the configuration as git does where it stands, the tool having read nothing of it; where it is not
+    /// there, left out. Nothing said; the file in the git directory held by its inode; a copy a later sync does not make
+    /// removed.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
-    public void APersonsConfiguration_ThatIncludesFromItsOwnDirectory_IsMadeWithEachSuchPathWhole()
+    public void APersonsConfiguration_ThatIncludes_IsMadeWithEachIncludeTheToolsCopy_AtEveryDepthGitFollows()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
 
         using var temp = new TempDirectory();
         var (tree, place) = Scene(temp);
         var real = Path.Combine(tree, ".git");
+        var elsewhere = temp.Combine("elsewhere");
         Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
-        Write(temp, ".git/config", $"[core]\n\tbare = false\n[include]\n\tpath = more.inc\n[includeIf \"gitdir:./\"]\n\tpath = /whole.inc\n[includeIf \"gitdir:{real}\"]\n\tpath = /match.inc\n");
+        Write(temp, ".git/config", $"[core]\n\tbare = false\n[include]\n\tpath = more.inc\n[includeIf \"gitdir:./\"]\n\tpath = {elsewhere}/whole.inc\n"
+            + $"[includeIf \"gitdir:{real}\"]\n\tpath = {elsewhere}/match.inc\n[include]\n\tpath = {elsewhere}/absent.inc\n\tpath = {elsewhere}/1.inc\n\tpath = ../up.inc\n");
         Write(temp, ".git/more.inc", "[user]\n\tname = N\n");
+
+        // A file above the git directory: its own directory with a slash, the tree's, lets the git directory in.
+        Write(temp, "up.inc", "[includeIf \"gitdir:./\"]\n\tpath = upmatch.inc\n[include]\n\tpath = ~other/x.inc\n\tpath = bytes.inc\n");
+        Write(temp, "upmatch.inc", "[test]\n\tup = 1\n");
+        File.WriteAllBytes(Path.Combine(tree, "bytes.inc"), [.. "[a]\n\tb = "u8, 0xFF, (byte)'\n']);
+        Directory.CreateDirectory(elsewhere);
+        File.WriteAllText(Path.Combine(elsewhere, "whole.inc"), "[user]\n\temail = never\n");
+        File.WriteAllText(Path.Combine(elsewhere, "match.inc"), $"[includeIf \"gitdir:{real}\"]\n\tpath = deep.inc\n[includeIf \"gitdir:./\"]\n\tpath = never.inc\n");
+        File.WriteAllText(Path.Combine(elsewhere, "deep.inc"), "[test]\n\tdeep = 1\n");
+
+        // A chain of eleven includes: the first ten copied, the eleventh left for git to refuse.
+        for (var at = 1; at <= 10; at++)
+        {
+            File.WriteAllText(Path.Combine(elsewhere, $"{at}.inc"), $"[test]\n\tat{at} = 1\n[include]\n\tpath = {at + 1}.inc\n");
+        }
+
+        File.WriteAllText(Path.Combine(elsewhere, "11.inc"), "[test]\n\tat11 = 1\n");
         string named;
 
         using (var held = HeldDirectory.Hold(HeldDirectory.SystemNative, real, real, make: false))
@@ -383,13 +409,102 @@ public sealed class TreeMirrorTests
         using var mirror = Hold(tree, place);
         mirror.SyncGit(Token);
 
+        // Each copy made once what it includes is: the chain's from its deepest, the k-th file's the (13 - k)-th.
+        var copies = Path.Combine(place, "included");
         Assert.Equal(
-            $"[core]\n\tbare = \"false\"\n[include]\n\tpath = \"{Path.Combine(named, "more.inc")}\"\n[include]\n\tpath = \"/match.inc\"\n",
+            $"[core]\n\tbare = \"false\"\n[include]\n\tpath = \"{copies}/0\"\n[include]\n\tpath = \"{copies}/2\"\n[include]\n\tpath = \"{copies}/12\"\n"
+                + $"[include]\n\tpath = \"{copies}/14\"\n",
             File.ReadAllText(Path.Combine(place, "git", "config")));
+        Assert.Equal("[test]\n\tup = 1\n", File.ReadAllText(Path.Combine(copies, "13")));
+        Assert.Equal(
+            $"[include]\n\tpath = \"{copies}/13\"\n[include]\n\tpath = \"~other/x.inc\"\n[include]\n\tpath = \"{Path.Combine(tree, "bytes.inc")}\"\n",
+            File.ReadAllText(Path.Combine(copies, "14")));
+        Assert.Equal("[user]\n\tname = N\n", File.ReadAllText(Path.Combine(copies, "0")));
+        Assert.Equal("[test]\n\tdeep = 1\n", File.ReadAllText(Path.Combine(copies, "1")));
+        Assert.Equal($"[include]\n\tpath = \"{copies}/1\"\n", File.ReadAllText(Path.Combine(copies, "2")));
+
+        for (var at = 1; at <= 9; at++)
+        {
+            Assert.Equal($"[test]\n\tat{at} = \"1\"\n[include]\n\tpath = \"{copies}/{12 - at}\"\n", File.ReadAllText(Path.Combine(copies, (13 - at).ToString(CultureInfo.InvariantCulture))));
+        }
+
+        Assert.Equal($"[test]\n\tat10 = \"1\"\n[include]\n\tpath = \"{elsewhere}/11.inc\"\n", File.ReadAllText(Path.Combine(copies, "3")));
+        Assert.Equal(Numbered(15), Listed(copies));
+        Assert.Equal(new KeyValuePair<string, string>($"{copies}/0", Path.Combine(named, "more.inc")), mirror.Included[0]);
+        Assert.Equal(30, mirror.Included.Count);
         Assert.Equal(Identity(real, "more.inc"), Identity(Path.Combine(place, "git"), "more.inc"));
         Assert.True(mirror.ConfigurationMade);
         Assert.Empty(mirror.LeftOut);
-        Assert.Empty(mirror.Narrowed);
+
+        // What the tool cannot follow or read as git does, said, from the file that includes it.
+        Assert.Equal(
+            [
+                new LeftOutOf(
+                    ".git/config",
+                    $"include '{Path.Combine(tree, "bytes.inc")}' (a file the tool cannot read as git does: git over the mirror reads it as it stands, and "
+                        + "weighs each condition on the git directory in it against the mirror of the git directory); in "
+                        + $"'{Path.Combine(tree, "up.inc")}', include.path '~other/x.inc' (an include from another user's home or git's own prefix, which "
+                        + "the tool cannot follow as git does: git over the mirror reads that file as it stands, and weighs each condition on the git "
+                        + "directory in it against the mirror of the git directory)"),
+            ],
+            mirror.Narrowed);
+
+        // The eleventh gone: the tenth's include of it left out, as git passes it.
+        File.Delete(Path.Combine(elsewhere, "11.inc"));
+        mirror.SyncGit(Token);
+
+        Assert.Equal("[test]\n\tat10 = \"1\"\n", File.ReadAllText(Path.Combine(copies, "3")));
+        Assert.Equal(Numbered(15), Listed(copies));
+
+        // The chain cut at its fifth: its copy the file's bytes, and the copies no sync makes now removed.
+        File.WriteAllText(Path.Combine(elsewhere, "5.inc"), "[test]\n\tat5 = 1\n");
+        mirror.SyncGit(Token);
+
+        Assert.Equal("[test]\n\tat5 = 1\n", File.ReadAllText(Path.Combine(copies, "3")));
+        Assert.Equal($"[test]\n\tat1 = \"1\"\n[include]\n\tpath = \"{copies}/6\"\n", File.ReadAllText(Path.Combine(copies, "7")));
+        Assert.Equal(Numbered(10), Listed(copies));
+
+        static string[] Numbered(int count) => [.. Enumerable.Range(0, count).Select(at => at.ToString(CultureInfo.InvariantCulture)).Order(StringComparer.Ordinal)];
+
+        static string[] Listed(string directory) => [.. Directory.GetFileSystemEntries(directory).Select(entry => Path.GetFileName(entry)).Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// The configuration the tool makes of a git directory the work writes follows its includes as deep as git does, and no
+    /// deeper: a chain of ten read whole, the eleventh not there passed in silence, as git passes it; the eleventh there
+    /// refuses the configuration, as git refuses it - left out of the mirror and said, git over it reading none of the work's.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void TheWorksConfiguration_IsMadeOfItsIncludesAsDeepAsGitFollowsThem()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, ".git/config", "[include]\n\tpath = 1.inc\n");
+
+        for (var at = 1; at <= 10; at++)
+        {
+            Write(temp, $".git/{at}.inc", $"[user]\n\tname = N{at}\n[include]\n\tpath = {at + 1}.inc\n");
+        }
+
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place, gitMirrored: true);
+        mirror.SyncGit(Token);
+
+        Assert.Equal(
+            string.Concat(Enumerable.Range(1, 10).Select(at => $"[user]\n\tname = \"N{at}\"\n")),
+            File.ReadAllText(Path.Combine(place, "git", "config")));
+        Assert.DoesNotContain(mirror.LeftOut, left => left.Path == ".git/config");
+
+        Write(temp, ".git/11.inc", "[user]\n\tname = N11\n");
+        mirror.SyncGit(Token);
+
+        Assert.False(File.Exists(Path.Combine(place, "git", "config")));
+        Assert.Equal(
+            new LeftOutOf(".git/config", $"a git directory's configuration the tool could not read as git does: its includes go deeper than git follows (ten), at '{Path.Combine(tree, ".git", "11.inc")}'"),
+            Assert.Single(mirror.LeftOut, left => left.Path == ".git/config"));
     }
 
     /// <summary>

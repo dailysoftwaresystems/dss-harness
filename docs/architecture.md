@@ -4523,10 +4523,16 @@ it records the old way (in `remotes/`, `branches/`), its submodules' and linked 
 it passed in silence. A `.git` file below such a repository is refused (`GitDirectoryPins.Above`), as the tool mirrors
 no submodule or linked worktree of one. A git directory the isolation seals from the work is held the same way, its
 policy by entry as the work writes it (`TreeMirror` `Passed`, `Walking.Met`): its configuration the person's own, kept
-whole - the very file, and where it includes another by a path from its own directory, which git over the mirror would
-read from the mirror's, or includes one on a condition on the git directory (`gitdir:`, `gitdir/i:`), which git over
-the mirror would weigh against the mirror of the git directory, a file the tool makes of it with each such path whole,
-each such condition weighed as git's `include_by_gitdir` weighs it against the tree's own git directory as named and
+whole - the very file, and where it includes another, which git over the mirror would read as it stands - by a path
+from its own directory, from the mirror's - or includes one on a condition on the git directory (`gitdir:`,
+`gitdir/i:`), which git over the mirror would weigh against the mirror of the git directory, a file the tool makes of
+it with each include naming the tool's copy of the file it names, found as git finds it (whole, from `HOME` after `~/`,
+else from the including file's directory) and made the same way in the mirror's place (`included/`, `TreeMirror`
+`Walking.Included`, `WholeOf`; one not there left out, as git passes it in silence; one from another user's home or
+git's prefix, or a file the tool cannot read as git does, left naming the file and said; each copy named in an answer as
+its file, `TreeMirror.Included`), at every depth git follows - git's own bound of ten (`MAX_INCLUDE_DEPTH`): an
+eleventh that is there is left naming the file, read by the tool not at all, so git over the mirror refuses the
+configuration as git does where it stands, and the tool adds no bound of its own - each such condition weighed as git's `include_by_gitdir` weighs it against the tree's own git directory as named and
 whole (`GitMirrorSettings.GitDirectoryMatches`, git's wildmatch with names parted by slashes in `GitWildmatch`, an
 automaton's states stepped a byte at a time: `~` from `HOME`, `./` from the configuration's directory whole and matched
 byte for byte, `**/` before a pattern not from the root, `**` after a trailing slash, folded for `/i`), an include it

@@ -1886,11 +1886,12 @@ without the isolation - in one file of the isolation's own directory (`git-direc
 changed and read under the machine's lock, a record read no more once its process has ended; one
 no running launch seals, or a file that cannot be read, is the work's, and a launch whose record
 cannot be kept starts no work. Where the isolation seals the git directory, its
-configuration is the user's own, kept whole - the very file, or, where it includes another by a
-path from its own directory or includes one on a condition on the git directory (`gitdir:`,
-`gitdir/i:`), one the tool makes with each such path whole and each such condition weighed as git
-weighs it against the git directory itself, an include it lets in kept with no condition and one it
-keeps out left out - and its alternates kept
+configuration is the user's own, kept whole - the very file, or, where it includes another or
+includes one on a condition on the git directory (`gitdir:`, `gitdir/i:`), one the tool makes with
+each such condition weighed as git weighs it against the git directory itself, an include it lets in
+kept with no condition and one it keeps out left out, and each include naming the tool's copy of its
+file, made the same way, at every depth git follows - one deeper than git follows (ten) left naming
+the file, so git over the mirror refuses the configuration as git does - and its alternates kept
 where what they name is a pinned repository's objects or a place the work cannot write. In a
 repository whose git directory the work writes - an orchestrator's agent's, a main checkout a
 side-task works over, one the work made below the tree - the mirror's git directory holds a
