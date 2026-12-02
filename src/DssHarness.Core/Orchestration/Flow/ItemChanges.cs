@@ -687,14 +687,16 @@ public sealed class ItemChanges(
     }
 
     /// <summary>
-    /// Adds what <paramref name="file"/> tells of <paramref name="path"/>: each declaration that changed, and what of the file
-    /// changed that is none's - of a registry its rows change (<paramref name="path"/> null) as of any file.
+    /// Adds what <paramref name="file"/> tells of <paramref name="path"/>: each declaration that changed, with where its lines
+    /// differ as the agent's worktree holds them, and what of the file changed that is none's - of a registry its rows change
+    /// (<paramref name="path"/> null) as of any file, but that its declarations' lines are of the main tree's file with the
+    /// rows in it, which no worktree holds, so none are told.
     /// </summary>
     private static void Tell(CodeComparedFile file, AgentOwnPath? path, List<FlowOwnDeclaration> declarations, List<FlowOwnFile> files)
     {
         // A name declared more than once in one file is one declaration of the graph's, and one here.
         declarations.AddRange(file.Nodes.DistinctBy(node => node.Id, StringComparer.Ordinal)
-            .Select(node => new FlowOwnDeclaration(node.Id, node.Kind, node.Qualified, node.Change, node.Path, node.Parent, file.MayBeOthers.Contains(node.Id) ? true : null) { Lines = node.Lines }));
+            .Select(node => new FlowOwnDeclaration(node.Id, node.Kind, node.Qualified, node.Change, node.Path, node.Parent, file.MayBeOthers.Contains(node.Id) ? true : null) { Lines = path is null ? [] : node.Lines }));
 
         if (file.Own is { } itself)
         {
@@ -941,7 +943,7 @@ public sealed record ItemSide(string File, string Digest, bool Executable, bool 
 /// </param>
 public sealed record ItemDeclaration(string Id, string Kind, string Name, string Change, string Path, string? Parent, string Agent, string? Fold, bool Partly, bool OwnerKnown)
 {
-    /// <summary>Where it differs among its own lines as its agent's worktree holds them now; none for what is folded.</summary>
+    /// <summary>Where it differs among its own lines as its agent's worktree holds them now; none for what is folded, nor of a registry its rows change.</summary>
     public IReadOnlyList<CodeLineHunk> Lines { get; init; } = [];
 }
 

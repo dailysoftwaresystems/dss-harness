@@ -217,6 +217,12 @@ internal sealed class CFamilyReading
     /// </summary>
     private readonly Dictionary<(ScannedText Scan, int At), int> _members = [];
 
+    /// <summary>
+    /// The scopes written before each <c>::</c> a body reads, joined by dots, by the text, the index of the <c>::</c> and
+    /// the fixture its <c>TestFixture</c> means (<see cref="Qualifier"/>).
+    /// </summary>
+    private readonly Dictionary<(ScannedText Scan, int Colons, string? Fixture), string?> _qualifiers = [];
+
     /// <summary>The file's closed scope: what its names with internal linkage are put in, named by the file's own id.</summary>
     private readonly QualifiedName _closed;
 
@@ -4004,13 +4010,24 @@ internal sealed class CFamilyReading
         return new ExtractQualifier(CodeQualifierKinds.Value, string.Join('.', names));
     }
 
-    /// <summary>The scopes written before the <c>::</c> at <paramref name="colons"/>, joined by dots; <see langword="null"/> where it stands alone, the global scope's.</summary>
+    /// <summary>
+    /// The scopes written before the <c>::</c> at <paramref name="colons"/>, joined by dots; <see langword="null"/> where it
+    /// stands alone, the global scope's. Each is the one before it in its chain and the name between, worked out once
+    /// (<see cref="_qualifiers"/>): a chain's names, each qualified by those before it, are read once, however long it is.
+    /// </summary>
     private string? Qualifier(ScannedText scan, int colons)
     {
-        var names = new List<string>();
-        var at = scan.Previous(colons);
+        if (_qualifiers.TryGetValue((scan, colons, _fixture), out var known))
+        {
+            return known;
+        }
 
-        while (true)
+        // Back to the chain's start, or to the scope before whose qualifier is known: the names between, last first.
+        var names = new List<(int Colons, string Name)>();
+        var at = scan.Previous(colons);
+        string? qualifier = null;
+
+        for (var scope = colons; ; scope = scan.Previous(at), at = scan.Previous(scope))
         {
             if (scan.Is(at, ">") && ScanCalls.TypeArgumentsStart(scan, at, CppCodeTypes) is var less and >= 0)
             {
@@ -4022,19 +4039,21 @@ internal sealed class CFamilyReading
                 break;
             }
 
-            names.Add(Meant(scan.Text(at)));
+            names.Add((scope, Meant(scan.Text(at))));
 
-            if (!scan.Is(scan.Previous(at), "::"))
+            if (!scan.Is(scan.Previous(at), "::") || _qualifiers.TryGetValue((scan, scan.Previous(at), _fixture), out qualifier))
             {
                 break;
             }
-
-            at = scan.Previous(scan.Previous(at));
         }
 
-        // Read from its end, last first.
-        names.Reverse();
-        return names.Count > 0 ? string.Join('.', names) : null;
+        for (var name = names.Count - 1; name >= 0; name--)
+        {
+            qualifier = qualifier is null ? names[name].Name : $"{qualifier}.{names[name].Name}";
+            _qualifiers[(scan, names[name].Colons, _fixture)] = qualifier;
+        }
+
+        return qualifier;
     }
 
     // ---- Names, types and declarators ----

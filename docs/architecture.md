@@ -5637,12 +5637,13 @@ anything they took out of the agent's tree - its callers, what it overrode and s
 else no later view says) is told of all of them together, the changes in the graph's words: every file a graph lists
 that was compared, so a change no side's bytes tell is named too, and every declaration it tells - none of a file that
 was not compared, whose change is not known. The agent's view is synced whole for it, and made where the run had made
-none, then linked again in memory with every file compared put back as it was (`CodeGraphLinker.Relink`: only what the
-changes concern is found again, the joins made again whole - each of the view's files taken once and each change once),
-and the two views are held to each other. Its cost is linear in the view and in the batch, with no term of the two
-together: measured on a chain of C# files, ten counted steps a file of the view and seventeen a change, and about 40 KB
-allocated a file and 0.3 MB a change more than the compare alone, from views of 200 to 3,200 files and batches of 10 to 80
-changes at views of 400 and 1,600. Nothing of that link is written. A graph is
+none, then linked again in memory twice (`CodeGraphLinker.Relink`: only what the changes concern is found again, the
+joins made again whole - each of the view's files taken once and each change once): with every file compared at its
+side after the changes, then at its side before them, so the two views differ by just what was compared - a registry's
+rows among it, which no worktree holds, and whatever the agent's tree holds of a file since its sides were read - and
+the two are held to each other. Its work is linear in the view and in the batch, with no term of the two together, as
+counted steps hold (`CodebaseGraphChangesTests.WhatABatchChangedWasBefore_IsToldInWorkLinearInTheViewAndInTheBatch`).
+Nothing of those links is written. A graph is
 never made for it: a run without one, or whose view cannot be synced, keeps why instead (`FlowOwnChanges.Unheld`), and
 what led from each change of it before is not known.
 
@@ -8006,8 +8007,9 @@ own, where nothing linked makes or names it and it is handed on, or code of its 
 and a type or a function in none marked `Found` where nothing but tests does. A type marked so that the product names
 too is no doubt, or almost every change would be one. One kind is never the graph's own: what changed that could not be
 told, which no view can see (`untold`), is given with the changes (`CodebaseAffected.Of`'s fourth argument), met by the
-changes in its file - by every one where it names no file, which leaves every test in doubt - and walked as each doubt
-is; with no change, the doubts given are all there is.
+changes in its file - by every one where it names no file - and walked as each doubt is: it adds the tests of the
+projects the caller says it is of, and leaves every test in doubt only where it says none, whether or not it names a
+file; with no change, the doubts given are all there is.
 
 Each place is gone through once, and what the walk asks of a view besides its edges (`CodebaseAffectedIndex`) is made
 once a view, in one pass: the types a test is run by and the tests a type runs through groups of types that lead to one

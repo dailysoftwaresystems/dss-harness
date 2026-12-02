@@ -18,13 +18,35 @@ internal sealed class PythonPaths
     /// <summary>The classes whose call makes a path of its arguments, as <c>pathlib</c> names them and the packages that stand in for it do.</summary>
     private static readonly HashSet<string> Classes = new(StringComparer.Ordinal) { "Path", "PurePath", "PosixPath", "PurePosixPath", "WindowsPath", "PureWindowsPath" };
 
-    /// <summary>What the dotted name of a value ends with (<see cref="Value"/>).</summary>
-    private static readonly HashSet<string> Ends = new(StringComparer.Ordinal) { "sep", "pardir", "curdir", "path", "fspath" };
-
     /// <summary>The file of the test pytest's request is of, as a <c>pathlib</c> path and as an older one.</summary>
     private const string
         RequestPath = PythonReading.Request + ".path",
         RequestFile = PythonReading.Request + ".fspath";
+
+    /// <summary>
+    /// What a value is by its dotted name (<see cref="Value"/>): a separator, the name of a directory itself or of the one
+    /// above it; none for the file of the test pytest's request is of, which is the file itself where pytest collects it.
+    /// </summary>
+    private static readonly Dictionary<string, string?> Values = new(StringComparer.Ordinal)
+    {
+        ["os.sep"] = "/",
+        ["os.path.sep"] = "/",
+        ["os.pardir"] = "..",
+        ["os.path.pardir"] = "..",
+        ["os.curdir"] = ".",
+        ["os.path.curdir"] = ".",
+        [RequestPath] = null,
+        [RequestFile] = null,
+    };
+
+    /// <summary>What the dotted name of a value ends with.</summary>
+    private static readonly HashSet<string> Ends = new(Values.Keys.Select(name => name[(name.LastIndexOf('.') + 1)..]), StringComparer.Ordinal);
+
+    /// <summary>
+    /// How many names the longest dotted name of a value has: a chain of more is none, for each of its names stands for one
+    /// of its dotted name at least - so of a chain of any length, its first names alone are asked whose they are.
+    /// </summary>
+    private static readonly int LongestValue = Values.Keys.Max(name => name.Count(at => at == '.') + 1);
 
     private readonly ScanExtract _extract;
     private readonly ScanPaths _paths;
@@ -197,18 +219,16 @@ internal sealed class PythonPaths
         return text.ToString();
     }
 
-    /// <summary>What a chain of names is by itself: the file, a separator, the name of a directory itself or of the one above it.</summary>
+    /// <summary>
+    /// What a chain of names is by itself: the file, a separator, the name of a directory itself or of the one above it
+    /// (<see cref="Values"/>). Whose its names are is asked only of a chain no longer than a value's dotted name, ending as
+    /// one does.
+    /// </summary>
     private string? Value(IReadOnlyList<string> names)
         => names is ["__file__"] ? _file
-            : names.Count > 1 && !Ends.Contains(names[^1]) ? null
-            : _named(names) switch
-            {
-                "os.sep" or "os.path.sep" => "/",
-                "os.pardir" or "os.path.pardir" => "..",
-                "os.curdir" or "os.path.curdir" => ".",
-                RequestPath or RequestFile when _tests => _file,
-                _ => null,
-            };
+            : names.Count > LongestValue || (names.Count > 1 && !Ends.Contains(names[^1])) ? null
+            : _named(names) is { } dotted && Values.TryGetValue(dotted, out var value) ? value ?? (_tests ? _file : null)
+            : null;
 
     /// <summary>What a call of a chain of names means.</summary>
     private ScanPathMeaning? Call(IReadOnlyList<string> names)

@@ -45,7 +45,9 @@ internal enum ScanPathMeaning
 /// <param name="Value">
 /// What a chain of names stands for by itself, as <see cref="PathText"/> writes it - the directory of the file
 /// (<see cref="PathText.Here"/>), the file itself below it, a separator a language names; <see langword="null"/> where
-/// its value is not seen.
+/// its value is not seen. It is asked of a chain's first name, then of its first two, and so on to its end, however
+/// long the chain is, so each name of a chain is to be looked at a bounded number of times over all those asks: a chain
+/// costs what it writes.
 /// </param>
 /// <param name="Call">What a call of a chain of names means; <see langword="null"/> where it makes no path.</param>
 /// <param name="Member">
@@ -121,9 +123,6 @@ internal sealed record ScanPathRules(
 /// <param name="rules">How the language makes a path.</param>
 internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules rules)
 {
-    /// <summary>How many names the longest value any language names has, C++'s <c>std::experimental::filesystem::path::preferred_separator</c>: of a chain that writes more, no more are asked about.</summary>
-    private const int MostNames = 5;
-
     /// <summary>The operators that make another number of the one beside them before it is joined to any text, in each language where they join no path.</summary>
     private static readonly HashSet<string> Reckons = new(StringComparer.Ordinal) { "+", "-", "*", "/", "%", "**", "//", "~" };
 
@@ -242,15 +241,16 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
 
     /// <summary>
     /// The value the chain of names at <paramref name="at"/> begins with, as <see cref="ScanPathRules.Value"/> says it of
-    /// no more than <see cref="MostNames"/> of them, and the last token of its names; <see langword="null"/> where it
-    /// begins with none.
+    /// its first names, however many - a step each, the rule asked once a name - and the last token of its names;
+    /// <see langword="null"/> where it begins with none.
     /// </summary>
     private static (string Value, int Last)? ValueAt(ScannedText scan, ScanPathRules rules, int at)
     {
         var names = new List<string>();
 
-        while (names.Count < MostNames)
+        while (true)
         {
+            Work.Step();
             names.Add(scan.Text(at));
 
             if (rules.Value(names) is { } value)
@@ -267,8 +267,6 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
 
             at = next;
         }
-
-        return null;
     }
 
     /// <summary>
