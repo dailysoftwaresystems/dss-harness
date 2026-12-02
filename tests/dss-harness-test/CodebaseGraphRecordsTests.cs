@@ -536,18 +536,22 @@ public sealed class CodebaseGraphRecordsTests
     public void TheSchemaOfTheRecords_IsRaisedWithTheReferenceReadFromTheFilesOwnAddress() => Assert.Equal(3, CodeGraphManifest.CurrentSchema);
 
     /// <summary>
-    /// An extract whose nodes nest a hundred thousand deep is checked in time to its nodes: each node's holders are walked
-    /// up once, a node found to end at the root never walked up again.
+    /// An extract whose nodes nest a hundred thousand deep is checked in work linear in its nodes - each node looked at and
+    /// each holder walked up a counted step (<see cref="LinearWork.Holds"/>): a node found to end at the root is never
+    /// walked up again.
     /// </summary>
     [Fact]
-    public void AnExtractNestedAHundredThousandDeep_IsCheckedInTimeToItsNodes()
+    public void AnExtractNestedAHundredThousandDeep_IsCheckedInWorkLinearInItsNodes()
     {
+        static List<ExtractNode> Nest(int depth)
+            => [.. Enumerable.Range(0, depth).Select(at => new ExtractNode($"toy:N{at}", CodeNodeKinds.Section, $"N{at}", $"N{at}", 1, 1, $"N{at}") { Parent = at == 0 ? null : QualifiedName.Of($"toy:N{at - 1}") })];
+
+        LinearWork.Holds(depth => () => Assert.Null(new FileExtract(Nest(depth)).Problem("toy", 1)), 2_000, "an extract nested deep, checked");
+
         const int Depth = 100_000;
-        var nodes = Enumerable.Range(0, Depth).Select(at => new ExtractNode($"toy:N{at}", CodeNodeKinds.Section, $"N{at}", $"N{at}", 1, 1, $"N{at}") { Parent = at == 0 ? null : QualifiedName.Of($"toy:N{at - 1}") }).ToList();
-        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var nodes = Nest(Depth);
 
         Assert.Null(new FileExtract(nodes).Problem("toy", 1));
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"the check took {watch.Elapsed}");
 
         // One that comes round to itself through its holders is still refused.
         nodes[0] = nodes[0] with { Parent = $"toy:N{Depth - 1}" };

@@ -175,6 +175,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
 
         foreach (var node in Nodes ?? [])
         {
+            Work.Step();
+
             if (node is null)
             {
                 return "it holds a node that is null";
@@ -193,6 +195,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
 
         foreach (var node in Nodes ?? [])
         {
+            Work.Step();
+
             if (node.Parent is { } parent)
             {
                 if (!ids.TryGetValue(parent, out var holder))
@@ -230,6 +234,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
 
             for (var parent = node.Parent; parent is not null && !rooted.Contains(parent); parent = ids[parent].Parent)
             {
+                Work.Step();
+
                 if (!walked.Add(parent))
                 {
                     return $"its node '{node.Id}' is declared inside itself, through '{parent}'";

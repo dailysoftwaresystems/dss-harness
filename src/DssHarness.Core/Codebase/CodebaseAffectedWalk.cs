@@ -85,6 +85,7 @@ internal sealed class CodebaseAffectedWalk
 
         for (var at = 0; at < sets.Count; at++)
         {
+            Work.Step();
             reaching[at] = sets[at].Any(place => places.Contains(place) || Steps(place).Any(step => reaching[setOf[step.To]]));
 
             if (reaching[at])
@@ -116,17 +117,22 @@ internal sealed class CodebaseAffectedWalk
 
         for (var at = sets.Count - 1; at >= 0; at--)
         {
+            Work.Step();
+
             // Nothing leads to a source, so it is alone in its set; every other set was led to.
             var own = SourceOf(sets[at][0]) is { } order ? Alone(order) : held[at];
             held.Remove(at);
 
             foreach (var to in sets[at].SelectMany(Steps).Select(step => setOf[step.To]).Where(to => to != at).Distinct())
             {
+                Work.Step();
                 held[to] = held.TryGetValue(to, out var had) ? Both(had, own) : own;
             }
 
             foreach (var place in sets[at].Where(places.Contains))
             {
+                Work.Step();
+
                 if (!lists.TryGetValue(own, out var reaching))
                 {
                     reaching = [.. sources.Where((_, source) => (own[source / 64] >> (source % 64) & 1) != 0)];
@@ -157,6 +163,7 @@ internal sealed class CodebaseAffectedWalk
 
         for (var at = 0; at < both.Length; at++)
         {
+            Work.Step();
             both[at] = one[at] | other[at];
         }
 

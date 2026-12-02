@@ -1066,11 +1066,45 @@ public sealed class CodebaseAffectedTests
 
     /// <summary>
     /// A hub that thousands of changes lead to, and thousands of tests are reached from, is gone through once: each test is
-    /// told with every change in time to the changes and the tests, as those the same changes reach share one list of them.
+    /// told with every change in work linear in the changes and the tests - each set, place and word of the reach and each
+    /// frame of the walk a counted step (<see cref="LinearWork.Holds"/>) - as those the same changes reach share one list of them.
     /// </summary>
     [Fact]
     public void AHub_ThousandsOfChangesAndOfTestsMeetAt_IsGoneThroughOnce()
     {
+        static void GoneThrough(int wide)
+        {
+            var calls = new StringBuilder("public static class Calls\n{\n    public static void Hub()\n    {\n");
+            var tests = new StringBuilder("public class HubTests\n{\n");
+
+            for (var at = 0; at < wide; at++)
+            {
+                calls.Append(CultureInfo.InvariantCulture, $"        C{at}();\n");
+                tests.Append(CultureInfo.InvariantCulture, $"    [Fact] public void T{at}() {{ Calls.Hub(); }}\n");
+            }
+
+            calls.Append("    }\n\n");
+
+            for (var at = 0; at < wide; at++)
+            {
+                calls.Append(CultureInfo.InvariantCulture, $"    public static void C{at}() {{ }}\n");
+            }
+
+            var tree = AffectedTree.Of(("src/Calls.cs", calls.Append("}\n").ToString()), ("tests/HubTests.cs", tests.Append("}\n").ToString()));
+            var changes = Enumerable.Range(0, wide).Select(at => new GraphAffecting("src/Calls.cs") { Id = $"csharp:Calls.C{at}()" }).ToArray();
+            var affected = tree.Affected(changes);
+
+            Assert.Equal(wide, affected.Tests.Count);
+            Assert.Empty(affected.Untested);
+
+            var reaching = affected.ChangesOf(affected.Tests[0]);
+
+            Assert.Equal(changes, reaching);
+            Assert.All(affected.Tests, test => Assert.Same(reaching, affected.ChangesOf(test)));
+        }
+
+        LinearWork.Holds(GoneThrough, 100, "a hub that thousands of changes and of tests meet at");
+
         const int Wide = 5_000;
         var calls = new StringBuilder("public static class Calls\n{\n    public static void Hub()\n    {\n");
         var tests = new StringBuilder("public class HubTests\n{\n");
@@ -1090,7 +1124,6 @@ public sealed class CodebaseAffectedTests
 
         var tree = AffectedTree.Of(("src/Calls.cs", calls.Append("}\n").ToString()), ("tests/HubTests.cs", tests.Append("}\n").ToString()));
         var changes = Enumerable.Range(0, Wide).Select(at => new GraphAffecting("src/Calls.cs") { Id = $"csharp:Calls.C{at}()" }).ToArray();
-        var watch = System.Diagnostics.Stopwatch.StartNew();
         var affected = tree.Affected(changes);
 
         Assert.Equal(Wide, affected.Tests.Count);
@@ -1100,7 +1133,6 @@ public sealed class CodebaseAffectedTests
 
         Assert.Equal(changes, reaching);
         Assert.All(affected.Tests, test => Assert.Same(reaching, affected.ChangesOf(test)));
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"it took {watch.Elapsed}");
     }
 
     /// <summary>An SDK project's text, with <paramref name="items"/> in one group.</summary>
