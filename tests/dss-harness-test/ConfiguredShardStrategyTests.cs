@@ -137,8 +137,11 @@ public sealed class ConfiguredShardStrategyTests : IDisposable, IListsItsFixture
     /// The form's list prints what its fixture's <c>listed.txt</c> holds beside the project: each test of a unittest project
     /// by its class, its dotted id and its file.
     /// </remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
-        => _strategy.ListAsync(Tests(Printing(File.ReadAllText(Path.Combine(Path.GetDirectoryName(project)!, "listed.txt")))), cancellationToken);
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
+        => _strategy.ListAsync(Tests(Printing(File.ReadAllText(Path.Combine(Path.GetDirectoryName(AffectedProjects.Folder(nameof(ConfiguredShardStrategy)))!, "listed.txt")))), cancellationToken);
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(ConfiguredShardStrategy));
 
     private static Answers Printing(string output) => new((_, _) => new ShardAnswer(0, output, "a warning\n"));
 

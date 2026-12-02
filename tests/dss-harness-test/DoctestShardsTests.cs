@@ -150,7 +150,7 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
     [Fact]
     public async Task A_graph_test_is_held_by_the_units_of_its_name_and_suite()
     {
-        var listing = await ((IListsItsFixture)this).ListedAsync(_temp.Path, TestContext.Current.CancellationToken);
+        var listing = await ((IListsItsFixture)this).ListedAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["twice"], Named(_strategy.Holding(listing, ["same"], "twice", cases: false)));
         Assert.Equal(["twice"], Named(_strategy.Holding(listing, ["other"], "twice", cases: false)));
@@ -164,8 +164,11 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
 
     /// <inheritdoc/>
     /// <remarks>The program of the fixture lists itself as its capture shows, wherever its project is.</remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
         => _strategy.ListAsync(Tests("units", Writing([], ShardFixtures.Text("doctest", "list.xml"))), cancellationToken);
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(DoctestShards));
 
     private static IEnumerable<string> Named(IEnumerable<TestUnit> units) => units.Select(unit => unit.Name);
 

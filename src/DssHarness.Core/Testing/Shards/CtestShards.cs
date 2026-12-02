@@ -57,12 +57,20 @@ public sealed class CtestShards : ITestShardStrategy
     public string Runner => Ctest.Program;
 
     /// <inheritdoc/>
+    /// <remarks>Its entries run programs, of any framework or none: a program the changes reach may be any entry's.</remarks>
+    public bool RunsPrograms => true;
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         return Ctest.Is(tests.Invocation.Runner);
     }
+
+    /// <inheritdoc/>
+    /// <remarks>ctest, by any of its names.</remarks>
+    public bool Reads(string program) => Ctest.Is(program);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

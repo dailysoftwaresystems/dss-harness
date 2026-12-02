@@ -1,0 +1,5 @@
+{
+  "name": "cypress-fixture",
+  "private": true,
+  "description": "Specs laid out as Cypress's defaults find them. Cypress is never downloaded: this fixture is never run."
+}

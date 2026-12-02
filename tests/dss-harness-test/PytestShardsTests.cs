@@ -185,12 +185,15 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
 
     /// <inheritdoc/>
     /// <remarks>pytest collects the fixture's project as its capture shows (<c>collect-quiet.txt</c>), wherever the project is.</remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
         => _strategy.ListAsync(Tests("python|-B|-m|pytest", Saying([], 0, ShardFixtures.Text("pytest", "collect-quiet.txt"))), cancellationToken);
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(PytestShards));
 
     /// <summary>A graph test of pytest's at <paramref name="path"/>, run by the last of <paramref name="types"/>, which <paramref name="files"/> declare.</summary>
     private static AffectedTest Graph(string path, IReadOnlyList<string> types, string name, IReadOnlyList<string> files)
-        => new($"{path}:{name}", name, path, 1, 2, ["pytest"], null, name, null, false, false, null, types.LastOrDefault(), types, null, files);
+        => new($"{path}:{name}", name, path, 1, 2, ["pytest"]) { Name = name, RunBy = types.LastOrDefault(), Types = types, Files = files };
 
     private static TestUnit Unit(string id) => new(id, [new ListedTest(id, id)]) { Given = id };
 

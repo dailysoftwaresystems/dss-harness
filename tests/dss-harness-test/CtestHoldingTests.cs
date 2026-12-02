@@ -62,7 +62,7 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     [Fact]
     public async Task An_entry_holds_a_test_where_its_programs_own_strategy_says_so()
     {
-        var listing = await ((IListsItsFixture)this).ListedAsync(_temp.Path, TestContext.Current.CancellationToken);
+        var listing = await ((IListsItsFixture)this).ListedAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["4.3.2"], listing.About);
         Assert.Equal(["doc"], _strategy.Holding(listing, Doctest("adds")).Select(unit => unit.Name));
@@ -75,12 +75,15 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     /// ctest lists the capture's <c>doc</c> entry alone, given doctest's <c>--no-colors</c>, and its program lists itself as
     /// its capture shows: the program is built of the fixture's project, wherever it is.
     /// </remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
         => _strategy.ListAsync(Tests(Only(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc"), []), cancellationToken);
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(CtestShards));
 
     /// <summary>A graph test of doctest's of no suite the graph names.</summary>
     private static AffectedTest Doctest(string name, bool cases = false)
-        => new($"units.cpp:{name}", name, "tests/units.cpp", 1, 2, ["doctest"], null, name, null, cases, false, null, null, [], null, []);
+        => new($"units.cpp:{name}", name, "tests/units.cpp", 1, 2, ["doctest"]) { Name = name, Cases = cases };
 
     /// <summary>The entries of the capture among <paramref name="names"/>, in their order there.</summary>
     private static IEnumerable<string> Entries(IEnumerable<string> names)

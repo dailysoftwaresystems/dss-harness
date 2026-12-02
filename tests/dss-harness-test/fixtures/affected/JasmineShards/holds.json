@@ -1,0 +1,27 @@
+{
+  "units": [
+    { "unit": "cart adds", "file": "spec/aSpec.js", "line": 8 },
+    { "unit": "cart removes", "file": "spec/aSpec.js", "line": 13 },
+    { "unit": "cart when empty counts nothing", "file": "spec/aSpec.js", "line": 18 },
+    { "unit": "cart when empty deeply counts nothing", "file": "spec/aSpec.js", "line": 23 },
+    { "unit": "cart waits", "file": "spec/aSpec.js", "line": 29 },
+    { "unit": "cart fails", "file": "spec/aSpec.js", "line": 34 },
+    { "unit": "cart is pending by name", "file": "spec/aSpec.js", "line": 38 },
+    { "unit": "pending is pending by xit", "file": "spec/aSpec.js", "line": 44 },
+    { "unit": "pending a pending group never runs", "file": "spec/aSpec.js", "line": 49 },
+    { "unit": "special (chars) [here] + * ? ^ $ | \\ / a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m", "file": "spec/aSpec.js", "line": 56 },
+    { "unit": "special (chars) [here] + * ? ^ $ | \\ / adds", "file": "spec/aSpec.js", "line": 60 },
+    { "unit": "special (chars) [here] + * ? ^ $ | \\ / adds more", "file": "spec/aSpec.js", "line": 64 },
+    { "unit": "special (chars) [here] + * ? ^ $ | \\ / café ✓", "file": "spec/aSpec.js", "line": 68 },
+    {
+      "unit": "rows holds a|b", "file": "spec/aSpec.js", "line": 75,
+      "unheld": "code makes the title, and jasmine's listing names no spec's file, so no unit is told by what the graph says of it"
+    },
+    {
+      "unit": "rows holds c & d", "file": "spec/aSpec.js", "line": 75,
+      "unheld": "code makes the title, and jasmine's listing names no spec's file, so no unit is told by what the graph says of it"
+    },
+    { "unit": "order adds", "file": "spec/sub/bSpec.js", "line": 2 },
+    { "unit": "order multiplies", "file": "spec/sub/bSpec.js", "line": 6 }
+  ]
+}

@@ -76,12 +76,19 @@ public sealed class JasmineShards : ITestShardStrategy
     public string Runner => "jasmine";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Jasmine];
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         return StartOf(tests, tests.Command) is not null;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>Jasmine's own program, Node.js and the package managers that start it (<see cref="RunnerStart.ReadsNode"/>).</remarks>
+    public bool Reads(string program) => RunnerStart.ReadsNode(program, "jasmine");
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

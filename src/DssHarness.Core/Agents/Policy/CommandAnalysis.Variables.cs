@@ -40,7 +40,8 @@ public static partial class CommandAnalysis
     /// <summary>
     /// How <paramref name="words"/> touch the environment variable <paramref name="name"/>, with the word that does it -
     /// in the forms that set it or take it away, and only those: an assignment of it before a program; an <c>unset</c>'s
-    /// or <c>unsetenv</c>'s word; env's <c>-u</c> and <c>--unset</c> in every spelling; a declaration of it
+    /// or <c>unsetenv</c>'s word; env's <c>-u</c> and <c>--unset</c> in every spelling, and cmake <c>-E env</c>'s
+    /// <c>--unset=</c>; a declaration of it
     /// (<c>export -n</c>, <c>declare +x</c>, <c>local</c>, <c>readonly</c>), or a name reference to it (<c>declare -n</c>);
     /// <c>set</c>'s, <c>setenv</c>'s and <c>setx</c>'s name; the name read, mapfile, printf <c>-v</c>, getopts, wait
     /// <c>-p</c>, vared, a for or a select set (<see cref="NamesSet"/>), and one an arithmetic assigns
@@ -92,7 +93,7 @@ public static partial class CommandAnalysis
 
             IReadOnlyList<string> rest = [.. words.Skip(at)];
 
-            if (Is(Name(words[at]), "env"))
+            if (Is(Name(words[at]), "env", "cmake"))
             {
                 var (unsets, cleared) = EnvironmentTakenAway(rest);
 
