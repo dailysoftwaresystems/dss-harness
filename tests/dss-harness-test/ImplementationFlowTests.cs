@@ -184,8 +184,8 @@ public sealed class ImplementationFlowTests
         {
             var ledger = new FoldLedger(store, fileSystem, TimeProvider.System);
 
-            own.Add(new FoldStepRunner(harness.ContextLoader, harness.Platform, store, harness.AgentService, ledger, harness.GraphSyncs));
-            own.Add(new DeleteAgentStepRunner(harness.ContextLoader, harness.Platform, store, harness.AgentService, ledger, harness.GraphSyncs));
+            own.Add(new FoldStepRunner(harness.ContextLoader, harness.Platform, store, harness.AgentService, ledger, harness.GraphSyncs, harness.ItemChanges));
+            own.Add(new DeleteAgentStepRunner(harness.ContextLoader, harness.Platform, store, harness.AgentService, ledger, harness.GraphSyncs, harness.ItemChanges));
             own.Add(new ShardFormStepRunner(
                 harness.ContextLoader,
                 harness.Platform,
