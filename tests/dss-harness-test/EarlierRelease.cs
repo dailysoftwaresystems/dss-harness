@@ -149,6 +149,34 @@ internal static class EarlierRelease
     }
 
     /// <summary>
+    /// Rewrites the steps of the run's <c>flow.json</c> as an earlier release wrote them: saying neither whose work item
+    /// an item carries on, nor whose place a visit took, nor which instance it visits again, nor which attempt of its
+    /// source a raise answered. Everything else stays as this build wrote it.
+    /// </summary>
+    /// <param name="run">The run, whose steps this build recorded.</param>
+    /// <returns>How many members it took out, for a test to hold that the record held any.</returns>
+    public static int Steps(OrchestratorLayout run)
+    {
+        var flow = JsonNode.Parse(File.ReadAllText(run.FlowFile))!.AsObject();
+        var taken = 0;
+
+        foreach (var step in flow["steps"]!.AsArray().OfType<JsonObject>())
+        {
+            foreach (var member in new[] { "carriesOn", "inPlaceOf", "againOf", "raisedByAttempt" })
+            {
+                if (step.Remove(member))
+                {
+                    taken++;
+                }
+            }
+        }
+
+        File.WriteAllText(run.FlowFile, flow.ToJsonString(JsonStateFile.Options) + "\n");
+
+        return taken;
+    }
+
+    /// <summary>
     /// Every step in <paramref name="frozen"/>, at any depth: each item of a <c>steps</c> list - the flow's, a group's, a
     /// recovery's, a use's recovery's.
     /// </summary>
