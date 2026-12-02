@@ -129,7 +129,11 @@ internal sealed partial class MSBuildWitness
                 {
                     var told = Read(Path.Combine(_directory, run.Record));
 
-                    return (run.Record, Said: told, Profiles: LaunchFilesOf(told).Distinct(paths).Order(paths).ToList());
+                    // A launch profile is not even looked for where every list started into the record refuses it: what is
+                    // named from another machine is then asked nothing.
+                    var profiles = RunReadsProfiles(run.Lists) ? LaunchFilesOf(told).Distinct(paths).Order(paths).ToList() : [];
+
+                    return (run.Record, Said: told, Profiles: (IReadOnlyList<string>)profiles);
                 }),
             ];
         }
@@ -174,15 +178,23 @@ internal sealed partial class MSBuildWitness
     }
 
     /// <summary>
+    /// Whether a run of the leg's tests reads a launch profile: one of its processes does where any list started into its
+    /// record does not refuse it (<see cref="NoLaunchProfile"/>, before any <c>--</c>).
+    /// </summary>
+    /// <param name="lists">Every argument list a process was started with into the record.</param>
+    private static bool RunReadsProfiles(IReadOnlyList<IReadOnlyList<string>> lists)
+        => lists.Any(list => !list.TakeWhile(argument => argument != "--").Contains(NoLaunchProfile, StringComparer.Ordinal));
+
+    /// <summary>
     /// Why what <paramref name="tested"/> says of one run of the leg's tests proves nothing of <paramref name="made"/>: it
     /// ran something the build did not make, started a program that is not the test project's own, was given a launch
-    /// profile's arguments by a command line that does not refuse them, or a property that can leave tests out which the
-    /// leg's args do not give - unless <paramref name="shard"/> says the command line is a shard's, which gives the harness's
-    /// own selection of its tests. <see langword="null"/> where none of these.
+    /// profile's arguments, or a property that can leave tests out which the leg's args do not give - unless
+    /// <paramref name="shard"/> says the command line is a shard's, which gives the harness's own selection of its tests.
+    /// <see langword="null"/> where none of these.
     /// </summary>
     /// <param name="lists">Every argument list a process was started with into the record.</param>
     /// <param name="tested">What the record says each project ran as <c>dotnet test</c> was about to run it.</param>
-    /// <param name="profiles">The files that hold launch profiles of the projects <paramref name="tested"/> says were started.</param>
+    /// <param name="profiles">The files that hold launch profiles of the projects <paramref name="tested"/> says were started, looked for only where the run reads them (<see cref="RunReadsProfiles"/>).</param>
     /// <param name="shard">Whether the record is a shard's.</param>
     /// <param name="made">What the build says it made.</param>
     /// <param name="paths">How paths compare where the build directory is.</param>
@@ -206,7 +218,7 @@ internal sealed partial class MSBuildWitness
                 + "build made: RunCommand says so, which a project, an option, a variable or a response file set";
         }
 
-        if (profiles.Count > 0 && lists.Any(list => !list.TakeWhile(argument => argument != "--").Contains(NoLaunchProfile, StringComparer.Ordinal)))
+        if (profiles.Count > 0)
         {
             return $"dotnet test gives its tests the arguments and variables of the first launch profile in {Names.All(profiles)}, "
                 + $"which can leave tests out: give it {NoLaunchProfile}";
