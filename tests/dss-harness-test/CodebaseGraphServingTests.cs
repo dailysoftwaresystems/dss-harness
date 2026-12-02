@@ -171,10 +171,12 @@ public sealed partial class CodebaseGraphServingTests
                 ("vue", "Change what a line of the cart shows", 757.6),
                 ("angular", "Show a cart's lines with a button that adds one and its total", 210.1),
                 ("angular", "Change what a line of the cart shows", 644.1),
-                // The two of Razor and Blazor moved with the view a type over its lines: served as `type partial class Receipt`
-                // where the base served `section Receipt`, 11 bytes more a view - one in the first task's pack, two in the second's.
-                // The second serves 184 bytes less beyond that: the same two bodies, and a pack of 21 nodes, every needed
-                // declaration among them; what the base's pack held more, no log says.
+                // Razor and Blazor views are served as the type over their lines. The first task's pack: `type partial class
+                // _Total` where the base served `section _Total`, 11 bytes more. The second's pack served, at the base, both
+                // lines of each of its two views - `type partial class Receipt` and `section Receipt`, `type partial class _Total`
+                // and `section _Total` - the same lines under one handle, 23 nodes for 21; the type is served alone now, the
+                // section's counts on its line: 191 bytes of the two section lines less 27 of ` | 0 caller(s), 1 callee(s)` on
+                // the _Total type's - 164 less, 2,751 against 2,587, the two bodies the same (a probe of the base and the head).
                 ("razor-blazor", "Add a Line from a Blazor cart's button", 189.5),
                 ("razor-blazor", "Render a cart's receipt total", 229.4),
                 ("config", "Read the payment timeout and the retries from the configuration", 129.1),
