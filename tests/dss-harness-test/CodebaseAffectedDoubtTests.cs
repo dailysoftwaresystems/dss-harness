@@ -8,12 +8,12 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class CodebaseAffectedDoubtTests
 {
-    private const string Cart = "src/Shop/Cart.cs";
-    private const string Shop = "msbuild:src/Shop/Shop.csproj";
+    internal const string Cart = "src/Shop/Cart.cs";
+    internal const string Shop = "msbuild:src/Shop/Shop.csproj";
     private const string Sdk = "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>\n";
 
     /// <summary>A test project built on the shop's, and one that is not: what a doubt of the shop adds is the first's alone.</summary>
-    private static readonly (string Path, string Text)[] Projects =
+    internal static readonly (string Path, string Text)[] Projects =
     [
         ("src/Shop/Shop.csproj", Sdk),
         ("tests/Shop/Shop.Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><ProjectReference Include=\"../../src/Shop/Shop.csproj\" /></ItemGroup></Project>\n"),

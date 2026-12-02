@@ -206,6 +206,8 @@ public sealed class CommandAnalysisTests
     {
         Assert.Equal([["A=1", "git", "push"]], Commands("env A=1 git push"));
         Assert.Equal([["A=1", "git", "push"]], Commands("env -u B A=1 git push"));
+        Assert.Equal([["A=1", "git", "push"]], Commands("cmake -E env --unset=B A=1 -- git push"));
+        Assert.Equal([["git", "push"]], Commands("cmake -E time git push"));
         Assert.Equal([["git", "push"]], Commands("nohup git push"));
         Assert.Equal([["git", "push"]], Commands("time -p git push"));
         Assert.Equal([["git", "push"]], Commands("timeout 5 git push"));

@@ -227,8 +227,12 @@ public sealed record UnitAdmission(string Unit, RoomNeed? Room = null, bool Sett
     /// its leg's line says nothing of one it took without a wait.
     /// </summary>
     /// <param name="unit">The program's name among its leg's units.</param>
-    public static UnitAdmission HeavyProgram(string unit)
-        => new(unit) { Class = DispatchClassName.Process, SaysAdmittedAtOnce = false, AsksTheDispatcher = true };
+    /// <param name="waits">
+    /// Whether it waits for a slot: false for one whose run lowers its machine's load - a set-up's down line - which takes
+    /// one free at once or runs without (<see cref="Execution.HeavyCommands.FreeSlotAsync"/>).
+    /// </param>
+    public static UnitAdmission HeavyProgram(string unit, bool waits = true)
+        => new(unit) { Class = DispatchClassName.Process, SaysAdmittedAtOnce = false, AsksTheDispatcher = true, Waits = waits };
 }
 
 /// <summary>What one leg is asked to do once its tree is ready.</summary>
@@ -1355,7 +1359,7 @@ public sealed class LegRunService(
         // on, which holds one of its process slots for it until the program ends: asked of it, as the leg's shards are.
         if (process && unit.AsksTheDispatcher && request.Here is { Kind: HostKind.Wsl } && _origin.Dispatched is { AsksForSlots: true })
         {
-            return await LentAsync(unit.Unit, cancellationToken).ConfigureAwait(false);
+            return await LentAsync(unit, cancellationToken).ConfigureAwait(false);
         }
 
         // Under the slot this process already runs under, as its turn says (LegRunRequest.Shares).
@@ -1451,7 +1455,7 @@ public sealed class LegRunService(
                 cancellationToken)
             {
                 ForShards = shards,
-                Programs = here ? (unit, token) => HoldForProgramAsync(context, leg, request, runId, ledger, unit, token) : null,
+                Programs = here ? (program, token) => HoldForProgramAsync(context, leg, request, runId, ledger, program, token) : null,
             }
             : null;
     }
@@ -1513,10 +1517,11 @@ public sealed class LegRunService(
     }
 
     /// <summary>
-    /// Holds one of this machine's process slots for the heavy program <paramref name="unit"/> of <paramref name="leg"/>, which
-    /// runs in a WSL distribution of this machine whose process there asks for nothing of its own: waited for as a heavy
-    /// program of a leg here is (<see cref="UnitAdmission.HeavyProgram"/>), and held until that process says the program
-    /// has ended, or the dispatch ends with it (<see cref="DispatchedShards"/>).
+    /// Holds one of this machine's process slots for the heavy program <paramref name="program"/> of <paramref name="leg"/>,
+    /// which runs in a WSL distribution of this machine whose process there asks for nothing of its own: asked as a heavy
+    /// program of a leg here is (<see cref="UnitAdmission.HeavyProgram"/>) - waited for, or taken free at once or not at
+    /// all, as its process asked - and held until that process says the program has ended, or the dispatch ends with it
+    /// (<see cref="DispatchedShards"/>).
     /// </summary>
     private async Task<ShardsHeld> HoldForProgramAsync(
         HarnessContext context,
@@ -1524,14 +1529,14 @@ public sealed class LegRunService(
         LegRunRequest request,
         RunId runId,
         LegLedger ledger,
-        string unit,
+        UnitAdmission program,
         CancellationToken cancellationToken)
     {
         var held = new ShardsHeld(1);
 
         try
         {
-            _ = held.Took(await AskAsync(context, leg, request, runId, ledger, $"{leg.Name}/{unit}", UnitAdmission.HeavyProgram(unit), leg.AdmittedBy, cancellationToken).ConfigureAwait(false));
+            _ = held.Took(await AskAsync(context, leg, request, runId, ledger, $"{leg.Name}/{program.Unit}", program, leg.AdmittedBy, cancellationToken).ConfigureAwait(false));
             return held;
         }
         catch
@@ -1543,14 +1548,15 @@ public sealed class LegRunService(
 
     /// <summary>
     /// Asks the machine that dispatched this leg here, the one its WSL distribution runs on, for one of its process slots for
-    /// the heavy program <paramref name="unit"/> (<see cref="ShardsNote"/>): what it answered, held until disposed - which
-    /// tells it so - or why it gave none, as it said it.
+    /// the heavy program <paramref name="program"/> (<see cref="ShardsNote"/>) - waited for there, or taken free at once or
+    /// not at all where the program does not wait (<see cref="UnitAdmission.Waits"/>): what it answered, held until disposed
+    /// - which tells it so - or why it gave none, as it said it.
     /// </summary>
-    private async Task<Admission> LentAsync(string unit, CancellationToken cancellationToken)
+    private async Task<Admission> LentAsync(UnitAdmission program, CancellationToken cancellationToken)
     {
         var asks = _asks ?? throw new InvalidOperationException("A heavy program another machine lets start was given nothing to ask it with.");
         var asked = Stopwatch.GetTimestamp();
-        var grant = await ShardsNote.AskAsync(asks, 1, unit, cancellationToken).ConfigureAwait(false);
+        var grant = await ShardsNote.AskAsync(asks, 1, program.Unit, atOnce: !program.Waits, cancellationToken).ConfigureAwait(false);
         var waited = Stopwatch.GetElapsedTime(asked).TotalSeconds;
 
         if (grant.Refusal is { } refusal)

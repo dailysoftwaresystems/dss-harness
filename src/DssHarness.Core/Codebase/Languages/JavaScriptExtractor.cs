@@ -14,7 +14,7 @@ public sealed class JavaScriptExtractor : ICodeGraphExtractor
     public string Language => "javascript";
 
     /// <inheritdoc/>
-    public int Version => 5;
+    public int Version => 6;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".js", ".mjs", ".cjs", ".jsx");

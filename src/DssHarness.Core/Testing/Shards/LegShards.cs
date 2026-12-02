@@ -21,10 +21,15 @@ namespace DssHarness.Core.Testing.Shards;
 /// The leg's whole command, run once they had each passed, for them to be held to what it ran
 /// (<see cref="ShardSplit.Proves"/>); <see langword="null"/> where that was not asked, or one of them did not pass.
 /// </param>
-public sealed record LegShards(int Asked, int? Shard, int Units, IReadOnlyList<LegShard> Ran, string Listing, string? OneAtATime = null, LegWhole? Whole = null)
+/// <param name="Chosen">
+/// How many of the <paramref name="Units"/> a work item's changes chose, which alone were dealt
+/// (<see cref="Affected.AffectedTests.Units"/>); <see langword="null"/> where every unit was.
+/// </param>
+public sealed record LegShards(int Asked, int? Shard, int Units, IReadOnlyList<LegShard> Ran, string Listing, string? OneAtATime = null, LegWhole? Whole = null, int? Chosen = null)
 {
     /// <summary>
-    /// The split as the leg's line says it: how many shards of how many units, that fewer ran than were asked for, why
+    /// The split as the leg's line says it: how many shards of how many units - of how many a work item's changes chose,
+    /// where they chose - that fewer ran than were asked for, why
     /// they ran one at a time where they did, and that they ran what the whole command does where that was shown; of one
     /// shard run alone, what its units were dealt from, which each machine that runs another of them says as well.
     /// </summary>
@@ -32,14 +37,15 @@ public sealed record LegShards(int Asked, int? Shard, int Units, IReadOnlyList<L
     {
         if (Shard is { } only)
         {
-            return $"shard {Number(only)} of {Number(Asked)}, {ReportText.Counted(Ran.Sum(shard => shard.Units), "unit")} of its {Number(Units)} (listing {Listing})";
+            return $"shard {Number(only)} of {Number(Asked)}, {ReportText.Counted(Ran.Sum(shard => shard.Units), "unit")} of its {(Chosen is { } chosen ? $"{Number(chosen)} chosen of {Number(Units)}" : Number(Units))} (listing {Listing})";
         }
 
         var ran = ReportText.Counted(Ran.Count, "shard");
+        var units = Chosen is { } some ? $"{ReportText.Counted(some, "unit")} chosen of {Number(Units)}" : ReportText.Counted(Units, "unit");
 
         return (Ran.Count < Asked
-                ? $"{ran} of the {Number(Asked)} asked for: its {ReportText.Counted(Units, "unit")} can be dealt to no more"
-                : $"{ran} of {ReportText.Counted(Units, "unit")}")
+                ? $"{ran} of the {Number(Asked)} asked for: its {units} can be dealt to no more"
+                : $"{ran} of {units}")
             + (OneAtATime is null ? string.Empty : $", one at a time: {OneAtATime}")
             + (Whole is { Holds: true } whole ? $", shown to run the {ReportText.Counted(whole.Tests, "test")} the whole command does" : string.Empty);
     }
@@ -50,6 +56,7 @@ public sealed record LegShards(int Asked, int? Shard, int Units, IReadOnlyList<L
             && Asked == other.Asked
             && Shard == other.Shard
             && Units == other.Units
+            && Chosen == other.Chosen
             && string.Equals(Listing, other.Listing, StringComparison.Ordinal)
             && string.Equals(OneAtATime, other.OneAtATime, StringComparison.Ordinal)
             && Equals(Whole, other.Whole)

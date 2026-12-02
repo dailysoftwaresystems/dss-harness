@@ -1,0 +1,36 @@
+{
+  "units": [
+    { "unit": "shop/adds", "file": "units.cpp", "line": 70 },
+    { "unit": "shop/cart/holds", "file": "units.cpp", "line": 75 },
+    { "unit": "shop/cart/sells", "file": "units.cpp", "line": 77 },
+    { "unit": "shop/cart/decorated", "file": "units.cpp", "line": 79 },
+    { "unit": "sizes<int>", "file": "units.cpp", "line": 84 },
+    { "unit": "sizes<char>", "file": "units.cpp", "line": 84 },
+    { "unit": "fills<int>", "file": "units.cpp", "line": 90 },
+    { "unit": "fills<char>", "file": "units.cpp", "line": 90 },
+    { "unit": "prices/_0", "file": "units.cpp", "line": 92 },
+    { "unit": "prices/_1", "file": "units.cpp", "line": 92 },
+    { "unit": "prices/_2", "file": "units.cpp", "line": 92 },
+    { "unit": "pairs/_0", "file": "units.cpp", "line": 94 },
+    { "unit": "pairs/_1", "file": "units.cpp", "line": 94 },
+    { "unit": "totals/_0", "file": "units.cpp", "line": 96 },
+    { "unit": "totals/_1", "file": "units.cpp", "line": 96 },
+    { "unit": "named/_0", "file": "units.cpp", "line": 98 },
+    { "unit": "named/_1", "file": "units.cpp", "line": 98 },
+    { "unit": "expected", "file": "units.cpp", "line": 101 },
+    { "unit": "fails", "file": "units.cpp", "line": 103 },
+    { "unit": "outside_every_suite", "file": "units.cpp", "line": 105 },
+    { "unit": "outer/inner/deep", "file": "units.cpp", "line": 111 },
+    { "unit": "registered", "file": "units.cpp", "line": 122 },
+    { "unit": "adds two", "file": "units.cpp", "line": 123 },
+    {
+      "unit": "Shop__sell", "file": "units.cpp", "line": 124,
+      "unheld": "Boost.Test names a test of a class's method by the class and the method, which no text of the source gives, and the graph names it by none"
+    },
+    { "unit": "with_value_0", "file": "units.cpp", "line": 125 },
+    { "unit": "with_value_1", "file": "units.cpp", "line": 125 },
+    { "unit": "grows<int>", "file": "units.cpp", "line": 126 },
+    { "unit": "grows<long>", "file": "units.cpp", "line": 126 },
+    { "unit": "a_ b _ c _ d _ e _ f _ g_ h", "file": "units.cpp", "line": 127 }
+  ]
+}

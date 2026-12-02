@@ -97,6 +97,9 @@ public sealed class BoostTestShards : ITestShardStrategy
     public string Runner => "Boost.Test";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Boost];
+
+    /// <inheritdoc/>
     public int? NoTests => 200;
 
     /// <inheritdoc/>
@@ -106,6 +109,10 @@ public sealed class BoostTestShards : ITestShardStrategy
 
         return OwnProgram.Takes(tests, IsOwn);
     }
+
+    /// <inheritdoc/>
+    /// <remarks>None: Boost.Test's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
+    public bool Reads(string program) => false;
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)

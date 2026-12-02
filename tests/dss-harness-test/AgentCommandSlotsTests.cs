@@ -193,6 +193,35 @@ public sealed class AgentCommandSlotsTests : IDisposable
     }
 
     /// <summary>
+    /// The slot is the phase runner's to give back from the moment it is taken: a wait the run's stream cannot be told of as
+    /// the program is about to start - a stream that cannot be written, a run stopped while its stream is full - starts
+    /// nothing, and keeps no slot.
+    /// </summary>
+    [Theory]
+    [InlineData("unwritten")]
+    [InlineData("stopped")]
+    public async Task TheSlot_IsGivenBack_WhereTheWaitCannotBeSaid(string how)
+    {
+        var processes = new Recording(this);
+        var runtime = Open(processes, Admission(release: true), events: new RefusingNotices(how == "stopped"));
+
+        if (how == "stopped")
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => RunAsync(runtime, "dotnet", ["build"]));
+        }
+        else
+        {
+            var ran = await RunAsync(runtime, "dotnet", ["build"]);
+
+            Assert.Equal((false, $"{AgentTools.RunCommand} failed: the run's stream could not be written"), (ran.Ok, ran.Text));
+        }
+
+        Assert.Equal(1, _waits);
+        Assert.Empty(processes.Seen);
+        Assert.Empty(AdmissionKit.Read(Processes));
+    }
+
+    /// <summary>
     /// A command given no slot in the time its machine allows is not run, its answer saying why as a not-admitted leg's line
     /// does, and nothing of it started; the slot it waited for is still the other command's.
     /// </summary>
@@ -255,7 +284,7 @@ public sealed class AgentCommandSlotsTests : IDisposable
             }
         }, under: under);
 
-    private AgentToolRuntime Open(Recording processes, LegAdmission admission, AdmissionRule? rule = null)
+    private AgentToolRuntime Open(Recording processes, LegAdmission admission, AdmissionRule? rule = null, IAgentEventSink? events = null)
     {
         var ground = PolicyGrounds.Of(_worktree, [_worktree], [_worktree], [], [], []);
         var fetch = new HarnessFetch(new RunningToolDouble("1.2.3"), WebNamesDouble.AllPublic, new WebEndpoint(_ => WebEndpoint.Page("page", "text/plain")));
@@ -263,7 +292,7 @@ public sealed class AgentCommandSlotsTests : IDisposable
         {
             CommandSlots = new CommandSlots(admission, (_, _) => Task.FromResult((rule ?? AdmissionKit.Rule(), (string?)"/src/mine")), _harness.FileSystem),
         };
-        var runtime = host.Open(AgentRuns.Of(_step, _worktree, ground: ground), _events);
+        var runtime = host.Open(AgentRuns.Of(_step, _worktree, ground: ground), events ?? _events);
 
         _opened.Add(fetch);
         _opened.Add(runtime);
@@ -276,6 +305,28 @@ public sealed class AgentCommandSlotsTests : IDisposable
 
     private static AgentToolCallRequest Request(string program, string[] arguments)
         => new("call_1", AgentTools.RunCommand, new JsonObject { ["program"] = program, ["args"] = JsonSerializer.SerializeToNode(arguments) }.ToJsonString());
+
+    /// <summary>
+    /// A run's stream that takes every event but a notice, on which it throws: as a stream that cannot be written does, or -
+    /// where <paramref name="stopped"/> - as a run stopped while its stream is full does.
+    /// </summary>
+    private sealed class RefusingNotices(bool stopped) : IAgentEventSink
+    {
+        public ValueTask EmitAsync(AgentEvent @event)
+        {
+            if (@event is not Notice)
+            {
+                return ValueTask.CompletedTask;
+            }
+
+            if (stopped)
+            {
+                throw new OperationCanceledException("the run was stopped while its stream was full");
+            }
+
+            throw new IOException("the run's stream could not be written");
+        }
+    }
 
     /// <summary>
     /// A process runner that starts nothing: each command is seen as it would start - who holds the machine's process slots

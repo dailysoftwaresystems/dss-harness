@@ -74,6 +74,9 @@ public sealed class CypressShards : ITestShardStrategy
     public string Runner => "Cypress";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Cypress];
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -81,6 +84,10 @@ public sealed class CypressShards : ITestShardStrategy
         // Known by how it is started, whatever its command: one that is not `run` is refused by Problem, naming why.
         return StartOf(tests, tests.Command) is not null;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>Cypress's own program, Node.js and the package managers that start it (<see cref="RunnerStart.ReadsNode"/>).</remarks>
+    public bool Reads(string program) => RunnerStart.ReadsNode(program, Program);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -158,12 +165,7 @@ public sealed class CypressShards : ITestShardStrategy
     public IEnumerable<string> ListedAs(ReportedTest test) => SourceFiles.ListedAs(test);
 
     /// <inheritdoc/>
-    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
-    {
-        ArgumentNullException.ThrowIfNull(test);
-
-        return Holding(listing, test.Path);
-    }
+    public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 
     /// <summary>The units that hold a test the graph places in the file at <paramref name="path"/>: the unit of that file.</summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
@@ -173,7 +175,7 @@ public sealed class CypressShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(path);
 
-        return listing.Units.Where(unit => SourceFiles.Holds(unit.Source, path));
+        return ListingIndex.OfFile(listing, path);
     }
 
     /// <summary>How <paramref name="command"/> starts Cypress, read in <paramref name="tree"/>; null where it does not.</summary>

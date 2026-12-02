@@ -115,6 +115,9 @@ public sealed class PytestShards : ITestShardStrategy
     public string Runner => "pytest";
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Pytest, Codebase.CodeTestFrameworks.Unittest];
+
+    /// <inheritdoc/>
     public int? NoTests => 5;
 
     /// <inheritdoc/>
@@ -124,6 +127,10 @@ public sealed class PytestShards : ITestShardStrategy
 
         return StartOf(tests.Command) is not null;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>pytest's own program, and Python, which starts it as a module (<see cref="PythonStart.Reads"/>).</remarks>
+    public bool Reads(string program) => string.Equals(program, Program, StringComparison.OrdinalIgnoreCase) || PythonStart.Reads(program);
 
     /// <inheritdoc/>
     public string? Problem(SplitTests tests)
@@ -240,7 +247,7 @@ public sealed class PytestShards : ITestShardStrategy
 
         IReadOnlyList<string> files = test.Files.Count > 0 ? test.Files : [test.Path];
 
-        return files.SelectMany(file => Holding(listing, file, test.Types, test.Name)).Distinct();
+        return files.SelectMany(file => Holding(listing, file, test.Types, test.Name)).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
     }
 
     /// <summary>
@@ -267,8 +274,7 @@ public sealed class PytestShards : ITestShardStrategy
 
         var expected = string.Join(Separator, [.. types, name]);
 
-        return listing.Units.Where(unit => SourceFiles.Holds(unit.Source, path)
-            && unit.Name[(unit.Name.IndexOf(Separator, StringComparison.Ordinal) + Separator.Length)..] is { } rest
+        return ListingIndex.OfFile(listing, path).Where(unit => unit.Name[(unit.Name.IndexOf(Separator, StringComparison.Ordinal) + Separator.Length)..] is { } rest
             && (rest == expected || (rest.Length > expected.Length && rest.StartsWith(expected, StringComparison.Ordinal) && rest[expected.Length] == '[')));
     }
 
