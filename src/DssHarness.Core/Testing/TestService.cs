@@ -421,6 +421,21 @@ public sealed class TestService(
         if (sharded is null)
         {
             command = DotnetTest.Started(command, invocation, _fileSystem, working, request.TreeRoot, applications, HarnessExit.CommandFailed);
+
+            // A report each application would write over the one before it: refused where the results are read from it, said
+            // on the leg's line where nothing of the harness reads it.
+            if (DotnetTest.OneReportFile(
+                    command,
+                    invocation,
+                    _fileSystem,
+                    working,
+                    request.TreeRoot,
+                    applications,
+                    file => DeclaredFiles.Names(invocation.Results ?? [], paths, paths.ResultsDirectory!, file, "test.results"),
+                    HarnessExit.CommandFailed) is { } overwritten)
+            {
+                _output.Warn(CommandName, $"{request.Leg}: {overwritten}");
+            }
         }
 
         // One phase of the tests, started as every other is, with what has MSBuild say what dotnet test runs - into a record of

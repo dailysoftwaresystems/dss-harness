@@ -1845,6 +1845,71 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// A report the leg's tests name one file for, in the results directory every test application its build made is given
+    /// - xUnit v3's or the TRX extension's on Microsoft.Testing.Platform, a logger's LogFileName on VSTest, wherever it is
+    /// asked - which each application writes over the one before it: refused before any test runs where the run's results
+    /// are read from that file, naming the option, for they would say one application's tests alone; and said on the leg's
+    /// line where nothing of the harness reads it. Nothing is said where one application runs, or where they are given no
+    /// results directory to share, as each then writes beside its own.
+    /// </summary>
+    /// <param name="platform">Whether global.json puts dotnet test on Microsoft.Testing.Platform.</param>
+    /// <param name="args">What the invocation's args give after what names the leg's build.</param>
+    /// <param name="results">What its results are read from; none where <see langword="null"/>.</param>
+    /// <param name="made">The test applications the leg's build made.</param>
+    /// <param name="said">How the option is named: refused where the results read the file, said on the leg's line where they do not; nothing where empty.</param>
+    [Theory]
+    [InlineData(true, new[] { "--results-directory", "{resultsDir}", "--", "--report-xunit-trx", "--report-xunit-trx-filename", "r.trx" }, "{resultsDir}/*.trx", new[] { "T.dll", "U.dll" }, "'--report-xunit-trx-filename'")]
+    [InlineData(true, new[] { "--results-directory", "{resultsDir}", "--", "--report-trx", "--report-trx-filename=r.trx" }, null, new[] { "T.dll", "U.dll" }, "'--report-trx-filename'")]
+    [InlineData(true, new[] { "--results-directory", "{resultsDir}", "@a.rsp" }, "{resultsDir}/r.html", new[] { "T.dll", "U.dll" }, "'--report-xunit-html-filename' in 'a.rsp'")]
+    [InlineData(false, new[] { "--logger", "trx;LogFileName=r.trx", "--results-directory", "{resultsDir}" }, "{resultsDir}/*.trx", new[] { "T.dll", "U.dll" }, "the LogFileName of '--logger'")]
+    [InlineData(false, new[] { "--logger", "trx;LogFileName=r.trx", "--results-directory", "{resultsDir}" }, "{resultsDir}/other.xml", new[] { "T.dll", "U.dll" }, "the LogFileName of '--logger'")]
+    [InlineData(false, new[] { "--logger", "trx;LogFileName=r.trx" }, "{resultsDir}/*.trx", new[] { "T.dll", "U.dll" }, "")]
+    [InlineData(true, new[] { "--results-directory", "{resultsDir}", "--", "--report-xunit-trx", "--report-xunit-trx-filename", "r.trx" }, "{resultsDir}/*.trx", new[] { "T.dll" }, "")]
+    public async Task AReportOfOneFileEachApplicationWritesOver_IsRefusedWhereTheResultsReadIt_AndSaidOnTheLegsLineElsewhere(
+        bool platform, string[] args, string? results, string[] made, string said)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        temp.WriteFile(Fixture, "fixture");
+        temp.WriteFile("global.json", platform ? """{ "test": { "runner": "Microsoft.Testing.Platform" } }""" : """{ "sdk": {} }""");
+        temp.WriteFile("a.rsp", "--\n--report-xunit-html\n--report-xunit-html-filename\nr.html\n");
+        _ = Says(temp, factory, made: made);
+
+        var runner = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
+        var file = args.Contains("@a.rsp") ? "r.html" : "r.trx";
+        var request = Request(
+            temp,
+            new TestInvocation { Runner = "dotnet", Args = ["test", "{buildProject}", "--no-build", "{buildArgs}", .. args], SuccessPattern = "tests passed" },
+            results: results is null ? null : [results]) with
+        {
+            Build = Built,
+        };
+
+        var refused = await Record.ExceptionAsync(() => Service(factory, runner).RunAsync(Config(), request, TestContext.Current.CancellationToken));
+        var read = said.Length > 0 && results is not null && results != "{resultsDir}/other.xml";
+        var written = $"2 test applications each write their report to '{file}', as {said} names it, over the one before it";
+
+        Assert.Equal(
+            read
+                ? ((int, string)?)(HarnessExit.CommandFailed, $"The leg's {written}, and its results are read from that file, which would say one application's tests alone. "
+                    + "No test was run. Leave the file's name out, and each writes one of its own.")
+                : null,
+            refused is HarnessException harness ? (harness.ExitCode, harness.Message) : ((int, string)?)null);
+        Assert.Equal(read, runner.Started is null);
+
+        // Said on the leg's line where it is not refused, and only there.
+        var noted = factory.StandardError.ToString();
+
+        Assert.Equal(said.Length > 0 && !read, noted.Contains("test applications each write their report to", StringComparison.Ordinal));
+
+        if (said.Length > 0 && !read)
+        {
+            Assert.Contains($"{Leg}: its {written}: one of them is left there. Leave the file's name out, and each writes one of its own.", noted, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
     /// Tests that pass and prove nothing of the leg's tree come out unwitnessed, saying each reason there is: what MSBuild
     /// said they ran is not what it said their build made, and what the build they ran on leaves unproved. Tests that fail
     /// fail, and say it beside their own reason; those that were stopped say only that. What an earlier run of them was

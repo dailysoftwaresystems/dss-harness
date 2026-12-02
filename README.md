@@ -446,7 +446,10 @@ or any option that begins `--report-xunit-`) - asked by the args, by a response 
 microsecond each application started in, in the one results directory they all write to,
 `dotnet test` is started to run them one at a time - `--max-parallel-test-modules 1`, in a run
 as in each of its shards - so two never write one file and lose a report; another value of that
-option is refused.
+option is refused. A report they are given one file's name for - an option that begins
+`--report-` and ends `-filename`, or a VSTest logger's `LogFileName` - each application writes
+over the one before it, where they share a results directory: refused before the tests run where
+the run's results are read from that file, and said on the leg's line where they are not.
 
 **A leg's tests run on the build that leg made.** Their settings point the runner there, and `init`
 writes it: ctest at its directory, `--test-dir {buildDir}`, without which it starts at the tree's root

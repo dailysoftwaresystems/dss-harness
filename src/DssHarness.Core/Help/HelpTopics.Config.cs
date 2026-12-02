@@ -566,7 +566,11 @@ public static partial class HelpTopics
             + "the user, the machine and the microsecond each application started in - never by the application - in the one "
             + "results directory they all write to, dotnet test there is started to run them one at a time - "
             + $"{DotnetTest.ParallelApplicationsOption} 1, last of its own arguments, in a run as in each of its shards - so two "
-            + "never write one file and lose a report; another value of that option, or none, is refused, naming it.");
+            + "never write one file and lose a report; another value of that option, or none, is refused, naming it. A report they "
+            + "are given one file's name for - an option that begins --report- and ends -filename, or a VSTest logger's "
+            + $"{DotnetTest.LoggerFileName} - each application writes over the one before it, where they share a results "
+            + "directory: refused before the tests run where the run's results are read from that file, and said on the leg's "
+            + "line where they are not.");
         builder.AppendLine();
         AppendWrapped(
             builder,

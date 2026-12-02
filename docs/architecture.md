@@ -12705,6 +12705,26 @@ tests start, a run of them whole as each shard - by the one reader of that file
 nothing could say what it asks. VSTest's `dotnet test` hands that option to MSBuild, which refuses it
 (MSB1001, measured with 10.0.115), and is never given it.
 
+A report the leg's tests name one file for - on Microsoft.Testing.Platform an option that begins
+`--report-` and ends `-filename`, xUnit v3's for each format and the TRX extension's, and on VSTest a
+logger's `LogFileName` - wherever it is asked (`DotnetTest.OneFileReports`, over what
+`DotnetTest.Asked` reads; in shards over what `DotnetTest.Given` reads of the args and their response
+files, a configuration file that names it being refused there for any number of applications), is
+written by each test application over the one before it where they
+share a results directory: VSTest's TRX logger writes over whatever is there, with a warning nothing
+reads (read of its `AcquireTrxFileNamePath` in the SDK's 10.0.115 and 11.0.100). In
+shards, whose every report the harness reads, it is refused over several assemblies, naming the
+option (`DotnetOptions.RefuseOneReportOf`); in a run whole it is refused before the tests start where
+the run's `results` are read from that file, which would then say one application's tests alone, and
+said on the leg's line where they are not (`DotnetTest.OneReportFile`, over the test applications the
+witness says the build made, and `DeclaredFiles.Names`, which tells what `results` would read the
+way `DeclaredFiles.Find` finds it). Nothing is said where one application runs, or where no
+`--results-directory` is given them to share. Given no name, VSTest's TRX logger loses nothing: it
+names its file by the user, the machine and the second, and makes it new, taking the next name -
+`[1]` after it, and so on - where another process made that one first, as `LogFilePrefix` takes the
+next second (`ReserveTrxFilePath`, read of 10.0.115 and 11.0.100); so the projects of one run that
+end in one second each keep their own, and no run on VSTest is held to one project at a time.
+
 Where a digest goes (`LegStepRunner.Output`, `Execution\LedgerReport.cs`, `Orchestration\Flow\FlowChecks.cs`): every
 red entry of a leg step's output carries one, in `digest`, said for a model - the first error whole with its stack
 rendered to the frames inside the tree (the crossing frame on each side, a line for each run left out, which module

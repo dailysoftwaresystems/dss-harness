@@ -70,18 +70,22 @@ internal static class DotnetOptions
     /// <param name="spellings">Every spelling of it.</param>
     public static IReadOnlyList<string> Without(IReadOnlyList<string> arguments, params IReadOnlyList<string> spellings) => Read(arguments, spellings).Others;
 
-    /// <summary>Refuses a TRX of one name where several assemblies would each write theirs over the one before it.</summary>
-    /// <param name="name">What the command names the file, where it does.</param>
+    /// <summary>
+    /// Refuses a TRX of one name where several assemblies would each write theirs over the one before it, naming the option
+    /// that names it.
+    /// </summary>
+    /// <param name="named">The file the command names, where it does, with the option that names it as a message says it (<see cref="DotnetTest.OneFileReports"/>).</param>
     /// <param name="assemblies">How many assemblies there are.</param>
     /// <exception cref="HarnessException">Several would write to the one file.</exception>
-    public static void RefuseOneReportOf(string? name, int assemblies)
+    public static void RefuseOneReportOf((string Name, string Said)? named, int assemblies)
     {
-        if (name is not null && assemblies > 1)
+        if (named is { } one && assemblies > 1)
         {
             throw new HarnessException(
                 HarnessExit.CommandFailed,
-                $"The leg's tests are in {assemblies} assemblies, and its args have each write its TRX to '{name}', over the one before it, "
-                + "so nothing would say which tests a shard ran. No test was run. Leave the file's name out, and each writes one of its own.");
+                $"The leg's tests are in {assemblies} assemblies, and its args have each write its TRX to '{one.Name}', as {one.Said} names it, "
+                + "over the one before it, so nothing would say which tests a shard ran. No test was run. Leave the file's name out, and each "
+                + "writes one of its own.");
         }
     }
 

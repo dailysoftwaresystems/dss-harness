@@ -44,7 +44,7 @@ public sealed class VstestShards : ITestShardStrategy
     private const string Trx = "trx";
     private const string Named = "FullyQualifiedName=";
 
-    private static readonly string[] Loggers = ["--logger", "-l"];
+    private static readonly string[] Loggers = [.. DotnetTest.Loggers];
 
     /// <summary>What a TRX logger is given that says where its report goes: under the results directory, unless it says otherwise.</summary>
     private static readonly string[] ReportNames = ["LogFileName", "LogFilePrefix"];
@@ -99,7 +99,12 @@ public sealed class VstestShards : ITestShardStrategy
         var (own, after) = DotnetOptions.Parts(tests.Command.Arguments);
         var (assemblies, shown) = await AssembliesAsync(tests, cancellationToken).ConfigureAwait(false);
 
-        DotnetOptions.RefuseOneReportOf(ReportNamed(own, ReportNames[0]), assemblies.Count);
+        // Wherever its name is asked: by the arguments, or a response file they name, as dotnet reads one.
+        IReadOnlyList<string> asked = [.. DotnetTest.Given(own, tests.Files, tests.Start).Select(word => word.Text)];
+
+        DotnetOptions.RefuseOneReportOf(
+            ReportNamed(asked, ReportNames[0]) is { } named ? (named, $"the {DotnetTest.LoggerFileName} of '{Loggers[0]}'") : null,
+            assemblies.Count);
 
         if (DotnetOptions.Values(own, Filter).Count == 0 && assemblies.FirstOrDefault(assembly => assembly.Filter is not null) is { } filtered)
         {
@@ -313,9 +318,7 @@ public sealed class VstestShards : ITestShardStrategy
 
     /// <summary>What the TRX logger that writes - the last, where there are several - is given as <paramref name="name"/>, where it is.</summary>
     private static string? ReportNamed(IReadOnlyList<string> own, string name)
-        => DotnetOptions.Values(own, Loggers).LastOrDefault(IsTrx)?.Split(';')
-            .Select(part => part.Split('=', 2))
-            .FirstOrDefault(part => part is [var key, _] && string.Equals(key.Trim(), name, StringComparison.OrdinalIgnoreCase))?[1];
+        => DotnetOptions.Values(own, Loggers).LastOrDefault(IsTrx) is { } logger ? DotnetTest.LoggerParameter(logger, name) : null;
 
     /// <summary>
     /// <paramref name="name"/> as a filter's value that is read as itself: what VSTest reads specially after a <c>\</c>, and

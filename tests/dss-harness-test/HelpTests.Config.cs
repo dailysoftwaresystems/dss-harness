@@ -192,6 +192,40 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The config topic, the README and the architecture each say that a report given one file's name - an option that ends
+    /// -filename, a VSTest logger's LogFileName - is written over by each application: refused where the results read it,
+    /// said on the leg's line where they do not; and the architecture says why VSTest's TRX logger, given no name, loses none.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysAReportOfOneFileIsWrittenOverByEachApplication()
+    {
+        const string Rule = "A report they are given one file's name for - an option that begins --report- and ends -filename, or a "
+            + "VSTest logger's LogFileName - each application writes over the one before it, where they share a results directory: "
+            + "refused before the tests run where the run's results are read from that file, and said on the leg's line where they "
+            + "are not.";
+
+        Assert.Contains(Rule, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(
+            Rule.Replace("--report- and ends -filename", "`--report-` and ends `-filename`", StringComparison.Ordinal)
+                .Replace(DotnetTest.LoggerFileName, $"`{DotnetTest.LoggerFileName}`", StringComparison.Ordinal),
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"refused over several assemblies, naming the option (`{nameof(DotnetOptions)}.{nameof(DotnetOptions.RefuseOneReportOf)}`); "
+                + "in a run whole it is refused before the tests start where the run's `results` are read from that file, which would "
+                + "then say one application's tests alone, and said on the leg's line where they are not "
+                + $"(`{nameof(DotnetTest)}.{nameof(DotnetTest.OneReportFile)}`, over the test applications the witness says the build "
+                + $"made, and `{nameof(DeclaredFiles)}.{nameof(DeclaredFiles.Names)}`",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Given no name, VSTest's TRX logger loses nothing: it names its file by the user, the machine and the second, and makes "
+                + "it new, taking the next name - `[1]` after it, and so on - where another process made that one first",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The config topic says what a failed test invocation keeps as evidence - the paths under the build directory, the
     /// cap with its real default read from the code, kept-on-failure beside the leg's log, a pass keeping nothing, a
     /// later step reading nothing from it, a path naming nothing said rather than refused, and a host's copy crossing
