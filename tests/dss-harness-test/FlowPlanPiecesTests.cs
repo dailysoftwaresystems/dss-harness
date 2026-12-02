@@ -3601,7 +3601,8 @@ public sealed class FlowPlanPiecesTests
 
     /// <summary>
     /// A place drawn as it runs, its carrier held back from starting - a step before it in the item takes the one room for
-    /// reasoning - and the run stopped by that step's failure before the carrier started, is drawn again as one by the session
+    /// reasoning, the two items' agents open beside each other as ever - and the run stopped by that step's failure before
+    /// the carrier started, is drawn again as one by the session
     /// that takes the run up: the carrier and the alternative skipped beside it, each under the same id, the visit it was
     /// drawn as - never the carrier at its first visit beside a second visit of the skipped one, as if the place had been
     /// drawn twice. The carrier runs once.
@@ -3613,7 +3614,7 @@ public sealed class FlowPlanPiecesTests
         var definition = Parse(FlowWithPlace(
             "          - name: busy\n            type: reason\n            dependsOn: [make]\n            when: piece.kind == 'changed'\n"
             + "            onFailure: stop\n            prompt: busy.md\n            outputs: out.json\n"
-            + PlaceSteps)) with { MaxReasoningAgents = 1 };
+            + PlaceSteps)) with { MaxReasoningAgents = 1, MaxOpenAgents = 2 };
         var (harness, layout, records) = Records("r1", temp.Path, definition);
         var busied = 0;
         var runner = DoingTheOneItemAgain()
