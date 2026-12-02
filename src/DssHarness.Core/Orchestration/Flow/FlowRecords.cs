@@ -278,10 +278,11 @@ public sealed record FlowEvent(
 /// again as a new visit, whose own first record says it (<see cref="RaisedByAttempt"/>).
 /// </param>
 /// <param name="Retried">
-/// A group's visit that failed and was run again as a retry the schedule opens - answered <c>retry</c>, or its failure's
-/// stop run again at a resume: written with the write that settles its failure, so a session that takes the run up while
-/// the visit is still its scope's newest draws its new visit, which the schedule had not drawn yet. Null for every other
-/// record.
+/// A visit that failed whose next visit the schedule draws in its place: a group's, run again as a retry the schedule
+/// opens - answered <c>retry</c>, or its failure's stop run again at a resume - and an always step's whose failure ended
+/// the run, which the session that takes the run up settles for its always phase to decide anew. Written with the write
+/// that settles its failure, so a session that takes the run up while the visit is still its scope's newest draws its new
+/// visit, which the schedule had not drawn yet. Null for every other record.
 /// </param>
 /// <param name="CarriesOn">
 /// An item's own record: the instance whose work item it carries on, or its own id, where its work item is its own.
@@ -430,7 +431,7 @@ public sealed record FlowStepRecord(
             : Thread?.Problem() is { } thread ? $"what it puts right: {thread}"
             : Reruns is not null && (!Group || RaisedBy is null) ? "it holds what a visit of the recovery sent the run back to, and only a visit's own record does"
             : Reruns?.FirstOrDefault(rerun => !FlowInstanceId.IsWellFormed(rerun)) is { } rerun ? $"it sent the run back to '{rerun}', which is not an instance id"
-            : Retried is not null && !Group ? "it says a retry the schedule opens, and only a group's own record does"
+            : Retried is not null && State != nameof(FlowInstanceState.Failed) ? "it says a next visit the schedule draws in its place, and only a visit that failed does"
             : Measure?.Problem() is { } measure ? $"its measure: {measure}"
             : null;
 }
@@ -1779,7 +1780,7 @@ public sealed record FlowStartsStanding(DateTimeOffset At, FlowPauseRequest? Pau
 /// <param name="Thread">A visit of the recovery's: what it puts right, as it was decided when the visit was made (<see cref="FlowStepRecord.Thread"/>); null for every other.</param>
 /// <param name="RaisedByAttempt">A handler's or a recovery's visit: the attempt of its source whose ending raised it (<see cref="FlowStepRecord.RaisedByAttempt"/>); null for every other.</param>
 /// <param name="Reruns">A visit of the recovery that ended done: what it sent the run back to, each decided once (<see cref="FlowStepRecord.Reruns"/>); null for every other.</param>
-/// <param name="Retried">A group's visit that failed: its retry the schedule opens (<see cref="FlowStepRecord.Retried"/>); null for every other.</param>
+/// <param name="Retried">A visit that failed whose next visit the schedule draws in its place - a group's retry, an always step's next session (<see cref="FlowStepRecord.Retried"/>); null for every other.</param>
 /// <param name="CarriesOn">An item's own: the instance whose work item it carries on, where that is settled (<see cref="FlowStepRecord.CarriesOn"/>); null otherwise.</param>
 /// <param name="InPlaceOf">A group's visit after its first: the visit whose place it took, or itself (<see cref="FlowStepRecord.InPlaceOf"/>); null otherwise.</param>
 public sealed record FlowSnapshotStep(

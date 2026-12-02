@@ -5388,14 +5388,19 @@ carrier's record back under the add step's name holds the place drawn and runs n
 (`FlowCoordinator.Create`), and a place a stop left is drawn again whole by the session that takes the run up, its
 carrier held under the add step's name and waiting on what the add step waits on (`FlowCoordinator.RedrawWhatTheStopLeft`),
 the steps the same drawing made beside a carrier the stop caught before it started taken back with it, under the same ids.
-An instance's kind is that of the last piece it was given (`FlowCoordinator.Give`, which a resume reads back from the
-update's entry): an item that waits given a piece of another kind - one an `added` piece names is `added` - has a
-place drawn for its old kind, none of it started, left - each step never started skipped, saying its item's kind now -
-and drawn again for the new kind, a new visit of it whole; one a stop left NotRun is drawn again NotRun the same way,
-so what the session that takes the run up draws again is always a drawing of the item's own kind
-(`FlowCoordinator.LeaveAPlaceDrawnForAnotherKind`, asked by the schedule and by the session's start before the stop's
-redraw; the carrier drawn under the add step's name holds its own declaration's name too, so the alternative the old
-drawing held under that name is no member of the place, read back as it was left).
+An instance's kind is that of the last piece it was given (`FlowCoordinator.CarryPiece`, which the placing of a piece
+and a resume reading the instance's record back both set it through, the resume from the update's entry): an item that
+waits given a piece of another kind - one an `added` piece names is `added` - has a place drawn for its old kind, none
+of it started, left - each step of it not yet ended skipped, saying its item's kind now, and one ended - NotRun as a stop
+left it, failed at its draw - standing as it ended - and drawn again for the new kind, a new visit of it whole; one a
+stop left NotRun is drawn again NotRun the same way, so what the session that takes the run up draws again is always a
+drawing of the item's own kind (`FlowCoordinator.LeaveAPlaceDrawnForAnotherKind`, asked by the schedule and by the
+session's start before the stop's redraw, over what one drawing of the place is, `WorkItemSteps.DrawingIn`; the carrier
+drawn under the add step's name holds its own declaration's name too, so the alternative the old drawing held under that
+name is no member of the place, read back as it was left). The item's step is the one its scope holds under the add
+step's name (`WorkItemSteps.ItemsStep`), whichever alternative that is: a place an older build drew for the item's old
+kind and ran stands as that build drew it, and its step there that failed is the item's still, run again as the item's
+and never skipped as not the item's with nothing else carrying the item.
 The carrier is drawn as any step the schedule frees (`FlowCoordinator.DrawToRun`: a group opened, a create-agent step that
 finds its place's agent live done with it), and wherever the run looks a step up by name it is found by the name its
 scope holds it under (`FlowInstance.HeldAs`): its ending raises, owes and leaves the add step's handlers
@@ -5944,14 +5949,20 @@ ended the run (its record's `failure` is `endedRun`) save one an answer `fail` e
 keeps the run stopped - its `when` read again first, as a retry reads it, so no attempt runs past a `when`
 nobody read: false skips it, unreadable fails it again, and a step of a work-item place that is not the item's - an
 older build failed every alternative of a place whose `when` it could not read - is skipped before any `when` is read
-(`FlowCoordinator.AdmitByItsWhen`); an always step admitted so is that session's decision of it, never drawn again
-beside it by the session's always phase, so each always step is decided once a session and no visit of it stands to
-be admitted again by the next; a work-item place drawn while its item was of another kind, none of it started, is
-drawn again for its kind first (`FlowCoordinator.LeaveAPlaceDrawnForAnotherKind`); what that stop left
-NotRun (`notRunCause` `RunEnded`, or `DependencyFailed` where the failure no longer blocks it) is drawn again
-under the same id - a step of a work-item place with every step the same drawing of its place made, itself and
-whatever its scope holds under the place's names, so the place is drawn again as one, never half of it as a new
-visit (`FlowCoordinator.DrawnWith`), the redraw going round again only where it took a step back - and a group stands
+(`FlowCoordinator.AdmitByItsWhen`), the item's own - the one its scope holds under the add step's name - admitted
+whichever alternative it is. An always step's failure is not run again there: its `when` is read in the always phase
+and nowhere else, never over the run as it stood before the session's work - one that reads a step whose failure
+stopped the run would fail again before that step ran again, and stop every session that takes the run up - so its
+failure is settled, its visit standing as it ended, and the session's always phase draws it anew as a new visit and
+reads its `when` there, as it draws every always step once a session; the write that settles it says `retried`, so a
+session cut off before that phase leaves the new visit owed to the next. A work-item place drawn while its item was of
+another kind, none of it started, is drawn again for its kind before any failure is run again, so a step of that
+drawing that failed is no step of the item's when it is admitted (`FlowCoordinator.LeaveAPlaceDrawnForAnotherKind`);
+what a stop left NotRun (`notRunCause` `RunEnded`, or `DependencyFailed` where the failure no longer blocks it) is
+drawn again under the same id - a step of a work-item place with every step of its place's drawing its scope holds,
+itself among them, so the place is drawn again as one, never half of it as a new visit (`FlowCoordinator.DrawnWith`),
+each round taking back every step it considers - save in an instance a plan update is bringing to rest, which draws
+nothing again, so what the stop left there stays as it is (`FlowCoordinator.ScopeDraws`) - and a group stands
 open over such a member, never ended done over it. What the run owed is made before anything runs: a
 failure recorded `owed` - one that ended while a pause recorded what it left running, or before what
 decides it was written - an ending whose handlers its record holds `owed`, issues a step's record
