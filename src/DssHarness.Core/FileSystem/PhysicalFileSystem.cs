@@ -204,11 +204,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     public bool IsHidden(string path) => false;
 
-    public string? SymbolicLinkTarget(string path)
-        => new FileInfo(path).LinkTarget is not { } target ? null
-            : !OperatingSystem.IsWindows() ? target
-            : WindowsJunctions.KindOf(path) == JunctionKind.None ? target.Replace('\\', '/')
-            : null;
+    public string? SymbolicLinkTarget(string path) => LinkPaths.StoredTargetOf(path);
 
     public long DirectorySize(string path)
     {
