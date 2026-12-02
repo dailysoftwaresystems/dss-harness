@@ -38,6 +38,18 @@ public static class CliRunner
         return new(StringComparer.Ordinal) { [UserState.Variable] = directory };
     }
 
+    /// <summary>The variable that names npm's cache - and with it where npm writes the log of each of its runs.</summary>
+    public const string NpmCacheVariable = "npm_config_cache";
+
+    /// <summary>
+    /// The cache of npm's every CLI a test starts is given (<see cref="Request"/>), of this test process's own: below
+    /// <see cref="TestHost.UserStateDirectory"/>, removed as the process ends. A CLI that finds the Claude Code a run's advisor,
+    /// a step or a side-task starts asks npm where its global packages are (<c>npm root -g</c>) - a run started of a workflow
+    /// that names the advisor init writes does, on a model of its first tier - and npm writes a log of each run into its
+    /// cache, which is otherwise the machine user's own.
+    /// </summary>
+    public static string NpmCache => Path.Combine(TestHost.UserStateDirectory, "npm-cache");
+
     /// <summary>The CLI assembly the tests run: the build a host's DssHarness is compared with.</summary>
     public static string CliAssemblyPath => CliAssembly.Value;
 
@@ -55,7 +67,8 @@ public static class CliRunner
     /// <param name="environment">
     /// Variables to set for the CLI, or to remove where the value is null, over the environment it inherits - the tool's
     /// per-user state of this process's own among it (<see cref="TestHost.UserStateDirectory"/>), which a test that names
-    /// a directory of its own replaces (<see cref="OwnUserState"/>).
+    /// a directory of its own replaces (<see cref="OwnUserState"/>), and npm's cache (<see cref="NpmCache"/>), which one
+    /// that names its own replaces.
     /// </param>
     public static async Task<ProcessResult> RunAsync(
         string[] arguments,
@@ -66,21 +79,7 @@ public static class CliRunner
     {
         var runner = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
 
-        var result = await runner.RunAsync(
-            new ProcessRequest
-            {
-                FileName = TestHost.DotnetExecutable,
-                Arguments = ["exec", CliAssembly.Value, .. arguments],
-                WorkingDirectory = workingDirectory,
-                StandardInput = standardInput,
-                Environment = environment ?? new Dictionary<string, string?>(StringComparer.Ordinal),
-
-                // Held open as the machine that reaches a host holds it: the end of a host's input is how the
-                // host learns that machine has gone, so input closed at once would cancel the request.
-                HoldStandardInputOpen = standardInput is not null,
-                Timeout = Budget,
-            },
-            cancellationToken);
+        var result = await runner.RunAsync(Request(arguments, workingDirectory, standardInput, environment), cancellationToken);
 
         // A hang reported as "exit code -1 was not 0" would send the reader after the
         // wrong failure.
@@ -89,6 +88,43 @@ public static class CliRunner
             $"'{ToolPackage.Command} {string.Join(' ', arguments)}' did not finish within {Budget}.");
 
         return result;
+    }
+
+    /// <summary>
+    /// How <see cref="RunAsync"/> starts the CLI: this suite's dotnet running the assembly, given npm's cache of this
+    /// process's own (<see cref="NpmCache"/>) in the CLI's own environment - never this process's, whose variables every
+    /// other program a test starts inherits - under the variables <paramref name="environment"/> sets or removes.
+    /// </summary>
+    /// <param name="arguments">The command line after <c>DssHarness</c>.</param>
+    /// <param name="workingDirectory">The directory the CLI starts in, or the test's own.</param>
+    /// <param name="standardInput">Text the CLI reads on standard input.</param>
+    /// <param name="environment">Variables to set for the CLI, or to remove where the value is null.</param>
+    internal static ProcessRequest Request(
+        string[] arguments,
+        string? workingDirectory = null,
+        string? standardInput = null,
+        IReadOnlyDictionary<string, string?>? environment = null)
+    {
+        var given = new Dictionary<string, string?>(StringComparer.Ordinal) { [NpmCacheVariable] = NpmCache };
+
+        foreach (var (name, value) in environment ?? new Dictionary<string, string?>(StringComparer.Ordinal))
+        {
+            given[name] = value;
+        }
+
+        return new ProcessRequest
+        {
+            FileName = TestHost.DotnetExecutable,
+            Arguments = ["exec", CliAssembly.Value, .. arguments],
+            WorkingDirectory = workingDirectory,
+            StandardInput = standardInput,
+            Environment = given,
+
+            // Held open as the machine that reaches a host holds it: the end of a host's input is how the
+            // host learns that machine has gone, so input closed at once would cancel the request.
+            HoldStandardInputOpen = standardInput is not null,
+            Timeout = Budget,
+        };
     }
 
     /// <summary>

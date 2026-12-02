@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Processes;
@@ -205,6 +206,71 @@ public sealed partial class ShardsEndToEndTests
 
         static string Listing((JsonElement Leg, IReadOnlyList<string> Reported, int? Count, string Said) tested)
             => tested.Leg.GetProperty("shards").GetProperty("listing").GetString()!;
+    }
+
+    /// <summary>
+    /// Two projects whose TestingPlatformCommandLineArguments ask their test applications for xUnit v3's own report, which
+    /// nothing reads before their tests start, and the leg's results read from the TRX files of the run's results directory:
+    /// dotnet test, not told to run them one at a time, is refused by MSBuild as a project's tests are about to start, naming
+    /// the project and the property, and no test runs - never a run whose one report was written over by the other's. The
+    /// leg fails, and says MSBuild refused what asked, naming it: the .NET SDK 11.0.100's dotnet test prints MSBuild's error,
+    /// and 10.0.115's only that a project's ComputeRunArguments failed (measured).
+    /// </summary>
+    [Fact]
+    public async Task ProjectsOwnArgumentsAskingForXunitsReport_SideBySide_AreRefusedByMSBuild_BeforeAnyTestRuns()
+    {
+        using var temp = new TempDirectory();
+
+        // A real build, ordered by the times of the files it writes: on a clock that steps, it proves nothing.
+        using var clock = new ClockWatch();
+        var token = TestContext.Current.CancellationToken;
+
+        await DotnetRepositoryAsync(
+            temp,
+            testingPlatform: true,
+            extension: false,
+            (seeded, _) => new TestInvocation
+            {
+                Runner = seeded.Runner,
+                Args = seeded.Args,
+                WorkingDirectory = seeded.WorkingDirectory,
+                FilterArg = seeded.FilterArg,
+                Env = seeded.Env,
+                SuccessPattern = seeded.SuccessPattern,
+                CountPattern = seeded.CountPattern,
+                Results = ["{resultsDir}/*.trx"],
+            },
+            projectsOwn: "    <TestingPlatformCommandLineArguments>--report-xunit-trx</TestingPlatformCommandLineArguments>\n");
+
+        try
+        {
+            await BuildAsync(temp);
+
+            var tested = await CliRunner.RunAsync(["test", "--no-build", "--json", "-C", temp.Path], token);
+
+            Assert.True(tested.ExitCode == HarnessExit.CommandFailed, tested.StandardError + tested.StandardOutput);
+
+            using var document = JsonDocument.Parse(tested.StandardOutput);
+            var run = Path.Combine(document.RootElement.GetProperty("runDirectory").GetString()!, "debug");
+            var leg = document.RootElement.GetProperty("legs")[0];
+            var detail = leg.GetProperty("detail").GetString()!;
+            var log = await File.ReadAllTextAsync(Path.Combine(run, "test.log"), token);
+            var results = Path.Combine(run, "results", "test");
+
+            Assert.Equal("failed", leg.GetProperty("verdict").GetString());
+            Assert.True(
+                Regex.IsMatch(log, "dssharness: (First|Second) asks its test application for xUnit v3's own report in its TestingPlatformCommandLineArguments, ")
+                    || log.Contains("Running the ComputeRunArguments target to discover run commands failed for this project", StringComparison.Ordinal),
+                log);
+            Assert.Matches(
+                "the TestingPlatformCommandLineArguments of '[^']*(First|Second)[.]csproj'.* the test applications for xUnit v3's own report, .*; MSBuild refused it before any test started",
+                detail);
+            Assert.Empty(Directory.Exists(results) ? Directory.EnumerateFiles(results, "*.trx", SearchOption.AllDirectories) : Enumerable.Empty<string>());
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -710,11 +776,13 @@ public sealed partial class ShardsEndToEndTests
     /// </param>
     /// <param name="extension">Whether the projects reference the platform's own TRX extension.</param>
     /// <param name="tests">The leg's invocation, of the one init seeds and of the program that runs <c>dotnet</c>.</param>
+    /// <param name="projectsOwn">What each project sets besides, as lines of its property group.</param>
     private static async Task DotnetRepositoryAsync(
         TempDirectory temp,
         bool testingPlatform,
         bool extension,
-        Func<TestInvocation, string, TestInvocation> tests)
+        Func<TestInvocation, string, TestInvocation> tests,
+        string projectsOwn = "")
     {
         var harness = new HarnessFactory();
         var token = TestContext.Current.CancellationToken;
@@ -771,7 +839,7 @@ public sealed partial class ShardsEndToEndTests
                   <PropertyGroup>
                     <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
                     <NuGetAudit>false</NuGetAudit>
-                {executable}  </PropertyGroup>
+                {executable}{projectsOwn}  </PropertyGroup>
                   <ItemGroup>
                 {references}  </ItemGroup>
                 </Project>

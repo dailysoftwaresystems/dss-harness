@@ -143,7 +143,9 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             $"Where they write xUnit v3's own report (--report-xunit-trx, or any option that begins {DotnetTest.XunitReports}) - asked "
-                + "by the args, by a response file they name after @, read by its lines as dotnet and each application read it, or by "
+                + "by the args, by a response file they name after @, read by its lines as dotnet and each application read it, by a "
+                + $"variable they start with, which the platform reads as its configuration ({TestingPlatformConfiguration.OptionsSection}__ "
+                + "and the option's name, in any case), or by "
                 + $"an application's configuration file, the one {TestingPlatformConfiguration.Option} names or else the one beside each "
                 + "application the leg's build made - which "
                 + "xUnit v3 names by the user, the machine and the microsecond each application started in - never by the "
@@ -158,7 +160,9 @@ public sealed partial class HelpTests
             Prose.Words(HelpText.Of("shards").StandardOutput),
             StringComparison.Ordinal);
         Assert.Contains(
-            "- asked by the args, by a response file they name (`@file`), or by an application's configuration file (the one "
+            "- asked by the args, by a response file they name (`@file`), by a variable they start with, which the platform reads "
+                + $"as its configuration (`{TestingPlatformConfiguration.OptionsSection}__` and the option's name), or by an application's "
+                + "configuration file (the one "
                 + $"`{TestingPlatformConfiguration.Option}` names, or else its `<application>.testconfig.json`) - which xUnit v3 names "
                 + "by the user, the machine and the microsecond each application started in, in the one results directory they all "
                 + $"write to, `dotnet test` is started to run them one at a time - `{option} 1`, in a run as in each of its shards - so "
@@ -180,7 +184,14 @@ public sealed partial class HelpTests
                 + "reads one (the SDK's `Parser.TokenPerLine`, read of 10.0.115) and each application does - by the one reader of them, "
                 + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.ResponseFileLines)}`, which the witness "
                 + "reads a response file a project gives its application by too - from where the command starts, one that is not there "
-                + "giving nothing, as `dotnet` refuses it before any test runs; and each option the configuration file of a test "
+                + "giving nothing, as `dotnet` refuses it before any test runs; what a property they give MSBuild hands the "
+                + $"applications, word by word (`{nameof(DotnetTest)}.{nameof(DotnetTest.Handed)}`, below); each option a variable the "
+                + "applications start with turns on - of the leg's environment, its host's and its invocation's, as the witness judges "
+                + "them, and over it each one the arguments give with `-e` - as the platform reads every variable it is started with as "
+                + "its configuration, by its name in any case, each `__` a `:`, after its command line and before its file (2.5.1's "
+                + "`EnvironmentVariablesConfigurationProvider`, read), by the one reader of that reading, "
+                + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.OptionOf)}`, which the witness reads a "
+                + "variable a project gives its application by too; and each option the configuration file of a test "
                 + $"application turns on, by its name in any case - the one `{TestingPlatformConfiguration.Option}` names, which is read "
                 + "before the build, or else the one beside each test application the leg's build made, as MSBuild said them as each "
                 + $"project's build ended (`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.TestApplications)}`), which is read as the "
@@ -599,6 +610,44 @@ public sealed partial class HelpTests
                 + "pattern matched in time linear in what it reads, so one holding a backreference, a lookaround or an atomic group is "
                 + "refused, naming it",
             config,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config topic, the README and the architecture each say that a project asking for xUnit v3's own report in what
+    /// MSBuild hands its application, which nothing reads before the tests start, is refused by MSBuild as its tests start
+    /// where the run's results are read and said where not, and that what the args give before the build is read first.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysMSBuildRefusesAProjectAskingForXunitsReport_WhereItsApplicationsRunSideBySide()
+    {
+        Assert.Contains(
+            "Where a project asks for xUnit v3's own report in what MSBuild hands its application - TestingPlatformCommandLineArguments, "
+                + "StartArguments or RunArguments, a file one of those names, or a variable the project gives it - which nothing reads "
+                + "before the tests start, and its applications run side by side, MSBuild refuses that project as its tests are about "
+                + "to start where the run's results are read, so no test runs, and the leg fails naming it and the property - what a "
+                + "file or a variable asks, which MSBuild does not read, leaves the tests unwitnessed - and it is said on the leg's line "
+                + "where they are not. "
+                + "What the args give before the build - one of those properties after -p:, or a variable after -e - is read with them, "
+                + "and has the applications run one at a time first.",
+            Prose.Words(HelpText.Of("config").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Where a project asks for xUnit v3's own report in what MSBuild hands its application - `TestingPlatformCommandLineArguments`, "
+                + "`StartArguments` or `RunArguments`, a file one of those names, or a variable the project gives it - which nothing "
+                + "reads before the tests start, and its applications run side by side, MSBuild refuses that project as its tests are "
+                + "about to start where the run's results are read, so no test runs, and the leg fails naming it and the property",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"and the targets file is told the verdict, never what it is made of, as a variable of that process alone (`{nameof(MSBuildWitness)}."
+                + $"{nameof(MSBuildWitness.RefusesReports)}`, given by `{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.Saying)}`).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"by the rule's own reading, first: one of those properties after any spelling of `-p` or `--property`, word by word (`{nameof(DotnetTest)}."
+                + $"{nameof(DotnetTest.Handed)}`)",
+            Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
 }

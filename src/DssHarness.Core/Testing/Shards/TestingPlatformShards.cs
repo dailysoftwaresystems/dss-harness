@@ -104,7 +104,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
             throw Unlisted("dotnet test --list-tests named no test application, so nothing says the leg's build is there");
         }
 
-        return await TestApplications.ListAsync(tests, applications, Applications(tests.Command.Arguments), cancellationToken).ConfigureAwait(false);
+        return await TestApplications.ListAsync(tests, applications, Applications(tests), cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -140,12 +140,24 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
     /// <summary>
     /// What of <c>dotnet test</c>'s arguments the applications are given: everything after <c>--</c>, and before it each
-    /// option it does not keep for itself, with what follows up to the next. An option neither owns is one an application
-    /// then refuses by name, so none is passed over in silence.
+    /// option it does not keep for itself, with what follows up to the next - a response file there read as <c>dotnet</c>
+    /// reads one, its lines in its place. An option neither owns is one an application then refuses by name, so none is
+    /// passed over in silence.
     /// </summary>
-    private static IReadOnlyList<string> Applications(IReadOnlyList<string> arguments)
+    private static IReadOnlyList<string> Applications(SplitTests tests)
     {
-        var (own, after) = DotnetOptions.Parts(arguments);
+        var arguments = tests.Command.Arguments;
+        var ends = arguments.TakeWhile(argument => argument != DotnetOptions.Ends).Count();
+
+        // dotnet reads a response file before its '--' as its own command line, by the one reader of one (DotnetTest.Given):
+        // what the file holds stands in its place, a '--' among its lines ending dotnet's own there, and all after that
+        // handed on - the command's own '--' among it; one after the command's '--' is each application's own to read.
+        var read = DotnetTest.Given([.. arguments.Take(ends)], tests.Files, tests.Start);
+        var kept = read.TakeWhile(word => word.Own).Count();
+        IReadOnlyList<string> own = [.. read.Take(kept).Select(word => word.Text)];
+        IReadOnlyList<string> after = kept == read.Count
+            ? [.. arguments.Skip(ends + 1)]
+            : [.. read.Skip(kept + 1).Select(word => word.Text), .. arguments.Skip(ends)];
         var given = new List<string>();
         var theirs = false;
 

@@ -491,6 +491,23 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
+    /// A response file before <c>--</c> is read as dotnet reads one, its lines in its place: each application is listed with
+    /// what of them dotnet does not keep for itself, before what follows the command's <c>--</c>.
+    /// </summary>
+    [Fact]
+    public async Task A_response_file_before_the_end_of_dotnets_own_gives_the_applications_what_dotnet_hands_on()
+    {
+        File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), "# dotnet's own and theirs\n-v\nq\n--filter-trait\na=b\n");
+
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
+        var tests = PlatformTests(answers, ["--no-build", "@a.rsp", "--", "--filter-not-class", "X"]);
+
+        await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["--filter-trait", "a=b", "--filter-not-class", "X", "--list-tests", "json"], answers.Asked[1].Arguments.Skip(1));
+    }
+
+    /// <summary>
     /// No listing is given the options that have a run write its report, whose extension refuses to be asked beside one, nor
     /// the values of those: on <c>dotnet test</c>'s side of its <c>--</c>, and on the applications'. The shards are.
     /// </summary>
