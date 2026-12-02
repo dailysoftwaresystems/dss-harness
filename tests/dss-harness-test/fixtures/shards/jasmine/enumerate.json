@@ -1,0 +1,118 @@
+[
+   {
+      "description": "cart",
+      "type": "suite",
+      "children": [
+         {
+            "description": "adds",
+            "type": "spec"
+         },
+         {
+            "description": "removes",
+            "type": "spec"
+         },
+         {
+            "description": "when empty",
+            "type": "suite",
+            "children": [
+               {
+                  "description": "counts nothing",
+                  "type": "spec"
+               },
+               {
+                  "description": "deeply",
+                  "type": "suite",
+                  "children": [
+                     {
+                        "description": "counts nothing",
+                        "type": "spec"
+                     }
+                  ]
+               }
+            ]
+         },
+         {
+            "description": "waits",
+            "type": "spec"
+         },
+         {
+            "description": "fails",
+            "type": "spec"
+         },
+         {
+            "description": "is pending by name",
+            "type": "spec"
+         }
+      ]
+   },
+   {
+      "description": "pending",
+      "type": "suite",
+      "children": [
+         {
+            "description": "is pending by xit",
+            "type": "spec"
+         },
+         {
+            "description": "a pending group",
+            "type": "suite",
+            "children": [
+               {
+                  "description": "never runs",
+                  "type": "spec"
+               }
+            ]
+         }
+      ]
+   },
+   {
+      "description": "special (chars) [here] + * ? ^ $ | \\ /",
+      "type": "suite",
+      "children": [
+         {
+            "description": "a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m",
+            "type": "spec"
+         },
+         {
+            "description": "adds",
+            "type": "spec"
+         },
+         {
+            "description": "adds more",
+            "type": "spec"
+         },
+         {
+            "description": "caf├® Ô£ô",
+            "type": "spec"
+         }
+      ]
+   },
+   {
+      "description": "rows",
+      "type": "suite",
+      "children": [
+         {
+            "description": "holds a|b",
+            "type": "spec"
+         },
+         {
+            "description": "holds c & d",
+            "type": "spec"
+         }
+      ]
+   },
+   {
+      "description": "order",
+      "type": "suite",
+      "children": [
+         {
+            "description": "adds",
+            "type": "spec"
+         },
+         {
+            "description": "multiplies",
+            "type": "spec"
+         }
+      ]
+   }
+]

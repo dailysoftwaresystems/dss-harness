@@ -1,0 +1,168 @@
+using DssHarness.Core.Results;
+using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Affected;
+using DssHarness.Core.Testing.Shards;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// How unittest's tests are listed, given, held and reported, as Python 3.14.3 measured them (<c>fixtures/shards/unittest</c>):
+/// the listing is unittest's own loader through its <c>main</c>, and the run goes through the same <c>main</c> with a result
+/// class of the harness's (<see cref="ShardReporterTests"/>).
+/// </summary>
+public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<UnittestShards>
+{
+    private const string Ids = "tests.test_cart.Nested.test_deep\ntests.sub.test_deep.Deep.test_deep\n";
+
+    private readonly TempDirectory _temp = new();
+
+    private readonly UnittestShards _strategy = new();
+
+    /// <inheritdoc/>
+    public void Dispose() => _temp.Dispose();
+
+    /// <summary>unittest is known by Python given <c>-m unittest</c> after Python's own options; by nothing else, and <c>py</c> is no Python's name here.</summary>
+    [Theory]
+    [InlineData("python|-m|unittest", true)]
+    [InlineData("python3|-B|-m|unittest|tests", true)]
+    [InlineData("python|-W|ignore|-m|unittest|-k|deep", true)]
+    [InlineData("py|-m|unittest", false)]
+    [InlineData("python|-m|pytest", false)]
+    [InlineData("python|script.py", false)]
+    [InlineData("python", false)]
+    public void It_is_known_by_python_given_its_module(string command, bool matches)
+        => Assert.Equal(matches, _strategy.Matches(Tests(command)));
+
+    /// <summary>
+    /// A listing is unittest's own <c>main</c>, asked through <c>python -c</c> with a runner that lists and runs nothing, given the
+    /// command's own arguments unchanged; each dotted id is a unit.
+    /// </summary>
+    [Fact]
+    public async Task Each_test_unittest_loads_is_a_unit_by_its_id()
+    {
+        var asked = new List<TestCommand>();
+        var listing = await _strategy.ListAsync(Tests("python|-B|-m|unittest|-k|deep|tests.test_cart", Saying(asked, 0, Ids)), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["tests.test_cart.Nested.test_deep", "tests.sub.test_deep.Deep.test_deep"], listing.Units.Select(unit => unit.Name));
+        Assert.All(listing.Units, unit => Assert.Equal(unit.Name, unit.Given));
+        var command = asked.Single();
+
+        Assert.Equal("python", command.Program);
+        Assert.Equal(["-B", "-c", UnittestShards.Lister, "-k", "deep", "tests.test_cart"], command.Arguments);
+    }
+
+    /// <summary>A listing that finds no test ends 5 and lists no unit; any other ending is refused, and no test is read as none.</summary>
+    [Fact]
+    public async Task A_listing_of_nothing_lists_nothing_and_any_other_ending_is_refused()
+    {
+        var none = await _strategy.ListAsync(Tests("python|-m|unittest|-k|nothing|tests.test_cart", Saying([], 5, string.Empty)), TestContext.Current.CancellationToken);
+
+        Assert.Empty(none.Units);
+        Assert.Equal(5, _strategy.NoTests);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => _strategy.ListAsync(Tests("python|-m|unittest|tests.test_cart.CartTest.matches_nothing", Saying([], 1, "matches_nothing (unittest.loader._FailedTest.matches_nothing) ... ERROR\n")), TestContext.Current.CancellationToken));
+
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal("unittest did not list the tests it would run: it exited 1: matches_nothing (unittest.loader._FailedTest.matches_nothing) ... ERROR. No test was run.", refused.Message);
+    }
+
+    /// <summary>
+    /// A shard runs through the same <c>main</c> with a result class of the harness's, given its units by their ids in place of the
+    /// command's own names, in the verbose form, and told by its environment where its one report goes.
+    /// </summary>
+    [Fact]
+    public void A_shards_tests_run_through_the_same_main_with_a_result_class_of_the_harness()
+    {
+        var tests = Tests("python|-B|-m|unittest|-k|deep|tests.test_cart");
+        var run = Assert.Single(_strategy.Give(tests, new TestListing([]), [Unit("tests.test_cart.Nested.test_deep")], Shards.Next(tests)));
+
+        Assert.Equal(Path.Combine(run.Results, UnittestShards.ReportName), run.Report);
+        Assert.Equal(run.Report, run.Command.Environment[ShardReporters.ReportVariable]);
+        Assert.Equal(
+            ["-B", "-c", ShardReporters.TextOf(ShardReporters.Unittest), "-k", "deep", "-v", "tests.test_cart.Nested.test_deep"],
+            run.Command.Arguments);
+    }
+
+    /// <summary>
+    /// What has unittest stop at its first failure or handle its tests' interrupts is refused before anything is built; its own
+    /// <c>-k</c>, its discovery options, its buffer and <c>--locals</c> stay, for the listing is made with them.
+    /// </summary>
+    [Theory]
+    [InlineData("python|-m|unittest|-f", "its args give '-f', with which it stops at its first failure, and a shard would report fewer than it was dealt")]
+    [InlineData("python|-m|unittest|--failfast", "its args give '--failfast', with which it stops at its first failure, and a shard would report fewer than it was dealt")]
+    [InlineData("python|-m|unittest|-c", "its args give '-c', with which it handles its tests' interrupts, and each shard is started as python -c")]
+    [InlineData("python|-m|unittest|--catch", "its args give '--catch', with which it handles its tests' interrupts, and each shard is started as python -c")]
+    [InlineData("python|-m|unittest|-h", "its args give '-h', with which it prints its help and runs no test")]
+    [InlineData("python|-m|unittest|-b|--locals|-k|deep|-s|tests|-t|.", null)]
+    public void What_unittest_would_do_otherwise_is_refused(string command, string? problem)
+        => Assert.Equal(problem, _strategy.Problem(Tests(command)));
+
+    /// <summary>A test was listed by its dotted id, whatever dots its id holds and the JUnit reader takes for a class's end.</summary>
+    [Fact]
+    public void A_test_was_listed_by_its_id()
+        => Assert.Equal(["tests.test_cart.Nested.test_deep"], _strategy.ListedAs(new ReportedTest("test_deep", "tests.test_cart.Nested", 0.001)));
+
+    /// <summary>
+    /// A graph test is held by the units whose id ends with its types and its name after a module that meets its file's path, from
+    /// the tree's root or from where the tests start; a function is no test of unittest's.
+    /// </summary>
+    [Fact]
+    public async Task A_graph_test_is_held_by_the_units_of_its_file_types_and_name()
+    {
+        var listing = await _strategy.ListAsync(Tests("python|-m|unittest", Saying([], 0, Ids)), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["tests.test_cart.Nested.test_deep"], Named(_strategy.Holding(listing, "tests/test_cart.py", ["Nested"], "test_deep")));
+        Assert.Equal(["tests.sub.test_deep.Deep.test_deep"], Named(_strategy.Holding(listing, "tests/sub/test_deep.py", ["Deep"], "test_deep")));
+        Assert.Equal(["tests.test_cart.Nested.test_deep"], Named(_strategy.Holding(listing, "pkg/tests/test_cart.py", ["Nested"], "test_deep")));
+        Assert.Empty(_strategy.Holding(listing, "src/shop/cart.py", ["Nested"], "test_deep"));
+        Assert.Empty(_strategy.Holding(listing, "tests/test_cart.py", [], "test_deep"));
+        Assert.Empty(_strategy.Holding(listing, "tests/test_cart.py", ["Nested"], null));
+    }
+
+    /// <summary>
+    /// A test a base class declares in one file is held by the unit of each class built on it, whose module is the file that
+    /// declares the type that runs it, which may be another; by no other.
+    /// </summary>
+    [Fact]
+    public async Task A_test_a_base_class_declares_is_held_by_the_units_of_the_classes_that_run_it()
+    {
+        var listing = await _strategy.ListAsync(Tests("python|-m|unittest", Saying([], 0, "tests.test_sub.Sub.test_shared\n")), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["tests.test_sub.Sub.test_shared"], Named(_strategy.Holding(listing, Graph("tests/base.py", ["Sub"], "test_shared", ["tests/test_sub.py"]))));
+        Assert.Empty(_strategy.Holding(listing, Graph("tests/base.py", ["Sub"], "test_shared", ["tests/base.py"])));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>unittest discovers the fixture's tests as its capture shows (<c>list-discover.txt</c>), wherever the project is.</remarks>
+    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+        => _strategy.ListAsync(Tests("python|-B|-m|unittest|discover|-s|tests|-t|.", Saying([], 0, ShardFixtures.Text("unittest", "list-discover.txt"))), cancellationToken);
+
+    /// <summary>A graph test of unittest's at <paramref name="path"/>, run by the last of <paramref name="types"/>, which <paramref name="files"/> declare.</summary>
+    private static AffectedTest Graph(string path, IReadOnlyList<string> types, string name, IReadOnlyList<string> files)
+        => new($"{path}:{name}", name, path, 1, 2, ["unittest"], null, name, null, false, false, null, types.LastOrDefault(), types, null, files);
+
+    private static TestUnit Unit(string id) => new(id, [new ListedTest(id, id)]) { Given = id };
+
+    private static IEnumerable<string> Named(IEnumerable<TestUnit> units) => units.Select(unit => unit.Name);
+
+    /// <summary>Says what unittest says of its listing: the given output, the given exit, and keeps every command.</summary>
+    private Answers Saying(List<TestCommand> asked, int exit, string output)
+        => new((command, _) =>
+        {
+            asked.Add(command);
+
+            return new ShardAnswer(exit, output, string.Empty);
+        });
+
+    private SplitTests Tests(string command, Answers? answers = null)
+    {
+        var words = command.Split('|');
+
+        return Shards.Tests(
+            _temp.Path,
+            words[0],
+            results => [.. words[1..].Select(word => word.Replace("{results}", results, StringComparison.Ordinal))],
+            answers ?? new Answers((_, _) => throw new InvalidOperationException("Nothing is asked.")));
+    }
+}

@@ -12039,8 +12039,8 @@ them in its report. It lists without dealing or running anything (`ListAsync`): 
 its whole command chooses, filters, exclusions and labels included. It turns any choice of what it listed into what the
 runner is given (`Give`), every unit of it however many there are: a file where the runner reads one, else as many runs
 as hold them (`GivenText`), never one unit cut off. A unit is the least that is ever chosen - a test for ctest,
-GoogleTest and Catch2, a class for the .NET runners and PHPUnit, what its list says for a form, a source file for the
-others - and says which tests it
+GoogleTest, Catch2, doctest, Boost.Test, mocha, jasmine, pytest and unittest, a class for the .NET runners and PHPUnit,
+what its list says for a form, a source file for the others - and says which tests it
 holds, by the name a report gives each, or, where its runner lists files alone, none: such a file is told by each test a
 report says is of it, or by the report's word that it was loaded (`ReportedTest.Loaded`). That word is no test: where it
 names no unit of the listing - as for a form whose list names tests and whose report is jest's - a shard is not held to
@@ -12051,10 +12051,12 @@ hold its shards to. Tests that two strategies would serve are refused, naming bo
 own is served by that alone, whatever its runner may be taken for (`TestShardStrategies.Serving`, below). What each
 runner was measured to do
 is said on its strategy, and what it printed is kept in `tests/dss-harness-test/fixtures/shards/<runner>/`. ctest, the
-.NET runners, vitest, Playwright, `dart test` and `flutter test` were measured. Every other runner's strategy is written from its
+.NET runners, vitest, Playwright, `dart test`, `flutter test`, doctest, Boost.Test, mocha, jasmine, `node --test`, Pest,
+pytest and unittest were measured, and what GoogleTest and Catch2 list and report. Every other runner's strategy is written from its
 documentation and source, and says so: the tests that
 read what those runners write are skipped, each saying what it waits for, until it is captured (`ShardCapturesTests`, of
-the projects in `ShardProjects`), for a capture is never made up. A row that restores or installs a project's packages
+the projects in `ShardProjects`), for a capture is never made up. Cypress alone is never measured, and its strategy says
+so in its first sentence. A row that restores or installs a project's packages
 (`ShardsEndToEndTests`) fetches nothing on a developer's machine: a package is taken from what the machine keeps, and a row
 that cannot skips, naming what it lacks. Only where the machine has declared that tools must be there - by the one variable
 on every continuous integration runner, or by the other on the one that installs the runners, which alone fetches for a
@@ -12067,7 +12069,14 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   ctest keeps only within one process keeps its tests in one shard, by the properties it lists: a fixture that is set up
   or cleaned up, a dependency, a `RESOURCE_LOCK`, `RESOURCE_GROUPS`. `RUN_SERIAL` is kept across them (`TestUnit.Alone`):
   such a test runs once every other shard's have ended, one process at a time. Four ctests in one build directory
-  reported rightly and left its `CTestCostData.txt` corrupt, so what a test takes is read from the reports.
+  reported rightly and left its `CTestCostData.txt` corrupt, so what a test takes is read from the reports. Which entry
+  holds a test a change reaches is its program's to say (`TestListing.Programs`): as ctest is listed, each entry whose
+  command one other strategy knows by its own options is listed by that strategy, once for each command and directory,
+  and holds a test where that strategy's `Holding` says so. An entry whose command names no framework's option - the
+  bare program `add_test` usually declares - may hold any test, and asking it another framework's listing option would
+  run it (doctest runs its tests given an option it does not know), so it is known to none: then no entry is said to
+  hold any test, and the leg runs whole. Which program was built from which sources is the build's to record, and no
+  strategy reads CMake's model of it.
 - **`dotnet test` on VSTest** (`VstestShards`) shows a test by its display name, which need say neither its class nor
   its method, so each assembly it names is asked again, by itself, through `dotnet vstest --ListFullyQualifiedTests`,
   so one of whose tests none is named is known. Each is asked with what its own project gives VSTest - its framework,
@@ -12142,10 +12151,46 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   `--filter`, with the command's own held in front of them as it would be read alone. A test that depends on one of
   another class is skipped, and its run passes, where another shard runs that one. No listing says what depends on what
   and no report says why a test was skipped, so each run also keeps PHPUnit's own log, and is red where that says it
-  skipped a test for want of one it was not given (`Otherwise`).
+  skipped a test for want of one it was not given (`Otherwise`). That log has one reader, which Pest's strategy shares
+  (`DependenceSkips`).
+- **doctest** (`DoctestShards`) is a program known by an option only doctest takes, with its `dt-` prefix or without. It
+  lists its test cases by `--list-test-cases` as its XML reporter writes them, and is given a shard's names in one
+  `--test-case=`, a comma and a backslash escaped: of several it reads the last, so the shard's takes the place of the
+  command's. Its filters are wildcards matched without regard to case, so the tests one name would choose beside its own
+  are tied to it in one shard (`Ties`). Its own XML report is read back, which names every test case of the program, the
+  ones a shard was not given as skipped with no results: those are read as loaded, not run. A name written across two
+  lines comes back from the listing with a blank for the break, so a shard dealt it runs nothing of it and is red.
+- **Boost.Test** (`BoostTestShards`) is a program known by an option only Boost.Test takes. It lists its tests by
+  `--list_content` to its report sink, each test case a unit by its path from the master suite, and is given a shard's
+  paths in one `--run_test`. Boost itself makes every name expressible as a path. A unit it lists as disabled is dealt to
+  no shard, for one named by its path runs. A test case that depends on another has that one run first in its own shard,
+  which the listing does not say, so a shard whose XML report names a listed test it was not given is red, naming it
+  (`Otherwise`). Its XML report is read back; its JUnit log names every unit, the ones not run too, and is not.
+- **mocha** (`MochaShards`) lists by a dry run as its `json` reporter writes it, each test a unit by its full title with
+  its file, and is given a shard's titles in one anchored, escaped `--grep`, its JSON report written by
+  `--reporter-option output=`. **jasmine** (`JasmineShards`) lists by its `enumerate` command, told its configuration by
+  `JASMINE_CONFIG_PATH`, each spec a unit by its full name, and is given them in one anchored `--filter`. A command's own
+  `--grep` or `--filter` is refused, for of several the last alone is read.
+- **`node --test`** (`NodeTestShards`) lists nothing: its files are found by the names Node takes, each file a unit.
+  **Cypress** (`CypressShards`) lists nothing either: its spec files are found by its configuration's `specPattern`
+  where that is written plainly, each a run of its own - written from its documentation alone, as it says.
+- **Pest** (`PestShards`) lists by PHPUnit's `--list-tests-xml`, each test file a unit by the class Pest makes of it,
+  whose file is found by Pest's own rule from the files below its test directory; a shard is given its classes in one
+  `--filter`, as Pest reads a test's name. It was measured with its plugins registered and without, alike.
+- **pytest** (`PytestShards`) lists by `--collect-only -q`, each node id a unit, and is given a shard's ids as its
+  arguments, with `-o junit_family=xunit1` so that its JUnit report names each test's file. **unittest**
+  (`UnittestShards`) is listed by its own loader through its `main`, given a runner that lists and runs nothing, and is
+  given a shard's ids.
+- No report of jasmine's or of `node --test`'s names each test's file, and `python -m unittest` writes none, so a shard
+  of theirs runs a reporter of this tool's through the runner's own hook - jasmine's `--reporter=`, Node's
+  `--test-reporter`, unittest's `main` - embedded in the tool and written beside the shard's results (`ShardReporters`,
+  the one owner of them), each writing a form a reader already reads.
+- doctest's XML report, Boost.Test's XML report and mocha's JSON report are read as any report is, each by its own shape
+  (`ResultFiles.ReadTests`).
 
-A GoogleTest or Catch2 program is told as xUnit v3's own executable is, by one rule (`OwnProgram`). What starts jest,
-vitest, Playwright, PHPUnit or Dart's tests is read by another (`RunnerStart`): its own program, `node` or `php` and its
+A GoogleTest, Catch2, doctest or Boost.Test program is told as xUnit v3's own executable is, by one rule (`OwnProgram`).
+What starts jest, vitest, Playwright, mocha, jasmine, Cypress, PHPUnit or Dart's tests is read by another (`RunnerStart`):
+its own program, `node` or `php` and its
 file, `npx`, `npm`, `pnpm`, `yarn`, Composer, `dart run` or `fvm`, or a project's script that is one command of plain
 words - each only where every
 argument added is sure to reach the runner, for one that did not would have each shard run everything. A command is read
@@ -12153,7 +12198,9 @@ by the options its runner takes (`RunnerOptions`), so that what is left is what 
 knows, followed by what may be its value, is refused rather than guessed, and so is `true` or `false` after one that
 takes none, which jest's and vitest's parsers may read as its value. Nothing is started, a listing or a shard, where
 cmd.exe would read again as its own an argument of a batch file or, on Windows, one that `fvm` hands on
-(`RunnerStart.Reread`).
+(`RunnerStart.Reread`). Pest is known by `php` given its file, or its own program, a batch file of it refused so too;
+`node --test` by `node` given `--test` before any file; pytest by itself or `python -m pytest`, and unittest by
+`python -m unittest` alone, Python's own options before the module read by one rule (`PythonStart`).
 
 A run whose strategy knows its report by name says so (`ShardRun.Report`), and only that file is read: coverage, or
 another program's report, may stand beside it. A report the command writes has to be below `{resultsDir}`, each shard's
@@ -12181,7 +12228,10 @@ what a project sets is, as of any run.
 
 **A form of its own** (`ConfiguredShardStrategy`). Where nothing here knows how to split a runner's tests, its invocation
 may say it in that runner's terms (`ShardForm`, its `shard`). `list` follows the whole command, and prints each test it
-chooses on a line, by the name its report gives it, or by its unit, a tab and that name. `run` and `env` give a shard its
+chooses on a line, by the name its report gives it, or by its unit, a tab and that name, and then may give a tab and the
+test's file from where the tests start: every file a unit's lines name is the unit's (`TestUnit.Sources`), and a test a
+change reaches is held by the units of its file (`Holding`), as no name of a form's could say; a form whose list names no
+file holds none, and its leg runs whole. A line of more columns is refused. `run` and `env` give a shard its
 units in a file (`{units}`), which holds any number of them, and say which shard of how many it is. `report` has the
 report written below `{resultsDir}`, every file of which is read. The strategy is told by the form and never by the
 runner, and is the one owner of what a form may say (`Misread`): the configuration's reader asks it, and so does what is

@@ -17,7 +17,10 @@ public sealed partial class ShardsEndToEndTests
     /// <summary>The program a project of C++ is built into its leg's build directory (<see cref="ShardProjects.GoogleTest"/>, <see cref="ShardProjects.Catch2"/>).</summary>
     private const string Program = "units";
 
-    /// <summary>A GoogleTest program runs, in four shards, every test of its whole run, a disabled one told as it tells it.</summary>
+    /// <summary>
+    /// A GoogleTest program runs, in four shards, every test of its whole run, in each form GoogleTest names one, a disabled
+    /// one told as it tells it; its failing test fails the leg as it fails the whole run, and only the shard dealt it.
+    /// </summary>
     [Fact]
     public Task AGoogleTestProgramsShards_AreItsRunThatWasNotSplit()
         => AreTheWholeRunAsync(
@@ -30,7 +33,8 @@ public sealed partial class ShardsEndToEndTests
                 WorkingDirectory = "{buildDir}",
                 Args = ["--gtest_output=xml:{resultsDir}/gtest.xml"],
                 SuccessPattern = @"\[  PASSED  \]",
-            });
+            },
+            exit: HarnessExit.CommandFailed);
 
     /// <summary>A Catch2 program runs, in four shards, every test of its whole run, whatever its tests are named: two whose names differ in their case alone in one.</summary>
     [Fact]
@@ -123,13 +127,18 @@ public sealed partial class ShardsEndToEndTests
     /// <param name="invocation">How its tests are run.</param>
     /// <param name="whole">What the whole run's is called, in the project's directory, where it is there.</param>
     /// <param name="again">The one test each shard that needs it runs, and the whole run once; none where left out.</param>
+    /// <param name="exit">
+    /// What the whole run ends with, and so the leg in shards: <see cref="HarnessExit.CommandFailed"/> where the project has a
+    /// test that fails. Of two shards run alone, the one dealt that test ends so, and the other passes.
+    /// </param>
     private static async Task AreTheWholeRunAsync(
         ShardProject project,
         string report,
         Func<HarnessFactory, TempDirectory, Task> prepare,
         Func<HarnessFactory, TestInvocation> invocation,
         string? whole = null,
-        string? again = null)
+        string? again = null,
+        int exit = HarnessExit.Success)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -148,17 +157,19 @@ public sealed partial class ShardsEndToEndTests
         await harness.CommitAllAsync(temp.Path, "a project of tests", TestContext.Current.CancellationToken);
         await prepare(harness, temp);
 
-        var ran = await TestedAsync(temp, HarnessExit.Success, report);
+        var ran = await TestedAsync(temp, exit, report);
         var reported = whole is null ? ran.Reported : ReportedIn([temp.Combine(whole)]);
-        var split = await TestedAsync(temp, HarnessExit.Success, report, "--shards", "4");
-        var first = await TestedAsync(temp, HarnessExit.Success, report, "--shards", "2", "--shard", "1");
-        var second = await TestedAsync(temp, HarnessExit.Success, report, "--shards", "2", "--shard", "2");
+        var split = await TestedAsync(temp, exit, report, "--shards", "4");
+        var (firstExit, first) = await EndedAsync(temp, [HarnessExit.Success, exit], report, ["--shards", "2", "--shard", "1"]);
+        var (secondExit, second) = await EndedAsync(temp, [HarnessExit.Success, exit], report, ["--shards", "2", "--shard", "2"]);
         var dealt = split.Leg.GetProperty("shards");
 
         Assert.Equal(project.Reports, reported);
         Assert.Equal(Once(project.Reports), Once(split.Reported));
         Assert.Equal((4, project.Units.Count), (dealt.GetProperty("ran").GetArrayLength(), dealt.GetProperty("units").GetInt32()));
 
+        // A failing test is dealt to one shard alone: that one ends as the whole run does, and the other passes.
+        Assert.Equal(new[] { HarnessExit.Success, exit }.Order(), new[] { firstExit, secondExit }.Order());
         Assert.NotEmpty(Once(first.Reported));
         Assert.NotEmpty(Once(second.Reported));
         Assert.Equal(Once(project.Reports), Once([.. first.Reported, .. second.Reported]));

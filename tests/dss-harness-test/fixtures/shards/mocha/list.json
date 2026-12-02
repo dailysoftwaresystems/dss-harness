@@ -1,0 +1,303 @@
+{
+  "stats": {
+    "suites": 8,
+    "tests": 18,
+    "passes": 16,
+    "pending": 2,
+    "failures": 0,
+    "start": "2026-12-02T13:47:48.488Z",
+    "end": "2026-12-02T13:47:48.489Z",
+    "duration": 1
+  },
+  "tests": [
+    {
+      "title": "adds",
+      "fullTitle": "cart adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "removes",
+      "fullTitle": "cart removes",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "waits",
+      "fullTitle": "cart waits",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "fails",
+      "fullTitle": "cart fails",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "counts nothing",
+      "fullTitle": "cart when empty counts nothing",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "counts nothing",
+      "fullTitle": "cart when empty deeply counts nothing",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "adds",
+      "fullTitle": "order adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "adds",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "adds more",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / adds more",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "café ✓",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / café ✓",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "is pending by name",
+      "fullTitle": "pending is pending by name",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "is pending by xit",
+      "fullTitle": "pending is pending by xit",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "err": {}
+    },
+    {
+      "title": "skips itself",
+      "fullTitle": "pending skips itself",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "multiplies",
+      "fullTitle": "pending multiplies",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "never runs",
+      "fullTitle": "a pending group never runs",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "err": {}
+    },
+    {
+      "title": "holds a|b",
+      "fullTitle": "rows holds a|b",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "holds c & d",
+      "fullTitle": "rows holds c & d",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    }
+  ],
+  "pending": [
+    {
+      "title": "is pending by xit",
+      "fullTitle": "pending is pending by xit",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "err": {}
+    },
+    {
+      "title": "never runs",
+      "fullTitle": "a pending group never runs",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "err": {}
+    }
+  ],
+  "failures": [],
+  "passes": [
+    {
+      "title": "adds",
+      "fullTitle": "cart adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "removes",
+      "fullTitle": "cart removes",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "waits",
+      "fullTitle": "cart waits",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "fails",
+      "fullTitle": "cart fails",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "counts nothing",
+      "fullTitle": "cart when empty counts nothing",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "counts nothing",
+      "fullTitle": "cart when empty deeply counts nothing",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "adds",
+      "fullTitle": "order adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "adds",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / adds",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "adds more",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / adds more",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "café ✓",
+      "fullTitle": "special (chars) [here] + * ? ^ $ | \\ / café ✓",
+      "file": "D:\\a\\app\\app\\test\\cart.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "is pending by name",
+      "fullTitle": "pending is pending by name",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "skips itself",
+      "fullTitle": "pending skips itself",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "multiplies",
+      "fullTitle": "pending multiplies",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "holds a|b",
+      "fullTitle": "rows holds a|b",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    },
+    {
+      "title": "holds c & d",
+      "fullTitle": "rows holds c & d",
+      "file": "D:\\a\\app\\app\\test\\sub\\b.spec.js",
+      "currentRetry": 0,
+      "speed": "fast",
+      "err": {}
+    }
+  ]
+}
