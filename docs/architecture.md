@@ -1398,8 +1398,9 @@ can leave it partly done on any platform, and running `delete-worktree <name> --
 ## The dispatch queue
 
 The admission owner is the machine's dispatch queue (`Execution\MachineDispatchQueue.cs`): one queue per machine and
-per user of it, three classes of unit each with its own capacity - heavy legs (`heavyLegs`, 2), the processes of legs'
-tests run in shards (`processes`, the machine's logical processors; *Tests in shards* below) and reasoning agents of
+per user of it, three classes of unit each with its own capacity - heavy legs (`heavyLegs`, 2), heavy processes - the
+shards of legs' tests (*Tests in shards* below) and the heavy programs legs and agents run whole (*Which processes ask
+the process class* below) - (`processes`, the machine's logical processors) and reasoning agents of
 every run (`agents`, 8). Heavy legs and shards ask it, each class a line of its own in one implementation
 (`ClassLine`): the granting, the order, the cost and the crash rule below are the same for both. The agent class is
 configured and shown by `queue` with its capacity.
@@ -1414,6 +1415,47 @@ beside another of its leg's, before it asks for its slot and as it is about to s
 `maxMemoryPercent`, poll and reading): never while it waits for the slot or holds it. A reading that cannot be taken
 changes nothing: the last one stands, and memory never read holds nothing back. A workflow step whose legs' shards wait
 there is held by them, though each leg holds its own heavy slot meanwhile, which runs nothing (`StepHold`).
+
+**Which processes ask the process class.** Beside the shards, each heavy program a leg or an agent runs whole holds one
+process slot for exactly its run, taken by the one owner of running a program, the phase runner
+(`PhaseRequest.ProcessSlot`): before anything of the phase is written, given back on every way out of it - its end, a
+start that failed, a stop, a throw - and its record told to the program in `DSSHARNESS_PROCESS_SLOT`
+(`LegAdmission.UnderSlot`, the form a shard's process is given it in), so a command of this tool it starts runs under it
+and waits for no other command. A phase not given its slot in the time its rule allows is refused
+(`ProcessSlotRefusedException`), nothing started and no log written, and its leg is `not-admitted` (`Verdicts.ForFailure`).
+A leg's build takes one for each phase (`BuildRequest.ProcessSlot`, made once by `LegWork.BuildRequest` for every command
+that builds a leg) and its tests one where they are not split (`TestService`). A runner's step (`RunnerRunService`) and a
+set-up's line (`LegSetUps`) take one where their program is heavy (`HeavyCommands.SlotOf`), asked as every unit of the
+leg's work is (`LegWork.AdmitUnit`); a set-up's up line given none leaves its leg `not-admitted`. A set-up's line a
+typed `up` or `down` runs (`SetUpService`) takes one the same way where its program is heavy, by `CommandSlots` - the
+rule in force for its tree, charged to its repository - and given none ends the command `not-admitted`, `7`, nothing
+run; one that runs this tool beside a heavy program is refused, `13`. A mutation sweep's
+builds and runs take one each (`MutationLegRunner`), asked as its arms are, so one refused stops the sweep asking: an
+arm's run takes its slot before its bound starts (`ArmRunRequest.ProcessSlot`), so no wait counts against it, and a build
+not let start ends its arm `not-admitted` rather than judged on a build that never ran (`BuildResult.NotLetStart`). A
+leg in a WSL distribution runs on this machine, whose slots it takes: its process there asks this machine for each heavy
+program, by name, over the note its shards ask by (`ShardsNote.Unit`, sent `HostAgentRequest.AsksForSlots`), and this
+machine holds the slot until that process says the program has ended, or the dispatch ends with it
+(`DispatchedShards.Programs`); its process asks nothing of its own. A command an agent runs takes one where its program
+is heavy (`CommandSlots`), by the rule in force for the run's main checkout and charged to its repository
+(`TreeAdmission`, the one reading `queue` shows the classes by). What is heavy has one owner, `HeavyCommands`, which asks
+the two recognitions there are: each shard strategy's `Matches`, whose runner names the unit, then each build adapter's
+`Builds` - its own program as its phases start it (`cmake` but its `-E`, `-P`, `--install` and `--find-package` modes;
+dotnet's `build`, `clean`, `msbuild`, `pack`, `publish`, `restore`, `test` and `vstest`, and `run` and `watch`, which
+build first, but with `--no-build`, where the program is the project's own and judged as any other is; `dart compile`,
+`dart pub get` and `dart run`) and, for CMake, its generators' tools; one that only asks a version or help is not heavy.
+A command, a step or a line is read as the policy reads it (`CommandAnalysis.Commands`, each program it runs at
+`CommandAnalysis.ProgramsAt`), so `sh -c`, `pwsh -c`, `cmd /c`, `env`, `timeout` and the runners it reads hide no heavy
+program; a runner a strategy cannot read for a file it cannot read is heavy by its own name - a wait, the safe side.
+This tool (`CommandAnalysis.NamesThisTool`: its command or its package's name, in any case, by any path, with a version
+after `@`, run by `dotnet tool run`, `dotnet tool exec` or `dnx`, or as dotnet runs a local tool, `dotnet dssharness`)
+is never held so - it takes its own slots, and under one its legs would be admitted only behind their own command's -
+and a command, step or line that runs it beside a heavy program is refused (`CommandsRun.Mixed`; an agent's by
+`CommandSlots.Rule`), to be run as two; the policy refuses this tool's verbs by the same reading of its name. What
+the tool runs only to read a build - a runner's listing of its tests, ninja's `-t` tools, ctest's `--show-only` - builds
+nothing and runs no test, and takes none. Nothing that holds a process slot asks for another: a phase's slot is held
+only while its program runs, never while its leg's shards ask for theirs, and a leg's heavy slot, or a sweep's unit, is
+asked before it. Each says nothing of a slot it took without a wait (`AdmissionRequest.SaysAdmittedAtOnce`).
 
 **Granting.** A unit holds a slot once the queue grants it one, and the grant is a mark (`QueuedUnit.HeldSinceUtc`)
 written in the same change of the record that grants it: the marked units hold until they give their slots back,
@@ -1481,7 +1523,8 @@ carries a credit past the unaged share, and no debt clears in fewer than one rou
 order that does not fit holds back the units behind it, the older builds' rule, and an aging bound of 0 clearing a
 debt in one round, each tenant's units in the order they asked, are this build's, which part 06 does not say. A server
 holding the queue in memory, the agent class's asker and an environment's weight arrive with their parts; the process
-class's askers are the shards of legs' tests alone, and no other machine step's process asks for a slot.
+class's askers are the shards of legs' tests and the heavy programs legs and agents run whole (*Which processes ask the
+process class*).
 A machine shared by several users is not seen whole: each user's queue is their own.
 
 ## Orchestrators and agents
@@ -3542,7 +3585,9 @@ by too, its lines cut by `CodeFileText.Spans`), a command through `PhaseRunner` 
 phase - its environment `AgentChildEnvironment`'s, every name the configuration appoints and every
 secret-shaped one gone but those `agentPolicy.keepEnvironment` gives back, its time the call's
 `timeout_seconds`, else `agentPolicy.commandTimeoutSeconds` where given, else none of its own
-(`AgentCommandSettings`; `maxCommandTimeoutSeconds` retired, refused by `MisplacedKeys`) - and a page through `Web\HarnessFetch`,
+(`AgentCommandSettings`, read from `agentPolicy` by the one builder of each kind of ground - `AgentStepGround` for a
+step's, `SideTaskPolicy` for a side-task's - and carried to every run on it, `AgentPolicyGround.Commands`, which
+`AgentStepRequest.Commands` reads; `maxCommandTimeoutSeconds` retired, refused by `MisplacedKeys`) - and a page through `Web\HarnessFetch`,
 which decides every address before it is asked and gives it its turn (`WebFetchGate`: the decision, the record, the
 reader's pace, waited for outside the step's stall bound, which measures an answer's silence alone), asks only the `http` and `https` addresses of public hosts
 `WebAddresses` allows - checked on the lookup and again on the connection made - and reduces HTML to text by
@@ -8949,7 +8994,7 @@ from the report.
 | `skipped-unavailable` | No host can take the leg; its host or its tree could not be reached; whether a program it starts is there, or whether any copy of a declared tool meets its `minVersion`, could not be established; git could not answer in its tree; or no worker of its sweep fits the room left or the path limit, and every arm of the leg with it | warning |
 | `skipped-tool-missing` | A required tool is not installed, or every copy of it is older than its `minVersion`, or the one that meets it is behind an older one a directory raised for another tool holds | warning |
 | `refused-locked` | Another run holds the lock for this leg, or its host's tree | **yes** |
-| `not-admitted` | A heavy leg waited its machine's `maxWaitMinutes` for a heavy-leg slot, for the memory in use to fall below the limit, or for room for its build beside what the other admitted legs claim, and nothing of it ran; or a unit of a sweep - a worker, an arm - waited so, and each arm the sweep had left once its machine refused one | **yes** |
+| `not-admitted` | A heavy leg waited its machine's `maxWaitMinutes` for a heavy-leg slot, for the memory in use to fall below the limit, or for room for its build beside what the other admitted legs claim, and nothing of it ran; or a unit of a sweep - a worker, an arm, a build or run of one - waited so, and each arm the sweep had left once its machine refused one; or a heavy program of a leg - a phase of its build, its tests whole, a runner's step, a set-up's up line - waited so for a process slot, and never started | **yes** |
 | `log-held` | Another live run owns this leg's log path | **yes** |
 | `poisoned` | The harness could not produce a verdict; one an exception ended names it, and how much memory the harness held as it gave the leg up; a host's DssHarness failed as a defect with no line for the leg, after one more start where it failed before anything ran there. A mutation arm whose site could not be put back as it was, or whose driving ended in a failure nobody named | **yes** |
 | `stopped` | Its work was begun or due and was stopped before it reached a verdict of its own: something stopped its build from outside before it finished - ninja, which says why whenever it ends a build itself, said nothing of why, or said it was interrupted; read only where ninja ran the build - or a filesystem a heavy leg's build fills had less free than its machine's `minFreeGiB`; or a mutation arm was not driven to a verdict: its sweep stopped, or ended by a refusal of the run, while it was driven or before; its own build, or its paired control's, stopped from outside; no worker left to run it; or the unmutated run of its test binary not passing | no: incomplete |
@@ -11765,7 +11810,9 @@ is declared once under `setUp`, by name, as an `up` and a `down` command line:
 `down <name>` its `down` line; each streams the line's output, exits `0` where the line exits `0`
 and `20` otherwise, and under `--json` answers with the line, the values its inputs were given, its
 exit code and how long it took. The name is matched ignoring case, and one `setUp` does not declare
-is a usage error, `10`.
+is a usage error, `10`. A line whose program builds or runs tests first waits for one of this machine's
+process slots and holds it while it runs (*Which processes ask the process class*): given none in
+`maxWaitMinutes`, the command is `not-admitted`, `7`, and nothing ran.
 
 **A set-up's lines take inputs.** A set-up declares the values its lines name under `inputs`, each
 with an optional `default` and a `description`; a line names one as `{name}` in any argument, and
@@ -12179,6 +12226,11 @@ an earlier one, or for another of its own:
   once it has nothing left to do but run its shards, and in a distribution those wait for nothing else. On an ssh host
   they may wait for that machine's memory and process slots while turns are held for them, but one of them always waits
   for a slot alone, and nothing that holds a slot there waits for this run's turns. So what is held is always given back.
+- A heavy program a leg or an agent runs whole holds its process slot for its run alone and asks for nothing while it
+  holds it: each phase of a leg's build, its tests where they are not split, a runner's step and a set-up's line ask
+  after the leg's heavy slot, a sweep's builds and runs after the sweep's unit, a WSL leg's programs of this machine as
+  its shards do, after the leg's heavy slot, and never while the leg's shards hold theirs; an agent's command holds no
+  slot of the heavy class. So each slot comes free as its program ends.
 - A `dssharness` command that a test starts could wait for a slot, memory or room whose holder waits for the slot its own
   test is under. So each process of a shard that holds a slot is told the record it is in
   (`LegAdmission.ProcessSlotVariable`), and a command that finds this machine's own there

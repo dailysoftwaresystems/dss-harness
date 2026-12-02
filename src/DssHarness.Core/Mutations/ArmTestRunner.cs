@@ -49,6 +49,12 @@ internal sealed record ArmRunRequest
     /// as the hold lasts - every <see cref="Waiting.Waits.SaidEvery"/> it lasts and as each wait begins.
     /// </summary>
     public Action<Waiting.WaitTold> Told { get; init; } = _ => { };
+
+    /// <summary>
+    /// Takes one of the machine's process slots for the run (<see cref="PhaseRequest.ProcessSlot"/>), before its bound starts:
+    /// a wait for one is no part of the run a bound is held against. <see langword="null"/> where none is taken.
+    /// </summary>
+    public Func<CancellationToken, Task<Admission?>>? ProcessSlot { get; init; }
 }
 
 /// <summary>
@@ -139,6 +145,9 @@ internal sealed class ArmTestRunner(PhaseRunner phaseRunner, IFileSystem fileSys
             _fileSystem.DeleteFile(report);
         }
 
+        // Its process slot, taken before its bound starts - a wait for one is no part of the run the bound is held against -
+        // and handed to the phase runner, which holds it for exactly the program's run, or raises its refusal, nothing run.
+        using var slot = request.ProcessSlot is { } take ? await take(cancellationToken).ConfigureAwait(false) : null;
         using var timed = request.Bound is { } bound ? new CancellationTokenSource(bound.Limit, _clock) : new CancellationTokenSource();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timed.Token);
         var started = _clock.GetTimestamp();
@@ -169,6 +178,7 @@ internal sealed class ArmTestRunner(PhaseRunner phaseRunner, IFileSystem fileSys
                         Environment = request.Environment,
                         ProgramDirectories = request.ProgramDirectories,
                         StallSeconds = request.StallSeconds,
+                        ProcessSlot = slot is null ? null : _ => Task.FromResult<Admission?>(slot),
                     },
                     linked.Token)
                 .ConfigureAwait(false);

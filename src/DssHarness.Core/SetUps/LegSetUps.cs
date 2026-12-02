@@ -1,5 +1,6 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Processes;
@@ -40,7 +41,8 @@ namespace DssHarness.Core.SetUps;
 /// <param name="setUps">Reads what a set-up's line starts.</param>
 /// <param name="holds">Shares a set-up among the legs that use it.</param>
 /// <param name="phases">Runs a set-up's line as a phase of the leg.</param>
-public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunner phases)
+/// <param name="files">What a line's program is read by, where it is told whether it builds or runs tests (<see cref="HeavyCommands"/>).</param>
+public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunner phases, IFileSystem files)
 {
     /// <summary>The option that asks a run to set up.</summary>
     public const string Option = "--set-up";
@@ -55,6 +57,7 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
     private readonly ISetUpService _setUps = setUps;
     private readonly SetUpHolds _holds = holds;
     private readonly PhaseRunner _phases = phases;
+    private readonly IFileSystem _files = files;
 
     /// <summary>
     /// The clock the bringing down of a leg's set-ups is timed on as it goes on to its end, told every
@@ -152,6 +155,10 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
     /// tried - one named after a set-up that did not come up - did nothing, and is not told.
     /// </param>
     /// <param name="work">The leg's work.</param>
+    /// <param name="admitUnit">
+    /// Asks the leg's machine to take a unit of its work (<see cref="LegWork.AdmitUnit"/>): each line whose program builds or
+    /// runs tests holds one of its process slots for its run, and the leg is not admitted where an up line was given none.
+    /// </param>
     /// <param name="confinement">
     /// Where the leg's work is held inside the operating system's isolation under <c>required</c>, the trees the agents
     /// wrote, none of which a set-up's line - run outside it - may read, and the empty directory outside them each line runs
@@ -178,6 +185,7 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
         Func<LegVerdict, string, LegEntry> failed,
         Action<IReadOnlyList<SetUpFact>> ended,
         Func<CancellationToken, Task<LegEntry>> work,
+        Func<UnitAdmission, CancellationToken, Task<Admission?>> admitUnit,
         SetUpConfinement? confinement,
         CancellationToken cancellationToken)
     {
@@ -197,6 +205,14 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
         {
             ended([]);
             return failed(LegVerdict.SkippedUnavailable, reads);
+        }
+
+        // Every line both ways, as above: one that runs this tool beside a heavy program would hold a slot for the one that the
+        // other waits behind.
+        if (Mixed(config, leg, uses, confinement) is { } mixed)
+        {
+            ended([]);
+            return failed(LegVerdict.Failed, mixed);
         }
 
         var tree = leg.HostTreeRoot;
@@ -239,13 +255,13 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
                 facts[taken.Fact] = new SetUpFact(taken.Name, SetUpFact.Failed, Inputs: taken.Values) { Detail = "stopped before it came up" };
                 progress($"bringing set-up '{taken.Name}'{SetUpValues.Said(taken.Values)} up");
 
-                var ran = await RunAsync(config, leg, taken, SetUpDirection.Up, runDirectory, confinement, () => taken.Started = true, cancellationToken).ConfigureAwait(false);
+                var ran = await RunAsync(config, leg, taken, SetUpDirection.Up, runDirectory, confinement, () => taken.Started = true, admitUnit, cancellationToken).ConfigureAwait(false);
 
                 if (ran is { } why)
                 {
                     facts[taken.Fact] = facts[taken.Fact]! with { Detail = why };
 
-                    return failed(LegVerdict.Failed, $"set-up '{taken.Name}' did not come up: {why}");
+                    return failed(taken.NotLetStart ? LegVerdict.NotAdmitted : LegVerdict.Failed, $"set-up '{taken.Name}' did not come up: {why}");
                 }
 
                 _holds.Stood(taken.Name, tree, runId.Value, leg.Name);
@@ -264,7 +280,7 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
                 await Waits.ForAsync(
                         async _ =>
                         {
-                            await LetGoAsync(config, leg, runId, runDirectory, confinement, [.. held.OfType<Held>()], facts, progress).ConfigureAwait(false);
+                            await LetGoAsync(config, leg, runId, runDirectory, confinement, [.. held.OfType<Held>()], facts, progress, admitUnit).ConfigureAwait(false);
                             return true;
                         },
                         new WaitWatch($"{leg.Name}'s set-ups to come down", told => progress(told.Line()), Bound: null, Clock),
@@ -291,7 +307,8 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
         SetUpConfinement? confinement,
         IReadOnlyList<Held> held,
         SetUpFact?[] facts,
-        Action<string> progress)
+        Action<string> progress,
+        Func<UnitAdmission, CancellationToken, Task<Admission?>> admitUnit)
     {
         var tree = leg.HostTreeRoot;
 
@@ -331,7 +348,7 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
 
             progress($"bringing set-up '{taken.Name}' down");
 
-            var why = await RunAsync(config, leg, taken, SetUpDirection.Down, runDirectory, confinement, started: null, CancellationToken.None).ConfigureAwait(false);
+            var why = await RunAsync(config, leg, taken, SetUpDirection.Down, runDirectory, confinement, started: null, admitUnit, CancellationToken.None).ConfigureAwait(false);
 
             facts[taken.Fact] = why is null
                 ? fact with { Down = SetUpFact.BroughtDown }
@@ -401,6 +418,7 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
         string runDirectory,
         SetUpConfinement? confinement,
         Action? started,
+        Func<UnitAdmission, CancellationToken, Task<Admission?>> admitUnit,
         CancellationToken cancellationToken)
     {
         SetUpCommandLine line;
@@ -438,6 +456,9 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
                         ProgramDirectories = leg.Host.ProgramDirectories,
                         StallSeconds = config.Defaults.StallSeconds,
 
+                        // A line whose program builds or runs tests holds one of its machine's process slots for its run.
+                        ProcessSlot = HeavyCommands.SlotOf([line.FileName, .. line.Arguments], Place(leg, confinement), phase, admitUnit),
+
                         // What an up line brings up is shared by every leg that names the set-up, held across
                         // runs, and ended by its down line: never by the end of the run that brought it up.
                         LeftRunning = direction == SetUpDirection.Up,
@@ -456,6 +477,15 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
             taken.Started = direction == SetUpDirection.Down && taken.Started;
 
             return $"'{line.Line}' could not start: {ex.Message}";
+        }
+        catch (ProcessSlotRefusedException ex)
+        {
+            // Not let start in the time its machine's rule allows: nothing started, so nothing came up for this line to have
+            // brought, and a leg it was to bring a set-up up for is not admitted.
+            taken.Started = direction == SetUpDirection.Down && taken.Started;
+            taken.NotLetStart = true;
+
+            return $"'{line.Line}' was not let start: {ex.Refusal}";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HarnessException)
         {
@@ -488,6 +518,51 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
     private static string Joined(string? first, string then) => first is null ? then : $"{first}; {then}";
 
     /// <summary>
+    /// Why a line of <paramref name="uses"/>, either way, may not run: it runs this tool's own command, which takes its own
+    /// slots and is never run in one, beside a program that builds or runs tests, which holds one of its machine's process
+    /// slots for its run (<see cref="HeavyCommands"/>) - the leg failed for it before any set-up is held or comes up; null
+    /// where none does. A line that cannot be resolved is said where it would run, as it always is.
+    /// </summary>
+    private string? Mixed(HarnessConfig config, PlacedLeg leg, IReadOnlyList<SetUpUse> uses, SetUpConfinement? confinement)
+    {
+        foreach (var use in uses)
+        {
+            if (Values(config, use, out var values) is not null)
+            {
+                continue;
+            }
+
+            foreach (var direction in Enum.GetValues<SetUpDirection>())
+            {
+                SetUpCommandLine line;
+
+                try
+                {
+                    line = _setUps.Resolve(config, use.Name, values, direction, leg.Os, leg.HostTreeRoot);
+                }
+                catch (HarnessException)
+                {
+                    continue;
+                }
+
+                if (HeavyCommands.Read([line.FileName, .. line.Arguments], Place(leg, confinement)).Mixed is { } mixed)
+                {
+                    return $"set-up '{use.Name}' {SetUpService.CommandName(direction)} line '{line.Line}' {mixed}: run each as a line of its own; nothing of the leg was run";
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Where a line of <paramref name="leg"/>'s set-ups starts, read as <see cref="HeavyCommands"/> reads a command: the
+    /// confinement's empty directory where there is one, else the leg's tree, with the leg's environment.
+    /// </summary>
+    private CommandPlace Place(PlacedLeg leg, SetUpConfinement? confinement)
+        => new(confinement?.Directory ?? leg.HostTreeRoot, leg.HostTreeRoot, leg.Os, _files, name => leg.Environment.GetValueOrDefault(name));
+
+    /// <summary>
     /// Where a line that did not pass under <paramref name="confinement"/> ran, and what is not there: a line that needs a
     /// file of the tree finds none in the empty directory it runs from, and is told so rather than left to read as one that
     /// failed on its own.
@@ -506,6 +581,9 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
     {
         /// <summary>Whether a line of this leg's brought it up, or another leg's: so it is the leg's to bring down.</summary>
         public bool Started { get; set; }
+
+        /// <summary>Whether a line of its was not let start, its machine giving it no process slot in the time its rule allows.</summary>
+        public bool NotLetStart { get; set; }
     }
 }
 

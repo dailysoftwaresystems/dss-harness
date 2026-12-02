@@ -243,6 +243,14 @@ public sealed record AgentPolicyGround(
     /// </summary>
     public Repository.TreeDirectories? WritesTree { get; init; }
 
+    /// <summary>
+    /// What <c>agentPolicy</c> says of the agent's commands - the names a child is given back, and their times
+    /// (<see cref="AgentCommandSettings.Of"/>) - read by the one builder of each kind of ground, a step's
+    /// (<see cref="AgentStepGround"/>) and a side-task's (<see cref="SideTasks.SideTaskPolicy"/>), and carried to the run
+    /// (<see cref="AgentStepRequest.Commands"/>); the defaults for a ground built by hand.
+    /// </summary>
+    public AgentCommandSettings Commands { get; init; } = AgentCommandSettings.Default;
+
     /// <summary>Every capability, in the order a definition names them.</summary>
     public static IReadOnlyList<AgentCapability> EveryCapability { get; } = [AgentCapability.Read, AgentCapability.Write, AgentCapability.Run, AgentCapability.Web];
 

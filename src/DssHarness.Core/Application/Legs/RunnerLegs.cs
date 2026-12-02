@@ -707,6 +707,9 @@ public sealed class RunnerLegs(
         return new RunnerRunRequest
         {
             ProgramDirectories = leg.Host.ProgramDirectories,
+
+            // Each heavy step holds one of its machine's process slots, asked as every unit of the leg's work is.
+            AdmitUnit = work.AdmitUnit,
             HostEnvironment = leg.Environment,
             RunnerName = runnerName,
             Runner = runner,

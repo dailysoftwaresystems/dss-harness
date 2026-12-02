@@ -275,9 +275,10 @@ public sealed class LegSetUpsTests
             new ActionToolPolicy(harness.Platform),
             HostDoubles.Floors(harness.Platform, harness.ProcessRunner),
             holds,
-            harness.Output);
+            harness.Output,
+            AdmissionKit.ForCommands(harness, state.Combine("admission.json")));
 
-        return new LegSetUps(service, holds, new PhaseRunner(harness.ProcessRunner, harness.FileSystem, harness.Output));
+        return new LegSetUps(service, holds, new PhaseRunner(harness.ProcessRunner, harness.FileSystem, harness.Output), harness.FileSystem);
     }
 
     private static HarnessConfig Config() => new()

@@ -81,7 +81,9 @@ public enum LegVerdict
     /// A heavy leg waited as long as its machine allows for a heavy-leg slot, or holding one for the memory in use to
     /// fall below the machine's limit, or for room for its build beside what the other admitted legs claim, and nothing
     /// of it ran. Never a failure of the code: the machine could not take it. Of a sweep: a unit of it - a worker, an
-    /// arm - waited so, and each arm the sweep had left once its machine refused one.
+    /// arm, a build or run of one - waited so, and each arm the sweep had left once its machine refused one. Or a heavy
+    /// program of a leg - a phase of its build, its tests whole, a runner's step, a set-up's up line - waited so for one of
+    /// its machine's process slots (<see cref="ProcessSlotRefusedException"/>), and never started.
     /// </summary>
     NotAdmitted,
 
@@ -363,7 +365,9 @@ public static class Verdicts
 
     /// <summary>
     /// The verdict work that ended in <paramref name="exception"/> comes to - a leg's, or a unit's of a sweep - where the
-    /// exception neither stopped it nor refuses the run: the verdict a refusal names; <c>unmeasured</c> where what a
+    /// exception neither stopped it nor refuses the run: the verdict a refusal names; <c>not-admitted</c> where a heavy
+    /// program of it was given no process slot in the time its machine's rule allows, and never started
+    /// (<see cref="ProcessSlotRefusedException"/>); <c>unmeasured</c> where what a
     /// phase printed could not be read back from its log, since nothing is decided on what is left of one, and where
     /// its inputs could not be watched, so that none of it was run; and <c>failed</c> where its cause is one this build
     /// can name. <see langword="null"/> where nobody named it, which is <c>poisoned</c>, said by whoever caught it in
@@ -377,6 +381,7 @@ public static class Verdicts
         return exception switch
         {
             HarnessException refused => ReachedVerdict.Of(ForRefusal(refused.ExitCode), refused.Message),
+            ProcessSlotRefusedException unadmitted => ReachedVerdict.Of(LegVerdict.NotAdmitted, unadmitted.Message),
             PhaseOutputUnreadException unread => ReachedVerdict.Of(LegVerdict.Unmeasured, unread.Message),
             InputsUnwatchedException unwatched => ReachedVerdict.Of(LegVerdict.Unmeasured, unwatched.Message),
             _ when KnownCauses.Names(exception) => ReachedVerdict.Of(LegVerdict.Failed, exception.Message),

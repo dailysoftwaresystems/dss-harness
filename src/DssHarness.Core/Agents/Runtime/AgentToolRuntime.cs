@@ -906,6 +906,12 @@ public sealed class AgentToolHost(
     /// </summary>
     internal Func<string, CancellationToken, Task<MachineWideHold?>> TreeLock { get; init; } = MainTreeWriteLock.HoldAsync;
 
+    /// <summary>
+    /// Takes one of this machine's process slots for a command whose program is heavy, for exactly its run
+    /// (<see cref="Execution.CommandSlots"/>); <see langword="null"/> where none is taken - a host a test builds by hand.
+    /// </summary>
+    internal CommandSlots? CommandSlots { get; init; }
+
     /// <summary>Why this host cannot run <paramref name="tools"/>; null where it can: a run offered <c>web_search</c> searches with the harness's own.</summary>
     /// <param name="tools">The tools a run is offered.</param>
     internal string? Unserved(IEnumerable<AgentToolDefinition> tools)

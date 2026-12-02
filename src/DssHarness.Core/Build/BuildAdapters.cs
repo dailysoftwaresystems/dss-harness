@@ -35,6 +35,17 @@ public interface IBuildAdapter
     bool PicksItsOwnCompiler { get; }
 
     /// <summary>
+    /// Whether <paramref name="program"/> given <paramref name="arguments"/> is a build of this kind - its own program as its
+    /// phases start it, or a build tool its builds run - which holds one of its machine's process slots for its run where
+    /// something other than its own phases starts it: a runner's step, a set-up's line, a command an agent runs
+    /// (<see cref="HeavyCommands"/>). One that only asks its version or its help builds nothing
+    /// (<see cref="BuildAdapters.OnlyAsks"/>).
+    /// </summary>
+    /// <param name="program">The program by its name: its last segment, a Windows program's end folded away.</param>
+    /// <param name="arguments">Its arguments.</param>
+    bool Builds(string program, IReadOnlyList<string> arguments);
+
+    /// <summary>
     /// The kinds of file whose content can change what this project type builds: extensions and
     /// whole file names, in one list.
     /// </summary>
@@ -293,6 +304,23 @@ public static class BuildAdapters
     /// <summary>Every adapter this build knows, in the order help lists them.</summary>
     public static IReadOnlyList<IBuildAdapter> All => Known;
 
+    /// <summary>How a build tool is asked its version or its help, by cmake, ninja, make, MSBuild and nmake alike.</summary>
+    private static readonly HashSet<string> Questions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "--version", "-version", "/version", "-ver", "/ver", "--help", "-help", "/help", "-h", "/h", "-?", "/?",
+    };
+
+    /// <summary>
+    /// Whether <paramref name="arguments"/> only ask a build tool what it is - its version or its help, CMake's
+    /// <c>--help-*</c> among them - and build nothing: at least one, and every one such a question.
+    /// </summary>
+    /// <param name="arguments">The tool's arguments.</param>
+    internal static bool OnlyAsks(IReadOnlyList<string> arguments)
+        => arguments.Count > 0 && arguments.All(argument => Questions.Contains(argument) || argument.StartsWith("--help-", StringComparison.Ordinal));
+
+    /// <summary>Whether <paramref name="program"/> is <paramref name="name"/>, without regard to case, as a program's name is read.</summary>
+    internal static bool Is(string program, string name) => string.Equals(program, name, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The adapter for a project type, or <see langword="null"/> when no adapter serves it.</summary>
     /// <param name="type">The project's declared type.</param>
     public static IBuildAdapter? Find(string? type)
@@ -432,6 +460,31 @@ public sealed class CMakeAdapter : IBuildAdapter
 
     /// <inheritdoc/>
     public string Program => "cmake";
+
+    /// <summary>
+    /// The build tools CMake's generators build with, by the names they are started with: ninja and samurai (Ninja, Ninja
+    /// Multi-Config), make (the Makefiles generators), MSBuild (Visual Studio) and nmake (NMake Makefiles) - the tools
+    /// <see cref="KeepGoingWays"/> says how each goes on - each a build where it is started by hand.
+    /// </summary>
+    private static readonly string[] GeneratorTools = ["ninja", "samu", "make", "gmake", "mingw32-make", "msbuild", "nmake"];
+
+    /// <summary>CMake's modes that build nothing: a command of its own (<c>-E</c>), a script (<c>-P</c>), an install, a package's lookup.</summary>
+    private static readonly string[] BuildsNothing = ["-E", "-P", "--install", "--find-package"];
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// <c>cmake</c> configuring, building or running a preset's workflow, and any of its generators' tools, but where it only
+    /// asks; never with no arguments, which only says how it is used.
+    /// </remarks>
+    public bool Builds(string program, IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        return !BuildAdapters.OnlyAsks(arguments)
+            && (BuildAdapters.Is(program, Program)
+                ? arguments.Count > 0 && !arguments.Any(argument => BuildsNothing.Contains(argument, StringComparer.Ordinal))
+                : GeneratorTools.Any(tool => BuildAdapters.Is(program, tool)));
+    }
 
     /// <inheritdoc/>
     /// <remarks>
@@ -748,6 +801,34 @@ public sealed class DotnetAdapter : IBuildAdapter
     /// <inheritdoc/>
     public string Program => ProgramName;
 
+    /// <summary>
+    /// The commands of dotnet's that build, or run MSBuild or tests: what its own phases start, and the rest of the SDK's
+    /// that build a project as their work.
+    /// </summary>
+    private static readonly string[] Building = ["build", "clean", "msbuild", "pack", "publish", "restore", "test", "vstest"];
+
+    /// <summary>
+    /// The commands of dotnet's that build a project before they run it - <c>run</c>, and <c>watch</c>, which builds it
+    /// again as its files change - each a build for as long as it runs, but where <c>--no-build</c> says it runs what was
+    /// built before: then the program is the project's own, read as any other is. A slot held a little longer, never a
+    /// build run in none.
+    /// </summary>
+    private static readonly string[] BuildingFirst = ["run", "watch"];
+
+    /// <inheritdoc/>
+    /// <remarks>Read from dotnet's own words, before a <c>--</c>: those after it are the program's.</remarks>
+    public bool Builds(string program, IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        List<string> own = [.. arguments.TakeWhile(argument => argument != "--")];
+
+        return BuildAdapters.Is(program, Program)
+            && own.FirstOrDefault(argument => !argument.StartsWith('-')) is { } command
+            && (Building.Contains(command, StringComparer.Ordinal)
+                || (BuildingFirst.Contains(command, StringComparer.Ordinal) && !own.Contains("--no-build", StringComparer.Ordinal)));
+    }
+
     /// <inheritdoc/>
     /// <remarks>
     /// Sources, project and solution files, and the files MSBuild imports on its own — a
@@ -1047,6 +1128,20 @@ public sealed class DartAdapter : IBuildAdapter
 
     /// <inheritdoc/>
     public string Program => "dart";
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// What its own phases start - <c>dart compile</c>, and <c>dart pub get</c> - and <c>dart run</c>, which compiles the
+    /// program before it runs it, nothing telling it not to: a build for as long as it runs, as dotnet's <c>run</c> is.
+    /// </remarks>
+    public bool Builds(string program, IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        List<string> commands = [.. arguments.Where(argument => !argument.StartsWith('-')).Take(2)];
+
+        return BuildAdapters.Is(program, Program) && commands is ["compile", ..] or ["pub", "get"] or ["run", ..];
+    }
 
     /// <inheritdoc/>
     /// <remarks>

@@ -71,6 +71,7 @@ public static class SideTaskPolicy
             SideTask: true)
         {
             LiveRun = liveRun,
+            Commands = AgentCommandSettings.Of(config.AgentPolicy),
         };
     }
 
