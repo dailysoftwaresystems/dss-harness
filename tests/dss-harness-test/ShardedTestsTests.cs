@@ -1963,6 +1963,8 @@ public sealed class ShardedTestsTests
 
         public bool Matches(SplitTests tests) => tests.Invocation.Runner is Program or "ctest" or "dotnet";
 
+        public bool Reads(string program) => false;
+
         public string? Problem(SplitTests tests) => Cannot;
 
         public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)

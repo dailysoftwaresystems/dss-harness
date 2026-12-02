@@ -82,6 +82,10 @@ public sealed class UnittestShards : ITestShardStrategy
     public bool Matches(SplitTests tests) => StartOf(tests.Command) is not null;
 
     /// <inheritdoc/>
+    /// <remarks>Python, which starts it as a module (<see cref="PythonStart.Reads"/>).</remarks>
+    public bool Reads(string program) => PythonStart.Reads(program);
+
+    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

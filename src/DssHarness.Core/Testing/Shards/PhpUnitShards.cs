@@ -122,6 +122,10 @@ public sealed class PhpUnitShards : ITestShardStrategy
         return RunnerStart.OfPhpUnit(tests, tests.Command) is not null;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>PHPUnit's own program, PHP and Composer (<see cref="RunnerStart.ReadsPhpUnit"/>).</remarks>
+    public bool Reads(string program) => RunnerStart.ReadsPhpUnit(program);
+
     /// <summary>
     /// How <paramref name="command"/> starts PHPUnit, read in <paramref name="tree"/>; null where it does not, or not so
     /// that it is known: what a filter's units are given as, and what it is given already, is told by it

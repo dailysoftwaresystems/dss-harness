@@ -107,6 +107,46 @@ public sealed class ProcessSlotTests : IDisposable
         Assert.False(File.Exists(phase.LogFile));
     }
 
+    /// <summary>
+    /// What a phase tells as its program is about to start is told once its slot is held - given that slot - and never
+    /// while it waits; whatever it throws ends the phase there: its program never started, and its slot given back, once.
+    /// </summary>
+    [Fact]
+    public async Task APhasesStart_IsToldOnceItsSlotIsHeld_AndWhatItThrowsGivesTheSlotBack()
+    {
+        var (held, given, started) = (0, 0, 0);
+        Admission? taken = null;
+        (int Held, Admission? Slot)? told = null;
+        var phases = new PhaseRunner(
+            new Starting(_ =>
+            {
+                started++;
+                return Task.FromResult(Passed());
+            }),
+            _harness.FileSystem,
+            _harness.Output);
+        var phase = Phase() with
+        {
+            ProcessSlot = _ =>
+            {
+                held++;
+                taken = Taken("linux/build", () => (held, given) = (held - 1, given + 1));
+                return Task.FromResult<Admission?>(taken);
+            },
+            Starting = (slot, _) =>
+            {
+                told = (held, slot);
+                throw new IOException("the run's stream could not be written");
+            },
+        };
+
+        var thrown = await Assert.ThrowsAsync<IOException>(() => phases.RunAsync(phase, Token));
+
+        Assert.Equal("the run's stream could not be written", thrown.Message);
+        Assert.Equal((1, taken), told!.Value);
+        Assert.Equal((0, 1, 0), (held, given, started));
+    }
+
     /// <summary>A phase whose slot is none - asked of no machine - runs as every phase always has, told no record.</summary>
     [Fact]
     public async Task APhaseGivenNoSlot_IsToldNone()
@@ -261,8 +301,13 @@ public sealed class ProcessSlotTests : IDisposable
     public void AProgramsAsk_IsANoteOfOneSlotNamingIt()
     {
         var asking = new ShardsNote("ask", 1, new HostProcess(7), "build");
+        var atOnce = asking with { AtOnce = true };
 
         Assert.Equal(asking, ShardsNote.Read(asking.Write()));
+        Assert.Equal(atOnce, ShardsNote.Read(atOnce.Write()));
+        Assert.DoesNotContain("atOnce", asking.Write(), StringComparison.Ordinal);
+        Assert.Null(ShardsNote.Read(new ShardsNote("ask", 1, new HostProcess(7)) { AtOnce = true }.Write()));
+        Assert.Null(ShardsNote.Read((asking with { AtOnce = false }).Write()));
         Assert.Equal(new ShardsNote("ask"), ShardsNote.Read(new ShardsNote("ask").Write()));
         Assert.Null(ShardsNote.Read(new ShardsNote("ask", 2, new HostProcess(7), "build").Write()));
         Assert.Null(ShardsNote.Read(new ShardsNote("ask", 1, new HostProcess(7), string.Empty).Write()));
@@ -271,12 +316,15 @@ public sealed class ProcessSlotTests : IDisposable
 
     /// <summary>
     /// A heavy program's ask of a leg a WSL distribution runs is served by what holds this machine's process slot for it -
-    /// named for the program, answered with the one slot - and the slot is held until the ask ends, then given back once.
+    /// named for the program, waited for, or taken free at once or not at all where the ask says so - answered with the one
+    /// slot; and the slot is held until the ask ends, then given back once.
     /// </summary>
-    [Fact]
-    public async Task AProgramsAsk_IsServedByItsOwnHold_UntilItEnds()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AProgramsAsk_IsServedByItsOwnHold_UntilItEnds(bool atOnce)
     {
-        var asked = new List<string>();
+        var asked = new List<UnitAdmission>();
         var given = 0;
         var answered = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var shards = new DispatchedShards((_, _) => throw new InvalidOperationException("no shard is asked for"), agentEnded: null, Token)
@@ -292,7 +340,7 @@ public sealed class ProcessSlotTests : IDisposable
             },
         };
 
-        var asking = new ShardsNote("ask", 1, new HostProcess(7), "build").Write();
+        var asking = new ShardsNote("ask", 1, new HostProcess(7), "build", atOnce ? true : null).Write();
 
         // A note taken as an ask is answered whatever comes of it - with what was held, or why nothing was - so its answer
         // is waited for only once the note is known to be one.
@@ -300,7 +348,7 @@ public sealed class ProcessSlotTests : IDisposable
         shards.Told(asking, (_, said) => answered.TrySetResult(said));
 
         Assert.Equal(new ShardsLet(1).Write(), await answered.Task);
-        Assert.Equal(["build"], asked);
+        Assert.Equal([UnitAdmission.HeavyProgram("build", waits: !atOnce)], asked);
         Assert.Equal(0, given);
 
         shards.Told(new ShardsNote("ask").Write(), (_, _) => { });

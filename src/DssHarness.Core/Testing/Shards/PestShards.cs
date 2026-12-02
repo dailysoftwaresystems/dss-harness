@@ -185,6 +185,10 @@ public sealed class PestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
+    /// <remarks>Pest's own script, and PHP, which starts it (<see cref="RunnerStart.ReadsPhp"/>).</remarks>
+    public bool Reads(string program) => RunnerStart.ReadsPhp(program, path => IsScript(path) || IsBatch(path));
+
+    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

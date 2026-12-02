@@ -65,6 +65,10 @@ public sealed class CtestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
+    /// <remarks>ctest, by any of its names.</remarks>
+    public bool Reads(string program) => Ctest.Is(program);
+
+    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

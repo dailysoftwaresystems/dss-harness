@@ -48,6 +48,10 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
+    /// <remarks>dotnet, whose test command runs the testing platform.</remarks>
+    public bool Reads(string program) => Build.BuildAdapters.Is(program, Build.DotnetAdapter.ProgramName);
+
+    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

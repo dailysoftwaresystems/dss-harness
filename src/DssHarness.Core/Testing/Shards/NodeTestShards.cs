@@ -94,6 +94,10 @@ public sealed class NodeTestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
+    /// <remarks>Node.js, whose <c>--test</c> runs its tests.</remarks>
+    public bool Reads(string program) => string.Equals(program, Program, StringComparison.OrdinalIgnoreCase);
+
+    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

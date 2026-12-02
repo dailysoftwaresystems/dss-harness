@@ -108,6 +108,10 @@ public sealed class BoostTestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
+    /// <remarks>None: Boost.Test's tests are a program of their own, known by an option only its programs take, whatever it is called.</remarks>
+    public bool Reads(string program) => false;
+
+    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

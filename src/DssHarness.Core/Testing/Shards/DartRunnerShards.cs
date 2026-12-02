@@ -90,6 +90,10 @@ public abstract class DartRunnerShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
+    /// <remarks>The runner's program, and fvm, which starts it (<see cref="RunnerStart.ReadsDart"/>).</remarks>
+    public bool Reads(string program) => RunnerStart.ReadsDart(program, Program);
+
+    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

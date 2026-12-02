@@ -67,6 +67,10 @@ public sealed class VstestShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
+    /// <remarks>dotnet, whose test command runs VSTest.</remarks>
+    public bool Reads(string program) => BuildAdapters.Is(program, DotnetAdapter.ProgramName);
+
+    /// <inheritdoc/>
     public string? Problem(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);

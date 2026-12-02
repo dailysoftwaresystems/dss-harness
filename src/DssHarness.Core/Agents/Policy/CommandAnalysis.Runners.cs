@@ -441,6 +441,90 @@ public static partial class CommandAnalysis
     }
 
     /// <summary>
+    /// What cmake runs of its words, as CMake reads them, where <paramref name="words"/> (its name first) give it one of its
+    /// own commands that runs another - <c>-E env</c>, past its <c>NAME=VALUE</c> pairs, each <c>--unset=NAME</c> and a
+    /// <c>--</c>; <c>-E time</c>; <c>-E chdir</c>, past the directory it starts it in - and null where they give none: any
+    /// other of its commands, its builds and configures, a command missing what it runs, and an option <c>-E env</c> does
+    /// not know, which CMake refuses, running nothing. The one reading of those words: the program a wrapper runs
+    /// (<see cref="CommandAt"/>), stripped (<see cref="Stripped"/>), with what it takes away of the environment
+    /// (<see cref="EnvironmentTakenAway"/>) and where it moves to (<see cref="MovesOf"/>).
+    /// </summary>
+    /// <param name="words">The program and its words.</param>
+    /// <exception cref="NotSupportedException">
+    /// <c>-E env</c> is given a change of the environment this does not read: a <c>--modify</c>, which changes a variable by
+    /// an operation of its own, or a pair whose name no shell's assignment spells.
+    /// </exception>
+    private static CMakeRun? CMakeRuns(IReadOnlyList<string> words)
+    {
+        if (words.Count < 4 || !Is(Name(words[0]), "cmake") || words[1] != "-E")
+        {
+            return null;
+        }
+
+        switch (words[2])
+        {
+            case "time":
+                return new CMakeRun(3, [], [], null);
+
+            case "chdir":
+                return words.Count > 4 ? new CMakeRun(4, [], [], (words[3], 3)) : null;
+
+            case not "env":
+                return null;
+        }
+
+        var pairs = new List<string>();
+        var unsets = new List<(string Name, int Word)>();
+
+        for (var at = 3; at < words.Count; at++)
+        {
+            var word = words[at];
+
+            if (word == "--")
+            {
+                return at + 1 < words.Count ? new CMakeRun(at + 1, pairs, unsets, null) : null;
+            }
+
+            if (word.StartsWith("--unset=", StringComparison.Ordinal))
+            {
+                unsets.Add((word["--unset=".Length..], at));
+                continue;
+            }
+
+            if (word == "--modify" || word.StartsWith("--modify=", StringComparison.Ordinal))
+            {
+                throw new NotSupportedException($"cmake -E env's '{word}' changes its command's environment by an operation of CMake's own, which this does not read");
+            }
+
+            if (word.StartsWith('-'))
+            {
+                return null;
+            }
+
+            if (!word.Contains('=', StringComparison.Ordinal))
+            {
+                return new CMakeRun(at, pairs, unsets, null);
+            }
+
+            if (!IsAssignment(word))
+            {
+                throw new NotSupportedException($"cmake -E env's '{word}' sets a variable whose name no shell's assignment spells, which this does not read");
+            }
+
+            pairs.Add(word);
+        }
+
+        return null;
+    }
+
+    /// <summary>What cmake runs of its words (<see cref="CMakeRuns"/>).</summary>
+    /// <param name="At">Where the command it runs begins among its words.</param>
+    /// <param name="Pairs">The <c>NAME=VALUE</c> pairs <c>-E env</c> gives that command's environment.</param>
+    /// <param name="Unsets">The names <c>-E env</c>'s <c>--unset=</c> takes away from it, each with the word that names it.</param>
+    /// <param name="Moved">The directory <c>-E chdir</c> starts it in, with the word that names it; null for the others.</param>
+    private sealed record CMakeRun(int At, List<string> Pairs, List<(string Name, int Word)> Unsets, (string Directory, int Word)? Moved);
+
+    /// <summary>
     /// Where the command wsl runs begins among its words, past its own options and each value they take, and whether its
     /// <c>-e</c> runs those words as they are rather than as its distribution's shell's command line; null where it runs no
     /// command an agent may - the root user started, a distribution managed (<c>--list</c>, <c>--shutdown</c>). The one
