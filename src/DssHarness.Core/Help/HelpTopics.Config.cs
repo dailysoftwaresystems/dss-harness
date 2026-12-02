@@ -558,7 +558,12 @@ public static partial class HelpTopics
             + "to match; where the root's global.json puts dotnet test on Microsoft.Testing.Platform (test.runner), which "
             + "refuses VSTest's --logger before a test runs, dotnet test is seeded --results-directory alone and no file, for "
             + "a report there is each test framework's own option and every test application of the solution is given the "
-            + "same arguments - a repository whose test projects share one adds it, with the files it writes.");
+            + "same arguments - a repository whose test projects share one adds it, with the files it writes. Where they write "
+            + $"xUnit v3's own report (--report-xunit-trx, or any option that begins {DotnetTest.XunitReports}), which xUnit v3 names by "
+            + "the user, the machine and the microsecond each application started in - never by the application - in the one "
+            + "results directory they all write to, dotnet test there is started to run them one at a time - "
+            + $"{DotnetTest.ParallelApplicationsOption} 1, last of its own arguments, in a run as in each of its shards - so two "
+            + "never write one file and lose a report; another value of that option, or none, is refused, naming it.");
         builder.AppendLine();
         AppendWrapped(
             builder,

@@ -1624,6 +1624,67 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// A dotnet test on Microsoft.Testing.Platform whose test applications write xUnit v3's own report - asked for before
+    /// <c>--</c> or after it - is started to run them one at a time, last of its own arguments, as each of its shards is:
+    /// xUnit v3 names that report by the microsecond each application started in, in the one results directory the run gives
+    /// them all, so two started together write one file and one report is lost. Microsoft's TRX extension's report is no
+    /// such report, a dotnet test on VSTest is given no option it does not take, and a command that gives one at a time
+    /// already keeps its own words. What is started is what the leg's result says was.
+    /// </summary>
+    /// <param name="platform">Whether global.json puts dotnet test on Microsoft.Testing.Platform.</param>
+    /// <param name="args">The invocation's args.</param>
+    /// <param name="started">What dotnet test is started with.</param>
+    [Theory]
+    [InlineData(true, new[] { "test", "--report-xunit-trx" }, new[] { "test", "--report-xunit-trx", "--max-parallel-test-modules", "1" })]
+    [InlineData(true, new[] { "test", "--", "--report-xunit-trx" }, new[] { "test", "--max-parallel-test-modules", "1", "--", "--report-xunit-trx" })]
+    [InlineData(true, new[] { "test", "--report-trx" }, new[] { "test", "--report-trx" })]
+    [InlineData(true, new[] { "test", "--max-parallel-test-modules", "1", "--report-xunit-trx" }, new[] { "test", "--max-parallel-test-modules", "1", "--report-xunit-trx" })]
+    [InlineData(false, new[] { "test", "--report-xunit-trx" }, new[] { "test", "--report-xunit-trx" })]
+    public async Task ADotnetTestWhoseApplicationsWriteXunitsReport_RunsThemOneAtATime_OnThePlatform(bool platform, string[] args, string[] started)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+
+        temp.WriteFile(Fixture, "fixture");
+        temp.WriteFile("global.json", platform ? """{ "test": { "runner": "Microsoft.Testing.Platform" } }""" : """{ "sdk": {} }""");
+
+        var runner = new ScriptedRunner(() => Task.CompletedTask, 0, "tests passed");
+        var result = await Service(factory, runner).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "dotnet", Args = [.. args], SuccessPattern = "tests passed" }),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal((LegVerdict.Passed, string.Empty), (result.Verdict.Verdict, result.Verdict.Detail));
+        Assert.Equal(started, runner.Started!.Arguments);
+        Assert.Equal(started, result.Command.Arguments);
+    }
+
+    /// <summary>
+    /// A dotnet test on Microsoft.Testing.Platform whose test applications write xUnit v3's own report, and whose args give
+    /// another number of them at once, is refused before anything is built for it, naming what they give: the number is
+    /// never put aside unsaid.
+    /// </summary>
+    [Fact]
+    public void ADotnetTestWhoseApplicationsWriteXunitsReport_GivenAnotherNumberAtOnce_IsRefusedBeforeTheBuild()
+    {
+        using var temp = new TempDirectory();
+
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+
+        var refused = Assert.Throws<HarnessException>(() => Service(new HarnessFactory()).Check(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "dotnet", Args = ["test", "--max-parallel-test-modules", "4", "--", "--report-xunit-trx"], SuccessPattern = "ok" })));
+
+        Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
+        Assert.Equal(
+            "The leg's dotnet test gives --max-parallel-test-modules '4' while its test applications write xUnit v3's own report "
+                + "('--report-xunit-trx'), which xUnit v3 names by the microsecond each application started in, in the one results "
+                + "directory they share: two started together write one file, and the report of one of them is lost. No test was "
+                + "run; give it 1, or leave it out, and they run one at a time.",
+            refused.Message);
+    }
+
+    /// <summary>
     /// Tests that pass and prove nothing of the leg's tree come out unwitnessed, saying each reason there is: what MSBuild
     /// said they ran is not what it said their build made, and what the build they ran on leaves unproved. Tests that fail
     /// fail, and say it beside their own reason; those that were stopped say only that. What an earlier run of them was

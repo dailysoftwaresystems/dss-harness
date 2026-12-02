@@ -11438,6 +11438,9 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   filter that goes with none of them, and every name is read as itself; else by id. An id is made of a theory's data, so
   where ids are given each application is listed twice, and a test whose id changed is refused by name; a shard that
   reports fewer tests than it was dealt says what of a theory may have done it (`TestListing.MayBeGone`).
+  Each shard's applications write a report - the command's own, else xUnit v3's where every one of them
+  writes it, else the TRX extension's - and where it is xUnit v3's they run one at a time, for it names
+  each application's report by the microsecond it started in (see "Results digested").
 - **xUnit v3's own executable** (`XunitShards`) is known by the options only it takes, and is listed and given its tests
   on whichever of its two command lines those options are of. Its own runner's listing says which tests its code skips
   and which are explicit.
@@ -12673,6 +12676,23 @@ which refuses VSTest's `--logger` as an argument it cannot read (exit 5, before 
 framework's own option (`--report-trx` with Microsoft's TRX extension, xUnit v3's
 `--report-xunit-trx`), every test application of the solution is given the same arguments, and one
 that does not know the option fails the run - so a repository whose test projects share one adds it.
+xUnit v3 names its own report (`--report-xunit-trx`, and every option that begins `--report-xunit-`)
+by the user, the machine and the moment its process first read the clock, to the microsecond - never
+by the application - in the one results directory `dotnet test` gives every application of the run,
+which it starts side by side: two that read the clock in the same microsecond write one file, and one
+of the two reports is lost, so a shard's tests read as unreported (a wrong failure) and a run's digest
+misses what that report said. Measured with xUnit v3 4.0.2 and two applications on a quiet machine,
+the .NET SDK 10.0.115 left one TRX in 1 of 6 runs, named alike by both and listed twice by `dotnet
+test`; one at a time, the second read the clock after the first's run had finished in each of 7 runs,
+with 10.0.115 and 11.0.100. So a `dotnet test` on Microsoft.Testing.Platform whose applications write
+it - asked for by the leg's args, by a shard form's, or by the harness for a shard - is started to run
+them one at a time, `--max-parallel-test-modules 1` last of its own arguments, in a run as in each
+shard; another value of that option, or none, is refused naming it, before the build where the leg's
+args ask for the report and after the listing where a shard's does (`DotnetTest.OneApplicationAtATime`,
+the one owner, which `TestService` asks of every command of a leg's tests and `ShardedTests` of each
+shard's, and of the whole command they are held to, whatever strategy gave it - a shard form's among
+them). VSTest's `dotnet test` hands that option to MSBuild, which refuses it (MSB1001, measured with
+10.0.115), and is never given it.
 
 Where a digest goes (`LegStepRunner.Output`, `Execution\LedgerReport.cs`, `Orchestration\Flow\FlowChecks.cs`): every
 red entry of a leg step's output carries one, in `digest`, said for a model - the first error whole with its stack

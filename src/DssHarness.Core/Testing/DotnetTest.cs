@@ -1,5 +1,10 @@
+using System.Globalization;
 using DssHarness.Core.Build;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Projects;
+using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Testing;
 
@@ -10,12 +15,22 @@ namespace DssHarness.Core.Testing;
 /// (<see cref="LegPathNames.BuildArgs"/>), and that nothing more is built. Whether it then ran that build, and all of it,
 /// is never worked out from its args: MSBuild says it (<see cref="MSBuildWitness"/>). What a <c>dotnet test</c> that names
 /// none of them tests is not worked out either: which project or solution it takes, and what it builds of it, differ by
-/// SDK, by test platform and by option.
+/// SDK, by test platform and by option. And how it is started on Microsoft.Testing.Platform where xUnit v3 writes its
+/// own report: its test applications one at a time (<see cref="OneApplicationAtATime"/>).
 /// </summary>
 internal static class DotnetTest
 {
     /// <summary>The option that has <c>dotnet test</c> build nothing.</summary>
     public const string NoBuild = "--no-build";
+
+    /// <summary>The option that says how many test applications <c>dotnet test</c> on Microsoft.Testing.Platform runs at once.</summary>
+    public const string ParallelApplicationsOption = "--max-parallel-test-modules";
+
+    /// <summary>
+    /// What every option of xUnit v3's own reports begins with: <c>--report-xunit-trx</c>, each other format's, and those
+    /// that name their files.
+    /// </summary>
+    public const string XunitReports = "--report-xunit-";
 
     /// <summary>
     /// The option that names the solution tested on Microsoft.Testing.Platform, which the .NET SDK 10.0.115 takes none
@@ -55,6 +70,94 @@ internal static class DotnetTest
             : [ProjectOption];
 
         return [.. named, $"{{{LegPathNames.BuildProject}}}", NoBuild, $"{{{LegPathNames.BuildArgs}}}", .. testingPlatform ? [MSBuildWitness.NoLaunchProfile] : Array.Empty<string>()];
+    }
+
+    /// <summary>
+    /// Whether <paramref name="invocation"/> runs <c>dotnet test</c> on Microsoft.Testing.Platform, started in
+    /// <paramref name="start"/>: as the nearest <c>global.json</c> at or above it says (<see cref="DotnetTestPlatform"/>).
+    /// </summary>
+    /// <param name="invocation">The invocation, merged for one operating system.</param>
+    /// <param name="fileSystem">What <c>global.json</c> is read through.</param>
+    /// <param name="start">Where its command starts.</param>
+    public static bool IsOnTheTestingPlatform(ResolvedTestInvocation invocation, IFileSystem fileSystem, string start)
+    {
+        ArgumentNullException.ThrowIfNull(invocation);
+
+        return invocation.RunsTestsOf(DotnetAdapter.ProgramName) && DotnetTestPlatform.IsTestingPlatformFrom(fileSystem, start);
+    }
+
+    /// <summary>
+    /// <paramref name="command"/>, a command of <paramref name="invocation"/>, as it is started: where it runs <c>dotnet
+    /// test</c> on Microsoft.Testing.Platform, with its test applications one at a time wherever xUnit v3 writes its own
+    /// report (<see cref="OneApplicationAtATime"/>); as it is otherwise.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <param name="invocation">The invocation it is of, merged for one operating system.</param>
+    /// <param name="fileSystem">What <c>global.json</c> is read through.</param>
+    /// <param name="start">Where the command starts.</param>
+    /// <param name="refusedWith">What another number of applications at once is refused with.</param>
+    /// <exception cref="HarnessException">The command gives <see cref="ParallelApplicationsOption"/> another value, or none.</exception>
+    public static TestCommand Started(TestCommand command, ResolvedTestInvocation invocation, IFileSystem fileSystem, string start, int refusedWith)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        return IsOnTheTestingPlatform(invocation, fileSystem, start)
+            ? command with { Arguments = OneApplicationAtATime(command.Arguments, refusedWith) }
+            : command;
+    }
+
+    /// <summary>
+    /// <paramref name="arguments"/> of a <c>dotnet test</c> on Microsoft.Testing.Platform, with its test applications run one
+    /// at a time - <see cref="ParallelApplicationsOption"/> 1, last of its own arguments - wherever any of them has xUnit v3
+    /// write a report of its own (<see cref="XunitReports"/>), before <c>--</c> or after it, given by the leg's args or by the
+    /// harness to a shard; as they are otherwise. xUnit v3 names that report by the user, the machine and the moment its
+    /// process first read the clock, to the microsecond - never by the application - in the one results directory each
+    /// application of the run is given, and <c>dotnet test</c> starts them side by side: two that read the clock in the same
+    /// microsecond write one file, and one of the two reports is lost, so a shard's tests read as unreported and a run's
+    /// digest misses what that report said. One at a time, no two read it together. Arguments that already give the option 1
+    /// stand; any other value, or none, is refused, and never put aside unsaid.
+    /// </summary>
+    /// <remarks>
+    /// Measured with xUnit v3 4.0.2 and two test applications: run side by side, the .NET SDK 10.0.115 left one TRX in 1 of 6
+    /// runs on a quiet machine - both applications named it alike, and <c>dotnet test</c> listed that one file twice - and
+    /// the two names of each other run were 1 microsecond to 22 milliseconds apart, and with 11.0.100 11 microseconds to 1.4
+    /// milliseconds. Given the option 1, as <c>=1</c> too, with both SDKs the second application read the clock after the
+    /// first's run had finished, in each of 7 runs. VSTest's <c>dotnet test</c> hands the option to MSBuild, which refuses it
+    /// (MSB1001), so it is given on Microsoft.Testing.Platform alone.
+    /// </remarks>
+    /// <param name="arguments">The arguments.</param>
+    /// <param name="refusedWith">What another number of applications at once is refused with: before the build, or after a listing.</param>
+    /// <exception cref="HarnessException">They give <see cref="ParallelApplicationsOption"/> another value, or none.</exception>
+    public static IReadOnlyList<string> OneApplicationAtATime(IReadOnlyList<string> arguments, int refusedWith)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        if (arguments.FirstOrDefault(argument => argument.StartsWith(XunitReports, StringComparison.Ordinal)) is not { } report)
+        {
+            return arguments;
+        }
+
+        var (own, _) = DotnetOptions.Parts(arguments);
+        var given = own.Count(argument => DotnetOptions.Is(argument, ParallelApplicationsOption));
+
+        if (given == 0)
+        {
+            return DotnetOptions.Added(arguments, ParallelApplicationsOption, "1");
+        }
+
+        var values = DotnetOptions.Values(own, ParallelApplicationsOption);
+
+        if (values.Count == given && values.All(value => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count == 1))
+        {
+            return arguments;
+        }
+
+        throw new HarnessException(
+            refusedWith,
+            $"The leg's dotnet test gives {ParallelApplicationsOption} {(values.Count == given ? $"'{string.Join("', '", values)}'" : "no value")} "
+            + $"while its test applications write xUnit v3's own report ('{report}'), which xUnit v3 names by the microsecond "
+            + "each application started in, in the one results directory they share: two started together write one file, and "
+            + "the report of one of them is lost. No test was run; give it 1, or leave it out, and they run one at a time.");
     }
 
     /// <summary>

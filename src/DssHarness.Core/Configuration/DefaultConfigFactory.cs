@@ -176,8 +176,9 @@ public static class DefaultConfigFactory
             // extension is referenced, xUnit v3's --report-xunit-trx - and every test application of the solution is
             // given the same arguments, so one that does not know the option fails the whole run: none is seeded, the
             // digest of a red run is read from the platform's own summary, and a repository whose test projects share
-            // one adds it with the results it writes. Its results directory is the run's still, where what the
-            // platform writes - a crash's or a hang's dump among it - stays inside the run.
+            // one adds it with the results it writes - xUnit v3's then has them run one at a time, since it names each
+            // application's report by the moment alone (DotnetTest.OneApplicationAtATime). Its results directory is the
+            // run's still, where what the platform writes - a crash's or a hang's dump among it - stays inside the run.
             "dotnet" => new TestInvocation
             {
                 Runner = "dotnet",

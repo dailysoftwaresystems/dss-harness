@@ -357,6 +357,67 @@ public sealed class ShardedTestsTests
         Assert.Empty(kit.Asked);
     }
 
+    /// <summary>
+    /// Whatever strategy gives a shard its command, a dotnet test on Microsoft.Testing.Platform whose applications write xUnit
+    /// v3's own report runs them one at a time, last of its own arguments - as the whole command its shards are held to does:
+    /// xUnit v3 names that report by the microsecond each application started in, in the one results directory a shard's
+    /// applications share, so two started together would write one file. Microsoft's TRX extension's report is no such
+    /// report, and VSTest's dotnet test takes no such option.
+    /// </summary>
+    /// <param name="platform">Whether global.json puts dotnet test on Microsoft.Testing.Platform.</param>
+    /// <param name="report">The report each command asks its applications for.</param>
+    /// <param name="oneAtATime">Whether they run one at a time.</param>
+    [Theory]
+    [InlineData(true, "--report-xunit-trx", true)]
+    [InlineData(true, "--report-trx", false)]
+    [InlineData(false, "--report-xunit-trx", false)]
+    public async Task AShardOfAPlatformDotnetTestWritingXunitsReport_RunsItsApplicationsOneAtATime_WhateverGaveIt(bool platform, string report, bool oneAtATime)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        File.WriteAllText(Path.Combine(kit.Tree, "global.json"), platform ? """{ "test": { "runner": "Microsoft.Testing.Platform" } }""" : """{ "sdk": {} }""");
+        kit.Program = "dotnet";
+        kit.Args = ["test", "{resultsDir}"];
+        kit.Strategy.Made = run => run with { Command = run.Command with { Arguments = [run.Results, "--", report, run.Given] } };
+        kit.Strategy.WholeMade = run => run with { Command = run.Command with { Arguments = [run.Results, "--", report] } };
+
+        var result = await kit.RunAsync(new ShardSplit(2, null, Proves: true));
+        IReadOnlyList<string> own = oneAtATime ? [DotnetTest.ParallelApplicationsOption, "1"] : [];
+
+        Assert.Equal(LegVerdict.Passed, result.Entry.Verdict);
+        Assert.Equal(
+            [("s1of2", own), ("s2of2", own), ("whole", own)],
+            kit.Commands.Select(started => (started.Process, (IReadOnlyList<string>)[.. started.Arguments.Skip(1).TakeWhile(argument => argument != "--")])).OrderBy(started => started.Process, StringComparer.Ordinal),
+            (expected, actual) => expected.Item1 == actual.Item1 && expected.Item2.SequenceEqual(actual.Item2));
+    }
+
+    /// <summary>
+    /// A shard's command that gives a dotnet test on Microsoft.Testing.Platform another number of applications at once, where
+    /// they write xUnit v3's own report, is refused after the listing and before any shard starts, naming what it gives:
+    /// the number is never put aside unsaid.
+    /// </summary>
+    [Fact]
+    public async Task AShardOfAPlatformDotnetTestGivenAnotherNumberOfApplicationsAtOnce_IsRefusedBeforeAnyShard()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        File.WriteAllText(Path.Combine(kit.Tree, "global.json"), """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+        kit.Program = "dotnet";
+        kit.Args = ["test", "{resultsDir}"];
+        kit.Strategy.Made = run => run with { Command = run.Command with { Arguments = [run.Results, "--max-parallel-test-modules", "4", "--", "--report-xunit-trx", run.Given] } };
+
+        var thrown = await Assert.ThrowsAsync<HarnessException>(() => kit.RunAsync(new ShardSplit(2)));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed,
+                "The leg's dotnet test gives --max-parallel-test-modules '4' while its test applications write xUnit v3's own report "
+                    + "('--report-xunit-trx'), which xUnit v3 names by the microsecond each application started in, in the one results "
+                    + "directory they share: two started together write one file, and the report of one of them is lost. No test was "
+                    + "run; give it 1, or leave it out, and they run one at a time."),
+            (thrown.ExitCode, thrown.Message));
+        Assert.Empty(kit.Ran);
+    }
+
     /// <summary>A listing is never started with what cmd.exe would read again either: it is refused as a shard would be.</summary>
     [Fact]
     public async Task AListing_ThatCmdWouldReadAgain_IsNeverStarted()
@@ -1524,6 +1585,12 @@ public sealed class ShardedTestsTests
 
         public string Program { get; set; } = Splitting.Program;
 
+        /// <summary>Its invocation's args.</summary>
+        public IReadOnlyList<string> Args { get; set; } = ["{resultsDir}"];
+
+        /// <summary>Each process of the tests, as it started: its name, and the arguments it was started with.</summary>
+        public List<(string Process, IReadOnlyList<string> Arguments)> Commands { get; } = [];
+
         /// <summary>The turns its shards take; none where any number may run at once.</summary>
         public ShardTurns? Turns { get; set; }
 
@@ -1689,6 +1756,7 @@ public sealed class ShardedTestsTests
             lock (_gate)
             {
                 Ran.Add($"{process}: {string.Join(' ', tests)}");
+                Commands.Add((process, request.Arguments));
                 Cores.Add(int.Parse(request.Environment["CORES"]!, System.Globalization.CultureInfo.InvariantCulture));
                 Under.Add(request.Environment.TryGetValue(LegAdmission.ProcessSlotVariable, out var slot) ? slot : "none");
                 Peak = Math.Max(Peak, ++_running);
@@ -1818,7 +1886,7 @@ public sealed class ShardedTestsTests
                     All = new TestInvocation
                     {
                         Runner = Program,
-                        Args = ["{resultsDir}"],
+                        Args = [.. Args],
                         CoresEnv = ["CORES"],
                         Env = new Dictionary<string, string> { ["FROM"] = "the leg" },
                         SuccessPattern = "suite output",
@@ -1892,7 +1960,7 @@ public sealed class ShardedTestsTests
         /// <summary>What its runner runs where it is given no units.</summary>
         public IReadOnlyList<string> Everything => [.. units.SelectMany(TestsOf)];
 
-        public bool Matches(SplitTests tests) => tests.Invocation.Runner is Program or "ctest";
+        public bool Matches(SplitTests tests) => tests.Invocation.Runner is Program or "ctest" or "dotnet";
 
         public string? Problem(SplitTests tests) => Cannot;
 
@@ -1919,7 +1987,10 @@ public sealed class ShardedTestsTests
                 return Made(run.With(run.Given));
             })];
 
-        public ShardRun? Whole(SplitTests tests, ShardRun run) => run;
+        /// <summary>What becomes of the whole command its shards are held to.</summary>
+        public Func<ShardRun, ShardRun> WholeMade { get; set; } = run => run;
+
+        public ShardRun? Whole(SplitTests tests, ShardRun run) => WholeMade(run);
 
         public IEnumerable<string> ListedAs(ReportedTest test) => [UnitOf(test.Full)];
 
