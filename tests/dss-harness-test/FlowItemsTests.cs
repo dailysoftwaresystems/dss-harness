@@ -1018,15 +1018,14 @@ public sealed class FlowItemsTests
             broke.Fail();
             await first.SettledAsync(Token);
 
-            // Answered retry, the group's next visit is drawn as the run ended: it never runs in this session.
+            // Answered retry, and the last step in flight ends: the group's next visit was drawn as the run ended - read
+            // once the session is over, for it is drawn in the pass after the answer - and never ran in this session.
             Assert.True(first.TryAnswer(asked.Id, "retry", out var problem), problem ?? "taken");
-            await first.SettledAsync(Token);
+            slow.Done();
+            Assert.Equal(FlowRunStatus.Failed, (await session.WaitAsync(Bound, Token)).Status);
             var placeholder = first.Instances["items+2"];
 
             Assert.Equal((FlowInstanceState.NotRun, "items", "the run ended before it"), (placeholder.State, placeholder.InPlaceOf, placeholder.NotRunBecause));
-
-            slow.Done();
-            Assert.Equal(FlowRunStatus.Failed, (await session.WaitAsync(Bound, Token)).Status);
         }
 
         using (var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
@@ -1296,7 +1295,9 @@ public sealed class FlowItemsTests
         /// <param name="step">The step's name.</param>
         public Held Hold(string step)
         {
-            var gate = new TaskCompletionSource<FlowStepResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            // Without asynchronous continuations: the engine's read of the step's end is posted before the test's ending
+            // of it returns, so it is among the messages a settled session has read (FlowSettling).
+            var gate = new TaskCompletionSource<FlowStepResult>();
             _steps[step] = _ => gate.Task;
             return new Held(gate);
         }
