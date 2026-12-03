@@ -292,6 +292,14 @@ public sealed class HeldDirectory : IDisposable
         => new FileStream(_native.OpenFile(_handle, name, Child(name)), FileAccess.Read, 4096);
 
     /// <summary>
+    /// Opens the regular file <paramref name="name"/> of this directory as itself to hold a lock on, made where nothing is
+    /// there (<see cref="IHeldNative.OpenLock"/>): what a mirror's lock is held by (<see cref="MirrorLock"/>).
+    /// </summary>
+    /// <param name="name">One name.</param>
+    /// <exception cref="IOException">It could not be opened or made, or what stands there is no regular file.</exception>
+    internal SafeFileHandle OpenLock(string name) => _native.OpenLock(_handle, name, Child(name));
+
+    /// <summary>
     /// Writes the file <paramref name="name"/> of this directory whole: <paramref name="write"/> writes a file made new
     /// beside it, in this directory, which <paramref name="check"/> then reads back where it is given, and which is then
     /// renamed over it - a link at its place replaced as itself, never written through, and a file replaced keeping its
@@ -1328,6 +1336,24 @@ internal interface IHeldNative
     /// <param name="path">What it is, for a refusal.</param>
     /// <exception cref="IOException">The system could not make it durable.</exception>
     void Synced(SafeFileHandle handle, string path);
+
+    /// <summary>
+    /// Opens the regular file <paramref name="name"/> of <paramref name="parent"/> as itself to read and write, made where
+    /// nothing is there - a link never followed, and a pipe, a socket or a device refused before anything opens it - for a
+    /// lock to be held on (<see cref="Lock"/>).
+    /// </summary>
+    /// <exception cref="IOException">It could not be opened or made, or what stands there is no regular file.</exception>
+    SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path);
+
+    /// <summary>
+    /// Takes the lock of the file <paramref name="file"/> holds, <paramref name="shared"/> or exclusive, for as long as that
+    /// handle is open: each handle opened of the file is a holder of its own, in this process as in another, so two opens
+    /// exclude each other as two processes do; and a process that ends lets go of what it held by the system's own hand.
+    /// Where <paramref name="wait"/>, it waits for the holders it cannot be held beside; else it answers false at once where one
+    /// holds the file so.
+    /// </summary>
+    /// <exception cref="IOException">The system could not take the lock.</exception>
+    bool Lock(SafeFileHandle file, bool shared, bool wait, string path);
 
     /// <summary>Renames an entry as itself from one held directory into another, replacing only where asked.</summary>
     void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to);

@@ -375,8 +375,12 @@ public sealed partial class HelpTests
             "Hidden - an empty place under bubblewrap, refused by macOS's sandbox, denied by MXC's container - are every credential "
                 + "slot of the main checkout and every Claude Code directory - ~/.claude, the tool's own and the one the slot names for "
                 + "the claude-code client's logins, one list for a launch and for the tool's executions alike - with ~/.claude.json "
-                + "beside each, the shell snapshots Claude Code sources read again, and on Windows a claude-code launch's own read, "
-                + "below. Hidden too, from every isolated command and every execution of the agents' work alike,",
+                + "beside each, the shell snapshots Claude Code sources read again, on Linux and macOS each tree's place for its "
+                + $"mirror, {DssHarness.Core.Git.GitMirrors.PlaceName} in its git directory, made first where it is not there - which "
+                + "holds the mirror of the tree, of its git directories and of every repository of its own below it, and the lock "
+                + "every git of the tool's over them holds, which a command that could open it could hold for ever - and on Windows "
+                + "a claude-code launch's own read, below. Hidden too, from every isolated command and every execution of the "
+                + "agents' work alike,",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -393,9 +397,7 @@ public sealed partial class HelpTests
                 + "holds no path that is not there, leaving the ground with no isolation - and its "
                 + "worktrees/; each linked worktree's config.worktree, commondir and gitdir; every linked worktree's .git file, the "
                 + "agent's own and every other git lists; and every git directory's modules/ whole - the common one's and each linked "
-                + "worktree's - which holds the submodules' own git directories, so a submodule's git fails inside; and on Linux and "
-                + $"macOS each tree's place for its mirror, {DssHarness.Core.Git.GitMirrors.PlaceName} in its git directory, which "
-                + "holds the mirror of the tree, of its git directories and of every repository of its own below it. Written by "
+                + "worktree's - which holds the submodules' own git directories, so a submodule's git fails inside. Written by "
                 + "nobody too are every "
                 + "configuration file git says it reads there (git "
                 + "config --show-origin), every file one includes whether its condition holds now or not - an onbranch: a later "
@@ -498,7 +500,8 @@ public sealed partial class HelpTests
                 + "writes - an orchestrator's agent's, a main checkout a side-task works over, one the work made below the tree - "
                 + "the mirror's git directory holds a configuration made by the tool of the keys that run nothing and name no "
                 + "place and of its remotes as data, each address one git reaches by a transport it counts safe (http, https, ssh, "
-                + "git), a conditional include and each filter's or driver's key said - every git of the tool's there, a fetch, a "
+                + "git), an include of a configuration the isolation seals - the person's own - carried whole as one is kept "
+                + "whole, a conditional include and each filter's or driver's key said - every git of the tool's there, a fetch, a "
                 + "push and a reading of the configuration among them, its answers naming the tree and its git directories - so "
                 + "nothing the work configured there is read as it stands or run, a program only the user's own, and in a "
                 + "submodule's or a linked worktree's of such a repository not at all; a write of a configuration the tool made is "
@@ -509,7 +512,9 @@ public sealed partial class HelpTests
                 + "(each file through its .lock, so a git of the work's and the tool's way back exclude each other; an object "
                 + "linked in once), an entry the work changed meanwhile, a lock held, or what the mirror leaves out, left as it is "
                 + "and said; nothing it stages is an entry left out, and a stash, which names none, is refused; no housekeeping "
-                + "starts over a mirror. A command of worktrees that writes their records runs where it is asked with the sealed "
+                + "starts over a mirror. Each tree's mirror is held by one lock, within a process as across processes: alone by a "
+                + "command that writes it, from its sync to its sync back, and by a git that reads it beside the others that read, "
+                + "so nothing syncs into what a git reads and no process clears a mirror under another's git. A command of worktrees that writes their records runs where it is asked with the sealed "
                 + "git directories, and is refused where the work writes them. An init runs in the mirror, never in the tree, "
                 + "which the work could write, with no git directory given, and the repository it makes is carried into the tree "
                 + "as a writer's work is, its git directory's files by git's own lock protocol; it is refused, naming the place, "

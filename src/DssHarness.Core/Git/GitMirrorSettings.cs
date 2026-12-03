@@ -75,10 +75,13 @@ internal static class GitMirrorSettings
     /// push at its <c>url</c> where its <c>pushurl</c> is refused; and what is not carried said - such a remote, by each
     /// key that refuses it, such a key of a branch's, each conditional include (<c>includeIf.&lt;condition&gt;.path</c>),
     /// which the tool follows none of, and each key of a filter, a diff or a merge driver and the repository's attributes
-    /// file, which change how a file reads - in the order of the keys, a remote at its first.
+    /// file, which change how a file reads - in the order of the keys, a remote at its first; and each include of
+    /// <paramref name="carried"/> written as it is, in its place among the keys: the tool's copy of a configuration the
+    /// isolation seals, the person's own, carried whole (<see cref="FileSystem.TreeMirror"/>).
     /// </summary>
     /// <param name="entries">Every key set, in the order git reads them.</param>
-    internal static GitMadeConfiguration Made(IEnumerable<GitConfigEntry> entries)
+    /// <param name="carried">The includes among <paramref name="entries"/> carried whole; none where null.</param>
+    internal static GitMadeConfiguration Made(IEnumerable<GitConfigEntry> entries, IReadOnlySet<GitConfigEntry>? carried = null)
     {
         ArgumentNullException.ThrowIfNull(entries);
 
@@ -106,6 +109,12 @@ internal static class GitMirrorSettings
 
         foreach (var entry in all)
         {
+            if (carried?.Contains(entry) is true)
+            {
+                text.Append(GitConfigText.Section(entry.Section, [(entry.Key, entry.Value!)]));
+                continue;
+            }
+
             if (Takes(entry))
             {
                 text.Append(GitConfigText.Section(entry.Section, [(entry.Key, entry.Value ?? "true")]));

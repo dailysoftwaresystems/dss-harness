@@ -1394,7 +1394,20 @@ public sealed class AgentIsolation(
             }
         }
 
-        var hidden = IsolationHidden.Places(ground.SlotDirectories, ground.ClaudeCodeDirectories, ground.CredentialPlaces).Select(place => (place: place.Path, directory: place.Directory)).ToList();
+        // Where mirrors are made, each tree's mirror's place in its git directory too, made first where it is not there: a
+        // mirror the work could write would have git open what the work put there, and one it could read would let it hold
+        // the place's lock (MirrorLock) for ever, and every git of the tool's over the tree wait on it.
+        IReadOnlyList<string> mirrorPlaces = GitMirrors.MadeHere ? [.. gitPlaces.Directories.Select(directory => Path.Combine(directory.GitDirectory, GitMirrors.PlaceName))] : [];
+
+        foreach (var place in mirrorPlaces)
+        {
+            fileSystem.CreateDirectory(place);
+        }
+
+        var hidden = IsolationHidden.Places(ground.SlotDirectories, ground.ClaudeCodeDirectories, ground.CredentialPlaces)
+            .Select(place => (place: place.Path, directory: place.Directory))
+            .Concat(mirrorPlaces.Select(place => (place, directory: true)))
+            .ToList();
 
         // A file git's configuration includes is held as it stands; one not there, where a command could make it, cannot be.
         var included = new List<IsolatedPath>();
@@ -1413,10 +1426,7 @@ public sealed class AgentIsolation(
             }
         }
 
-        // Where mirrors are made, each tree's mirror's place in its git directory too, made first where it is not there: the
-        // work writes a git directory it writes, and a mirror the work could write would have git open what the work put there.
         var sealedPlaces = gitPlaces.Places
-            .Concat(GitMirrors.MadeHere ? gitPlaces.Directories.Select(directory => new IsolatedPath(Path.Combine(directory.GitDirectory, GitMirrors.PlaceName), Directory: true)) : [])
             .Concat(included)
             .Concat(ground.Trees.Select(tree => new IsolatedPath(Path.Combine(tree, HarnessLayout.DirectoryName), Directory: true)))
             .Concat(ground.StateDirectories.Select(State))

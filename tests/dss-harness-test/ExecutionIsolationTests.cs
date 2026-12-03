@@ -75,7 +75,14 @@ public sealed class ExecutionIsolationTests
         Assert.Equal((false, null, null), (isolated.Refused, isolated.Notice, isolated.Refusal("'build'")));
         Assert.Equal([kit.Main], platform.Probed);
         Assert.Equal(
-            [.. HarnessLayout.SecretSlotDirectoriesUnder(kit.Main).Where(Directory.Exists).Select(slot => new IsolatedPath(slot, Directory: true))],
+            [
+                .. HarnessLayout.SecretSlotDirectoriesUnder(kit.Main).Where(Directory.Exists).Select(slot => new IsolatedPath(slot, Directory: true)),
+
+                // Where mirrors are made, each tree's mirror place in its git directory, made first: the main checkout's and the agent's.
+                .. (GitMirrors.MadeHere
+                    ? new[] { new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true), new IsolatedPath(Path.Combine(worktree, ".git", GitMirrors.PlaceName), Directory: true) }
+                    : []),
+            ],
             isolated.Profile!.Hidden);
         Assert.Equal(writes.OrderBy(write => write.Path, StringComparer.Ordinal), isolated.Profile.Writes.OrderBy(write => write.Path, StringComparer.Ordinal));
         Assert.Equal([new("TMPDIR", isolated.Profile.Temp!), .. IsolationCaches.Environment(caches)], isolated.Profile.Environment);

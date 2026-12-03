@@ -4345,7 +4345,12 @@ browsers, which the moved `XDG_CACHE_HOME` would hide, named where the user has 
 hidden, every credential slot (`AgentPolicyGround.SlotDirectories`) and every Claude Code directory - one list for a
 launch and an execution alike, `ClaudeCodeDirectories.Of`: `~/.claude`, the tool's own and the one the slot names for
 the claude-code client's logins - with `~/.claude.json` beside `~/.claude`, the shell snapshots Claude Code sources
-read again (`Reopened`); hidden too, every place the user keeps credentials in (`AgentPolicyGround.CredentialPlaces`,
+read again (`Reopened`); hidden too, where mirrors are made (`GitMirrors.MadeHere`), each tree's mirror place in its git
+directory, `dssharness-mirror`, made first where it is not there, which holds the mirror of the tree, of its git
+directories and of every repository of its own below the tree - a main checkout's walks every agent tree below it - and
+the file of the lock every git of the tool's over them holds (`MirrorLock`): a command that could write the place could
+put there what git over a mirror opens, and one that could open the lock's file could hold it for ever, and every git of
+the tool's over the tree wait on it; hidden too, every place the user keeps credentials in (`AgentPolicyGround.CredentialPlaces`,
 from the one declared list `UserCredentials.Declared` and `agentPolicy.hiddenPlaces`, which adds and never takes away,
 resolved by `UserCredentials.Of` against the home, `XDG_CONFIG_HOME`, `APPDATA` and each tool's own variable that moves
 its place - `GNUPGHOME`, `DOCKER_CONFIG`, `KUBECONFIG` and their kind - in this process's environment, which every
@@ -4377,10 +4382,7 @@ no isolation, the remedy naming the migration to the files format; its `worktree
 each linked worktree's `config.worktree`, `commondir` and `gitdir`; every linked worktree's `.git` file, the tree's
 own and each other `git worktree list` names, which a ground writing the directory it stands in - a worktree a person
 or another tool made inside the main checkout - would otherwise point at a repository of its own; every
-git directory's `modules/` whole, the common one's and each linked worktree's, where git keeps a linked worktree's own;
-and, where mirrors are made (`GitMirrors.MadeHere`), each tree's mirror place in its git directory, `dssharness-mirror`,
-which holds the mirror of the tree and of its git directories and of every repository of its own below the tree - a
-main checkout's walks every agent tree below it - so no command writes what git over a mirror opens),
+git directory's `modules/` whole, the common one's and each linked worktree's, where git keeps a linked worktree's own),
 every configuration file git reads there (`git config --list --show-origin`) and every file one includes, whether its
 condition holds now or not (`GitPlaces.Includes`, `AgentIsolation.IncludeTargets`, an inactive one read with `git
 config --file` for what it includes in turn), each tree's `.harness-config`, each state path (`StateDirectories`) and
@@ -4548,7 +4550,10 @@ an address, a remote's upload or receive program, a hook's place are the user's 
 configuration, as for any git the tool starts - and every git over such a mirror is given the safe transports alone
 (`GIT_ALLOW_PROTOCOL`, `GitOver.Given`), which outranks the user's rewrites too; read as git's parser reads it
 (`GitConfigText.Read`), each `include.path` followed in its place as git follows one, by handles, a link followed,
-never into a hidden place and never waiting on what is no regular file, `~/` from `HOME`, none deeper than git's ten
+never into a hidden place and never waiting on what is no regular file, `~/` from `HOME`, none deeper than git's ten -
+but one of a configuration the isolation seals, the person's own (`GitDirectoryPins.SealedConfigurations`), carried
+whole as an include of the tool's copy of it, made whole as a sealed configuration is, its conditions on the git
+directory weighed against the repository's own (`TreeMirror` `Included`, `GitMirrorSettings.Made`'s `carried`) -
 and a conditional include not at all, but said (`TreeMirror` `Settings`, `TreeMirror.Narrowed`, said once a set by
 `GitMirrors`), the whole left out and said where it is none git reads; each key of a filter, a diff or a merge driver
 and the repository's `core.attributesFile` said too, as an answer over the mirror reads such a file as it is stored
@@ -4638,7 +4643,7 @@ removed; a stash (but its forms that read a stash), `update-index --again` or `-
 (`GitOwnSettings.NoHousekeeping`: `gc.auto=0`, `gc.autoDetach=false`, `maintenance.auto=false`, after the tool's own
 settings, whatever a configuration says), as a `gc --auto` would repack and prune a held git directory under the next
 sync and its sync back; the copy's refresh and marks are run with `--no-split-index`, so no shared index is written
-beside the pinned git directory; and the person's `GIT_*_PATHSPECS` reach no git of the tool's
+beside the mirror of the git directory, which the next sync would take from under the copy; and the person's `GIT_*_PATHSPECS` reach no git of the tool's
 (`GitOwnSettings.PathspecVariables`), as they would read the tool's pathspecs otherwise than written; none inside a git directory the mirror holds is weighed, named or marked (`TreeMirror.LeftOutNamed`,
 `TreeMirror.LeftOutPaths`), for git names no path through a `.git`.
 What the writer did to the mirror's work tree and to the mirror of the git directory is then carried to the tree and
@@ -4680,7 +4685,18 @@ alone; a sync back a crash stopped part way is finished from its journal when th
 what the crash left is removed, each step done again only where it is not done, and what it could not carry is said
 (`TreeMirror.Finished`); a sync back that could not be made at all is git's refusal (128). A writer so costs its sync
 and two listings of the mirror's work tree, before and after it, each reading every directory's entries once - linear in
-the tree's entries, as git's own status of the tree is - and the journal, linear in what git changed. No hook ever runs over a
+the tree's entries, as git's own status of the tree is - and the journal, linear in what git changed. Each launch's
+place has one lock (`MirrorLock`: a file `lock` in it, which the place's clearing keeps; `flock` on Linux and macOS,
+`LockFileEx` on Windows, each hold an open of the file of its own, so two holds in one process exclude each other as two
+processes' do, and a process that ends lets go of what it held by the system's own hand), which holds every mirror kept
+in the place or met below its tree: whatever writes a mirror holds it alone - its hold (what a crash left finished, the
+place cleared, the mirror made), its sync, a writer from its sync to its sync back - and a git that reads a mirror holds
+it beside the others that read until it has run (`GitMet.Back` lets it go); so nothing syncs into what git is reading or
+writing, and no process finishes another's live sync back or clears a mirror under another's git. The file holds a
+stamp each exclusive holder writes anew as it takes it (`MirrorLock.Restamp`); a holder that finds another than the one
+it last wrote makes every mirror of the place again (`GitMirrors.Held.Drop`), as another wrote the place since - a whole
+sync, linear in the tree. A wait for another's hold is told (`GitMirrors.Waiting`) and waited on a thread of its own for
+as long as that hold stands; the place is hidden from the work, so no command holds it. No hook ever runs over a
 mirror: the one git of the tool's that runs the repository's hooks, a run's commit and push, runs inside the isolation
 over the tree itself, and every other runs none.
 `agentPolicy.isolation` (`AgentIsolationMode`: `required` where nothing is said, any other word than the two a

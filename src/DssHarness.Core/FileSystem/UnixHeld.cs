@@ -27,6 +27,15 @@ internal sealed class UnixHeld : IHeldNative
 {
     private const int ReadOnly = 0;
     private const int WriteOnly = 1;
+    private const int ReadWrite = 2;
+
+    /// <summary>flock's LOCK_SH, LOCK_EX and LOCK_NB, the same on Linux and macOS.</summary>
+    private const int LockShared = 1;
+    private const int LockExclusive = 2;
+    private const int LockAtOnce = 4;
+
+    /// <summary>EINTR, the same on Linux and macOS: a call a signal ended before it was done.</summary>
+    private const int Interrupted = 4;
 
     private const int NoSuchEntry = 2;
     private const int NoAccess = 13;
@@ -68,6 +77,9 @@ internal sealed class UnixHeld : IHeldNative
     private static readonly int NotEmpty = OnMac ? 66 : 39;
 
     private static readonly int NotImplemented = OnMac ? 78 : 38;
+
+    /// <summary>EWOULDBLOCK: a lock asked for at once that another holds.</summary>
+    private static readonly int WouldWait = OnMac ? 35 : 11;
 
     /// <summary>O_PATH, Linux's, the same on every architecture .NET runs on: a descriptor that names a place and opens nothing of it.</summary>
     private const int OnlyPath = 0x200000;
@@ -435,6 +447,70 @@ internal sealed class UnixHeld : IHeldNative
         if (Kept(handle, Fsync) != 0)
         {
             throw Failed(Marshal.GetLastPInvokeError(), path);
+        }
+    }
+
+    /// <inheritdoc/>
+    public SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path)
+    {
+        RefuseUnopened(parent, System.Text.Encoding.UTF8.GetBytes(name), path);
+
+        var descriptor = At(parent, name, ReadWrite | Create | NoFollow | NonBlocking | NoControllingTerminal | CloseOnExec, 0x180);
+
+        if (descriptor < 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+
+            throw error == Loop ? new LinkOnTheWayException(path, path) : Failed(error, path);
+        }
+
+        var handle = Owned(descriptor);
+
+        try
+        {
+            UnixFiles.RequireRegular(handle, path);
+
+            // macOS on Apple's processors reads openat's mode from where its variadic arguments are not passed: set after.
+            if (OnMac)
+            {
+                File.SetUnixFileMode(handle, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool Lock(SafeFileHandle file, bool shared, bool wait, string path)
+    {
+        var operation = (shared ? LockShared : LockExclusive) | (wait ? 0 : LockAtOnce);
+
+        while (true)
+        {
+            if (Kept(file, descriptor => Flock(descriptor, operation)) == 0)
+            {
+                return true;
+            }
+
+            var error = Marshal.GetLastPInvokeError();
+
+            // A signal that arrived while it waited: waited again, as nothing was taken.
+            if (error == Interrupted)
+            {
+                continue;
+            }
+
+            if (!wait && error == WouldWait)
+            {
+                return false;
+            }
+
+            throw Failed(error, path);
         }
     }
 
@@ -1072,6 +1148,11 @@ internal sealed class UnixHeld : IHeldNative
     [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int Fsync(int descriptor);
+
+    /// <summary><c>flock(int fd, int operation)</c>: a lock of the open file the descriptor holds, its own however many others the file has.</summary>
+    [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int Flock(int descriptor, int operation);
 
     [DllImport("libc", EntryPoint = "renameat", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]

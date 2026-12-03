@@ -244,6 +244,72 @@ internal sealed class WindowsHeld : IHeldNative
     private static extern bool FlushFileBuffers(SafeFileHandle handle);
 
     /// <inheritdoc/>
+    public SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path)
+    {
+        var status = Create(parent, name, GenericRead | GenericWrite | ReadAttributes | Synchronize, ShareAll, OpenIf, NonDirectoryFile | OpenReparsePoint | SynchronousIo, out var handle);
+
+        if (status != 0)
+        {
+            handle.Dispose();
+            throw Failed(RtlNtStatusToDosError(status), path);
+        }
+
+        var (attributes, tag) = Tag(handle, path);
+
+        if (IsLink(attributes, tag))
+        {
+            handle.Dispose();
+            throw new LinkOnTheWayException(path, path);
+        }
+
+        return handle;
+    }
+
+    /// <inheritdoc/>
+    public bool Lock(SafeFileHandle file, bool shared, bool wait, string path)
+    {
+        // One byte far past anything the file holds: a range locked denies the other handles its bytes, and what the file
+        // holds is read and written by its holders.
+        var at = new Overlapped { Internal = IntPtr.Zero, InternalHigh = IntPtr.Zero, Offset = 0, OffsetHigh = 0x100, Event = IntPtr.Zero };
+        var flags = (shared ? 0u : LockExclusiveFlag) | (wait ? 0u : LockAtOnceFlag);
+
+        if (LockFileEx(file, flags, 0, 1, 0, ref at))
+        {
+            return true;
+        }
+
+        var error = Marshal.GetLastPInvokeError();
+
+        return !wait && error == LockViolation ? false : throw Failed(error, path);
+    }
+
+    /// <summary>LOCKFILE_EXCLUSIVE_LOCK and LOCKFILE_FAIL_IMMEDIATELY.</summary>
+    private const uint LockExclusiveFlag = 2;
+    private const uint LockAtOnceFlag = 1;
+
+    /// <summary>ERROR_LOCK_VIOLATION: a lock asked for at once that another handle holds.</summary>
+    private const int LockViolation = 33;
+
+    /// <summary>FILE_OPEN_IF: the file opened where it is there, made where it is not.</summary>
+    private const uint OpenIf = 3;
+
+    /// <summary>OVERLAPPED, for the offset a lock's range begins at; no event, as the handle is synchronous.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Overlapped
+    {
+        public IntPtr Internal;
+        public IntPtr InternalHigh;
+        public uint Offset;
+        public uint OffsetHigh;
+        public IntPtr Event;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool LockFileEx(SafeFileHandle file, uint flags, uint reserved, uint lengthLow, uint lengthHigh, ref Overlapped overlapped);
+
+    /// <inheritdoc/>
     public PathKind KindOf(SafeFileHandle parent, string name, string path)
     {
         var status = Create(parent, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo | ForBackup, out var handle);

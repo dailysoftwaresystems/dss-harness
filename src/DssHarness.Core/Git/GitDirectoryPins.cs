@@ -309,6 +309,14 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     /// <summary>The object directories of the repositories pinned, each its common directory's: what a mirrored git directory's alternates may name (<see cref="FileSystem.TreeMirror"/>).</summary>
     internal IReadOnlyList<string> ObjectDirectories => [.. _pins.Values.Select(pin => Path.Join(pin.CommonDirectory, "objects")).Distinct(StringComparer.Ordinal)];
 
+    /// <summary>
+    /// The configuration file of each git directory pinned that the isolation seals (<see cref="GitDirectoryPin.GitMirrored"/>
+    /// not, as every process's launches record it): the person's own, whole, which an include of a configuration the tool
+    /// makes of a repository of its own carries whole (<see cref="FileSystem.TreeMirror"/>).
+    /// </summary>
+    internal IReadOnlyList<string> SealedConfigurations
+        => [.. _pins.Values.Select(Recorded).Where(pin => !pin.GitMirrored).Select(pin => Path.Join(pin.CommonDirectory, "config")).Distinct(StringComparer.Ordinal)];
+
     /// <summary>A directory as the pins are kept by: whole, with no separator at its end.</summary>
     private static string Key(string directory) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
 }

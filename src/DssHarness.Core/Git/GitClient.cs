@@ -2310,8 +2310,8 @@ public sealed partial class GitClient(
         }
         finally
         {
-            // What a writer did over the mirror, carried back to the tree however git ended; what could not be, said and
-            // answered as git's refusal.
+            // The mirror let go however git ended, what a writer did over it carried back to the tree first; what could not
+            // be, said and answered as git's refusal.
             if (back?.Invoke() is { } uncarried)
             {
                 say(uncarried);
@@ -2333,7 +2333,8 @@ public sealed partial class GitClient(
     /// <param name="cancellationToken">Ends the refresh.</param>
     private async Task RefreshAsync(GitOver over, CancellationToken cancellationToken)
     {
-        // --no-split-index: a split copy would write its shared part beside GIT_DIR - the pinned git directory - for a question.
+        // --no-split-index: a split copy would write its shared part beside GIT_DIR - the mirror of the git directory - which
+        // the next sync takes from under the copy.
         var refreshed = await RunCoreAsync(over.Directory, ["update-index", "--no-split-index", "-q", "--refresh"], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, over: over).ConfigureAwait(false);
 
         if (refreshed.ExitCode is not (0 or 1))

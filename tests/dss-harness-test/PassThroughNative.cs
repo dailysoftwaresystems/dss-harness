@@ -68,6 +68,10 @@ internal class PassThroughNative(IHeldNative? system = null) : IHeldNative
 
     public virtual void Synced(SafeFileHandle handle, string path) => _system.Synced(handle, path);
 
+    public virtual SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path) => _system.OpenLock(parent, name, path);
+
+    public virtual bool Lock(SafeFileHandle file, bool shared, bool wait, string path) => _system.Lock(file, shared, wait, path);
+
     public virtual void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path) => _system.Link(parent, name, into, newName, path);
 
     public virtual void MakeLink(SafeFileHandle parent, string target, string name, string path) => _system.MakeLink(parent, target, name, path);
