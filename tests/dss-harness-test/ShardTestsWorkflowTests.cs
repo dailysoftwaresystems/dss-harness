@@ -29,7 +29,7 @@ public sealed class ShardTestsWorkflowTests
         var definition = WorkflowTemplates.ShippedDefinition(Name);
 
         Assert.Equal(["orient", "codebase", "split", "triage-pre-existing-issue"], definition.Steps.Select(step => step.Name));
-        Assert.Equal((75, 2, 26), (Count(definition.Steps), Count(definition.Recover!.Steps), Count(definition.Steps, "reason")));
+        Assert.Equal((84, 2, 31), (Count(definition.Steps), Count(definition.Recover!.Steps), Count(definition.Steps, "reason")));
         Assert.Equal(
             [(UnshardedLegs.LegInput, true), (UnshardedLegs.ShardsInput, true), ("request", false)],
             definition.Inputs.Select(input => (input.Name, input.Required)));

@@ -4088,6 +4088,112 @@ public sealed class ImplementationFlowTests
                 StringComparison.Ordinal);
             Assert.Contains("or its\nresult is null, it did not run or did not finish:", kit.Agents.Of("implementer")[1].Prompt, StringComparison.Ordinal);
         }
+
+        /// <summary>
+        /// An arm's repair whose fold conflicts with what the main tree moved is settled by the item's own builder, as a
+        /// rework's is, never sent to the run's recovery: the item's sweep finds an arm survived, the builder repairs it on
+        /// the rearm prompt, and the repair is tested, checked and folded - the fold, refused for a conflicting merge, is
+        /// answered fail by the pipeline's own line and raises rearm-reconcile: the agent caught up with the main tree, then
+        /// the builder settling the conflict on the reconcile prompt. The settled work is tested and checked again before the
+        /// fold runs again and folds, the checkpoint commits it, and the sweep runs again on what landed.
+        /// </summary>
+        [Fact]
+        public async Task ARearmFoldThatConflicts_IsSettledByItsBuilder_ThenTestedAndFoldedAgain()
+        {
+            using var temp = new TempDirectory();
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true, Mutations: true),
+                machine: steps => steps.Answer = run =>
+                    run.Instance.EndsWith(".item-arms", StringComparison.Ordinal)
+                        ? MachineSteps.Red(LegExit.Survived, "the arm DS-1 survived on local: the tests pass with its mutant")
+                        : run.Instance.EndsWith(".rearm-fold", StringComparison.Ordinal)
+                            ? FlowStepResult.Standing(new FlowDryRun(RequestStanding.Refused, [], [], [RefusalKind.Conflict], "paths both trees changed conflict in their three-way merge") { Conflicting = ["src/one/one.cs"], Agent = "a1" })
+                            : null);
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+
+            // The conflicting fold went to the arm's own reconciler, answered fail by the pipeline's line, never to the
+            // recovery; the agent was caught up, and the fold that ran after folded.
+            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var folds = flow.Where(step => step.Step.EndsWith(".rearm-fold", StringComparison.Ordinal)).ToList();
+
+            Assert.Equal(2, folds.Count);
+            Assert.Equal((nameof(FlowInstanceState.Failed), HarnessExit.Refused, "foldConflicts", "rearm-reconcile"), (folds[0].State, folds[0].Exit, folds[0].EndedByQuestion, folds[0].HandledBy));
+            Assert.Equal(nameof(FlowInstanceState.Done), folds[1].State);
+            Assert.Contains(flow, step => step.Step.EndsWith(".rearm-catch-up", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Done));
+            Assert.DoesNotContain(flow, step => step.Step.StartsWith("recover", StringComparison.Ordinal));
+            Assert.Empty(kit.Agents.Of("diagnostician"));
+
+            var failedBy = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Questions, question => question.Kind == "foldConflicts");
+
+            Assert.Equal(("fail", "configuration"), (failedBy.Answers[0].Answer, failedBy.Answers[0].By?.Who));
+
+            // The builder repaired the arm, then settled the conflict, in its own conversation.
+            var builder = kit.Agents.Of("implementer");
+
+            Assert.Equal(3, builder.Count);
+            Assert.StartsWith("Your work was folded, and the sweep of the item's own arms drove each on the bytes your fold landed as", builder[1].Prompt, StringComparison.Ordinal);
+            Assert.Contains("the arm DS-1 survived on local", builder[1].Prompt, StringComparison.Ordinal);
+            Assert.StartsWith("The engine tried to fold your work into the main tree, and the fold was refused.", builder[2].Prompt, StringComparison.Ordinal);
+
+            // The settled work was tested and checked again before the fold ran again; the checkpoint committed what folded,
+            // and the sweep ran again on the bytes it landed as.
+            Assert.Equal(
+                ["rearm-verify", "rearm-closure", "rearm-fold", "rearm-catch-up", "rearm-verify", "rearm-closure", "rearm-fold", "rearm-checkpoint"],
+                [.. kit.Steps.Runs.Where(run => run.Step.Name.StartsWith("rearm-", StringComparison.Ordinal)).Select(run => run.Step.Name)]);
+            Assert.Equal(2, kit.Steps.Runs.Count(run => run.Step.Name == "item-arms"));
+        }
+
+        /// <summary>
+        /// A red test of an arm's repair goes to the item's own builder, as a red reverify does, never to the run's recovery:
+        /// the repair's rearm-verify ends red, rearm-mend resumes the builder on the mend prompt with the red result, and the
+        /// test runs again, green, before the record is checked and anything is folded; the sweep then runs again on what
+        /// landed.
+        /// </summary>
+        [Fact]
+        public async Task ARearmVerifyThatIsRed_GoesToItsMend_NotTheRecovery()
+        {
+            using var temp = new TempDirectory();
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true, Mutations: true),
+                machine: steps => steps.Answer = run =>
+                    run.Instance.EndsWith(".item-arms", StringComparison.Ordinal)
+                        ? MachineSteps.Red(LegExit.Survived, "the arm DS-1 survived on local: the tests pass with its mutant")
+                        : run.Instance.EndsWith(".rearm-verify", StringComparison.Ordinal)
+                            ? MachineSteps.Red(HarnessExit.CommandFailed, "the pin test of the arm fails on its frame")
+                            : null);
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+
+            // The red test went to the arm's own mender, never to the recovery, and ran again green.
+            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var verify = flow.Where(step => step.Step.EndsWith(".rearm-verify", StringComparison.Ordinal)).ToList();
+
+            Assert.Equal(2, verify.Count);
+            Assert.Equal((nameof(FlowInstanceState.Failed), HarnessExit.CommandFailed, "rearm-mend"), (verify[0].State, verify[0].Exit, verify[0].HandledBy));
+            Assert.Equal(nameof(FlowInstanceState.Done), verify[1].State);
+            Assert.DoesNotContain(flow, step => step.Step.StartsWith("recover", StringComparison.Ordinal));
+            Assert.Empty(kit.Agents.Of("diagnostician"));
+
+            // The builder repaired the arm, then mended its red test, in its own conversation.
+            var builder = kit.Agents.Of("implementer");
+
+            Assert.Equal(3, builder.Count);
+            Assert.StartsWith("The engine built your work and ran its tests, and the result is red.", builder[2].Prompt, StringComparison.Ordinal);
+            Assert.Contains("the pin test of the arm fails on its frame", builder[2].Prompt, StringComparison.Ordinal);
+
+            // Nothing was checked or folded before the mended work was tested again.
+            Assert.Equal(
+                ["rearm-verify", "rearm-verify", "rearm-closure", "rearm-fold", "rearm-checkpoint"],
+                [.. kit.Steps.Runs.Where(run => run.Step.Name.StartsWith("rearm-", StringComparison.Ordinal)).Select(run => run.Step.Name)]);
+            Assert.Equal(2, kit.Steps.Runs.Count(run => run.Step.Name == "item-arms"));
+        }
     }
 
     /// <summary>The machine steps and the definition check: commits, groups, runs typed at once, sessions ended on a failure, run steps, other companies' models, the pull request's checks and a fold's consent. A class of its own, so the shards spread the flow's batteries: each test runs a whole run for minutes on the slow runners.</summary>

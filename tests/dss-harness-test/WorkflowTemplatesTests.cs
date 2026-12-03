@@ -58,9 +58,9 @@ public sealed class WorkflowTemplatesTests
         var definition = WorkflowTemplates.ShippedDefinition();
 
         Assert.Equal(WorkflowTemplates.ShippedWorkflowName, definition.Name);
-        Assert.Equal(171, Count(definition.Steps));
-        Assert.Equal(65, Count(definition.Recover!.Steps));
-        Assert.Equal(86, Count([.. definition.Steps, .. definition.Recover.Steps], "reason"));
+        Assert.Equal(189, Count(definition.Steps));
+        Assert.Equal(74, Count(definition.Recover!.Steps));
+        Assert.Equal(101, Count([.. definition.Steps, .. definition.Recover.Steps], "reason"));
         Assert.Equal(6, definition.Inputs.Count);
         Assert.Contains(definition.Inputs, input => input.Name == "finalTests" && input.Default == "affected");
         Assert.Equal(["affected", "all"], definition.Inputs.Single(input => input.Name == "finalTests").Options);
@@ -224,6 +224,11 @@ public sealed class WorkflowTemplatesTests
             ("close-class", null, "changes"),
             ("home-audit", null, "changes"),
             ("rearm-work", null, "changes"),
+            ("rearm-mend", null, "changes"),
+            ("rearm-close-class", null, "changes"),
+            ("rearm-home-audit", null, "changes"),
+            ("rearm-settle", null, "changes"),
+            ("release-settle", null, "changes"),
             ("review-scope", "map", "changes"),
             ("correctness", null, "changes"),
             ("errors", null, "changes"),
@@ -911,25 +916,198 @@ public sealed class WorkflowTemplatesTests
     /// <summary>
     /// Every repair of the item pipeline that goes on with the implementation - and so may change its code - goes back
     /// through the item's tests before anything is folded: one the item's own steps raise goes on to the item's block,
-    /// whose verify runs again (a blocked answer asked first), and one the review loop's revise raises goes on to reverify.
-    /// The class-closure check's own repairs are among them - close-class consolidates sites and arms the class, home-audit
-    /// refactors the home and its callers - for a repair that went on to the check alone would fold code no test ran on,
-    /// under a checkpoint naming the tests run before it.
+    /// whose verify runs again (a blocked answer asked first) - the release's settle among them, which sends the settled
+    /// work through the whole item again - one the review loop's revise raises goes on to reverify, and one an arm's
+    /// repair raises goes on to rearm-verify. The class-closure check's own repairs are among them - close-class
+    /// consolidates sites and arms the class, home-audit refactors the home and its callers - for a repair that went on to
+    /// the check alone would fold code no test ran on, under a checkpoint naming the tests run before it; and the rearm's
+    /// are its siblings' in the review loop, one for one, so an arm's repair goes the way a rework's does.
     /// </summary>
     [Fact]
     public void EveryRepairThatGoesOnWithTheImplementation_GoesBackThroughTheItemsTests()
     {
         var items = StepAt(WorkflowTemplates.ShippedDefinition().Steps, "rounds", "items");
         var revise = StepAt(items.Steps, "fix", "revise");
+        var rearm = StepAt(items.Steps, "rearm");
 
         static bool GoesOn(WorkflowStep step) => step.Resume == "implement" || step.Steps.Any(GoesOn);
 
         Assert.Equal(
-            [("unblock", "item-blocked"), ("mend", "item-blocked"), ("close-class", "item-blocked"), ("home-audit", "item-blocked"), ("reconcile", "item-blocked"), ("cite", "item-blocked"), ("rearm", "item-arms")],
+            [("unblock", "item-blocked"), ("mend", "item-blocked"), ("close-class", "item-blocked"), ("home-audit", "item-blocked"), ("reconcile", "item-blocked"), ("cite", "item-blocked"), ("rearm", "item-arms"), ("release-reconcile", "item-blocked")],
             [.. items.Steps.Where(step => step.On is not null && GoesOn(step)).Select(step => (step.Name, step.Then ?? string.Empty))]);
         Assert.Equal(
             [("remend", "reverify"), ("reclose-class", "reverify"), ("rehome-audit", "reverify"), ("rereconcile", "reverify"), ("recite", "reverify")],
             [.. revise.Steps.Where(step => step.On is not null && GoesOn(step)).Select(step => (step.Name, step.Then ?? string.Empty))]);
+        Assert.Equal(
+            [("rearm-mend", "rearm-verify"), ("rearm-close-class", "rearm-verify"), ("rearm-home-audit", "rearm-verify"), ("rearm-reconcile", "rearm-verify")],
+            [.. rearm.Steps.Where(step => step.On is not null && GoesOn(step)).Select(step => (step.Name, step.Then ?? string.Empty))]);
+
+        // Each of the rearm's repairs is raised as its sibling in the review loop is, by the same check's same codes, on
+        // the same prompt: only the names of the steps it reads and goes back to are the rearm's own.
+        foreach (var (own, sibling) in new[] { ("rearm-mend", "remend"), ("rearm-close-class", "reclose-class"), ("rearm-home-audit", "rehome-audit"), ("rearm-reconcile", "rereconcile") })
+        {
+            var mine = StepAt(rearm.Steps, own);
+            var theirs = StepAt(revise.Steps, sibling);
+
+            Assert.Equal(
+                (theirs.On!.Outcome, theirs.MaxVisits, theirs.Prompt, theirs.When?.Replace("refold", "rearm-fold", StringComparison.Ordinal)),
+                (mine.On!.Outcome, mine.MaxVisits, mine.Prompt, mine.When));
+            Assert.Equal(theirs.On.Codes, mine.On.Codes);
+        }
+    }
+
+    /// <summary>
+    /// Every fold of an item - a step of the item pipeline, in a group or a handler alike, that folds by the one rule
+    /// (<see cref="WorkflowStepTypes.Folds"/>, so a deletion that folds is held too) - is settled by its builder: it answers
+    /// a conflict and a path outside the item's own with fail, so a handler of its scope is raised, never a person first;
+    /// that handler is raised by its code (13) for both questions, catches the item's agent up with the main tree - a
+    /// refresh of the fold's own agent, passed over where it fails on what it left - and has the item's builder settle the
+    /// rest on the reconcile prompt; and it sends the run back to a test of that agent which the fold waits for, so the
+    /// settled work is tested before it folds again. The rule the ruling gives (a fold of an item lacking one is red), held
+    /// over every use of the pipeline in the shipped flow.
+    /// </summary>
+    [Fact]
+    public void EveryFoldOfAnItem_IsSettledByItsBuilder_AndTestedAgainBeforeItFoldsAgain()
+    {
+        var definition = WorkflowTemplates.ShippedDefinition();
+        var uses = new[] { StepAt(definition.Steps, "rounds", "items"), StepAt(definition.Recover!.Steps, "remedies"), StepAt(definition.Steps, "shard-ways", "ways", "items") };
+        var folds = new List<string>();
+
+        foreach (var use in uses)
+        {
+            Walk(use.Steps, use.Name);
+        }
+
+        // The folds the walk held, so one a later change adds is held as it comes, and none is missed for its type.
+        Assert.Equal(
+            [.. uses.SelectMany(use => new[] { $"{use.Name}.fold", $"{use.Name}.rearm.rearm-fold", $"{use.Name}.fix.revise.refold", $"{use.Name}.release" })],
+            folds);
+
+        // The prompts and the documents say the same: the settle tells a builder repairing an arm what to do with what
+        // cannot stay, for no step of the rearm asks a person what a builder cannot do; the rearm tells it what comes back
+        // to it; and the architecture and the README say the rule.
+        Assert.Contains(
+            "Repairing an arm, keep the main tree's and say in your summary which arm's repair cannot stay: the sweep runs again on what lands and finds it.",
+            Prose.Words(WorkflowTemplates.TextOf("item-pipeline/prompts/reconcile.md")!),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "where the fold conflicts with what the main tree moved, or writes outside the paths this item owns, you settle it - each in this conversation, and your work is tested again after each before it is folded.",
+            Prose.Words(WorkflowTemplates.TextOf("item-pipeline/prompts/rearm.md")!),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Every fold of an item - `fold`, `refold`, `rearm-fold` and `release`, the deletion that folds what no fold took - answers `foldConflicts` and `foldOutside` with `fail` and is settled by the item's own builder",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Every fold of an item, its release among them, is settled so: a conflict with what the main tree moved, or a path outside the item's own, goes back to its builder, the agent first caught up with the main tree, and the settled work is tested again before the fold runs again.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+
+        return;
+
+        void Walk(IReadOnlyList<WorkflowStep> scope, string path)
+        {
+            foreach (var step in scope)
+            {
+                var at = $"{path}.{step.Name}";
+
+                if (WorkflowStepTypes.Folds(step))
+                {
+                    folds.Add(at);
+                    Assert.True(step.Answers.TryGetValue(FlowQuestions.FoldOutside, out var outside) && outside.Answer == "fail", $"'{at}' does not answer foldOutside fail");
+                    Assert.True(step.Answers.TryGetValue("foldConflicts", out var conflicts) && conflicts.Answer == "fail", $"'{at}' does not answer foldConflicts fail");
+
+                    var handler = Assert.Single(scope, candidate => candidate.On?.Step == step.Name && candidate.On.Outcome == "failure" && candidate.On.Codes.Contains(HarnessExit.Refused));
+
+                    Assert.Equal($"{step.Name}.question == 'foldOutside' || {step.Name}.question == 'foldConflicts'", handler.When);
+                    Assert.Equal(2, handler.Steps.Count);
+
+                    var (catchUp, settle) = (handler.Steps[0], handler.Steps[1]);
+
+                    Assert.Equal(("refresh", step.Of, (bool?)true, "continue"), (catchUp.Type, catchUp.Of, catchUp.All, catchUp.OnFailure));
+                    Assert.Equal(("reason", "implement", "prompts/reconcile.md"), (settle.Type, settle.Resume, settle.Prompt));
+                    Assert.Equal([catchUp.Name], settle.DependsOn);
+
+                    // The settled work is tested again before the fold runs: the handler's then is a test of the fold's own
+                    // agent, or a step such a test waits for, and the fold waits for that test.
+                    Assert.Contains(
+                        scope.Where(test => test.Type == "test" && test.In == step.Of),
+                        test => (test.Name == handler.Then || Waits(scope, test, handler.Then!)) && Waits(scope, step, test.Name));
+                }
+
+                Walk(step.Steps, at);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Every test of an item that its red fails - a test step in the item's agent, at any depth of the pipeline - has a
+    /// mender of its own: a handler raised by its red (20) that resumes the builder on the mend prompt and sends the run
+    /// back to that test, or to a step it waits for, so a red test of an item goes to its own builder and never straight to
+    /// the run's recovery. Held over every use of the pipeline in the shipped flow.
+    /// </summary>
+    [Fact]
+    public void EveryTestOfAnItem_HasItsMend()
+    {
+        var definition = WorkflowTemplates.ShippedDefinition();
+        var uses = new[] { StepAt(definition.Steps, "rounds", "items"), StepAt(definition.Recover!.Steps, "remedies"), StepAt(definition.Steps, "shard-ways", "ways", "items") };
+        var tests = new List<string>();
+
+        foreach (var use in uses)
+        {
+            Walk(use.Steps, use.Name);
+        }
+
+        Assert.Equal(
+            [.. uses.SelectMany(use => new[] { $"{use.Name}.verify", $"{use.Name}.rearm.rearm-verify", $"{use.Name}.fix.revise.reverify" })],
+            tests);
+
+        return;
+
+        void Walk(IReadOnlyList<WorkflowStep> scope, string path)
+        {
+            foreach (var step in scope)
+            {
+                var at = $"{path}.{step.Name}";
+
+                if (step.Type == "test" && step.In == "item-agent" && (step.FailOn ?? WorkflowStepTypes.Find("test")!.FailOnDefault) == "red")
+                {
+                    tests.Add(at);
+
+                    var mend = Assert.Single(scope, candidate => candidate.On?.Step == step.Name && candidate.On.Outcome == "failure" && candidate.On.Codes.Contains(HarnessExit.CommandFailed));
+
+                    Assert.Equal(("reason", "implement", "prompts/mend.md"), (mend.Type, mend.Resume, mend.Prompt));
+                    Assert.True(mend.Then == step.Name || Waits(scope, step, mend.Then!), $"'{at}''s mender sends the run to '{mend.Then}', which '{step.Name}' does not run again after");
+                }
+
+                Walk(step.Steps, at);
+            }
+        }
+    }
+
+    /// <summary>Whether <paramref name="step"/> waits for the step named <paramref name="on"/> of its own scope, by what it depends on, at any remove.</summary>
+    private static bool Waits(IReadOnlyList<WorkflowStep> scope, WorkflowStep step, string on)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var next = new Queue<string>(step.DependsOn);
+
+        while (next.TryDequeue(out var name))
+        {
+            if (name == on)
+            {
+                return true;
+            }
+
+            if (seen.Add(name) && scope.FirstOrDefault(candidate => candidate.Name == name) is { } waited)
+            {
+                foreach (var further in waited.DependsOn)
+                {
+                    next.Enqueue(further);
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -1177,7 +1355,8 @@ public sealed class WorkflowTemplatesTests
     /// Every prompt of the item pipeline that builds or goes on with an item reads the item's classes: the builders'
     /// prompts hold the class-closure paragraph beside the item's classes, its noClass reason and the repository's
     /// universe, the implementer's definition holds the paragraph, and every prompt that goes on with an item - mend
-    /// (which serves remend too), rework, reconcile (resettle), anchors (recite), unblock, redo and undo - reads them
+    /// (which serves remend and rearm-mend too), rework, reconcile (resettle, rearm-settle and release-settle), anchors
+    /// (recite), unblock, redo and undo - reads them
     /// with the record so far under "The class you are closing", so a fresh agent is given the class, never trusted to
     /// remember it. The recovery's remedy builds fresh, so it holds the builders' part alone: its record starts empty,
     /// and a step's prompt reads no step that is not before it. No other shipped prompt reads the classes: the
@@ -1309,10 +1488,13 @@ public sealed class WorkflowTemplatesTests
         Assert.Equal(
             [
                 "codebase",
-                "shard-ways.ways.items.reconcile.catch-up", "shard-ways.ways.items.fix.revise.rereconcile.recatch-up",
+                "shard-ways.ways.items.reconcile.catch-up", "shard-ways.ways.items.rearm.rearm-reconcile.rearm-catch-up",
+                "shard-ways.ways.items.fix.revise.rereconcile.recatch-up", "shard-ways.ways.items.release-reconcile.release-catch-up",
                 "ci", "baseline",
-                "rounds.items.reconcile.catch-up", "rounds.items.fix.revise.rereconcile.recatch-up",
-                "recover.remedies.reconcile.catch-up", "recover.remedies.fix.revise.rereconcile.recatch-up",
+                "rounds.items.reconcile.catch-up", "rounds.items.rearm.rearm-reconcile.rearm-catch-up",
+                "rounds.items.fix.revise.rereconcile.recatch-up", "rounds.items.release-reconcile.release-catch-up",
+                "recover.remedies.reconcile.catch-up", "recover.remedies.rearm.rearm-reconcile.rearm-catch-up",
+                "recover.remedies.fix.revise.rereconcile.recatch-up", "recover.remedies.release-reconcile.release-catch-up",
             ],
             passedOver);
         Assert.Empty(otherwise);

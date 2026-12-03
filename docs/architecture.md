@@ -4096,8 +4096,8 @@ are one. A dry weighing it cannot make fails it with the
 weighing's own code: nothing it could not read is read as none (`ClassClosureProof` leaves null only what a manual lane
 reads as given). The record's problems (1) are repaired by `close-class` and a missing audit (2) by `home-audit`, reason
 steps that go on with the implementation and so change its code: each goes back through the item's tests - `then:
-item-blocked`, whose verify runs again, and `reverify` in the review loop's revise - before the check runs again and
-anything is folded. The record's problems reach the builder sooner: the engine holds the answer of every reason step
+item-blocked`, whose verify runs again, `reverify` in the review loop's revise and `rearm-verify` in an arm's repair -
+before the check runs again and anything is folded. The record's problems reach the builder sooner: the engine holds the answer of every reason step
 whose record a `class-closure` check of its scope reads - `implement` and each step that goes on with its work through
 `implement.latest`, `mend`, `close-class`, `rework` and `reclose-class` among them, a remedy's builder alike - to the
 same judgement at the answer (`ClassClosureStepRunner.AnswerProblemsAsync`, the one `JudgedAsync` its run makes, over
@@ -4189,8 +4189,17 @@ workflow that uses its file among them, as the ledger attributes an item's commi
 (`FlowItems.ItemOf`) - is
 refused where the file is read (`WorkflowValidator`). An arm that is not as it should be - violated (1), survived (2) or unattributed (8), the codes only an
 arm reaches - raises `rearm`, a group that goes on with the implementation on `prompts/rearm.md` and carries its change
-the way a rework's does - `rearm-verify`, `rearm-closure`, `rearm-fold`, `rearm-checkpoint` - before the sweep runs
-again; any other failure of the sweep is the machine's and goes to the pipeline's `failTo`. Only the item's own release
+the way a rework's does - `rearm-verify`, `rearm-closure`, `rearm-fold`, `rearm-checkpoint` - each check with the repair
+its sibling in the review loop has, every one sending the run back to `rearm-verify`: a red test to `rearm-mend`, the
+record's problems (1) to `rearm-close-class` and a missing home audit (2) to `rearm-home-audit`, and a fold refused for a
+conflict or a path outside the item's own to `rearm-reconcile`, the agent caught up with the main tree and the builder
+settling what conflicts - before the sweep runs again; any other failure of the sweep is the machine's and goes to the
+pipeline's `failTo`. Every fold of an item - `fold`, `refold`, `rearm-fold` and `release`, the deletion that folds what
+no fold took - answers `foldConflicts` and `foldOutside` with `fail` and is settled by the item's own builder (`reconcile`,
+`rereconcile`, `rearm-reconcile`, `release-reconcile`: a `refresh` of its agent passed over on failure, then a reason
+step resuming `implement` on `prompts/reconcile.md`), whose work is tested again before the fold runs again; a test over
+the shipped pipeline holds every step that folds by `WorkflowStepTypes.Folds` to that, and every test step of an item to
+a `mend` of its own. Only the item's own release
 waits for its arms: its agent is not released until both its review and its arms stand (`release` depends on `fix` and
 `item-arms`). What the run's closure checks and routings say of its items' classes has one owner,
 `FlowClosureRecords`, read alike by the run's words (`RunTexts`) and its report (`FlowRunReport`): of each item, the
@@ -5600,7 +5609,9 @@ gh answers fewer than asked, so one among any number is found (`GitPublisher`). 
 `FoldStandings.Read` says whether a dry run ends the step, asks or applies; `FlowQuestions.FoldQuestionOf` is the one rule
 of the question it raises - `foldConflicts` for conflicting merges alone, `foldOutside` for paths `FoldWithin` finds
 outside a fold's `within`, read from the main tree's root, then each consent it lacks, a person's first - with what
-it is about (`FlowDryRun.Of`, over `AgentPlanned`), which the runner keeps in the step's `fold.json` (`FlowFoldRecord`) with where its answer will stand; a
+it is about (`FlowDryRun.Of`, over `AgentPlanned`), which the runner keeps in the step's `fold.json` (`FlowFoldRecord`) with where its answer will stand
+(in the shipped item pipeline every fold of an item, `release` among them, answers the first two `fail`, and its handler
+has the item's own builder settle them, tested again before the fold runs again); a
 consent is given by name only where the dry run made again names exactly that, and one that no longer does is never
 passed. A fold's apply, and a deletion's, is held to what its dry run named (`FoldAgentRequest.Expected`,
 `DeleteAgentRequest.Expected`, measured again under its hold and compared by `AgentPlanned.DifferenceFrom`), and to

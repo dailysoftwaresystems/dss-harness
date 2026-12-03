@@ -1508,6 +1508,30 @@ public sealed class AgentFoldTests
     }
 
     /// <summary>
+    /// A deletion that folds, of an agent whose every change a fold took already, folds nothing and is refused for no
+    /// conflict, however the main tree changed those paths since: they are shared, the agent's copy is no change of its
+    /// own, and a path only the main tree changed after the fold has nothing to merge. So the shipped item pipeline's
+    /// release, which answers a conflict fail and has the item's builder settle it, raises that only for work no fold took.
+    /// </summary>
+    [Fact]
+    public async Task ADeletionThatFoldsNothing_IsRefusedForNoConflict_WhateverTheMainTreeChangedSinceTheFold()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+        Assert.True((await kit.FoldAsync("ag", apply: true)).Succeeded);
+
+        // The main tree changes the very line the fold wrote: a merge of the agent's copy with it would conflict.
+        OrchestrationKit.Write(kit.Main, "b.txt", "two\nmain edit\n");
+
+        var deleted = await kit.DeleteAsync("ag", apply: true);
+
+        Assert.True(deleted.Succeeded, OrchestrationKit.Describe(deleted));
+        Assert.Equal("two\nmain edit\n", OrchestrationKit.Read(kit.Main, "b.txt"));
+    }
+
+    /// <summary>
     /// A change the main tree already holds as the agent does - made there by hand, or by a fold that stopped before it
     /// could record it - is neither written nor refused, and is recorded as shared from then on.
     /// </summary>

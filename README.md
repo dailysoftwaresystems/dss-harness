@@ -1189,7 +1189,8 @@ compares paths, so the plan's spelling of a file and git's are one. A fold it ca
 the check. The record's problems are repaired by `close-class`, which goes on with the
 implementation, and a missing audit by `home-audit`, which reads the whole home and makes its
 invariants structural; each changes code, so each goes back through the item's tests - its
-verify, or reverify in the review loop - before the check runs again and anything is folded; the
+verify, reverify in the review loop, or rearm-verify in an arm's repair - before the check runs
+again and anything is folded; the
 record's problems reach the builder sooner: where the record reads the output of a reason step of
 the check's own scope - the builder's, or one that goes on with its work, through `latest`,
 `close-class` among them - the same rules hold that step's answer as it is given, over the agent's
@@ -1226,8 +1227,13 @@ lock, so other items folding at the same time never move the bytes under it nor 
 a stop, a pause or a crash left behind is taken away before the sweep runs again, and deleting the
 orchestrator takes away any left still. Only the item's own release waits for its arms. An arm that
 is violated, survived or unattributed goes back to the builder as `rearm`, whose fix goes the way a
-rework's does before the sweep runs again on the bytes it landed as; any other failure of the sweep
-is the machine's, and goes where the item's other failures go. The run's report and its
+rework's does - tested, its red tests mended, checked against the classes and repaired, folded,
+its fold's conflicts settled by the builder, and committed, tested again after each repair -
+before the sweep runs again on the bytes it landed as; any other failure of the sweep is the
+machine's, and goes where the item's other failures go. Every fold of an item, its release among
+them, is settled so: a conflict with what the main tree moved, or a path outside the item's own,
+goes back to its builder, the agent first caught up with the main tree, and the settled work is
+tested again before the fold runs again. The run's report and its
 pull request's body carry the counts by which a repository sees whether its rounds converge: each
 class's closing claim as its item's closure check judged the record - the universe, never a case -
 and, of each item, its classes with the sites consolidated into the home and those deleted, the
