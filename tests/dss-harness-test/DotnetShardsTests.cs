@@ -545,6 +545,75 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
+    /// A listing asks for no report a response file holds either, read as what reads it reads it: dotnet test's own before
+    /// --, by its lines, and each application's after it, by its words - that file given as the words it holds but those,
+    /// and one that holds none as it is named; and a response file after a report's option is never taken for its value.
+    /// </summary>
+    [Fact]
+    public async Task A_listing_asks_for_no_report_a_response_file_holds()
+    {
+        File.WriteAllText(Path.Combine(_temp.Path, "own.rsp"), "--no-build\n--\n-Report-Trx\n--filter-not-class\nY\n");
+        File.WriteAllText(Path.Combine(_temp.Path, "app.rsp"), "--report-xunit-trx --filter-not-class X\n");
+        File.WriteAllText(Path.Combine(_temp.Path, "plain.rsp"), "--filter-not-namespace Z\n");
+
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
+        var tests = PlatformTests(answers, ["@own.rsp", "@app.rsp", "--report-trx", "@plain.rsp"]);
+        var listing = (await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken))!;
+
+        // dotnet test's listing: each file read as it reads it; the application's, of what dotnet test hands it on.
+        Assert.Equal(
+            ["test", "--no-build", "--list-tests", "--", "--filter-not-class", "Y", "--filter-not-class", "X", "@plain.rsp"],
+            answers.Asked[0].Arguments.SkipWhile(argument => argument != "test"));
+        Assert.Equal(
+            ["--filter-not-class", "Y", "--filter-not-class", "X", "@plain.rsp", "--list-tests", "json"],
+            answers.Asked[1].Arguments.Skip(1));
+        Assert.Equal(["--filter-uid"], listing.About);
+    }
+
+    /// <summary>
+    /// A response file that stands as it is named - the applications' start not known, so nothing of theirs is read - is
+    /// never taken for the value of a report's option before it: a listing leaves the option out and keeps the file, which
+    /// each application reads as its words, in dotnet test's listing and in each application's.
+    /// </summary>
+    [Fact]
+    public async Task A_listing_never_takes_a_response_file_for_a_reports_value()
+    {
+        File.WriteAllText(Path.Combine(_temp.Path, "plain.rsp"), "--filter-not-namespace Z\n");
+
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
+        var tests = PlatformTests(answers, ["--no-build", "--", "--report-trx", "@plain.rsp"]) with { ApplicationsStart = null };
+
+        _ = await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["test", "--no-build", "--list-tests", "--", "@plain.rsp"], answers.Asked[0].Arguments.SkipWhile(argument => argument != "test"));
+        Assert.Equal(["@plain.rsp", "--list-tests", "json"], answers.Asked[1].Arguments.Skip(1));
+    }
+
+    /// <summary>
+    /// Each application a listing asks by itself is started where dotnet test starts it (SplitTests.ApplicationsStart) - its
+    /// project's RunWorkingDirectory - and a response file it is handed is read from there, never from where dotnet test
+    /// starts, which holds another of that name.
+    /// </summary>
+    [Fact]
+    public async Task An_application_a_listing_asks_starts_and_reads_where_dotnet_test_starts_it()
+    {
+        var run = Path.Combine(_temp.Path, "run");
+
+        Directory.CreateDirectory(run);
+        File.WriteAllText(Path.Combine(_temp.Path, "plain.rsp"), "--report-trx --filter-not-namespace Y\n");
+        File.WriteAllText(Path.Combine(run, "plain.rsp"), "--report-trx --filter-not-namespace Z\n");
+
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
+        var tests = PlatformTests(answers, ["--no-build", "--", "@plain.rsp"]) with { ApplicationsStart = run };
+
+        _ = await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal(tests.Command.WorkingDirectory, answers.Asked[0].WorkingDirectory);
+        Assert.Equal(run, answers.Asked[1].WorkingDirectory);
+        Assert.Equal(["--filter-not-namespace", "Z", "--list-tests", "json"], answers.Asked[1].Arguments.Skip(1));
+    }
+
+    /// <summary>
     /// A report's one name over several applications is refused whatever spelling of its option the platform reads, and
     /// wherever each application reads it: a word of a line of a response file after the command's --.
     /// </summary>

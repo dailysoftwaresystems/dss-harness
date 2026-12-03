@@ -171,6 +171,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
             AdmitUnit = work.AdmitUnit,
             Memory = work.Memory,
             Progress = work.Progress,
+            Chose = work.Chose,
         };
 
         // Refused before the build rather than after it: everything the command is made from is known now.

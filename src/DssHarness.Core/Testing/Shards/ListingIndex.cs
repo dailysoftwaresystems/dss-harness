@@ -7,7 +7,8 @@ namespace DssHarness.Core.Testing.Shards;
 /// A listing's units found by what a strategy says holds a test (<see cref="ITestShardStrategy.Holding"/>): by their whole
 /// name, by each file they name (<see cref="TestUnit.Sources"/>), and by a key of a strategy's own. Each made once for a
 /// listing, at the first question asked of it, and kept while the listing is: so asking it of every test a change reaches
-/// is linear in the tests and the units, never their product.
+/// is linear in the tests and the units, never their product - a step for each unit indexed and each unit found
+/// (<see cref="Work.Step"/>).
 /// </summary>
 internal static class ListingIndex
 {
@@ -21,7 +22,7 @@ internal static class ListingIndex
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(name);
 
-        return IndexOf(listing).ByName[name];
+        return Found(IndexOf(listing).ByName[name]);
     }
 
     /// <summary>
@@ -38,7 +39,40 @@ internal static class ListingIndex
 
         var index = IndexOf(listing);
 
-        return SourceFiles.Holders(path, listing.StartsIn).SelectMany(holder => index.ByFile[holder]).Distinct<TestUnit>(ReferenceEqualityComparer.Instance).OrderBy(unit => index.Order[unit]);
+        return Found(SourceFiles.Holders(path, listing.StartsIn).SelectMany(holder => index.ByFile[holder]).Distinct<TestUnit>(ReferenceEqualityComparer.Instance)).OrderBy(unit => index.Order[unit]);
+    }
+
+    /// <summary>
+    /// The units of <paramref name="listing"/> whose files hold the file at <paramref name="path"/>, as <see cref="OfFile(TestListing, string)"/>
+    /// says, that <paramref name="keysOf"/> gives <paramref name="key"/>: a strategy's own way to find a file's units by what it
+    /// reads of a test, indexed once for the listing under <paramref name="kind"/> by each file and key of each unit. In the
+    /// listing's order, each once: a step for each unit indexed and each unit found (<see cref="Work.Step"/>).
+    /// </summary>
+    /// <param name="listing">A strategy's listing.</param>
+    /// <param name="path">A test's file.</param>
+    /// <param name="kind">What names the index, the same for the same <paramref name="keysOf"/>.</param>
+    /// <param name="keysOf">Each key a unit is found by among its file's.</param>
+    /// <param name="key">The key asked for.</param>
+    public static IEnumerable<TestUnit> OfFile(TestListing listing, string path, string kind, Func<TestUnit, IEnumerable<string>> keysOf, string key)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(kind);
+        ArgumentNullException.ThrowIfNull(keysOf);
+        ArgumentNullException.ThrowIfNull(key);
+
+        var index = IndexOf(listing);
+        var byFile = Own(listing, $"{nameof(OfFile)}:{kind}", made => made.Units
+            .SelectMany(unit =>
+            {
+                Work.Step();
+
+                return unit.Sources.SelectMany(source => keysOf(unit).Select(own => (Key: (Source: source, Own: own), Unit: unit))).Distinct();
+            })
+            .ToLookup(pair => pair.Key, pair => pair.Unit));
+
+        return Found(SourceFiles.Holders(path, listing.StartsIn).SelectMany(holder => byFile[(holder, key)]).Distinct<TestUnit>(ReferenceEqualityComparer.Instance))
+            .OrderBy(unit => index.Order[unit]);
     }
 
     /// <summary>
@@ -62,7 +96,33 @@ internal static class ListingIndex
             _ => listing.Units.SelectMany(unit => keysOf(unit).Distinct(StringComparer.Ordinal).Select(made => (Key: made, Unit: unit))).ToLookup(pair => pair.Key, pair => pair.Unit, StringComparer.Ordinal))[key];
     }
 
+    /// <summary>
+    /// A strategy's own index of <paramref name="listing"/>, of any shape: made by <paramref name="make"/> at the first
+    /// question asked under <paramref name="kind"/>, and kept while the listing is.
+    /// </summary>
+    /// <typeparam name="T">The index.</typeparam>
+    /// <param name="listing">A strategy's listing.</param>
+    /// <param name="kind">What names the index, the same for the same <paramref name="make"/>.</param>
+    /// <param name="make">Makes the index of a listing.</param>
+    public static T Own<T>(TestListing listing, string kind, Func<TestListing, T> make)
+        where T : class
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(kind);
+        ArgumentNullException.ThrowIfNull(make);
+
+        return (T)IndexOf(listing).Own.GetOrAdd(kind, _ => make(listing));
+    }
+
     private static Index IndexOf(TestListing listing) => Indexes.GetValue(listing, made => new Index(made));
+
+    /// <summary><paramref name="units"/>, a step for each as it is found.</summary>
+    private static IEnumerable<TestUnit> Found(IEnumerable<TestUnit> units)
+        => units.Select(unit =>
+        {
+            Work.Step();
+            return unit;
+        });
 
     /// <summary>One listing's index.</summary>
     private sealed class Index(TestListing listing)
@@ -78,6 +138,9 @@ internal static class ListingIndex
         /// <summary>Each strategy's own index, by its kind.</summary>
         public ConcurrentDictionary<string, ILookup<string, TestUnit>> Keyed { get; } = new(StringComparer.Ordinal);
 
+        /// <summary>Each strategy's own index of another shape, by its kind (<see cref="Own{T}"/>).</summary>
+        public ConcurrentDictionary<string, object> Own { get; } = new(StringComparer.Ordinal);
+
         /// <summary>Each unit's place in the listing, the first where it is listed twice.</summary>
         public IReadOnlyDictionary<TestUnit, int> Order { get; } = OrderOf(listing);
 
@@ -87,6 +150,7 @@ internal static class ListingIndex
 
             for (var at = 0; at < listing.Units.Count; at++)
             {
+                Work.Step();
                 order.TryAdd(listing.Units[at], at);
             }
 

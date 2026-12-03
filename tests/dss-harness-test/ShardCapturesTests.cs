@@ -8,7 +8,7 @@ namespace DssHarness.Tests;
 /// <summary>
 /// What the runners that are started by no .NET really listed and reported of a project of tests
 /// (<see cref="ShardProjects"/>), read as a leg's shards read it. A capture is only ever what its runner wrote, with where
-/// the project stood named as <see cref="ShardCaptures"/> names it: until a runner's is made, its test here is skipped and says so.
+/// the project stood named as <see cref="ShardCaptures"/> names it: where a runner's is not there, its test here is red, never skipped.
 /// </summary>
 /// <remarks>
 /// Each is of the project's whole run, or of the listing its strategy asks for, in <c>fixtures/shards</c> by the name
@@ -41,7 +41,7 @@ public sealed class ShardCapturesTests : IDisposable
     {
         var capture = _captures.Of(folder);
 
-        ShardCaptures.Need(folder, capture.Strategy);
+        ShardCaptures.Captured(folder, capture.Strategy, Directory.Exists);
 
         if (capture.Here)
         {
@@ -73,7 +73,7 @@ public sealed class ShardCapturesTests : IDisposable
     {
         var capture = _captures.Of("googletest");
 
-        ShardCaptures.Need("googletest", capture.Strategy);
+        ShardCaptures.Captured("googletest", capture.Strategy, Directory.Exists);
 
         var printed = capture with { Answer = (_, _) => new ShardAnswer(0, ShardFixtures.Text("googletest", "printed.txt"), string.Empty) };
         var listing = await capture.Strategy.ListAsync(_captures.Tests(printed), TestContext.Current.CancellationToken);
@@ -91,7 +91,7 @@ public sealed class ShardCapturesTests : IDisposable
     {
         var capture = _captures.Of("catch2");
 
-        ShardCaptures.Need("catch2", capture.Strategy);
+        ShardCaptures.Captured("catch2", capture.Strategy, Directory.Exists);
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => capture.Strategy.ListAsync(_captures.Tests(capture), TestContext.Current.CancellationToken));
         var reported = new List<ReportedTest>();
@@ -123,7 +123,7 @@ public sealed class ShardCapturesTests : IDisposable
     {
         var capture = _captures.Of("phpunit-10");
 
-        ShardCaptures.Need("phpunit-10", capture.Strategy);
+        ShardCaptures.Captured("phpunit-10", capture.Strategy, Directory.Exists);
 
         var said = capture with
         {

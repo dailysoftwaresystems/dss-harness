@@ -216,8 +216,8 @@ public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
     {
         var listing = new TestListing([.. Classes.Select((name, at) => Unit(name, Escaped[at], Files[at]))]);
 
-        Assert.Equal([Classes[3]], Named(_strategy.Holding(listing, "shop/tests/Unit/ExampleTest.php")));
-        Assert.Empty(_strategy.Holding(listing, "shop/tests/Unit/NothingTest.php"));
+        Assert.Equal([Classes[3]], Named(_strategy.Holding(listing, GraphTests.In("shop/tests/Unit/ExampleTest.php"))));
+        Assert.Empty(_strategy.Holding(listing, GraphTests.In("shop/tests/Unit/NothingTest.php")));
     }
 
     /// <summary>Pest's rule for the class it makes of a file: the path with its first letter upper-cased, the basename without <c>.php</c> and cut at its first dot, separators as backslashes, nothing but letters, digits and backslashes, under <c>P\</c>.</summary>

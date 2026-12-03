@@ -5,10 +5,11 @@ using DssHarness.Core.Output;
 namespace DssHarness.Core.Testing.Affected;
 
 /// <summary>
-/// What one leg runs for a work item's changes (<see cref="AffectedTests.Units"/>): the units of its own listing that hold
-/// a test the changes reach or a doubt adds, or that its runner lists for a unit named for the item, each with what
-/// selected it - or the whole leg, where something leaves every test of it in doubt, saying what. Made once the leg is
-/// built and listed, before any of its tests runs, and kept on the leg's line in the ledger.
+/// What one leg runs for a work item's changes (<see cref="AffectedTests.Units"/>): the units of its own listing - its
+/// command as its tests run, with what its settings leave out - that hold a test the changes reach or a doubt adds, or that
+/// its runner lists for the units named for the item, each with what selected it; or the whole leg, where something leaves
+/// every test of it in doubt, saying what. Made once the leg is built, before any of its tests runs, and kept then in the
+/// leg's records and on its line, whatever ends it.
 /// </summary>
 /// <param name="Leg">The leg, as the configuration names it.</param>
 /// <param name="Listed">How many units its runner listed; 0 where it was not listed.</param>
@@ -16,15 +17,13 @@ namespace DssHarness.Core.Testing.Affected;
 /// <param name="Doubts">The ask's doubts, then those of this leg's match, each once with why.</param>
 /// <param name="Whole">Whether every test of the leg runs, saying why (<see cref="WholeBecause"/>): a whole leg is given no choice.</param>
 /// <param name="Programs">The programs the changes reach, by the graph's id.</param>
-/// <param name="Excluded">The units chosen that the leg's own settings leave out, which stay out.</param>
 public sealed record AffectedLeg(
     string Leg,
     int Listed,
     IReadOnlyList<AffectedUnit> Units,
     IReadOnlyList<AffectedDoubt> Doubts,
     bool Whole,
-    IReadOnlyList<string> Programs,
-    IReadOnlyList<string> Excluded)
+    IReadOnlyList<string> Programs)
 {
     /// <summary>What leaves every test of it in doubt (<see cref="AffectedDoubt.Said"/>); <see langword="null"/> where it is not whole.</summary>
     public string? WholeBecause { get; init; }
@@ -36,19 +35,27 @@ public sealed record AffectedLeg(
     public IReadOnlyList<string> Elsewhere { get; init; } = [];
 
     /// <summary>
-    /// The units named for the item that its runner, given each alone as its filter, lists no unit for, in the order they
-    /// were named: of another leg's runner, or of no runner's. A name every leg of a run leaves here ran nowhere, which the
-    /// item's record says. None where its runner was not asked: nothing was named, or no strategy serves it.
+    /// The units named for the item its runner, given them as the step's filter is given, is known to list no unit for, in
+    /// the order they were named: of another leg's runner, or of no runner's. A name every leg of a run leaves here ran
+    /// nowhere, which the item's record says.
     /// </summary>
     public IReadOnlyList<string> Unlisted { get; init; } = [];
 
+    /// <summary>
+    /// The units named for the item of which it is not known whether its runner lists a unit, in the order they were named,
+    /// each with why: given to it together, in the one listing of them a leg makes, it listed some unit for them, and its
+    /// strategy does not read its runner's filter to say which name chose which (<see cref="Shards.ITestShardStrategy.Named"/>);
+    /// or it was never given them - no one strategy serves its runner, or the runner could not list.
+    /// </summary>
+    public IReadOnlyList<AffectedUntold> Untold { get; init; } = [];
+
     /// <summary>The units the leg is given, each once: none where it runs whole, which is given no choice.</summary>
     [JsonIgnore]
-    public IReadOnlyList<string> Names => Whole ? [] : [.. Units.Select(unit => unit.Name).Except(Excluded, StringComparer.Ordinal)];
+    public IReadOnlyList<string> Names => Whole ? [] : [.. Units.Select(unit => unit.Name)];
 
     /// <summary>
     /// The choice as the leg's line says it: that it ran whole, and why; or how many of its listed units were chosen - those
-    /// named for the item among them - how many of those its settings leave out, and each name its runner lists nothing for.
+    /// named for the item among them; and each name its runner lists nothing for, and those of which that is not known.
     /// </summary>
     public string Describe()
     {
@@ -61,17 +68,20 @@ public sealed record AffectedLeg(
             said += $", {Number(named)} of them named for it";
         }
 
-        if (!Whole && Excluded.Count > 0)
+        if (Unlisted.Count > 0)
         {
-            said += $", {ReportText.Counted(Excluded.Count, "unit")} its settings leave out";
+            said += $"; its runner lists nothing for {Quoted(Unlisted)}, named for it";
         }
 
-        return Unlisted.Count == 0 ? said : $"{said}; its runner lists nothing for {string.Join(", ", Unlisted.Select(name => $"'{name}'"))}, named for it";
+        // Each reason once, with every name it is said of.
+        return said + string.Concat(Untold
+            .GroupBy(untold => untold.Why, StringComparer.Ordinal)
+            .Select(why => $"; whether its runner lists anything for {Quoted(why.Select(untold => untold.Unit))}, named for it, is not known: {why.Key}"));
     }
 
     /// <summary>
     /// It with each text a runner or a harness wrote of it read through <paramref name="said"/> - why it ran whole, why each
-    /// doubt is one - as every other text of a leg's line is where the line is shown or read back.
+    /// doubt is one, why a name is not known - as every other text of a leg's line is where the line is shown or read back.
     /// </summary>
     /// <param name="said">What each such text becomes.</param>
     public AffectedLeg Through(Func<string, string> said)
@@ -82,35 +92,29 @@ public sealed record AffectedLeg(
         {
             WholeBecause = WholeBecause is { } why ? said(why) : null,
             Doubts = [.. Doubts.Select(doubt => doubt with { Why = said(doubt.Why) })],
+            Untold = [.. Untold.Select(untold => untold with { Why = said(untold.Why) })],
         };
     }
 
-    /// <summary>What is wrong with it; <see langword="null"/> where nothing is.</summary>
+    /// <summary>
+    /// What is wrong with it, read as it may be from another machine's ledger, where a list it is made of may be missing;
+    /// <see langword="null"/> where nothing is.
+    /// </summary>
     public string? Problem()
         => string.IsNullOrWhiteSpace(Leg) ? "a leg's selection names no leg"
+            : Units is null || Doubts is null || Programs is null || Elsewhere is null || Unlisted is null || Untold is null
+                ? $"leg '{Leg}' says its selection and not every list it is made of"
             : Listed < 0 ? $"leg '{Leg}' says it listed {Number(Listed)} units"
             : Whole != (WholeBecause is not null) ? $"leg '{Leg}' says it runs whole and not why, or why and not that it does"
-            : Units.Select(one => one.Problem()).FirstOrDefault(problem => problem is not null) is { } unit ? unit
+            : Units.Select(one => one is null ? $"leg '{Leg}' chooses a unit it says nothing of" : one.Problem()).FirstOrDefault(problem => problem is not null) is { } unit ? unit
             : Units.GroupBy(one => one.Name, StringComparer.Ordinal).FirstOrDefault(twice => twice.Count() > 1) is { } same ? $"leg '{Leg}' chooses the unit '{same.Key}' twice"
-            : Doubts.Select(one => one.Problem()).FirstOrDefault(problem => problem is not null) is { } doubt ? doubt
-            : Excluded.Except(Units.Select(one => one.Name), StringComparer.Ordinal).FirstOrDefault() is { } left ? $"leg '{Leg}' leaves out '{left}', a unit it did not choose"
-            : Unlisted.Any(string.IsNullOrWhiteSpace) ? $"leg '{Leg}' says its runner lists nothing for a name that is empty"
+            : Doubts.Select(one => one is null ? $"leg '{Leg}' holds a doubt it says nothing of" : one.Problem()).FirstOrDefault(problem => problem is not null) is { } doubt ? doubt
+            : Untold.Any(untold => untold is null || string.IsNullOrWhiteSpace(untold.Why)) ? $"leg '{Leg}' says of a name named for its item that it is not known whether its runner lists it, and not why"
+            : Unlisted.Concat(Untold.Select(untold => untold.Unit)).Any(string.IsNullOrWhiteSpace) ? $"leg '{Leg}' says of a name named for its item that is empty"
+            : Unlisted.Intersect(Untold.Select(untold => untold.Unit), StringComparer.Ordinal).FirstOrDefault() is { } both ? $"leg '{Leg}' says both that its runner lists nothing for '{both}' and that it is not known"
             : null;
 
-    /// <summary>
-    /// What is wrong with it as the leg's choice for <paramref name="ask"/>: <see cref="Problem()"/>, and a name it says its
-    /// runner lists nothing for that the ask did not name.
-    /// </summary>
-    /// <param name="ask">The ask it was chosen for.</param>
-    public string? Problem(AffectedAsk ask)
-    {
-        ArgumentNullException.ThrowIfNull(ask);
-
-        return Problem()
-            ?? (Unlisted.Except(ask.Named.Select(named => named.Unit), StringComparer.Ordinal).FirstOrDefault() is { } stranger
-                ? $"leg '{Leg}' says its runner lists nothing for '{stranger}', which was not named for the item"
-                : null);
-    }
+    private static string Quoted(IEnumerable<string> names) => string.Join(", ", names.Select(name => $"'{name}'"));
 
     private static string Number(int value) => value.ToString(CultureInfo.InvariantCulture);
 }
@@ -118,14 +122,26 @@ public sealed record AffectedLeg(
 /// <summary>One unit a leg runs for a work item's changes, with what selected it.</summary>
 /// <param name="Name">The unit, as its runner's listing names it.</param>
 /// <param name="Source">Why it runs (<see cref="AffectedSources"/>): a test the changes reach, one a doubt adds, or a name given for the item.</param>
-/// <param name="Tests">The tests the graph reached that it holds, by the graph's id; none for a unit run with one that does (<see cref="Shards.TestUnit.Together"/>), or named.</param>
-/// <param name="Changes">The changes that selected it, each once, in the order they were asked of; none for a unit named.</param>
-/// <param name="Path">One path that selected it: the best to the first test it holds; none for a unit named.</param>
+/// <param name="Tests">
+/// The tests the graph reached that it holds, by the graph's id; none for a unit named, or one chosen only as it runs in one
+/// process with a unit that holds a test (<see cref="Shards.TestUnit.Together"/>).
+/// </param>
+/// <param name="Changes">
+/// The changes that reach the tests it holds, each once, in the order they were asked of; none where it holds none - a unit
+/// named, or one chosen with another.
+/// </param>
+/// <param name="Path">One path that selected it: the best to the first test that chose it, or one it runs with; none for a unit named.</param>
 public sealed record AffectedUnit(string Name, string Source, IReadOnlyList<string> Tests, IReadOnlyList<AffectedChange> Changes, IReadOnlyList<AffectedStep> Path)
 {
-    /// <summary>What is wrong with it; <see langword="null"/> where nothing is.</summary>
+    /// <summary>What is wrong with it, read as it may be from another machine's ledger; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
         => string.IsNullOrWhiteSpace(Name) ? "a chosen unit names nothing"
             : !AffectedSources.All.Contains(Source, StringComparer.Ordinal) ? $"the unit '{Name}' comes from '{Source}', which is none of {string.Join(", ", AffectedSources.All)}"
+            : Tests is null || Changes is null || Path is null ? $"the unit '{Name}' says it was chosen and not every list of what chose it"
             : null;
 }
+
+/// <summary>A unit named for a work item of which it is not known whether a leg's runner lists anything, and why.</summary>
+/// <param name="Unit">The unit, as it was named.</param>
+/// <param name="Why">Why it is not known, as a clause.</param>
+public sealed record AffectedUntold(string Unit, string Why);

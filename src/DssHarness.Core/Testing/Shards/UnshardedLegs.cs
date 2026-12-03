@@ -142,6 +142,9 @@ public static class UnshardedLegs
             Command = new TestCommand(invocation.Runner, invocation.Args, invocation.Env, WorkingDirectory: null),
             Results = tree,
             Start = TestInvocationResolver.StartDirectory(WorkingDirectoryOf(config, tree, leg, invocation), tree),
+
+            // Before the build nothing says where dotnet test starts the leg's test applications.
+            ApplicationsStart = null,
             Tree = tree,
             Platform = leg.Os.ToLowerInvariant(),
             Files = files,

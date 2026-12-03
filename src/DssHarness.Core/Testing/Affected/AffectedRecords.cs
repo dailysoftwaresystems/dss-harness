@@ -114,9 +114,10 @@ public sealed record AffectedDoubt(string Kind, string Path, string Why)
         return new AffectedDoubt(doubt.Kind, doubt.Path, doubt.Why) { Id = doubt.Id, Projects = [.. doubt.Projects], Tests = tests, Unbounded = unbounded };
     }
 
-    /// <summary>What is wrong with it; <see langword="null"/> where nothing is.</summary>
+    /// <summary>What is wrong with it, read as it may be from another machine's ledger; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
         => !AffectedDoubtKinds.All.Contains(Kind, StringComparer.Ordinal) ? $"a doubt is of the kind '{Kind}', which is none of {string.Join(", ", AffectedDoubtKinds.All)}"
+            : Path is null || Projects is null || Tests is null ? $"the doubt {Kind} says not where it is, the projects it names or the tests it adds"
             : string.IsNullOrWhiteSpace(Why) ? $"the doubt {Kind} at '{Path}' says no why"
             : Projects.Count == 0 && !Unbounded ? $"the doubt {Kind} at '{Path}' names no project, and says some project's tests answer it"
             : null;

@@ -605,6 +605,37 @@ public sealed class CSharpMarksTests
     }
 
     /// <summary>
+    /// A program begins at a static Main the compiler takes for one - of no type parameter, taking nothing or a string[]
+    /// alone, returning nothing, an int or a task of one - and at a file's top statements; at no other Main, nor at a
+    /// declaring half.
+    /// </summary>
+    [Fact]
+    public void AProgram_BeginsAtAMainTheCompilerTakes_AndAtAFilesTopStatements()
+    {
+        var extract = Read("""
+            using System.Threading.Tasks;
+            namespace App;
+            static class Program { static int Main(string[] args) => 0; }
+            class Second { public static void Main() { } }
+            class Third { static async Task<int> Main() => await Task.FromResult(0); }
+            class Fourth { static System.Threading.Tasks.Task Main(string[] args) => Task.CompletedTask; }
+            class Instance { void Main(string[] args) { } }
+            class Counted { static void Main(int count) { } }
+            class Grid { static void Main(string[,] cells) { } }
+            class Named { static string Main() => ""; }
+            class Generic<T> { static void Main() { } }
+            class Method { static void Main<T>() { } }
+            partial class Split { static partial void Main(); }
+            class Mains { static void Mains() { } }
+            """);
+
+        Assert.Equal(
+            ["csharp:App.Program.Main(string[])", "csharp:App.Second.Main()", "csharp:App.Third.Main()", "csharp:App.Fourth.Main(string[])"],
+            extract.Nodes.Where(node => node.Entry).Select(node => node.Id.Whole()));
+        Assert.Equal(["csharp:src/T.cs:Program.<Main>$(string[])"], Read("System.Console.WriteLine();\n").Nodes.Where(node => node.Entry).Select(node => node.Id.Whole()));
+    }
+
+    /// <summary>
     /// A program of statements at a file's top is of the type the compiler makes to hold them, which a test that runs it
     /// names - or of the file's own part of that type, and then of no other.
     /// </summary>

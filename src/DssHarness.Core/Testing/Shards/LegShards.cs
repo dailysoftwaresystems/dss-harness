@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Output;
 
@@ -117,11 +118,18 @@ public sealed record LegWhole(
 
 /// <summary>A test a shard reported that it was not dealt.</summary>
 /// <param name="Name">The test, as its report or, where it was listed, its listing names it.</param>
-/// <param name="Shard">The shard it was dealt to; <see langword="null"/> where it was never listed.</param>
+/// <param name="Shard">The shard it was dealt to; <see langword="null"/> where it was dealt to none - never listed, or not chosen.</param>
 public sealed record UndealtTest(string Name, string? Shard = null)
 {
-    /// <summary>The test as a sentence names it, with the shard it was dealt to.</summary>
-    public string Describe() => $"{Name} ({(Shard is null ? "never listed" : $"dealt to {Shard}")})";
+    /// <summary>
+    /// Whether it is of a unit the leg's runner listed and a work item's changes did not choose (<see cref="ShardedLeg.Chosen"/>),
+    /// which no shard was dealt: listed, not chosen - never written where it is not.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Unchosen { get; init; }
+
+    /// <summary>The test as a sentence names it: with the shard it was dealt to, or as listed and not chosen, or never listed.</summary>
+    public string Describe() => $"{Name} ({(Shard is not null ? $"dealt to {Shard}" : Unchosen ? "listed, not chosen" : "never listed")})";
 }
 
 /// <summary>One shard of a leg's tests, as it ran.</summary>

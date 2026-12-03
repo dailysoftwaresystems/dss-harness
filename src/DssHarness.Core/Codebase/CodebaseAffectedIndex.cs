@@ -300,15 +300,29 @@ internal sealed class CodebaseAffectedIndex
     /// </summary>
     /// <param name="changes">Changes, of what the view holds or not.</param>
     public IEnumerable<string> ChangedBy(IEnumerable<GraphAffecting> changes)
-    {
-        return Walk.Visit(
+        => Walk.Visit(
             Own(changes.SelectMany(change => change.Id is { } id ? [id] : _queries.InFile(change.Path))),
             changed => changed,
             changed => Own(HeldBy(changed)),
             comparer: StringComparer.Ordinal);
 
-        IEnumerable<string> Own(IEnumerable<string> ids) => ids.Where(id => _queries.KindOfNode(id) != CodeNodeKinds.Namespace);
+    /// <summary>
+    /// What the file at <paramref name="path"/> declares, or declares a part of, by id, each once - but a namespace, which
+    /// holds what other files declare, and the file itself: each a change of the file may have changed. None where the view
+    /// holds no such file.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    public IEnumerable<string> DeclaredIn(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        var file = CodeGraphIds.FileId(path);
+
+        return Own(_queries.InFile(path)).Where(id => id != file).Distinct(StringComparer.Ordinal);
     }
+
+    /// <summary>Those of <paramref name="ids"/> that are no namespace: a namespace holds what other files declare too.</summary>
+    private IEnumerable<string> Own(IEnumerable<string> ids) => ids.Where(id => _queries.KindOfNode(id) != CodeNodeKinds.Namespace);
 
     // ---- The tests ----
 

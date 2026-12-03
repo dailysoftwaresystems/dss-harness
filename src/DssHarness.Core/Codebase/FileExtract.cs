@@ -874,7 +874,10 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Textual { get; init; }
 
-    /// <summary>Whether a program begins at it - a C or C++ <c>main</c> - which a build may run as a test under a name no source says.</summary>
+    /// <summary>
+    /// Whether a program begins at it - a C or C++ <c>main</c>; a C# <c>Main</c> the compiler takes for one, and a C# file's
+    /// top statements - which a build may run as a test under a name no source says, and a test may run as a program it built.
+    /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Entry { get; init; }
 
