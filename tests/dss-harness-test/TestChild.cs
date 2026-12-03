@@ -69,6 +69,7 @@ internal static class TestChild
             "sweep-own-leader" => ChildSessionsTests.SweepFromInside(standardOutput, arguments),
             "delete-own-orchestrator" => ChildSessionsTests.DeleteFromInside(standardOutput, arguments),
             "engine-from-inside" => FlowServiceTests.EngineFromInside(standardOutput, arguments),
+            "record-git-work" => GitMirrorTests.RecordGitWork(standardOutput, arguments),
             "spawn-zombie-and-sleep" => SpawnZombieAndSleep(standardOutput, arguments),
             "stream" => Stream(standardOutput, standardError, arguments),
             "flood" => Flood(standardOutput, arguments),

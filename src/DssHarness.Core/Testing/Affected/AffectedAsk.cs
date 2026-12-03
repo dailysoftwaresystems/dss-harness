@@ -32,11 +32,12 @@ public sealed record AffectedAnswer(
     public IEnumerable<AffectedDoubt> Unbounded => Doubts.Where(doubt => doubt.Unbounded);
 
     /// <summary>
-    /// Whether it selects nothing on any leg: no test reached or added, no doubt that leaves a leg whole, and no program
-    /// reached - which leaves whole a leg whose units run programs (<see cref="Shards.ITestShardStrategy.RunsPrograms"/>).
+    /// Whether the graph reaches nothing on any leg: no test reached or added, no doubt that leaves a leg whole, and no
+    /// program reached - which leaves whole a leg whose units run programs (<see cref="Shards.ITestShardStrategy.RunsPrograms"/>).
+    /// Whether a step selects nothing is its ask's, which holds the units named for it as well (<see cref="AffectedAsk.SelectsNothing"/>).
     /// </summary>
     [JsonIgnore]
-    public bool SelectsNothing => Tests.Count == 0 && DoubtTests.Count == 0 && !Unbounded.Any() && Programs.Count == 0;
+    public bool ReachesNothing => Tests.Count == 0 && DoubtTests.Count == 0 && !Unbounded.Any() && Programs.Count == 0;
 
     /// <summary>What is wrong with it; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
@@ -73,6 +74,13 @@ public sealed record AffectedAsk(string Item, string Name, IReadOnlyList<Affecte
 {
     /// <summary>The record's schema this build writes.</summary>
     public const int CurrentSchema = 1;
+
+    /// <summary>
+    /// Whether the step selects nothing on any leg - the one rule a step is skipped by: the graph reaches nothing
+    /// (<see cref="AffectedAnswer.ReachesNothing"/>), and no unit is named for the item, for those always run.
+    /// </summary>
+    [JsonIgnore]
+    public bool SelectsNothing => Answer.ReachesNothing && Named.Count == 0;
 
     /// <summary>
     /// The hidden option of <c>test</c> that carries it, as the bytes it is kept as read as their base64 text, to the host that

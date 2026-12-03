@@ -109,30 +109,71 @@ internal static class NamedByFilter
     /// <param name="name">One of the names, as it was given.</param>
     public static NamedChoice Of(IReadsItsFilter strategy, SplitTests tests, TestListing listing, string name)
     {
-        ArgumentNullException.ThrowIfNull(strategy);
-        ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(name);
 
-        if (tests.Invocation.FilterArg is not { Length: > 0 } option)
+        var (none, why) = Unnamed(strategy, tests);
+
+        if (none is null)
         {
-            return NamedChoice.Unread("its invocation names no filter option, so nothing says how a name was given");
+            return NamedChoice.Unread(why!);
         }
 
-        var none = tests with { Command = tests.Command with { Arguments = OptionValues.Without(tests.Command.Arguments, option) } };
-        var alone = none with { Command = none.Command with { Arguments = [.. none.Command.Arguments, .. OptionValues.Of(option, name)] } };
+        var alone = none with { Command = none.Command with { Arguments = [.. none.Command.Arguments, .. OptionValues.Of(tests.Invocation.FilterArg!, name)] } };
 
-        if (strategy.Unfiltered(none) is not { } unfiltered
-            || strategy.Unfiltered(alone) is not { } read
-            || !unfiltered.Arguments.SequenceEqual(read.Arguments, StringComparer.Ordinal))
-        {
-            return NamedChoice.Unread($"its names are given after '{option}', which is not the filter {strategy.Runner} is read here by");
-        }
-
-        var choose = ListingIndex.Own(listing, $"{nameof(NamedByFilter)} {strategy.Runner}", made => strategy.Chooser(none, made));
-
-        return choose(alone) is { } chosen
+        return Choosing(strategy, none, listing)(alone) is { } chosen
             ? NamedChoice.Of(chosen.Order(StringComparer.Ordinal).SelectMany(unit => ListingIndex.Named(listing, unit)))
             : NamedChoice.Unread($"what '{name}' chooses is not read here as {strategy.Runner} reads it");
     }
+
+    /// <summary>
+    /// What every name <paramref name="tests"/> are given, together after the invocation's filter option, chooses of
+    /// <paramref name="listing"/> - its program's whole listing (<see cref="IReadsItsFilter.ProgramAsync"/>) - read as
+    /// <paramref name="strategy"/> reads that filter: in place of a listing of the names, which a runner that lists every
+    /// test whatever its filter (Boost.Test) cannot give. Null where the names are not given as that filter
+    /// (<see cref="Unnamed"/>), or what they choose is not read here.
+    /// </summary>
+    /// <param name="strategy">The strategy.</param>
+    /// <param name="tests">The leg's tests, their command given every name.</param>
+    /// <param name="listing">What the program lists whole.</param>
+    public static IReadOnlyList<TestUnit>? Together(IReadsItsFilter strategy, SplitTests tests, TestListing listing)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+
+        var (none, _) = Unnamed(strategy, tests);
+
+        return none is not null && Choosing(strategy, none, listing)(tests) is { } chosen
+            ? [.. chosen.Order(StringComparer.Ordinal).SelectMany(unit => ListingIndex.Named(listing, unit))]
+            : null;
+    }
+
+    /// <summary>
+    /// <paramref name="tests"/> with every name given after the invocation's filter option taken off, where what that option
+    /// gives is the filter <paramref name="strategy"/> reads here - taking it off leaves the command taking the strategy's
+    /// own filter off leaves - so what the names choose is read of a listing as that filter is; otherwise why not.
+    /// </summary>
+    /// <param name="strategy">The strategy.</param>
+    /// <param name="tests">The leg's tests, their command given every name.</param>
+    public static (SplitTests? None, string? Why) Unnamed(IReadsItsFilter strategy, SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(strategy);
+        ArgumentNullException.ThrowIfNull(tests);
+
+        if (tests.Invocation.FilterArg is not { Length: > 0 } option)
+        {
+            return (null, "its invocation names no filter option, so nothing says how a name was given");
+        }
+
+        var none = tests with { Command = tests.Command with { Arguments = OptionValues.Without(tests.Command.Arguments, option) } };
+
+        return strategy.Unfiltered(none) is { } unfiltered
+            && strategy.Unfiltered(tests) is { } read
+            && unfiltered.Arguments.SequenceEqual(read.Arguments, StringComparer.Ordinal)
+            ? (none, null)
+            : (null, $"its names are given after '{option}', which is not the filter {strategy.Runner} is read here by");
+    }
+
+    /// <summary>What <paramref name="strategy"/>'s filter chooses of <paramref name="listing"/>, the chooser made once for the listing.</summary>
+    private static Func<SplitTests, IReadOnlySet<string>?> Choosing(IReadsItsFilter strategy, SplitTests none, TestListing listing)
+        => ListingIndex.Own(listing, $"{nameof(NamedByFilter)} {strategy.Runner}", made => strategy.Chooser(none, made));
 }

@@ -159,7 +159,11 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
     public bool RunsPrograms => false;
 
     /// <inheritdoc/>
-    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("Boost.Test reads a name as a path of suites and cases, which names every case below a suite and may hold wildcards, lists and labels, and this build does not read it so");
+    /// <remarks>
+    /// Read as an entry's own <c>--run_test</c> is (<see cref="NamedByFilter"/>), of its program's whole tree
+    /// (<see cref="IReadsItsFilter.ProgramAsync"/>), which a leg's units named for a work item are read of.
+    /// </remarks>
+    public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedByFilter.Of(this, tests, listing, name);
 
     /// <inheritdoc/>
     public bool Matches(SplitTests tests)

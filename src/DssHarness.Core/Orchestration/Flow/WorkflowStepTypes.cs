@@ -124,7 +124,7 @@ public static class WorkflowStepTypes
         new("when", "an expression that says whether the step runs at all") { Reading = KeyReading.Expression },
         new("onFailure", "what a failure nothing handles does: stop, pause, continue, or recover - give it to the workflow's recover; absent, its group's, and at the top pause where the run's workflow declares a recover, else stop; never back to the step itself, which says retries"),
         new("retries", "retries the step is given where it ends incomplete - a reasoning step also where its agent failed, on each model it may use; absent, maxRetries"),
-        new("always", "run even where the dependencies did not reach this step, once a session after the rest of it - its when read then, never at a session's start, so one whose failure ended the run is decided anew by the next session's run of it"),
+        new("always", "run even where the dependencies did not reach this step, once a session after the rest of it - one in a group's visit that has ended once in that visit - its when read then, never at a session's start or at an answer, so one whose failure ended the run is decided anew by the next session's run of it, and one whose failure asks is run once by a retry answered; one whose question is open - of its failure, or of its ending at a handler's or the recovery's bound - is left to its answer, drawn again by no session beside it"),
         new("alone", "run with nothing beside it"),
         new("skippable", "a question about the step's failure offers skip, which ends it skipped and lets what depends on it go on"),
         new("answers", "answers this step gives to question kinds, beforehand") { Keys = AnswerKeys },

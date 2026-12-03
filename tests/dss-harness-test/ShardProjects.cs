@@ -325,10 +325,18 @@ internal static class ShardProjects
     /// <summary>jest's: five files, two named alike in two directories, one of tests of rows, and one whose only test is skipped.</summary>
     public static ShardProject Jest { get; } = JavaScript("jest", """{ "name": "units", "private": true, "devDependencies": { "jest": "30.5.2" } }""");
 
-    /// <summary>vitest's, of the same tests as jest's: of its five files, one path chooses two.</summary>
+    /// <summary>
+    /// vitest's, of the same tests as jest's: of its five files, one path chooses two. Its npm reads peer dependencies as
+    /// npm 6 did, by its own <c>.npmrc</c>, as its lock was made, so every npm command on it reads the tree alike: npm
+    /// 11.0's resolution of vitest 4.1.12 stops in an error (arborist's <c>#loadPeerSet</c>) on a cycle of optional peers
+    /// that leads back to vitest - vite's <c>@vitejs/devtools</c>, its <c>@vitejs/devtools-vitest</c>, and that one's
+    /// <c>vitest</c> -, and no peer a package of it needs is left out so: the one such, vitest's <c>vite</c>, is a
+    /// dependency of vitest too.
+    /// </summary>
     public static ShardProject Vitest { get; } = JavaScript(
         "vitest",
         """{ "name": "units", "private": true, "devDependencies": { "vitest": "4.1.12" } }""",
+        (".npmrc", "legacy-peer-deps=true"),
         ("vitest.config.mjs", "export default { test: { globals: true } };"));
 
     /// <summary>A project another needs, two projects of the same files, a test another file defines, and one marked to be skipped. None of them opens a browser.</summary>

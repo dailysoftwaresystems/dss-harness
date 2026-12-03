@@ -232,10 +232,40 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         ArgumentNullException.ThrowIfNull(leg);
         ArgumentNullException.ThrowIfNull(tests);
 
+        return await ListedAsync(leg, tests, why, leg.Strategy.ListAsync, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// What the program <paramref name="tests"/> start lists whole, for its runner's own filter to be read of, where the leg's
+    /// strategy reads that filter here (<see cref="IReadsItsFilter.ProgramAsync"/>) - Boost.Test's tree, which its listing of
+    /// what a command runs does not hold: listed as <see cref="ListAsync"/> lists, the command's own filter taken off
+    /// (<see cref="IReadsItsFilter.Unfiltered"/>). Null where the strategy reads no filter of its own here, or the command
+    /// holds what is not read here.
+    /// </summary>
+    /// <param name="leg">The leg's tests.</param>
+    /// <param name="tests">The program's tests.</param>
+    /// <param name="why">Why they are listed, as the leg's progress says it.</param>
+    /// <param name="cancellationToken">Stops the listing.</param>
+    internal async Task<TestListing?> ProgramAsync(ShardedLeg leg, SplitTests tests, string why, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(leg);
+        ArgumentNullException.ThrowIfNull(tests);
+
+        return leg.Strategy is IReadsItsFilter reads && reads.Unfiltered(tests) is { } unfiltered
+            ? await ListedAsync(leg, tests with { Command = unfiltered }, why, reads.ProgramAsync, cancellationToken).ConfigureAwait(false)
+            : null;
+    }
+
+    /// <summary>
+    /// <paramref name="tests"/> listed by <paramref name="list"/>, said as the leg's progress, in their own results directory,
+    /// their runner asked as the leg's tests are asked: with where in the tree they start (<see cref="TestListing.StartsIn"/>).
+    /// </summary>
+    private async Task<TestListing> ListedAsync(ShardedLeg leg, SplitTests tests, string why, Func<SplitTests, CancellationToken, Task<TestListing>> list, CancellationToken cancellationToken)
+    {
         _fileSystem.CreateDirectory(tests.Results);
         leg.Progress($"lists its tests, {why}");
 
-        var listing = await leg.Strategy.ListAsync(Asking(leg, tests), cancellationToken).ConfigureAwait(false);
+        var listing = await list(Asking(leg, tests), cancellationToken).ConfigureAwait(false);
 
         return listing with { StartsIn = StartsIn(tests.Tree, tests.Start) };
     }
@@ -359,8 +389,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         Part Given(IEnumerable<TestUnit> chosen, Func<ShardRun> next)
             => chosen.ToList() is { Count: > 0 } units ? new Part(units, [.. leg.Strategy.Give(tests, listing, units, next).Select(run => Started(leg, run))]) : new Part([], []);
 
-        LegShards Fact(IEnumerable<LegShard> ran, LegWhole? whole)
-            => new(leg.Split.Shards, leg.Split.Shard, listing.Units.Count, [.. ran], ShardDealer.FingerprintOf(listing.Units), oneAtATime, whole, leg.Chosen?.Count);
+        LegShards Fact(IEnumerable<LegShard> ran, LegWhole? whole) => FactOf(leg, listing, ran, oneAtATime, whole);
 
         leg.Progress($"runs its tests in {Fact(shards.Select(shard => shard.Fact(0, LegVerdict.Passed)), null).Describe()}");
 
@@ -550,6 +579,27 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             ? null
             : $"shard {only} of {leg.Split.Shards} holds none of the {ReportText.Counted(units.Count, "unit")} its work item's changes chose, which are dealt to {ReportText.Counted(dealt, "shard")} at most";
     }
+
+    /// <summary>
+    /// The split as the line of <paramref name="leg"/>'s one shard says it, where that shard holds none of the units a work
+    /// item's changes chose (<see cref="HoldsNone"/>): the shards asked for, the one asked for alone, the units listed and
+    /// chosen and what they were dealt from, none run - so its job of a matrix is held to the others' listing as any is.
+    /// </summary>
+    /// <param name="leg">The leg's tests, as chosen among those listed (<see cref="ShardedLeg.Listed"/>).</param>
+    internal static LegShards Unrun(ShardedLeg leg)
+    {
+        ArgumentNullException.ThrowIfNull(leg);
+
+        return FactOf(leg, leg.Listed ?? throw new ArgumentException("A leg's choice is made of what it listed.", nameof(leg)), [], null, null);
+    }
+
+    /// <summary>
+    /// The split as a leg's line says it: <paramref name="leg"/>'s shards asked for and the one asked for alone, the units
+    /// <paramref name="listing"/> holds and what they were dealt from, how many a work item's changes chose, each shard
+    /// <paramref name="ran"/>, why they ran one at a time and what the whole command did.
+    /// </summary>
+    private static LegShards FactOf(ShardedLeg leg, TestListing listing, IEnumerable<LegShard> ran, string? oneAtATime, LegWhole? whole)
+        => new(leg.Split.Shards, leg.Split.Shard, listing.Units.Count, [.. ran], ShardDealer.FingerprintOf(listing.Units), oneAtATime, whole, leg.Chosen?.Count);
 
     /// <summary>
     /// <paramref name="units"/> dealt to <paramref name="leg"/>'s shards. One shard run by itself is dealt by counts alone: no

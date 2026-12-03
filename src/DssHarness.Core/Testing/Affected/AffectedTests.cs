@@ -109,6 +109,14 @@ public static class AffectedTests
     /// (<see cref="ITestShardStrategy.Named"/>); given with <paramref name="named"/>, and asked only of several names whose
     /// listing holds something.
     /// </param>
+    /// <param name="unnamed">
+    /// Why the leg's runner cannot be given the units named for the item as its filter, where it cannot: none is listed,
+    /// each is not known with that why, and the leg runs whole, so each runs.
+    /// </param>
+    /// <param name="narrowed">
+    /// Whether the leg's settings leave tests out of what its command runs - its excludes, its labels, a host's own - so a
+    /// test no unit of <paramref name="listing"/> holds may be one they leave out, which its doubt says.
+    /// </param>
     /// <exception cref="ArgumentException">
     /// <paramref name="listing"/> is not given, and the ask alone does not leave the leg whole; or <paramref name="named"/> is
     /// given without <paramref name="namedBy"/>.
@@ -119,7 +127,9 @@ public static class AffectedTests
         ITestShardStrategy strategy,
         TestListing? listing,
         TestListing? named = null,
-        Func<string, NamedChoice>? namedBy = null)
+        Func<string, NamedChoice>? namedBy = null,
+        string? unnamed = null,
+        bool narrowed = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leg);
         ArgumentNullException.ThrowIfNull(ask);
@@ -131,7 +141,13 @@ public static class AffectedTests
         }
 
         var doubts = DoubtsOf(ask, strategy);
-        var (unlisted, untold) = NamesOf(ask, named, namedBy);
+        var (unlisted, untold) = NamesOf(ask, named, namedBy, unnamed);
+
+        if (unnamed is not null)
+        {
+            doubts.Add(new AffectedDoubt(AffectedDoubtKinds.Runner, string.Empty, $"{strategy.Runner} cannot be given the units named for its work item as its filter: {unnamed}") { Unbounded = true });
+        }
+
         IReadOnlyList<string> programs = [.. ask.Answer.Programs.Select(program => program.Id)];
 
         if (doubts.FirstOrDefault(doubt => doubt.Unbounded) is { } before)
@@ -170,10 +186,17 @@ public static class AffectedTests
         var chosen = new Choosing?[units.Count];
         var elsewhere = new List<string>();
 
+        // Units of one name are one choice: the leg's line names a unit by its name, and the runner's filter is given the
+        // name, which runs every unit of it - so their tests and changes are one unit's (AffectedLeg.Problem holds it).
+        var byName = new Dictionary<string, Choosing>(StringComparer.Ordinal);
+
+        Choosing Named(int at, string source, IReadOnlyList<AffectedStep> path)
+            => byName.TryGetValue(units[at].Name, out var same) ? same : byName[units[at].Name] = new Choosing(units[at], source, path);
+
         // A unit chosen, and the group it runs in with it, once: the group's other units hold no test of theirs for it.
         Choosing Choose(int at, string source, IReadOnlyList<AffectedStep> path)
         {
-            var choosing = chosen[at] ??= new Choosing(units[at], source, path);
+            var choosing = chosen[at] ??= Named(at, source, path);
 
             if (units[at].Together is { } key && groups[key] is { Chosen: false } group)
             {
@@ -182,7 +205,7 @@ public static class AffectedTests
                 foreach (var other in group.Places)
                 {
                     Work.Step();
-                    chosen[other] ??= new Choosing(units[other], source, path);
+                    chosen[other] ??= Named(other, source, path);
                 }
             }
 
@@ -204,7 +227,8 @@ public static class AffectedTests
                 }
                 else
                 {
-                    doubts.Add(new AffectedDoubt(AffectedDoubtKinds.Match, reach.Test.Path, $"no unit {strategy.Runner} listed holds the test '{reach.Test.Qualified}'") { Id = reach.Test.Id, Tests = [reach.Test.Id], Unbounded = true });
+                    var left = narrowed ? " - the leg's excludes, labels or a host's remoteExcludes may leave it out of what its command runs" : string.Empty;
+                    doubts.Add(new AffectedDoubt(AffectedDoubtKinds.Match, reach.Test.Path, $"no unit {strategy.Runner} listed holds the test '{reach.Test.Qualified}'{left}") { Id = reach.Test.Id, Tests = [reach.Test.Id], Unbounded = true });
                 }
 
                 continue;
@@ -245,7 +269,7 @@ public static class AffectedTests
 
         var whole = doubts.FirstOrDefault(doubt => doubt.Unbounded);
 
-        return new AffectedLeg(leg, units.Count, [.. chosen.OfType<Choosing>().Select(one => one.Unit())], doubts, whole is not null, programs)
+        return new AffectedLeg(leg, units.Count, [.. chosen.OfType<Choosing>().Distinct().Select(one => one.Unit())], doubts, whole is not null, programs)
         {
             WholeBecause = whole?.Said,
             Elsewhere = [.. elsewhere.Distinct(StringComparer.Ordinal)],
@@ -312,13 +336,13 @@ public static class AffectedTests
     /// runner's filter (<paramref name="namedBy"/>) - one it reads that chose nothing listed nothing, and one it does not read
     /// is not known. Where it was not asked them, none is known. A step for each name read (<see cref="Work.Step"/>).
     /// </summary>
-    private static (IReadOnlyList<string> Unlisted, IReadOnlyList<AffectedUntold> Untold) NamesOf(AffectedAsk ask, TestListing? named, Func<string, NamedChoice>? namedBy)
+    private static (IReadOnlyList<string> Unlisted, IReadOnlyList<AffectedUntold> Untold) NamesOf(AffectedAsk ask, TestListing? named, Func<string, NamedChoice>? namedBy, string? unnamed)
     {
         IReadOnlyList<string> names = [.. ask.Named.Select(one => one.Unit)];
 
         if (names.Count == 0 || named is null || namedBy is null)
         {
-            return ([], [.. names.Select(name => new AffectedUntold(name, NotListed))]);
+            return ([], [.. names.Select(name => new AffectedUntold(name, unnamed is null ? NotListed : $"its runner cannot be given it as its filter: {unnamed}"))]);
         }
 
         if (named.Units.Count == 0)

@@ -744,9 +744,24 @@ public sealed class AgentIsolation(
 
     /// <summary>
     /// The decision over <paramref name="ground"/>, whoever asks: the mode; the mechanism and the profile built from the
-    /// ground, with what takes its temporary directory away; or why there is none and the remedy.
+    /// ground, with what takes its temporary directory away; or why there is none and the remedy. Work that starts without
+    /// the isolation where the mode lets it writes every place, and is recorded so for every process (<see cref="GitWorkRecords"/>)
+    /// before it starts: no git directory is sealed while it may run.
     /// </summary>
     private async Task<Held> HeldAsync(HarnessConfig config, IsolationGround ground, string mainCheckout, string unreadRemedy, CancellationToken cancellationToken)
+    {
+        var held = await DecidedAsync(config, ground, mainCheckout, unreadRemedy, cancellationToken).ConfigureAwait(false);
+
+        if (held.Mechanism is null && string.Equals(held.Mode, AgentIsolationMode.Preferred, StringComparison.Ordinal))
+        {
+            pins?.Records?.Record([], writes: null);
+        }
+
+        return held;
+    }
+
+    /// <summary>The decision over <paramref name="ground"/>, as <see cref="HeldAsync"/> gives it, before what is recorded of it.</summary>
+    private async Task<Held> DecidedAsync(HarnessConfig config, IsolationGround ground, string mainCheckout, string unreadRemedy, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
 
@@ -789,9 +804,6 @@ public sealed class AgentIsolation(
         var cachesRoot = Path.Combine(root, IsolationCaches.Directory);
         var comparer = StringComparer.FromComparison(host.PathComparison);
 
-        // A tree the ground writes that is one of git's linked worktrees - an agent an earlier version of this tool made -
-        // is said at the launch: the work writes its own git directory alone there, so git add and git fetch fail inside the
-        // isolation, and the remedy names the verbs that give the agent a repository of its own.
         // A tree the ground writes that is one of git's linked worktrees - an agent an earlier version of this tool made -
         // is said at the launch: the work writes its own git directory alone there, so git add and git fetch fail inside the
         // isolation, and the remedy names the verbs that give the agent a repository of its own.
@@ -843,10 +855,38 @@ public sealed class AgentIsolation(
 
         // Each tree's git directories, as git named them now, for every later git of the tool's in it: a linked worktree's
         // .git file, and a commondir a main checkout's .git came to hold, would lead it elsewhere. With them the places the
-        // isolation hides, for the mirror a question is asked over.
-        foreach (var (tree, gitDirectory, commonDirectory, _) in gitPlaces.Directories)
+        // isolation hides, for the mirror every such git is run over; the places the work writes, its own temporary
+        // directory among them, below each of which a sealed place may stand - taken for written all the same, so an
+        // alternate the mirror keeps is one the work writes no part of; and whether the work writes the git directory that
+        // holds the tree's configuration (GitWritten, the one owner of what git directory the work writes, for the seal as
+        // for the mirror), whose configuration the mirror then makes, never the person's kept whole.
+        IReadOnlyList<string> writes = [.. written, Real(caches), .. built.Profile.Temp is { } launchTemp ? [launchTemp] : Array.Empty<string>()];
+        var pinned = gitPlaces.Directories
+            .Select(directory => (Directory: directory, WritesGit: writtenTrees
+                .Where(tree => comparer.Equals(Real(tree.Tree), Real(directory.Tree)))
+                .SelectMany(GitWritten)
+                .Any(gitDirectory => comparer.Equals(Real(gitDirectory), Real(directory.CommonDirectory)))))
+            .ToList();
+
+        // Recorded for every process before the work starts, as every git of a tool's process in these trees then reads it
+        // (GitWorkRecords): a launch whose record cannot be kept starts no work.
+        try
         {
-            pins?.Pin(tree, gitDirectory, commonDirectory, built.Profile.Hidden);
+            pins?.Records?.Record([.. pinned.Where(pin => !pin.WritesGit).Select(pin => Real(pin.Directory.CommonDirectory)).Distinct(comparer)], writes);
+        }
+        catch (HarnessException)
+        {
+            if (temp is not null && !shared)
+            {
+                Removed(temp);
+            }
+
+            throw;
+        }
+
+        foreach (var (directory, writesGit) in pinned)
+        {
+            pins?.Pin(directory.Tree, directory.GitDirectory, directory.CommonDirectory, built.Profile.Hidden, writes, writesGit);
         }
 
         return new Held(mode, mechanism, built.Profile, built.ClaudeCode, null, null, legacy, temp is null || ground.RunDirectory is not null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)));
@@ -1354,7 +1394,20 @@ public sealed class AgentIsolation(
             }
         }
 
-        var hidden = IsolationHidden.Places(ground.SlotDirectories, ground.ClaudeCodeDirectories, ground.CredentialPlaces).Select(place => (place: place.Path, directory: place.Directory)).ToList();
+        // Each tree's mirror's place in its git directory too, on every system, made first where it is not there: a mirror the
+        // work could write would have git open what the work put there, and one it could read would let it hold the place's
+        // lock (MirrorLock) for ever, and every git of the tool's over the tree wait on it.
+        IReadOnlyList<string> mirrorPlaces = [.. gitPlaces.Directories.Select(directory => Path.Combine(directory.GitDirectory, GitMirrors.PlaceName))];
+
+        foreach (var place in mirrorPlaces)
+        {
+            fileSystem.CreateDirectory(place);
+        }
+
+        var hidden = IsolationHidden.Places(ground.SlotDirectories, ground.ClaudeCodeDirectories, ground.CredentialPlaces)
+            .Select(place => (place: place.Path, directory: place.Directory))
+            .Concat(mirrorPlaces.Select(place => (place, directory: true)))
+            .ToList();
 
         // A file git's configuration includes is held as it stands; one not there, where a command could make it, cannot be.
         var included = new List<IsolatedPath>();
@@ -1373,10 +1426,7 @@ public sealed class AgentIsolation(
             }
         }
 
-        // Where mirrors are made, each tree's mirror's place in its git directory too, made first where it is not there: the
-        // work writes a git directory it writes, and a mirror the work could write would have git open what the work put there.
         var sealedPlaces = gitPlaces.Places
-            .Concat(GitMirrors.MadeHere ? gitPlaces.Directories.Select(directory => new IsolatedPath(Path.Combine(directory.GitDirectory, GitMirrors.PlaceName), Directory: true)) : [])
             .Concat(included)
             .Concat(ground.Trees.Select(tree => new IsolatedPath(Path.Combine(tree, HarnessLayout.DirectoryName), Directory: true)))
             .Concat(ground.StateDirectories.Select(State))
@@ -1449,7 +1499,7 @@ public sealed class AgentIsolation(
             Reads = [.. ground.Trees.Concat(ground.ReadRoots).Select(Real).Distinct(comparer)],
             Reopened = [.. ground.ClaudeCodeDirectories.Select(directory => Path.Combine(Real(directory), ShellSnapshots)).Distinct(comparer), .. readable],
             Temp = open.Temp,
-            Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _environment, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
+            Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. (ground.LaunchDirectory is null ? [] : GitVariables), .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _environment, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
             Sockets = socket is null ? [] : [socket],
         };
 
@@ -1536,6 +1586,18 @@ public sealed class AgentIsolation(
         => [directory.GitDirectory];
 
     /// <summary>The variable that names a child's temporary directory where the profile has one of its own; none where the mechanism gives it one.</summary>
+    /// <summary>
+    /// What every git an agent's launch runs reads as set on its own command line (<c>GIT_CONFIG_COUNT</c> and its pair):
+    /// a bare repository used only where it is named (<c>safe.bareRepository=explicit</c>). A git started in a bare repository
+    /// the work made - by a <c>-C</c>, or after a <c>cd</c>, which no reading of the words can follow - would else run that
+    /// repository's configuration and hooks (<c>core.fsmonitor</c>, <c>core.sshCommand</c>, an alias), programs no rule of
+    /// the policy ever read. A command that sets git's configuration through its environment itself is read as
+    /// <c>git config</c>, as any other (<see cref="CommandAnalysis.ForRules(IReadOnlyList{string}, bool)"/>). An
+    /// execution of the tool's is given none: it runs what the configuration names, which no rule of an agent's reads.
+    /// </summary>
+    public static readonly IReadOnlyList<KeyValuePair<string, string>> GitVariables =
+        [new("GIT_CONFIG_COUNT", "1"), new("GIT_CONFIG_KEY_0", "safe.bareRepository"), new("GIT_CONFIG_VALUE_0", "explicit")];
+
     private static IEnumerable<KeyValuePair<string, string>> TempVariable(string? temp)
         => temp is null ? [] : [new(IsolationCaches.TempVariable, temp)];
 

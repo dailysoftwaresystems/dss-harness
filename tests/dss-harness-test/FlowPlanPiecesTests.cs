@@ -3980,17 +3980,28 @@ public sealed class FlowPlanPiecesTests
     /// brings to rest for a changed piece, stay as the stop left them when the process ends after the visit made again in
     /// the item's place is recorded and before the item is at rest: the session that takes the run up finds the item still
     /// being brought to rest, brings it to rest, and never takes those steps back, for an instance being brought to rest
-    /// draws nothing again - taking its steps back would only take their records out of the run's. Each order is forced:
-    /// both builds and the planning step are held by gates, the first build failed by the test once the planning step has
-    /// started, the stop's drawing settled before the planning step ends.
+    /// draws nothing again - taking its steps back would only take their records out of the run's. And where the item
+    /// declares an always step, drawn skipped as the item was being brought to rest, the session's start never opens it
+    /// again with the always steps it draws anew, for the same reason: its visit stays the one, never a second drawn
+    /// skipped beside it as the item comes to rest. Each order is forced: both builds and the planning step are held by
+    /// gates, the first build failed by the test once the planning step has started, the stop's drawing settled before the
+    /// planning step ends.
     /// </summary>
-    [Fact]
-    public async Task APlaceAStopDrewInAnItemBeingBroughtToRest_StaysAsTheStopLeftIt_AtTheResumeACrashLeftBeforeItWasAtRest()
+    /// <param name="withAnAlwaysStep">Whether the item declares an always step, which its <c>when</c> skips wherever it is drawn to run.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APlaceAStopDrewInAnItemBeingBroughtToRest_StaysAsTheStopLeftIt_AtTheResumeACrashLeftBeforeItWasAtRest(bool withAnAlwaysStep)
     {
         using var temp = new TempDirectory();
         const string Built = "          - name: build\n            type: reason\n";
+        const string Dropped = "            of: make\n            dependsOn: [probe]";
         Assert.Contains(Built, Flow, StringComparison.Ordinal);
-        var parsed = Parse(Flow.Replace(Built, Built + "            onFailure: stop\n", StringComparison.Ordinal));
+        Assert.EndsWith(Dropped, Flow, StringComparison.Ordinal);
+        var stopping = Flow.Replace(Built, Built + "            onFailure: stop\n", StringComparison.Ordinal);
+        var parsed = Parse(withAnAlwaysStep
+            ? stopping + "\n          - name: tidy\n            type: orient\n            always: true\n            when: 'false'"
+            : stopping);
 
         // No then: the plan stands as the planning step ends, and its piece is placed in the session the stop is ending.
         // Room for three reasoning agents: both builds and the planning step at work together.
@@ -4052,6 +4063,10 @@ public sealed class FlowPlanPiecesTests
         Assert.Equal(
             (nameof(FlowInstanceState.Running), nameof(FlowInstanceState.Running)),
             (crashed.Steps.Single(step => step.Instance == "rounds.items[1]").State, crashed.Steps.Single(step => step.Instance == "rounds.items[2]").State));
+
+        // The item's always step, never drawn to run before the rest, is drawn skipped by it, before the write that crashed.
+        (string, string, string?)[] tidied = withAnAlwaysStep ? [("rounds.items[1].tidy", nameof(FlowInstanceState.Skipped), "ended for update u1")] : [];
+        Assert.Equal(tidied, TidiedIn(crashed));
         var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
 
         using (resumedRecords)
@@ -4065,6 +4080,7 @@ public sealed class FlowPlanPiecesTests
 
         var after = harness.OrchestrationStore.ReadFlow(layout)!;
         Assert.Equal(leftByTheStop, LeftOf(after));
+        Assert.Equal(tidied, TidiedIn(after));
         Assert.Equal(
             (nameof(FlowInstanceState.Stopped), "u1", nameof(FlowInstanceState.Stopped), "u1"),
             (after.Steps.Single(step => step.Instance == "rounds.items[1].build").State, after.Steps.Single(step => step.Instance == "rounds.items[1].build").EndedFor,
@@ -4081,6 +4097,163 @@ public sealed class FlowPlanPiecesTests
                 .Where(step => step.Instance is "rounds.items[1].probe" or "rounds.items[1].drop")
                 .OrderBy(step => step.Instance, StringComparer.Ordinal)
                 .Select(step => (step.Instance, step.State, step.NotRunCause));
+
+        // Every visit of the second item's always step, as the run's records hold them.
+        static IEnumerable<(string, string, string?)> TidiedIn(FlowFile flow)
+            => flow.Steps
+                .Where(step => step.Step == "rounds.items.tidy" && step.Instance.StartsWith("rounds.items[1].", StringComparison.Ordinal))
+                .OrderBy(step => step.Instance, StringComparer.Ordinal)
+                .Select(step => (step.Instance, step.State, step.SkippedBecause));
+    }
+
+    /// <summary>
+    /// A failure that ended the run in a work item a plan update then brings to rest - the item's carrier failing to its own
+    /// <c>stop</c> while the update's planning step is in flight, the update's piece naming that item - is given up for the
+    /// update as the item is brought to rest, the change that writes it saying so: the session that takes the run up never
+    /// gives it a new attempt in the instance at rest, beside the one visited again in its place and in the same agent, and
+    /// runs that one alone as the run goes on - for a piece that changes the item and for one that withdraws it alike. The
+    /// order is forced: the build and the planning step are held by gates, the build failed by the test once the planning
+    /// step has started, the stop settled before the planning step ends.
+    /// </summary>
+    /// <param name="kind">The piece's kind.</param>
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("removed")]
+    public async Task AFailureThatEndedTheRunInAnItemAnUpdateBringsToRest_IsGivenUpForTheUpdate_NeverRunAgainInTheInstanceAtRest(string kind)
+    {
+        using var temp = new TempDirectory();
+        const string Built = "          - name: build\n            type: reason\n";
+        Assert.Contains(Built, Flow, StringComparison.Ordinal);
+        var parsed = Parse(Flow.Replace(Built, Built + "            onFailure: stop\n", StringComparison.Ordinal));
+
+        // No then: the plan stands as the planning step ends, and its piece is placed in the session the stop is ending.
+        var definition = parsed with { Amend = parsed.Amend! with { Then = null } };
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var differently = Item("one");
+        differently["title"] = "The one item, done differently";
+        var piece = kind == "changed" ? Piece("changed", differently.DeepClone(), "the one item is done differently") : Piece("removed", Item("one"), "the one item is withdrawn");
+        var planned = kind == "changed" ? Concluded(new JsonArray(piece), differently) : Concluded(new JsonArray(piece));
+        var built = new TaskCompletionSource<FlowStepResult>();
+        var planning = new TaskCompletionSource<FlowStepResult>();
+        var builds = 0;
+        var runner = new FakeRunner()
+            .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Concluded(Item("one"))))
+            .On("item-check", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject
+            {
+                ["ok"] = true,
+                ["problems"] = new JsonArray(),
+                ["items"] = run.Read!["items"]!.ToNode()!.DeepClone(),
+            }))
+            .OnAsync("build", (run, token) => run.Instance == "rounds.items[0].build" && Interlocked.Increment(ref builds) == 1
+                ? built.Task.WaitAsync(token)
+                : Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))
+            .OnAsync("planupdate", (_, token) => planning.Task.WaitAsync(token));
+        using var counting = new SessionSteps(runner, Token);
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+
+            // The pause asks the runner for nothing: nothing runs before it is answered.
+            _ = await counting.EndedAsync(coordinator, 0);
+
+            // The plan, its check, the round's check, the item's make and its build, held at work, and the update's planning
+            // step, held beside it.
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out var refused), refused);
+            counting.WorkIs(6);
+            var session = coordinator.RunAsync(counting.Token);
+            await runner.StartedAsync("rounds.items[0].build").WaitAsync(counting.Token);
+            Assert.Equal(FlowHandedOver.Taken, (await coordinator.OfferAmendmentAsync("the one item is different").WaitAsync(counting.Token)).How);
+            await runner.StartedAsync("planning.planupdate").WaitAsync(counting.Token);
+
+            // The build fails and stops the run; then the planning step ends with the piece naming its item, which is brought
+            // to rest and visited again in its place - its failure given up for the update, saying so.
+            built.SetResult(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the one item did not build"));
+            await coordinator.SettledAsync(counting);
+            planning.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success, output: planned));
+            var end = await counting.Ended(session);
+            Assert.True(FlowRunStatus.Failed == end.Status, end.Summary);
+        }
+
+        var atRest = harness.OrchestrationStore.ReadFlow(layout)!;
+        var build = atRest.Steps.Single(step => step.Instance == "rounds.items[0].build");
+        var item = atRest.Steps.Single(step => step.Instance == "rounds.items[0]");
+        Assert.Equal(
+            (nameof(FlowInstanceState.Failed), 1, (string?)null, nameof(FlowInstanceState.Stopped), "u1"),
+            (build.State, build.Attempt, build.Failure, item.State, item.EndedFor));
+        Assert.Equal(
+            ["its failure is given up for update u1: the work item it is a step of is ended for that update, and nothing of it runs again"],
+            FlowEventLog.Read(harness.FileSystem, layout.EventsFile).Events
+                .Where(read => read.Instance == "rounds.items[0].build" && read.Detail?.StartsWith("its failure is given up", StringComparison.Ordinal) == true)
+                .Select(read => read.Detail));
+        var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+        using (resumedRecords)
+        {
+            // Nothing of the instance at rest runs again: the visit made in its place runs its carrier, in the agent it took,
+            // and its probe asks - the run goes on.
+            var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+            var end = await counting.EndedAsync(resumed, "rounds.items[1].build");
+            Assert.True(FlowRunStatus.Paused == end.Status, end.Summary);
+            Assert.Equal("rounds.items[1].probe", resumed.OpenQuestions.Single().Instance);
+        }
+
+        var after = harness.OrchestrationStore.ReadFlow(layout)!.Steps.Single(step => step.Instance == "rounds.items[0].build");
+        Assert.Equal((nameof(FlowInstanceState.Failed), 1, (string?)null), (after.State, after.Attempt, after.Failure));
+        Assert.Contains(
+            "A failure of a step there that ended the run (`FlowFailure.EndedRun`) - its own `stop` while the update's planning step was in flight - is "
+                + "given up the same, the change that writes it saying so: it stands where it left the run no more, so no session gives it a new attempt in "
+                + "the instance at rest, beside the one visited again in its place and in the same agent's tree.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What a stop left NotRun along a chain - every step after a step whose failure stopped the run, each behind the one
+    /// before it - is taken back by the session that takes the run up in one walk: each step looked at once, and once more
+    /// as the one it waits on is taken back, so the walk's work grows as the chain does, never a scan of the run for each
+    /// link. Counted by the steps the walk takes, at three lengths of the chain, never by a clock.
+    /// </summary>
+    [Fact]
+    public async Task WhatAStopLeftNotRunAlongAChain_IsTakenBackInOneWalk_LinearInTheChain()
+    {
+        const int Size = 20;
+        var counted = new Dictionary<int, long>();
+
+        foreach (var length in new[] { Size, 2 * Size, 3 * Size })
+        {
+            using var temp = new TempDirectory();
+            var chain = string.Concat(Enumerable.Range(1, length).Select(at =>
+                $"  - name: s{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}\n    type: orient\n    dependsOn: [{(at == 1 ? "a" : "s" + (at - 1).ToString(System.Globalization.CultureInfo.InvariantCulture))}]\n"));
+            var definition = WorkflowFileParser.Parse(
+                "workflows/flow/flow.yml",
+                "name: flow\ninputs:\n  - name: request\nsteps:\n  - name: a\n    type: orient\n    onFailure: stop\n" + chain);
+            var (harness, layout, records) = Records("r1", temp.Path, definition);
+
+            // The first step fails each time it runs, and stops the run: the whole chain is left NotRun behind it.
+            var runner = new FakeRunner().On("a", _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "a broke"));
+            using var counting = new SessionSteps(runner, Token);
+
+            using (records)
+            {
+                _ = await counting.EndedAsync(CoordinatorOf(definition, counting, records, harness, layout), "a");
+            }
+
+            Assert.Equal(length, harness.OrchestrationStore.ReadFlow(layout)!.Steps.Count(step => step.State == nameof(FlowInstanceState.NotRun)));
+            var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+            using (resumedRecords)
+            {
+                // The session that takes the run up takes the chain back and draws it again behind the first step's new
+                // attempt, which fails again and stops the run.
+                var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+                counted[length] = await DssHarness.Core.Work.CountedAsync(async () => _ = await counting.EndedAsync(resumed, "a"));
+            }
+
+            Assert.Equal(length, harness.OrchestrationStore.ReadFlow(layout)!.Steps.Count(step => step.State == nameof(FlowInstanceState.NotRun)));
+        }
+
+        _ = LinearWork.Grows(length => counted[length], Size, "the walk that takes back what a stop left along a chain");
     }
 
     /// <summary>
@@ -4451,17 +4624,487 @@ public sealed class FlowPlanPiecesTests
         ];
         Assert.Equal(steps, harness.OrchestrationStore.ReadFlow(layout)!.Steps.Select(step => (step.Instance, step.Attempt, step.State, step.Failure, step.Retried)));
         Assert.Contains(
-            "always run even where the dependencies did not reach this step, once a session after the rest of it - its when read then, never at a "
-                + "session's start, so one whose failure ended the run is decided anew by the next session's run of it",
+            "always run even where the dependencies did not reach this step, once a session after the rest of it - one in a group's visit that has "
+                + "ended once in that visit - its when read then, never at a session's start or at an answer, so one whose failure ended the run is decided "
+                + "anew by the next session's run of it, and one whose failure asks is run once by a retry answered; one whose question is open - of its "
+                + "failure, or of its ending at a handler's or the recovery's bound - is left to its answer, drawn again by no session beside it",
             Prose.Words(DssHarness.Core.Help.HelpTopics.Render("workflows")),
             StringComparison.Ordinal);
         Assert.Contains(
             "An always step's failure is not run again there: its `when` is read in the always phase and nowhere else, never over the run as it stood "
                 + "before the session's work - one that reads a step whose failure stopped the run would fail again before that step ran again, and stop "
                 + "every session that takes the run up - so its failure is settled, its visit standing as it ended, and the session's always phase draws it "
-                + "anew as a new visit and reads its `when` there, as it draws every always step once a session;",
+                + "anew as a new visit and reads its `when` there, as it draws every always step of a scope that draws its own once a session;",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An always step whose failure asks - its <c>when</c> reading a step whose failure stopped the run, its own policy
+    /// <c>pause</c> - is decided once, by the answer: a session that takes the run up before the question is answered runs
+    /// the failed step again and never draws the always step again beside its open question, and a <c>retry</c> answered -
+    /// at that session's start, before the failed step ran again, or after it - leaves the always step to the always
+    /// phase, which reads its <c>when</c> over the step's new output and runs it once: never at the answer, where the
+    /// <c>when</c> would read nothing yet, and never a second time beside a visit already drawn.
+    /// </summary>
+    /// <param name="answeredAtTheResume">Whether the answer is given before the session that takes the run up begins, or after it ends paused on the question.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAlwaysStepWhoseFailureAsks_IsRunOnceByARetryAnswered_InTheAlwaysPhase(bool answeredAtTheResume)
+    {
+        using var temp = new TempDirectory();
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            inputs:
+              - name: request
+            steps:
+              - name: work
+                type: reason
+                onFailure: stop
+                prompt: work.md
+                outputs: out.json
+              - name: report
+                type: reason
+                always: true
+                when: work.ok
+                onFailure: pause
+                prompt: report.md
+                outputs: out.json
+            """);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var works = 0;
+        var runner = new FakeRunner().On("work", _ => Interlocked.Increment(ref works) == 1
+            ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the work broke before it wrote anything")
+            : FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["ok"] = true }));
+        using var counting = new SessionSteps(runner, Token);
+
+        using (records)
+        {
+            // The work fails and stops the run; the always phase draws report, whose when reads nothing of it: it fails, and
+            // asks.
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+            var end = await counting.EndedAsync(coordinator, "work");
+            Assert.True(FlowRunStatus.Failed == end.Status, end.Summary);
+            Assert.Equal(["report"], coordinator.OpenQuestions.Select(asked => asked.Instance));
+        }
+
+        var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+        using (resumedRecords)
+        {
+            var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+            var question = resumed.OpenQuestions.Single().Id;
+
+            if (answeredAtTheResume)
+            {
+                // Answered before the work ran again: report is left to the always phase, which runs it once over the work's
+                // new output.
+                Assert.True(resumed.TryAnswer(question, "retry", null, out var refused), refused);
+                var end = await counting.EndedAsync(resumed, "work", "report+2");
+                Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+            }
+            else
+            {
+                // Unanswered, the work runs again and report waits on its question - paused while it is open, never an ended
+                // visit the session's start draws again beside it; answered then, the always phase runs it once.
+                var paused = await counting.EndedAsync(resumed, "work");
+                Assert.True(FlowRunStatus.Paused == paused.Status, paused.Summary);
+                Assert.Equal([question], resumed.OpenQuestions.Select(asked => asked.Id));
+                Assert.Equal(
+                    [("report", nameof(FlowInstanceState.Paused))],
+                    harness.OrchestrationStore.ReadFlow(layout)!.Steps.Where(step => step.Step == "report").Select(step => (step.Instance, step.State)));
+                Assert.True(resumed.TryAnswer(question, "retry", null, out var refused), refused);
+                var end = await counting.EndedAsync(resumed, "report+2");
+                Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+            }
+
+            Assert.Empty(resumed.OpenQuestions);
+        }
+
+        (string, int, string, string?, bool?)[] steps =
+        [
+            ("work", 2, nameof(FlowInstanceState.Done), null, null),
+            ("report", 1, nameof(FlowInstanceState.Failed), null, true),
+            ("report+2", 1, nameof(FlowInstanceState.Done), null, null),
+        ];
+        Assert.Equal(steps, harness.OrchestrationStore.ReadFlow(layout)!.Steps.Select(step => (step.Instance, step.Attempt, step.State, step.Failure, step.Retried)));
+        Assert.Contains(
+            "A `retry` answered to an always step's failure does the same (`FlowCoordinator.LeaveToTheAlwaysPhase`): the always phase runs it once, its "
+                + "`when` read there and never at the answer. An always step whose question is open is left to its answer, whatever the question asks - "
+                + "its failure's, where it stands paused, or its ending's, a handler or the recovery at its bound, where it stands as it ended "
+                + "(`FlowCoordinator.StandsOnAQuestion`) - never drawn again beside it at a session's start, nor what its ending owes raised there, and a "
+                + "group it is a member of stands open over it until the answer decides it;",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An always step of a group's visit that has ended runs once in that visit: drawn in the always phase after the visit
+    /// ended, and never again by a session that takes the run up - the start draws again the always steps of a scope that
+    /// draws its own, and a visit that ended draws only what runs after its ending, once.
+    /// </summary>
+    [Fact]
+    public async Task AnAlwaysStepOfAGroupsVisitThatEnded_RunsOnceInThatVisit_NeverAgainBySessionThatTakesTheRunUp()
+    {
+        using var temp = new TempDirectory();
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            inputs:
+              - name: request
+            steps:
+              - name: block
+                steps:
+                  - name: inner
+                    type: orient
+                  - name: tidy
+                    type: orient
+                    always: true
+              - name: work
+                type: orient
+                onFailure: stop
+                dependsOn: [block]
+            """);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var works = 0;
+        var runner = new FakeRunner().On("work", _ => Interlocked.Increment(ref works) == 1
+            ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the work broke")
+            : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        using var counting = new SessionSteps(runner, Token);
+
+        using (records)
+        {
+            // The block's visit ends, the work fails and stops the run, and the always phase runs the block's tidy step.
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+            var end = await counting.EndedAsync(coordinator, "block.inner", "work", "block.tidy");
+            Assert.True(FlowRunStatus.Failed == end.Status, end.Summary);
+        }
+
+        var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+        using (resumedRecords)
+        {
+            // The work runs again; the tidy step of the visit that ended is not drawn again.
+            var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+            var end = await counting.EndedAsync(resumed, "work");
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+        }
+
+        Assert.Equal(
+            [("block.tidy", 1, nameof(FlowInstanceState.Done))],
+            harness.OrchestrationStore.ReadFlow(layout)!.Steps.Where(step => step.Step == "block.tidy").Select(step => (step.Instance, step.Visit, step.State)));
+        Assert.Contains(
+            "and one in a group's visit that has ended runs once in that visit, its failure that ended the run decided anew where that visit still draws it.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An always step whose ending asks - the recovery at its bound, the step failed as it ended - is left to its answer: a
+    /// session that takes the run up and runs other work never draws it again beside its question, so it is decided once,
+    /// by the answer, and asked once; and a session with nothing else to run is refused, writing nothing. Each session runs
+    /// other work by a gate a person answers between the two.
+    /// </summary>
+    [Fact]
+    public async Task AnAlwaysStepWhoseRecoveryIsAtItsBound_IsLeftToTheAnswer_NeverDrawnAgainBySessionThatTakesTheRunUp()
+    {
+        using var temp = new TempDirectory();
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            inputs:
+              - name: request
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              maxVisits: 1
+              steps:
+                - name: mend
+                  type: orient
+            steps:
+              - name: gate1
+                type: pause
+                question: go on?
+                options: [go]
+              - name: next1
+                type: orient
+                dependsOn: [gate1]
+              - name: gate2
+                type: pause
+                question: go on again?
+                options: [go]
+                dependsOn: [next1]
+              - name: next2
+                type: orient
+                dependsOn: [gate2]
+              - name: report
+                type: orient
+                always: true
+                onFailure: recover
+            """);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var runner = new FakeRunner().On("report", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the report broke"));
+        using var counting = new SessionSteps(runner, Token);
+
+        using (records)
+        {
+            // The first gate asks; the always phase runs report, which fails, and the recovery's one visit takes it.
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+            var end = await counting.EndedAsync(coordinator, "report", "recover.mend");
+            Assert.True(FlowRunStatus.Paused == end.Status, end.Summary);
+        }
+
+        var (_, _, second) = Records("r1", temp.Path, definition);
+
+        using (second)
+        {
+            // The gate answered, the work after it runs, and the always phase draws report again: it fails, the recovery is
+            // at its bound, and the run asks.
+            var resumed = CoordinatorOf(definition, counting, second, harness, layout, ResumeOf(harness, layout, definition));
+            Assert.True(resumed.TryAnswer(resumed.OpenQuestions.Single(asked => asked.Instance == "gate1").Id, "go", null, out var refused), refused);
+            var end = await counting.EndedAsync(resumed, "next1", "report+2");
+            Assert.True(FlowRunStatus.Paused == end.Status, end.Summary);
+            Assert.Equal([("pause", "gate2"), ("recoveryBound", "report+2")], resumed.OpenQuestions.Select(asked => (asked.Kind, asked.Instance)));
+        }
+
+        var (_, _, third) = Records("r1", temp.Path, definition);
+
+        using (third)
+        {
+            // The second gate answered, the work after it runs - and report, failed on its question, is left to its answer:
+            // never drawn again beside it, so the recovery's bound is asked once.
+            var resumed = CoordinatorOf(definition, counting, third, harness, layout, ResumeOf(harness, layout, definition));
+            Assert.True(resumed.TryAnswer(resumed.OpenQuestions.Single(asked => asked.Instance == "gate2").Id, "go", null, out var refused), refused);
+            var end = await counting.EndedAsync(resumed, "next2");
+            Assert.True(FlowRunStatus.Paused == end.Status, end.Summary);
+            Assert.Equal([("recoveryBound", "report+2")], resumed.OpenQuestions.Select(asked => (asked.Kind, asked.Instance)));
+        }
+
+        var (_, _, fourth) = Records("r1", temp.Path, definition);
+
+        using (fourth)
+        {
+            // Nothing else is left to run: the resume is refused beside the question.
+            var resumed = CoordinatorOf(definition, counting, fourth, harness, layout, ResumeOf(harness, layout, definition));
+            counting.WorkIs(0);
+            var refused = await Assert.ThrowsAsync<HarnessException>(() => counting.Ended(resumed.RunAsync(counting.Token)));
+            Assert.Equal(
+                (HarnessExit.Refused, "nothing of this run can run until the question of step 'report+2' is answered; answer-orchestrator answers it"),
+                (refused.ExitCode, refused.Message));
+        }
+
+        var steps = harness.OrchestrationStore.ReadFlow(layout)!.Steps;
+        Assert.Equal(
+            [("report", nameof(FlowInstanceState.Failed), false), ("report+2", nameof(FlowInstanceState.Failed), true)],
+            steps.Where(step => step.Step == "report").Select(step => (step.Instance, step.State, step.Question is not null)));
+        Assert.Equal(
+            [("recover", nameof(FlowInstanceState.Done))],
+            steps.Where(step => step.Step == FlowScope.Recovery).Select(step => (step.Instance, step.State)));
+    }
+
+    /// <summary>
+    /// A member of an always group whose ending asks - its handler at its bound, the member failed as it ended - is left to
+    /// its answer: a session that takes the run up and runs other work never draws it again beside its question, nor raises
+    /// again what its ending owes, so the question is asked once; its group's visit stands open over it, never ended done
+    /// over a member whose ending is undecided; a session with nothing else to run is refused; and the answer decides it -
+    /// <c>fail</c> leaves the member's failure to its group, whose visit ends failed by it. The visit spans the sessions by
+    /// a member whose failure stopped the run, which the next session decides anew in its always phase, where the member
+    /// drawn again meets its handler's bound in that same visit.
+    /// </summary>
+    [Fact]
+    public async Task AnAlwaysGroupsMemberWhoseHandlerIsAtItsBound_IsLeftToTheAnswer_AndItsGroupStandsOpenUntilTheAnswerEndsIt()
+    {
+        using var temp = new TempDirectory();
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            inputs:
+              - name: request
+            steps:
+              - name: gate1
+                type: pause
+                question: go on?
+                options: [go]
+              - name: next1
+                type: orient
+                dependsOn: [gate1]
+              - name: gate2
+                type: pause
+                question: go on again?
+                options: [go]
+                dependsOn: [next1]
+              - name: next2
+                type: orient
+                dependsOn: [gate2]
+              - name: tidy
+                always: true
+                steps:
+                  - name: note
+                    type: orient
+                  - name: fix
+                    type: orient
+                    on: {step: note, outcome: failure}
+                    maxVisits: 1
+                  - name: flaky
+                    type: orient
+                    onFailure: stop
+                    dependsOn: [note]
+            """);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var notes = 0;
+        var flakes = 0;
+        var runner = new FakeRunner()
+            .On("note", _ => Interlocked.Increment(ref notes) <= 2
+                ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the note broke")
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("flaky", _ => Interlocked.Increment(ref flakes) == 1
+                ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "it flaked")
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        using var counting = new SessionSteps(runner, Token);
+
+        using (records)
+        {
+            // The first gate asks; the always phase opens tidy: note fails and fix answers it, and flaky fails and stops the
+            // run, which leaves tidy's visit open over it.
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+            var end = await counting.EndedAsync(coordinator, "tidy.note", "tidy.fix", "tidy.flaky");
+            Assert.True(FlowRunStatus.Failed == end.Status, end.Summary);
+        }
+
+        var (_, _, second) = Records("r1", temp.Path, definition);
+
+        using (second)
+        {
+            // The gate answered, the work after it runs, and the always phase decides flaky anew and draws note again in the
+            // same visit: note fails again, fix is at its bound, and the run asks - flaky waiting on the answer.
+            var resumed = CoordinatorOf(definition, counting, second, harness, layout, ResumeOf(harness, layout, definition));
+            Assert.True(resumed.TryAnswer(resumed.OpenQuestions.Single(asked => asked.Instance == "gate1").Id, "go", null, out var refused), refused);
+            var end = await counting.EndedAsync(resumed, "next1", "tidy.note+2");
+            Assert.True(FlowRunStatus.Paused == end.Status, end.Summary);
+            Assert.Equal([("pause", "gate2"), ("visitBound", "tidy.note+2")], resumed.OpenQuestions.Select(asked => (asked.Kind, asked.Instance)));
+        }
+
+        var (_, _, third) = Records("r1", temp.Path, definition);
+
+        using (third)
+        {
+            // The second gate answered, the work after it runs - and note, failed on its question, is left to its answer:
+            // never drawn again beside it, nor fix raised for it again, so the bound is asked once, and tidy stands open.
+            var resumed = CoordinatorOf(definition, counting, third, harness, layout, ResumeOf(harness, layout, definition));
+            Assert.True(resumed.TryAnswer(resumed.OpenQuestions.Single(asked => asked.Instance == "gate2").Id, "go", null, out var refused), refused);
+            var end = await counting.EndedAsync(resumed, "next2");
+            Assert.True(FlowRunStatus.Paused == end.Status, end.Summary);
+            Assert.Equal([("visitBound", "tidy.note+2")], resumed.OpenQuestions.Select(asked => (asked.Kind, asked.Instance)));
+        }
+
+        var standing = harness.OrchestrationStore.ReadFlow(layout)!.Steps;
+        Assert.Equal([("tidy", nameof(FlowInstanceState.Running))], standing.Where(step => step.Step == "tidy").Select(step => (step.Instance, step.State)));
+        Assert.Equal(
+            [("tidy.note", nameof(FlowInstanceState.Failed), false), ("tidy.note+2", nameof(FlowInstanceState.Failed), true)],
+            standing.Where(step => step.Step == "tidy.note").Select(step => (step.Instance, step.State, step.Question is not null)));
+
+        var (_, _, fourth) = Records("r1", temp.Path, definition);
+
+        using (fourth)
+        {
+            // Nothing else is left to run: the resume is refused beside the question.
+            var resumed = CoordinatorOf(definition, counting, fourth, harness, layout, ResumeOf(harness, layout, definition));
+            counting.WorkIs(0);
+            var refused = await Assert.ThrowsAsync<HarnessException>(() => counting.Ended(resumed.RunAsync(counting.Token)));
+            Assert.Equal(
+                (HarnessExit.Refused, "nothing of this run can run until the question of step 'tidy.note+2' is answered; answer-orchestrator answers it"),
+                (refused.ExitCode, refused.Message));
+        }
+
+        var (_, _, fifth) = Records("r1", temp.Path, definition);
+
+        using (fifth)
+        {
+            // Answered fail, note's failure stands and its group takes it: the always phase runs tidy's members once in the
+            // visit, as it does each session, and the visit ends failed by the answer, which stops the run.
+            var resumed = CoordinatorOf(definition, counting, fifth, harness, layout, ResumeOf(harness, layout, definition));
+            Assert.True(resumed.TryAnswer(resumed.OpenQuestions.Single().Id, "fail", null, out var refused), refused);
+            var end = await counting.EndedAsync(resumed, "tidy.note+3", "tidy.flaky+2");
+            Assert.True(FlowRunStatus.Failed == end.Status, end.Summary);
+            Assert.Empty(resumed.OpenQuestions);
+        }
+
+        var ended = harness.OrchestrationStore.ReadFlow(layout)!.Steps;
+        Assert.Equal([("tidy", nameof(FlowInstanceState.Failed))], ended.Where(step => step.Step == "tidy").Select(step => (step.Instance, step.State)));
+        Assert.Equal(
+            [(nameof(FlowInstanceState.Failed), FlowStepRecord.NameOf(FlowFailure.TakenByGroup), "visitBound")],
+            ended.Where(step => step.Instance == "tidy.note+2").Select(step => (step.State, step.Failure, step.EndedByQuestion)));
+    }
+
+    /// <summary>
+    /// A failure whose question a crash wrote before the step's own record - the record behind it still says the failure
+    /// owed - is the question's to decide: the session that takes the run up completes the record from the question, the
+    /// step paused on it and its failure no longer owed, so it never decides the failure again beside the question nor asks
+    /// it twice; and the answer, once given, decides it once.
+    /// </summary>
+    [Fact]
+    public async Task AFailureWhoseQuestionACrashWroteBeforeItsRecord_IsAskedOnce_AndTheAnswerDecidesIt()
+    {
+        using var temp = new TempDirectory();
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            inputs:
+              - name: request
+            steps:
+              - name: work
+                type: orient
+                onFailure: pause
+            """);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var works = 0;
+        var runner = new FakeRunner().On("work", _ => Interlocked.Increment(ref works) == 1
+            ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the work broke")
+            : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        using var counting = new SessionSteps(runner, Token);
+
+        using (records)
+        {
+            // The work fails, its policy asks, and the process ends at the question's write, before the step's record says
+            // it waits on it.
+            var crashing = new CrashingRecords(records, _ => false, picksQuestions: questions => questions.Any(question => question.Kind == "failure"));
+            var coordinator = CoordinatorOf(definition, counting, crashing, harness, layout);
+            _ = await counting.EndedAsync(coordinator, "work");
+            Assert.True(crashing.Ended);
+            Assert.Equal(
+                [("work", nameof(FlowInstanceState.Failed), FlowStepRecord.NameOf(FlowFailure.Owed))],
+                harness.OrchestrationStore.ReadFlow(layout)!.Steps.Select(step => (step.Instance, step.State, step.Failure)));
+        }
+
+        var (_, _, second) = Records("r1", temp.Path, definition);
+
+        using (second)
+        {
+            // The session that takes the run up asks nothing again: the step waits on the one question, paused.
+            var resumed = CoordinatorOf(definition, counting, second, harness, layout, ResumeOf(harness, layout, definition));
+            var end = await counting.EndedAsync(resumed, 0);
+            Assert.True(FlowRunStatus.Paused == end.Status, end.Summary);
+            Assert.Equal([("failure", "work")], resumed.OpenQuestions.Select(asked => (asked.Kind, asked.Instance)));
+        }
+
+        Assert.Equal(
+            [("work", 1, nameof(FlowInstanceState.Paused), (string?)null)],
+            harness.OrchestrationStore.ReadFlow(layout)!.Steps.Select(step => (step.Instance, step.Attempt, step.State, step.Failure)));
+
+        var (_, _, third) = Records("r1", temp.Path, definition);
+
+        using (third)
+        {
+            // Answered retry, the work runs once more, and the run is done.
+            var resumed = CoordinatorOf(definition, counting, third, harness, layout, ResumeOf(harness, layout, definition));
+            Assert.True(resumed.TryAnswer(resumed.OpenQuestions.Single().Id, "retry", null, out var refused), refused);
+            var end = await counting.EndedAsync(resumed, "work");
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+        }
+
+        Assert.Equal(
+            [("failure", "answered")],
+            harness.OrchestrationStore.ReadFlowQuestions(layout)!.Questions.Select(question => (question.Kind, question.State)));
+        Assert.Equal(
+            [("work", 2, nameof(FlowInstanceState.Done), (string?)null)],
+            harness.OrchestrationStore.ReadFlow(layout)!.Steps.Select(step => (step.Instance, step.Attempt, step.State, step.Failure)));
     }
 
     /// <summary>
@@ -4543,7 +5186,13 @@ public sealed class FlowPlanPiecesTests
             harness.OrchestrationStore.WriteStepRecord(Path.Combine(directory, OrchestratorLayout.StepRecordFileName), record);
         }
 
-        _ = EarlierRelease.Steps(layout);
+        // That build is release 0.7.2: it wrote which instance the item visited again in its place, and never whose work item
+        // an item carries on - each record that says it, the item's own and the index's.
+        (string, string?, string?)[] carrying = [("rounds.items[0]", "rounds.items[0]", null), ("rounds.items[2]", "rounds.items[0]", null)];
+        Assert.Equal(
+            carrying,
+            harness.OrchestrationStore.ReadFlow(layout)!.Steps.Where(step => step.CarriesOn is not null || step.InPlaceOf is not null).Select(step => (step.Instance, step.CarriesOn, step.InPlaceOf)));
+        Assert.Equal(2 * carrying.Length, EarlierRelease.StepsOf072(layout));
         var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
 
         using (resumedRecords)
@@ -4578,11 +5227,16 @@ public sealed class FlowPlanPiecesTests
     /// given a piece of another kind, which that build drew nothing again for - whose failure stopped the run, is the item's
     /// step still at the session that takes the run up: read as that build drew it, its drawing stands, for what ran is
     /// history, and its failure's new attempt is admitted as the item's and runs - never skipped as not the item's with
-    /// nothing else carrying the item, and the run ending with its work undone. Records shaped as that build wrote them:
-    /// the update's entry holding the piece's kind it gave, and nothing that build never wrote.
+    /// nothing else carrying the item, and the run ending with its work undone. Records shaped as release 0.7.2 wrote them:
+    /// the update's entry holding the piece's kind it gave, and nothing that release never wrote. Where that release also
+    /// failed another alternative of the place - one whose <c>when</c> it could not read - its new attempt is skipped as
+    /// not the item's, saying that the item's step carries it, never the carrier of the kind the piece gave it.
     /// </summary>
-    [Fact]
-    public async Task ACarrierAnOlderBuildRanForItsItemsOldKind_IsTheItemsStepStill_AndRunsAgainWhereItsFailureStoppedTheRun()
+    /// <param name="siblingFailed">Whether that release failed another alternative of the place beside the carrier.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACarrierAnOlderBuildRanForItsItemsOldKind_IsTheItemsStepStill_AndRunsAgainWhereItsFailureStoppedTheRun(bool siblingFailed)
     {
         using var temp = new TempDirectory();
         const string Scoped = "        scope: 'planning.plan.latest.scope'\n";
@@ -4627,27 +5281,52 @@ public sealed class FlowPlanPiecesTests
 
         Assert.Equal(place, PlaceOf(harness.OrchestrationStore.ReadFlow(layout)!, "rounds.items[1]"));
 
-        // The records as an older build left them: it gave the item that waited the piece as a changed one, its place drawn
-        // and run as it was, and wrote none of what it never wrote.
+        // The records as release 0.7.2 left them: it gave the item that waited the piece as a changed one, its place drawn
+        // and run as it was - the other alternative failed beside its carrier, where it failed it - and wrote none of what
+        // it never wrote: whose work item the item carries on, in the item's own record and the index.
         var updates = UpdatesOf(harness, layout);
         harness.OrchestrationStore.WriteFlowUpdates(layout, updates with
         {
             Updates = [.. updates.Updates.Select(update => update with { Pieces = [.. update.ThePieces.Select(given => given with { Kind = FlowUpdatePieceKinds.Changed })] })],
         });
-        _ = EarlierRelease.Steps(layout);
+
+        if (siblingFailed)
+        {
+            var flow = harness.OrchestrationStore.ReadFlow(layout)!;
+            var withdraw = flow.Steps.Single(step => step.Instance == "rounds.items[1].withdraw");
+            var failed = withdraw with
+            {
+                State = nameof(FlowInstanceState.Failed),
+                SkippedBecause = null,
+                Exit = HarnessExit.ConfigInvalid,
+                Error = "the when it is drawn by could not be read",
+                Failure = FlowStepRecord.NameOf(FlowFailure.EndedRun),
+            };
+            harness.OrchestrationStore.WriteFlow(layout, flow with { Steps = [.. flow.Steps.Select(step => step.Instance == withdraw.Instance ? failed : step)] });
+            var directory = layout.InstanceDirectory(failed.Instance, failed.Agent);
+            _ = Directory.CreateDirectory(directory);
+            harness.OrchestrationStore.WriteStepRecord(Path.Combine(directory, OrchestratorLayout.StepRecordFileName), failed);
+        }
+
+        Assert.Equal(2, EarlierRelease.StepsOf072(layout));
         var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
 
         using (resumedRecords)
         {
-            // The carrier that build ran is the item's step: its failure's new attempt runs, and its probe asks of the piece.
+            // The carrier that release ran is the item's step: its failure's new attempt runs, and its probe asks of the
+            // piece; the other alternative's is skipped, never asked.
             var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
             _ = await counting.EndedAsync(resumed, "rounds.items[1].build");
             Assert.Equal("changed|another two is added|", AskedBy(resumed, "rounds.items[1].probe"));
         }
 
         var after = harness.OrchestrationStore.ReadFlow(layout)!;
-        Assert.Equal([place[0] with { Item3 = nameof(FlowInstanceState.Done) }, place[1], place[2]], PlaceOf(after, "rounds.items[1]"));
-        Assert.Equal(2, after.Steps.Single(step => step.Instance == "rounds.items[1].build").Attempt);
+        var withdrawn = siblingFailed ? place[2] with { Item5 = "not this work item's: it is 'changed', and 'build' carries it" } : place[2];
+        Assert.Equal([place[0] with { Item3 = nameof(FlowInstanceState.Done) }, place[1], withdrawn], PlaceOf(after, "rounds.items[1]"));
+        int[] attempts = siblingFailed ? [2, 2] : [2, 1];
+        Assert.Equal(
+            attempts,
+            after.Steps.Where(step => step.Instance is "rounds.items[1].build" or "rounds.items[1].withdraw").Select(step => step.Attempt));
         Assert.Contains(
             "The item's step is the one its scope holds under the add step's name (`WorkItemSteps.ItemsStep`), whichever alternative that is: a place an "
                 + "older build drew for the item's old kind and ran stands as that build drew it, and its step there that failed is the item's still, run "

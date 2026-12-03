@@ -172,15 +172,18 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
             return [];
         }
 
-        return test.Cases ? ListingIndex.Keyed(listing, nameof(Catch2Shards), TemplateOf, name) : ListingIndex.Named(listing, name);
+        return test.Cases ? ListingIndex.Sliced(listing, nameof(Catch2Shards), TemplateOf, TextSlice.Of(name)) : ListingIndex.Named(listing, name);
     }
 
-    /// <summary>What a listed test case may be a template test case's case of: what its name holds before each <c> - </c> in it.</summary>
-    private static IEnumerable<string> TemplateOf(TestUnit unit)
+    /// <summary>
+    /// What a listed test case may be a template test case's case of: what its name holds before each <c> - </c> in it, each a
+    /// slice of the name (<see cref="ListingIndex.Sliced"/>).
+    /// </summary>
+    private static IEnumerable<TextSlice> TemplateOf(string name, TextSlices slices)
     {
-        for (var at = unit.Name.IndexOf(" - ", StringComparison.Ordinal); at >= 0; at = unit.Name.IndexOf(" - ", at + 1, StringComparison.Ordinal))
+        for (var at = name.IndexOf(" - ", StringComparison.Ordinal); at >= 0; at = name.IndexOf(" - ", at + 1, StringComparison.Ordinal))
         {
-            yield return unit.Name[..at];
+            yield return slices.Slice(0, at);
         }
     }
 

@@ -198,10 +198,12 @@ public sealed class UnittestShards : ITestShardStrategy
 
     /// <summary>
     /// The units that hold a test the graph places in the file at <paramref name="path"/> and names <paramref name="name"/> in the
-    /// types <paramref name="types"/>: those whose id ends with the types and the name, each a dotted segment, after a module
-    /// that is the file's dotted path or its end, for a leg's tests may start below the tree's root. A function is no test of
-    /// unittest's: a test no type declares answers none. Found through the listing's index of every end of each id after a
-    /// dot, made once (<see cref="ListingIndex.Own"/>): a step for each unit indexed and each unit found (<see cref="Work.Step"/>).
+    /// types <paramref name="types"/>: those whose id is a module, the types and the name, each a dotted segment, the module the
+    /// file's dotted path, its end - for a leg's tests may start below the tree's root - or a module that ends with it. A function
+    /// is no test of unittest's: a test no type declares answers none. Found through the listing's index of each whole id and
+    /// each end of one after a dot, made once (<see cref="ListingIndex.Own"/>), keyed by the module with the rest, so every unit
+    /// found holds the test, however many modules share a class and a name: a step for each unit indexed and each unit found,
+    /// and one for each character of what is asked (<see cref="Work.Step"/>).
     /// </summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
     /// <param name="path">The test's file, from the tree's root, with <c>/</c> between.</param>
@@ -220,46 +222,53 @@ public sealed class UnittestShards : ITestShardStrategy
 
         var whole = path.Replace('\\', '/');
         var dotted = (whole.EndsWith(".py", StringComparison.Ordinal) ? whole[..^3] : whole).Replace('/', '.');
-        var expected = string.Join('.', [.. types, name]);
+        var asked = string.Join('.', [dotted, .. types, name]);
+        var slices = new TextSlices(asked);
+        var ids = ListingIndex.Own(listing, nameof(UnittestShards), Ids.Of);
 
-        return ListingIndex.Own(listing, nameof(UnittestShards), Ends.Of)[TextSlice.Of(expected)]
-            .Where(unit => Holds(unit.Name));
+        // A module that ends with the dotted path: an id that ends with all that is asked, after a dot. The dotted path or an
+        // end of it after a dot: an id that is the rest of what is asked from there. No id is two of these, each of its own length.
+        return ids.Ends[slices.Whole]
+            .Concat(dotted.Index().Where(at => at.Item == '.').Select(at => at.Index + 1).Prepend(0).SelectMany(start => ids.Wholes[slices.Slice(start, asked.Length)]))
+            .Select(Found);
 
-        // A step for each unit asked of, whatever it answers.
-        bool Holds(string id)
+        static TestUnit Found(TestUnit unit)
         {
             Work.Step();
 
-            return id.Length > expected.Length && id.EndsWith($".{expected}", StringComparison.Ordinal) && Meets(ModuleOf(id));
+            return unit;
         }
-
-        // The module is the id before its classes, which are written with a capital: its end meets the file's dotted path.
-        bool Meets(string module)
-            => dotted == module || dotted.EndsWith($".{module}", StringComparison.Ordinal) || module.EndsWith($".{dotted}", StringComparison.Ordinal);
-
-        static string ModuleOf(string id) => string.Join('.', id.Split('.').TakeWhile(part => part.Length > 0 && char.IsLower(part[0])));
     }
 
     /// <summary>
-    /// A listing's units by every end of their ids after a dot, each unit under each once - each end of an id is of its own
-    /// length - in the listing's order; each unit by itself, however like another it is. Each end is a slice of the id, never a
-    /// copy (<see cref="TextSlice"/>): characters linear in the ids' length, however many dots an id holds.
+    /// A listing's units by their whole ids (<see cref="Wholes"/>) and by every end of their ids after a dot (<see cref="Ends"/>),
+    /// each unit under each once - each end of an id is of its own length - in the listing's order; each unit by itself, however
+    /// like another it is. Each key is a slice of the id, never a copy (<see cref="TextSlice"/>): characters linear in the ids'
+    /// length, however many dots an id holds.
     /// </summary>
-    private static class Ends
+    /// <param name="Wholes">The units by their whole ids.</param>
+    /// <param name="Ends">The units by every end of their ids after a dot.</param>
+    private sealed record Ids(ILookup<TextSlice, TestUnit> Wholes, ILookup<TextSlice, TestUnit> Ends)
     {
         /// <summary>The index of <paramref name="listing"/>.</summary>
         /// <param name="listing">What unittest listed.</param>
-        public static ILookup<TextSlice, TestUnit> Of(TestListing listing)
-            => listing.Units
-                .SelectMany(unit =>
+        public static Ids Of(TestListing listing)
+        {
+            var units = listing.Units
+                .Select(unit =>
                 {
                     Work.Step();
 
-                    var slices = new TextSlices(unit.Name);
-
-                    return unit.Name.Index().Where(at => at.Item == '.').Select(at => (End: slices.Slice(at.Index + 1, unit.Name.Length), Unit: unit));
+                    return (Unit: unit, Slices: new TextSlices(unit.Name));
                 })
-                .ToLookup(pair => pair.End, pair => pair.Unit);
+                .ToList();
+
+            return new(
+                units.ToLookup(one => one.Slices.Whole, one => one.Unit),
+                units
+                    .SelectMany(one => one.Unit.Name.Index().Where(at => at.Item == '.').Select(at => (End: one.Slices.Slice(at.Index + 1, one.Unit.Name.Length), one.Unit)))
+                    .ToLookup(pair => pair.End, pair => pair.Unit));
+        }
     }
 
     /// <summary>How <paramref name="command"/> starts unittest: Python given <c>-m unittest</c>; null where it does not.</summary>

@@ -99,9 +99,19 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
 
         var (_, own) = Parts(tests.Command);
 
-        return OnPlatform(tests)
-            ? TestApplications.Problem(tests, [], Handed(tests, own))
-            : ListingProblem(tests) ?? DotnetOptions.Values(own, OwnReports).Select(report => ShardReports.Apart(tests, report)).FirstOrDefault(problem => problem is not null);
+        if (OnPlatform(tests))
+        {
+            // Started by itself: its results directory is its own arguments' alone, read from where it starts.
+            var handed = Handed(tests, own);
+
+            return TestApplications.Problem(
+                tests,
+                [],
+                handed,
+                DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName) is { Count: > 0 } directories ? (directories[^1], tests.Start) : null);
+        }
+
+        return ListingProblem(tests) ?? DotnetOptions.Values(own, OwnReports).Select(report => ShardReports.Apart(tests, report)).FirstOrDefault(problem => problem is not null);
     }
 
     /// <inheritdoc/>

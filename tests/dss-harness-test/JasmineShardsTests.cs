@@ -62,6 +62,19 @@ public sealed class JasmineShardsTests : IDisposable, IListsItsFixture<JasmineSh
     }
 
     /// <summary>
+    /// Specs of one full name - one in each of two files - are one unit, holding both: a filter of the name runs both, so
+    /// two units of it would run each twice, and a choice of its tests would name it twice.
+    /// </summary>
+    [Fact]
+    public async Task Specs_of_one_full_name_are_one_unit_holding_each()
+    {
+        const string Twice = """[{"description":"cart","type":"suite","children":[{"description":"adds","type":"spec"}]},{"description":"cart","type":"suite","children":[{"description":"adds","type":"spec"},{"description":"sums","type":"spec"}]}]""";
+        var listing = await _strategy.ListAsync(Tests("jasmine", new Answers((_, _) => new ShardAnswer(0, Twice, string.Empty))), TestContext.Current.CancellationToken);
+
+        Assert.Equal([("cart adds", 2), ("cart sums", 1)], listing.Units.Select(unit => (unit.Name, unit.Tests.Count)));
+    }
+
+    /// <summary>
     /// A shard is given its units by an anchored regular expression of their escaped names, with a reporter of the harness's
     /// beside its results directory that writes its JUnit report below them.
     /// </summary>

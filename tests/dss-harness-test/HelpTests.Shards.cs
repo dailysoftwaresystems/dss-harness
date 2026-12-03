@@ -198,13 +198,14 @@ public sealed partial class HelpTests
                 + "named for the item, listed once more, together.",
             "A leg the changes leave whole is dealt every unit its command runs; one they choose none of is skipped-not-selected, and so is the "
                 + "one shard --shard asks for that the units chosen, dealt, do not reach.",
-            "Of several names, what each chose of that one listing is read here as GoogleTest and doctest read their own filters, each name "
-                + "given alone after the invocation's filterArg where what that gives is the filter read here of a ctest entry, --gtest_filter= or "
-                + "the test-case filter; a GoogleTest name that holds ':' or '-', which part the names given together otherwise, is not. Catch2 "
-                + "takes one file of specs and refuses a second, so names given together after its --input-file list nothing it runs. "
-                + "A name that chose nothing, and one alone, or among names, that listed "
+            "Of several names, what each chose of that one listing is read here as GoogleTest, doctest, Catch2 and Boost.Test read their own "
+                + "filters, each name given alone after the invocation's filterArg where what that gives is the filter read here of a ctest entry, "
+                + "--gtest_filter=, the test-case filter, the test spec or the --run_test: what the names choose together and each alone is read "
+                + "of the program's whole listing, listed once with no name - Boost.Test's tree. A GoogleTest name that holds ':' or '-', which "
+                + "part the names given together otherwise, is not. Catch2 takes one file of specs and refuses a second, so names given together "
+                + "after its --input-file list nothing it runs. A name that chose nothing, and one alone, or among names, that listed "
                 + "nothing, is one the leg's runner lists nothing for, said on its line. For every other runner - ctest, "
-                + "Boost.Test, .NET's, jest, vitest, mocha, jasmine, node's, Cypress, Playwright, pytest, unittest, PHPUnit, Pest, Dart's and a "
+                + ".NET's, jest, vitest, mocha, jasmine, node's, Cypress, Playwright, pytest, unittest, PHPUnit, Pest, Dart's and a "
                 + "shard form - and such a name, the line says whether the runner lists anything for each is not known, and why.",
             "need not match successPattern where another of the leg's does, or where --shard runs one shard alone.",
             "A shard its machine did not take never hides one that is red: the leg is red, and says both.",

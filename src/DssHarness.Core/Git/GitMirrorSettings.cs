@@ -13,7 +13,8 @@ namespace DssHarness.Core.Git;
 /// setting names and every other key is left out, so git over the mirror runs nothing the work configured and opens nothing
 /// a setting names: what runs is the user's own, from their global and system configuration, as for any git the tool
 /// starts. What it does not carry that a reader of the repository would miss - a remote whose address is refused, a
-/// conditional include - is said (<see cref="GitMadeConfiguration.NotCarried"/>).
+/// conditional include - is said (<see cref="GitMadeConfiguration.NotCarried"/>). And the configuration of a git directory the
+/// isolation seals from the work, the person's own, made whole where git over the mirror would read it otherwise (<see cref="Whole"/>).
 /// </summary>
 internal static class GitMirrorSettings
 {
@@ -74,10 +75,13 @@ internal static class GitMirrorSettings
     /// push at its <c>url</c> where its <c>pushurl</c> is refused; and what is not carried said - such a remote, by each
     /// key that refuses it, such a key of a branch's, each conditional include (<c>includeIf.&lt;condition&gt;.path</c>),
     /// which the tool follows none of, and each key of a filter, a diff or a merge driver and the repository's attributes
-    /// file, which change how a file reads - in the order of the keys, a remote at its first.
+    /// file, which change how a file reads - in the order of the keys, a remote at its first; and each include of
+    /// <paramref name="carried"/> written as it is, in its place among the keys: the tool's copy of a configuration the
+    /// isolation seals, the person's own, carried whole (<see cref="FileSystem.TreeMirror"/>).
     /// </summary>
     /// <param name="entries">Every key set, in the order git reads them.</param>
-    internal static GitMadeConfiguration Made(IEnumerable<GitConfigEntry> entries)
+    /// <param name="carried">The includes among <paramref name="entries"/> carried whole; none where null.</param>
+    internal static GitMadeConfiguration Made(IEnumerable<GitConfigEntry> entries, IReadOnlySet<GitConfigEntry>? carried = null)
     {
         ArgumentNullException.ThrowIfNull(entries);
 
@@ -105,6 +109,12 @@ internal static class GitMirrorSettings
 
         foreach (var entry in all)
         {
+            if (carried?.Contains(entry) is true)
+            {
+                text.Append(GitConfigText.Section(entry.Section, [(entry.Key, entry.Value!)]));
+                continue;
+            }
+
             if (Takes(entry))
             {
                 text.Append(GitConfigText.Section(entry.Section, [(entry.Key, entry.Value ?? "true")]));
@@ -152,6 +162,206 @@ internal static class GitMirrorSettings
         }
 
         return new GitMadeConfiguration(text.ToString(), notCarried);
+    }
+
+    /// <summary>Why a conditional include on the git directory the tool cannot weigh as git does is said.</summary>
+    private const string NotWeighed = "a conditional include on the git directory from another user's home or git's own prefix, which the tool cannot weigh as git does, and git over the mirror weighs against the mirror of the git directory";
+
+    /// <summary>Why an include the tool cannot follow as git does is said.</summary>
+    private const string NotFollowed = "an include from another user's home or git's own prefix, which the tool cannot follow as git does: git over the mirror reads that file as it stands, and weighs each condition on the git directory in it against the mirror of the git directory";
+
+    /// <summary>
+    /// The person's own configuration of a git directory the isolation seals from the work - or a file it includes - made
+    /// whole for git over the mirror where git would read it otherwise there (<see cref="FileSystem.TreeMirror"/>): each
+    /// conditional include on the git directory (<c>gitdir:</c>, <c>gitdir/i:</c>) - which git over the mirror would weigh
+    /// against the mirror of the git directory - weighed as git weighs it against the git directory itself
+    /// (<see cref="GitDirectoryMatches"/>): one that matches kept as an include of its own, with no condition, and one that
+    /// does not left out, as git there reads nothing of it; each file an include names - <c>include.path</c>, one a
+    /// condition lets in, and one on any other condition - found as git finds it, whole from the root, from the home
+    /// directory after <c>~/</c> or else from <paramref name="directory"/>, and named as <paramref name="included"/> answers
+    /// for it - the tool's copy of it, made whole the same way, or the file itself - or left out where that answers none, as
+    /// git passes an include of nothing in silence; and every other key as it is, in order, each written as git reads it back
+    /// (<see cref="GitConfigText.Entry"/>). Any other condition is kept, as git over the mirror weighs it as it does where it
+    /// stands: <c>onbranch:</c> against the same <c>HEAD</c>, <c>hasconfig:remote.*.url:</c> against the same configuration.
+    /// One on the git directory the tool cannot weigh as git does, and an include it cannot follow as git does - from another
+    /// user's home, from git's own prefix - is kept and said. Null where none of these is there - the file is the person's
+    /// as it stands - or where a key stands before any section, which the tool writes none of: git reads that file as it
+    /// stands.
+    /// </summary>
+    /// <param name="entries">Every key the file sets, in the order git reads them; what it includes not read.</param>
+    /// <param name="directory">The directory the file is in, as git names it: what a path of an include is read from.</param>
+    /// <param name="gitDirectory">The git directory the configuration is read for, as git weighs a condition on it, from the directory of this file.</param>
+    /// <param name="included">
+    /// What an include of the file given - found as git finds it, whole - names in the file made: the tool's copy of it, or
+    /// the file itself; null where git reads nothing of it, as nothing is there.
+    /// </param>
+    internal static GitMadeConfiguration? Whole(IEnumerable<GitConfigEntry> entries, string directory, GitDirectoryNames gitDirectory, Func<string, string?> included)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        ArgumentNullException.ThrowIfNull(gitDirectory);
+        ArgumentNullException.ThrowIfNull(included);
+
+        List<GitConfigEntry> all = [.. entries];
+        var notCarried = new List<string>();
+        var kept = new List<GitConfigEntry>(all.Count);
+        var made = false;
+
+        foreach (var entry in all)
+        {
+            var include = entry;
+
+            if (entry is { Section: "includeif", Subsection: { } condition, Key: "path" } && OnTheGitDirectory(condition) is (var pattern, var caseFold))
+            {
+                made = true;
+
+                switch (GitDirectoryMatches(pattern, caseFold, gitDirectory))
+                {
+                    case false:
+                        continue;
+
+                    case true:
+                        include = entry with { Section = "include", Subsection = null };
+                        break;
+
+                    case null:
+                        notCarried.Add($"includeIf.{condition}.path '{entry.Value}' ({NotWeighed})");
+                        break;
+                }
+            }
+
+            if (include is not ({ Section: "include", Subsection: null, Key: "path" } or { Section: "includeif", Subsection: not null, Key: "path" }) || include.Value is not { Length: > 0 } path)
+            {
+                kept.Add(include);
+                continue;
+            }
+
+            made = true;
+
+            if (path.StartsWith("~/", StringComparison.Ordinal) && gitDirectory.Home is null)
+            {
+                // From a home where none is set: git refuses the configuration whole, over the mirror as where it stands.
+                kept.Add(include);
+                continue;
+            }
+
+            if (Found(path) is not { } whole)
+            {
+                kept.Add(include);
+                notCarried.Add($"{entry.Name} '{path}' ({NotFollowed})");
+                continue;
+            }
+
+            if (included(whole) is { } named)
+            {
+                kept.Add(include with { Value = named });
+            }
+        }
+
+        if (!made || all.Any(entry => entry.Section.Length == 0))
+        {
+            return null;
+        }
+
+        var text = new StringBuilder();
+
+        foreach (var entry in kept)
+        {
+            text.Append(GitConfigText.Entry(entry));
+        }
+
+        return new GitMadeConfiguration(text.ToString(), notCarried);
+
+        // As git finds an include's file (its interpolate_path, then the including file's directory): whole from the root, from
+        // the home directory after a ~/, else from the file's own directory; null where it starts at another user's home or
+        // at git's own prefix.
+        string? Found(string path)
+            => path.StartsWith('/') ? path
+                : path.StartsWith("~/", StringComparison.Ordinal) ? gitDirectory.Home + path[1..]
+                : path.StartsWith('~') || path.StartsWith("%(prefix)/", StringComparison.Ordinal) ? null
+                : Path.GetFullPath(path, directory);
+    }
+
+    /// <summary>The pattern of a condition on the git directory, and whether it is folded; null where <paramref name="condition"/> is of another kind.</summary>
+    private static (string Pattern, bool CaseFold)? OnTheGitDirectory(string condition)
+        => condition.StartsWith("gitdir:", StringComparison.Ordinal) ? (condition["gitdir:".Length..], false)
+            : condition.StartsWith("gitdir/i:", StringComparison.Ordinal) ? (condition["gitdir/i:".Length..], true)
+            : null;
+
+    /// <summary>
+    /// Whether the conditional include on the git directory whose pattern is <paramref name="pattern"/> includes, as git
+    /// weighs it (its <c>include_by_gitdir</c>): a <c>~</c> before a <c>/</c>, or alone, the home directory where one is set;
+    /// a <c>./</c> the directory of the configuration, whole, which the git directory must start with, byte for byte - folded
+    /// where <paramref name="caseFold"/> - before the rest is weighed; any other pattern not from the root weighed after
+    /// <c>**/</c>; one that ends in a <c>/</c> weighed with <c>**</c> after it - each against the git directory as it is named,
+    /// then as the system names it whole (<see cref="GitWildmatch"/>). Null where git would weigh it from what the tool cannot
+    /// read as git does: another user's home (<c>~name</c>), git's own prefix (<c>%(prefix)/</c>).
+    /// </summary>
+    /// <param name="pattern">The pattern, after <c>gitdir:</c> or <c>gitdir/i:</c>.</param>
+    /// <param name="caseFold">Whether it is weighed folded, as <c>gitdir/i:</c> is.</param>
+    /// <param name="gitDirectory">The git directory, and what it is weighed from.</param>
+    internal static bool? GitDirectoryMatches(string pattern, bool caseFold, GitDirectoryNames gitDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(pattern);
+        ArgumentNullException.ThrowIfNull(gitDirectory);
+
+        if (pattern.StartsWith("%(prefix)/", StringComparison.Ordinal) || (pattern.StartsWith('~') && pattern.Length > 1 && pattern[1] != '/'))
+        {
+            return null;
+        }
+
+        if (pattern.StartsWith('~') && gitDirectory.Home is { } home)
+        {
+            pattern = home + pattern[1..];
+        }
+
+        var prefix = 0;
+
+        if (pattern.StartsWith("./", StringComparison.Ordinal))
+        {
+            pattern = gitDirectory.ConfigurationDirectory + pattern[1..];
+            prefix = Encoding.UTF8.GetByteCount(gitDirectory.ConfigurationDirectory) + 1;
+        }
+        else if (!pattern.StartsWith('/'))
+        {
+            pattern = "**/" + pattern;
+        }
+
+        if (pattern.EndsWith('/'))
+        {
+            pattern += "**";
+        }
+
+        var weighed = Encoding.UTF8.GetBytes(pattern);
+
+        return Matched(gitDirectory.Named) || Matched(gitDirectory.Whole);
+
+        bool Matched(string named)
+        {
+            var text = Encoding.UTF8.GetBytes(named);
+
+            if (text.Length < prefix || !Same(weighed.AsSpan(0, prefix), text.AsSpan(0, prefix)))
+            {
+                return false;
+            }
+
+            return GitWildmatch.Matches(weighed.AsSpan(prefix), text.AsSpan(prefix), caseFold);
+        }
+
+        bool Same(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
+        {
+            for (var at = 0; at < left.Length; at++)
+            {
+                if (caseFold ? Folded(left[at]) != Folded(right[at]) : left[at] != right[at])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        static byte Folded(byte value) => value is >= (byte)'A' and <= (byte)'Z' ? (byte)(value + 32) : value;
     }
 
     /// <summary>
@@ -205,3 +415,10 @@ internal static class GitMirrorSettings
 /// <param name="Text">The file, as git reads it.</param>
 /// <param name="NotCarried">Each key of the work's it does not carry that a reader of the repository would miss, by its name and value, and why.</param>
 internal sealed record GitMadeConfiguration(string Text, IReadOnlyList<string> NotCarried);
+
+/// <summary>A git directory as git weighs a conditional include on it (<see cref="GitMirrorSettings.GitDirectoryMatches"/>).</summary>
+/// <param name="Named">The git directory as git names it, whole.</param>
+/// <param name="Whole">The same as the system names it, each link on the way followed.</param>
+/// <param name="ConfigurationDirectory">The directory of the configuration the condition is in, each link on the way followed: what <c>./</c> stands for.</param>
+/// <param name="Home">The home directory git reads <c>~</c> as; null where none is set.</param>
+internal sealed record GitDirectoryNames(string Named, string Whole, string ConfigurationDirectory, string? Home);

@@ -1031,6 +1031,31 @@ public sealed class RemoteLegRunnerTests
     }
 
     /// <summary>
+    /// A host's line whose choice of tests cannot be is this leg failed by the harness, saying what and what the host said:
+    /// never a host that could not be reached - a skip a gate that takes an incomplete run passes - and never its verdict,
+    /// a pass among them, standing on a choice that cannot be.
+    /// </summary>
+    [Fact]
+    public async Task AHostsLineWhoseChoiceCannotBe_IsTheLegPoisoned_NeverASkip()
+    {
+        var unit = new DssHarness.Core.Testing.Affected.AffectedUnit("App.Tests.Cart", DssHarness.Core.Testing.Affected.AffectedSources.Changes, ["csharp:App.Tests.Cart.Adds()"], [], []);
+        var written = LedgerReport
+            .From([new LegEntry { Leg = "wsl-debug", Verdict = LegVerdict.Passed, Detail = "ran 2 test(s)", Affected = new("wsl-debug", 2, [unit, unit], [], false, []) }], durationWarningFactor: 0)
+            .ToJson(cancelled: false, unfinished: []);
+
+        var line = await Runner(new ScriptedHostCommands((_, command) =>
+        {
+            Answer(command, written);
+
+            return HostResults.Finished(command, 0);
+        })).RunAsync("build", Leg(), [], cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (LegVerdict.Poisoned, "its line says a choice of its tests that cannot be (leg 'wsl-debug' chooses the unit 'App.Tests.Cart' twice), so its verdict stands on nothing; it said: ran 2 test(s)", false),
+            (line.Verdict, line.Detail, line.Affected is not null));
+    }
+
+    /// <summary>
     /// The project and test set a host's count belongs to travel with the count, read from the very
     /// document the host writes: the host ran what it had, and this machine compares the count with
     /// its siblings as it was counted there, never as its own configuration would name it now.

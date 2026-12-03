@@ -1803,6 +1803,33 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A runner whose own filter is read here, given the names as that filter: what they choose together and each alone is
+    /// read of its program's whole listing, listed once with no name - Boost.Test's tree, which no listing of a filter holds -
+    /// so each name is known, and one that chose nothing is one it lists nothing for. The program is listed with the leg's
+    /// own filter taken off too - one the command writes beside the names (its --suite) - for the names are read of it whole.
+    /// </summary>
+    [Fact]
+    public async Task TheUnitsNamedForTheItem_AreReadOfTheWholeProgram_WhereItsRunnersFilterIsReadHere()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)))
+        {
+            Affected = Ask(Reached("A")) with { Named = [new AffectedNamed("C", AffectedNamers.Plan), new AffectedNamed("Q", AffectedNamers.Check)] },
+            Args = ["{resultsDir}", "--suite", "S"],
+        };
+
+        kit.Strategy.ReadsOwnFilter = true;
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal(["s1of1: A.1 C.1"], kit.Ran);
+        Assert.Equal([("A", AffectedSources.Changes), ("C", AffectedSources.Named)], result.Entry.Affected!.Units.Select(unit => (unit.Name, unit.Source)));
+        Assert.Equal(["Q"], result.Entry.Affected.Unlisted);
+        Assert.Empty(result.Entry.Affected.Untold);
+        Assert.Equal(2, kit.Listings.Count);
+        Assert.Empty(kit.Listings[1].Skip(1).SkipLast(1));
+    }
+
+    /// <summary>
     /// A leg its ask leaves whole lists only the units named for the item - once, together - to say whether its runner
     /// lists any; and runs whole.
     /// </summary>
@@ -1823,6 +1850,25 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A leg whose runner cannot be given the units named for its work item as its filter - its settings declare no
+    /// filterArg - is refused nothing: it runs whole, saying why, and says each name is not known, with why - so each named
+    /// unit runs, and nothing is listed, for nothing is chosen.
+    /// </summary>
+    [Fact]
+    public async Task ALegThatCannotBeGivenTheUnitsNamedForItsItem_RunsWhole_SayingWhyOfEach()
+    {
+        const string Refusal = "A filter was given, but the test settings declare no filterArg, so nothing knows how to pass one to this runner.";
+        using var kit = new Kit(Units(("A", 1), ("B", 1))) { FilterArg = null, Affected = Ask(Reached("A")) with { Named = [new AffectedNamed("B", AffectedNamers.Check)] } };
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal(["test: A.1 B.1"], kit.Ran);
+        Assert.Empty(kit.Listings);
+        Assert.Equal($"runner: a runner of the test's own cannot be given the units named for its work item as its filter: {Refusal}", result.Entry.Affected!.WholeBecause);
+        Assert.Equal([new AffectedUntold("B", $"its runner cannot be given it as its filter: {Refusal}")], result.Entry.Affected.Untold);
+    }
+
+    /// <summary>
     /// What a leg's choice is matched against is its command as it runs: a test the changes reach that its settings leave
     /// out is held by no unit of it, and the leg runs whole, saying which test, its settings kept - more, never fewer.
     /// </summary>
@@ -1834,7 +1880,7 @@ public sealed class ShardedTestsTests
         var result = await kit.RunAsync(split: null);
 
         Assert.Equal(["test: A.1 C.1"], kit.Ran);
-        Assert.Equal("match at 'tests/B.cs': no unit a runner of the test's own listed holds the test 'B'", result.Entry.Affected!.WholeBecause);
+        Assert.Equal("match at 'tests/B.cs': no unit a runner of the test's own listed holds the test 'B' - the leg's excludes, labels or a host's remoteExcludes may leave it out of what its command runs", result.Entry.Affected!.WholeBecause);
         Assert.Equal(["--skip", "B"], kit.Commands.Single().Arguments.Skip(1).Take(2));
         Assert.Equal(["--skip", "B"], kit.Listings.Single().Skip(1).Take(2));
     }
@@ -1879,7 +1925,8 @@ public sealed class ShardedTestsTests
 
     /// <summary>
     /// The one shard a job asks for alone, that what a work item's changes chose does not reach, runs no test and is
-    /// skipped-not-selected, saying so: how many units are chosen differs from one item to the next.
+    /// skipped-not-selected, saying so: how many units are chosen differs from one item to the next. Its line says the split
+    /// as another job's does, what it was dealt from among it, with no shard run: the jobs of a matrix are held to one listing.
     /// </summary>
     [Fact]
     public async Task AShardAJobAsksForAlone_ThatTheChoiceDoesNotReach_IsNotSelected()
@@ -1897,6 +1944,7 @@ public sealed class ShardedTestsTests
 
         Assert.Equal(LegVerdict.Passed, first.Entry.Verdict);
         Assert.Equal(["s1of2: A.1"], kit.Ran);
+        Assert.Equal(new LegShards(2, 2, 3, [], first.Entry.Shards!.Listing, Chosen: 1), past.Entry.Shards);
     }
 
     /// <summary>
@@ -2059,6 +2107,9 @@ public sealed class ShardedTestsTests
 
         /// <summary>The filter units its leg is given.</summary>
         public IReadOnlyList<string> Filters { get; set; } = [];
+
+        /// <summary>The option its runner is given a filter by; none where its settings declare none.</summary>
+        public string? FilterArg { get; set; } = "--only";
 
         /// <summary>The tests its leg leaves out.</summary>
         public IReadOnlyList<string> Excludes { get; set; } = [];
@@ -2336,7 +2387,7 @@ public sealed class ShardedTestsTests
                     All = new TestInvocation
                     {
                         Runner = Program,
-                        FilterArg = "--only",
+                        FilterArg = FilterArg,
                         ExcludeArg = "--skip",
                         Args = [.. Args],
                         CoresEnv = ["CORES"],
@@ -2365,8 +2416,26 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>A strategy of the test's own: units it is given, listed once its runner has answered, and given back in a file.</summary>
-    private sealed class Splitting(IReadOnlyList<TestUnit> units) : ITestShardStrategy
+    private sealed class Splitting(IReadOnlyList<TestUnit> units) : ITestShardStrategy, IReadsItsFilter
     {
+        /// <summary>Marks the listing of its program whole, which alone what a name chooses is read of where it reads its own filter.</summary>
+        public const string WholeProgram = "the program whole";
+
+        /// <summary>
+        /// Whether its own filter - each --only, and a --suite - is read here, as Boost.Test's is: what a name chooses then read only of its
+        /// program's whole listing (<see cref="WholeProgram"/>), as Boost.Test's tree is in no other.
+        /// </summary>
+        public bool ReadsOwnFilter { get; set; }
+
+        TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
+            => ReadsOwnFilter ? tests.Command with { Arguments = OptionValues.Without(OptionValues.Without(tests.Command.Arguments, "--only"), "--suite") } : null;
+
+        async Task<TestListing> IReadsItsFilter.ProgramAsync(SplitTests program, CancellationToken cancellationToken)
+            => (await ListAsync(program, cancellationToken)) with { About = [WholeProgram] };
+
+        Func<SplitTests, IReadOnlySet<string>?> IReadsItsFilter.Chooser(SplitTests program, TestListing listing)
+            => tests => tests.Command.Arguments.Index().Where(at => at.Item == "--only").Select(at => tests.Command.Arguments[at.Index + 1]).Where(name => listing.Units.Any(unit => unit.Name == name)).ToHashSet(StringComparer.Ordinal);
+
         public const string Program = "suite";
         public const string ListOption = "--list";
 
@@ -2378,7 +2447,9 @@ public sealed class ShardedTestsTests
         public string? NamesUnread { get; set; }
 
         public NamedChoice Named(SplitTests tests, TestListing listing, string name)
-            => NamesUnread is { } why ? NamedChoice.Unread(why) : NamedChoice.Of(listing.Units.Where(unit => unit.Name == name));
+            => NamesUnread is { } why ? NamedChoice.Unread(why)
+                : ReadsOwnFilter && !listing.About.Contains(WholeProgram) ? NamedChoice.Unread("its program's tree is not in what it is given")
+                : NamedChoice.Of(listing.Units.Where(unit => unit.Name == name));
 
         public string Reports { get; set; } = "*.xml";
 

@@ -39,6 +39,19 @@ internal static class Work
         }
     }
 
+    /// <summary>
+    /// <paramref name="items"/> as a view each read of which is a step (<see cref="Step"/>), by its place or in turn: where
+    /// what an algorithm's cost is made of is what it looks at in a list, however it looks - so a search of the whole list
+    /// for each of something counts as the work it is, and not only the loops written in it today.
+    /// </summary>
+    /// <typeparam name="T">What the list holds.</typeparam>
+    /// <param name="items">The list, read through the view; nothing copied.</param>
+    public static IReadOnlyList<T> Looked<T>(IReadOnlyList<T> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        return new LookedList<T>(items);
+    }
+
     /// <summary>The steps <paramref name="action"/> takes, in its flow and in what it starts.</summary>
     /// <param name="action">What is counted.</param>
     public static long Counted(Action action)
@@ -91,5 +104,36 @@ internal static class Work
     private sealed class Tally
     {
         public long Steps;
+    }
+
+    /// <summary>A list each read of which is a step (<see cref="Looked{T}"/>).</summary>
+    /// <typeparam name="T">What it holds.</typeparam>
+    private sealed class LookedList<T>(IReadOnlyList<T> items) : IReadOnlyList<T>
+    {
+        /// <inheritdoc/>
+        public int Count => items.Count;
+
+        /// <inheritdoc/>
+        public T this[int index]
+        {
+            get
+            {
+                Step();
+                return items[index];
+            }
+        }
+
+        /// <inheritdoc/>
+        public IEnumerator<T> GetEnumerator()
+        {
+            foreach (var item in items)
+            {
+                Step();
+                yield return item;
+            }
+        }
+
+        /// <inheritdoc/>
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }

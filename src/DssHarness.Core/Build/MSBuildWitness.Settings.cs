@@ -221,7 +221,8 @@ internal sealed partial class MSBuildWitness
     /// <summary>
     /// What <paramref name="tested"/> are given that can leave tests out, or pass tests that failed, and that
     /// <paramref name="arguments"/> do not give - each property, element or variable as a message names it - and what of
-    /// that could not be read as it was when they began: what <c>sets</c> and <c>gives</c> say, read through each file they
+    /// that could not be read as it was when they began, with why a file of it is not known where MSBuild said no digest of
+    /// it that is believed (<see cref="Said.Undigested"/>): what <c>sets</c> and <c>gives</c> say, read through each file they
     /// name, and on Microsoft.Testing.Platform each application's configuration file, the variables a project gives it,
     /// which are never the args', and those of <paramref name="environment"/>. A property MSBuild's command line gave is
     /// named with the response file that gave it where one did (<see cref="Responses(IReadOnlyList{string}, IDictionary{string, string?})"/>), and what a response file gives the
@@ -231,7 +232,7 @@ internal sealed partial class MSBuildWitness
     /// <param name="arguments">What <c>dotnet test</c> was started with.</param>
     /// <param name="environment">The whole environment <c>dotnet test</c> was started with.</param>
     /// <param name="comparison">How paths compare where the build directory is.</param>
-    private (IReadOnlyList<string> Leaving, IReadOnlyList<string> Unread) Choosing(
+    private (IReadOnlyList<string> Leaving, IReadOnlyList<string> Unread, IReadOnlyList<string> Undigested) Choosing(
         IReadOnlyList<Said> tested,
         IReadOnlyList<string> arguments,
         IDictionary<string, string?> environment,
@@ -249,7 +250,7 @@ internal sealed partial class MSBuildWitness
     /// <param name="readings">Its response files as they were before it started; <see langword="null"/> where it was not read for, and none is judged.</param>
     /// <param name="environment">The whole environment the leg's tests are started with.</param>
     /// <param name="comparison">How paths compare where the build directory is.</param>
-    private (IReadOnlyList<string> Leaving, IReadOnlyList<string> Unread) Choosing(
+    private (IReadOnlyList<string> Leaving, IReadOnlyList<string> Unread, IReadOnlyList<string> Undigested) Choosing(
         IReadOnlyList<Said> tested,
         IReadOnlyList<string> arguments,
         string? startedIn,
@@ -259,6 +260,7 @@ internal sealed partial class MSBuildWitness
     {
         var leaving = new SortedSet<string>(StringComparer.Ordinal);
         var unread = new SortedSet<string>(StringComparer.Ordinal);
+        var undigested = new SortedSet<string>(StringComparer.Ordinal);
         var start = startedIn ?? Path.GetDirectoryName(_project)!;
         var responses = Responses(arguments, startedIn, readings, environment);
 
@@ -271,7 +273,7 @@ internal sealed partial class MSBuildWitness
             // in place of the one beside the application; it leaves tests out only where nothing that the args give is.
             foreach (var property in said.OnPlatform ? PlatformArgumentProperties : ArgumentProperties)
             {
-                var (elements, read, configures, _, _) = ArgumentsLeavingOut(said, property, ArgumentsOf(said, property), comparison);
+                var (elements, read, configures, _, _, unshown) = ArgumentsLeavingOut(said, property, ArgumentsOf(said, property), comparison);
 
                 named |= configures;
 
@@ -282,6 +284,18 @@ internal sealed partial class MSBuildWitness
                     if (!read)
                     {
                         unread.Add(property);
+
+                        // A file it names that MSBuild said no digest of that is believed, or one in neither the tree nor
+                        // the package root, which is said by its digest alone: why it is not known.
+                        if (said.Undigested is { } why && UnsaidFile.IsMatch(ArgumentsOf(said, property)))
+                        {
+                            undigested.Add(why);
+                        }
+
+                        if (unshown)
+                        {
+                            undigested.Add(Unshown);
+                        }
                     }
                 }
             }
@@ -306,6 +320,16 @@ internal sealed partial class MSBuildWitness
                 else
                 {
                     unread.Add(property);
+
+                    if (said.Undigested is { } why && said.Settings == Unsaid)
+                    {
+                        undigested.Add(why);
+                    }
+
+                    if (IsUnshown(UnshownOf(said), said.Settings, null, comparison))
+                    {
+                        undigested.Add(Unshown);
+                    }
                 }
             }
 
@@ -352,7 +376,7 @@ internal sealed partial class MSBuildWitness
 
         unread.UnionWith(responses.Unread);
 
-        return ([.. leaving], [.. unread]);
+        return ([.. leaving], [.. unread], [.. undigested]);
 
         // Whether what dotnet test handed the record's application names a configuration file, as it reads it - in any
         // spelling, a response file from where it started (the record's own start: its RunWorkingDirectory).
@@ -526,19 +550,22 @@ internal sealed partial class MSBuildWitness
     /// is counted, as are words that cannot be told so; a run settings file or a configuration file an option names, read
     /// for what it holds; and a response file, read by its lines (<see cref="TestingPlatformConfiguration.ResponseFileLines"/>) for the arguments it
     /// holds, of which a file is read only where MSBuild hashed it as well - a response file one names in turn too, from
-    /// where the application starts, and one being read already, a cycle, not again. And whether any of
+    /// where the application starts, and one being read already, a cycle, not again; each file once, however many name
+    /// it, what it gives standing where it is named last (<see cref="ResponseFileWalk{TKey, T}"/>), and each asked of what
+    /// MSBuild hashed by one lookup of an index of the record's files made once. And whether any of
     /// them names a configuration file, which the application then reads in place of the one beside it. And each option of
     /// xUnit v3's own reports such a file asks for - a response file's, or one a configuration file turns on - as a message
     /// names it: what the targets file does not read (<see cref="ReportsAsked"/>). And each argument they give the
     /// application, with the file it is in - a response file's, and each option a configuration file one names turns on
     /// (<see cref="DotnetTest.Configured"/>) - as the application reads it: what names where its reports are written
-    /// (<see cref="ReportsHanded"/>).
+    /// (<see cref="ReportsHanded"/>). And whether a file they name that is not read, at any depth, is one the record does
+    /// not show (<see cref="UnshownOf"/>): in neither the tree nor the NuGet package root.
     /// </summary>
     /// <param name="said">What the project said as the tests were about to run.</param>
     /// <param name="property">The property, as a message names it.</param>
     /// <param name="words">What MSBuild said of it: each option and file as it is, each other value as <c>_</c>.</param>
     /// <param name="comparison">How paths compare where the build directory is.</param>
-    private (IReadOnlyList<string> Leaving, bool Read, bool Configures, IReadOnlyList<string> Reports, IReadOnlyList<AskedArgument> Asked) ArgumentsLeavingOut(
+    private (IReadOnlyList<string> Leaving, bool Read, bool Configures, IReadOnlyList<string> Reports, IReadOnlyList<AskedArgument> Asked, bool Unshown) ArgumentsLeavingOut(
         Said said,
         string property,
         string words,
@@ -550,16 +577,59 @@ internal sealed partial class MSBuildWitness
         var read = true;
         var configures = false;
 
-        // The response files being read, each in the place of a word of the one before it: one named again is a cycle.
-        var reading = new HashSet<string>(StringComparer.FromComparison(comparison));
+        // The files MSBuild hashed that the record does not show, and whether one asked of was one.
+        var unshownFiles = UnshownOf(said);
+        var unshown = false;
 
-        Told(words, heldIn: null);
+        // Each file MSBuild hashed, by the name the record says it by and by the path that is, whole, as paths compare there:
+        // the first of each, so a file asked is one lookup of each, whatever the record holds. Each entry looked at a step.
+        var hashed = Work.Looked(said.Hashed);
+        var bySaid = new Dictionary<string, int>(StringComparer.Ordinal);
+        var byPath = new Dictionary<string, int>(StringComparer.FromComparison(comparison));
 
-        return ([.. leaving], read, configures, reports, asked);
-
-        // Of the words themselves, or of the response file heldIn names, whole.
-        void Told(string text, string? heldIn)
+        for (var at = 0; at < hashed.Count; at++)
         {
+            var named = hashed[at].File;
+
+            bySaid.TryAdd(named, at);
+
+            if ((ReportDigest.Of(named) is not null ? ShownOf(said, named, comparison) : named) is { } path)
+            {
+                byPath.TryAdd(path, at);
+            }
+        }
+
+        // Each response file read once by its path, whole, what it gives standing where it is named last: the options it gives
+        // the application, and each of xUnit v3's own reports, in order.
+        var walk = new ResponseFileWalk<string, (AskedArgument? Asked, string? Report)>(StringComparer.FromComparison(comparison));
+
+        foreach (var (given, _, _) in walk.Ordered(Told(words, heldIn: null)))
+        {
+            if (given.Asked is { } argument)
+            {
+                asked.Add(argument);
+            }
+
+            if (given.Report is { } report)
+            {
+                reports.Add(report);
+            }
+        }
+
+        return ([.. leaving], read, configures, reports, asked, unshown);
+
+        // A file a word names that is not read, as it was there as the tests began: why, where the record does not show it.
+        void Unreadable(string spelt)
+        {
+            read = false;
+            unshown |= IsUnshown(unshownFiles, spelt, Whole(spelt), comparison);
+        }
+
+        // What the words themselves give, or the response file heldIn names, whole: what is said of it is said here once, and
+        // what it gives the application in order, with each file it names in turn where it names it.
+        List<ResponseFileWalk<string, (AskedArgument? Asked, string? Report)>.Item> Told(string text, string? heldIn)
+        {
+            var gives = new List<ResponseFileWalk<string, (AskedArgument? Asked, string? Report)>.Item>();
             IReadOnlyList<string> arguments;
 
             if (heldIn is not null)
@@ -572,13 +642,13 @@ internal sealed partial class MSBuildWitness
                 catch (FormatException)
                 {
                     read = false;
-                    return;
+                    return gives;
                 }
             }
             else if (!PlainText.IsMatch(SaidDigest.Replace(text, string.Empty)))
             {
                 leaving.Add(property);
-                return;
+                return gives;
             }
             else
             {
@@ -596,30 +666,25 @@ internal sealed partial class MSBuildWitness
                     arguing = false;
 
                     // Read in its place, as the application reads one, a file it names in turn too - from where it starts -
-                    // only where MSBuild hashed it as the tests began; one being read already is a cycle, which it refuses.
-                    if (Whole(argument[1..]) is { } inner && reading.Add(inner))
-                    {
-                        if (Held(argument[1..]) is { } held)
-                        {
-                            Told(Decoded(held), inner);
-                        }
-                        else
-                        {
-                            read = false;
-                        }
+                    // only where MSBuild hashed it as the tests began, and once however many name it; one being read
+                    // already is a cycle, which it refuses.
+                    var spelt = argument[1..];
 
-                        reading.Remove(inner);
+                    if (Whole(spelt) is { } inner
+                        && walk.Read(inner, () => Held(spelt) is { } held ? Told(Decoded(held), inner) : null) == ResponseFileWalk<string, (AskedArgument? Asked, string? Report)>.Outcome.Read)
+                    {
+                        gives.Add(ResponseFileWalk<string, (AskedArgument? Asked, string? Report)>.Item.Named(inner, spelt));
                     }
                     else
                     {
-                        read = false;
+                        Unreadable(spelt);
                     }
 
                     continue;
                 }
 
                 // Each argument as the application reads it, with the file it is in.
-                asked.Add(new AskedArgument(argument, heldIn, Own: false));
+                gives.Add(ResponseFileWalk<string, (AskedArgument? Asked, string? Report)>.Item.Of((new AskedArgument(argument, heldIn, Own: false), null)));
 
                 // The option's name as the platform reads one: the one reader of it.
                 if (DotnetTest.OptionName(argument) is not { } name)
@@ -647,9 +712,13 @@ internal sealed partial class MSBuildWitness
                             ? arguments[++index]
                             : null;
 
-                    if (file is null || Whole(file) is not { } whole || Held(file) is not { } held || FileLeavingOut(held, name, whole) is not { } elements)
+                    if (file is null)
                     {
                         read = false;
+                    }
+                    else if (Whole(file) is not { } whole || Held(file) is not { } held || FileLeavingOut(held, name, whole) is not { } elements)
+                    {
+                        Unreadable(file);
                     }
                     else
                     {
@@ -657,10 +726,11 @@ internal sealed partial class MSBuildWitness
 
                         if (Named(name, TestingPlatformConfiguration.Option.TrimStart('-')))
                         {
-                            reports.AddRange(ConfigurationReports(held, whole));
-                            asked.AddRange(TestingPlatformConfiguration.Entries(held)
+                            gives.AddRange(ConfigurationReports(held, whole).Select(report => ResponseFileWalk<string, (AskedArgument? Asked, string? Report)>.Item.Of((null, report))));
+                            gives.AddRange(TestingPlatformConfiguration.Entries(held)
                                 .Where(entry => entry.On && Named(entry.Section, TestingPlatformConfiguration.OptionsSection))
-                                .SelectMany(entry => DotnetTest.Configured(entry, whole)));
+                                .SelectMany(entry => DotnetTest.Configured(entry, whole))
+                                .Select(configured => ResponseFileWalk<string, (AskedArgument? Asked, string? Report)>.Item.Of((configured, null))));
                         }
                     }
 
@@ -673,7 +743,7 @@ internal sealed partial class MSBuildWitness
                 // An option of xUnit v3's own reports that a response file holds, which nothing read before the tests started.
                 if (heldIn is not null && DotnetTest.OptionBegins(argument, DotnetTest.XunitReportsName))
                 {
-                    reports.Add($"'{argument[..(argument.Length - named.Length + name.Length)]}' in '{heldIn}'");
+                    gives.Add(ResponseFileWalk<string, (AskedArgument? Asked, string? Report)>.Item.Of((null, $"'{argument[..(argument.Length - named.Length + name.Length)]}' in '{heldIn}'")));
                 }
 
                 if (OptionChooses(name))
@@ -681,27 +751,27 @@ internal sealed partial class MSBuildWitness
                     leaving.Add($"{property} ({argument[..(argument.Length - named.Length + name.Length)]})");
                 }
             }
+
+            return gives;
         }
 
         // From where the application starts, as the targets file says it wherever it runs on Microsoft.Testing.Platform: a
-        // digest the targets file said in place of a path, the file of the tree it was made of (FileOf).
+        // digest the targets file said in place of a path, the file the record shows by it (ShownOf).
         string? Whole(string spelt)
-            => ReportDigest.Of(spelt) is not null ? FileOf(spelt, comparison)
+            => ReportDigest.Of(spelt) is not null ? ShownOf(said, spelt, comparison)
                 : Path.IsPathFullyQualified(spelt) || said.Base.Length > 0 ? SpeltPath.Whole(spelt, said.Base.Length > 0 ? said.Base : Path.GetDirectoryName(said.Project))
                 : null;
 
         // What the file held as the tests began, where MSBuild hashed it: by the digest it said of its path, the same digest
-        // the targets file said of a word, or of a path a file names, whole.
+        // the targets file said of a word, or of a path a file names, whole - each digest by the file the record shows by it;
+        // the first the record says of either, each by one lookup.
         byte[]? Held(string spelt)
-            => Whole(spelt) is { } whole && said.Hashed.FirstOrDefault(one => Hashes(one.File, spelt, whole)) is { Hash.Length: > 0 } hashed
-                ? AsItWas(whole, hashed.Hash, comparison)
-                : null;
+            => Whole(spelt) is { } whole && First(bySaid.GetValueOrDefault(spelt, -1), byPath.GetValueOrDefault(whole, -1)) is >= 0 and var at
+                && hashed[at] is { Hash.Length: > 0 } one
+                    ? AsItWas(whole, one.Hash, comparison)
+                    : null;
 
-        bool Hashes(string named, string spelt, string whole)
-            => named == spelt
-                || (ReportDigest.Of(named) is { } digest
-                    ? digest.Names(_key, whole, comparison == StringComparison.OrdinalIgnoreCase)
-                    : string.Equals(named, whole, comparison));
+        static int First(int one, int other) => one < 0 ? other : other < 0 ? one : Math.Min(one, other);
 
         IReadOnlyList<string>? FileLeavingOut(byte[] held, string option, string whole)
         {
@@ -788,7 +858,7 @@ internal sealed partial class MSBuildWitness
         // as it is spelt, by its extension, from the project's directory. Nothing else is said: not known.
         var digest = ReportDigest.Of(said.Settings);
 
-        if (said.Settings.Length == 0 || said.Settings == "_")
+        if (said.Settings.Length == 0 || said.Settings == Unsaid)
         {
             return null;
         }
@@ -798,7 +868,7 @@ internal sealed partial class MSBuildWitness
             return [$"{property} (MSTest/ForcedLegacyMode)"];
         }
 
-        var file = digest is null ? SpeltPath.Whole(said.Settings, Path.GetDirectoryName(said.Project)) : FileOf(said.Settings, comparison);
+        var file = digest is null ? SpeltPath.Whole(said.Settings, Path.GetDirectoryName(said.Project)) : ShownOf(said, said.Settings, comparison);
 
         if (file is null || AsItWas(file, said.SettingsHash, comparison) is not { } held)
         {
@@ -845,45 +915,82 @@ internal sealed partial class MSBuildWitness
     }
 
     /// <summary>
-    /// The file of the tree the digest <paramref name="said"/> was made of (<see cref="ReportDigest"/>): each file below the
-    /// tree's root, through no link, by the digest of its path under this witness's key - the tree walked once, the first
-    /// time one is asked, so what it costs grows with the tree alone. <see langword="null"/> where none is: a file outside the
-    /// tree, or one a link leads to, is never read, and what it held is then not known.
+    /// The file the digest <paramref name="digest"/> a value of <paramref name="said"/> is said by names, as the record shows
+    /// it (<see cref="Said.Shown"/>): one in the tree by its path from the tree's root, whole, and never one that path leads
+    /// out of; one below the NuGet package root as it is. One lookup, whatever the tree holds. <see langword="null"/> where
+    /// the record shows none: a file in neither place, which the targets file says by its digest alone, as every value given
+    /// at run time - what it held is then not known (<see cref="Unshown"/>).
     /// </summary>
-    /// <param name="said">A digest, as the record says it.</param>
+    /// <param name="said">What the project said as the tests were about to run.</param>
+    /// <param name="digest">A digest, as the record says it.</param>
     /// <param name="comparison">How paths compare where the build directory is.</param>
-    private string? FileOf(string said, StringComparison comparison)
+    private string? ShownOf(Said said, string digest, StringComparison comparison)
     {
-        if (ReportDigest.Of(said) is not { } digest)
+        // Each lookup a step: what reading a record's files costs is made of them (Work).
+        Work.Step();
+
+        if (ReportDigest.Of(digest) is not { } named || !said.Shown.TryGetValue(named.Exact, out var shown))
         {
             return null;
         }
 
-        var anyCase = comparison == StringComparison.OrdinalIgnoreCase;
-
-        lock (_gate)
+        if (Path.IsPathFullyQualified(shown))
         {
-            _files ??= Walked();
-
-            return _files.TryGetValue((anyCase, anyCase ? digest.Upper : digest.Exact), out var file) ? file : null;
+            return Path.GetFullPath(shown);
         }
 
-        // Each file by the digest of its path as it is, and in upper case: one walk, whichever is asked.
-        Dictionary<(bool, string), string> Walked()
-        {
-            var files = new Dictionary<(bool, string), string>();
+        var tree = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_treeRoot));
 
-            foreach (var found in _fileSystem.EnumerateReachableFiles(_treeRoot, (_, _) => { }))
-            {
-                var whole = Path.GetFullPath(found);
-
-                files.TryAdd((false, ReportDigest.Hash(_key, whole)), whole);
-                files.TryAdd((true, ReportDigest.Hash(_key, whole.ToUpperInvariant())), whole);
-            }
-
-            return files;
-        }
+        return SpeltPath.Whole(shown, tree) is { } whole && SpeltPath.Holds(tree, whole, comparison) ? whole : null;
     }
+
+    /// <summary>
+    /// Why a file a value names is not read where the record says it by its digest alone, as it was there as the tests began:
+    /// it is in neither the tree nor the NuGet package root (<see cref="ShownOf"/>).
+    /// </summary>
+    internal const string Unshown =
+        "a file it names is in neither the tree nor the NuGet package root, and the targets file says such a file by a digest "
+        + "of its path alone, as every value given at run time";
+
+    /// <summary>
+    /// The files <paramref name="said"/> says MSBuild hashed as the tests began that it does not show (<see cref="ShownOf"/>):
+    /// each file a value names, at any depth, and the run settings file VSTest is given, that is in neither the tree nor
+    /// the NuGet package root, and so is said by a digest alone - by each half of the digest, so whether a file asked is
+    /// one is one lookup (<see cref="IsUnshown"/>). The one owner of which files are not read for that.
+    /// </summary>
+    private static (IReadOnlySet<string> Exact, IReadOnlySet<string> Upper) UnshownOf(Said said)
+    {
+        var exact = new HashSet<string>(StringComparer.Ordinal);
+        var upper = new HashSet<string>(StringComparer.Ordinal);
+        var settings = said.SettingsHash.Length > 0 ? ReportDigest.Of(said.Settings) : null;
+
+        foreach (var digest in said.Hashed.Select(one => ReportDigest.Of(one.File)).Append(settings).OfType<ReportDigest>())
+        {
+            if (!said.Shown.ContainsKey(digest.Exact))
+            {
+                exact.Add(digest.Exact);
+                upper.Add(digest.Upper);
+            }
+        }
+
+        return (exact, upper);
+    }
+
+    /// <summary>
+    /// Whether the file <paramref name="spelt"/> names is one of <paramref name="unshown"/> (<see cref="UnshownOf"/>): by the
+    /// digest it is, or - a name a response file holds - by this witness's digest of <paramref name="whole"/>, the path it
+    /// names, as the targets file made one of it: in upper case where paths compare in any case.
+    /// </summary>
+    /// <param name="unshown">The files hashed and not shown.</param>
+    /// <param name="spelt">A digest, or a name as a file holds it.</param>
+    /// <param name="whole">The path a name names, whole; <see langword="null"/> where that is not known.</param>
+    /// <param name="comparison">How paths compare where the build directory is.</param>
+    private bool IsUnshown((IReadOnlySet<string> Exact, IReadOnlySet<string> Upper) unshown, string spelt, string? whole, StringComparison comparison)
+        => ReportDigest.Of(spelt) is { } digest
+            ? unshown.Exact.Contains(digest.Exact)
+            : whole is not null && (comparison == StringComparison.OrdinalIgnoreCase
+                ? unshown.Upper.Contains(ReportDigest.Hash(_key, whole.ToUpperInvariant()))
+                : unshown.Exact.Contains(ReportDigest.Hash(_key, whole)));
 
     /// <summary>
     /// What <paramref name="file"/> holds, where that is what MSBuild hashed to <paramref name="hash"/>; <see langword="null"/>
@@ -893,6 +1000,9 @@ internal sealed partial class MSBuildWitness
     /// </summary>
     private byte[]? AsItWas(string file, string hash, StringComparison comparison)
     {
+        // Each file read a step (Work).
+        Work.Step();
+
         if (hash.Length == 0 || !_fileSystem.FileExists(file))
         {
             return null;

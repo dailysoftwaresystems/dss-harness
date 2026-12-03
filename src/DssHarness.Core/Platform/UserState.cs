@@ -58,7 +58,8 @@ public static class UserState
 
     /// <summary>
     /// The isolation's own directory on this machine, which holds the caches of what runs inside it, each launch's
-    /// temporary directory and the directories a leg's work starts what runs outside it from: under the directory
+    /// temporary directory, the directories a leg's work starts what runs outside it from and the record of what each
+    /// launch's work writes of the git directories (<see cref="Git.GitWorkRecords"/>): under the directory
     /// <see cref="Variable"/> names, where it names one, on every system; else under the user's cache directory - on
     /// Windows <c>LOCALAPPDATA</c> where it names one whole, else <c>AppData\Local</c> in the home; elsewhere
     /// <c>XDG_CACHE_HOME</c> where it names one whole, else the home's own cache directory, macOS's the Library's.
