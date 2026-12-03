@@ -238,6 +238,7 @@ public static class WorkflowTemplates
         "issues-before.md",
         "fixes.md",
         "baseline.md",
+        "affected.md",
         .. PipelineFiles,
         .. ShardTestsFiles,
         $"{ShippedWorkflowName}{HarnessLayout.WorkflowFileExtension}",

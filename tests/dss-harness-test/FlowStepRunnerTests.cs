@@ -2053,4 +2053,29 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.Equal((AgentRecord.TreeRepository, head), (record.Tree, record.Base));
         Assert.Equal(head, await harness.GitClient.ResolveCommitAsync(tree, "HEAD", Token));
     }
+
+    /// <summary>
+    /// The steps whose view of the run's graph is synced where they start: a reason step, a class-closure check, and a test
+    /// step whose units are its work item's changes', which asks what they affect of it; no other test step, and no other
+    /// type.
+    /// </summary>
+    [Fact]
+    public void TheStepsThatReadTheGraphsViewWhereTheyStart_AreReasonClassClosure_AndATestStepThatChoosesByChanges()
+    {
+        WorkflowStep Test(string? from) => new() { Name = "verify", Type = "test", FilterFrom = from };
+
+        Assert.Equal(
+            [true, true, true, true, false, false, false, false],
+            new[]
+            {
+                new WorkflowStep { Name = "think", Type = "reason" },
+                new WorkflowStep { Name = "close", Type = "class-closure" },
+                Test(WorkflowStep.FilterFromChanges),
+                Test(WorkflowStep.FilterFromBoth),
+                Test(WorkflowStep.FilterFromNamed),
+                Test(WorkflowStep.FilterFromItems),
+                Test(null),
+                new WorkflowStep { Name = "build", Type = "build" },
+            }.Select(FlowStepRunners.ReadsViewAtStart));
+    }
 }

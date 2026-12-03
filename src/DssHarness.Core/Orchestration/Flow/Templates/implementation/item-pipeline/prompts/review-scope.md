@@ -10,10 +10,16 @@ Read it in the main tree: `git diff {input.orient.startCommit} HEAD -- <paths>` 
 
 Where the item names no test, the reason it gives, which the review of tests judges: {input.item.noTests}
 
+What the engine chose of the item's tests, its affectedFrom being `{input.affectedFrom}` - what each leg chose, each
+doubt, and each change read in full that reaches no test, with what it reached:
+
+{run.itemAffected}
+
 ## What to return
 
 For each of the five aspects - errors, tests, types, comments, simplicity - true or false. Where you are not sure,
-true. Where a reason stands above for the item's naming no test, tests is true.
+true. Where a reason stands above for the item's naming no test, or the engine's choice above says a change reaches no
+test, tests is true.
 
 ## Issues that were there before
 

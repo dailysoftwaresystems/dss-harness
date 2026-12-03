@@ -1102,15 +1102,52 @@ public sealed record WorkflowStep
     public string? FilterWhen { get; init; } = null;
 
     /// <summary>
+    /// Where a test step's units come from: <see cref="FilterFromNamed"/> (the default), <see cref="FilterFromChanges"/>,
+    /// <see cref="FilterFromBoth"/> or <see cref="FilterFromItems"/>. Absent, the step's filter alone chooses, as it did
+    /// before the word was given.
+    /// </summary>
+    public string? FilterFrom { get; init; } = null;
+
+    /// <summary>The default of <see cref="FilterFrom"/>: the step's filter, as written or as its expression yields, and none where it says none.</summary>
+    public const string FilterFromNamed = "named";
+
+    /// <summary>
+    /// The <see cref="FilterFrom"/> of a work item's test step whose units are what the item changed itself affects, found by
+    /// the engine from the run's codebase graph and matched to what each leg's runner lists: a doubt adds tests and never
+    /// removes one.
+    /// </summary>
+    public const string FilterFromChanges = "changes";
+
+    /// <summary>The <see cref="FilterFrom"/> of a work item's test step that runs what its changes affect and the units its filter names, together.</summary>
+    public const string FilterFromBoth = "both";
+
+    /// <summary>
+    /// The <see cref="FilterFrom"/> of a step that runs what the run's work items kept in its record of affected tests,
+    /// together, leg by leg: a leg any item ran whole runs whole, and so does one an item that chose leg by leg holds no
+    /// choice for (<see cref="FlowAffectedTestsFile.Together"/>).
+    /// </summary>
+    public const string FilterFromItems = "items";
+
+    /// <summary>
+    /// The words <see cref="FilterFrom"/> takes, in the order the help and a refusal list them - read by the definition's
+    /// check, the help and the engine alike.
+    /// </summary>
+    public static readonly IReadOnlyList<string> FilterFromWords = [FilterFromNamed, FilterFromChanges, FilterFromBoth, FilterFromItems];
+
+    /// <summary>Whether the step's units are a work item's own changes' (<see cref="FilterFromChanges"/> or <see cref="FilterFromBoth"/>): what the engine asks the graph for.</summary>
+    public bool FiltersByChanges => FilterFrom is FilterFromChanges or FilterFromBoth;
+
+    /// <summary>
     /// The key of the run's record of affected tests (<c>affected-tests.json</c>) a test step keeps its filter's units
     /// under, a template: written whole before the step's legs run, its entry replaced; removed where the step is
-    /// skipped by its <c>when</c>, and where it runs for a work item a plan update takes back.
+    /// skipped by its <c>when</c>, and where it runs for a work item a plan update takes back. A step whose units are its
+    /// item's changes' keeps them under its item, merged and never shrunk, the key filled for a reader.
     /// </summary>
     public string? Affected { get; init; } = null;
 
     /// <summary>
     /// Why a test step whose filter reads no unit runs no test, a template: the step ends skipped, its record saying
-    /// this.
+    /// this - for a step whose units are its item's changes', after the engine's own sentence of what they reached.
     /// </summary>
     public string? NoTests { get; init; } = null;
 

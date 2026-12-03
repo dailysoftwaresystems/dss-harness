@@ -54,11 +54,19 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
         ["orient", "graphify-codebase", "validate-plan", "create-agent", "reason", "build", "test", "run", "check-mutations", WorkflowStepTypes.ShardForm, "anchor-balance", "anchor-citations", "class-closure", "route-findings", "ci-read", "ci-wait", "fold", "delete-agent", "refresh", "rebase", "commit", "push", "pull-request"];
 
     /// <summary>
-    /// The step types whose view of the run's codebase graph is synced where they start, before their runner is asked: a
-    /// reason step, served the graph as it works, and a class-closure check, which reads what the agent's worktree still
-    /// declares from its view after the work its builder did since that view was last synced.
+    /// Whether <paramref name="step"/>'s view of the run's codebase graph is synced where it starts, before its runner is
+    /// asked: a reason step's, served the graph as it works; a class-closure check's, which reads what the agent's worktree
+    /// still declares from its view after the work its builder did since that view was last synced; and a test step's whose
+    /// units are its work item's changes' (<c>filterFrom: changes</c> or <c>both</c>), which asks what they affect of the
+    /// view of the tree its tests run in.
     /// </summary>
-    public static IReadOnlyList<string> ReadsViewAtStart { get; } = ["reason", "class-closure"];
+    /// <param name="step">The step, its templates filled.</param>
+    public static bool ReadsViewAtStart(WorkflowStep step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+
+        return step.Type is "reason" or "class-closure" || step is { Type: "test", FiltersByChanges: true };
+    }
 
     private readonly IReadOnlyDictionary<string, IFlowStepTypeRunner> _byType;
     private readonly FlowGraphSyncs _graph;
@@ -95,7 +103,7 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
 
         // A person may have changed the main tree by hand, and an agent its own since its last step: a step that reads the
         // graph's view is served it as it stands where it starts.
-        if (run.Step.Type is { } reading && ReadsViewAtStart.Contains(reading, StringComparer.Ordinal))
+        if (ReadsViewAtStart(run.Step))
         {
             await _graph.AtStartAsync(run, cancellationToken).ConfigureAwait(false);
         }
@@ -144,7 +152,7 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
             {
                 var run = check.Run with { Read = check.ReadOf(output) };
 
-                if (ReadsViewAtStart.Contains(run.Step.Type, StringComparer.Ordinal))
+                if (ReadsViewAtStart(run.Step))
                 {
                     await _graph.AtStartAsync(run, cancellationToken).ConfigureAwait(false);
                 }

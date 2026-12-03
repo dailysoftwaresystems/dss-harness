@@ -2979,9 +2979,16 @@ the run's own names, which `WorkflowExpressions` holds), every operator held to 
 and a test that yields a boolean, `union(...)` lists, a null among them read as none, `??` and `empty(...)` anything) and
 every key to what it reads (a `when`, a test step's `filterWhen`, an `until` and a `blocking` a boolean, a `forEach`, a
 test step's `filter` and a key that takes a list a list) - a value refused only where none its reading allows could be
-what is taken, so that one that may be null is the run's to read. A test step's `filterWhen`, `affected` and `noTests`
-are refused where it gives no filter, for each says what becomes of the filter's units. Where the step starts, the
-engine reads its units (`FlowCoordinator.UnitsAtStart`): the filter, each unit once, where its `filterWhen` reads true
+what is taken, so that one that may be null is the run's to read. A test step's units come from where its `filterFrom`
+says (`WorkflowStep.FilterFromWords`, a word or a template that fills to one): `named`, the default, its filter;
+`changes`, what its work item's own changes affect; `both`, those and its filter's units, named for the item; `items`,
+what the run's work items kept, leg by leg. Its `filterWhen`, `affected` and `noTests` are refused where it gives no
+filter and chooses by none of the last three, for each says what becomes of its units. `changes` and `both` are refused
+unless the step works `in` an agent some step of the flow writes the tree of (`FlowClaims.Of`, over the configured
+runners' facts, `ConfiguredRunnerFacts`) and the flow graphs the codebase, and `changes` with a filter; `items` with a
+filter or an `affected`; and a filter that reads `run.affectedTests` in a flow that holds a step that may choose by
+changes, for names alone cannot say a leg run whole. Where the step starts, the engine reads its units
+(`FlowCoordinator.UnitsAtStart`): its filterFrom, filled; the filter, each unit once, where its `filterWhen` reads true
 or it gives none; a blank unit, or a value that is no list of names, fails the step 12; where it keeps them
 (`affected`), the entry under the key it fills is written to the run's `affected-tests.json` (`FlowAffectedTestsFile`,
 through `IFlowRecords.AffectedTests`) before its runner is asked - replaced by a later step under that key, removed
@@ -2989,8 +2996,38 @@ for a work item a plan update takes back and for a step its `when` skips, wherev
 (`FlowCoordinator.SkippedByItsWhen`: as the step is drawn, as a retry or the session that goes on after a failure
 that ended the run admits it again (`FlowCoordinator.AdmitByItsWhen`), and as a work-item place its add
 step's `when` skips is drawn) - and `run.affectedTests` reads every
-entry's units, each once (`FlowAffectedTestsFile.UnitsOf`), restored at a resume from the record alone; and a filter
-that reads no unit ends the step skipped with its `noTests`, its runner never asked. The runner gives the units to
+entry's names, each once (`FlowAffectedTestsFile.UnitsOf`), restored at a resume from the record alone; and a filter
+that reads no unit ends the step skipped with its `noTests`, its runner never asked (`FlowStepResult.NoTestsReason`,
+the one wording of every such skip). A step whose units are its work item's changes' keeps the item's entry before
+anything of it runs, owed on every leg (`FlowAffectedTests.Legs` empty), so one that ends before it answers - refused,
+past its time limit, thrown - or that runs every test as its filterWhen says leaves each leg of the run's gate whole for
+the item; it is handed the units named for the item (`FlowStepRun.Named`: its filter's under `both`, then those a check
+named), and its runner (`TestStepRunner`) asks what the item's changes affect of the view of its tree, synced where it
+starts (`FlowStepRunners.ReadsViewAtStart`, `ItemAffected`), keeps the ask in its directory (`affected-ask.json`), ends
+skipped, no leg asked, where it selects nothing (`AffectedAsk.SelectsNothing`, `FlowStepResult.Skipped`), and
+otherwise answers what each leg chose as its line kept it (`FlowStepResult.Affected`) however the legs ended; a step of
+no work item has nothing to ask of, runs every test and says why (`TestStepRunner.NotAsked`). The engine joins each
+answer into the item's entry, never smaller - a unit once chosen stays, a leg once run whole stays whole, and an entry
+owed on no leg yet is settled by an answer that owes none (`FlowCoordinator.KeepChosen`, `FlowAffectedTests.With`) -
+in a record of schema 2, which reads release 0.7.2's schema 1, names alone, as it is. A step of `items` reads the
+record together (`FlowAffectedTestsFile.Together`) and is skipped where no leg could run anything; each leg is given its
+own units (`FlowAffectedTogether.Of`), runs whole where an item ran it whole or holds no choice for it - its step's leg
+ended before it chose, ran every test, or was never one of its legs - its line saying which items and why, and ends
+`skipped-not-selected`, nothing of it started, where nothing was kept for it (`LegRunRequest.Together`, a host given
+its own units as its filter). Past the first iteration of the nearest loop a read is made in, as `iteration` reads it,
+`run.laterFilterFrom` is `both`, and it is absent elsewhere (`WorkflowExpressions.LaterFilterFrom`), so a later round's
+work, given by a check of the round before, reads `run.laterFilterFrom ?? input.affectedFrom`: a missing member of `run`
+reads as missing, which `??` takes. A review's finding names, in its `tests`, the tests the item should run
+(`FindingRoutes.TestsMember`, held at the reviewer's answer to units that are text); the route keeps every one, whatever
+the finding is routed to (`FindingRoutes.TestsOf`, `FlowStepResult.Named`), under the item it works in - joined to the
+item's entry with all else of it as it was (`FlowCoordinator.KeepNamed`, `FlowAffectedTests.Naming`) - so the item's next
+test step that chooses by its changes runs them and the gate gives them every leg. What the record holds is text a
+template reads (`FlowAffectedTests.Told`, the one owner of how an entry reads): `{run.affected}` every entry, for the
+self-audit, and `{run.itemAffected}` the work item's the template is filled in, for its review, whatever its test steps
+ran or skipped. The shipped flow's verify steps take their `filterFrom` from the input `affectedFrom` - `changes` its
+default, the approved plan's items as it says, a later round's items, a remedy's and a way to split tests' `both`, for
+no baseline ran their tests - and its gate says `filterFrom: items`; each prompt that names an item's tests or judges
+them reads how they are chosen as one text, `affected.md` (`{text.affected}`). The runner gives the units to
 `TestService` as a list (`TestRequest.Filters`), and `TestInvocationResolver.CommandFor` joins them into one value
 after `filterArg` by the join `FilterUnits.JoinOf` says and gives each its own `filterArg` where nothing joins them.
 `FilterUnits` owns what the runners `init` seeds make of several units: none of ctest, `dotnet test` and `dart test`
@@ -5085,7 +5122,12 @@ faster run must shorten), the failed attempts (each with its cause, the exceptio
 its digest's first error and the question its ending raised - each the attempt's own, read from its measure entry,
 never the last attempt's), the questions people answered with their waits and recommendations, the convergence
 (classes closed, each item's counts, classes reopened, hotspots, the issues carried to a later round, fixed there or
-left, what loops left) and the signals a reader starts from - the slowest and most
+left, what loops left), the affected tests (each entry of the run's record of affected tests as it reads,
+`FlowAffectedTests.Told`, each of its legs' choice counted by what chose each unit, the units named for an item that
+no leg's runner listed - named, and run nowhere - and what the graph missed, `FlowAffectedTests.Missed`: each unit a
+check named that no leg chose for the changes or a doubt, said only where every leg of the entry chose; and the run's
+totals of each - a record that does not read is a note, `OrchestrationStore.ReadAffectedTestsOrWhy`) and the signals a
+reader starts from - the slowest and most
 expensive steps, the most retried, every fallback, the longest wait for a person, queue waits past a share of a step's
 own time, a cache share under its bound on an attempt whose input reaches past it, a step that read past the depth of
 one graph answer (`graphPageDepth`, which says a query was too wide), output a digest held that no
@@ -7307,9 +7349,14 @@ them by, Python's its package data, Composer's what it loads and packs, and a `t
 solution (`CodeSubKinds.Solution`) is a project that only names others. The third, MSBuild's alone, are the programs a
 project builds to run them rather than to call their code (`FileExtract.Runs`, `MsbuildRuns`): each project a
 `ProjectReference` takes no assembly of (`ReferenceOutputAssembly` false), and each an `MSBuild` task builds for the path
-of what it builds (its `GetTargetPath` or `Build` target), with the key the assembly's metadata gives that path under
+of what it builds (its `GetTargetPath` or `Build` target, or - where it names no target - the targets that project
+builds by default, `ExtractRun.ByDefault`), with the key the assembly's metadata gives that path under
 (`ExtractRun.Key`) - an `AssemblyMetadata` item, or an `AssemblyAttribute` of `AssemblyMetadataAttribute`, whose value
-names the item list or the property the task's output is put in. Each key the metadata gives by a name the file writes
+names the item list or the property the task's output is put in. What a project builds by default is read as MSBuild
+takes it, from its own file: its `DefaultTargets`; an SDK's, whose targets build, where it names none; its first target
+where it imports nothing; and not to be told where that is a value MSBuild computes or an import's. The extract keeps
+it only where it gives no path of what the project builds (`FileExtract.DefaultTargets`, null where it does, by the one
+rule of a task's targets, `MsbuildRuns.BuildsItsPath`), so the walk that reads it asks no rule of MSBuild's. Each key the metadata gives by a name the file writes
 is a key of the project's in no scope, so the keys' join links it to the strings that name it, as code reading the
 metadata names it. A project, a key or a value written through a property, an item list or an item's metadata is not
 seen, and a program found by a path its code makes, an environment variable or its own assembly's place gives no key
@@ -7966,7 +8013,8 @@ where nothing changed; a process begun again links its first sync whole, from th
 
 The engine syncs on its own, through `FlowGraphSyncs`, only where the run has a graph and under the claim its step already
 holds: `FlowStepRunners` syncs the view of a step that reads it where it starts (`FlowStepRunners.ReadsViewAtStart`: a
-reason step, and a `class-closure` check, which reads what the worktree still declares) - its agent's, the one the step it
+reason step, a `class-closure` check, which reads what the worktree still declares, and a `test` step whose units are its
+work item's changes', which asks what they affect) - its agent's, the one the step it
 goes on with works in (`FlowCoordinator.WorkingOf`, which its claims are read through too), and a reader's own tree's once
 its runner readied the tree or found it as the attempt an answer goes on with left it, never at its start, and again
 where such a check judges a reason step's answer at the answer (`FlowStepRunners.CorrectionsOf`), for it reads the tree
@@ -8368,8 +8416,11 @@ told, which no view can see (`untold`), is given with the changes (`CodebaseAffe
 changes in its file - by every one where it names no file - and walked as each doubt is: it adds the tests of the
 projects the caller says it is of, and leaves every test in doubt where it says none, or none whose tests the graph
 sees, whether or not it names a file; with no change, the doubts given are all there is. And where a program begins
-that a project builds to run it, which gives no key a path to it is found by that linked code names, that project's
-tests are in doubt (`program`): which of them run the program as a process is not known. The selection says the same
+that a project builds to run it, that project's tests are in doubt (`program`) - which of them run the program as a
+process is not known - once where it gives no key a path to it is found by, once for each key it gives that no linked
+code names (each key is a way to the program of its own), and once for each task of it that names no target where what
+the program's project builds by default cannot be told to build it. A project, and every project built on it, that
+holds no test the graph sees has nothing to run the program with, and its doubt is passed over. The selection says the same
 kind where a leg's runner runs programs whole and nothing says which unit runs the one reached.
 
 Each place is gone through once, and what the walk asks of a view besides its edges (`CodebaseAffectedIndex`) is made
@@ -13027,12 +13078,25 @@ listing is ever chosen. Units of one name are one choice, holding each one's tes
 unit by its name, and the runner is given the name, which runs every unit of it - so a choice never names a unit twice,
 which `AffectedLeg.Problem` refuses; Jasmine's specs of one full name are one unit as listed. A test no unit holds is
 another leg's only where the graph names its frameworks and none of them is one the runner runs; otherwise the leg runs
-whole (`match`). So does a leg under a doubt no project bounds, one whose
+whole (`match`). The other way round, a unit of the listing that no test the graph knows is held by - the ask carries
+every other test the graph knows (`AffectedAnswer.Known`, from `CodebaseAffected.Known`: one walk from the tree's root,
+linear in its tests), each asked of the leg's strategy as a reached one is, none of another framework's - is one whose
+tests the graph does not read (a language or framework it does not read, a test code makes as it runs): unless it runs
+already, it runs, under one `match` doubt of the leg that names each such unit (`AffectedDoubt.Units`), which bound it,
+and the leg's line counts them. So does a leg under a doubt no project bounds, one whose
 units run programs where the changes reach a program (`program`) - both known before anything of the leg is listed
-(`AffectedTests.WholeBy`) - one no single strategy serves (`runner`), and every leg of a run with no graph (`noGraph`).
+(`AffectedTests.WholeBy`) - one no single strategy serves (`runner`), one whose command has its runner collect by what
+the graph does not read - another configuration or root, a plugin, a naming rule of its own, as the strategy reports it
+read them (`ITestShardStrategy.CollectsBy`: pytest's `-c`, `--config-file`, `--rootdir`, `-p`, and `-o` of
+`python_files`, `python_classes` or `python_functions`), each named (`runner`, also known before listing) - and every
+leg of a run with no graph (`noGraph`).
 An answer reaches nothing only where it reaches no test and no program, adds none and holds no doubt no project bounds
 (`AffectedAnswer.ReachesNothing`), and a step's ask selects nothing only where its answer reaches nothing and no unit
-is named for its item, which always runs (`AffectedAsk.SelectsNothing`, the one rule a step is skipped by). A whole leg
+is named for its item, which always runs (`AffectedAsk.SelectsNothing`, the one rule a work item's test step that asks is
+skipped by, read before any of its legs runs: `TestStepRunner.NothingToRun`). Such a step is skipped without building
+or listing any leg - if the ask finds none, none run, and the existing check judges that - so a unit no test the graph
+knows is held by is not chosen there: it is caught wherever a leg is listed anyway, by an item step that runs, which
+chooses it under its doubt, by the gate, which runs what such steps kept or the leg whole, and by CI. A whole leg
 says what made it so and is given no choice. Nothing is capped.
 
 **How a leg runs its choice.** A test run given an item's ask (`TestRequest.Affected`; for a leg on a host, the hidden
@@ -13041,8 +13105,12 @@ own build before any runs (`ShardedTests.ListAsync`, which says where in the tre
 them: with what its excludes, a host's own (`remoteExcludes`) and its labels leave out left out, so what the choice is
 matched against, judged by and given is what runs (`TestService.Command`, its one owner) - a test the changes reach that
 only the leg's settings leave out is held by no unit, and the leg runs whole (`match`), its why saying its settings
-may leave it out. The units named for the item are listed once more, together, given as the step's filter is: what its
-runner lists for them joins the choice. That listing is made on the leg's own build, never before it: where the runner
+may leave it out. The units named for the item are listed once more, together, given as the step's filter is - or, for a
+runner whose own filter is read here, read of its program's whole listing (below): what its runner lists for them joins
+the choice, and a unit it lists for them that the leg's own listing does not hold - one its command runs only where it is
+named, a test case disabled by default that naming enables - is chosen as listed for the names and dealt after the leg's
+own (`AffectedTests.Dealt`, the one owner of what is dealt), so it runs; on a leg run whole, whose command never runs it,
+the line says it ran nowhere there (`AffectedLeg.Untold`), never a pass that stands for it. That listing is made on the leg's own build, never before it: where the runner
 cannot be given the names as its filter - it takes none, its arguments give the option already, or a name would change
 what the joined filter means to it - the leg is refused nothing; it runs whole (`runner`), each name not known with that
 why, so each named unit runs. Where it
@@ -13053,15 +13121,17 @@ the strategy does not read it, the leg says it is not known, with why (`Affected
 GoogleTest, doctest, Catch2 and Boost.Test read each name as they read a ctest entry's own filter (`NamedByFilter`, through
 `IReadsItsFilter.Chooser`: the command with every name taken off and that one given alone, where what the filter option
 gives is the filter they read, `NamedByFilter.Unnamed`), GoogleTest's wildcards among it; a GoogleTest name that holds `:`
-or `-`, which part the names given together otherwise than it alone, is not read. For a runner whose filter is read here
-so, what the names choose together and each alone is read of its program's whole listing, listed once with no name
-(`ShardedTests.ProgramAsync`, `IReadsItsFilter.ProgramAsync`, `NamedByFilter.Together`) - Boost.Test's tree, which no
-listing of a filter holds, for its listing lists every test whatever the filter - and no listing of the names is made.
-Catch2 takes one file of specs and refuses a second (`Catch2Shards.SpecsOf`), so what names given together after its
-`--input-file` choose is not read so: they are listed, and list nothing it runs. Every other strategy says why not, a
-regular expression or a filter expression of its runner's own among them. A
-leg its ask alone leaves whole lists only the units named, and, where shards were asked, every unit its command runs, to
-deal them. The units chosen and those named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one
+or `-`, which part the names given together otherwise than it alone, is not read. For every runner whose own filter is
+read here so (`IReadsItsFilter`: GoogleTest's, doctest's, Catch2's, Boost.Test's and xUnit v3's own runner's), what the
+names choose together - and, for the first four, each alone - is read of its program's whole listing, listed once with
+no name (`ShardedTests.ProgramAsync`, `IReadsItsFilter.ProgramAsync`, `NamedByFilter.Together`) - Boost.Test's tree,
+which no listing of a filter holds, for its listing lists every test whatever the filter - and no listing of the names
+is made. Catch2 takes one file of specs and refuses a second (`Catch2Shards.SpecsOf`), so what names given together
+after its `--input-file` choose is not read so: they are listed, and list nothing it runs. Every other strategy, xUnit
+v3's for each name among them, says why not, a regular expression or a filter expression of its runner's own among
+them. A leg its ask alone leaves whole lists the units named and, where any is named, itself once, to tell which of
+them its whole run runs; where shards were asked, every unit its command runs, to deal them. The units chosen and those
+named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one
 process, or as many as its runner needs, or to the step's shards, whose listing's fingerprint is of every unit listed; a
 shard that reports a test of a unit listed and not chosen names it so (`UndealtTest.Unchosen`). A leg its changes leave
 whole runs its command as written, or dealt to the shards asked for; one no single strategy serves, or whose runner

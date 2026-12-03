@@ -2164,6 +2164,163 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// A test step's filterFrom is one of its words: changes and both run in the tree of an agent a step of the flow writes,
+    /// and changes gives no filter; items gives no filter and no affected; a filter that reads run.affectedTests, names
+    /// alone, is refused beside a step that may choose by its item's changes; and a step that chooses by changes says
+    /// filterWhen, affected and noTests though it gives no filter.
+    /// </summary>
+    [Fact]
+    public void ATestStepsFilterFrom_IsOneOfItsWords_AndHeldToWhatEachNeeds()
+    {
+        Assert.Equal(
+            [
+                "step 'odd': filterFrom must be named, changes, both or items, found 'some'",
+                "step 'loose' says filterFrom: changes and gives no in: a step's own changes are a work item's, made in an agent's worktree",
+                "step 'unwritten' says filterFrom: both and its in names 'reader', whose agent no step of the flow writes: a step's own changes are a work item's, made in an agent's worktree",
+                "step 'filtered' says filterFrom: changes and gives a filter: changes runs what the item's changes affect and never its filter; say filterFrom: both to run the two together",
+                "step 'gate' says filterFrom: items and gives filter: items runs what the run's work items kept in its record of affected tests, leg by leg, and keeps nothing of its own",
+                "step 'gate' says filterFrom: items and gives affected: items runs what the run's work items kept in its record of affected tests, leg by leg, and keeps nothing of its own",
+                "step 'names' reads run.affectedTests in its filter, which names units alone, and step 'loose' may choose by its work item's changes, whose legs may run whole: such a leg would run fewer here; say filterFrom: items, which runs it whole",
+            ],
+            Problems("""
+                name: default
+                steps:
+                  - name: graph
+                    type: graphify-codebase
+                  - name: maker
+                    type: create-agent
+                    agent: implementer
+                  - name: reader
+                    type: create-agent
+                    agent: reviewer
+                  - name: implement
+                    type: reason
+                    agent: implementer
+                    prompt: prompts/implement.md
+                    outputs: schemas/implement.json
+                    access: write
+                    in: maker
+                    dependsOn: [maker, graph]
+                  - name: odd
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: some
+                  - name: loose
+                    type: test
+                    dependsOn: [implement]
+                    filterFrom: changes
+                  - name: unwritten
+                    type: test
+                    in: reader
+                    dependsOn: [reader]
+                    filterFrom: both
+                    filter: [Plan.1]
+                  - name: filtered
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: changes
+                    filter: [Plan.1]
+                  - name: gate
+                    type: test
+                    dependsOn: [implement]
+                    filterFrom: items
+                    filter: [Plan.1]
+                    affected: 'kept'
+                  - name: names
+                    type: test
+                    dependsOn: [implement]
+                    filter: 'run.affectedTests'
+                  - name: chosen
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: both
+                    filter: [Plan.1]
+                    filterWhen: 'true'
+                    affected: 'mine'
+                    noTests: 'none'
+                  - name: fine
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: changes
+                    filterWhen: 'true'
+                    affected: 'mine'
+                    noTests: 'its changes reach no test'
+                """));
+    }
+
+    /// <summary>
+    /// A test step that may choose by its work item's changes needs the run's codebase graph, which a workflow that graphs
+    /// none never has; one whose filterFrom is a template may fill to changes, and a filter that reads run.affectedTests
+    /// beside it is refused as beside a written one; and run.laterFilterFrom is one of the run's values, read where a later
+    /// round's work is given its filterFrom.
+    /// </summary>
+    [Fact]
+    public void ATestStepThatMayChooseByChanges_NeedsTheRunsGraph_AndATemplatedOneIsHeldAsAWrittenOne()
+    {
+        Assert.Equal(
+            ["step 'verify' says filterFrom: changes and the workflow graphs no codebase: what a work item's changes affect is found from the run's codebase graph; add a graphify-codebase step, as the shipped workflow has it"],
+            Problems("""
+                name: default
+                steps:
+                  - name: maker
+                    type: create-agent
+                    agent: implementer
+                  - name: implement
+                    type: reason
+                    agent: implementer
+                    prompt: prompts/implement.md
+                    outputs: schemas/implement.json
+                    access: write
+                    in: maker
+                    dependsOn: [maker]
+                  - name: verify
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: changes
+                """));
+
+        Assert.Equal(
+            ["step 'names' reads run.affectedTests in its filter, which names units alone, and step 'templated' may choose by its work item's changes, whose legs may run whole: such a leg would run fewer here; say filterFrom: items, which runs it whole"],
+            Problems("""
+                name: default
+                inputs:
+                  - name: from
+                steps:
+                  - name: graph
+                    type: graphify-codebase
+                  - name: maker
+                    type: create-agent
+                    agent: implementer
+                  - name: implement
+                    type: reason
+                    agent: implementer
+                    prompt: prompts/implement.md
+                    outputs: schemas/implement.json
+                    access: write
+                    in: maker
+                    dependsOn: [maker, graph]
+                  - name: templated
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: '{input.from}'
+                  - name: later
+                    type: orient
+                    dependsOn: [templated]
+                    when: "run.laterFilterFrom ?? input.from == 'both'"
+                  - name: names
+                    type: test
+                    dependsOn: [later]
+                    filter: 'run.affectedTests'
+                """));
+    }
+
+    /// <summary>
     /// A test step's shards are held to the counts its command takes; and isolatedShards is refused whatever it says, for
     /// nothing reads it yet - beside no shards, saying it goes only with them.
     /// </summary>
@@ -4928,7 +5085,7 @@ public sealed class WorkflowValidatorTests
                 "'d.when' reads 'make.ready', and step 'make', a create-agent step, has no output to read",
                 "'e.when' reads 'check.code.x', and the engine's fact 'code' of step 'check' says 'check.code' is a whole number, which has no property 'x'",
                 "'f.when' reads 'input.request.x', and input 'request' says 'input.request' is a text, which has no property 'x'",
-                "'g.when' reads 'run.statuz', and the run has no 'statuz': an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.nextRound, and a template run.ran, run.notRun, run.red, run.leftover, run.assumptions, run.preExisting, run.closure, run.claims, run.hotspots, run.reopened, run.counts too",
+                "'g.when' reads 'run.statuz', and the run has no 'statuz': an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.nextRound, and a template run.ran, run.notRun, run.red, run.leftover, run.assumptions, run.preExisting, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.affected, run.itemAffected too",
                 "'h.when' reads 'run.ran', which is text for a template, not a value for an expression: the engine writes it from its step records for a person to read",
                 "'items.inner.when' reads 'item.path', and the work item of group 'items' says 'item' is a text, which has no property 'path'",
                 "'i.when' reads 'checks.found', and group 'checks' holds no step 'found' and gathers none of that name",

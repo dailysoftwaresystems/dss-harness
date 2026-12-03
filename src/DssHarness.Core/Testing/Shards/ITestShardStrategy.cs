@@ -176,6 +176,16 @@ public interface ITestShardStrategy
     bool RunsPrograms { get; }
 
     /// <summary>
+    /// The options of <paramref name="tests"/>' command its runner reads that change what it collects as a test in a way the
+    /// codebase graph does not read - another configuration or root than the graph reads above each file, a plugin, a naming
+    /// rule given on the command line - each as the command gives it; none where it gives none. It only reports what it read:
+    /// the selection makes such a leg's choice a doubt, and the leg runs whole, naming them (<see cref="AffectedTests.WholeBy"/>).
+    /// None, unless a strategy says otherwise.
+    /// </summary>
+    /// <param name="tests">The leg's tests.</param>
+    IReadOnlyList<string> CollectsBy(SplitTests tests) => [];
+
+    /// <summary>
     /// What <paramref name="name"/>, a unit named for a work item given alone after the invocation's filter option, chooses of
     /// <paramref name="listing"/> - what the runner listed of every such name given together - read here as the runner reads
     /// its filter; or why that is not read here (<see cref="NamedChoice.Unread"/>). Every strategy says it: a name it reads

@@ -931,21 +931,28 @@ public sealed class TestService(
             unnamed = refused.Message;
         }
 
-        var whole = AffectedTests.WholeBy(ask, strategy) is not null || unnamed is not null;
+        // What the leg's command has its runner collect by that the graph does not read, as the strategy read it.
+        var collectsBy = strategy.CollectsBy(tests);
+        var whole = AffectedTests.WholeBy(ask, strategy, collectsBy) is not null || unnamed is not null;
 
         try
         {
             // Every listing below the phase's directory, made empty first, so nothing an earlier run left is read as this one's.
             TestResults.MakeEmpty(_fileSystem, leg.Results);
 
-            // A leg the ask leaves whole is listed only to be dealt to the shards asked for, as a leg given no ask is.
+            // A leg the ask leaves whole is listed only to be dealt to the shards asked for, as a leg given no ask is, and where
+            // units are named for the item, to tell which of them its command runs only where it is named - which its whole run
+            // does not run, and its line says so (AffectedTests.Units): one listing, and at most one more for the names.
             var listing = !whole ? await sharding.ListAsync(leg, tests, "to choose those its work item's changes reach", cancellationToken).ConfigureAwait(false)
                 : request.Split is not null ? await sharding.ListAsync(leg, tests, "to deal them to its shards", cancellationToken).ConfigureAwait(false)
+                : namedAs is not null ? await sharding.ListAsync(leg, tests, "to tell which units named for its work item its whole run runs", cancellationToken).ConfigureAwait(false)
                 : null;
             // The units named for the item: where the runner's own filter is read here and the names are given as it, what they
-            // choose together and each alone is read of its program's whole listing, listed once with no name
-            // (ShardedTests.ProgramAsync) - Boost.Test's tree, which no listing of a filter holds; otherwise they are listed
-            // as the runner lists them, given together, and each is read of that.
+            // choose together - and each alone, where the strategy reads a name (ITestShardStrategy.Named) - is read of its
+            // program's whole listing, listed once with no name (ShardedTests.ProgramAsync) - every strategy that reads its
+            // runner's filter: GoogleTest's, doctest's, Catch2's, Boost.Test's and xUnit v3's own runner's - for Boost.Test's
+            // tree no listing of a filter holds; otherwise they are listed as the runner lists them, given together, and each is
+            // read of that.
             var (nameless, _) = namedAs is not null && strategy is IReadsItsFilter own ? NamedByFilter.Unnamed(own, namedAs) : (null, null);
             var program = nameless is null ? null : await sharding.ProgramAsync(leg, nameless, "for the units named for its work item", cancellationToken).ConfigureAwait(false);
             var together = program is null ? null : NamedByFilter.Together((IReadsItsFilter)strategy, namedAs!, program);
@@ -954,7 +961,7 @@ public sealed class TestService(
                 : await sharding.ListAsync(leg, namedAs, "for the units named for its work item", cancellationToken).ConfigureAwait(false);
             var readOf = together is not null ? program : listed;
             var narrowed = request.Excludes.Count > 0 || request.Labels.Count > 0 || (request.InCopy && tests.Invocation.RemoteExcludes is { Count: > 0 });
-            var affected = AffectedTests.Units(request.Leg, ask, strategy, listing, listed, listed is null ? null : name => strategy.Named(namedAs!, readOf!, name), unnamed, narrowed);
+            var affected = AffectedTests.Units(request.Leg, ask, strategy, listing, listed, listed is null ? null : name => strategy.Named(namedAs!, readOf!, name), unnamed, narrowed, collectsBy);
 
             if (affected.Whole)
             {
@@ -962,8 +969,7 @@ public sealed class TestService(
                 return (affected, request.Split is null ? null : leg with { Listed = listing }, null, null);
             }
 
-            var names = affected.Names.ToHashSet(StringComparer.Ordinal);
-            IReadOnlyList<TestUnit> units = [.. listing!.Units.Where(unit => names.Contains(unit.Name))];
+            var units = AffectedTests.Dealt(affected, listing!, listed);
             var running = leg with { Listed = listing, Chosen = units };
 
             return units.Count == 0

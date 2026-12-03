@@ -7,6 +7,8 @@ using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
+using ChangeAsked = DssHarness.Core.Testing.Affected.AffectedChange;
 
 namespace DssHarness.Tests;
 
@@ -510,6 +512,79 @@ public sealed class FlowRunReportTests
         Assert.Equal(IdsOf(report["signals"]!).Length, IdsOf(report["signals"]!).Distinct(StringComparer.Ordinal).Count());
     }
 
+    /// <summary>
+    /// The run's record of affected tests is a section of its own, alike in every form: each entry as it reads, each of
+    /// its legs' choice counted by what chose each unit, each unit a check named that no leg chose for the changes or a
+    /// doubt - what the graph missed, said only where every leg chose - the units named and run nowhere, and the run's
+    /// totals of each. A run that keeps no record says nothing of it, and one whose record does not read says so in its
+    /// notes, never refusing the whole report.
+    /// </summary>
+    [Fact]
+    public void TheAffectedTests_AreToldEntryByEntry_WithWhatTheGraphMissed_AndTheRunsTotals()
+    {
+        var chose = new AffectedLeg(
+            "wsl",
+            3,
+            [
+                new AffectedUnit("A.1", AffectedSources.Changes, ["t:A"], [new ChangeAsked("src/a.cs")], []),
+                new AffectedUnit("B.1", AffectedSources.Doubt, [], [], []),
+                new AffectedUnit("Check.1", AffectedSources.Named, [], [], []),
+            ],
+            [new AffectedDoubt(AffectedDoubtKinds.Match, string.Empty, "the runner listed a unit that no test the codebase graph knows is held by") { Units = ["B.1"] }],
+            false,
+            []);
+        var whole = new AffectedLeg("native", 0, [], [], true, []) { WholeBecause = "noGraph: the run graphs no codebase" };
+        var untested = new AffectedUntested(new ChangeAsked("docs/a.md"), [new AffectedStep("md:docs/a.md", "a.md", "was changed")]);
+        var a = new FlowAffectedTests("items[0]", [], "items[0].verify", Began)
+        {
+            Item = "items[0]",
+            Name = "a",
+            Named = [new AffectedNamed("Check.1", AffectedNamers.Check), new AffectedNamed("Gone", AffectedNamers.Check), new AffectedNamed("Plan.1", AffectedNamers.Plan)],
+            Legs = [chose],
+            Untested = [untested],
+            Nowhere = ["Gone"],
+        };
+        var b = new FlowAffectedTests("items[1]", [], "items[1].verify", Began) { Item = "items[1]", Name = "b", Named = [new AffectedNamed("Other.1", AffectedNamers.Check)], Legs = [chose with { Units = [] }, whole] };
+        var step = new FlowAffectedTests("verify", ["Plan.1"], "verify", Began);
+        var source = Source() with { Affected = new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", Began, [a, b, step]) };
+
+        var report = FlowRunReport.Of(source);
+        var affected = report["affectedTests"]!;
+
+        Assert.Equal(["items[0]", "items[1]", "verify"], affected["entries"]!.AsArray().Select(entry => entry!["id"]!.GetValue<string>()));
+        Assert.Equal([a.Told(), b.Told(), step.Told()], affected["entries"]!.AsArray().Select(entry => entry!["said"]!.GetValue<string>()));
+        Assert.Equal(
+            """[{"id":"wsl","listed":3,"changes":1,"doubt":1,"named":1,"whole":null}]""",
+            affected["entries"]![0]!["legs"]!.ToJsonString());
+        Assert.Equal(["Check.1", "Gone"], affected["entries"]![0]!["missed"]!.AsArray().Select(unit => unit!.GetValue<string>()));
+        Assert.Empty(affected["entries"]![1]!["missed"]!.AsArray());
+        Assert.Equal(
+            """{"entries":3,"changes":1,"doubt":1,"named":1,"wholeLegs":1,"untested":1,"nowhere":1,"missed":2}""",
+            affected["totals"]!.ToJsonString());
+
+        string[] lines =
+        [
+            a.Told(),
+            "the graph missed 'Check.1' of 'items[0]': a check named it, and no leg chose it for the changes or a doubt",
+            "the graph missed 'Gone' of 'items[0]': a check named it, and no leg chose it for the changes or a doubt",
+            b.Told(),
+            step.Told(),
+            "in all, 3 entr(ies): unit(s) chosen for the changes 1, for a doubt 1, named 1; leg(s) run whole 1; change(s) that reach no test 1; unit(s) named and run nowhere 1; unit(s) the graph missed 2",
+        ];
+
+        Assert.Contains($"affected tests:\n{string.Join("\n", lines.Select(line => $"  {line}"))}\n", FlowRunReport.Text(report), StringComparison.Ordinal);
+        Assert.Contains($"## Affected tests\n\n{string.Join("\n", lines.Select(line => $"- {line}"))}\n", FlowRunReport.Markdown(report), StringComparison.Ordinal);
+
+        Assert.Null(FlowRunReport.Of(Source())["affectedTests"]);
+        Assert.DoesNotContain("affected tests", FlowRunReport.Text(FlowRunReport.Of(Source())), StringComparison.Ordinal);
+
+        var unread = FlowRunReport.Of(source with { Affected = null, AffectedWhy = "its schema is 3, and this build reads 1 and 2" });
+
+        Assert.Contains(
+            $"'{source.Layout.AffectedTestsFile}' does not read: its schema is 3, and this build reads 1 and 2 - so the report says nothing of the tests the run's work items affected",
+            unread["notes"]!.AsArray().Select(note => note!.GetValue<string>()));
+    }
+
     /// <summary>A run still going is said so at the time of its last record, marked partial.</summary>
     [Fact]
     public void ARunStillGoing_IsSaidSoAtItsLastRecord_MarkedPartial()
@@ -596,6 +671,38 @@ public sealed class FlowRunReportTests
 
         Assert.Equal(HarnessExit.Refused, analysed.ExitCode);
         Assert.Contains($"'{layout.DefinitionFile}' does not read: it holds null, so run 'o1' holds no definition to analyse", analysed.StandardOutput + analysed.StandardError, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The verb reads the run's record of affected tests from disk into its report; a record that is there and does not read
+    /// is a note in the report, which answers 0 all the same, never a refusal of the whole read.
+    /// </summary>
+    [Fact]
+    public async Task TheRunsRecordOfAffectedTests_IsReadIntoItsReport_AndOneThatDoesNotReadIsANote()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var layout = OrchestratorLayout.Of(new HarnessLayout(kit.Main, kit.Main), "o1");
+        var entry = new FlowAffectedTests("verify", ["Plan.1"], "verify", Began);
+
+        kit.Harness.OrchestrationStore.WriteFlow(layout, Source().Flow with { Run = "o1" });
+        kit.Harness.OrchestrationStore.WriteAffectedTests(layout, new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "o1", Began, [entry]));
+
+        var read = await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [entry.Told()],
+            JsonNode.Parse(read.StandardOutput)!["report"]!["affectedTests"]!["entries"]!.AsArray().Select(each => each!["said"]!.GetValue<string>()));
+
+        File.WriteAllText(layout.AffectedTestsFile, "null");
+
+        var unread = JsonNode.Parse((await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken)).StandardOutput)!;
+
+        Assert.Equal(0, unread["exitCode"]!.GetValue<int>());
+        Assert.Null(unread["report"]!["affectedTests"]);
+        Assert.Contains(
+            $"'{layout.AffectedTestsFile}' does not read: it holds null - so the report says nothing of the tests the run's work items affected",
+            unread["report"]!["notes"]!.AsArray().Select(each => each!.GetValue<string>()));
     }
 
     /// <summary>

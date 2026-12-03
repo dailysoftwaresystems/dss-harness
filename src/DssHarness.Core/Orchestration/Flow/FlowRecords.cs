@@ -1020,54 +1020,334 @@ public sealed record PreExistingIssuesFile(
 }
 
 /// <summary>
-/// The run's record of affected tests, <c>affected-tests.json</c>: the test units each test step that keeps them
-/// (<c>affected</c>) ran, under the key it names - an item's, in the shipped flow - written whole and atomically before
-/// the step's legs run, so a pause, a stop or a crash after it loses none. Created empty with the run; an entry is
-/// replaced each time a step keeps its units under its key again, and removed where the step is skipped by its
-/// <c>when</c> or runs for a work item a plan update takes back. <c>run.affectedTests</c> reads every entry's units.
+/// The run's record of affected tests, <c>affected-tests.json</c>: the test units each test step that keeps them ran,
+/// written whole and atomically, so a pause, a stop or a crash after a write loses none. Created empty with the run. A step
+/// that keeps its filter's units (<c>affected</c>) keeps them under the key it names before its legs run - an entry
+/// replaced each time it keeps them again, removed where the step is skipped by its <c>when</c> or runs for a work item a
+/// plan update takes back - and they are names for every leg. A step whose units are its work item's changes'
+/// (<c>filterFrom: changes</c> or <c>both</c>) keeps under its item what each leg chose, merged and never shrunk: a leg run
+/// whole stays whole (<see cref="FlowAffectedTests.Legs"/>). <c>run.affectedTests</c> reads every name kept; a step that
+/// runs the run's work items together (<c>filterFrom: items</c>) reads them leg by leg (<see cref="Together"/>). A record
+/// of schema 1 - what release 0.7.2 wrote - holds names alone and is read as it is.
 /// </summary>
-/// <param name="Schema">The file's schema; 1.</param>
+/// <param name="Schema">The file's schema: <see cref="CurrentSchema"/>, or 1 as an earlier release wrote it.</param>
 /// <param name="Run">The run's name.</param>
 /// <param name="UpdatedAt">When this record was written.</param>
-/// <param name="Entries">Each key's units, in the order each key was first written.</param>
+/// <param name="Entries">Each entry, in the order each was first written.</param>
 public sealed record FlowAffectedTestsFile(
     int Schema,
     string Run,
     [property: JsonConverter(typeof(FlowTimeConverter))] DateTimeOffset UpdatedAt,
     IReadOnlyList<FlowAffectedTests> Entries)
 {
+    /// <summary>The schema this build writes; it reads 1 as well, which holds names alone.</summary>
+    public const int CurrentSchema = 2;
+
     /// <summary>What is wrong with this file; null when nothing is.</summary>
     public string? Problem()
-        => Schema != 1 ? $"its schema is {Schema.ToString(CultureInfo.InvariantCulture)}, and this build reads 1"
+        => Schema is not (1 or CurrentSchema) ? $"its schema is {Schema.ToString(CultureInfo.InvariantCulture)}, and this build reads 1 and {CurrentSchema.ToString(CultureInfo.InvariantCulture)}"
             : string.IsNullOrWhiteSpace(Run) ? "it names no run"
             : Entries.Select(entry => entry.Problem()).FirstOrDefault(problem => problem is not null) is { } problem ? problem
+            : Schema == 1 && Entries.FirstOrDefault(entry => entry.Item is not null || entry.Legs is not null || entry.Named.Count > 0 || entry.Untested.Count > 0 || entry.Nowhere.Count > 0) is { } later
+                ? $"its schema is 1, and its entry '{later.Key}' says what only a record of schema {CurrentSchema.ToString(CultureInfo.InvariantCulture)} says"
             : Entries.GroupBy(entry => entry.Key, StringComparer.Ordinal).FirstOrDefault(key => key.Count() > 1) is { } twice
                 ? $"it holds the key '{twice.Key}' twice, and a key holds one entry"
             : null;
 
-    /// <summary>Every unit of every one of <paramref name="entries"/>, in their order, each once: what <c>run.affectedTests</c> reads.</summary>
+    /// <summary>
+    /// Every unit any of <paramref name="entries"/> keeps - the names every leg is given, then each leg's choice - in their
+    /// order, each once: what <c>run.affectedTests</c> reads. Names alone: a leg an item ran whole is not in it, which a
+    /// step that runs the run's work items together reads leg by leg (<see cref="Together"/>).
+    /// </summary>
     /// <param name="entries">The entries of a record of affected tests, in their order.</param>
     public static IReadOnlyList<string> UnitsOf(IEnumerable<FlowAffectedTests> entries)
-        => [.. (entries ?? throw new ArgumentNullException(nameof(entries))).SelectMany(entry => entry.Units).Distinct(StringComparer.Ordinal)];
+        => [.. (entries ?? throw new ArgumentNullException(nameof(entries)))
+            .SelectMany(entry => entry.Everywhere.Concat((entry.Legs ?? []).SelectMany(leg => leg.Names)))
+            .Distinct(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// What a step that runs the run's work items together runs, leg by leg: the one owner of how the entries of the record
+    /// join. Every leg is given every entry's names for every leg (<see cref="FlowAffectedTests.Everywhere"/>) and each
+    /// entry's choice on it; a leg any entry ran whole runs whole, and so does one an entry that chose leg by leg holds no
+    /// choice for - its step's leg ended before it chose, or never ran - for what that entry needed there is not known: the
+    /// union of a whole leg with anything is the whole leg, more tests and never fewer. Each such leg says which entries
+    /// leave it whole, and why.
+    /// </summary>
+    /// <param name="entries">The entries of a record of affected tests, in their order.</param>
+    public static FlowAffectedTogether Together(IEnumerable<FlowAffectedTests> entries)
+        => new([.. entries ?? throw new ArgumentNullException(nameof(entries))]);
 }
 
-/// <summary>One key's test units in the run's record of affected tests.</summary>
-/// <param name="Key">The key the step that kept them names - in the shipped flow, the work item's name.</param>
-/// <param name="Units">The units the step ran, each once, in the order its filter read them; none where it ran none.</param>
-/// <param name="By">The instance that kept them.</param>
-/// <param name="At">When it kept them.</param>
+/// <summary>
+/// The run's record of affected tests read together, for a step that runs what its work items kept (<c>filterFrom:
+/// items</c>): asked of each leg it runs (<see cref="Of"/>). Made by <see cref="FlowAffectedTestsFile.Together"/>.
+/// </summary>
+/// <param name="Entries">The record's entries, in their order.</param>
+public sealed record FlowAffectedTogether(IReadOnlyList<FlowAffectedTests> Entries)
+{
+    /// <summary>
+    /// Whether no leg could run anything: no entry names a unit for every leg, and none chose leg by leg - so whatever legs
+    /// the step runs, each would run none, and the step is skipped as a filter that reads no unit is.
+    /// </summary>
+    public bool HoldsNothing => Entries.All(entry => entry.Everywhere.Count == 0 && entry.Legs is null);
+
+    /// <summary>
+    /// What <paramref name="leg"/> runs: every test of it, where an entry ran it whole or an entry that owes a choice leg by
+    /// leg holds none for it - its step's leg ended before it chose, ran every test as its filterWhen said, or was never one
+    /// of the step's legs - saying which and why, each entry once in the record's order; else every entry's names for every
+    /// leg and each one's units on it, each once in that order - none where nothing was kept for it.
+    /// </summary>
+    /// <param name="leg">The leg, as the configuration names it.</param>
+    public Testing.Affected.AffectedTogether Of(string leg)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(leg);
+
+        var whole = new List<string>();
+        var units = new List<string>();
+
+        foreach (var entry in Entries)
+        {
+            units.AddRange(entry.Everywhere);
+
+            if (entry.Legs is not { } legs)
+            {
+                continue;
+            }
+
+            if (legs.FirstOrDefault(chosen => string.Equals(chosen.Leg, leg, StringComparison.Ordinal)) is not { } chosen)
+            {
+                whole.Add($"{entry.Said} kept no choice of units on it, so what it needs there is not known");
+            }
+            else if (chosen.Whole)
+            {
+                whole.Add($"{entry.Said} ran it whole: {chosen.WholeBecause}");
+            }
+            else
+            {
+                units.AddRange(chosen.Names);
+            }
+        }
+
+        return whole.Count > 0
+            ? new([], string.Join("; ", whole))
+            : new([.. units.Distinct(StringComparer.Ordinal)], null);
+    }
+}
+
+/// <summary>
+/// One entry of the run's record of affected tests: a step's filter's units under the key it names, or a work item's
+/// choice leg by leg under the item. Read as release 0.7.2 wrote it - a key, units, who and when - with what a record of
+/// schema 2 adds left at its default.
+/// </summary>
+/// <param name="Key">
+/// What the entry is kept under: the key the step that kept its filter's units names - in the shipped flow, the work item's
+/// name - or, for a work item's choice, the item (<see cref="Item"/>).
+/// </param>
+/// <param name="Units">The units of a step's filter, given to every leg, each once, in the order its filter read them; none where it ran none, and none of a work item's choice, whose named units are <see cref="Named"/>.</param>
+/// <param name="By">The instance that kept them last.</param>
+/// <param name="At">When it kept them last.</param>
 public sealed record FlowAffectedTests(
     string Key,
     IReadOnlyList<string> Units,
     string By,
     [property: JsonConverter(typeof(FlowTimeConverter))] DateTimeOffset At)
 {
+    /// <summary>
+    /// The work item whose choice it is - the instance that first carried it, so two items of one name never share an
+    /// entry - or <see langword="null"/> for a step's filter's units kept under its key.
+    /// </summary>
+    public string? Item { get; init; }
+
+    /// <summary>The item's name as the step's <c>affected</c> filled it, for a reader; never a key. <see langword="null"/> where none was given.</summary>
+    public string? Name { get; init; }
+
+    /// <summary>
+    /// The units named for the work item - by its plan, its builder, or a check - each once, in the order first named: given
+    /// to every leg where the run's work items run together, beside each leg's choice, so a unit a check named after the
+    /// item's last test step still runs.
+    /// </summary>
+    public IReadOnlyList<Testing.Affected.AffectedNamed> Named { get; init; } = [];
+
+    /// <summary>
+    /// What each leg of the item's test steps chose, merged visit by visit and never shrunk - a unit once chosen stays, and a
+    /// leg once run whole stays whole - each leg once, in the order first chosen; <c>[]</c> where the item's step chose on no
+    /// leg yet - kept so as its step starts, so one that ends before it answers leaves every leg owed. <see langword="null"/>
+    /// where no leg owes a choice: a step's filter's units, which are names for every leg, or an item whose changes reach
+    /// nothing on any leg.
+    /// </summary>
+    public IReadOnlyList<Testing.Affected.AffectedLeg>? Legs { get; init; }
+
+    /// <summary>Each change of the item the graph read in full that reaches no test and meets no doubt, with what it reached, as its newest ask said: what the checks judge.</summary>
+    public IReadOnlyList<Testing.Affected.AffectedUntested> Untested { get; init; } = [];
+
+    /// <summary>
+    /// The units named for the item that no leg's runner listed anything for, given them as a filter is given - named, and
+    /// run nowhere - in the order named: the record and the run's report say each, never the legs' notes alone.
+    /// </summary>
+    public IReadOnlyList<string> Nowhere { get; init; } = [];
+
+    /// <summary>Every unit it gives every leg: its filter's units, then those named for its item, each once.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Everywhere => [.. Units.Concat(Named.Select(named => named.Unit)).Distinct(StringComparer.Ordinal)];
+
+    /// <summary>How a leg's line names it: the work item, by its name where it has one, or the key a step kept units under.</summary>
+    [JsonIgnore]
+    public string Said => Item is { } item ? Name is { Length: > 0 } name ? $"work item '{name}' ({item})" : $"work item '{item}'" : $"'{Key}'";
+
+    /// <summary>
+    /// The units a check named for the work item that no leg chose for its changes or a doubt, each once in the order
+    /// named - what the codebase graph missed, as the check that named them judged: each runs, named, and nothing the graph
+    /// reached held it. None where no leg chose yet, and none a leg ran whole, for what the graph chose there is not known.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Missed
+        => Legs is not [_, ..] legs || legs.Any(leg => leg.Whole)
+            ? []
+            : [.. Named.Where(named => named.By == Testing.Affected.AffectedNamers.Check).Select(named => named.Unit).Distinct(StringComparer.Ordinal)
+                .Where(unit => !legs.Any(leg => leg.Units.Any(chosen => chosen.Name == unit && chosen.Source != Testing.Affected.AffectedSources.Named)))];
+
+    /// <summary>
+    /// What it says, whole, for a reader of the run - a review of its work item, the self-audit: the units it gives every
+    /// leg, and those named for its item with who named each; what each leg chose (<see cref="Testing.Affected.AffectedLeg.Describe"/>)
+    /// with each doubt that added tests and why, or that its item owes a choice there or none at all; each change the graph
+    /// read in full that reaches no test, with what it reached; and each unit named for the item that no leg's runner listed
+    /// anything for. The one owner of how an entry reads as text.
+    /// </summary>
+    public string Told()
+    {
+        var said = new List<string>();
+
+        if (Units.Count > 0)
+        {
+            said.Add($"given every leg: {string.Join(", ", Units)}");
+        }
+
+        if (Named.Count > 0)
+        {
+            said.Add($"named for it: {string.Join(", ", Named.Select(named => $"{named.Unit} (by {named.By})"))}");
+        }
+
+        if (Item is not null)
+        {
+            if (Legs is null)
+            {
+                said.Add("no leg owes it a choice: its changes reach no test and leave none in doubt");
+            }
+            else if (Legs.Count == 0)
+            {
+                said.Add("no leg's choice is kept yet, so what it needs on each is not known and each runs whole at the gate");
+            }
+
+            foreach (var leg in Legs ?? [])
+            {
+                said.Add($"leg '{leg.Leg}': {leg.Describe()}");
+                said.AddRange(leg.Doubts.Where(doubt => !doubt.Unbounded).Select(doubt => $"leg '{leg.Leg}' runs more for a doubt, {doubt.Said}"));
+            }
+        }
+
+        said.AddRange(Untested.Select(untested
+            => $"{untested.Change.Path}{(untested.Change.Id is { } id ? $" ({id})" : string.Empty)} reaches no test: it reached {(untested.Reached.Count == 0 ? "nothing" : string.Join(", ", untested.Reached.Select(step => step.Name)))}"));
+
+        if (Nowhere.Count > 0)
+        {
+            said.Add($"named for it and run nowhere: {string.Join(", ", Nowhere)}");
+        }
+
+        return $"{Said}: {(said.Count == 0 ? "nothing kept" : string.Join("; ", said))}";
+    }
+
+    /// <summary>
+    /// It with <paramref name="later"/>, a later visit's of the same entry, joined in: never smaller. Every unit and every
+    /// name stays, each once in the order first kept; each leg's choice is joined to the newest one's
+    /// (<see cref="Joined(Testing.Affected.AffectedLeg, Testing.Affected.AffectedLeg)"/>), a leg only one chose kept as
+    /// that one chose it; and where the later visit owes no leg a choice - its item's changes reach nothing, asked of every
+    /// change the item made - an entry that holds no leg's choice yet owes none either, for nothing chosen is lost. What is
+    /// untested, and what ran nowhere, are the newest's; who kept it and when, the newest's.
+    /// </summary>
+    /// <param name="later">The same entry as a later visit keeps it.</param>
+    public FlowAffectedTests With(FlowAffectedTests later)
+    {
+        ArgumentNullException.ThrowIfNull(later);
+
+        IReadOnlyList<Testing.Affected.AffectedLeg>? legs = Legs is null && later.Legs is null
+            ? null
+            : [.. (Legs ?? []).Select(earlier => (later.Legs ?? []).FirstOrDefault(newer => string.Equals(newer.Leg, earlier.Leg, StringComparison.Ordinal)) is { } newer ? Joined(earlier, newer) : earlier),
+                .. (later.Legs ?? []).Where(newer => !(Legs ?? []).Any(earlier => string.Equals(earlier.Leg, newer.Leg, StringComparison.Ordinal)))];
+
+        if (later.Legs is null && legs is [])
+        {
+            legs = null;
+        }
+
+        return later with
+        {
+            Units = [.. Units.Concat(later.Units).Distinct(StringComparer.Ordinal)],
+            Item = later.Item ?? Item,
+            Name = later.Name ?? Name,
+            Named = NamedWith(later.Named),
+            Legs = legs,
+        };
+    }
+
+    /// <summary>
+    /// It with <paramref name="named"/> - units a check named for its work item - joined to the units named for it, each once
+    /// in the order first named, and nothing else of it changed: a check chooses no leg's units and says nothing of what the
+    /// item's changes reach, so what each leg chose, what is owed, what is untested and what ran nowhere stay as they are.
+    /// Who kept it and when, the check's.
+    /// </summary>
+    /// <param name="named">The units the check named.</param>
+    /// <param name="by">The instance that named them.</param>
+    /// <param name="at">When.</param>
+    public FlowAffectedTests Naming(IReadOnlyList<Testing.Affected.AffectedNamed> named, string by, DateTimeOffset at)
+    {
+        ArgumentNullException.ThrowIfNull(named);
+        ArgumentException.ThrowIfNullOrWhiteSpace(by);
+
+        return this with { Named = NamedWith(named), By = by, At = at };
+    }
+
+    /// <summary>The units named for its item with <paramref name="later"/> joined in: each once, in the order first named.</summary>
+    private IReadOnlyList<Testing.Affected.AffectedNamed> NamedWith(IReadOnlyList<Testing.Affected.AffectedNamed> later)
+        => [.. Named.Concat(later).DistinctBy(named => named.Unit, StringComparer.Ordinal)];
+
+    /// <summary>
+    /// One leg's choice of an earlier visit joined to a later one's, never smaller: whole where either ran it whole - why
+    /// the newest whole one ran it so, the union of a whole leg with anything being the whole leg - and otherwise every unit
+    /// either chose, each once, the newest's own account of each it chose; its doubts each once; what was listed, and the
+    /// rest, the newest's.
+    /// </summary>
+    /// <param name="earlier">The earlier visit's choice.</param>
+    /// <param name="later">The later visit's choice of the same leg.</param>
+    public static Testing.Affected.AffectedLeg Joined(Testing.Affected.AffectedLeg earlier, Testing.Affected.AffectedLeg later)
+    {
+        ArgumentNullException.ThrowIfNull(earlier);
+        ArgumentNullException.ThrowIfNull(later);
+
+        var whole = later.Whole || earlier.Whole;
+
+        return later with
+        {
+            Units = [.. later.Units.Concat(earlier.Units).DistinctBy(unit => unit.Name, StringComparer.Ordinal)],
+            Doubts = [.. later.Doubts.Concat(earlier.Doubts).DistinctBy(doubt => (doubt.Kind, doubt.Path, doubt.Id, doubt.Why))],
+            Whole = whole,
+            WholeBecause = !whole ? null : later.Whole ? later.WholeBecause : earlier.WholeBecause,
+            Programs = [.. later.Programs.Concat(earlier.Programs).Distinct(StringComparer.Ordinal)],
+        };
+    }
+
     /// <summary>What is wrong with this entry; null when nothing is.</summary>
     public string? Problem()
         => string.IsNullOrWhiteSpace(Key) ? "an entry names no key"
+            : Units is null || Named is null || Untested is null || Nowhere is null ? $"the entry '{Key}' says what it keeps and not every list it is made of"
             : Units.Any(string.IsNullOrWhiteSpace) ? $"the entry '{Key}' holds a unit that is empty, or spaces alone"
             : Units.Distinct(StringComparer.Ordinal).Count() != Units.Count ? $"the entry '{Key}' holds a unit twice"
             : !FlowInstanceId.IsWellFormed(By) ? $"the entry '{Key}' names '{By}', which is not an instance id"
+            : Item is not null && !FlowInstanceId.IsWellFormed(Item) ? $"the entry '{Key}' is of the work item '{Item}', which is not an instance id"
+            : Named.Select(named => named is null ? $"the entry '{Key}' names a unit it says nothing of" : named.Problem()).FirstOrDefault(problem => problem is not null) is { } named ? named
+            : Named.GroupBy(one => one.Unit, StringComparer.Ordinal).FirstOrDefault(twice => twice.Count() > 1) is { } same ? $"the entry '{Key}' names the unit '{same.Key}' twice"
+            : Legs?.Select(leg => leg is null ? $"the entry '{Key}' holds a leg's choice it says nothing of" : leg.Problem()).FirstOrDefault(problem => problem is not null) is { } leg ? $"the entry '{Key}': {leg}"
+            : Legs?.GroupBy(one => one.Leg, StringComparer.Ordinal).FirstOrDefault(twice => twice.Count() > 1) is { } legTwice ? $"the entry '{Key}' holds leg '{legTwice.Key}''s choice twice"
+            : Nowhere.Any(string.IsNullOrWhiteSpace) ? $"the entry '{Key}' says a unit that is empty ran nowhere"
             : null;
 }
 

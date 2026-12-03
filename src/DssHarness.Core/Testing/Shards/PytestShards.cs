@@ -147,6 +147,22 @@ public sealed class PytestShards : ITestShardStrategy
     public bool RunsPrograms => false;
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The options that have pytest read another configuration or root than the one above each file (<c>-c</c>,
+    /// <c>--config-file</c>, <c>--rootdir</c>), load a plugin (<c>-p</c>), or name its tests by a rule of its own
+    /// (<c>-o</c>, <c>--override-ini</c> of <c>python_files</c>, <c>python_classes</c> or <c>python_functions</c>).
+    /// </remarks>
+    public IReadOnlyList<string> CollectsBy(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        return [.. Options.Read(StartOf(tests.Command)!.Own).Options
+            .Where(option => option.Name is "-c" or "--config-file" or "--rootdir" or "-p"
+                || (option.Name is "-o" or "--override-ini" && option.Values.Any(value => value.Split('=')[0].Trim() is "python_files" or "python_classes" or "python_functions")))
+            .Select(option => string.Join(' ', option.Arguments))];
+    }
+
+    /// <inheritdoc/>
     public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedChoice.Unread("pytest reads a name as a node id, a path or a keyword expression, as its filter option says, which is not read here");
 
     /// <inheritdoc/>

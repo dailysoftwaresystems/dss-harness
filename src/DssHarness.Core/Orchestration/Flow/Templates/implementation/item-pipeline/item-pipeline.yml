@@ -7,10 +7,14 @@
 # item itself, the run's orientation and what its baseline found, where it ran - and, where a round uses the pipeline, the plan's summary
 # its builder reads, or what a way to split tests does, or, where the recovery uses it, the diagnosis its remedy puts right and no
 # plan, for a failure the recovery takes may come before any plan is made. The item is tested on
-# the tests its change affects alone: the units its plan names (tests) and those its builder adds
-# in its answer, kept under the key its use gives it (testsKey) in the run's record of affected
-# tests before they run, which the round's gate reads - and on none where it names none (noTests),
-# its verify skipped, saying why, and its review asked to judge that. The prompt its builder is
+# the tests its change affects, as its use's affectedFrom says: changes, what its own changes
+# affect, found by the engine from the run's codebase graph, with every test a review names for
+# it, kept under the item in the run's record of affected tests, merged and never smaller; named,
+# the units its plan names (tests) and those its builder adds in its answer, alone, kept under the
+# key its use gives it (testsKey) before they run; both, the two together. The round's gate reads
+# that record. Where nothing is to run - its changes reach no test and leave none in doubt, or it
+# names none (noTests) - its verify is skipped, saying why, and its review is asked to judge each
+# change that reaches no test. The prompt its builder is
 # asked with and the name a machine step's failure goes to are handed the same way:
 # implementPrompt and failTo, for a round and a way to split tests build an item with
 # prompts/implement.md and give its failures to the run's recovery, and the recovery builds one with prompts/remedy.md and asks with
@@ -53,7 +57,11 @@ inputs:
     description: What the item is part of, which its builder reads, and redo and undo with it - in a round the plan's summary of what it set out to do, and for a way to split tests its own; absent where the recovery uses the pipeline, whose remedy reads the diagnosis instead, for a failure the recovery puts right may come before anything is planned.
   - name: testsKey
     required: true
-    description: The key the item's units are kept under in the run's record of affected tests, which the round's gate reads - the item's name where a round builds it, so a redo of the item replaces its entry and an undo removes it; one of its own everywhere else, so no units stand over another item's.
+    description: What the item's entry in the run's record of affected tests is called - the item's name where a round builds it, one of its own everywhere else. Under affectedFrom named it is the key the item's units are kept under, so a redo of the item replaces its entry, an undo removes it and no units stand over another item's; otherwise the entry is kept under the item itself, merged and never smaller, and this names it for a reader.
+  - name: affectedFrom
+    kind: value
+    required: true
+    description: 'Where the item''s tests come from, its verify steps'' filterFrom - changes, named or both: changes runs what its own changes affect, named the units its plan and its builder name, alone, and both the two together.'
   - name: diagnose
     kind: value
     description: The recovery's diagnosis, whose cause and summary the remedy prompt reads; absent in every other use.
@@ -152,6 +160,7 @@ steps:
   - name: verify
     type: test
     in: item-agent
+    filterFrom: '{input.affectedFrom}'
     filter: 'union(input.item.tests, implement.latest.tests)'
     affected: '{input.testsKey}'
     noTests: '{input.item.noTests}'
@@ -350,6 +359,7 @@ steps:
       - name: rearm-verify
         type: test
         in: item-agent
+        filterFrom: '{input.affectedFrom}'
         filter: 'union(input.item.tests, implement.latest.tests)'
         affected: '{input.testsKey}'
         noTests: '{input.item.noTests}'
@@ -569,6 +579,7 @@ steps:
           - name: reverify
             type: test
             in: item-agent
+            filterFrom: '{input.affectedFrom}'
             filter: 'union(input.item.tests, implement.latest.tests)'
             affected: '{input.testsKey}'
             noTests: '{input.item.noTests}'

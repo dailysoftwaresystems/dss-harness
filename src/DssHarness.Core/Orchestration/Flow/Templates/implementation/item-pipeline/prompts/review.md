@@ -35,17 +35,26 @@ What its builder was asked to do:
 
 ## The tests it runs
 
-The engine tests the item on these units alone - the plan's, then those its builder added:
+The units named for the item - the plan's, then those its builder added:
 
 {input.item.tests}
 
 {implement.latest.tests}
 
-Where both lists are empty, this item runs no tests: {input.item.noTests}
+Where both lists are empty, the reason the item gives: {input.item.noTests}
 
-That reason is for the `tests` aspect to judge, where it is given and both lists are empty: where the change reaches
-code a test reads, or adds a behaviour no test pins, the reason does not hold, and that is a `tests` finding naming
-the tests the item should run. Other aspects leave it.
+The engine tests the item as its affectedFrom, `{input.affectedFrom}`, says: {text.affected}
+
+What it chose of the item's tests, as the run's record keeps them - what each leg chose, each doubt, and each change
+read in full that reaches no test, with what it reached:
+
+{run.itemAffected}
+
+These are for the `tests` aspect to judge: each change that reaches no test, beside changes that reach one, and the
+item's reason where it gives one. Where such a change reaches code a test reads, or adds a behaviour no test pins, that
+is a `tests` finding naming in its `tests` the tests the item should run, each a unit as every leg's runner takes it
+after its filter option: the engine runs each for the item and at the gate. Other aspects leave them; any finding may
+name tests all the same, and they run.
 
 ## The change
 
@@ -72,7 +81,7 @@ again, and say in its text why the reason does not hold. Entries of other aspect
 Whether the change has anything of your aspect, and each finding: your aspect, the file and line, what goes wrong and
 in which case, what would put it right, how much it matters, whether it is in production code, and its class -
 introduced, a defect the diff made, or reopened, another instance of a class the item closes, with the class id in
-`reopens`. A statement of the
+`reopens` - and in `tests` the tests the item should run that it is about, none where it names none. A statement of the
 item's definition of done that the change does not hold is a `correctness` finding; other aspects leave it.
 
 Report what you confirmed in the code. An empty list is the answer for a change with nothing wrong in your aspect.

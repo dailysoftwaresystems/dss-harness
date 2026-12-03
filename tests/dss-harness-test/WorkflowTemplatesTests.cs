@@ -61,10 +61,46 @@ public sealed class WorkflowTemplatesTests
         Assert.Equal(171, Count(definition.Steps));
         Assert.Equal(65, Count(definition.Recover!.Steps));
         Assert.Equal(86, Count([.. definition.Steps, .. definition.Recover.Steps], "reason"));
-        Assert.Equal(6, definition.Inputs.Count);
+        Assert.Equal(7, definition.Inputs.Count);
         Assert.Contains(definition.Inputs, input => input.Name == "finalTests" && input.Default == "affected");
         Assert.Equal(["affected", "all"], definition.Inputs.Single(input => input.Name == "finalTests").Options);
         Assert.DoesNotContain(definition.Inputs, input => input.Name == "affectedTests");
+
+        // An item's tests come from its own changes unless the run says otherwise.
+        Assert.Contains(definition.Inputs, input => input.Name == "affectedFrom" && input.Default == WorkflowStep.FilterFromChanges);
+        Assert.Equal([WorkflowStep.FilterFromChanges, WorkflowStep.FilterFromNamed, WorkflowStep.FilterFromBoth], definition.Inputs.Single(input => input.Name == "affectedFrom").Options);
+    }
+
+    /// <summary>
+    /// The shipped flow tests each work item as its use's affectedFrom says - the approved plan's items as the run's input
+    /// says, a later round's items, a remedy's and a way to split tests' always both, for no baseline ran their tests - on
+    /// each of the pipeline's three test steps, and its gate runs what the items kept, leg by leg, with no filter of its own:
+    /// a filter of run.affectedTests, names alone, would run fewer on a leg an item ran whole.
+    /// </summary>
+    [Fact]
+    public void TheShippedFlow_TestsEachItemAsItsAffectedFromSays_AndItsGateRunsWhatTheItemsKept()
+    {
+        var definition = WorkflowTemplates.ShippedDefinition();
+        var items = StepAt(definition.Steps, "rounds", "items");
+        var remedies = StepAt(definition.Recover!.Steps, "remedies");
+        var ways = StepAt(definition.Steps, "shard-ways", "ways", "items");
+        var gate = StepAt(definition.Steps, "rounds", "gate");
+
+        Assert.Equal("run.laterFilterFrom ?? input.affectedFrom", items.With["affectedFrom"]);
+        Assert.Equal("'both'", remedies.With["affectedFrom"]);
+        Assert.Equal("'both'", ways.With["affectedFrom"]);
+        Assert.True(items.Use!.Inputs.Single(input => input.Name == "affectedFrom").Required);
+
+        foreach (var path in new[] { new[] { "verify" }, ["rearm", "rearm-verify"], ["fix", "revise", "reverify"] })
+        {
+            var test = StepAt(items.Steps, path);
+
+            Assert.Equal(("test", "{input.affectedFrom}", "union(input.item.tests, implement.latest.tests)"), (test.Type, test.FilterFrom, test.Filter!.Expression));
+        }
+
+        Assert.Equal((WorkflowStep.FilterFromItems, "input.finalTests == 'affected'"), (gate.FilterFrom, gate.FilterWhen));
+        Assert.Null(gate.Filter);
+        Assert.Equal("no work item built in this run kept a test its change affects", gate.NoTests);
     }
 
     /// <summary>
@@ -1010,7 +1046,8 @@ public sealed class WorkflowTemplatesTests
     /// <summary>
     /// The shipped flow declares its texts - the bar for recommendations, the one saying of what an issue being fixed is
     /// to the work items, its closure, the universe a repository's decisions range over, its rule for a definition of
-    /// done and what a step does with an issue that was there before the run - and <c>init</c> writes <c>closure.md</c>
+    /// done, what a step does with an issue that was there before the run and how the engine chooses a work item's tests -
+    /// and <c>init</c> writes <c>closure.md</c>
     /// once and never over a repository's own, exactly
     /// as it keeps <c>recommendations.md</c>: the file is the repository's from the day it is written.
     /// </summary>
@@ -1023,6 +1060,7 @@ public sealed class WorkflowTemplatesTests
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["recommendations"] = "recommendations.md",
+                ["affected"] = "affected.md",
                 ["closure"] = "closure.md",
                 ["done"] = "done.md",
                 ["issuesBefore"] = "issues-before.md",
@@ -1800,9 +1838,9 @@ public sealed class WorkflowTemplatesTests
     {
         var texts = WorkflowTemplates.ShippedDefinition().Texts!;
         var meaning = Assert.Single(WorkflowKeys.File, key => key.Name == "texts").Meaning;
-        const string Said = "the workflow's texts: each name a markdown file in this directory, read in a prompt as {text.<name>}; the shipped flow declares baseline (baseline.md), closure (closure.md), done (done.md), fixes (fixes.md), issuesBefore (issues-before.md) and recommendations (recommendations.md) here";
+        const string Said = "the workflow's texts: each name a markdown file in this directory, read in a prompt as {text.<name>}; the shipped flow declares affected (affected.md), baseline (baseline.md), closure (closure.md), done (done.md), fixes (fixes.md), issuesBefore (issues-before.md) and recommendations (recommendations.md) here";
 
-        Assert.Equal(6, texts.Count);
+        Assert.Equal(7, texts.Count);
         Assert.Equal([], texts.Where(text => !meaning.Contains($" {text.Key} ({text.Value})", StringComparison.Ordinal)));
         Assert.Equal<IEnumerable<(string, string)>>([.. texts.OrderBy(text => text.Key, StringComparer.Ordinal).Select(text => (text.Key, text.Value))], WorkflowTemplates.ShippedTexts);
         Assert.Equal(Said, meaning);

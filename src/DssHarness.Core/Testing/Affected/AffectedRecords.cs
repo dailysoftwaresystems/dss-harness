@@ -95,6 +95,12 @@ public sealed record AffectedDoubt(string Kind, string Path, string Why)
     public IReadOnlyList<string> Tests { get; init; } = [];
 
     /// <summary>
+    /// The units of its leg it adds, as its runner lists them: a leg's <see cref="AffectedDoubtKinds.Match"/> of the units no
+    /// test the graph knows is held by, which they bound; none for any other.
+    /// </summary>
+    public IReadOnlyList<string> Units { get; init; } = [];
+
+    /// <summary>
     /// Whether no project's tests answer it - it names none, or none of theirs is a test the graph sees - so every test of a
     /// leg is in doubt, and the leg runs whole.
     /// </summary>
@@ -121,9 +127,10 @@ public sealed record AffectedDoubt(string Kind, string Path, string Why)
     /// <summary>What is wrong with it, read as it may be from another machine's ledger; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
         => !AffectedDoubtKinds.All.Contains(Kind, StringComparer.Ordinal) ? $"a doubt is of the kind '{Kind}', which is none of {string.Join(", ", AffectedDoubtKinds.All)}"
-            : Path is null || Projects is null || Tests is null ? $"the doubt {Kind} says not where it is, the projects it names or the tests it adds"
+            : Path is null || Projects is null || Tests is null || Units is null ? $"the doubt {Kind} says not where it is, the projects it names, the tests or the units it adds"
             : string.IsNullOrWhiteSpace(Why) ? $"the doubt {Kind} at '{Path}' says no why"
-            : Projects.Count == 0 && !Unbounded ? $"the doubt {Kind} at '{Path}' names no project, and says some project's tests answer it"
+            : Units.Any(string.IsNullOrWhiteSpace) ? $"the doubt {Kind} at '{Path}' adds a unit that is empty"
+            : Projects.Count == 0 && Units.Count == 0 && !Unbounded ? $"the doubt {Kind} at '{Path}' names no project and no unit, and says some project's tests answer it"
             : null;
 }
 
