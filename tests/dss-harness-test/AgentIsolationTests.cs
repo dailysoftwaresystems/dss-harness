@@ -267,8 +267,10 @@ public sealed class AgentIsolationTests
                 new IsolatedPath(claude + ".json", Directory: false),
 
                 // Where mirrors are made, each tree's mirror's place in its git directory, made first: hidden, so no command
-                // can write what git over a mirror opens, nor hold the place's lock.
+                // can write what git over a mirror opens; and the directory every place's lock is kept in, the isolation's
+                // own, so no command can hold a lock - of these trees' places or another launch's.
                 new IsolatedPath(Path.Combine(own, GitMirrors.PlaceName), Directory: true), new IsolatedPath(Path.Combine(git, GitMirrors.PlaceName), Directory: true),
+                new IsolatedPath(GitWorkRecords.LocksIn(root), Directory: true),
             ],
             commands.Hidden);
         Assert.Equal(writes.OrderBy(write => write.Path, StringComparer.Ordinal), commands.Writes.OrderBy(write => write.Path, StringComparer.Ordinal));
@@ -324,6 +326,7 @@ public sealed class AgentIsolationTests
             [
                 .. HarnessLayout.SecretSlotDirectoriesUnder(kit.Main).Where(Directory.Exists).Select(slot => new IsolatedPath(slot, Directory: true)),
                 new IsolatedPath(Path.Combine(own, GitMirrors.PlaceName), Directory: true), new IsolatedPath(Path.Combine(git, GitMirrors.PlaceName), Directory: true),
+                new IsolatedPath(GitWorkRecords.LocksIn(root), Directory: true),
             ],
             outer.Hidden);
         Assert.Equal(outerWrites.OrderBy(write => write.Path, StringComparer.Ordinal), outer.Writes.OrderBy(write => write.Path, StringComparer.Ordinal));
@@ -500,7 +503,7 @@ public sealed class AgentIsolationTests
         Assert.Equal((null, false), (isolated.Commands.Temp, Directory.Exists(Path.Combine(root, IsolationCaches.TempDirectory))));
         Assert.Equal([.. IsolationCaches.Environment(Path.Combine(caches, scope)), .. AgentIsolation.GitVariables], isolated.Commands.Environment);
         // Where mirrors are made, the main checkout's mirror place too, hidden from Claude Code's whole process as from its commands.
-        IsolatedPath[] mirror = [new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true)];
+        IsolatedPath[] mirror = [new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true), new IsolatedPath(GitWorkRecords.LocksIn(root), Directory: true)];
 
         Assert.Equal([.. slots, new IsolatedPath(claude, Directory: true), new IsolatedPath(claude + ".json", Directory: false), .. mirror], isolated.Commands.Hidden);
         Assert.Same(mechanism, whole.Mechanism);
@@ -1324,7 +1327,7 @@ public sealed class AgentIsolationTests
         using var isolated = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], credentials), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
         var slots = HarnessLayout.SecretSlotDirectoriesUnder(kit.Main).Where(Directory.Exists).Select(slot => new IsolatedPath(slot, Directory: true)).ToList();
-        IReadOnlyList<IsolatedPath> hidden = [.. slots, new(ssh, Directory: true), new(aws, Directory: true), new(netrc, Directory: false), new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true)];
+        IReadOnlyList<IsolatedPath> hidden = [.. slots, new(ssh, Directory: true), new(aws, Directory: true), new(netrc, Directory: false), new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true), new IsolatedPath(GitWorkRecords.LocksIn(IsolationRoot(home.Path)), Directory: true)];
 
         Assert.Equal(hidden, isolated.Commands!.Hidden);
         Assert.Equal([Path.Combine(ssh, "known_hosts"), Path.Combine(ssh, "config")], isolated.Commands.Reopened);
@@ -1355,7 +1358,7 @@ public sealed class AgentIsolationTests
 
         using var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
-        IsolatedPath[] mirror = [new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true)];
+        IsolatedPath[] mirror = [new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true), new IsolatedPath(GitWorkRecords.LocksIn(IsolationRoot(home.Path)), Directory: true)];
 
         Assert.Equal([new IsolatedPath(token, Directory: false), new IsolatedPath(keys, Directory: true), .. mirror], isolated.Commands!.Hidden.TakeLast(2 + mirror.Length));
         Assert.Equal((string.Empty, true), (await File.ReadAllTextAsync(token, Token), Directory.Exists(keys)));

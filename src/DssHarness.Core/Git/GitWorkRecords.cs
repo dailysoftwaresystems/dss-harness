@@ -35,6 +35,20 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     /// <summary>The file's name, in the isolation's own directory.</summary>
     public const string FileName = "git-directories.json";
 
+    /// <summary>The directory, in the isolation's own, that holds the lock of every mirror's place (<see cref="MirrorLock"/>).</summary>
+    public const string LocksName = "mirror-locks";
+
+    /// <summary>
+    /// The directory the lock of every mirror's place is kept in (<see cref="MirrorLock"/>), in the isolation's own beside
+    /// this file: the tool's own state, which every launch's isolation hides, so no launch's work opens a lock to hold it -
+    /// whichever tree the launch works over. Null where no file can be named, and then no launch of this process pins.
+    /// </summary>
+    public string? Locks => file is null ? null : LocksIn(Path.GetDirectoryName(file)!);
+
+    /// <summary>The directory of the mirrors' locks in the isolation's own directory <paramref name="isolationDirectory"/> (<see cref="Locks"/>).</summary>
+    /// <param name="isolationDirectory">The isolation's own directory (<see cref="UserState.IsolationDirectory"/>).</param>
+    public static string LocksIn(string isolationDirectory) => Path.Combine(isolationDirectory, LocksName);
+
     /// <summary>The file, as <see cref="UserState.IsolationDirectory"/> places it; null where that names no directory.</summary>
     /// <param name="host">This machine: its user's home and its system.</param>
     /// <param name="environment">Reads this process's environment.</param>

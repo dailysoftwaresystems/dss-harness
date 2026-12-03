@@ -205,3 +205,22 @@ internal sealed class Asking : PassThroughNative
         call();
     }
 }
+
+/// <summary>
+/// This system's own way, with each blocking take of a lock told as it starts (<see cref="IHeldNative.Lock"/>): the counted
+/// step every wait for another's hold passes, which a test awaits in place of the wait's own telling - so a break that does
+/// not tell the wait fails an assertion, and one that does not wait ends the take, never a test that waits for ever.
+/// </summary>
+/// <param name="reached">Completed as the first blocking take starts.</param>
+internal sealed class LockWaitReached(TaskCompletionSource reached) : PassThroughNative
+{
+    public override bool Lock(SafeFileHandle file, bool shared, bool wait, string path)
+    {
+        if (wait)
+        {
+            reached.TrySetResult();
+        }
+
+        return base.Lock(file, shared, wait, path);
+    }
+}

@@ -31,6 +31,17 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     public GitWorkRecords? Records { get; } = records;
 
     /// <summary>
+    /// The directory every mirror's place's lock is kept in (<see cref="MirrorLock"/>): the isolation's own, beside the records
+    /// every process keeps, which every launch hides (<see cref="GitWorkRecords.Locks"/>); where no records are kept - pins
+    /// made by hand, as a test makes them, which no launch of any process records - one of this process's own, under the
+    /// system's temporary directory, named by nothing another process could tell.
+    /// </summary>
+    public string Locks => Records?.Locks ?? ProcessLocks;
+
+    /// <summary>The directory of the mirrors' locks of a process that keeps no records (<see cref="Locks"/>).</summary>
+    private static readonly string ProcessLocks = Path.Join(Path.GetTempPath(), "dssharness-mirror-locks-" + Guid.NewGuid().ToString("N"));
+
+    /// <summary>
     /// Pins <paramref name="tree"/>'s git directories as git named them, with whether the launch's work writes the one that
     /// holds its configuration (<paramref name="writesGitDirectory"/>): once a launch of this process has, the pin says so for
     /// the process's life, whatever a later launch's work writes (<see cref="GitDirectoryPin.GitMirrored"/>); and the places

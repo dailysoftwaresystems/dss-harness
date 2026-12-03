@@ -840,7 +840,7 @@ public sealed class AgentIsolation(
             fileSystem.CreateDirectory(temp);
         }
 
-        var built = Built(ground, gitPlaces, [.. written, Real(caches)], caches, temp, mechanism);
+        var built = Built(ground, gitPlaces, [.. written, Real(caches)], caches, temp, mechanism, GitWorkRecords.LocksIn(root));
 
         if (built.Unheld is { } unheld)
         {
@@ -1340,7 +1340,7 @@ public sealed class AgentIsolation(
     /// launch's whole process's where the mechanism holds one (<see cref="ClaudeCodeOf"/>) - or why it cannot be held:
     /// <paramref name="written"/> written, its write scope's <paramref name="caches"/> among them.
     /// </summary>
-    private (IsolationProfile Profile, IsolationProfile? ClaudeCode, (string Why, string Remedy)? Unheld) Built(IsolationGround ground, GitPlaces gitPlaces, IReadOnlyList<string> written, string caches, string? temp, IIsolationMechanism mechanism)
+    private (IsolationProfile Profile, IsolationProfile? ClaudeCode, (string Why, string Remedy)? Unheld) Built(IsolationGround ground, GitPlaces gitPlaces, IReadOnlyList<string> written, string caches, string? temp, IIsolationMechanism mechanism, string locks)
     {
         var comparer = StringComparer.FromComparison(host.PathComparison);
         var open = new IsolationProfile([], [.. written.Select(root => new IsolatedWrite(root, Directory: true, Writable: true))]) { Temp = temp is null ? null : Real(temp) };
@@ -1395,9 +1395,10 @@ public sealed class AgentIsolation(
         }
 
         // Each tree's mirror's place in its git directory too, on every system, made first where it is not there: a mirror the
-        // work could write would have git open what the work put there, and one it could read would let it hold the place's
-        // lock (MirrorLock) for ever, and every git of the tool's over the tree wait on it.
-        IReadOnlyList<string> mirrorPlaces = [.. gitPlaces.Directories.Select(directory => Path.Combine(directory.GitDirectory, GitMirrors.PlaceName))];
+        // work could write would have git open what the work put there. And the directory every place's lock is kept in
+        // (MirrorLock), the tool's own, whatever trees this launch works over: a lock a work could open it could hold for ever,
+        // and every git of the tool's over that place - another launch's tree's among them - would wait on it.
+        IReadOnlyList<string> mirrorPlaces = [.. gitPlaces.Directories.Select(directory => Path.Combine(directory.GitDirectory, GitMirrors.PlaceName)), locks];
 
         foreach (var place in mirrorPlaces)
         {

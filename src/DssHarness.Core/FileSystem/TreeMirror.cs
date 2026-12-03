@@ -306,7 +306,8 @@ internal sealed partial class TreeMirror : IDisposable
     /// Makes the mirror of <paramref name="tree"/> in <paramref name="place"/>: a sync back a crash left part way finished
     /// first from what it left (<see cref="Finished"/>) - in the place, and in each mirror of a nested repository kept in its
     /// <see cref="Below"/>, by the tree and the common directory each names (<see cref="Of"/>) - then everything in the place
-    /// removed but its lock (<see cref="MirrorLock"/>), the place itself kept, as the isolation hides it by what it is; then in it the work tree's root, holding one
+    /// removed, the place itself kept, as the isolation hides it by what it is - its lock is kept elsewhere
+    /// (<see cref="MirrorLock"/>), where no clearing reaches it; then in it the work tree's root, holding one
     /// link named <c>.git</c> to the mirror of the tree's own git directory (<see cref="GitDirectoryPath"/>) where an open can
     /// wait (<see cref="IHeldNative.WaitsOnOpens"/>) and none where none can, as no git is given the mirror's work tree there
     /// but an init, which makes its own, and the root of
@@ -850,10 +851,10 @@ internal sealed partial class TreeMirror : IDisposable
     }
 
     /// <summary>
-    /// Removes everything in the mirror's place where one is there - what a crash left, or a mirror let go - but the file of
-    /// its lock (<see cref="MirrorLock"/>), which another holder may hold open, and keeps the place itself, the directory the
-    /// isolation hides by what it is: one made anew there would be another, which the isolation's rule for the one before
-    /// would not hold. What stands there that is no directory is removed as itself.
+    /// Removes everything in the mirror's place where one is there - what a crash left, a mirror let go, the lock's file an
+    /// earlier version kept there - and keeps the place itself, the directory the isolation hides by what it is: one made
+    /// anew there would be another, which the isolation's rule for the one before would not hold. What stands there that is
+    /// no directory is removed as itself. The place's lock is kept where no clearing reaches it (<see cref="MirrorLock"/>).
     /// </summary>
     private static void Cleared(IHeldNative native, string place)
     {
@@ -870,7 +871,7 @@ internal sealed partial class TreeMirror : IDisposable
         }
 
         using var own = held.Below(name, make: false);
-        own.Empty([MirrorLock.Name], CancellationToken.None);
+        own.Empty();
     }
 
     /// <summary>

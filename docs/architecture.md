@@ -4380,10 +4380,11 @@ launch and an execution alike, `ClaudeCodeDirectories.Of`: `~/.claude`, the tool
 the claude-code client's logins - with `~/.claude.json` beside `~/.claude`, the shell snapshots Claude Code sources
 read again (`Reopened`); hidden too, on every system, each tree's mirror place in its git
 directory, `dssharness-mirror`, made first where it is not there, which holds the mirror of the tree, of its git
-directories and of every repository of its own below the tree - a main checkout's walks every agent tree below it - and
-the file of the lock every git of the tool's over them holds (`MirrorLock`): a command that could write the place could
-put there what git over a mirror opens, and one that could open the lock's file could hold it for ever, and every git of
-the tool's over the tree wait on it; hidden too, every place the user keeps credentials in (`AgentPolicyGround.CredentialPlaces`,
+directories and of every repository of its own below the tree - a main checkout's walks every agent tree below it: a
+command that could write the place could put there what git over a mirror opens; and, whatever trees the launch works
+over, the directory of the mirrors' locks in the isolation's own (`GitWorkRecords.LocksIn`, `mirror-locks`), made first,
+which holds the lock of every mirror's place (`MirrorLock`): a command that could open a lock's file - of its own trees'
+places or another launch's - could hold it for ever, and every git of the tool's over that place wait on it; hidden too, every place the user keeps credentials in (`AgentPolicyGround.CredentialPlaces`,
 from the one declared list `UserCredentials.Declared` and `agentPolicy.hiddenPlaces`, which adds and never takes away,
 resolved by `UserCredentials.Of` against the home, `XDG_CONFIG_HOME`, `APPDATA` and each tool's own variable that moves
 its place - `GNUPGHOME`, `DOCKER_CONFIG`, `KUBECONFIG` and their kind - in this process's environment, which every
@@ -4718,19 +4719,27 @@ alone; a sync back a crash stopped part way is finished from its journal when th
 what the crash left is removed, each step done again only where it is not done, and what it could not carry is said
 (`TreeMirror.Finished`); a sync back that could not be made at all is git's refusal (128). A writer so costs its sync
 and two listings of the mirror's work tree, before and after it, each reading every directory's entries once - linear in
-the tree's entries, as git's own status of the tree is - and the journal, linear in what git changed. Each launch's
-place has one lock (`MirrorLock`: a file `lock` in it, which the place's clearing keeps; `flock` on Linux and macOS,
+the tree's entries, as git's own status of the tree is - and the journal, linear in what git changed. Each place has
+one lock (`MirrorLock`: a file named by the place itself - whole, as git names its git directory, letter case folded
+where the system folds it, `MirrorLock.PathOf` - in the directory of the mirrors' locks,
+`GitDirectoryPins.Locks`: the isolation's own `mirror-locks`, which every launch hides, or, for pins no records keep, as a
+test makes them, one of the process's own under the system's temporary directory; `flock` on Linux and macOS,
 `LockFileEx` on Windows, each hold an open of the file of its own, so two holds in one process exclude each other as two
-processes' do, and a process that ends lets go of what it held by the system's own hand), which holds every mirror kept
-in the place or met below its tree: whatever writes a mirror holds it alone - its hold (what a crash left finished, the
-place cleared, the mirror made), its sync, a writer from its sync to its sync back - and a git that reads a mirror holds
-it beside the others that read until it has run (`GitMet.Back` lets it go); so nothing syncs into what git is reading or
-writing, and no process finishes another's live sync back or clears a mirror under another's git. The file holds a
-stamp each exclusive holder writes anew as it takes it (`MirrorLock.Restamp`); a holder that finds another than the one
-it last wrote makes every mirror of the place again (`GitMirrors.Held.Drop`), as another wrote the place since - a whole
-sync, linear in the tree. A wait for another's hold is told (`GitMirrors.Waiting`) and waited on a thread of its own for
-as long as that hold stands; the place is hidden from the work, so no command holds it. No hook ever runs over a
-mirror: the one git of the tool's that runs the repository's hooks, a run's commit and push, runs inside the isolation
+processes' do, and a process that ends lets go of what it held by the system's own hand). A launch's place's lock holds
+every mirror kept in it - the nested mirrors of repositories of their own among them - and a submodule's or a linked
+worktree's place has its own, whichever pin led there: one met below a main checkout and one pinned as a launch's tree
+take the one lock. Whatever writes a mirror holds it alone - its hold (what a crash left finished, the place cleared, the
+mirror made), its sync, a writer from its sync to its sync back - and a git that reads a mirror holds it beside the
+others that read until it has run (`GitMet.Back` lets it go); so nothing syncs into what git is reading or writing, and
+no process finishes another's live sync back or clears a mirror under another's git. The file holds a stamp each
+exclusive holder writes anew as it takes it (`MirrorLock.Restamp`); a holder that finds another than the one it last
+wrote makes every mirror of the place again (`GitMirrors.Held.Drop`), as another wrote the place since - a whole sync,
+linear in the tree. A git that reads takes its shared hold once its sync's exclusive one is let go, and where the stamp
+it then reads is not the one its own sync wrote, another holder wrote the place between the two, and it meets the place
+again - its sync and its git one hold, as near as two holds of `flock` can be. A wait for another's hold is said as it
+begins and every five minutes while it lasts, through the running operation's teller (`Waits.ForAsync`, `Waits.Told`),
+and waited on a thread of its own for as long as that hold stands; no launch's work can open the file to hold it. No
+hook ever runs over a mirror: the one git of the tool's that runs the repository's hooks, a run's commit and push, runs inside the isolation
 over the tree itself, and every other runs none.
 On Windows no open waits (`IHeldNative.WaitsOnOpens`), and a git of the tool's meets a pinned tree as it stands, but
 where it would read what the work wrote or write through what the work made (`GitMirrors.MeetAsync`, `ReadsTheWorks`):

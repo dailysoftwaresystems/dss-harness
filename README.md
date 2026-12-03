@@ -1831,9 +1831,10 @@ and the one the slot names for the `claude-code` client's logins (`ClaudeCodeDir
 for a launch and for the tool's executions alike) - with `~/.claude.json` beside each, the shell
 snapshots Claude Code sources read again, each tree's place for its mirror,
 `dssharness-mirror` in its git directory, made first where it is not there - which holds the mirror of
-the tree, of its git directories and of every repository of its own below it, and the lock every git
-of the tool's over them holds, which a command that could open it could hold for ever - and on Windows
-a `claude-code` launch's own read, below.
+the tree, of its git directories and of every repository of its own below it - and the directory in
+the isolation's own, `mirror-locks`, that holds the lock every git of the tool's over a mirror holds,
+whatever tree the launch works over, which a command that could open it could hold for ever - and on
+Windows a `claude-code` launch's own read, below.
 Hidden too, from every isolated command and every execution of the agents' work alike, are the places
 the user keeps credentials in (`UserCredentials.Declared`, listed by `help agent-clients`): `~/.ssh`
 but its `known_hosts` and `config`, which ssh reads itself to reach a host; `~/.aws`, `~/.azure`,
@@ -1954,9 +1955,11 @@ the next start - the work tree's an entry at a time, the git directory's by git'
 protocol (each file through its `.lock`, so a git of the work's and the tool's way back exclude
 each other; an object linked in once), an entry the work changed meanwhile, a lock held, or what
 the mirror leaves out, left as it is and said; nothing it stages is an entry left out. Each tree's
-mirror is held by one lock, within a process as across processes: alone by a command that writes it,
-from its sync to its sync back, and by a git that reads it beside the others that read, so nothing
-syncs into what a git reads and no process clears a mirror under another's git. A command of
+mirror is held by one lock, within a process as across processes, the same whatever pin leads there:
+alone by a command that writes it, from its sync to its sync back, and by a git that reads it beside
+the others that read, from its sync to its end - met again where another wrote the mirror in between -
+so nothing syncs into what a git reads and no process clears a mirror under another's git; a wait for
+another's hold is said. A command of
 worktrees that writes their records runs where it is asked with the sealed git directories, and is
 refused where the work writes them. An init runs in the mirror, never in the tree, which the work
 could write, with no git directory given, and the repository it makes is carried into the tree as a

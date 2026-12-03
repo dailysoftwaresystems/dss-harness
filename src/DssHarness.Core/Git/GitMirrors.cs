@@ -6,6 +6,7 @@ using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
+using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Git;
 
@@ -60,11 +61,16 @@ namespace DssHarness.Core.Git;
 /// runs none.
 /// </para>
 /// <para>
-/// Each launch's place has one lock (<see cref="MirrorLock"/>), in this process as across processes, which holds every
-/// mirror kept in it or met below its tree: held alone by whatever writes a mirror - its hold, its sync, a writer from its
-/// sync to its sync back - and beside each other by the gits that read one, until they have run; so nothing syncs into what
-/// git is reading or writing, no process finishes another's live sync back or clears a mirror under its git, and a process
-/// that finds the place written by another since (<see cref="MirrorLock.Stamp"/>) makes its mirrors again. The sync back is
+/// Each place has one lock (<see cref="MirrorLock"/>), in this process as across processes, named by the place whatever pin
+/// led there and kept in a directory of the tool's own that every launch's isolation hides (<see cref="GitDirectoryPins.Locks"/>),
+/// so no launch's work can hold it: a launch's place's holds every mirror kept in it, the nested ones of repositories of their
+/// own among them, and a submodule's or a linked worktree's place has its own. Held alone by whatever writes a mirror - its
+/// hold, its sync, a writer from its sync to its sync back - and beside each other by the gits that read one, until they
+/// have run; so nothing syncs into what git is reading or writing, no process finishes another's live sync back or clears a
+/// mirror under its git, and a process that finds the place written by another since (<see cref="MirrorLock.Stamp"/>) makes
+/// its mirrors again. A git that reads takes its shared hold after its sync's exclusive one, and meets the place again where
+/// another holder wrote it between the two, so what it reads is what its own sync made. A wait for another's hold is said
+/// (<see cref="Waits.Told"/>). The sync back is
 /// journaled before its first write; one a crash stopped part way is finished when the mirror is next held, and what it
 /// could not carry is said (<see cref="TreeMirror.Finished"/>).
 /// </para>
@@ -92,7 +98,8 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         .SelectMany(kinds => kinds)
         .ToFrozenDictionary(StringComparer.Ordinal);
 
-    private readonly IHeldNative _native = HeldDirectory.SystemNative;
+    /// <summary>How the mirrors' places and their locks' files are acted on: this system's own, or what a test stands in for it.</summary>
+    internal IHeldNative Native { get; init; } = HeldDirectory.SystemNative;
 
     /// <summary>
     /// The mirrors made, each by its place - in the git directory of the tree it mirrors - with that tree: a git directory
@@ -101,16 +108,23 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     private readonly ConcurrentDictionary<string, Held> _mirrors = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// The stamp each launch's place (<see cref="MirrorLock"/>) was last given by this process, by the place: where its lock
+    /// The stamp each locked place (<see cref="MirrorLock"/>) was last given by this process, by the place: where its lock
     /// holds another, another holder wrote the place since.
     /// </summary>
     private readonly ConcurrentDictionary<string, Stamped> _stamps = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Told the tree each time a git arrives at the mirror of it while another git holds it, before it waits: the seam a test
-    /// orders two gits by, never a time. Nothing in the tool listens.
+    /// Told the tree each time a git arrives at the mirror of it while another git holds it, after the wait is said and before
+    /// it waits: the seam a test orders two gits by, never a time. The wait itself is said through the running operation's
+    /// teller (<see cref="Waits.Told"/>), as the tool's other waits on a holder are.
     /// </summary>
     internal Action<string>? Waiting { get; init; }
+
+    /// <summary>
+    /// Awaited, with the tree, each time a question has let its place's exclusive hold go and before it takes its shared one:
+    /// the seam a test makes another holder write the place by, between the two, never a time. Nothing in the tool listens.
+    /// </summary>
+    internal Func<string, Task>? Between { get; init; }
 
     /// <summary>
     /// How many times a git let the mirror of <paramref name="tree"/> go, its sync - and a writer's sync back - done: counted,
@@ -394,7 +408,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         }
 
         var named = NamedPlaces(arguments, directory);
-        var waits = _native.WaitsOnOpens;
+        var waits = Native.WaitsOnOpens;
         var makes = Makes(arguments);
 
         // Where no open waits (Windows), a git of the tool's meets a pinned tree as it stands - nothing there holds it - but
@@ -492,13 +506,16 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         }
 
         // A repository of its own is mirrored in the place of the launch's tree it is met below, which the isolation hides,
-        // that tree's mirror held first: its hold clears what a crash left in the place, nested mirrors among it. Every mirror
-        // kept in a launch's place or met below its tree is held by that place's one lock (MirrorLock).
+        // that tree's mirror held first: its hold clears what a crash left in the place, nested mirrors among it. Each place
+        // has one lock, named by the place itself, whatever pin led there (MirrorLock): a nested mirror's is the place it is
+        // kept in, the launch's, and a submodule's or a linked worktree's its own, met below a launch's tree or pinned as one.
         var launch = pin.From ?? pin;
-        var locked = Path.Join(launch.GitDirectory, PlaceName);
-        var place = pin is { GitMirrored: true, From: not null }
-            ? Path.Join(locked, TreeMirror.Below, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(pin.Tree))))
+        var launchPlace = Path.Join(launch.GitDirectory, PlaceName);
+        var nestedOwn = pin is { GitMirrored: true, From: not null };
+        var place = nestedOwn
+            ? Path.Join(launchPlace, TreeMirror.Below, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(pin.Tree))))
             : Path.Join(pin.GitDirectory, PlaceName);
+        var locked = nestedOwn ? launchPlace : place;
         var held = HeldFor(pin, place, locked, pins);
 
         if (!string.Equals(held.Tree, pin.Tree, StringComparison.Ordinal))
@@ -515,64 +532,82 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
         // Whatever writes a mirror holds its place's lock alone - its hold, its sync, a writer to its sync back - in this
         // process as in another, and a git that reads it holds the lock beside the others that read: nothing syncs into what
-        // git is reading or writing, and no process finishes another's live sync back or clears a mirror under its git.
-        var exclusive = await MirrorLock.TakeAsync(_native, locked, shared: false, () => Waiting?.Invoke(pin.Tree), cancellationToken).ConfigureAwait(false);
-        var handed = false;
-        GitMet met;
-
-        try
+        // git is reading or writing, and no process finishes another's live sync back or clears a mirror under its git. A
+        // git that reads takes its shared hold once its sync's exclusive one is let go, and where the stamp it then reads is
+        // not the one its own sync wrote, another holder wrote the place between the two: what it synced is not what git
+        // would read, and it meets the place again, until no holder came between.
+        while (true)
         {
-            // Where another holder wrote the place since this process last did, what this process's mirrors of it knew is no
-            // more - its walk's records, its copy of the index, a nested mirror's very directories - and each is made again;
-            // the stamp written anew now, so every other holder knows the same of its own.
-            var stamps = _stamps.GetOrAdd(locked, _ => new Stamped());
+            var exclusive = await MirrorLock.TakeAsync(Native, pins.Locks, locked, shared: false, Waits.Told, () => Waiting?.Invoke(pin.Tree), cancellationToken).ConfigureAwait(false);
+            var handed = false;
+            string written;
+            GitMet met;
 
-            if (!string.Equals(exclusive.Stamp, stamps.Last, StringComparison.Ordinal))
+            try
             {
-                foreach (var one in _mirrors.Values.Where(one => string.Equals(one.Locked, locked, StringComparison.Ordinal)))
+                // Where another holder wrote the place since this process last did, what this process's mirrors of it knew is no
+                // more - its walk's records, its copy of the index, a nested mirror's very directories - and each is made again;
+                // the stamp written anew now, so every other holder knows the same of its own.
+                var stamps = _stamps.GetOrAdd(locked, _ => new Stamped());
+
+                if (!string.Equals(exclusive.Stamp, stamps.Last, StringComparison.Ordinal))
                 {
-                    one.Drop();
+                    foreach (var one in _mirrors.Values.Where(one => string.Equals(one.Locked, locked, StringComparison.Ordinal)))
+                    {
+                        one.Drop();
+                    }
+                }
+
+                written = exclusive.Restamp();
+                stamps.Last = written;
+
+                if (pin is { GitMirrored: true, From: { } from })
+                {
+                    _ = HeldFor(from, locked, locked, pins).Mirror();
+                    HeldDirectory.Hold(Native, locked, Path.Join(locked, TreeMirror.Below), make: true).Dispose();
+                }
+
+                met = await MetAsync(held.Mirror(), exclusive).ConfigureAwait(false);
+                handed = met.Back is not null;
+            }
+            finally
+            {
+                if (!handed)
+                {
+                    exclusive.Dispose();
+                    held.Let();
                 }
             }
 
-            stamps.Last = exclusive.Restamp();
-
-            if (pin is { GitMirrored: true, From: { } from })
+            // A git that reads the mirror holds its place's lock beside the others that read, until it has run.
+            if (met.Over is null || handed)
             {
-                _ = HeldFor(from, locked, locked, pins).Mirror();
-                HeldDirectory.Hold(_native, locked, Path.Join(locked, TreeMirror.Below), make: true).Dispose();
+                return met;
             }
 
-            met = await MetAsync(held.Mirror()).ConfigureAwait(false);
-            handed = met.Back is not null;
-        }
-        finally
-        {
-            if (!handed)
+            if (Between is { } between)
             {
-                exclusive.Dispose();
-                held.Let();
+                await between(pin.Tree).ConfigureAwait(false);
             }
-        }
 
-        // A git that reads the mirror holds its place's lock beside the others that read, until it has run.
-        if (met.Over is null || handed)
-        {
-            return met;
-        }
+            var reading = await MirrorLock.TakeAsync(Native, pins.Locks, locked, shared: true, Waits.Told, () => Waiting?.Invoke(pin.Tree), cancellationToken).ConfigureAwait(false);
 
-        var reading = await MirrorLock.TakeAsync(_native, locked, shared: true, () => Waiting?.Invoke(pin.Tree), cancellationToken).ConfigureAwait(false);
-
-        return met with
-        {
-            Back = () =>
+            if (string.Equals(reading.Stamp, written, StringComparison.Ordinal))
             {
-                reading.Dispose();
-                return null;
-            },
-        };
+                return met with
+                {
+                    Back = () =>
+                    {
+                        reading.Dispose();
+                        return null;
+                    },
+                };
+            }
 
-        async Task<GitMet> MetAsync(TreeMirror mirror)
+            reading.Dispose();
+        }
+
+        async Task<GitMet> MetAsync(TreeMirror mirror, MirrorLock exclusive)
         {
             // What a sync back a crash left part way could not carry, said once.
             if (!held.FinishedTold)
@@ -630,9 +665,9 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             // Every answer as the tree's and its git directories': the mirror's work tree and the mirrors of the git directories
             // named by either spelling - as made, and as the system names each, which git names a directory by - as the tree's
             // own, and each copy of a file the configuration includes as that file, the longest first.
-            using var top = HeldDirectory.Hold(_native, mirror.Path, mirror.Path, make: false);
-            using var common = HeldDirectory.Hold(_native, mirror.GitPath, mirror.GitPath, make: false);
-            using var own = HeldDirectory.Hold(_native, mirror.GitDirectoryPath, mirror.GitDirectoryPath, make: false);
+            using var top = HeldDirectory.Hold(Native, mirror.Path, mirror.Path, make: false);
+            using var common = HeldDirectory.Hold(Native, mirror.GitPath, mirror.GitPath, make: false);
+            using var own = HeldDirectory.Hold(Native, mirror.GitDirectoryPath, mirror.GitDirectoryPath, make: false);
             var answered = new GitAnswered(
             [
                 new(mirror.Path, pin.Tree), new(top.FinalPath(), pin.Tree),
@@ -912,7 +947,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// the git directory.
     /// </summary>
     private Held HeldFor(GitDirectoryPin pin, string place, string locked, GitDirectoryPins pins)
-        => _mirrors.GetOrAdd(place, _ => new Held(pin.Tree, locked, () => TreeMirror.Hold(_native, new HiddenPlaces(fileSystem, pin.Hidden, []), pin.Tree, pin.GitDirectory, place, pin.GitMirrored, () => pins.ObjectDirectories, pin.CommonDirectory, pin.WorkWrites, (pin.From ?? pin).Tree, () => pins.SealedConfigurations)));
+        => _mirrors.GetOrAdd(place, _ => new Held(pin.Tree, locked, () => TreeMirror.Hold(Native, new HiddenPlaces(fileSystem, pin.Hidden, []), pin.Tree, pin.GitDirectory, place, pin.GitMirrored, () => pins.ObjectDirectories, pin.CommonDirectory, pin.WorkWrites, (pin.From ?? pin).Tree, () => pins.SealedConfigurations)));
 
     /// <summary>
     /// The one place an answer over a mirror is made to say nothing of what the mirror leaves out, never that it is gone:
@@ -1324,8 +1359,8 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// <summary>
     /// A mirror made - by <paramref name="Made"/> the first time it is asked for, and again at the next ask where that failed,
     /// as a failure kept would refuse the tree every git for the process's life, or where another holder of its place wrote it
-    /// since (<see cref="Drop"/>) - with the tree it mirrors and the launch's place whose lock holds it
-    /// (<paramref name="Locked"/>, <see cref="MirrorLock"/>).
+    /// since (<see cref="Drop"/>) - with the tree it mirrors and the place whose lock holds it (<paramref name="Locked"/>,
+    /// <see cref="MirrorLock"/>): its own, or, for a repository of its own's kept in a launch's place, that place.
     /// </summary>
     private sealed record Held(string Tree, string Locked, Func<TreeMirror> Made)
     {
