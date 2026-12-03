@@ -716,7 +716,7 @@ internal sealed class JsonPathParser
             ReadDigits("an exponent is a digit or more");
         }
 
-        using var number = JsonDocument.Parse(_text.AsMemory(start, _at - start), JsonDepth.Document);
+        using var number = JsonDepth.ParseDocument(_text.AsSpan(start, _at - start));
         return number.RootElement.Clone();
     }
 

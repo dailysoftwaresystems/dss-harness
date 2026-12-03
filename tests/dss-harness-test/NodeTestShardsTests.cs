@@ -1,3 +1,4 @@
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -36,9 +37,11 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
     /// <summary>
     /// Where its command names no file, the files are found as Node 22.12.0 finds them (<c>**/{test,test/**/*,test-*,*[._-]test}.{js,mjs,cjs}</c>):
     /// a <c>.js</c>, <c>.cjs</c> or <c>.mjs</c> file named <c>test</c>, <c>test-</c> and more, or more and <c>.test</c>,
-    /// <c>_test</c> or <c>-test</c>, anywhere, and every one below a directory named <c>test</c>, never below
-    /// <c>node_modules</c>; a name that merely holds <c>test</c>, a directory of another name, and a file of another
-    /// language - TypeScript's, where Node strips no types - are none. Each is a unit named from where the tests start.
+    /// <c>_test</c> or <c>-test</c>, anywhere, and every one at any depth below a directory named <c>test</c> - a plain helper
+    /// two levels below it, and below one that is itself deep in the tree - never below <c>node_modules</c>, nor a file or a
+    /// directory whose name begins with a dot, which Node's walk passes over; a name that merely holds <c>test</c>, a directory
+    /// of another name, and a file of another language - TypeScript's, where Node strips no types - are none. On a Linux leg
+    /// the names are as written. Each is a unit named from where the tests start.
     /// </summary>
     [Fact]
     public async Task The_files_node_would_take_by_their_names_are_the_units()
@@ -46,7 +49,9 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
         foreach (var file in (string[])[
                      "test/a.test.mjs", "test/sub/b_test.js", "test/c-test.js", "test/helper.js", "test/d_spec.js", "src/x.test.js", "src/keep.js",
                      "src/test.js", "src/test-util.mjs", "src/my_test.cjs", "src/contest.js", "src/x.test.ts", "lib/testing/x.js", "test.ts",
-                     "node_modules/dep/x.test.js", "node_modules/test/x.js", "docs/test-styles.css",
+                     "node_modules/dep/x.test.js", "node_modules/test/x.js", "docs/test-styles.css", "test/sub/plain.js", "pkg/test/unit/x.mjs",
+                     ".config/test/x.js", ".storybook/test-runner.js", "test/.hidden/a.test.js", "src/.x.test.js", "test/.eslintrc.js",
+                     "src/Cart.Test.js",
                  ])
         {
             _temp.WriteFile(file, string.Empty);
@@ -56,11 +61,57 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
 
         Assert.Equal(
             [
-                "src/my_test.cjs", "src/test-util.mjs", "src/test.js", "src/x.test.js", "test/a.test.mjs", "test/c-test.js", "test/d_spec.js",
-                "test/helper.js", "test/sub/b_test.js",
+                "pkg/test/unit/x.mjs", "src/my_test.cjs", "src/test-util.mjs", "src/test.js", "src/x.test.js", "test/a.test.mjs", "test/c-test.js",
+                "test/d_spec.js", "test/helper.js", "test/sub/b_test.js", "test/sub/plain.js",
             ],
             listing.Units.Select(unit => unit.Name));
         Assert.All(listing.Units, unit => Assert.Equal((unit.Name, unit.Name), (unit.Source, unit.Given)));
+    }
+
+    /// <summary>
+    /// On a Windows or a macOS leg Node matches a name with a wildcard in its pattern whatever the case of its ASCII letters -
+    /// <c>test-*</c>, <c>*[._-]test</c> and the ending below a directory named <c>test</c> - and <c>test.js</c> and the directory
+    /// <c>test</c> as they are written, for they hold none; on a Linux leg every name as written.
+    /// </summary>
+    [Theory]
+    [InlineData(PlatformNames.Windows, "src/Cart.Test.js|src/Test-utils.mjs|src/b_TEST.cjs|test/helpers/Setup.JS")]
+    [InlineData(PlatformNames.MacOs, "src/Cart.Test.js|src/Test-utils.mjs|src/b_TEST.cjs|test/helpers/Setup.JS")]
+    [InlineData(PlatformNames.Linux, "")]
+    public async Task The_names_with_a_wildcard_are_matched_as_nodes_system_matches_them(string platform, string expected)
+    {
+        foreach (var file in (string[])["src/Cart.Test.js", "src/Test-utils.mjs", "src/b_TEST.cjs", "test/helpers/Setup.JS", "src/Test.js", "lib/Test/x.js", "src/test.JS"])
+        {
+            _temp.WriteFile(file, string.Empty);
+        }
+
+        var listing = await _strategy.ListAsync(Tests("node|--test") with { Platform = platform }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(expected.Split('|', StringSplitOptions.RemoveEmptyEntries), listing.Units.Select(unit => unit.Name));
+    }
+
+    /// <summary>
+    /// Each shard prints with the reporter the whole run of the Node that runs prints with where its output is no terminal,
+    /// which that Node's version says: <c>tap</c> below 23.0.0, <c>spec</c> from it - the version asked once, as the files are found.
+    /// </summary>
+    [Theory]
+    [InlineData("v22.12.0", "tap")]
+    [InlineData("v22.18.0", "tap")]
+    [InlineData("v23.0.0", "spec")]
+    [InlineData("v24.1.0", "spec")]
+    public async Task A_shard_prints_with_the_reporter_its_whole_run_prints_with(string version, string reporter)
+    {
+        _temp.WriteFile("test/a.test.mjs", string.Empty);
+
+        var answers = new Answers((_, _) => new ShardAnswer(0, $"{version}\n", string.Empty));
+        var tests = Tests("node|--test", answers);
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+        var run = Assert.Single(_strategy.Give(tests, listing, listing.Units, Shards.Next(tests)));
+
+        Assert.Equal([reporter], listing.About);
+        Assert.Equal(["node --version"], answers.Asked.Select(Line));
+        Assert.Equal(
+            ["--test", $"--test-reporter={reporter}", "--test-reporter-destination=stdout"],
+            run.Command.Arguments.Take(3));
     }
 
     /// <summary>
@@ -76,41 +127,42 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
     [InlineData("node|--test", null, "v23.5.0", false)]
     [InlineData("node|--test", null, "v23.6.0", true)]
     [InlineData("node|--test", null, "v24.1.0", true)]
-    [InlineData("node|--experimental-strip-types|--test", null, null, true)]
-    [InlineData("node|--experimental-transform-types|--test", null, null, true)]
-    [InlineData("node|--no-experimental-strip-types|--test", null, null, false)]
-    [InlineData("node|--experimental-strip-types|--no-experimental-strip-types|--test", null, null, false)]
-    [InlineData("node|--test", "--max-old-space-size=4096 --experimental-strip-types", null, true)]
-    [InlineData("node|--test", "\"--no-experimental-strip-types\"", null, false)]
-    [InlineData("node|--experimental-strip-types|--test", "--no-experimental-strip-types", null, true)]
+    [InlineData("node|--experimental-strip-types|--test", null, "v22.12.0", true)]
+    [InlineData("node|--experimental-transform-types|--test", null, "v22.12.0", true)]
+    [InlineData("node|--no-experimental-strip-types|--test", null, "v24.1.0", false)]
+    [InlineData("node|--experimental-strip-types|--no-experimental-strip-types|--test", null, "v24.1.0", false)]
+    [InlineData("node|--test", "--max-old-space-size=4096 --experimental-strip-types", "v22.12.0", true)]
+    [InlineData("node|--test", "\"--no-experimental-strip-types\"", "v24.1.0", false)]
+    [InlineData("node|--experimental-strip-types|--test", "--no-experimental-strip-types", "v22.12.0", true)]
     [InlineData("node|--test", "--title=\"--experimental-strip-types x\"", "v22.12.0", false)]
-    public async Task TypeScripts_files_are_tests_where_the_node_that_runs_strips_types(string command, string? options, string? version, bool typed)
+    public async Task TypeScripts_files_are_tests_where_the_node_that_runs_strips_types(string command, string? options, string version, bool typed)
     {
         foreach (var file in (string[])["test/a.test.mjs", "src/x.test.ts", "src/y.test.mts", "src/z.test.cts", "src/types.ts", "test/helper.ts"])
         {
             _temp.WriteFile(file, string.Empty);
         }
 
-        var answers = new Answers((_, _) => new ShardAnswer(0, $"{version ?? throw new InvalidOperationException("Nothing is asked.")}\n", string.Empty));
+        var answers = new Answers((_, _) => new ShardAnswer(0, $"{version}\n", string.Empty));
         var tests = Tests(command, answers) with { Variable = name => name == "NODE_OPTIONS" ? options : null };
         var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
 
         Assert.Equal(
             typed ? (string[])["src/x.test.ts", "src/y.test.mts", "src/z.test.cts", "test/a.test.mjs", "test/helper.ts"] : ["test/a.test.mjs"],
             listing.Units.Select(unit => unit.Name));
-        Assert.Equal(version is null ? Array.Empty<string>() : ["node --version"], answers.Asked.Select(Line));
+        Assert.Equal(["node --version"], answers.Asked.Select(Line));
     }
 
-    /// <summary>A Node that does not say its version, where it decides which files are tests, is refused, and no test is run.</summary>
+    /// <summary>A Node that does not say its version, which decides its whole run's reporter and which files are tests, is refused, and no test is run.</summary>
     [Fact]
-    public async Task A_node_that_does_not_say_its_version_where_it_decides_is_refused()
+    public async Task A_node_that_does_not_say_its_version_is_refused()
     {
         var refused = await Assert.ThrowsAsync<HarnessException>(
             () => _strategy.ListAsync(Tests("node|--test", new Answers((_, _) => new ShardAnswer(9, string.Empty, "node: bad option: --version"))), TestContext.Current.CancellationToken));
 
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal(
-            "node did not say which version it is - it exited 9: node: bad option: --version - which says whether it takes TypeScript's files as tests. No test was run.",
+            "node did not say which version it is - it exited 9: node: bad option: --version - which says the reporter its whole run prints with, "
+                + "and whether it takes TypeScript's files as tests. No test was run.",
             refused.Message);
     }
 
@@ -141,7 +193,7 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
     public void A_shards_files_run_once_with_a_reporter_of_the_harness()
     {
         var tests = Tests("node|--no-warnings|--test|test");
-        var run = Assert.Single(_strategy.Give(tests, new TestListing([]), [Unit("test/a.test.mjs"), Unit("test/sub/b_test.js")], Shards.Next(tests)));
+        var run = Assert.Single(_strategy.Give(tests, new TestListing([], "tap"), [Unit("test/a.test.mjs"), Unit("test/sub/b_test.js")], Shards.Next(tests)));
 
         var reporter = $"{run.Results}.reporter.mjs";
 
@@ -163,7 +215,7 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
     {
         var tests = Tests("node|--test");
         IReadOnlyList<TestUnit> units = [.. Enumerable.Range(0, 200).Select(at => Unit($"test/{new string('a', 140)}{at}.test.js"))];
-        var runs = _strategy.Give(tests, new TestListing([]), units, Shards.Next(tests));
+        var runs = _strategy.Give(tests, new TestListing([], "tap"), units, Shards.Next(tests));
 
         Assert.Equal(2, runs.Count);
         Assert.Equal(units.Select(unit => unit.Given), runs.SelectMany(run => run.Command.Arguments.Where(argument => argument.StartsWith("test/", StringComparison.Ordinal))));

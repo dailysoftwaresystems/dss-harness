@@ -1,3 +1,4 @@
+using System.Globalization;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
@@ -29,16 +30,24 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
     public void Dispose() => _temp.Dispose();
 
     /// <summary>
-    /// doctest is known by the options only its programs take - any with its prefix, a filter of its own with its <c>=</c>, a
-    /// flag only it has by its long name - and never by a name another program may take, nor in a command another runner is
-    /// known by from how it starts.
+    /// doctest is known by the options only its programs take - any with its prefix, its test-case filter and a filter of its
+    /// own words with its <c>=</c>, a flag only it has by its long name - and never by a name another program may take - a
+    /// suite or a file to choose, a script's own <c>--test-suite=</c>, a flag of a common word - nor in a command another
+    /// runner is known by from how it starts.
     /// </summary>
     [Theory]
     [InlineData("units|--test-case=in*", true)]
     [InlineData("units|--dt-list-test-cases", true)]
     [InlineData("units|-tc=in*", true)]
-    [InlineData("units|-ts=math", true)]
-    [InlineData("units|--no-skip", true)]
+    [InlineData("units|-tce=slow", true)]
+    [InlineData("units|--subcase=once", true)]
+    [InlineData("units|--no-intro", true)]
+    [InlineData("units|-ts=math", false)]
+    [InlineData("units|--test-suite=unit", false)]
+    [InlineData("python|run_tests.py|--test-suite=unit", false)]
+    [InlineData("units|--source-file=a.cpp", false)]
+    [InlineData("units|--no-skip", false)]
+    [InlineData("units|--no-version", false)]
     [InlineData("units|--no-run", false)]
     [InlineData("units|--no-colors|data.txt", false)]
     [InlineData("units|--order-by=name", false)]
@@ -118,31 +127,68 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
         => Assert.Equal(problem, _strategy.Problem(Tests(command)));
 
     /// <summary>
+    /// A listing writes none of a shard's reports: where the command's <c>--out</c> writes refuses its shards and never its
+    /// listing; what has doctest run a range, count instead of running or end always well refuses both. A listing of its
+    /// program starts it with its reporters and its <c>--out</c>, in any of their spellings, taken off.
+    /// </summary>
+    [Theory]
+    [InlineData("units|--out=r.xml", null)]
+    [InlineData("units|--reporters=junit|-o=r.xml", null)]
+    [InlineData("units|--first=3", "its args give 'first', with which it runs a range of its tests by their numbers, which are each shard's own")]
+    [InlineData("units|-c", "its args give 'count', with which it counts its tests and runs none")]
+    public void Where_its_report_is_written_refuses_no_listing(string command, string? problem)
+    {
+        Assert.Equal(problem, _strategy.ListingProblem(Tests(command)));
+        Assert.NotNull(_strategy.Problem(Tests(command)));
+        Assert.Equal("units --no-intro --test-case=adds", Line(_strategy.Unreported(Tests("units|--reporters=junit|--no-intro|--dt-out=r.xml|-r=console|--test-case=adds"))));
+
+        // As doctest_discover_tests gives each entry its JUnit report: its reporter and its file, each an argument of its own.
+        Assert.Equal(
+            "units --test-case=with a\\, comma",
+            Line(_strategy.Unreported(Tests("units|--test-case=with a\\, comma|--reporters=junit|--out=D:/a/junit/with a, comma.xml"))));
+    }
+
+    /// <summary>
     /// How each name is given doctest's filter is read as doctest reads a name and a filter, a byte of UTF-8 at a time with
     /// the case of ASCII letters folded. Names alike so are tied. A name with a wildcard is given by its name where no other
     /// can match it: none other of its length begins as it does before its first wildcard - <c>b?</c>, of two bytes, beside
     /// <c>bcd</c> - or none ends as it does after its last - <c>with * stars? and</c>, beside <c>with a</c>. Every other is
     /// given by its place, and so are the names read alike with it: <c>a??</c>, which matches <c>aé</c> of three bytes;
     /// <c>a*</c>; <c>is empty?</c>, which matches <c>is empty!</c>. Given <c>--case-sensitive</c>, names that differ in case
-    /// are none; on a Windows leg a name beyond ASCII is given by its place.
+    /// are none. On a Windows leg a name beyond ASCII is given as the pattern of its bytes, a <c>?</c> for each byte beyond
+    /// ASCII - <c>café ✓</c> as <c>caf?? ???</c>, read alike with <c>CAFÉ ✓</c> and tied to it - and by its place where that
+    /// pattern can match another name: <c>cafè</c> and <c>cafë</c>, of one length and one start; on any other leg, by its name.
     /// </summary>
     [Fact]
     public void How_a_name_is_given_is_read_as_doctest_reads_its_filter()
     {
-        var (placed, tied) = DoctestShards.Chosen(
+        var (placed, tied, patterns) = DoctestShards.Chosen(
             ["adds", "Adds", "a??", "aé", "a*", "b?", "bcd", "is empty?", "Is Empty?", "is empty!", "with * stars? and", "with a"],
             caseSensitive: false,
             windows: false);
-        var (sensitive, apart) = DoctestShards.Chosen(["adds", "Adds"], caseSensitive: true, windows: false);
-        var (beyond, alike) = DoctestShards.Chosen(["café ✓", "adds", "Adds"], caseSensitive: false, windows: true);
+        var (sensitive, apart, _) = DoctestShards.Chosen(["adds", "Adds"], caseSensitive: true, windows: false);
+        var (beyond, alike, bytes) = DoctestShards.Chosen(["café ✓", "CAFé ✓", "cafè", "cafë", "adds", "Adds"], caseSensitive: false, windows: true);
+        var (elsewhere, _, named) = DoctestShards.Chosen(["café ✓", "cafè", "cafë"], caseSensitive: false, windows: false);
 
         Assert.Equal(["Is Empty?", "a*", "a??", "is empty?"], placed.Order(StringComparer.Ordinal));
         Assert.Equal(["Adds", "adds"], Assert.Single(tied));
+        Assert.Empty(patterns);
         Assert.Empty(sensitive);
         Assert.Empty(apart);
-        Assert.Equal(["café ✓"], beyond);
-        Assert.Equal(["Adds", "adds"], Assert.Single(alike));
+        Assert.Equal(["cafè", "cafë"], beyond.Order(StringComparer.Ordinal));
+        Assert.Equal(["Adds|adds", "CAFé ✓|café ✓"], alike.Select(names => string.Join('|', names)).Order(StringComparer.Ordinal));
+        Assert.Equal(["CAFé ✓=CAF?? ???", "café ✓=CAF?? ???"], bytes.Select(pair => $"{pair.Key}={pair.Value}").Order(StringComparer.Ordinal));
+        Assert.Empty(elsewhere);
+        Assert.Empty(named);
     }
+
+    /// <summary>A name's bytes beyond ASCII are each a <c>?</c> of its pattern, as many as its UTF-8 gives a character; within ASCII, each character itself.</summary>
+    [Theory]
+    [InlineData("café ✓", "caf?? ???")]
+    [InlineData("ascii * only?", "ascii * only?")]
+    [InlineData("emoji 😀 end", "emoji ???? end")]
+    public void A_names_pattern_of_its_bytes_holds_a_wildcard_a_byte_beyond_ASCII(string name, string pattern)
+        => Assert.Equal(pattern, DoctestShards.BytesOf(name));
 
     /// <summary>
     /// How a listing's names are given is found in steps linear in its names - a family of wildcard names that begin and end
@@ -163,7 +209,8 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
     /// <summary>
     /// A test whose name no filter chooses alone is given by its place among the tests the listing names, in their order:
     /// each range of a shard's places a run of doctest's <c>--first</c> and <c>--last</c>, with every filter of the command's
-    /// own, for the places are numbers among the tests those choose. Names read alike given so are tied to nothing, and the
+    /// own, for the places are numbers among the tests those choose. The tests of a run of consecutive places are dealt as
+    /// one, and so are the runs one name's places are in; names read alike given so are tied to nothing else, and the
     /// shard's other tests are given by their names, in a run of their own.
     /// </summary>
     [Fact]
@@ -182,7 +229,7 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
         var runs = _strategy.Give(tests, listing, listing.Units, Shards.Next(tests));
 
         Assert.Equal(["is empty?", "a?c", "is empty!", "abc", "Is Empty?"], listing.Units.Select(unit => unit.Name));
-        Assert.All(listing.Units, unit => Assert.Null(unit.Together));
+        Assert.Equal(["\n0", "\n0", null, null, "\n0"], listing.Units.Select(unit => unit.Together));
         Assert.Equal(
             [
                 $"units --no-colors --test-case=is empty!,abc --duration=true --reporters=xml --out={runs[0].Report}",
@@ -194,25 +241,77 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
     }
 
     /// <summary>
-    /// On a Windows leg, where a program reads its command line in the system's code page, a name beyond ASCII is given by its
-    /// place; on any other, by its name.
+    /// On a Windows leg, where a program reads its command line in the system's code page, a name beyond ASCII is given as the
+    /// pattern of its bytes, a <c>?</c> for each byte beyond ASCII, and by its place where that pattern could match another
+    /// name; on any other, by its name.
     /// </summary>
     [Fact]
-    public async Task On_a_Windows_leg_a_name_beyond_ASCII_is_given_by_its_place()
+    public async Task On_a_Windows_leg_a_name_beyond_ASCII_is_given_as_the_pattern_of_its_bytes()
     {
+        const string Listed = "<doctest binary=\"units\">"
+            + "<TestCase name=\"cafè\" testsuite=\"\" filename=\"units.cpp\" line=\"1\"/>"
+            + "<TestCase name=\"cafë\" testsuite=\"\" filename=\"units.cpp\" line=\"2\"/>"
+            + "</doctest>";
         var linux = Tests("units", Writing([], ShardFixtures.Text("doctest", "list.xml")));
         var windows = linux with { Platform = PlatformNames.Windows };
+        var alike = Tests("units", Writing([], Listed)) with { Platform = PlatformNames.Windows };
         var cancel = TestContext.Current.CancellationToken;
 
-        Assert.Equal(
-            ["units --test-case=fails --duration=true --reporters=xml --out={report}", "units --first=23 --last=23 --duration=true --reporters=xml --out={report}"],
-            Given(windows, await _strategy.ListAsync(windows, cancel)));
-        Assert.Equal(["units --test-case=fails,café ✓ --duration=true --reporters=xml --out={report}"], Given(linux, await _strategy.ListAsync(linux, cancel)));
+        Assert.Equal(["units --test-case=fails,caf?? ??? --duration=true --reporters=xml --out={report}"], Given(windows, await _strategy.ListAsync(windows, cancel), "fails", "café ✓"));
+        Assert.Equal(["units --test-case=fails,café ✓ --duration=true --reporters=xml --out={report}"], Given(linux, await _strategy.ListAsync(linux, cancel), "fails", "café ✓"));
+        Assert.Equal(["units --first=1 --last=2 --duration=true --reporters=xml --out={report}"], Given(alike, await _strategy.ListAsync(alike, cancel), "cafè", "cafë"));
 
-        IEnumerable<string> Given(SplitTests tests, TestListing listing)
-            => _strategy.Give(tests, listing, [.. listing.Units.Where(unit => unit.Name is "fails" or "café ✓")], Shards.Next(tests))
+        IEnumerable<string> Given(SplitTests tests, TestListing listing, params string[] names)
+            => _strategy.Give(tests, listing, [.. listing.Units.Where(unit => names.Contains(unit.Name, StringComparer.Ordinal))], Shards.Next(tests))
                 .Select(run => Line(run.Command).Replace(run.Report!, "{report}", StringComparison.Ordinal));
     }
+
+    /// <summary>
+    /// The tests of each run of consecutive places are dealt to one shard, however many shards there are, so each run is one
+    /// process of the shard that holds it, never a process a test: three runs of ten, dealt to four shards, are three runs.
+    /// </summary>
+    [Fact]
+    public async Task Each_run_of_consecutive_places_is_one_process_of_one_shard()
+    {
+        var listed = new System.Text.StringBuilder("<doctest binary=\"units\">");
+        var line = 0;
+
+        for (var run = 0; run < 3; run++)
+        {
+            listed.Append(CultureInfo.InvariantCulture, $"<TestCase name=\"plain {run}\" testsuite=\"\" filename=\"units.cpp\" line=\"{++line}\"/>");
+
+            for (var at = 0; at < 10; at++)
+            {
+                listed.Append(CultureInfo.InvariantCulture, $"<TestCase name=\"r{run}?{at}\" testsuite=\"\" filename=\"units.cpp\" line=\"{++line}\"/>");
+            }
+        }
+
+        var tests = Tests("units", Writing([], listed.Append("</doctest>").ToString()));
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+        var next = Shards.Next(tests);
+        var ranges = ShardDealer.Deal(listing.Units, 4)
+            .SelectMany(shard => _strategy.Give(tests, listing, shard, next))
+            .Select(run => run.Command.Arguments.Where(argument => argument.StartsWith("--first=", StringComparison.Ordinal) || argument.StartsWith("--last=", StringComparison.Ordinal)))
+            .Where(range => range.Any())
+            .Select(range => string.Join(' ', range))
+            .Order(StringComparer.Ordinal);
+
+        Assert.Equal(["--first=13 --last=22", "--first=2 --last=11", "--first=24 --last=33"], ranges);
+    }
+
+    /// <summary>How a listing's placed tests are dealt is found in steps linear in its places, however many runs a name's places are in.</summary>
+    [Fact]
+    public void How_placed_tests_are_dealt_is_found_in_linear_work()
+        => LinearWork.Holds(
+            size =>
+            {
+                IReadOnlyList<(string Name, string Suite)> cases = [.. Enumerable.Range(0, size).SelectMany(at => new[] { ($"a?{at % 7}", "s"), ($"plain {at}", "s") })];
+                IReadOnlySet<string> placed = cases.Select(test => test.Name).Where(name => name.Contains('?', StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
+
+                return () => _ = DoctestShards.PlacedRuns(cases, placed).ToList();
+            },
+            200,
+            "how doctest's placed tests are dealt");
 
     /// <summary>
     /// A ctest entry's own test-case filter is taken off its program, its other filters kept, and read of the program's

@@ -309,47 +309,73 @@ public static partial class ResultFiles
     /// <param name="each">Told each test.</param>
     private static void MochaTests(IReadOnlyList<JsonNode> tests, IReadOnlyList<JsonNode> pending, IReadOnlyList<JsonNode> failures, Action<ReportedTest> each)
     {
-        // How many tests of each file and full title did not run, and how many failed: two alike, one pending, are one run
-        // and one not; two alike, one failed, are one red and one not.
-        var notRun = Counted(pending);
-        var failed = Counted(failures);
+        var told = tests.OfType<JsonObject>().ToList();
+        var notRun = MochaNotRun(told, pending);
 
-        foreach (var test in tests.OfType<JsonObject>())
+        // Red where the failures list names it as the pending list names one that did not run - two alike, one failed, are
+        // one red and one not - counted among the tests that ran alone: one that did not run never failed.
+        var red = MochaNamed(told, failures, at => !notRun[at]);
+
+        for (var at = 0; at < told.Count; at++)
+        {
+            var seconds = NumberOf(Member(told[at], "duration")) / 1000 ?? (notRun[at] ? 0 : (double?)null);
+
+            each(new ReportedTest(TextOf(Member(told[at], "fullTitle")) ?? string.Empty, null, seconds, !notRun[at]) { Source = TextOf(Member(told[at], "file")), Red = red[at] });
+        }
+    }
+
+    /// <summary>
+    /// Which of Mocha's tests did not run, as its JSON says by its lists - a dry run's listing and a run's report alike: the
+    /// one owner of that rule. A test did not run where the pending list names one of its file and full title, as many of
+    /// them as it names so: two alike, one pending, are one run and one not, the first of them in the list's order the one
+    /// that did not (<see cref="MochaNamed"/>).
+    /// </summary>
+    /// <param name="tests">The tests, as <c>tests</c> lists them.</param>
+    /// <param name="pending">The pending ones, as <c>pending</c> lists them; an entry that is no object names none.</param>
+    /// <returns>For each of <paramref name="tests"/>, in its order, whether it did not run.</returns>
+    internal static IReadOnlyList<bool> MochaNotRun(IReadOnlyList<JsonNode?> tests, IEnumerable<JsonNode?> pending)
+        => MochaNamed(tests, pending, among: null);
+
+    /// <summary>
+    /// Which of Mocha's tests one of its lists names again - <c>pending</c>, <c>failures</c> - by its file and full title: as
+    /// many of them as the list names so, the first of them in the tests' order that may be named the ones that are. The
+    /// one reading of a list against the tests, which what did not run (<see cref="MochaNotRun"/>) and what is red
+    /// (<see cref="MochaTests"/>) both make.
+    /// </summary>
+    /// <param name="tests">The tests, as <c>tests</c> lists them.</param>
+    /// <param name="listed">The list that names some of them again; an entry that is no object names none.</param>
+    /// <param name="among">Which of the tests, by their place, the list may name; null for every one.</param>
+    /// <returns>For each of <paramref name="tests"/>, in its order, whether the list names it.</returns>
+    private static bool[] MochaNamed(IReadOnlyList<JsonNode?> tests, IEnumerable<JsonNode?> listed, Func<int, bool>? among)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(listed);
+
+        // How many tests of each file and full title the list names.
+        var named = new Dictionary<(string File, string Full), int>();
+
+        foreach (var test in listed.OfType<JsonObject>())
         {
             var key = KeyOf(test);
-            var skipped = Take(notRun, key);
-            var red = !skipped && Take(failed, key);
-            var seconds = NumberOf(Member(test, "duration")) / 1000 ?? (skipped ? 0 : (double?)null);
 
-            each(new ReportedTest(key.Full, null, seconds, !skipped) { Source = TextOf(Member(test, "file")), Red = red });
+            named[key] = named.GetValueOrDefault(key) + 1;
         }
 
-        static (string File, string Full) KeyOf(JsonObject test) => (TextOf(Member(test, "file")) ?? string.Empty, TextOf(Member(test, "fullTitle")) ?? string.Empty);
+        var said = new bool[tests.Count];
 
-        static Dictionary<(string File, string Full), int> Counted(IReadOnlyList<JsonNode> named)
+        for (var at = 0; at < tests.Count; at++)
         {
-            var counted = new Dictionary<(string File, string Full), int>();
+            var key = KeyOf(tests[at]);
 
-            foreach (var test in named.OfType<JsonObject>())
+            if ((among is null || among(at)) && named.TryGetValue(key, out var left) && left > 0)
             {
-                var key = KeyOf(test);
-
-                counted[key] = counted.GetValueOrDefault(key) + 1;
+                named[key] = left - 1;
+                said[at] = true;
             }
-
-            return counted;
         }
 
-        // Whether the list counted one more of the key, which is taken.
-        static bool Take(Dictionary<(string File, string Full), int> counted, (string File, string Full) key)
-        {
-            if (counted.TryGetValue(key, out var left) && left > 0)
-            {
-                counted[key] = left - 1;
-                return true;
-            }
+        return said;
 
-            return false;
-        }
+        static (string File, string Full) KeyOf(JsonNode? test) => (TextOf(Member(test, "file")) ?? string.Empty, TextOf(Member(test, "fullTitle")) ?? string.Empty);
     }
 }

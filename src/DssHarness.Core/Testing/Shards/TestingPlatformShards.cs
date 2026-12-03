@@ -76,6 +76,17 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     }
 
     /// <inheritdoc/>
+    /// <remarks>Where its applications write their reports is none of a listing's (<see cref="TestApplications.ListingProblem"/>).</remarks>
+    public string? ListingProblem(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        return DotnetOptions.Parts(tests.Command.Arguments).Own.Contains(DotnetTest.NoBuild, StringComparer.Ordinal)
+            ? TestApplications.ListingProblem(Own(tests), Handed(tests))
+            : DotnetOptions.Builds;
+    }
+
+    /// <inheritdoc/>
     public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tests);

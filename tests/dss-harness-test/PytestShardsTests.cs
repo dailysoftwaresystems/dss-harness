@@ -133,22 +133,56 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
 
     /// <summary>
     /// A shard is given its units by their node ids in place of the command's own directories, with its JUnit report below the
-    /// shard's results, in whatever family the project's configuration says.
+    /// shard's results, in whatever family the project's configuration says, and a <c>--basetemp</c> of its own beside them,
+    /// last of its options - in place of the command's own, and read by pytest over one its configuration's <c>addopts</c> or
+    /// <c>PYTEST_ADDOPTS</c> gives - for each pytest empties it as it starts.
     /// </summary>
-    [Fact]
-    public void A_shards_tests_are_given_by_node_id_with_a_report_of_their_own()
+    [Theory]
+    [InlineData("python|-m|pytest|-k|adds|tests|--color=yes", "python -m pytest -k adds --color=yes")]
+    [InlineData("pytest|--basetemp=tmp|-k|adds|tests", "pytest -k adds")]
+    [InlineData("pytest|--basetemp|tmp|tests", "pytest")]
+    public void A_shards_tests_are_given_by_node_id_with_a_report_and_a_base_temp_of_their_own(string command, string kept)
     {
-        var tests = Tests("python|-m|pytest|-k|adds|tests|--color=yes");
+        var tests = Tests(command);
         var run = Assert.Single(_strategy.Give(tests, new TestListing([]), [Unit("tests/test_cart.py::test_adds"), Unit("tests/test_cart.py::test_stacked[a-1]")], Shards.Next(tests)));
 
         Assert.Equal(Path.Combine(run.Results, PytestShards.ReportName), run.Report);
-        Assert.Equal($"python -m pytest -k adds --color=yes --junitxml={run.Report} tests/test_cart.py::test_adds tests/test_cart.py::test_stacked[a-1]", Line(run.Command));
+        Assert.Equal(
+            $"{kept} --junitxml={run.Report} --basetemp={run.Results}.basetemp tests/test_cart.py::test_adds tests/test_cart.py::test_stacked[a-1]",
+            Line(run.Command));
+    }
+
+    /// <summary>
+    /// A configuration that sets <c>verbosity_test_cases</c> has pytest print its collection by that, over <c>--verbosity</c> -
+    /// a tree, or a count of each file, with no node id: a listing that ended well and named none is asked again with that key
+    /// overridden last, which pytest reads over the configuration's, and its node ids are the units.
+    /// </summary>
+    [Fact]
+    public async Task A_collection_printed_by_its_configurations_verbosity_is_asked_again_with_it_overridden()
+    {
+        var asked = new List<string>();
+        var answers = new Answers((command, _) =>
+        {
+            asked.Add(Line(command));
+
+            return command.Arguments.Contains("--override-ini=verbosity_test_cases=-1", StringComparer.Ordinal)
+                ? new ShardAnswer(0, Collected, string.Empty)
+                : new ShardAnswer(0, "<Dir app>\n  <Dir tests>\n    <Module test_cart.py>\n      <Function test_adds>\n\n2 tests collected in 0.01s\n", string.Empty);
+        });
+        _temp.WriteFile("tests/test_cart.py", string.Empty);
+
+        var listing = await _strategy.ListAsync(Tests("pytest|tests", answers), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["tests/test_cart.py::test_adds", "tests/test_cart.py::test_stacked[a-1]"], listing.Units.Select(unit => unit.Name));
+        Assert.Equal(
+            ["pytest --collect-only --verbosity=-1 tests", "pytest --collect-only --verbosity=-1 --override-ini=verbosity_test_cases=-1 tests"],
+            asked);
     }
 
     /// <summary>
     /// What has pytest stop early, choose its tests from its cache, wait for a person, collect or print instead of running, reach a
-    /// network, write a report each shard would write over, or empty a directory the shards beside it use, is refused, as are
-    /// node ids of its own; an override of its configuration, and a plugin's value after <c>-p</c>, stay.
+    /// network, or write a report each shard would write over, is refused, as are node ids of its own; an override of its
+    /// configuration, a plugin's value after <c>-p</c>, and a <c>--basetemp</c>, in whose place each shard is given its own, stay.
     /// </summary>
     [Theory]
     [InlineData("pytest|tests/test_cart.py::test_adds", "its args choose tests by node id, 'tests/test_cart.py::test_adds', and a shard is given node ids in place of the command's own: give a directory or a file")]
@@ -159,7 +193,7 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     [InlineData("pytest|-n|2", "its args give '-n', with which it runs its tests in processes of its own, and a shard's report is one process's")]
     [InlineData("pytest|--pastebin=mode", "its args give '--pastebin', with which it sends its results to a pastebin service, and a leg's tests reach no network")]
     [InlineData("pytest|--junit-xml=r.xml", "its args give '--junit-xml', with which it writes a report where each shard would write over the others': each shard names its own")]
-    [InlineData("pytest|--basetemp=tmp", "its args give '--basetemp', which each pytest empties as it starts, under the shards that run beside it: leave it out, and each has a directory of its own")]
+    [InlineData("pytest|--basetemp=tmp", null)]
     [InlineData("pytest|-o|junit_family=xunit2|-p|no:cacheprovider|tests", null)]
     [InlineData("pytest|-q|-k|adds|-m|slow|tests", null)]
     [InlineData("python|-B|-m|pytest|--ignore=tests/sub|tests", null)]

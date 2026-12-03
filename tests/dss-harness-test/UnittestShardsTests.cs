@@ -104,6 +104,27 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
     }
 
     /// <summary>
+    /// The program of the harness's rides each run's line through <c>-c</c> beside its ids, so what it takes of the line is no
+    /// room for them: ids that one line would hold without it are given in as many runs as hold them with it, every one once.
+    /// </summary>
+    [Fact]
+    public void A_runs_ids_are_weighed_beside_the_program_on_its_line()
+    {
+        var tests = Tests("python|-m|unittest");
+        IReadOnlyList<TestUnit> units = [.. Enumerable.Range(0, 23).Select(at => Unit($"tests.test_{at + 10}.{new string('t', 980)}"))];
+        var program = GivenText.LengthOf(ShardReporters.TextOf(ShardReporters.Unittest));
+        var each = (GivenText.Longest - program) / GivenText.LengthOf(units[0].Name);
+        var runs = _strategy.Give(tests, new TestListing([]), units, Shards.Next(tests));
+
+        // Without the program the 23 ids, of a thousand characters each, fit one line; beside it, as many as the rest holds.
+        Assert.True(units.Sum(unit => GivenText.LengthOf(unit.Name)) <= GivenText.Longest);
+        Assert.Equal((units.Count + each - 1) / each, runs.Count);
+        Assert.NotEqual(1, runs.Count);
+        Assert.Equal(units.Select(unit => unit.Name), runs.SelectMany(run => run.Command.Arguments.Where(argument => argument.StartsWith("tests.", StringComparison.Ordinal))));
+        Assert.All(runs, run => Assert.True(program + run.Command.Arguments.Where(argument => argument.StartsWith("tests.", StringComparison.Ordinal)).Sum(GivenText.LengthOf) <= GivenText.Longest));
+    }
+
+    /// <summary>
     /// A discovery's ids are named from its top level, which it put first on Python's path to import them: a shard given them
     /// in its place is told that directory - its <c>-t</c>, its third word, else where it starts - so it imports them so too,
     /// and its options of discovery, which a run of ids would refuse, are left out.

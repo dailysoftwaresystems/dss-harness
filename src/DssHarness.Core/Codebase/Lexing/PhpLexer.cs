@@ -1,6 +1,4 @@
-using DssHarness.Core.Codebase.Languages.Scanning;
-
-namespace DssHarness.Core.Codebase.Languages;
+namespace DssHarness.Core.Codebase.Lexing;
 
 /// <summary>
 /// The lexical rules of PHP for the structural scanner: code only between <c>&lt;?php</c>, <c>&lt;?=</c> or a short

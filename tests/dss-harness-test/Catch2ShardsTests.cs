@@ -188,8 +188,45 @@ public sealed class Catch2ShardsTests : IDisposable
     [InlineData("./unit|--rng-seed|1|-o|o.txt", "", "its args write a report to 'o.txt', where each shard would write over the others': name it under '{resultsDir}', which is each shard's own")]
     [InlineData("./unit|--unheard-of|x", "", "its args give '--unheard-of x', and nothing says whether that is an option and its value or a test beside it: join the two with '=', or give the test first")]
     [InlineData("./unit|-r|junit::out={results}/r.xml|-r|console::out=-::colour-mode=none|--out=%stdout|-sba|[fast]|~[slow]", "", null)]
+    [InlineData("./unit|--rng-seed|1", "TESTBRIDGE_TEST_ONLY", "its environment sets TESTBRIDGE_TEST_ONLY, which a Catch2 built with its Bazel support runs in place of the specs it is given, and nothing here says how it was built")]
+    [InlineData("./unit|--rng-seed|1", "XML_OUTPUT_FILE", "its environment sets XML_OUTPUT_FILE, a JUnit report a Catch2 built with its Bazel support writes beside its own, which each shard would write over the others'")]
+    [InlineData("./unit|--rng-seed|1", "TEST_SHARD_INDEX", null)]
     public void What_would_not_be_the_shards_own_is_refused(string command, string variable, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests(command) with { Variable = name => name == variable ? "1" : null }));
+
+    /// <summary>
+    /// A Catch2 built with its Bazel support reads its environment as it would under Bazel, whatever else says so
+    /// (<c>readBazelEnvVars</c>), and nothing says how it was built: where the environment sets every variable Bazel splits
+    /// tests by, the tests are refused, as they are split again.
+    /// </summary>
+    [Fact]
+    public void Bazels_split_set_whole_is_refused()
+        => Assert.Equal(
+            "its environment sets TEST_SHARD_INDEX, TEST_TOTAL_SHARDS, TEST_SHARD_STATUS_FILE, with which a Catch2 built with its Bazel support splits its tests again in each shard",
+            _strategy.Problem(Tests("./unit|--rng-seed|1") with { Variable = name => name is "TEST_SHARD_INDEX" or "TEST_TOTAL_SHARDS" or "TEST_SHARD_STATUS_FILE" ? "1" : null }));
+
+    /// <summary>
+    /// A listing writes none of a shard's reports: where the command's reports are written, in args or its environment,
+    /// refuses its shards and never its listing; what splits its tests again, or runs other tests than its specs choose,
+    /// refuses both. A listing of its program starts it with its reporters and its <c>--out</c> taken off, each in any of its
+    /// spellings: its value after a blank in its own argument too, as Catch2 reads it and <c>catch_discover_tests</c> writes
+    /// an entry's.
+    /// </summary>
+    [Theory]
+    [InlineData("./unit|-r|junit::out=r.xml", "", null)]
+    [InlineData("./unit|--rng-seed|1|-o|o.txt", "", null)]
+    [InlineData("./unit|--rng-seed|1", "XML_OUTPUT_FILE", null)]
+    [InlineData("./unit|--shard-count|2", "", "its args give '--shard-count', which splits its tests again in each shard")]
+    [InlineData("./unit|--rng-seed|1", "TESTBRIDGE_TEST_ONLY", "its environment sets TESTBRIDGE_TEST_ONLY, which a Catch2 built with its Bazel support runs in place of the specs it is given, and nothing here says how it was built")]
+    public void Where_its_reports_are_written_refuses_no_listing(string command, string variable, string? problem)
+    {
+        var tests = Tests(command) with { Variable = name => name == variable ? "1" : null };
+
+        Assert.Equal(problem, _strategy.ListingProblem(tests));
+        Assert.NotNull(_strategy.Problem(tests));
+        Assert.Equal("./unit --rng-seed 1 [fast]", Line(_strategy.Unreported(Tests("./unit|-r|junit::out=r.xml|--rng-seed|1|-o|o.txt|--reporter|console|[fast]"))));
+        Assert.Equal("./unit --rng-seed 1 cart adds", Line(_strategy.Unreported(Tests("./unit|cart adds|--rng-seed 1|--reporter junit|--out D:/a/junit/cart_adds.xml"))));
+    }
 
     /// <summary>Only on Windows does Catch2 read a spec that begins with '/' as an option, so only there is one refused.</summary>
     [Theory]
@@ -199,12 +236,23 @@ public sealed class Catch2ShardsTests : IDisposable
     public void A_spec_that_begins_with_a_slash_is_refused_on_Windows_alone(string platform, string? problem)
         => Assert.Equal(problem, _strategy.Problem(Tests("./unit|--rng-seed|1|/path") with { Platform = platform }));
 
-    /// <summary>A program is known by a reporter given a file of its own, or an option only Catch2 takes; ctest, which may hand one on, never is.</summary>
+    /// <summary>
+    /// A program is known by a reporter given a file of its own, an option only Catch2 takes, or one of its options given its
+    /// value after a blank in one argument, which only Catch2's parser reads so - as <c>catch_discover_tests</c> gives every
+    /// entry <c>--order decl</c> - though not by that option given otherwise; ctest, which may hand one on, never is.
+    /// </summary>
     [Theory]
+    [InlineData("./unit|sells\\, then counts|--order decl", null, true)]
+    [InlineData("./unit|clears all|--reporter junit", null, true)]
+    [InlineData("./unit|--order|decl", null, false)]
+    [InlineData("./unit|--order=decl", null, false)]
+    [InlineData("./unit|--orders decl", null, false)]
+    [InlineData("./unit|-r junit", null, false)]
     [InlineData("./unit|-r|xml::out=r.xml", null, true)]
     [InlineData("./unit|--rng-seed|1", null, true)]
     [InlineData("./unit|--rng-seed=1", null, true)]
     [InlineData("./unit|--rng-seed:1", null, true)]
+    [InlineData("./unit|--rng-seed 1", null, true)]
     [InlineData("./unit", "--allow-running-no-tests", true)]
     [InlineData("./unit|-r|xml", null, false)]
     [InlineData("./unit|--rng-seeds|1", null, false)]
@@ -226,13 +274,13 @@ public sealed class Catch2ShardsTests : IDisposable
     ];
 
     /// <summary>
-    /// A ctest entry's own specs are read of its program's listing as Catch2's parser reads them and its spec matches a test
-    /// case, by its name and its tags: a name whatever the case of its ASCII letters and the blanks around it, in quotes or
-    /// not, a <c>*</c> at either end; a tag whatever its case, <c>[.foo]</c> as <c>.</c> and <c>foo</c>; <c>~</c> and
-    /// <c>exclude:</c> leave out; a <c>,</c> between filters any of which may match, specs given apart all of which must; a
-    /// hidden test only where a filter has a pattern it must match, and with no spec every other; one tagged
-    /// <c>[!throws]</c> left out by <c>--nothrow</c> where a spec is given. A spec Catch2 finds invalid - a <c>,</c> in
-    /// quotes or in a tag - and one that may name a tag alias are not read here.
+    /// A ctest entry's own specs are read of its program's listing - which its reporter is taken off too - as Catch2's
+    /// parser reads them and its spec matches a test case, by its name and its tags: a name whatever the case of its ASCII
+    /// letters and the blanks around it, in quotes or not, a <c>*</c> at either end; a tag whatever its case, <c>[.foo]</c>
+    /// as <c>.</c> and <c>foo</c>; <c>~</c> and <c>exclude:</c> leave out; a <c>,</c> between filters any of which may
+    /// match, specs given apart all of which must; a hidden test only where a filter has a pattern it must match, and with
+    /// no spec every other; one tagged <c>[!throws]</c> left out by <c>--nothrow</c> where a spec is given. A spec Catch2
+    /// finds invalid - a <c>,</c> in quotes or in a tag - and one that may name a tag alias are not read here.
     /// </summary>
     [Theory]
     [InlineData("", "Cart adds|Cart removes|private helper|sizes, of two|throws")]
@@ -271,7 +319,7 @@ public sealed class Catch2ShardsTests : IDisposable
         var tests = Tests(arguments.Length == 0 ? "units|--reporter|console" : $"units|--reporter|console|{arguments}");
         var program = tests with { Command = reads.Unfiltered(tests)! };
 
-        Assert.Equal("units --reporter console *", Line(program.Command));
+        Assert.Equal("units *", Line(program.Command));
         Assert.Equal(chosen?.Split('|', StringSplitOptions.RemoveEmptyEntries), reads.Chooser(program, KeptCases())(tests)?.Order(StringComparer.Ordinal));
     }
 
@@ -351,37 +399,50 @@ public sealed class Catch2ShardsTests : IDisposable
         }
     }
 
-    /// <summary>A listing of <see cref="Cases"/>, as <see cref="Catch2Shards.ListAsync"/> keeps it.</summary>
     /// <summary>
-    /// Names given together after an option that gives Catch2 its specs in a file are each read as Catch2 reads that file
-    /// given alone; names given after an option that gives no spec are not read, and said so.
+    /// Catch2 takes one file of specs, its option binding one value, and refuses a second as a token it does not know, so it
+    /// runs no test: a command that gives two is not read, and names given together after that option list nothing it runs;
+    /// a name given after it alone chooses what Catch2 reads of that file. A file is read as Catch2 reads it, its bytes as
+    /// UTF-8 - a byte order mark kept as the first line's own, which then names no test - and one that is no UTF-8 is not
+    /// read. A name given after an option that gives no spec is not read, and says so.
     /// </summary>
     [Fact]
-    public void Each_name_given_together_chooses_what_catch2s_specs_choose_of_it_alone()
+    public void One_file_of_specs_is_read_as_catch2_reads_it_and_a_second_is_refused()
     {
+        IReadsItsFilter reads = _strategy;
         var file = Path.Combine(_temp.Path, "adds.txt");
+        var marked = Path.Combine(_temp.Path, "marked.txt");
+        var invalid = Path.Combine(_temp.Path, "invalid.txt");
 
         File.WriteAllText(file, "cart adds\n");
+        File.WriteAllBytes(marked, [0xEF, 0xBB, 0xBF, .. "cart adds\nprivate helper\n"u8]);
+        File.WriteAllBytes(invalid, [.. "cart "u8, 0xFF, .. " adds\n"u8]);
 
-        var tests = Tests($"units|--input-file|{file}|--input-file|{Path.Combine(_temp.Path, "gone.txt")}", filter: "--input-file");
+        var one = Tests($"units|--input-file|{file}");
+        var choose = reads.Chooser(one with { Command = reads.Unfiltered(one)! }, KeptCases());
 
-        Assert.Equal(["Cart adds"], _strategy.Named(tests, KeptCases(), file).Units!.Select(unit => unit.Name));
+        Assert.Equal(["Cart adds"], choose(one)!);
+        Assert.Null(choose(Tests($"units|--input-file|{file}|-f|{file}")));
+        Assert.Equal(["private helper"], choose(Tests($"units|--input-file|{marked}"))!);
+        Assert.Null(choose(Tests($"units|--input-file|{invalid}")));
+        Assert.Equal(["Cart adds"], _strategy.Named(Tests($"units|--input-file|{file}", filter: "--input-file"), KeptCases(), file).Units!.Select(unit => unit.Name));
         Assert.Equal(
             (null, "its names are given after '-c', which is not the filter Catch2 is read here by"),
             (_strategy.Named(Tests("units|-c|one", filter: "-c"), KeptCases(), "one").Units, _strategy.Named(Tests("units|-c|one", filter: "-c"), KeptCases(), "one").Untold));
     }
 
+    /// <summary>A listing of <see cref="Cases"/>, as <see cref="Catch2Shards.ListAsync"/> keeps it.</summary>
     private static TestListing KeptCases()
         => new([.. Cases.Select(test => new TestUnit(test.Name, []))], [.. Cases.Select(test => $"{test.Name}\n{test.Tags}")]);
 
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
 
     /// <summary>Where a listing is asked to be written: the file, not the output it is printed to beside it.</summary>
-    private static string ListOf(TestCommand command)
+    internal static string ListOf(TestCommand command)
         => command.Arguments.Single(argument => argument.StartsWith("--reporter=xml::out=", StringComparison.Ordinal) && argument != "--reporter=xml::out=-")["--reporter=xml::out=".Length..];
 
     /// <summary>A listing of tests of these names, as Catch2's source has its XML reporter write one.</summary>
-    private static string Listed(params string[] names)
+    internal static string Listed(params string[] names)
         => new XElement(
             "MatchingTests",
             names.Select(name => new XElement(

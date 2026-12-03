@@ -53,7 +53,7 @@ public static class CtestEntries
 
         try
         {
-            using var document = JsonDocument.Parse(json, JsonDepth.Document);
+            using var document = JsonDepth.ParseDocument(json);
 
             var root = document.RootElement;
 

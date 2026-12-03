@@ -2,8 +2,11 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Application;
+using DssHarness.Core.Codebase.Lexing;
 
 namespace DssHarness.Tests;
 
@@ -285,12 +288,12 @@ public sealed class ArchitectureTests
     private static Type OutermostOf(Type type) => type.DeclaringType is { } outer ? OutermostOf(outer) : type;
 
     /// <summary>
-    /// No JSON is parsed or written without the one owner of its options: every <c>JsonSerializer</c> call, every
-    /// <c>JsonDocument.Parse</c> and <c>JsonNode.Parse</c>, and every <c>Utf8JsonReader</c> takes options that hold no
-    /// depth of the reader's own (<c>JsonDepth</c>, or the options of an owner that already wraps it), so a document
-    /// nests as deep as it nests and is refused for what its shape cannot hold, never for how deep. The exceptions
-    /// stand named below, each with why its call bounds nothing; an exception whose file no longer makes a JSON call
-    /// comes off the list.
+    /// No JSON is parsed or written without the one owner of its options: every <c>JsonSerializer</c> call and every
+    /// <c>Utf8JsonReader</c> takes options that hold no depth of the reader's own (<c>JsonDepth</c>, or the options of an
+    /// owner that already wraps it), so a document nests as deep as it nests and is refused for what its shape cannot
+    /// hold, never for how deep; a document or a node is made by the owner alone
+    /// (<see cref="NoJsonDocumentOrNodeIsMadeOutsideJsonDepth"/>). The exceptions stand named below, each with why its
+    /// call bounds nothing; an exception whose file no longer makes a JSON call comes off the list.
     /// </summary>
     [Fact]
     public void NoJsonIsParsedWithoutJsonDepth()
@@ -347,6 +350,81 @@ public sealed class ArchitectureTests
     }
 
     /// <summary>
+    /// No JSON document or node is made outside the one owner of how JSON is read (<c>Json\JsonDepth.cs</c>): no instruction
+    /// of any of Core's types but the owner's own calls a parse of .NET's (<see cref="MakesADocumentOrNode"/>) - of a
+    /// <see cref="JsonDocument"/>, a <see cref="JsonElement"/>, a <see cref="JsonNode"/> or a node of its kind - nor the
+    /// serializer's reading into one of those, and no line of the
+    /// command line's source does either. Such a parse reads past a string that is no Unicode text, and the document holds
+    /// it to throw an <see cref="InvalidOperationException"/> wherever its text is first asked for; the owner's parse reads
+    /// every such string as it makes the document, so it is a break of the document, said where the document is read.
+    /// Read from Core's own metadata and instructions, as the guard of the regexes reads them, so no spelling hides one.
+    /// </summary>
+    [Fact]
+    public void NoJsonDocumentOrNodeIsMadeOutsideJsonDepth()
+    {
+        const BindingFlags Everything = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+        var owner = typeof(DssHarness.Core.Json.JsonDepth);
+        var made = new SortedSet<string>(StringComparer.Ordinal);
+
+        foreach (var type in owner.Assembly.GetTypes().Where(type => OutermostOf(type) != owner))
+        {
+            foreach (var method in type.GetMethods(Everything).Cast<MethodBase>().Concat(type.GetConstructors(Everything)))
+            {
+                if (method.GetMethodBody() is not { } body)
+                {
+                    continue;
+                }
+
+                var typeArguments = type.IsGenericTypeDefinition ? type.GetGenericArguments() : null;
+                var methodArguments = method.IsGenericMethodDefinition ? method.GetGenericArguments() : null;
+
+                foreach (var (_, token) in OperandsIn(body.GetILAsByteArray() ?? []))
+                {
+                    if (type.Module.ResolveMember(token, typeArguments, methodArguments) is MethodBase called && MakesADocumentOrNode(called))
+                    {
+                        made.Add($"{Name(type)}.{method.Name}: {called.DeclaringType!.Name}.{called.Name}");
+                    }
+                }
+            }
+        }
+
+        foreach (var (relative, lines) in SourcesUnderSrc().Where(source => source.Relative.StartsWith(@"DssHarness.Cli\", StringComparison.Ordinal)))
+        {
+            for (var i = 0; i < lines.Count; i++)
+            {
+                if (DocumentOrNodeMadeInText.Match(lines[i]).Success)
+                {
+                    made.Add($"{relative}:{i + 1}: {lines[i].Trim()}");
+                }
+            }
+        }
+
+        Assert.Empty(made);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="called"/> makes a JSON document or node by .NET's own parse: <c>Parse</c>, <c>ParseAsync</c>,
+    /// <c>ParseValue</c> or <c>TryParseValue</c> of a <see cref="JsonDocument"/> or a <see cref="JsonElement"/>, <c>Parse</c>
+    /// or <c>ParseAsync</c> of a <see cref="JsonNode"/> or a node of its kind, or a reading of the serializer's whose type is
+    /// one of those.
+    /// </summary>
+    private static bool MakesADocumentOrNode(MethodBase called)
+        => called.DeclaringType is { } declaring
+            && (((declaring == typeof(JsonDocument) || declaring == typeof(JsonElement)) && called.Name is "Parse" or "ParseAsync" or "ParseValue" or "TryParseValue")
+                || (typeof(JsonNode).IsAssignableFrom(declaring) && called.Name is "Parse" or "ParseAsync")
+                || (declaring == typeof(JsonSerializer) && called.Name.StartsWith("Deserialize", StringComparison.Ordinal)
+                    && called.IsGenericMethod && IsDocumentOrNode(called.GetGenericArguments()[0])));
+
+    /// <summary>Whether <paramref name="type"/> is a JSON document, an element of one (nullable or not), or a node.</summary>
+    private static bool IsDocumentOrNode(Type type)
+        => (Nullable.GetUnderlyingType(type) ?? type) is var held
+            && (held == typeof(JsonDocument) || held == typeof(JsonElement) || typeof(JsonNode).IsAssignableFrom(held));
+
+    /// <summary>A line of source that makes a JSON document or node: a parse of .NET's, or the serializer's reading into one.</summary>
+    private static readonly Regex DocumentOrNodeMadeInText = DssHarness.Core.Text.LinearRegex.Compile(
+        @"\bJson(Document|Element|Node|Object|Array|Value)\s*\.\s*(Try)?Parse(Value|Async)?\s*\(|\bJsonSerializer\s*\.\s*Deserialize\w*\s*<\s*(System\.Text\.Json\.)?(Nodes\.)?Json(Document|Element|Node|Object|Array|Value)\b");
+
+    /// <summary>
     /// Every constant named like a cap - Most, Max, Least, Limit, Bound, Budget - is either an external fact the tool
     /// keeps and names (the design's E1-E11) or a planned rule the record holds (its P1-P21), a page size or a
     /// partition that loses nothing, a presentation shape, or one retired and left for the owner of its file. The walk
@@ -400,9 +478,12 @@ public sealed class ArchitectureTests
     /// <summary>The repository's <c>src</c> folder, where every file the guards walk lives.</summary>
     private static string Src() => Path.Combine(Prose.RepositoryRoot(), "src");
 
-    /// <summary>A call that parses or writes JSON by the serializer's or the reader's own rules.</summary>
+    /// <summary>
+    /// A call that parses or writes JSON by the serializer's or the reader's own rules; a document or a node is made by the
+    /// owner alone, held by <see cref="NoJsonDocumentOrNodeIsMadeOutsideJsonDepth"/>.
+    /// </summary>
     private static readonly Regex JsonCall = new(
-        @"JsonSerializer\.(Deserialize|Serialize|SerializeToNode|SerializeToElement|SerializeToUtf8Bytes)|JsonDocument\.Parse|JsonNode\.Parse|new Utf8JsonReader\(",
+        @"JsonSerializer\.(Deserialize|Serialize|SerializeToNode|SerializeToElement|SerializeToUtf8Bytes)|new Utf8JsonReader\(",
         RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture);
 
     /// <summary>An options argument: the depth's own owner, or an options-holding name the caller passes.</summary>
@@ -424,9 +505,6 @@ public sealed class ArchitectureTests
         [@"DssHarness.Core\Agents\Http\ApiAnswers.cs"] = "a Utf8JsonReader over a refusal's body, its state made of JsonDepth.Reader",
         [@"DssHarness.Core\Codebase\Languages\JsonOutline.cs"] = "a Utf8JsonReader over a JSON file's bytes, its state made of JsonDepth.Reader",
         [@"DssHarness.Core\Json\JsonTokens.cs"] = "a Utf8JsonReader over each block a stream gives, its state made of JsonDepth.Reader",
-
-        // One value parsed from where a reader made of JsonDepth.Reader stands: the document takes the reader's options.
-        [@"DssHarness.Core\Testing\Shards\TestApplications.cs"] = "JsonDocument.ParseValue of a Utf8JsonReader made of JsonDepth.Reader, which reads a runner's listing whatever follows it",
 
         // A digest's input: four flat strings, one array, nothing that can nest.
         [@"DssHarness.Core\Web\Index\SitemapSettings.cs"] = "the writing of four flat strings whose bytes are hashed",
@@ -453,7 +531,7 @@ public sealed class ArchitectureTests
         [@"DssHarness.Core\Waiting\Waits.cs|LeastPause"] = "E8: .NET's timers are asked for a millisecond at least",
         [@"DssHarness.Core\Agents\AgentChildEnvironment.cs|MostTimeoutSeconds"] = "E8: what a timer of milliseconds holds, the runner's and Claude Code's own range",
         [@"DssHarness.Core\Agents\ClaudeApi\ClaudeApiRequest.cs|MostLeastItems"] = "E10: Claude's structured outputs take minItems 0 or 1 and no maxItems",
-        [@"DssHarness.Core\Codebase\Languages\CFamilyLexer.cs|MostRawDelimiter"] = "E1: the C++ raw-string delimiter is at most 16 characters",
+        [@"DssHarness.Core\Codebase\Lexing\CFamilyLexer.cs|MostRawDelimiter"] = "E1: the C++ raw-string delimiter is at most 16 characters",
         [@"DssHarness.Core\Codebase\Languages\MarkupText.cs|MostCharacters"] = "AngleSharp's buffered source is held whole, so a markup text over int.MaxValue characters is unread",
         [@"DssHarness.Core\Codebase\Languages\MarkdownInlines.cs|MostLabel"] = "CommonMark: a link label holds at most 999 characters between its brackets",
         [@"DssHarness.Core\Execution\ILineMask.cs|MostReference"] = "E6: WHATWG's longest named character reference is 32 characters with its semicolon",

@@ -100,14 +100,29 @@ internal static class TestApplications
         ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(own);
 
+        return ListingProblem(own, handed)
+            ?? (writtenUnder is { } directory ? ShardReports.Apart(tests, directory.Spelt, directory.From) : null)
+            ?? ReportNamesIn(handed)
+                .Select(name => ShardReports.Apart(tests, name, writtenUnder is { } under ? ShardReports.At(tests, under.Spelt, under.From) : tests.Results))
+                .FirstOrDefault(problem => problem is not null);
+    }
+
+    /// <summary>
+    /// Why the applications cannot be listed as they are given their arguments, to say which tests they hold: what refuses
+    /// their shards (<see cref="Problem"/>) but where their reports are written, which a listing writes none of; null where
+    /// they can.
+    /// </summary>
+    /// <param name="own">What the program that starts the applications keeps of its arguments; none where each is started by itself.</param>
+    /// <param name="handed">What each application reads, each word as it reads it (<see cref="DotnetTest.ApplicationGiven"/>).</param>
+    public static string? ListingProblem(IReadOnlyList<string> own, IReadOnlyList<string> handed)
+    {
+        ArgumentNullException.ThrowIfNull(own);
+
         return Asks(handed, ById) ? $"its args give '{ById}', which is how each shard is given its tests"
             : Asks(handed, ByTree) ? $"its args give '{ByTree}', beside which the platform takes no test by its id, as a shard may be given its tests"
             : own.Any(argument => DotnetOptions.Is(argument, DotnetOptions.MinimumExpected)) || Asks(handed, DotnetOptions.MinimumExpected)
                 ? $"its args give '{DotnetOptions.MinimumExpected}', a count of all the tests, of which each shard runs some"
-                : (writtenUnder is { } directory ? ShardReports.Apart(tests, directory.Spelt, directory.From) : null)
-                    ?? ReportNamesIn(handed)
-                        .Select(name => ShardReports.Apart(tests, name, writtenUnder is { } under ? ShardReports.At(tests, under.Spelt, under.From) : tests.Results))
-                        .FirstOrDefault(problem => problem is not null);
+                : null;
     }
 
     /// <summary>
@@ -596,7 +611,7 @@ internal static class TestApplications
                 return (null, "is no JSON the reader takes: it said nothing");
             }
 
-            using var document = JsonDocument.ParseValue(ref reader);
+            using var document = JsonDepth.ParseValue(ref reader);
 
             if (Beyond(bytes[(int)reader.BytesConsumed..]) is { } said)
             {

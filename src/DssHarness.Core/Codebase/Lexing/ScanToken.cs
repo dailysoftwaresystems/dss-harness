@@ -1,4 +1,4 @@
-namespace DssHarness.Core.Codebase.Languages.Scanning;
+namespace DssHarness.Core.Codebase.Lexing;
 
 /// <summary>What a token of a scanned text is, as every scanned language's lexer tells them apart.</summary>
 internal enum ScanTokenKind
