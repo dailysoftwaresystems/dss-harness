@@ -81,6 +81,13 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// </summary>
     public const string Located = "located";
 
+    /// <summary>
+    /// What a function makes to run where it is called - a test, a group (<see cref="CodebaseAffectedIndex.CalledIn"/>) - and
+    /// what each function it calls makes so, by the function's id: a place of its own, so a function is gone through once
+    /// however many groups, tests and files' tops call it, each of which steps to it alone.
+    /// </summary>
+    public const string Made = "made";
+
     // ---- How a step no edge is leads from one place to another: what the one reached does to the one before ----
 
     /// <summary>It declares it, holds it, or is the project it is built with.</summary>
@@ -189,7 +196,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <param name="place">A place, as a walk names it.</param>
     public string? NodeOf(string place) => Parsed(place) switch
     {
-        (Under or Below or Named or Holding or Reading, _) => null,
+        (Under or Below or Named or Holding or Reading or Made, _) => null,
         (Run, var of) => RunOf(of).Test,
         var (_, of) => queries.IsSet(of) ? null : of,
     };
@@ -261,6 +268,8 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             Holding => _index.GeneratedHolding(of).Select(path => Step(Key(Generated, CodeGraphIds.FileId(path)), Names, CodeConfidences.Candidates)),
             Reading => _index.GeneratedReading(of).Select(path => Step(Key(Generated, CodeGraphIds.FileId(path)), CodeEdgeKinds.Reads, CodeConfidences.Candidates)),
             Located => Follow(of, Naming, Namer),
+            Made => _index.MadeBy(of).Select(At).OfType<string>().Select(made => Step(made, Held))
+                .Concat(_index.MakingCalled(of).Select(function => Step(Key(Made, function), Held))),
             _ => [],
         };
     }
@@ -388,12 +397,13 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             }
         }
 
-        // What a function it calls makes for its caller - a test, a group - runs in it: in a group, a test, a file's top.
+        // What a function it calls makes for its caller - a test, a group - runs in it: in a group, a test, a file's top. Each
+        // such function's place holds what it makes, gone through once however many call it.
         if (node.Test || node.Top)
         {
-            foreach (var made in _index.MadeIn(id).Select(At).OfType<string>())
+            foreach (var function in _index.MakingCalled(id))
             {
-                yield return Step(made, Held);
+                yield return Step(Key(Made, function), Held);
             }
         }
 

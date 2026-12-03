@@ -120,7 +120,7 @@ public sealed class CodebaseAffected
         DoubtTests = [.. _doubted.Reached.Where(place => added.Contains(place) && !_reached.Contains(place)).Select(TestAt)];
 
         var ends = met.Select(one => one.Place).OfType<string>().Concat(_reached).ToHashSet(StringComparer.Ordinal);
-        var reaching = _walk.Reaching(ends).Concat(met.SelectMany(one => one.Changes)).ToHashSet();
+        var reaching = _walk.Reaching(ends).Concat(met.Select(one => one.Changes).Distinct<IReadOnlyList<int>>(ReferenceEqualityComparer.Instance).SelectMany(changes => Work.Each(changes))).ToHashSet();
         Untested = [.. changes.Where((_, order) => !reaching.Contains(order))];
 
         Programs =
@@ -238,6 +238,7 @@ public sealed class CodebaseAffected
         ArgumentNullException.ThrowIfNull(changes);
 
         var (then, now) = (new CodebaseAffectedPlaces(before, []), new CodebaseAffectedPlaces(after, []));
+        var wide = new WideGone(before, after);
         var steps = new Dictionary<string, IReadOnlyList<GraphStep>>(StringComparer.Ordinal);
         var doubts = new Dictionary<string, GraphAffectedDoubt>(StringComparer.Ordinal);
         var asked = new HashSet<string>(StringComparer.Ordinal);
@@ -284,7 +285,7 @@ public sealed class CodebaseAffected
                 change,
                 IsHeld(before, change),
                 [.. then.Began(change).Where(step => !begins.Contains(step.To))],
-                [.. MetBy(before, change).Where(doubt => !met.Exists(still => still.Kind == doubt.Kind && Covers(still, doubt)))]);
+                [.. MetBy(before, change).Where(doubt => !met.Exists(still => still.Kind == doubt.Kind && Covers(still, doubt))), .. wide.Of(change)]);
         }
     }
 
@@ -452,9 +453,13 @@ public sealed class CodebaseAffected
     /// </summary>
     private List<DoubtMet> Met(IReadOnlyList<GraphAffectedDoubt> untold)
     {
+        // A mark that may load or run any file of its projects is met once the batch, with every change below them, as the
+        // first change to meet it does - never once a change.
+        var wide = new WideMeeting(_queries, Changes);
         var itself = Changes
-            .SelectMany((change, order) => Unheld(change).Concat(MetBy(_queries, change)).Concat(_places.Was(change).SelectMany(was => was.Doubts).Select(Held))
-                .Select(doubt => new DoubtMet(doubt, [order], null)));
+            .SelectMany((change, order) => Unheld(change).Concat(MetBy(_queries, change)).Select(doubt => new DoubtMet(doubt, [order], null))
+                .Concat(wide.FirstMetBy(order).Select(met => new DoubtMet(met.Doubt, met.Changes, null)))
+                .Concat(_places.Was(change).SelectMany(was => was.Doubts).Select(Held).Select(doubt => new DoubtMet(doubt, [order], null))));
 
         // Alike ones are one before their changes are listed, so each list is made once for each doubt it ends in.
         var inFile = Changes.Select((change, order) => (change.Path, Order: order)).ToLookup(one => one.Path, one => one.Order, StringComparer.Ordinal);
@@ -474,8 +479,21 @@ public sealed class CodebaseAffected
             .GroupBy(met => (met.Doubt.Kind, met.Doubt.Path, met.Doubt.Id))
             .Select(alike => new DoubtMet(
                 alike.First().Doubt with { Projects = Together([.. alike.Select(met => met.Doubt.Projects)]) },
-                [.. alike.SelectMany(met => met.Changes).Distinct()],
+                Shared(alike),
                 alike.Select(met => met.Place).FirstOrDefault(place => place is not null)))];
+
+        // The changes of alike ones, each once, in the order they are met: the one list they share where they share one, as
+        // every change below a mark's projects does - so a list is copied only where two lists are joined.
+        static IReadOnlyList<int> Shared(IEnumerable<DoubtMet> alike)
+        {
+            var lists = alike.Select(met => met.Changes).Where(changes => changes.Count > 0).Distinct<IReadOnlyList<int>>(ReferenceEqualityComparer.Instance).ToList();
+            return lists switch
+            {
+                [] => [],
+                [var one] => one,
+                _ => [.. Work.Each(lists.SelectMany(changes => changes)).Distinct()],
+            };
+        }
 
         // Each step a record keeps from a place the view still holds to a place it does not hold, where it is a loss to tell of.
         IEnumerable<GraphAffectedDoubt> LostBefore(string place)
@@ -713,20 +731,182 @@ public sealed class CodebaseAffected
                 : $"{ReportText.Counted(count, "place")} of it are not read in full, the first on line {line}: {first.Why}");
         }
 
-        // Code that loads or runs, by a value the graph does not read, what may be any file of its projects may load or run
-        // this one: a doubt of that code's file, for its projects' tests.
-        foreach (var wide in queries.Affecting.Wide(path))
+        GraphAffectedDoubt Doubt(string kind, string why) => new(kind, path, why) { Projects = queries.Affecting.ProjectsOf(path) };
+    }
+
+    /// <summary>
+    /// Whether <paramref name="queries"/>' view reads what <paramref name="change"/>'s file holds, so code that loads or runs
+    /// what may be any file of its projects, by a value the graph does not read (<see cref="CodebaseAffectedIndex.WideAt"/>),
+    /// may load or run it - as <see cref="MetBy"/> finds it read and goes on; a file it holds otherwise, or not at all, is its
+    /// own doubt.
+    /// </summary>
+    private static bool Reads(CodebaseGraphQueries queries, GraphAffecting change)
+        => queries.Files.TryGetValue(change.Path, out var entry)
+            && entry.State is CodeFileStates.Parsed or CodeFileStates.Outlined or CodeFileStates.Listed
+            && !queries.IsUnheld(change.Path)
+            && queries.ExtractOf(change.Path) is not null;
+
+    /// <summary>
+    /// The doubt of <paramref name="wide"/>: code of its file loads or runs, by a value the graph does not read, what may be
+    /// any file of its projects, so a change of one is in doubt for the tests it names (<see cref="WideMark.Projects"/>).
+    /// </summary>
+    private static GraphAffectedDoubt Doubt(WideMark wide)
+        => new(GraphAffectedDoubts.Unlinked, wide.Path, $"line {wide.Mark.Line.ToString(CultureInfo.InvariantCulture)} holds {wide.Mark.Why}, and what that loads or runs may be any file of its projects")
         {
-            yield return new GraphAffectedDoubt(
-                GraphAffectedDoubts.Unlinked,
-                wide.Path,
-                $"line {wide.Mark.Line.ToString(CultureInfo.InvariantCulture)} holds {wide.Mark.Why}, and what that loads or runs may be any file of its projects")
-            {
-                Projects = wide.Projects,
-            };
+            Projects = wide.Projects,
+        };
+
+    /// <summary>
+    /// The marks that may load or run any file of their projects (<see cref="CodebaseAffectedIndex.WideAt"/>) a batch of changes
+    /// meets, as the view's queries say them: each met once, by the first change below its projects' folders
+    /// whose file the view reads (<see cref="Reads"/>), with every such change, by order. The folders of the changes are walked
+    /// from each one's own up to one walked before, so each folder once the batch, and the changes below a folder are found by a
+    /// search among them sorted by their folders, once a folder - a mark at the tree's root met by all, one list for every mark
+    /// there, a mark's list shared where its folders are one. The work is a step for each change, each folder walked, each mark
+    /// and each change written in a list.
+    /// </summary>
+    private sealed class WideMeeting
+    {
+        private readonly CodebaseGraphQueries _queries;
+        private readonly IReadOnlyList<GraphAffecting> _changes;
+        private readonly bool[] _reads;
+        private readonly (string Folder, int Order)[] _sorted;
+        private readonly IReadOnlyList<int> _all;
+        private readonly HashSet<string> _walked = new(StringComparer.Ordinal);
+        private readonly HashSet<WideMark> _met = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<string, IReadOnlyList<int>> _below = new(StringComparer.Ordinal);
+
+        public WideMeeting(CodebaseGraphQueries queries, IReadOnlyList<GraphAffecting> changes)
+        {
+            _queries = queries;
+            _changes = changes;
+            _reads = [.. Work.Each(changes).Select(change => Reads(queries, change))];
+            _sorted = [.. changes.Select((change, order) => (Folder: CodeGraphIds.DirectoryOf(change.Path), Order: order)).Where(one => _reads[one.Order]).OrderBy(one => one.Folder, StringComparer.Ordinal).ThenBy(one => one.Order)];
+            _all = [.. _sorted.Select(one => one.Order).Order()];
         }
 
-        GraphAffectedDoubt Doubt(string kind, string why) => new(kind, path, why) { Projects = queries.Affecting.ProjectsOf(path) };
+        /// <summary>The marks the change of order <paramref name="order"/> is the first to meet, its nearest folder's first, each with every change that meets it.</summary>
+        public IEnumerable<(GraphAffectedDoubt Doubt, IReadOnlyList<int> Changes)> FirstMetBy(int order)
+        {
+            if (!_reads[order])
+            {
+                yield break;
+            }
+
+            for (var folder = CodeGraphIds.DirectoryOf(_changes[order].Path); _walked.Add(folder); folder = CodeGraphIds.DirectoryOf(folder))
+            {
+                foreach (var mark in _queries.Affecting.WideAt(folder))
+                {
+                    if (_met.Add(mark))
+                    {
+                        yield return (Doubt(mark), mark.Folders is [var one] ? Below(one) : [.. mark.Folders.SelectMany(Below).Distinct().Order()]);
+                    }
+                }
+
+                if (folder.Length == 0)
+                {
+                    yield break;
+                }
+            }
+        }
+
+        /// <summary>The changes whose files the view reads in <paramref name="folder"/> or below it, by order, made once a folder.</summary>
+        private IReadOnlyList<int> Below(string folder)
+        {
+            if (folder.Length == 0)
+            {
+                return _all;
+            }
+
+            if (_below.TryGetValue(folder, out var known))
+            {
+                return known;
+            }
+
+            // Those of the folder itself, then those below it: a folder's own path sorts before its folders' paths, which follow
+            // one another - a name that only begins as it does may stand between.
+            var inner = $"{folder}/";
+            var own = Bisect.First(_sorted.Length, at => string.CompareOrdinal(_sorted[at].Folder, folder) >= 0);
+            var ownEnd = Bisect.First(_sorted.Length, at => string.CompareOrdinal(_sorted[at].Folder, folder) > 0);
+            var first = Bisect.First(_sorted.Length, at => string.CompareOrdinal(_sorted[at].Folder, inner) >= 0);
+            var end = Bisect.First(_sorted.Length, at => string.CompareOrdinal(_sorted[at].Folder, inner) >= 0 && !_sorted[at].Folder.StartsWith(inner, StringComparison.Ordinal));
+
+            return _below[folder] = [.. Work.Each(_sorted[own..ownEnd].Concat(_sorted[first..end])).Select(one => one.Order).Order()];
+        }
+    }
+
+    /// <summary>
+    /// What a change met before a batch of the marks that may load or run any file of their projects
+    /// (<see cref="CodebaseAffectedIndex.WideAt"/>), and meets no more, as <see cref="Before"/> keeps it: every such mark above a
+    /// file the view after does not read; above one it reads, only a mark the view after holds no mark alike to - of the same
+    /// file, at the same folders, of no fewer projects - and none of those above the file then covers. Each view's marks gone
+    /// through once the batch, and what is gone made once for each folder of the changes and whether the view after reads
+    /// the file - so a batch that changed no such mark costs a step a mark, however many changes it holds.
+    /// </summary>
+    private sealed class WideGone
+    {
+        private readonly CodebaseGraphQueries _before;
+        private readonly CodebaseGraphQueries _after;
+        private readonly HashSet<WideMark> _changed;
+        private readonly Dictionary<(string Folder, bool Read), IReadOnlyList<GraphAffectedDoubt>> _gone = [];
+
+        public WideGone(CodebaseGraphQueries before, CodebaseGraphQueries after)
+        {
+            _before = before;
+            _after = after;
+
+            var now = after.Affecting.WideMarks().ToLookup(mark => mark.Path, StringComparer.Ordinal);
+            _changed = before.Affecting.WideMarks()
+                .Where(was => !now[was.Path].Any(still => still.Folders.SequenceEqual(was.Folders, StringComparer.Ordinal) && Covers(Doubt(still), Doubt(was))))
+                .ToHashSet<WideMark>(ReferenceEqualityComparer.Instance);
+        }
+
+        /// <summary>What <paramref name="change"/> met before the batch of the marks, and meets no more.</summary>
+        public IReadOnlyList<GraphAffectedDoubt> Of(GraphAffecting change)
+        {
+            if (!Reads(_before, change))
+            {
+                return [];
+            }
+
+            var read = Reads(_after, change);
+
+            if (read && _changed.Count == 0)
+            {
+                return [];
+            }
+
+            var key = (Folder: CodeGraphIds.DirectoryOf(change.Path), Read: read);
+
+            if (_gone.TryGetValue(key, out var known))
+            {
+                return known;
+            }
+
+            var was = Above(_before, key.Folder).Where(mark => !read || _changed.Contains(mark)).Select(Doubt).ToList();
+            var still = read && was.Count > 0 ? Above(_after, key.Folder).Select(Doubt).ToList() : [];
+
+            return _gone[key] = [.. was.Where(doubt => !still.Exists(one => Covers(one, doubt)))];
+        }
+
+        /// <summary>The marks a file of <paramref name="folder"/> meets in <paramref name="view"/>, its nearest folder's first, each once.</summary>
+        private static IEnumerable<WideMark> Above(CodebaseGraphQueries view, string folder)
+        {
+            var met = new HashSet<WideMark>(ReferenceEqualityComparer.Instance);
+
+            for (var at = folder; ; at = CodeGraphIds.DirectoryOf(at))
+            {
+                foreach (var mark in view.Affecting.WideAt(at).Where(met.Add))
+                {
+                    yield return mark;
+                }
+
+                if (at.Length == 0)
+                {
+                    yield break;
+                }
+            }
+        }
     }
 
     // ---- What is said ----

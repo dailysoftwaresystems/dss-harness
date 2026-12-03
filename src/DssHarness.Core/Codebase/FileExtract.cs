@@ -324,6 +324,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
                 : dynamic.Kind is null ? $"it marks line {dynamic.Line.ToString(CultureInfo.InvariantCulture)} dynamic and names no kind of what it saw"
                 : string.IsNullOrWhiteSpace(dynamic.Kind) ? $"it marks line {dynamic.Line.ToString(CultureInfo.InvariantCulture)} dynamic with a kind that is empty"
                 : !Within(dynamic.Line, lineCount) ? $"it marks line {dynamic.Line.ToString(CultureInfo.InvariantCulture)} dynamic, outside its {lineCount.ToString(CultureInfo.InvariantCulture)} lines"
+                : dynamic.Folder is not null && !dynamic.ProjectWide ? $"it marks line {dynamic.Line.ToString(CultureInfo.InvariantCulture)} with the tests of a folder, and not as what may load or run any file of its projects"
                 : null).FirstOrDefault(found => found is not null)
             ?? LinkProblem()
             ?? LiteralProblem(ids, lineCount)
@@ -665,7 +666,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             .Concat(Published ?? [])
             .Concat(LayoutRoots ?? [])
             .Concat((References ?? []).SelectMany(reference => (string?[])[reference.From.ToString(), reference.Kind, reference.Name, reference.Qualifier?.Kind, reference.Qualifier?.Name?.ToString()]))
-            .Concat((Dynamic ?? []).SelectMany(dynamic => (string?[])[dynamic.Why, dynamic.Kind]))
+            .Concat((Dynamic ?? []).SelectMany(dynamic => (string?[])[dynamic.Why, dynamic.Kind, dynamic.Folder]))
             .Concat((Literals ?? []).SelectMany(literal => (string?[])[literal.Value, .. (literal.Places ?? []).Select(place => place?.Node?.ToString())]))
             .Concat((Nodes ?? []).SelectMany(node => node.Listed is { } listed ? (string?[])[.. listed.Frameworks, listed.Name, listed.Title] : []))
             .Concat(GroupsOfTests().Select(group => group.Name))
@@ -1624,6 +1625,17 @@ public sealed record ExtractDynamic(int Line, string Why, string Kind)
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ProjectWide { get; init; }
+
+    /// <summary>
+    /// Of a mark that is <see cref="ProjectWide"/>, the folder whose tests run with what the code there loads or runs, in place
+    /// of the tests of its file's projects - a test runner's configuration naming tests outside its own directory - by its path
+    /// from the tree's root, as the file names it: one that climbs out of the tree keeps its <c>..</c>, and one written from a
+    /// disk's root is as written. A change below the file's projects' folders meets it still, and the doubt is of the projects
+    /// of the tests below the folder - of every test where the graph sees none there, as outside the tree.
+    /// <see langword="null"/> for any other mark.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Folder { get; init; }
 }
 
 /// <summary>
@@ -1848,6 +1860,14 @@ public sealed record ExtractTest(IReadOnlyList<string> Frameworks)
     public bool ByType { get; init; }
 
     /// <summary>
+    /// Whether only a type built on the one that holds it runs it, never that one, where only a test type runs it
+    /// (<see cref="ByType"/>): a method of a test class that no run of its own file names, that a run of another file - where a
+    /// class built on it may stand - does (pytest's python_functions of another configuration).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BuiltOn { get; init; }
+
+    /// <summary>
     /// The tags it carries, as its framework names them, where a filter may need them to name it - those of what holds it
     /// first; <see langword="null"/> where it carries none. Held, as <see cref="Groups"/> are, with those of every other
     /// test that carries the same ones.
@@ -1864,6 +1884,7 @@ public sealed record ExtractTest(IReadOnlyList<string> Frameworks)
     internal string? Problem()
         => Frameworks is null || Frameworks.FirstOrDefault(framework => !CodeTestFrameworks.All.Contains(framework, StringComparer.Ordinal)) is not null ? $"the frameworks a runner lists it by are not all ones of {string.Join(", ", CodeTestFrameworks.All)}"
             : Name is { Length: 0 } || Title is { Length: 0 } ? "a name a runner lists it by is empty"
+            : BuiltOn && !ByType ? "it is run only by a type built on the one that holds it, and not only by a test type"
             : null;
 }
 

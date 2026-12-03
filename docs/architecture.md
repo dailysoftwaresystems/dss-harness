@@ -6976,11 +6976,13 @@ whose text calls one, any number of macros up (`ExtractNode.TestByMacro`, `CodeG
 macro writes none - each run in groups its caller's code makes, which every strategy that
 names a test by its groups takes for any. Such a test runs in its caller's file, never the function's: the files it is
 listed by (`GraphAffectedTest.Files`) are those of the code that calls the function - through each function that calls
-that one in turn, to a test, a group or a file's top (`CodebaseAffectedIndex.CalledIn`) - which each strategy that holds
+that one in turn, to a test, a group or a file's top (`CodebaseAffectedIndex.CalledIn`), told once a function after the
+functions that call it, one set shared by every function one function alone calls - which each strategy that holds
 a test by its file reads, Mocha's among them; one that nothing linked calls is no test listed but an `unlinked` doubt of
 its file's projects. And what such a function makes runs inside the group, the test or the file's top that calls it, so
-a change of that reaches it (`CodebaseAffectedIndex.MadeIn`), each function walked once, and only those from which such a
-function is reached; its groups, and its
+a change of that reaches it: what each such function makes is a place of the walk of its own (`made`,
+`CodebaseAffectedIndex.MakingCalled` and `MadeBy`), which each caller steps to, so each function is gone through once
+however many call it, and only those from which such a function is reached; its groups, and its
 tags, are each held as the last of them after those before it, so once however many tests share them (`CodeTestNames`),
 in memory and in the record. With the types it is declared in, its scope and its lines that is all that says which unit
 of a runner's own listing holds it. A test a base type declares is each type's that runs it, whatever file declares
@@ -7352,8 +7354,16 @@ the value its anchor names), the strings its
 `setupFiles`, `setupFilesAfterEnv`, `globalSetup`, `globalTeardown`, `require`, `file`, `supportFile`, `testEnvironment`,
 `environment`, `transform`, `moduleNameMapper`, `resolver`, `runner`, `testRunner`, `testSequencer` and `snapshotResolver`
 give, however deep in their lists and objects, read by the one
-rule package.json's sections are (`NpmTools.Loaded`), so a change of a set-up file is one of the project; a value of
-them the reader does not read is marked `ProjectWide`, a doubt of every change below the project's folder - and so, in
+rule package.json's sections are (`NpmTools.Loaded`), so a change of a set-up file is one of the project - each from the
+root the object holding it gives as its runner reads one, by one rule every reader takes (`NpmTools.RootOf`,
+`NpmTools.Root`): Jest's `rootDir`, of its configuration or a project of it alone, a project that gives none named from
+the configuration's directory (jest-config 30.5.2's `readConfigFileAndSetRootDir` and `readInitialOptions`); Vitest's and
+Vite's `root`, the nearest of that object and those around it, `test.root` before `root` (vitest 3.0.0's `resolveConfig`
+resolves `setupFiles` and `globalSetup` from the resolved root); none for Playwright's, Mocha's and Cypress's, named from
+the configuration's directory or the run's. Where an object on the way spreads another in, its loads are named from every
+root the file gives as well. A key of those inside what another loads is that one's alone, and each value is read once
+however many keys reach it - an anchor's among them. A value of them, or a root, the reader does not read - a root from
+the root of a disk among them - is marked `ProjectWide`, a doubt of every change below the project's folder - and so, in
 JSON and YAML (`NpmTools.LoadsOf`, `DataNodes.Wide`), is a value that is an alias whose anchor the file does not hold, a
 merge of one anywhere in the file (`IDataValue.Unmerged`), and the rest of such a file past where it stops reading; and
 so is what a package's manifest or PHPUnit's configuration holds past where it stops reading, and what a
@@ -7453,13 +7463,17 @@ before any test is imported, so a change of it is one of the project: each plugi
 Python finds a module, its file or its package's `__init__.py`, from the file's directory and then under each root of the
 layout. pytest's options are read by one owner (`PyprojectExtractor.PytestTables`) wherever pytest reads them - a
 pyproject.toml's `[tool.pytest.ini_options]` and native `[tool.pytest]`, a pytest.toml's `[pytest]`, a setup.cfg's
-`[tool:pytest]`, a pytest.ini's and a tox.ini's `[pytest]` or `[tool:pytest]` - with no interpolation, as pytest reads them;
+`[tool:pytest]` alone, a pytest.ini's, a .pytest.ini's and a tox.ini's `[pytest]` alone, as pytest's `config/findpaths.py`
+(`load_config_dict_from_file`) reads each by its extension - so a tox.ini holding only `[tool:pytest]` is no configuration
+of pytest's, and a pytest.ini holding only that one of pytest's defaults - with no interpolation, as pytest reads them;
 a change of what one of pytest's own files loads reaches the project that looks for that file, and every test below the
 file's directory, the root pytest runs them from (`FileExtract.TestsBelow`, which the walk of what changes affect follows
 from the file's text to the tests below its folder) - whatever project holds them, or none - but a `testpaths` entry
 outside that directory, by `..` or written from a disk's root, whose tests the file's place does not tell: its line is
-marked dynamic, a doubt of every change below the file's projects - of every test where it is in none, which never leaves a
-test out. A configuration of pytest's - one of pytest's own files, or a project's file that heads pytest's table or section,
+marked dynamic with the folder the entry names (`ExtractDynamic.Folder`, by its path from the tree's root), a doubt met by
+every change below the file's projects - by every change where it is in none - of the projects of the tests the graph sees
+below that folder, and of every test where it sees none there or one there is built with none, as of a folder outside the
+tree. A configuration of pytest's - one of pytest's own files, or a project's file that heads pytest's table or section,
 even one that sets nothing in it, or sets anything there, a string or not, as pytest 9.2.0's `config/findpaths.py` takes one,
 but a `pyproject.toml`'s bare `[tool.pytest]` - gives the Python files below it what pytest collects tests by
 (`FileExtract.Gives`: kind `pytest`, its `python_files`, `python_classes` and `python_functions`, each word as pytest reads
@@ -7604,14 +7618,22 @@ keeps letters' case on Linux and macOS and ignores it on Windows, so - one tree 
 it finds from where a run starts, and reads all of it, and nothing says where a run starts: the file is read with every
 configuration of pytest's above it a run may take, each whole (`CodeFileInput.Settings`, `FileSettings`, `ExtractSettings`,
 `CodeGraphSettings`) - a setting one does not set its default - and with pytest's defaults where none stands at the tree's
-root, so a run started there finds none. A module is a test module where one of those runs collects it, and its classes and
-functions tests where one of the runs that collect it names them: never a test one run collects left out, and none listed
-that no run collects but where two runs collect one module. What a directory's files are read with is made once, of its
-parent's and its own configuration's. A `python_files` pattern holds a `/` to be matched to the file's
+root, so a run started there finds none. A module is a test module where one of those runs collects it - a package's
+`__init__.py` whatever `python_files` says, as pytest before 8 took it up, for the graph cannot tell which pytest runs and
+its rare names only widen a run - and its classes and functions tests where one of the runs that collect it names them. A
+class's methods, and the names it binds, are named by every run of any file of the tree (`FileSettings.Anywhere`,
+`PytestNaming.Members`): a class built on it may stand in any file, whose run runs what it inherits by its own naming, so a
+method one of those runs names is listed for the test classes built on it, the class's own among them where a run of its
+own file runs it there (`PythonReading.RunsOwn`, one rule of a method and of a name the class binds), so never by pytest's
+naming where no run collects the file, and none of a `TestCase`'s that pytest's naming alone names, as pytest runs a
+`TestCase` by unittest's `test*`. So no test a run collects is left out, and none is listed that no run collects but where two runs collect one
+module, or a method one run's naming names stands in a class a test class of another run is built on. What a directory's
+files are read with is made once, of its parent's and its own configuration's; what any file is read with besides, once a
+tree, each configuration once however many share one naming. A `python_files` pattern holds a `/` to be matched to the file's
 path, else its name, and one written from a disk's root or holding a backslash, as a value whose quote never closes, the
 reader cannot apply - its line of the configuration a `ProjectWide` doubt; a `TestCase` subclass - built on a class an import reaches by a name ending in `TestCase`, or on a class
 of the file that is one - is a test class wherever it is declared, as unittest runs it by its type, and a type tests are built
-on (`ExtractNode.TestBase`); and a test class's methods so named are tests - a pytest class's by `python_functions`, a
+on (`ExtractNode.TestBase`); and a test class's methods, and the names it binds, so named are tests - a pytest class's by `python_functions`, a
 `TestCase`'s by unittest's `test*` whatever pytest's naming says. A class of a file a runner collects by its name -
 pytest's, and unittest's and Django's `test*.py`, `tests.py` among them - built on a base another file declares, or on one a
 `*` import may bind, says it may be a test class by that base (`ExtractNode.TestByType`), as does each `test*` method it
@@ -7761,7 +7783,8 @@ in a Markdown document), an address a `style` attribute holds and an import map'
 relative address names, and everything in a directory where a page's link or frame names one, each read the one way an
 address is (`FileAddress`: its query and fragment taken off, its escapes read, nothing of one with a scheme) and kept
 as what is known of where it begins says (`FileLinks`) - one at a root only a server or a build knows a path that may
-begin anywhere, and only where it has a file's extension; an `on*=` attribute the body of the function HTML makes of
+begin anywhere, and only where it has a file's extension; each import with the ones that stand in for it, and each path,
+kept once however often it is named; an `on*=` attribute the body of the function HTML makes of
 it, given `event`, read by the JavaScript reader - `return validate(this)` a call of `validate`, `go` alone a use;
 each inline `<script>` of JavaScript read by the JavaScript reader as a program of its own, from where its
 start tag ends - a module where its type is `module`, and one of another type, a template a framework reads, no code -
@@ -8431,8 +8454,13 @@ and a type or a function in none marked `Found` where nothing but tests does; a 
 project whose code loads or runs, by a value its implementation does not read, what may be any file of the project (a
 mark with `ProjectWide`: a runner's set-up a variable names, a test bound to a value no name says), the folder of the
 file's projects - the tree's root where it is built with none, so a change anywhere is in doubt for every test, which never
-leaves a test out where the projects cannot say which tests are the file's - found by the changed file's folders, one step a folder,
-among the files the view lists with such a mark as it is indexed (`CodebaseGraphQueries.WideFiles`); a test made in a
+leaves a test out where the projects cannot say which tests are the file's - or, where the mark names a folder whose
+tests run with what it loads (`ExtractDynamic.Folder`: a pytest `testpaths` entry outside its configuration's directory),
+the projects of the tests the graph sees below that folder, and every test where it sees none there, as outside the
+tree; each mark met once a batch of changes, by the first change below its projects' folders, with every such change -
+the changes' folders walked each once from the nearest up to one walked before, the changes below a folder found by a
+search among them sorted by their folders, one list for every mark a folder holds - among the files the view lists with
+such a mark as it is indexed (`CodebaseGraphQueries.WideFiles`), never once a change; a test made in a
 function nothing linked calls, whose file it runs in is not known; and a use of a macro where a declaration stands that
 the link finds writes no test (`TestByMacro`), for what it declares is not read. A type marked so that the product names too is no doubt, or almost every change would be
 one. One kind is never the graph's own: what changed that could not be

@@ -37,12 +37,26 @@ internal sealed class ProjectFiles(string path, int lines)
 
     private readonly List<ExtractImport> _imports = [];
     private readonly List<ExtractItem> _items = [];
+    private readonly List<ExtractDynamic> _doubts = [];
 
     /// <summary>What its project is built or tested with, in the order it was said.</summary>
     public IReadOnlyList<ExtractImport> Imports => _imports;
 
     /// <summary>What its project takes in, in the order it was said; <see langword="null"/> where nothing is.</summary>
     public IReadOnlyList<ExtractItem>? Items => _items.Count > 0 ? _items : null;
+
+    /// <summary>Each place where what its project's tools load is not told (<see cref="Wide"/>), in the order it was said.</summary>
+    public IReadOnlyList<ExtractDynamic> Doubts => _doubts;
+
+    /// <summary>
+    /// Marks <paramref name="line"/>, where what the project's tools load is not told: it may be any file of the project
+    /// (<see cref="ExtractDynamic.ProjectWide"/>), a doubt of every change below it.
+    /// </summary>
+    /// <param name="line">The line, from 1.</param>
+    /// <param name="why">What is not told there.</param>
+    /// <param name="kind">The mark's kind, the sign of the limit that says it (<see cref="CodeGraphLimit.Signs"/>).</param>
+    public void Wide(int line, string why, string kind)
+        => _doubts.Add(new ExtractDynamic(FileExtract.LineWithin(line, lines), ExtractText.Whole(why), kind) { ProjectWide = true });
 
     /// <summary>
     /// The path <paramref name="name"/> in <paramref name="directory"/>, as written; <see langword="null"/> where it would

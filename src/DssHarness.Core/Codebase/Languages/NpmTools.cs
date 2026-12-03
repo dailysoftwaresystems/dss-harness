@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>
@@ -146,32 +148,88 @@ internal static class NpmTools
         new HashSet<string>(StringComparer.Ordinal) { "tsc", "vue-tsc" });
 
     /// <summary>
+    /// The key a runner's configuration names the directory it names its loads from by (<see cref="Loads"/>, <see cref="Loaded"/>),
+    /// by the configuration's file name, and whether it reaches into the objects inside the one that holds it - the one rule of
+    /// every reader of a runner's configuration that says so. Jest's <c>rootDir</c> is the configuration's, or a project's of its
+    /// <c>projects</c>, alone: a project that gives none names its files from the configuration's directory, not from the root
+    /// around it (jest-config 30.5.2: <c>readConfigFileAndSetRootDir</c> joins a relative one to the file's directory,
+    /// <c>readInitialOptions</c> gives a project the parent configuration's directory). Vitest's and Vite's <c>root</c> is of the
+    /// object that holds it and every one inside it, the nearest taken: <c>test.root</c> before the top's <c>root</c>, a
+    /// workspace's project's own before none (vitest 3.0.0: <c>resolveConfig</c> resolves setupFiles and globalSetup by
+    /// <c>resolvePath(file, resolved.root)</c>, its plugins take <c>test.root || root</c>, and a project's is joined to the
+    /// workspace file's directory). Each is from the directory the run starts in, read as the configuration's own, as every path
+    /// of these readers is. None for the rest: Playwright names its global set-up and tear-down from the configuration's
+    /// directory (playwright 1.56.0: <c>resolveScript(s, configDir)</c>), Mocha what it requires from the directory the run
+    /// starts in (mocha 12.0.3: <c>handleRequires</c>), and Cypress its support file from its project's, by its documentation.
+    /// </summary>
+    /// <param name="name">The configuration's file name, with no directory.</param>
+    public static (string Key, bool Reaches)? RootOf(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        return name.StartsWith("jest.config.", StringComparison.Ordinal) ? ("rootDir", false)
+            : name.StartsWith("vitest.config.", StringComparison.Ordinal) || name.StartsWith("vitest.workspace.", StringComparison.Ordinal) || name.StartsWith("vite.config.", StringComparison.Ordinal) ? ("root", true)
+            : null;
+    }
+
+    /// <summary>
+    /// The key a section of package.json (<see cref="Sections"/>) names the directory it names its loads from by, read as its
+    /// tool's own configuration file is (<see cref="RootOf"/>): Jest's section as a <c>jest.config.json</c>.
+    /// </summary>
+    /// <param name="section">The section's name.</param>
+    public static (string Key, bool Reaches)? RootOfSection(string section) => RootOf($"{section}.config.json");
+
+    /// <summary>
+    /// The directory a root a configuration gives (<see cref="RootOf"/>) names its loads from, its value a string written
+    /// <paramref name="text"/>: the string, from the configuration's directory; <see cref="RunnerRoot.NoneGiven"/> where it is blank,
+    /// which each runner takes as none given; <see cref="RunnerRoot.Untold"/> where it is no string - <see langword="null"/> - or
+    /// one written from the root of a disk, which names no directory the tree's paths are from.
+    /// </summary>
+    /// <param name="text">The root's string; <see langword="null"/> where its value is none.</param>
+    public static RunnerRoot Root(string? text)
+        => text is null ? RunnerRoot.Untold
+            : string.IsNullOrWhiteSpace(text) ? RunnerRoot.NoneGiven
+            : text[0] is '/' or '\\' || (text.Length > 1 && text[1] == ':') ? RunnerRoot.Untold
+            : new RunnerRoot(text, false);
+
+    /// <summary>
     /// Imports what a runner's configuration written as data - JSON or YAML: jest.config.json, .mocharc.json, .mocharc.yml,
-    /// cypress.json - has the runner load before or around the tests: each string a member of that name
-    /// (<see cref="Loads"/>), however deep, holds - alone, or however deep in its lists and objects - read as package.json's
-    /// sections' are (<see cref="Loaded"/>) - from the file's directory, or the <c>rootDir</c> its top gives - each the first
-    /// of the paths it is tried as that the tree holds; a value that is a YAML alias is read as the value its anchor names,
-    /// wherever that is. What the reading cannot tell is marked (<see cref="RunnerLoad"/>), a doubt of every change below the
-    /// file's projects, never nothing: such a value that is an alias whose anchor the file does not hold, and a merge of one
-    /// anywhere in the file, which may bring such a member. Read on stacks of its own, each value once, and what each such
-    /// member holds once the file is gone through.
+    /// cypress.json, vitest.workspace.json - has the runner load before or around the tests: each string a member of that name
+    /// (<see cref="Loads"/>) holds - alone, or however deep in its lists and objects - read as package.json's sections' are
+    /// (<see cref="Loaded"/>), from the root the object that holds the member gives (<see cref="RootOf"/>), or the file's
+    /// directory, each the first of the paths it is tried as that the tree holds; a value that is a YAML alias is read as the
+    /// value its anchor names, wherever that is. A member of such a name inside what another loads is that one's alone. What
+    /// the reading cannot tell is marked (<see cref="RunnerLoad"/>), a doubt of every change below the file's projects, never
+    /// nothing: such a value that is an alias whose anchor the file does not hold, a merge of one anywhere in the file, which
+    /// may bring such a member, and a root its loads are named from that is no string. Read on stacks of its own, each value
+    /// once however many members reach it, and what each such member holds once the file is gone through, a counted step each.
     /// </summary>
     /// <param name="root">The file's value, as its reader walks it.</param>
+    /// <param name="name">The file's name, with no directory.</param>
     /// <param name="links">What the file says of other files.</param>
     /// <param name="marks">The file's marks, where what is not read is marked.</param>
-    internal static void LoadsOf(IDataValue root, FileLinks links, DataNodes marks)
+    internal static void LoadsOf(IDataValue root, string name, FileLinks links, DataNodes marks)
     {
         ArgumentNullException.ThrowIfNull(root);
+        ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(links);
         ArgumentNullException.ThrowIfNull(marks);
 
-        var from = root.Members.Where(member => member.Place.Name == "rootDir").Select(member => member.Value.Text).LastOrDefault(text => !string.IsNullOrWhiteSpace(text)) ?? ".";
+        var rule = RootOf(name);
         var anchored = new Dictionary<object, IDataValue>(ReferenceEqualityComparer.Instance);
-        var loads = new List<(string Key, IDataValue Value, int Line)>();
-        var pending = new Stack<IDataValue>([root]);
+        var loads = new List<(string Key, IDataValue Value, int Line, IDataValue Holder)>();
 
-        while (pending.TryPop(out var value))
+        // By each object that gives a root, the last it gives and its line; by each value, the one around it, where a root
+        // reaches inside.
+        var roots = new Dictionary<IDataValue, (RunnerRoot Root, int Line)>(ReferenceEqualityComparer.Instance);
+        var around = new Dictionary<IDataValue, IDataValue>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<(IDataValue Value, bool Loaded)>([(root, false)]);
+
+        while (pending.TryPop(out var next))
         {
+            Work.Step();
+            var (value, loaded) = next;
+
             if (value.Identity is { } identity)
             {
                 anchored.TryAdd(identity, value);
@@ -184,25 +242,52 @@ internal static class NpmTools
 
             foreach (var (place, line, member) in value.Members)
             {
-                if (place.Name is { } name && Loads.Contains(name))
+                // What a load holds is its own: a member inside it names nothing the runner loads or roots of its own.
+                var load = !loaded && place.Name is { } key && Loads.Contains(key);
+
+                if (!loaded && rule is { } given && place.Name == given.Key)
                 {
-                    loads.Add((name, member, line));
+                    roots[value] = (Root(member.String), line);
+                }
+                else if (load)
+                {
+                    loads.Add((place.Name!, member, line, value));
                 }
 
-                pending.Push(member);
+                if (rule is { Reaches: true })
+                {
+                    around[member] = value;
+                }
+
+                pending.Push((member, loaded || load));
             }
         }
 
-        // Each string such a member holds, however deep - a list's items, an object's values: a transformer's options, a
-        // module mapping's files - in the order the file writes them, each value an anchor names read once a member.
-        foreach (var (key, value, line) in loads)
+        var froms = new Dictionary<IDataValue, (RunnerRoot Root, int Line)?>(ReferenceEqualityComparer.Instance);
+        var unread = new HashSet<int>();
+
+        // Each value of every member, however many reach it - an anchor's for each alias of it - walked once from each root
+        // its members are named from, each walk's imports its own: in the order the file writes them, each string a list or
+        // an object holds, a transformer's options, a module mapping's files.
+        var seen = new HashSet<(object Value, string From)>(Walked.Instance);
+
+        foreach (var (key, value, line, holder) in loads)
         {
-            var seen = new HashSet<IDataValue>(ReferenceEqualityComparer.Instance);
+            var from = rule is null ? null : From(holder);
+
+            if (from is { Root.Unread: true, Line: var rootLine } && unread.Add(rootLine))
+            {
+                marks.Wide(rootLine, "the root the files it loads are named from, given a value the reader does not read", RunnerLoad);
+            }
+
+            var directory = from?.Root.Directory ?? ".";
             var held = new Stack<(IDataValue Value, int Line)>([(Anchored(value), line)]);
 
             while (held.TryPop(out var one))
             {
-                if (!seen.Add(one.Value))
+                Work.Step();
+
+                if (!seen.Add((one.Value.Identity ?? one.Value, directory)))
                 {
                     continue;
                 }
@@ -218,7 +303,7 @@ internal static class NpmTools
                 {
                     marks.Wide(one.Line, $"what {key} loads, given the alias *{alias.Name}, whose anchor the file does not hold", RunnerLoad);
                 }
-                else if (one.Value.Text is { } text && Loaded(text, from) is { Count: > 0 } tried)
+                else if (one.Value.Text is { } text && Loaded(text, directory) is { Count: > 0 } tried)
                 {
                     links.File(one.Line, tried);
                 }
@@ -228,8 +313,69 @@ internal static class NpmTools
         // The value an alias names, which the walk met where its anchor is; any other, itself.
         IDataValue Anchored(IDataValue value)
             => value.Alias is { Target: { } target } && anchored.TryGetValue(target, out var named) ? named : value;
+
+        // The root the members of holder are named from: its own; where a root reaches inside, the nearest around it - each
+        // value's found once, by a walk up to the first known and back down.
+        (RunnerRoot Root, int Line)? From(IDataValue holder)
+        {
+            var unknown = new List<IDataValue>();
+            (RunnerRoot Root, int Line)? found = null;
+
+            for (IDataValue? at = holder; at is not null; at = rule is { Reaches: true } ? around.GetValueOrDefault(at) : null)
+            {
+                if (froms.TryGetValue(at, out found))
+                {
+                    break;
+                }
+
+                unknown.Add(at);
+
+                if (roots.TryGetValue(at, out var own) && own.Root.Given)
+                {
+                    found = own;
+                    break;
+                }
+            }
+
+            foreach (var at in unknown)
+            {
+                froms[at] = found;
+            }
+
+            return found;
+        }
+    }
+
+    /// <summary>A value walked from a root, the value by its reference and the root by its text.</summary>
+    private sealed class Walked : IEqualityComparer<(object Value, string From)>
+    {
+        public static Walked Instance { get; } = new();
+
+        public bool Equals((object Value, string From) x, (object Value, string From) y)
+            => ReferenceEquals(x.Value, y.Value) && string.Equals(x.From, y.From, StringComparison.Ordinal);
+
+        public int GetHashCode((object Value, string From) obj)
+            => HashCode.Combine(RuntimeHelpers.GetHashCode(obj.Value), StringComparer.Ordinal.GetHashCode(obj.From));
     }
 
     /// <summary><paramref name="name"/> with each of <paramref name="extensions"/>.</summary>
     private static IEnumerable<string> Each(string name, params string[] extensions) => extensions.Select(extension => $"{name}.{extension}");
+}
+
+/// <summary>
+/// What a root a runner's configuration gives names its loads from (<see cref="NpmTools.Root"/>): a directory, from the
+/// configuration's; none, where it is blank, which each runner takes as none given; or one the reading cannot tell.
+/// </summary>
+/// <param name="Directory">The directory, from the configuration's; <see langword="null"/> where none is given or it is not read.</param>
+/// <param name="Unread">Whether it is one the reading cannot tell.</param>
+internal readonly record struct RunnerRoot(string? Directory, bool Unread)
+{
+    /// <summary>A blank root: none given.</summary>
+    public static RunnerRoot NoneGiven => default;
+
+    /// <summary>A root the reading cannot tell.</summary>
+    public static RunnerRoot Untold => new(null, true);
+
+    /// <summary>Whether it gives one: a directory, or one the reading cannot tell.</summary>
+    public bool Given => Directory is not null || Unread;
 }

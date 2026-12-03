@@ -80,6 +80,11 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
             Nodes = [new("npm:packages/geometry/package.json", CodeNodeKinds.Project, (1, 5))],
             Edges = [new("npm:packages/geometry/package.json", "npm:packages/shapes/package.json", CodeEdgeKinds.ProjectReference, 4, CodeConfidences.Unique)],
         },
+
+        // A manifest that is no object, and one whose jest section's projects name their files from their own rootDir - one
+        // the reader cannot tell - so a change of what it says of either is a change of its stored extract.
+        new("broken/package.json", "[\"shapes\"]\n"),
+        new("rooted/package.json", "{\n  \"name\": \"rooted\",\n  \"jest\": {\n    \"rootDir\": \"src\",\n    \"setupFiles\": [\"<rootDir>/setup.js\"],\n    \"projects\": [{ \"rootDir\": 2, \"setupFiles\": [\"<rootDir>/other.js\"] }]\n  }\n}\n"),
     ];
 
     /// <summary>

@@ -14,11 +14,21 @@ internal sealed class FileLinks(string file, int lineCount, bool treeRoot = fals
 {
     private readonly List<ExtractImport> _imports = [];
     private readonly List<ExtractPath> _paths = [];
+    private readonly HashSet<ExtractPath> _kept = [];
 
-    /// <summary>The files named, in the order they were added.</summary>
-    public IReadOnlyList<ExtractImport> Imports => _imports;
+    /// <summary>Each run of imports added - one and the fallbacks after it (<see cref="ExtractImport.Fallback"/>) - but the last, each once.</summary>
+    private readonly HashSet<ImportRun> _runs = [];
 
-    /// <summary>The folders, the patterns and what begins at a root that is not known, in the order they were added; <see langword="null"/> where there are none.</summary>
+    /// <summary>Where the last run of imports begins.</summary>
+    private int _last;
+
+    /// <summary>
+    /// The files named, in the order they were added: each run of them - an import and the fallbacks after it, the first of
+    /// which the tree holds is the one - once, however many times it was added, as it stands where it was first.
+    /// </summary>
+    public IReadOnlyList<ExtractImport> Imports => _last < _imports.Count && _runs.Contains(new ImportRun(_imports, _last)) ? _imports.GetRange(0, _last) : _imports;
+
+    /// <summary>The folders, the patterns and what begins at a root that is not known, in the order they were added, each once; <see langword="null"/> where there are none.</summary>
     public IReadOnlyList<ExtractPath>? Paths => _paths.Count > 0 ? _paths : null;
 
     /// <summary>
@@ -93,7 +103,9 @@ internal sealed class FileLinks(string file, int lineCount, bool treeRoot = fals
 
     /// <summary>
     /// Adds <paramref name="import"/>, of one file, its target made whole (<see cref="ExtractText.Whole"/>), whatever the
-    /// file holds; nothing where that is blank, which names no file. Whether it was added.
+    /// file holds; nothing where that is blank, which names no file. Whether it was added. One that is no fallback ends the
+    /// run before it, which goes where it is the same as one before it (<see cref="Imports"/>): the work is a step an import,
+    /// and what is kept each run once.
     /// </summary>
     /// <param name="import">The import.</param>
     public bool Import(ExtractImport import)
@@ -101,6 +113,16 @@ internal sealed class FileLinks(string file, int lineCount, bool treeRoot = fals
         if (string.IsNullOrWhiteSpace(import.Target))
         {
             return false;
+        }
+
+        if (!import.Fallback && _last < _imports.Count)
+        {
+            if (!_runs.Add(new ImportRun(_imports, _last)))
+            {
+                _imports.RemoveRange(_last, _imports.Count - _last);
+            }
+
+            _last = _imports.Count;
         }
 
         _imports.Add(import with { Target = ExtractText.Whole(import.Target), Line = FileExtract.LineWithin(import.Line, lineCount) });
@@ -136,14 +158,36 @@ internal sealed class FileLinks(string file, int lineCount, bool treeRoot = fals
             node: null,
             pattern: true));
 
-    /// <summary>Adds <paramref name="path"/>; nothing where it names nothing.</summary>
+    /// <summary>Adds <paramref name="path"/>; nothing where it names nothing, or is one added before.</summary>
     /// <param name="path">The path, as <see cref="PathText.Of"/> makes one.</param>
     public void Add(ExtractPath? path)
     {
-        if (path is not null)
+        if (path is not null && _kept.Add(path))
         {
             _paths.Add(path);
         }
+    }
+
+    /// <summary>
+    /// A run of imports: one and the fallbacks after it, the last of a file's list from where it begins to its end, as they
+    /// stand then; two alike where each of their imports is.
+    /// </summary>
+    private sealed class ImportRun : IEquatable<ImportRun>
+    {
+        private readonly ExtractImport[] _imports;
+        private readonly int _hash;
+
+        public ImportRun(List<ExtractImport> imports, int from)
+        {
+            _imports = [.. imports.Skip(from)];
+            _hash = _imports.Aggregate(_imports.Length, (hash, one) => HashCode.Combine(hash, one));
+        }
+
+        public bool Equals(ImportRun? other) => other is not null && other._hash == _hash && _imports.AsSpan().SequenceEqual(other._imports);
+
+        public override bool Equals(object? obj) => Equals(obj as ImportRun);
+
+        public override int GetHashCode() => _hash;
     }
 
     /// <summary>
