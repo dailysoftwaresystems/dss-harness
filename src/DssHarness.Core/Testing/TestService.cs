@@ -421,9 +421,7 @@ public sealed class TestService(
         // Where its args name the leg's build, what MSBuild says dotnet test runs is held to what it said the build made: of
         // every process of the leg's - its whole command, or each that a shard, a listing or the whole command it is held to
         // starts.
-        var witness = request.Build is { } build && invocation.Args.Any(LegPathNames.IsBuildArgs)
-            ? new MSBuildWitness(_fileSystem, request.TreeRoot, request.BuildDirectory, build.Project)
-            : null;
+        var witness = WitnessOf(request, invocation);
 
         // The leg's environment, whole: what the witness judges of, never a shard's, which sets the codes the tests pass over.
         IReadOnlyDictionary<string, string?> environment = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, command.Environment);
@@ -432,16 +430,26 @@ public sealed class TestService(
         // it is read too as its tests are started - whole, as here, or in shards (DotnetTest.Started).
         var applications = witness?.TestApplications() ?? [];
 
+        // Where dotnet test starts them, which what they are handed is read from.
+        var applicationsStart = ApplicationsStart(witness, working);
+
         // What each shard's strategy reads of the reports in its own results directory, below the leg's: none in a run whole.
         string? shardReports = null;
+
+        // How names compare in the leg's results directory, asked once of the file system it is, or will be, made on: before
+        // a run whole it is not made yet.
+        var resultsNames = PathCase.Nearest(_fileSystem, paths.ResultsDirectory!);
 
         // Whether the leg's results are read from a file, whole: what its results name, and in shards each report a shard's
         // strategy reads below the leg's results directory.
         bool Reads(string file)
-            => DeclaredFiles.Names(_fileSystem, invocation.Results ?? [], paths, paths.ResultsDirectory!, file, "test.results")
+            => DeclaredFiles.Names(resultsNames, invocation.Results ?? [], paths, paths.ResultsDirectory!, file, "test.results")
                 || (shardReports is { } reports
-                    && PathContainment.IsInsideOrSame(paths.ResultsDirectory!, file, PathCase.ComparisonOf(PathCase.In(_fileSystem, paths.ResultsDirectory!)))
+                    && PathContainment.IsInsideOrSame(paths.ResultsDirectory!, file, PathCase.ComparisonOf(resultsNames))
                     && FileSystemName.MatchesSimpleExpression(reports, Path.GetFileName(file)));
+
+        // Each report file a note before the run named, which is not said again after it.
+        IReadOnlyList<string> noted = [];
 
         // What a work item's changes choose of the leg's tests, where it was given their ask (AffectedTests.Units): listed on the
         // leg's own build by the strategy that serves its runner, before any of them runs - and kept as it is chosen, in the
@@ -469,20 +477,23 @@ public sealed class TestService(
 
         if (plain)
         {
-            command = DotnetTest.Started(command, invocation, _fileSystem, working, request.TreeRoot, applications, Variables(request.HostEnvironment), HarnessExit.CommandFailed);
+            command = DotnetTest.Started(command, invocation, _fileSystem, working, applicationsStart, request.TreeRoot, applications, Variables(request.HostEnvironment), HarnessExit.CommandFailed);
 
             // A report each application would write over the one before it: refused where the results are read from it, said
             // on the leg's line where nothing of the harness reads it.
-            if (DotnetTest.OneReportFile(
-                    command,
-                    invocation,
-                    _fileSystem,
-                    working,
-                    request.TreeRoot,
-                    applications,
-                    Variables(request.HostEnvironment),
-                    Reads,
-                    HarnessExit.CommandFailed) is { } writtenOver)
+            (var writtenOver, noted) = DotnetTest.OneReportFile(
+                command,
+                invocation,
+                _fileSystem,
+                working,
+                applicationsStart,
+                request.TreeRoot,
+                applications,
+                Variables(request.HostEnvironment),
+                Reads,
+                HarnessExit.CommandFailed);
+
+            if (writtenOver is not null)
             {
                 _output.Warn(CommandName, $"{request.Leg}: {writtenOver}");
             }
@@ -501,7 +512,7 @@ public sealed class TestService(
 
             // Where it has its applications write their reports, as its own arguments say it before it starts: what a report
             // their projects name one file for is placed by after it ran.
-            witness?.BeginTests(starting.Arguments, atOnce, DotnetTest.ReportsOf(starting, _fileSystem, working));
+            witness?.BeginTests(starting.Arguments, atOnce, DotnetTest.ReportsOf(starting, _fileSystem, working, applicationsStart));
 
             var startedWith = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, starting.Environment);
 
@@ -521,7 +532,9 @@ public sealed class TestService(
                 Arguments = starting.Arguments,
                 LogFile = records.PhaseLog(named),
                 ProgramDirectories = request.ProgramDirectories,
-                WorkingDirectory = working,
+                // Where it is told to start, whole from the tree: a test application a listing starts by itself, where dotnet
+                // test would start it; every command of the leg's own, where its tests start.
+                WorkingDirectory = TestInvocationResolver.StartDirectory(starting.WorkingDirectory, request.TreeRoot),
                 Environment = witness?.Saying(startedWith, [], atOnce) ?? startedWith,
                 SuccessPattern = invocation.SuccessPattern,
                 StallSeconds = config.Defaults.StallSeconds,
@@ -640,10 +653,19 @@ public sealed class TestService(
         // started, held to the rule a file the leg's args name is: where the leg's results are read from that file, why its
         // tests prove nothing, naming each project, the property and the file; said on its line where they are not. What the
         // leg's own args give a run whole was held to it before the run started.
-        var (overwritten, leftThere) = DotnetTest.OneReportFileHanded(
-            witness?.ReportsHanded(argumentsJudged: plain) ?? [],
-            Reads,
-            PathCase.In(_fileSystem, request.BuildDirectory));
+        var (overwritten, leftThere) = witness is null
+            ? default((string?, string?))
+            : DotnetTest.OneReportFileHanded(witness.ReportsHanded(), Reads, ResultsRead(), noted, PathCase.In(_fileSystem, request.BuildDirectory));
+
+        // Each file the leg's results read after the run, whole: what its results name, and in shards each report a shard's
+        // strategy reads below the leg's results directory - each asked whether a digest the witness holds was made of it.
+        IReadOnlyList<string> ResultsRead()
+        {
+            IReadOnlyList<string> declared = [.. invocation.Results ?? [], .. shardReports is { } reports ? [$"**/{reports}"] : Array.Empty<string>()];
+
+            return [.. DeclaredFiles.Find(_fileSystem, declared, paths, paths.ResultsDirectory!, paths.ResultsDirectory!, "test.results").Files
+                .Select(file => Path.GetFullPath(file, paths.ResultsDirectory!))];
+        }
 
         if (leftThere is not null)
         {
@@ -667,6 +689,7 @@ public sealed class TestService(
                         everyShardRan: split.Shard is null),
             DotnetTest.Lost(Met(ReportsAtOnce.Refused), ReportsAtOnce.Refused),
             overwritten,
+            witness is null ? null : DotnetTest.Unplaced(command.Arguments, invocation, _fileSystem, working, applicationsStart),
         ];
 
         // A shard a bound stopped names the leg's verdict ahead of one that merely failed beside it.
@@ -988,11 +1011,14 @@ public sealed class TestService(
                 labels ?? request.Labels,
                 _fileSystem);
 
+            var start = TestInvocationResolver.StartDirectory(made.WorkingDirectory, request.TreeRoot);
+
             return DotnetTest.Started(
                 made,
                 invocation,
                 _fileSystem,
-                TestInvocationResolver.StartDirectory(made.WorkingDirectory, request.TreeRoot),
+                start,
+                ApplicationsStart(WitnessOf(request, invocation), start),
                 request.TreeRoot,
                 [],
                 Variables(request.HostEnvironment),
@@ -1040,13 +1066,15 @@ public sealed class TestService(
         SplitTests Listing(string name, IReadOnlyList<string> filters)
         {
             var results = Path.Combine(paths.ResultsDirectory!, name);
+            var start = TestInvocationResolver.StartDirectory(command.WorkingDirectory, request.TreeRoot);
 
             return new SplitTests
             {
                 Invocation = invocation,
                 Command = AsRun(cores.Value, results, filters),
                 Results = results,
-                Start = TestInvocationResolver.StartDirectory(command.WorkingDirectory, request.TreeRoot),
+                Start = start,
+                ApplicationsStart = ApplicationsStart(WitnessOf(request, invocation), start),
                 Tree = request.TreeRoot,
                 Platform = request.PlatformKey,
                 Files = _fileSystem,
@@ -1119,6 +1147,24 @@ public sealed class TestService(
             return false;
         }
     }
+
+    /// <summary>
+    /// What holds what <c>dotnet test</c> runs of the leg to what its build made: a witness of the leg's build
+    /// (<see cref="MSBuildWitness"/>), where its args name it; none where they do not.
+    /// </summary>
+    private MSBuildWitness? WitnessOf(TestRequest request, ResolvedTestInvocation invocation)
+        => request.Build is { } build && invocation.Args.Any(LegPathNames.IsBuildArgs)
+            ? new MSBuildWitness(_fileSystem, request.TreeRoot, request.BuildDirectory, build.Project)
+            : null;
+
+    /// <summary>
+    /// Where the test applications of the leg's tests start, whole: what the last build of the leg said
+    /// (<see cref="MSBuildWitness.ApplicationsStart"/>) - <see langword="null"/> where it does not say one directory for
+    /// them all - or, where nothing holds the tests to that build, where its tests start (<paramref name="start"/>), the one
+    /// directory known.
+    /// </summary>
+    private static string? ApplicationsStart(MSBuildWitness? witness, string start)
+        => witness is null ? start : witness.ApplicationsStart(start);
 
     /// <summary>
     /// The variables a command of the leg's tests starts its applications with, all of them: <paramref name="host"/>'s and

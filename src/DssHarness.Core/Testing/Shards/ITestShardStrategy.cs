@@ -244,6 +244,13 @@ public sealed record SplitTests
     public required string Start { get; init; }
 
     /// <summary>
+    /// Where the runner's test applications start, whole: <see cref="Start"/>, but where <c>dotnet test</c> starts each in
+    /// its project's RunWorkingDirectory (<see cref="Build.MSBuildWitness.ApplicationsStart"/>). A response file and a path
+    /// they are handed are read from there, as they read them; <see langword="null"/> where that is not known, and none is.
+    /// </summary>
+    public required string? ApplicationsStart { get; init; }
+
+    /// <summary>
     /// The tree of the leg whose tests these are, whole: what a strategy reads of the files its runner reads is read through
     /// no link, from it where they are below it.
     /// </summary>

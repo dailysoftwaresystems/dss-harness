@@ -304,7 +304,7 @@ public sealed class MSBuildWitnessTests
                 "sets $(_DssHarnessSetting)",
                 "gives $(_DssHarnessGiving)",
                 "platform $(_DssHarnessOnPlatform)",
-                "settings $([MSBuild]::Escape($(_DssHarnessSettingsFile)))",
+                "settings $(_DssHarnessSettingsSaid)",
                 "hash $(_DssHarnessSettingsHash)",
                 "config $(_DssHarnessConfigHash)",
                 "variables $([MSBuild]::Escape($(_DssHarnessVariables)))",
@@ -315,6 +315,7 @@ public sealed class MSBuildWitnessTests
                 "named $([MSBuild]::Escape($(_DssHarnessNamedSaid)))",
                 "cli $([MSBuild]::Escape($(_DssHarnessCliSettings)$(_DssHarnessCliOptions)))",
                 "reports $(_DssHarnessReports)",
+                "start $([MSBuild]::Escape($(RunWorkingDirectory)))",
             ],
             says.Descendants("_DssHarnessSaid").Select(line => (string?)line.Attribute("Include")));
         Assert.Equal(
@@ -699,7 +700,8 @@ public sealed class MSBuildWitnessTests
                 ("_DssHarnessNamed", "$([MSBuild]::NormalizePath('$(_DssHarnessBase)', '%(_DssHarnessNamedPart.Identity)'))", "'%(_DssHarnessNamedPart.Identity)' != ''"),
                 ("_DssHarnessNamedThere", "@(_DssHarnessNamed)", "$([System.IO.File]::Exists('%(_DssHarnessNamed.Identity)'))"),
             ],
-            chooses.Elements("ItemGroup").ElementAt(1).Elements().Select(item => (item.Name.LocalName, (string?)item.Attribute("Include"), (string?)item.Attribute("Condition"))));
+            chooses.Elements("ItemGroup").Single(group => group.Elements().First().Name.LocalName == "_DssHarnessNamedPart").Elements()
+                .Select(item => (item.Name.LocalName, (string?)item.Attribute("Include"), (string?)item.Attribute("Condition"))));
         Assert.Equal(
             [
                 ("$([MSBuild]::Escape($(_DssHarnessSettingsPath)))", "'$(_DssHarnessSettingsPath)' != '' and $([System.IO.File]::Exists('$(_DssHarnessSettingsPath)'))", "Hash", "_DssHarnessSettingsHash"),
@@ -713,7 +715,7 @@ public sealed class MSBuildWitnessTests
                 (string?)hash.Element("Output")!.Attribute("PropertyName") ?? (string?)hash.Element("Output")!.Attribute("ItemName"))));
         Assert.All(chooses.Elements("GetFileHash"), hash => Assert.Equal("true", (string?)hash.Attribute("ContinueOnError")));
         Assert.Equal(
-            "@(_DssHarnessNamedHashed->'%(FileHash)%(Identity)', '|')",
+            "@(_DssHarnessNamedHashed->'%(FileHash)%(Said)', '|')",
             chooses.Elements("PropertyGroup").Single(group => group.Element("_DssHarnessNamedSaid") is not null).Element("_DssHarnessNamedSaid")!.Value);
         Assert.Equal("'$(_DssHarnessOnPlatform)' != 'true' and '$(VSTestSetting)' != ''", GroupHolding(chooses, "VSTestSetting"));
         Assert.Equal("'$(_DssHarnessOnPlatform)' != 'true' and '$(VSTestSetting)' == '' and '$(RunSettingsFilePath)' != ''", GroupHolding(chooses, "RunSettingsFilePath"));
@@ -1146,7 +1148,8 @@ public sealed class MSBuildWitnessTests
         Assert.Equal(unread, Unproved("@plain.rsp", string.Empty, Held(plain), Held(beside)));
         Assert.Equal(unread, Unproved("@plain.rsp", run));
         Assert.Equal(unread, Unproved("@plain.rsp", run, FileContentHash.Of("--filter-uid x"u8).ToUpperInvariant() + plain));
-        Assert.Equal(unread, Unproved("@nested.rsp", run, Held(nested), Held(plain)));
+        Assert.Null(Unproved("@nested.rsp", run, Held(nested), Held(plain)));
+        Assert.Equal(unread, Unproved("@nested.rsp", run, Held(nested)));
         Assert.Equal(unread, Unproved("@naming.rsp", run, Held(naming)));
         Assert.Equal(unread, Unproved("--settings", run, Held(settings)));
         Assert.Equal(unread, Unproved("--config-file=broken.json", run, Held(broken)));
@@ -1480,7 +1483,8 @@ public sealed class MSBuildWitnessTests
     /// where each word is one argument however it is read, each option by its name - an option, as the platform reads one,
     /// being a word of one dash or two before any other character, so that one dash alone, two or three are said as values -
     /// each value given to one as <c>_</c> but where its reports are written, its results directory and the one file a report
-    /// names, as it is, in any case (<see cref="MSBuildWitness.KeptValues"/>), a run settings, configuration or response file
+    /// names, joined to its option for a digest to be made of it in its place, in any case (<see cref="MSBuildWitness.KeptValues"/>,
+    /// the words <c>_DssHarnessKept</c> matches, and no other), a run settings, configuration or response file
     /// by its path as it is spelt, and all else as <c>!</c>;
     /// and each file named is listed to be hashed. The arguments a project gives an application, those it starts with, the
     /// rest of what dotnet test starts it with, and, where the platform's own task starts it, each item of VSTestCLIRunSettings
@@ -1548,6 +1552,119 @@ public sealed class MSBuildWitnessTests
 
         Assert.Equal(said, words);
         Assert.Equal(named, Regex.Replace(words, Of("_DssHarnessFiles"), ";$1").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+        // The words a digest is made of in place of their values: each option of where a report goes, or of a file the
+        // application reads, with its value joined, and each response file.
+        foreach (var word in words.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var name = DotnetTest.OptionName(word);
+            var kept = word.StartsWith('@')
+                || (name is not null
+                    && word.IndexOf(name, StringComparison.Ordinal) + name.Length < word.Length
+                    && (name.Equals("results-directory", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("config-file", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("settings", StringComparison.OrdinalIgnoreCase)
+                        || (name.StartsWith("report-", StringComparison.OrdinalIgnoreCase) && name.EndsWith("-filename", StringComparison.OrdinalIgnoreCase))));
+
+            Assert.True(kept == Regex.IsMatch(word, Of("_DssHarnessKept")), word);
+        }
+    }
+
+    /// <summary>
+    /// A file what a test application is started with names - a response file, one that names in turn, a configuration
+    /// file - is said by the targets file by a digest of its path beside what it held, never by its path: the witness finds
+    /// it among the tree's files by that digest and reads it as it was, a response file one names in turn read from where
+    /// the application starts, and a cycle read once and no more. What asks for xUnit v3's report two files deep is said,
+    /// naming the file it is in.
+    /// </summary>
+    [Fact]
+    public void AFileTheArgumentsName_IsFoundByTheDigestOfItsPath_AndOneItNamesInTurnIsRead()
+    {
+        using var leg = new Leg();
+        var run = leg.Whole("run");
+        var outer = leg.Write("run/a.rsp", "--x\n@b.rsp\n");
+        var inner = leg.Write("run/b.rsp", "# @c.rsp\n--report-xunit-html\n");
+        var cycle = leg.Write("run/c.rsp", "@c.rsp\n--report-xunit-trx\n");
+        var config = leg.Write("run/cfg/x.json", """{ "commandLineOptions": { "report-xunit-trx": true } }""");
+        string[] arguments = ["test", MSBuildWitness.TestedArgument(leg.Project("App.slnx"), "test")];
+        var witness = leg.Beside("App.slnx");
+        var key = witness.Saying(new Dictionary<string, string?>(), [])[MSBuildWitness.DigestKey]!;
+        var (t, u) = (leg.Project("T"), leg.Project("U"));
+
+        string Digest(string file)
+            => $"{ReportDigest.Mark}{ReportDigest.WholeKind}{ReportDigest.Hash(key, file)}{ReportDigest.Apart}{ReportDigest.Hash(key, file.ToUpperInvariant())}";
+
+        leg.Lists(("T", true), ("U", true));
+        leg.Built(("T", "T.dll", true), ("U", "U.dll", true));
+        witness.BeginTests(arguments, ReportsAtOnce.Said, null);
+        leg.Says(
+            "T",
+            "T.dll",
+            leg.TestedIn,
+            platform: "true",
+            options: $"@{Digest(outer)} --config-file={Digest(config)}",
+            @base: run,
+            named: string.Join('|', Hashed(outer) + Digest(outer), Hashed(inner) + Digest(inner), Hashed(config) + Digest(config)));
+        leg.Says("U", "U.dll", leg.TestedIn, platform: "true", options: $"@{Digest(cycle)}", @base: run, named: Hashed(cycle) + Digest(cycle));
+
+        Assert.Equal(
+            [
+                ($"'--report-xunit-html' in '{inner}', which the TestingPlatformCommandLineArguments of '{t}' names", false),
+                ($"'--report-xunit-trx' in '{cycle}', which the TestingPlatformCommandLineArguments of '{u}' names", false),
+                ($"commandLineOptions/report-xunit-trx in '{config}', which the TestingPlatformCommandLineArguments of '{t}' names", false),
+            ],
+            witness.AskedAtOnce().SelectMany(record => record.Asked).OrderBy(one => one.Asked, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// The value of each option of where a report goes is said as a digest of the path it names and never as it is
+    /// (<see cref="ReportDigest"/>): each word of what a test application is started with is said as it is, then a word of
+    /// such an option as the option and <c>_</c>, then - where the witness gave its key and MSBuild makes the digest - as the
+    /// option and the digest, keyed, of the form: a results directory whole from where the application starts, a file's
+    /// name whole from the witness's directory; each as it is and in upper case.
+    /// </summary>
+    [Fact]
+    public void AValueOfWhereAReportGoes_IsSaidAsADigestOfThePathItNames_NeverAsItIs()
+    {
+        var steps = TargetNamed("_DssHarnessChooses").Elements("ItemGroup")
+            .SelectMany(group => group.Elements("_DssHarnessWord"))
+            .Where(word => word.Attribute("Include") is null && word.Attribute("Remove") is null)
+            .Select(word => ((string?)word.Attribute("Condition"), string.Join(" | ", word.Elements().Select(element => $"{element.Name.LocalName} {(string?)element.Attribute("Condition")} = {element.Value}"))))
+            .ToList();
+
+        Assert.Equal(
+            [
+                ((string?)null, "Said  = %(Identity)"),
+                (
+                    "$([System.Text.RegularExpressions.Regex]::IsMatch('%(Identity)', '$(_DssHarnessKept)'))",
+                    "Option  = $([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^(@|[^=:]*[=:]).*$', '$1')) | "
+                        + "Value  = $([System.Text.RegularExpressions.Regex]::Replace('%(Identity)', '^(@|[^=:]*[=:])', ''))"),
+                ("'%(_DssHarnessWord.Option)' != ''", "Said  = %(_DssHarnessWord.Option)_"),
+                (
+                    "'%(_DssHarnessWord.Option)' != '' and '%(_DssHarnessWord.Value)' != '' and '$(_DssHarnessDigests)' == 'true'",
+                    "Form $([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessResultsOption)')) = $([MSBuild]::NormalizeDirectory('$(_DssHarnessBase)', '%(_DssHarnessWord.Value)')) | "
+                        + "Form $([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessFileOption)')) = $([MSBuild]::NormalizePath('$(_DssHarnessBase)', '%(_DssHarnessWord.Value)')) | "
+                        + "Form !$([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessResultsOption)')) and !$([System.Text.RegularExpressions.Regex]::IsMatch('%(_DssHarnessWord.Option)', '$(_DssHarnessFileOption)')) = $([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '%(_DssHarnessWord.Value)')) | "
+                        + "Kind $([System.IO.Path]::IsPathFullyQualified('%(_DssHarnessWord.Value)')) = w | "
+                        + "Kind !$([System.IO.Path]::IsPathFullyQualified('%(_DssHarnessWord.Value)')) = r"),
+                (
+                    "'%(_DssHarnessWord.Form)' != ''",
+                    $"Said  = %(_DssHarnessWord.Option)#%(_DssHarnessWord.Kind)$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})%(_DssHarnessWord.Form)', 'Sha256')).$([MSBuild]::StableStringHash('$({MSBuildWitness.DigestKey})$([System.String]::Copy('%(_DssHarnessWord.Form)').ToUpperInvariant())', 'Sha256'))"),
+            ],
+            steps);
+
+        // The run settings file VSTest is given: by its digest, and of the old kinds by its extension, in any case.
+        var kinds = TargetNamed("_DssHarnessChooses").Elements("PropertyGroup")
+            .SelectMany(group => group.Elements("_DssHarnessSettingsKind"))
+            .Select(kind => ((string?)kind.Attribute("Condition"), kind.Value))
+            .ToList();
+        var legacy = Assert.Single(kinds, kind => kind.Item2 == ReportDigest.LegacyKind).Item1!;
+        var pattern = legacy[legacy.IndexOf("', '", StringComparison.Ordinal)..].Split('\'')[2];
+
+        Assert.Equal([((string?)null, ReportDigest.WholeKind), (legacy, ReportDigest.LegacyKind)], kinds);
+        Assert.Equal(
+            [true, true, true, false, false],
+            new[] { "C:/a/x.TestSettings", "/a/x.testrunconfig", "x.VSMDI", "x.runsettings", "x.testsettings.xml" }.Select(path => Regex.IsMatch(path, pattern)));
     }
 
     /// <summary>
@@ -1843,6 +1960,47 @@ public sealed class MSBuildWitnessTests
 
             Assert.Equal($"the build of {leg.Project(built)}{Why}", leg.Unproved());
         }
+    }
+
+    /// <summary>
+    /// Where <c>dotnet test</c> starts the test applications of the last build is what the record of every test project of it
+    /// said: its RunWorkingDirectory, whole, or where <c>dotnet test</c> starts where it names none - a project that is no
+    /// test project not read - and nothing where they say more directories than one, or one record does not say it, as an
+    /// older harness's does not.
+    /// </summary>
+    /// <param name="starts">What each of the two test projects said: a directory of the tree, empty for none, <c>-</c> where its record does not say.</param>
+    /// <param name="expected">The one directory, of the tree; <see langword="null"/> where none.</param>
+    [Theory]
+    [InlineData(new[] { "", "" }, "s")]
+    [InlineData(new[] { "r", "r" }, "r")]
+    [InlineData(new[] { "s", "" }, "s")]
+    [InlineData(new[] { "r", "" }, null)]
+    [InlineData(new[] { "r", "q" }, null)]
+    [InlineData(new[] { "r", "-" }, null)]
+    public void WhereTheTestApplicationsStart_IsWhatEveryTestProjectSaid(string[] starts, string? expected)
+    {
+        using var leg = new Leg();
+
+        leg.Lists(("A", true), ("B", true), ("C", true));
+        leg.Says("A", "A.dll", start: Start(starts[0]));
+        leg.Says("B", "B.dll", start: Start(starts[1]));
+        leg.Says("C", "C.dll", tests: false, start: leg.Whole("q"));
+        leg.Witness.EndBuild();
+
+        Assert.Equal(expected is null ? null : leg.Whole(expected), leg.Witness.ApplicationsStart(leg.Whole("s")));
+
+        string? Start(string said) => said switch { "-" => null, "" => string.Empty, _ => leg.Whole(said) };
+    }
+
+    /// <summary>Where no build that finished says anything, nothing says where the test applications start.</summary>
+    [Fact]
+    public void WhereNoBuildSaidAnything_NothingSaysWhereTheTestApplicationsStart()
+    {
+        using var leg = new Leg();
+
+        leg.Says("A", "A.dll", start: string.Empty);
+
+        Assert.Null(leg.Witness.ApplicationsStart(leg.Whole("s")));
     }
 
     /// <summary>
@@ -2195,8 +2353,8 @@ public sealed class MSBuildWitnessTests
 
             var records = witness.AskedAtOnce();
 
-            // One record, of the one process: what it asked is said of it together.
-            Assert.True(records.Count <= 1);
+            // One record, of the one process: what it asked is said of it together; none where no process was to meet it.
+            Assert.Equal(processes.Any(atOnce => atOnce is not null) ? 1 : 0, records.Count);
 
             return [.. records.SelectMany(record => record.Asked.Select(one => (record.Meets, one.Asked, one.TargetsRead))).OrderBy(one => one.Asked, StringComparer.Ordinal)];
         }
@@ -2225,9 +2383,8 @@ public sealed class MSBuildWitnessTests
     /// Microsoft.Testing.Platform a project of the record said, where it starts, and each property's arguments as the
     /// application reads them - a value of where a report goes as it is, a response file one names by the arguments it held
     /// (not a line that starts with a #), a configuration file one names by the options it turns on, in any case - each named
-    /// by the property and the project. A property the process's own arguments give, which the project left as they gave it,
-    /// is left out where those were judged before it started, and not where they were not; one the project set is never.
-    /// Of a process that lists tests, and of a project on VSTest, nothing.
+    /// by the property and the project - every property, one the process's own arguments give too, as what those were judged
+    /// by before it started is only what they say. Of a process that lists tests, and of a project on VSTest, nothing.
     /// </summary>
     [Fact]
     public void WhatEachProjectHandsItsApplication_OfWhereAReportIsWritten_IsSaidOfEachProcessThatRunsTests()
@@ -2264,9 +2421,9 @@ public sealed class MSBuildWitnessTests
         leg.Says("V", "V.dll", leg.TestedIn, options: "--report-trx-filename=v.trx");
         leg.Says("T", "T.dll", listing, platform: "true", options: "--report-trx-filename=r.trx", @base: run);
 
-        List<string> Handed(bool argumentsJudged)
+        List<string> Handed()
         {
-            var runs = witness.ReportsHanded(argumentsJudged);
+            var runs = witness.ReportsHanded();
 
             Assert.Equal([3], runs.Select(one => one.Count));
 
@@ -2286,10 +2443,9 @@ public sealed class MSBuildWitnessTests
             $"W.dll {results} {run}: the StartArguments of '{w}': '--report-trx-filename=w.trx'",
         ];
 
-        Assert.Equal(judged.Order(StringComparer.Ordinal), Handed(argumentsJudged: true));
         Assert.Equal(
             judged.Append($"T.dll {results} {run}: the StartArguments of '{t}': '--report-trx-filename=s.trx'").Order(StringComparer.Ordinal),
-            Handed(argumentsJudged: false));
+            Handed());
     }
 
     /// <summary>A leg's build directory, and what MSBuild says there, as its targets file has it say it.</summary>
@@ -2422,7 +2578,8 @@ public sealed class MSBuildWitnessTests
             string @base = "",
             string named = "",
             string cli = "",
-            string reports = "")
+            string reports = "",
+            string? start = "")
             => MSBuildWords.Say(
                 directory ?? MadeIn,
                 Project(project),
@@ -2446,7 +2603,8 @@ public sealed class MSBuildWitnessTests
                 @base,
                 named,
                 cli,
-                reports);
+                reports,
+                start);
 
         /// <summary>Has dotnet test say it entered the target that runs a project's tests, for <paramref name="framework"/>.</summary>
         public void Enters(string project, string framework) => MSBuildWords.Enter(TestedIn, Project(project), framework);

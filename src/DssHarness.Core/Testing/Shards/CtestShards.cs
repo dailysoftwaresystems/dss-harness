@@ -402,7 +402,10 @@ public sealed class CtestShards : ITestShardStrategy
             : null;
     }
 
-    /// <summary>The leg's tests as <paramref name="command"/> runs them, from where it starts.</summary>
+    /// <summary>
+    /// The leg's tests as <paramref name="command"/> runs them, from where it starts - its test applications too, as where no
+    /// build says otherwise a leg's are (<see cref="SplitTests.ApplicationsStart"/>): ctest starts the entry's program there.
+    /// </summary>
     /// <param name="tests">The leg's tests, or an entry's.</param>
     /// <param name="command">The command, with the directory it starts in.</param>
     private static SplitTests Starting(SplitTests tests, TestCommand command)
@@ -420,6 +423,7 @@ public sealed class CtestShards : ITestShardStrategy
             },
             Command = command,
             Start = command.WorkingDirectory!,
+            ApplicationsStart = command.WorkingDirectory,
         };
 
     /// <summary>
