@@ -1458,15 +1458,42 @@ reads a word of it (`IBuildAdapter.Reads`). A run that only asks a program its v
 given such a question, at least one - is not heavy, whichever program it is (`HeavyCommands.OnlyAsks`).
 A command, a step or a line is read as the policy reads it (`CommandAnalysis.Commands`, each program each command runs
 in the end at `CommandAnalysis.ProgramsRun` - every other program of it only runs that one), so `sh -c`, `pwsh -c`,
-`cmd /c`, `env`, `timeout`, cmake's `-E env`, `-E time` and `-E chdir` (`CommandAnalysis.CMakeRuns`, which the policy's
-rules read through too) and the runners it reads hide no heavy program. What the reading cannot tell is heavy by its
-program's name - a wait at most, the safe side: a command it cannot read at all (a script it cannot parse, a program
-named by what the shell fills in), a program the recognitions read the words of (each strategy's and adapter's
-`Reads`) given a word the shell fills in (`sh -c 'dotnet $VERB'`), and a program a strategy cannot read a file it reads
-for (the `global.json` above where dotnet starts); a `package.json` that does not read is no script, as the package
-manager reads none from it either. Each command's words are walked once, through a view of them (`CommandWords`): each
-wrapper's and runner's own words read where it stands, and the program they run in the end asked of the recognitions
-once - linear in the words, however many wrappers stand in it, which the steps it takes pin.
+`cmd /c`, cmd's `start` (read by cmd's own syntax: its first word, where it stood in double quotes, its window's title,
+then its options, then the program, walked on through it; a word whose quoting is lost read both ways), `env`,
+`cross-env`, `nice`, `timeout`, cmake's `-E env`, `-E time` and `-E chdir` (`CommandAnalysis.CMakeRuns`, which the
+policy's rules read through too) and the runners it reads hide no heavy program. Each wrapper's and runner's own options
+are read by its own whole grammar, from the one table of them (`CommandAnalysis.WrapperReadings`, each read from the
+tool itself where it is at hand - GNU coreutils 8.32's and findutils 4.11.0's as they run on Git for Windows and 9.4's
+and 4.9.0's on Ubuntu 24.04, bash 5.3.15's builtins by its help, util-linux 2.39.3's, procps-ng 4.0.4's watch, GNU
+time's and strace 6.8's by their help on Ubuntu 24.04 and how each takes a value - and from its manual or its source
+where it is not, BusyBox's among them, as the table's remarks record; an option whose value one version takes glued and
+another from the next word, nsenter's `-W`, is refused given none in its own word), ssh's by its own (`CommandAnalysis.SshCommand`,
+read again past its destination, as OpenSSH reads it), wsl's (`CommandAnalysis.WslCommandAt`) and cmd's start's
+(`CommandAnalysis.StartOptionsEnd`), so `nice -n10`, `nice --adjustment=5`, `exec -a NAME`, `time -f FORMAT` or
+`timeout 1e3` is never read as the program it runs - by the policy's rules no more than by this; an option a grammar
+does not name is refused, as env's is, for another program of that name may take a value with it. cross-env's pairs are
+read by its own pattern (`CommandAnalysis.CrossEnvSetters`), a word it rewrites before it runs it - a quote or a
+backslash it takes away, a variable it puts in place - refused, and cross-env-shell's words are the one command line it
+hands a shell, read as a script. A project's
+script that npm, pnpm or yarn runs (`RunnerStart.ScriptsRun`: `npm run`, `npm test`, `npm start`, pnpm's and yarn's
+scripts by name, with their `pre` and `post` scripts and what the command hands on after a `--`) is read by its text, as
+the shell the manager hands it to reads it (cmd's and a POSIX shell's on Windows, a POSIX shell's elsewhere), through the
+same reading - `env` and `cross-env` stripped, a script it runs followed, each script read once - and is heavy where what
+it runs is (`HeavyCommands.Reading`). What the reading cannot tell is heavy by its program's name - a wait at most, the
+safe side: a command it cannot read at all (a script it cannot parse, a program named by what the shell fills in, a
+wrapper's option its grammar does not name), a program the recognitions read the words of (each strategy's and adapter's
+`Reads`) given a word the shell fills in where they look to decide (`sh -c 'dotnet $VERB'`) - never one past the words
+they look at, which is the program's data (`xargs npx prettier --check`, `node server.js --port "$PORT"`), as a watched
+view of its words tells (`CommandWords.Watched`) - a program a strategy cannot read a file it reads for (the
+`global.json` above where dotnet starts), and a project script its manager may run elsewhere (after a move, or given an
+option it may read as its own) or that runs scripts that run it again, round. A `package.json` that does not read is no
+script, as the package manager reads none from it either. Each command's words are walked once, through a view of them
+(`CommandWords`), wrappers stripped through views too - what xargs fills in among its command's words read as such
+through a view as well (`CommandWords.Filled`), however deep xargs stands in xargs - never a copy of the rest: each
+wrapper's and runner's own words
+read where it stands, by its own grammar in one table (`CommandAnalysis.WrapperReadings`), and the program they run in
+the end asked of the recognitions once; each project script read once - linear in the words and the scripts read,
+however many wrappers stand in them, which the steps it takes pin.
 This tool (`CommandAnalysis.NamesThisTool`: its command or its package's name, in any case, by any path, with a version
 after `@`, run by `dotnet tool run`, `dotnet tool exec` or `dnx`, or as dotnet runs a local tool, `dotnet dssharness`)
 is never held so - it takes its own slots, and under one its legs would be admitted only behind their own command's -
@@ -3242,7 +3269,10 @@ in, whose word keeps the substitution's text, so the word is the expansion it is
 and a `case`'s patterns never; inside `[[ ]]` its parentheses and operators words of the test; a
 redirect kept apart from the words as its own (`AnalyzedCommand`, `ShellRedirect`: its operator
 normalized and the file it names), wherever it stood, so a quoted word spelled as one is a word, a
-program's rules meet the words it is handed and a redirect is decided by its file; reserved words read only where a command begins, unquoted; a continued
+program's rules meet the words it is handed and a redirect is decided by its file; reserved words read only where a command begins, unquoted;
+bash's `time` read with its own `-p` and `--` before what it times, and as the program `time` - its options by its
+grammar below - where a word with a dash follows them, as bash in POSIX mode and a shell with no `time` of its own run
+it; a continued
 line joined and `$'...'` decoded. The `NAME=value` (and `NAME+=value`, `CommandAnalysis.AssignedName`)
 words before a program are kept as its environment and carried to what it runs, and a value that is a
 program git or another tool runs (`CommandAnalysis.ProgramValued`: `GIT_SSH_COMMAND`, `GIT_PAGER`,
@@ -3283,8 +3313,8 @@ place its command stands, `StringState.Written`, a device it writes to none (`Ag
 a target the shell expands - a tilde whose variable the string set to a value it computes among them,
 `StringState.Unread` - kept by its literal end, a run word - a program the command runs, its own or the
 one each runner or wrapper runs past its own options (`CommandAnalysis.ProgramsAt` over
-`CommandAnalysis.CommandAt`, the one reading of those options, which strips a wrapper too, each runner's
-in `CommandAnalysis.RunnerReadings`), a shell's, `source`'s or sed's script file, named or the file its
+`CommandAnalysis.CommandAt`, the one reading of those options, which strips a wrapper too, each wrapper's
+and runner's grammar in `CommandAnalysis.WrapperReadings`), a shell's, `source`'s or sed's script file, named or the file its
 input is (`CommandAnalysis.ScriptFilesOf` over the command's redirects) - that file only where it reaches
 that path or that end, and any such file where the shell expands the program or the script file itself,
 never another word a runner is given), each by its own
@@ -5391,7 +5421,10 @@ failure is owed no more and never settled (`FlowCoordinator.GiveUpTheEnding`), s
 instance at rest or takes the failure to its policy, its group - which would fail the round the visit again runs in - or
 the recovery, and what is left of the run counts none of it, the engine and the status of its records alike
 (`FlowInstance.IsUnended`); records an older build left owing so in an instance at rest are given up the same at the
-session's start. A visit an update ended waits on
+session's start. A failure of a step there that ended the run (`FlowFailure.EndedRun`) - its own `stop` while the
+update's planning step was in flight - is given up the same, the change that writes it saying so: it stands where it
+left the run no more, so no session gives it a new attempt in the instance at rest, beside the one visited again in its
+place and in the same agent's tree. A visit an update ended waits on
 nothing and is counted ended by the engine and the status alike, by the engine's own rule of what is left
 (`FlowInstance.IsLeft`, over `FlowInstance.IsStoppedForAnUpdate`; read by `Unended` and by `FlowStatus.IsLeft`), where one
 a pause or a stop stopped is left, to run again at the resume. Every instance of the group is of one kind, and the step
@@ -5971,19 +6004,29 @@ keeps the run stopped - its `when` read again first, as a retry reads it, so no 
 nobody read: false skips it, unreadable fails it again, and a step of a work-item place that is not the item's - an
 older build failed every alternative of a place whose `when` it could not read - is skipped before any `when` is read
 (`FlowCoordinator.AdmitByItsWhen`), the item's own - the one its scope holds under the add step's name - admitted
-whichever alternative it is. An always step's failure is not run again there: its `when` is read in the always phase
-and nowhere else, never over the run as it stood before the session's work - one that reads a step whose failure
-stopped the run would fail again before that step ran again, and stop every session that takes the run up - so its
-failure is settled, its visit standing as it ended, and the session's always phase draws it anew as a new visit and
-reads its `when` there, as it draws every always step once a session; the write that settles it says `retried`, so a
-session cut off before that phase leaves the new visit owed to the next. A work-item place drawn while its item was of
-another kind, none of it started, is drawn again for its kind before any failure is run again, so a step of that
+whichever alternative it is. Nothing of an instance a plan update is bringing to rest, or brought to rest, runs again:
+a failure of one of its steps that ended the run - its own `stop` while the update's planning step was in flight - is
+given up for the update as the placement and the instance's rest give up what it owed, in one write of the step's
+record whose change says so (`FlowCoordinator.GiveUpTheEnding`), so no session meets it standing. An always step's
+failure is not run again there: its `when` is read in the always phase and nowhere else, never over the run as it
+stood before the session's work - one that reads a step whose failure stopped the run would fail again before that
+step ran again, and stop every session that takes the run up - so its failure is settled, its visit standing as it
+ended, and the session's always phase draws it anew as a new visit and reads its `when` there, as it draws every always
+step of a scope that draws its own once a session; the write that settles it says `retried`, so a session cut off
+before that phase leaves the new visit owed to the next. A `retry` answered to an always step's failure does the same
+(`FlowCoordinator.LeaveToTheAlwaysPhase`): the always phase runs it once, its `when` read there and never at the
+answer. An always step whose question is open is left to its answer, never drawn again beside it at a session's start,
+and one in a group's visit that has ended runs once in that visit, its failure that ended the run decided anew where
+that visit still draws it. A work-item place drawn while its item was of another kind, none of it started, is drawn
+again for its kind before any failure is run again, so a step of that
 drawing that failed is no step of the item's when it is admitted (`FlowCoordinator.LeaveAPlaceDrawnForAnotherKind`);
 what a stop left NotRun (`notRunCause` `RunEnded`, or `DependencyFailed` where the failure no longer blocks it) is
 drawn again under the same id - a step of a work-item place with every step of its place's drawing its scope holds,
 itself among them, so the place is drawn again as one, never half of it as a new visit (`FlowCoordinator.DrawnWith`),
-each round taking back every step it considers - save in an instance a plan update is bringing to rest, which draws
-nothing again, so what the stop left there stays as it is (`FlowCoordinator.ScopeDraws`) - and a group stands
+in one walk linear in the run's steps, each step looked at once and one a failed dependency still blocks looked at
+again only as that dependency is taken back (`FlowCoordinator.RedrawWhatTheStopLeft`) - save in an instance a plan
+update is bringing to rest, which draws nothing again, so what the stop left there stays as it is
+(`FlowCoordinator.ScopeDraws`) - and a group stands
 open over such a member, never ended done over it. What the run owed is made before anything runs: a
 failure recorded `owed` - one that ended while a pause recorded what it left running, or before what
 decides it was written - an ending whose handlers its record holds `owed`, issues a step's record
