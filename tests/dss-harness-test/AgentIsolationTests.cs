@@ -1013,7 +1013,8 @@ public sealed class AgentIsolationTests
     /// <summary>
     /// The Claude Code directories an agent's launch and the tool's executions of its work are kept from are one list:
     /// Claude Code's own default in the home, the tool's own, and the one the slot holds for the claude-code client's
-    /// logins - each hidden from a leg's work as from an agent's commands.
+    /// logins - each hidden from a leg's work as from an agent's commands, beside the directory the mirrors' locks are
+    /// kept in, which no work may open.
     /// </summary>
     [Fact]
     public async Task EveryClaudeCodeDirectory_IsHiddenFromALaunchAndAnExecutionAlike()
@@ -1036,7 +1037,7 @@ public sealed class AgentIsolationTests
         using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
 
         Assert.Equal([dot, own, login], directories.Of(config, kit.Main));
-        Assert.Equal([dot, own, login], legs.Profile!.Hidden.Where(place => !IsolationProfile.Covers(kit.Main, place.Path)).Select(place => place.Path));
+        Assert.Equal([dot, own, login, GitWorkRecords.LocksIn(IsolationRoot(home.Path))], legs.Profile!.Hidden.Where(place => !IsolationProfile.Covers(kit.Main, place.Path)).Select(place => place.Path));
         Assert.Contains(login, new ReasonLaunch(kit.Harness.FileSystem, platform, keys, null, isolation).ClaudeDirectories(config, new HarnessLayout(kit.Main, kit.Main)));
     }
 
@@ -1486,7 +1487,7 @@ public sealed class AgentIsolationTests
     /// The tool's executions of the agents' work are kept from the places the user keeps credentials in as a launch is -
     /// found in its own home and where a tool's variable moves one - and a push over ssh reaches the user's SSH agent
     /// inside ssh's hidden directory, named to it at its real spelling, while an execution that reaches no agent is named
-    /// none and reaches none.
+    /// none and reaches none; the directory the mirrors' locks are kept in is hidden beside them.
     /// </summary>
     [Fact]
     public async Task AnExecution_IsKeptFromThePlacesTheUserKeepsCredentialsIn_AndAPushReachesTheAgentInsideOne()
@@ -1508,7 +1509,7 @@ public sealed class AgentIsolationTests
 
         foreach (var profile in new[] { push.Profile!, leg.Profile! })
         {
-            Assert.Equal([new IsolatedPath(ssh, Directory: true), new IsolatedPath(keys, Directory: true)], profile.Hidden.Where(place => !IsolationProfile.Covers(kit.Main, place.Path)));
+            Assert.Equal([new IsolatedPath(ssh, Directory: true), new IsolatedPath(keys, Directory: true), new IsolatedPath(GitWorkRecords.LocksIn(IsolationRoot(home.Path)), Directory: true)], profile.Hidden.Where(place => !IsolationProfile.Covers(kit.Main, place.Path)));
             Assert.Equal([Path.Combine(ssh, "known_hosts"), Path.Combine(ssh, "config")], profile.Reopened.Where(place => IsolationProfile.Covers(ssh, place)));
         }
 
