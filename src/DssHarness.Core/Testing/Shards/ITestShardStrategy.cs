@@ -143,9 +143,11 @@ public interface ITestShardStrategy
     /// <summary>
     /// Whether its units run programs the codebase graph says are begun at a declaration (<see cref="Codebase.ExtractNode.Entry"/>)
     /// and nothing says which unit runs which: a program a work item's changes reach then leaves every test of the leg in
-    /// doubt (<see cref="AffectedDoubtKinds.Program"/>). False where its units are tests the graph sees.
+    /// doubt (<see cref="AffectedDoubtKinds.Program"/>). False where its units are tests the graph sees. Every strategy says
+    /// it, for neither answer is the safe one to leave unsaid: true runs more than needed, false may run too little; the
+    /// registry test holds each to its fixture's word (<c>runsPrograms</c>).
     /// </summary>
-    bool RunsPrograms => false;
+    bool RunsPrograms { get; }
 }
 
 /// <summary>What a runner listed of a leg's tests.</summary>

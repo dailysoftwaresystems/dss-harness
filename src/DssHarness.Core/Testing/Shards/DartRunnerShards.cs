@@ -71,6 +71,9 @@ public abstract class DartRunnerShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Dart];
 
     /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
     /// <remarks>Each unit of its file: its units are the files of its tests (<see cref="SourceFiles.Holding"/>).</remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => SourceFiles.Holding(listing, test);
 

@@ -157,6 +157,9 @@ public sealed class DoctestShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Doctest];
 
     /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -307,8 +310,11 @@ public sealed class DoctestShards : ITestShardStrategy
     /// <summary>
     /// The units that hold a test the graph lists by <paramref name="name"/> in the suite <paramref name="groups"/> names
     /// innermost: those whose name is that name, and for a template's test those whose name begins with it and continues in
-    /// angle brackets. Where the graph names a suite, only a unit of that suite answers; where it names none (the test is in
-    /// none, or code makes the suite's name), a unit of any suite does. A name code makes answers none.
+    /// angle brackets. Where the graph names a suite, only a unit of that suite answers - one whose suites the listing does
+    /// not say, as a listing of several programs made one may not, answers none; where it names none (the test is in none,
+    /// or code makes the suite's name), a unit of any suite does. A name code makes answers none. Found through the
+    /// listing's index of every name and the name before each of its angle brackets, made once (<see cref="ListingIndex.Own"/>):
+    /// a step for each unit indexed and each unit found (<see cref="Work.Step"/>).
     /// </summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
     /// <param name="groups">The graph's names of the suites around the test, outermost first; a <see langword="null"/> entry where code makes one.</param>
@@ -325,11 +331,45 @@ public sealed class DoctestShards : ITestShardStrategy
 
         var suite = groups is { Count: > 0 } ? groups[^1] : null;
 
-        return listing.Units.Where((unit, at) => Holds(unit.Name)
-            && (suite is null || (listing.About.ElementAtOrDefault(at) is { } about && about.StartsWith(Suite, StringComparison.Ordinal)
-                && about[Suite.Length..].Split(Suites).Contains(suite, StringComparer.Ordinal))));
+        return ListingIndex.Own(listing, nameof(DoctestShards), NameIndex.Of)[name]
+            .Where(one => Holds(one.Unit.Name) && (suite is null || one.Suites?.Contains(suite) == true))
+            .Select(one => one.Unit);
 
-        bool Holds(string listed) => listed == name || (cases && listed.Length > name.Length && listed.StartsWith(name, StringComparison.Ordinal) && listed[name.Length] == '<');
+        bool Holds(string listed)
+        {
+            Work.Step();
+
+            return listed == name || (cases && listed.Length > name.Length && listed.StartsWith(name, StringComparison.Ordinal) && listed[name.Length] == '<');
+        }
+    }
+
+    /// <summary>
+    /// A listing's units by every name a test of the graph's is held by: its own, and the name before each of its angle
+    /// brackets - a template test's, whose cases are named for their types - each with the suites the listing says it is in.
+    /// </summary>
+    private static class NameIndex
+    {
+        /// <summary>The index of <paramref name="listing"/>, each unit once under each name, in the listing's order.</summary>
+        /// <param name="listing">What doctest listed: its own, or the listings of several of its programs made one.</param>
+        public static ILookup<string, (TestUnit Unit, IReadOnlySet<string>? Suites)> Of(TestListing listing)
+            => listing.Units
+                .Select((unit, at) =>
+                {
+                    Work.Step();
+
+                    // Its suites as the listing says them, a unit in its order; none where a listing made of several says none.
+                    var suites = listing.About.ElementAtOrDefault(at) is { } about && about.StartsWith(Suite, StringComparison.Ordinal)
+                        ? about[Suite.Length..].Split(Suites).ToHashSet(StringComparer.Ordinal)
+                        : null;
+
+                    return (Unit: unit, Suites: (IReadOnlySet<string>?)suites);
+                })
+                .SelectMany(one => Names(one.Unit.Name).Select(name => (Name: name, One: one)))
+                .ToLookup(pair => pair.Name, pair => pair.One, StringComparer.Ordinal);
+
+        /// <summary>The names a unit is found by: its own, and what comes before each of its angle brackets, each once.</summary>
+        private static IEnumerable<string> Names(string name)
+            => name.Index().Where(at => at.Item == '<').Select(at => name[..at.Index]).Prepend(name).Distinct(StringComparer.Ordinal);
     }
 
     /// <summary>

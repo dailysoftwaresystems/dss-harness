@@ -391,6 +391,8 @@ public sealed partial class TestServiceTests
 
         public string Runner => "dotnet test of the test's own";
 
+        public bool RunsPrograms => false;
+
         public string Reports => "*.xml";
 
         public bool Matches(SplitTests tests) => true;

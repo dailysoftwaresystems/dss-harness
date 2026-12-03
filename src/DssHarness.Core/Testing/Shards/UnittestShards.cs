@@ -79,6 +79,9 @@ public sealed class UnittestShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Unittest];
 
     /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
     public int? NoTests => 5;
 
     /// <inheritdoc/>
@@ -175,14 +178,15 @@ public sealed class UnittestShards : ITestShardStrategy
 
         IReadOnlyList<string> files = test.Files.Count > 0 ? test.Files : [test.Path];
 
-        return files.SelectMany(file => Holding(listing, file, test.Types, test.Name)).Distinct();
+        return files.SelectMany(file => Holding(listing, file, test.Types, test.Name)).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
     }
 
     /// <summary>
     /// The units that hold a test the graph places in the file at <paramref name="path"/> and names <paramref name="name"/> in the
     /// types <paramref name="types"/>: those whose id ends with the types and the name, each a dotted segment, after a module
     /// that is the file's dotted path or its end, for a leg's tests may start below the tree's root. A function is no test of
-    /// unittest's: a test no type declares answers none.
+    /// unittest's: a test no type declares answers none. Found through the listing's index of every end of each id after a
+    /// dot, made once (<see cref="ListingIndex.Own"/>): a step for each unit indexed and each unit found (<see cref="Work.Step"/>).
     /// </summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
     /// <param name="path">The test's file, from the tree's root, with <c>/</c> between.</param>
@@ -203,12 +207,37 @@ public sealed class UnittestShards : ITestShardStrategy
         var dotted = (whole.EndsWith(".py", StringComparison.Ordinal) ? whole[..^3] : whole).Replace('/', '.');
         var expected = string.Join('.', [.. types, name]);
 
-        return listing.Units.Where(unit => unit.Name.Length > expected.Length && unit.Name.EndsWith($".{expected}", StringComparison.Ordinal) && Meets(ModuleOf(unit.Name)));
+        return ListingIndex.Own(listing, nameof(UnittestShards), Ends.Of)[expected]
+            .Where(unit => unit.Name.Length > expected.Length && unit.Name.EndsWith($".{expected}", StringComparison.Ordinal) && Meets(ModuleOf(unit.Name)));
 
         // The module is the id before its classes, which are written with a capital: its end meets the file's dotted path.
-        bool Meets(string module) => dotted == module || dotted.EndsWith($".{module}", StringComparison.Ordinal) || module.EndsWith($".{dotted}", StringComparison.Ordinal);
+        bool Meets(string module)
+        {
+            Work.Step();
+
+            return dotted == module || dotted.EndsWith($".{module}", StringComparison.Ordinal) || module.EndsWith($".{dotted}", StringComparison.Ordinal);
+        }
 
         static string ModuleOf(string id) => string.Join('.', id.Split('.').TakeWhile(part => part.Length > 0 && char.IsLower(part[0])));
+    }
+
+    /// <summary>
+    /// A listing's units by every end of their ids after a dot, each unit under each once - each end of an id is of its own
+    /// length - in the listing's order; each unit by itself, however like another it is.
+    /// </summary>
+    private static class Ends
+    {
+        /// <summary>The index of <paramref name="listing"/>.</summary>
+        /// <param name="listing">What unittest listed.</param>
+        public static ILookup<string, TestUnit> Of(TestListing listing)
+            => listing.Units
+                .SelectMany(unit =>
+                {
+                    Work.Step();
+
+                    return unit.Name.Index().Where(at => at.Item == '.').Select(at => (End: unit.Name[(at.Index + 1)..], Unit: unit));
+                })
+                .ToLookup(pair => pair.End, pair => pair.Unit, StringComparer.Ordinal);
     }
 
     /// <summary>How <paramref name="command"/> starts unittest: Python given <c>-m unittest</c>; null where it does not.</summary>

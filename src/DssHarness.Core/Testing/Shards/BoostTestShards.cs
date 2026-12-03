@@ -100,6 +100,9 @@ public sealed class BoostTestShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Boost];
 
     /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
     public int? NoTests => 200;
 
     /// <inheritdoc/>
@@ -243,7 +246,9 @@ public sealed class BoostTestShards : ITestShardStrategy
     /// those under its path too: a data test's cases lie under <c>/_</c>, a template test's carry <c>&lt;</c> after the
     /// name, a parameterized test's (<c>BOOST_PARAM_TEST_CASE</c>) <c>_</c> and the case's number. Where code makes a suite's
     /// name (a <see langword="null"/> group), a unit of that name, or of its cases, under any suite answers. A name code makes
-    /// answers none.
+    /// answers none. Found through the listing's index of every path, the path before each place a case's name goes on, and
+    /// the same of a path's last part, made once (<see cref="ListingIndex.Own"/>): a step for each unit indexed and each unit
+    /// found (<see cref="Work.Step"/>).
     /// </summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
     /// <param name="groups">The graph's names of the suites around the test, outermost first; a <see langword="null"/> entry where code makes one.</param>
@@ -259,17 +264,23 @@ public sealed class BoostTestShards : ITestShardStrategy
         }
 
         var own = Normal(name);
+        var index = ListingIndex.Own(listing, nameof(BoostTestShards), PathIndex.Of);
 
         if (groups is null || groups.All(group => group is not null))
         {
             var path = string.Join('/', (groups ?? []).Select(group => Normal(group!)).Append(own));
 
-            return listing.Units.Where(unit => Holds(unit.Name, path, cases));
+            return Found(index.Paths[path], cases ? index.Cases[path] : []).Where(unit => Holds(unit.Name, path, cases));
         }
 
-        return listing.Units.Where(unit => Anywhere(unit.Name, own, cases));
+        // Under any suite: the path's whole, or its end after any of its slashes - which, as a name Boost.Test normalizes holds
+        // none, is its last part, or the part a case's name goes on from.
+        return Found(index.Lasts[own], cases ? index.LastCases[own] : []).Where(unit => Anywhere(unit.Name, own, cases));
 
-        // Under any suite: the path's whole, or its end after any of its slashes.
+        // Each unit found once, the same unit whatever its name and tests are like.
+        static IEnumerable<TestUnit> Found(IEnumerable<TestUnit> whole, IEnumerable<TestUnit> ofCases)
+            => whole.Concat(ofCases).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
+
         static bool Anywhere(string listed, string own, bool cases)
         {
             for (var at = -1; at < listed.Length; at = listed.IndexOf('/', at + 1) is var next and >= 0 ? next : listed.Length)
@@ -284,14 +295,97 @@ public sealed class BoostTestShards : ITestShardStrategy
         }
 
         static bool Holds(string listed, string path, bool cases)
-            => listed == path || (cases && listed.Length > path.Length && listed.StartsWith(path, StringComparison.Ordinal) && Case(listed.AsSpan(path.Length)));
+        {
+            Work.Step();
 
-        // What follows a test's path in the name of one of its cases: a data test's "/_" and the case's number, a template
-        // test's type in angle brackets, a parameterized test's "_" and the case's number.
-        static bool Case(ReadOnlySpan<char> rest)
-            => rest[0] == '<'
-                || (rest.StartsWith("/_", StringComparison.Ordinal) && rest.Length > 2)
-                || (rest[0] == '_' && rest.Length > 1 && !rest[1..].ContainsAnyExceptInRange('0', '9'));
+            return listed == path || (cases && listed.Length > path.Length && listed.StartsWith(path, StringComparison.Ordinal) && Case(listed.AsSpan(path.Length)));
+        }
+    }
+
+    /// <summary>
+    /// What follows a test's path in the name of one of its cases: a data test's <c>/_</c> and the case's number, a template
+    /// test's type in angle brackets, a parameterized test's <c>_</c> and the case's number.
+    /// </summary>
+    /// <param name="rest">What follows the path, at least one character.</param>
+    private static bool Case(ReadOnlySpan<char> rest)
+        => rest[0] == '<'
+            || (rest.StartsWith("/_", StringComparison.Ordinal) && rest.Length > 2)
+            || (rest[0] == '_' && rest.Length > 1 && !rest[1..].ContainsAnyExceptInRange('0', '9'));
+
+    /// <summary>
+    /// A listing's units by each path a test of the graph's is held by: its whole path (<see cref="Paths"/>), the path before
+    /// each place the name of one of a test's cases goes on (<see cref="Cases"/>), and the same of its last part alone, for a
+    /// test whose suite's name code makes (<see cref="Lasts"/>, <see cref="LastCases"/>). Each unit is under each key once, in
+    /// the listing's order - each unit by itself, however like another it is: the listings of several programs made one may
+    /// list the same names.
+    /// </summary>
+    private sealed class PathIndex
+    {
+        private PathIndex(TestListing listing)
+        {
+            var paths = new List<(string, TestUnit)>();
+            var cases = new List<(string, TestUnit)>();
+            var lasts = new List<(string, TestUnit)>();
+            var lastCases = new List<(string, TestUnit)>();
+
+            foreach (var unit in listing.Units)
+            {
+                Work.Step();
+
+                var name = unit.Name;
+                var slash = -1;
+                var bases = new HashSet<string>(StringComparer.Ordinal);
+                var lastBases = new HashSet<string>(StringComparer.Ordinal);
+
+                paths.Add((name, unit));
+
+                for (var at = 0; at < name.Length; at++)
+                {
+                    if (Case(name.AsSpan(at)))
+                    {
+                        if (bases.Add(name[..at]))
+                        {
+                            cases.Add((name[..at], unit));
+                        }
+
+                        if (lastBases.Add(name[(slash + 1)..at]))
+                        {
+                            lastCases.Add((name[(slash + 1)..at], unit));
+                        }
+                    }
+
+                    if (name[at] == '/')
+                    {
+                        slash = at;
+                    }
+                }
+
+                lasts.Add((name[(slash + 1)..], unit));
+            }
+
+            Paths = Lookup(paths);
+            Cases = Lookup(cases);
+            Lasts = Lookup(lasts);
+            LastCases = Lookup(lastCases);
+        }
+
+        /// <summary>Each unit by its whole path.</summary>
+        public ILookup<string, TestUnit> Paths { get; }
+
+        /// <summary>Each unit by the path before each place a case's name goes on.</summary>
+        public ILookup<string, TestUnit> Cases { get; }
+
+        /// <summary>Each unit by its path's last part.</summary>
+        public ILookup<string, TestUnit> Lasts { get; }
+
+        /// <summary>Each unit by the part of its path a case's name goes on from, from the slash before it.</summary>
+        public ILookup<string, TestUnit> LastCases { get; }
+
+        /// <summary>The index of <paramref name="listing"/>.</summary>
+        public static PathIndex Of(TestListing listing) => new(listing);
+
+        private static ILookup<string, TestUnit> Lookup(List<(string Key, TestUnit Unit)> pairs)
+            => pairs.ToLookup(pair => pair.Key, pair => pair.Unit, StringComparer.Ordinal);
     }
 
     /// <summary>Whether <paramref name="argument"/> gives a parameter only Boost.Test's programs take.</summary>

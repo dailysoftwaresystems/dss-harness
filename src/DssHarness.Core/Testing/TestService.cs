@@ -151,10 +151,16 @@ public sealed record TestRequest
 
     /// <summary>
     /// What a work item's own changes affect, where the leg runs the units they choose of its tests
-    /// (<see cref="AffectedTests.Units"/>), with those its runner lists for each unit named for the item - and not what
+    /// (<see cref="AffectedTests.Units"/>), with those its runner lists for the units named for the item - and not what
     /// <see cref="Filters"/> name, which is empty then. <see langword="null"/> where the leg runs what its filters choose.
     /// </summary>
     public AffectedAsk? Affected { get; init; }
+
+    /// <summary>
+    /// Keeps what <see cref="Affected"/> chose of the leg's tests as it is chosen, before any of them runs
+    /// (<see cref="LegWork.Chose"/>): its line says it whatever ends the leg.
+    /// </summary>
+    public Action<AffectedLeg> Chose { get; init; } = _ => { };
 
     /// <summary>The turns the shards of every leg of the run take; <see langword="null"/> where the run lets any number run at once.</summary>
     public ShardTurns? Turns { get; init; }
@@ -372,7 +378,7 @@ public sealed class TestService(
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(request);
 
-        var (settings, invocation, cores, command, counter, paths, resultsIn, sharded, choosing) = Command(config, request, built: true);
+        var (settings, invocation, cores, command, counter, paths, resultsIn, sharded, named) = Command(config, request, built: true);
 
         if (request.Build is not null && DotnetTest.IsNotHeld(invocation))
         {
@@ -438,16 +444,21 @@ public sealed class TestService(
                     && FileSystemName.MatchesSimpleExpression(reports, Path.GetFileName(file)));
 
         // What a work item's changes choose of the leg's tests, where it was given their ask (AffectedTests.Units): listed on the
-        // leg's own build by the strategy that serves its runner, before any of them runs.
+        // leg's own build by the strategy that serves its runner, before any of them runs - and kept as it is chosen, in the
+        // leg's records and for its line, so a leg stopped or ended by an exception while its tests run still shows it.
         var sharding = new ShardedTests(_phaseRunner, _fileSystem, _time);
         var inShards = sharded is not null;
         AffectedLeg? affected = null;
         ShardedLeg? chosen = null;
         string? unchosen = null;
 
-        if (request.Affected is { } ask && choosing is { } lists)
+        if (request.Affected is { } ask && sharded is { } choosing)
         {
-            (affected, chosen, unchosen) = await ChooseAsync(sharding, request, ask, lists, Sharded, cancellationToken).ConfigureAwait(false);
+            (affected, chosen, unchosen) = await ChooseAsync(sharding, request, ask, choosing, named, Sharded, cancellationToken).ConfigureAwait(false);
+
+            _fileSystem.CreateDirectory(records.Directory);
+            JsonStateFile.Write(_fileSystem, records.Affected, affected);
+            request.Chose(affected);
         }
 
         // The leg's tests whole, as written, in one process: where nothing chooses among them, and where a choice left them
@@ -830,24 +841,28 @@ public sealed class TestService(
     }
 
     /// <summary>
-    /// What <paramref name="ask"/> chooses of the leg's tests (<see cref="AffectedTests.Units"/>), listed by the one strategy
-    /// that serves its runner on the leg's own build: whole; each unit named for the item alone, so a name its runner lists
-    /// nothing for is known, on a leg that runs whole too; and, where its settings leave tests out, as they give them, so a
-    /// unit they leave out stays out. Answers the choice; the leg's tests as they run it - every unit listed where it is
-    /// whole, those chosen otherwise - or <see langword="null"/> where they run as written; and why none of them runs, where
-    /// nothing chosen would. Where no one strategy serves the runner, the runner cannot be given a choice, or it could not
-    /// list its tests, the leg runs whole, saying why: more tests, never fewer.
+    /// What <paramref name="ask"/> chooses of the leg's tests (<see cref="AffectedTests.Units"/>), by the one strategy that
+    /// serves its runner, on the leg's own build: listed once, as its command runs them - its excludes, its labels and a
+    /// host's own left out - so what the choice is matched against, judged by and given is what runs; and the units named
+    /// for the item listed once more, together, given as the step's filter is. Where the ask alone leaves the leg whole
+    /// (<see cref="AffectedTests.WholeBy"/>) nothing is listed to choose: only the named units are, where there are any.
+    /// Answers the choice; the leg's tests as they run it - those chosen, or, where it is whole and shards were asked, every
+    /// unit its command chooses, listed as they are dealt - or <see langword="null"/> where they run as written; and why none
+    /// of them runs, where nothing chosen would, or the one shard asked for alone holds none of what was chosen. Where no one
+    /// strategy serves the runner, the runner cannot be given a choice, or it could not list its tests, the leg runs whole,
+    /// saying why: more tests, never fewer.
     /// </summary>
     private async Task<(AffectedLeg Affected, ShardedLeg? Chosen, string? Unchosen)> ChooseAsync(
         ShardedTests sharding,
         TestRequest request,
         AffectedAsk ask,
-        AffectedListings lists,
+        SplitTests tests,
+        SplitTests? named,
         Func<SplitTests, ITestShardStrategy, ShardSplit, ShardedLeg> sharded,
         CancellationToken cancellationToken)
     {
-        var serving = TestShardStrategies.Serving(_strategies, lists.Whole);
-        var runner = lists.Whole.Invocation.Runner;
+        var serving = TestShardStrategies.Serving(_strategies, tests);
+        var runner = tests.Invocation.Runner;
 
         if (serving is not [var strategy])
         {
@@ -862,50 +877,43 @@ public sealed class TestService(
                 null);
         }
 
-        if (strategy.Problem(lists.Whole) is { } problem)
+        if (strategy.Problem(tests) is { } problem)
         {
             return (AffectedTests.Unserved(request.Leg, ask, $"{strategy.Runner} cannot be given a choice of its tests: {problem}"), null, null);
         }
 
-        var leg = sharded(lists.Whole, strategy, request.Split ?? new ShardSplit(1));
+        var leg = sharded(tests, strategy, request.Split ?? new ShardSplit(1));
+        var whole = AffectedTests.WholeBy(ask, strategy) is not null;
 
         try
         {
             // Every listing below the phase's directory, made empty first, so nothing an earlier run left is read as this one's.
             TestResults.MakeEmpty(_fileSystem, leg.Results);
 
-            var listing = await sharding.ListAsync(leg, lists.Whole, "to choose those its work item's changes reach", cancellationToken).ConfigureAwait(false);
-            var named = new List<TestListing>();
-
-            foreach (var name in lists.Named)
-            {
-                named.Add(await sharding.ListAsync(leg, name, "for a unit named for its work item", cancellationToken).ConfigureAwait(false));
-            }
-
-            var affected = AffectedTests.Units(request.Leg, ask, strategy, listing, ask.Named.Count == 0 ? null : named);
+            // A leg the ask leaves whole is listed only to be dealt to the shards asked for, as a leg given no ask is.
+            var listing = !whole ? await sharding.ListAsync(leg, tests, "to choose those its work item's changes reach", cancellationToken).ConfigureAwait(false)
+                : request.Split is not null ? await sharding.ListAsync(leg, tests, "to deal them to its shards", cancellationToken).ConfigureAwait(false)
+                : null;
+            var listed = named is null ? null : await sharding.ListAsync(leg, named, "for the units named for its work item", cancellationToken).ConfigureAwait(false);
+            var affected = AffectedTests.Units(request.Leg, ask, strategy, listing, listed);
 
             if (affected.Whole)
             {
-                return (affected, leg with { Listed = listing }, null);
-            }
-
-            if (lists.Settled is { } settled)
-            {
-                var kept = (await sharding.ListAsync(leg, settled, "to leave out what its settings do", cancellationToken).ConfigureAwait(false)).Units
-                    .Select(unit => unit.Name)
-                    .ToHashSet(StringComparer.Ordinal);
-
-                affected = affected with { Excluded = [.. affected.Units.Select(unit => unit.Name).Where(name => !kept.Contains(name))] };
+                // Where its shards were asked for, every unit its command chooses is dealt to them.
+                return (affected, request.Split is null ? null : leg with { Listed = listing }, null);
             }
 
             var names = affected.Names.ToHashSet(StringComparer.Ordinal);
-            IReadOnlyList<TestUnit> units = [.. listing.Units.Where(unit => names.Contains(unit.Name))];
+            IReadOnlyList<TestUnit> units = [.. listing!.Units.Where(unit => names.Contains(unit.Name))];
+            var running = leg with { Listed = listing, Chosen = units };
 
             return units.Count == 0
                 ? (affected, null, "none of its tests is chosen for its work item's changes")
                 : units.All(unit => unit.RunsNone)
                     ? (affected, null, "its runner says it runs none of the tests chosen for its work item's changes: each is skipped or disabled, or runs only where that is asked for")
-                    : (affected, leg with { Listed = listing, Chosen = units }, null);
+                    : ShardedTests.HoldsNone(running) is { } none
+                        ? (affected, null, none)
+                        : (affected, running, null);
         }
         catch (HarnessException refused)
         {
@@ -917,7 +925,9 @@ public sealed class TestService(
     /// The settings, invocation, core count, command, count pattern and leg paths <paramref name="request"/> runs its
     /// tests with, refused wherever the run could not start as asked - with the command again for a process whose results
     /// go elsewhere, on fewer cores; where the tests are split or chosen among, what they are listed as; and, where a work
-    /// item's changes choose among them, every listing that choice is made of.
+    /// item's changes choose among them and units are named for it, what those units are listed as. Every one of them is
+    /// the leg's command as its tests run (<c>AsRun</c>): with what its settings leave out - its excludes, a host's own, its
+    /// labels - so the tests are listed, judged, given units and run by the one command.
     /// </summary>
     /// <param name="config">The whole configuration.</param>
     /// <param name="request">The leg, and what was asked of its tests.</param>
@@ -927,7 +937,7 @@ public sealed class TestService(
     /// is refused where none ever does; the command made then is never started.
     /// </param>
     /// <exception cref="HarnessException">The tests could not be run as asked.</exception>
-    private (TestConfig Settings, ResolvedTestInvocation Invocation, CoreCount Cores, TestCommand Command, Regex? Counter, LegPaths Paths, Func<string, int, TestCommand> ResultsIn, SplitTests? Sharded, AffectedListings? Choosing) Command(
+    private (TestConfig Settings, ResolvedTestInvocation Invocation, CoreCount Cores, TestCommand Command, Regex? Counter, LegPaths Paths, Func<string, int, TestCommand> ResultsIn, SplitTests? Sharded, SplitTests? Named) Command(
         HarnessConfig config,
         TestRequest request,
         bool built)
@@ -1016,21 +1026,24 @@ public sealed class TestService(
 
         _ = PhaseRunner.Patterns(request.Leg, request.PhaseName, invocation.SuccessPattern, TimingPatterns(config, request));
 
-        TestCommand ResultsIn(string results, int on) => Given([.. request.Excludes, .. remote], on, results);
+        // The leg's command as its tests run - with the step's filters, or those given, and with what the leg's settings leave
+        // out: its excludes, a host's own, its labels - its results going where given, on as many cores as given.
+        TestCommand AsRun(int? on = null, string? results = null, IReadOnlyList<string>? filters = null) => Given([.. request.Excludes, .. remote], on, results, filters);
+
+        TestCommand ResultsIn(string results, int on) => AsRun(on, results);
 
         var environment = TestInvocationResolver.EnvironmentFor(request.HostEnvironment, command.Environment);
 
-        // What a strategy reads of the tests: a command of theirs as a listing of them would give it, its results going to a
-        // directory of its own, named for what it lists - with the step's filters, or those given, and with what the leg's
-        // settings leave out (its excludes, a host's, its labels) where they are to be.
-        SplitTests Listing(string name, IReadOnlyList<string> filters, bool settled)
+        // What a strategy reads of the tests: their command as it runs them, as a listing of them would give it, its results
+        // going to a directory of its own, named for what it lists - with the step's filters, or those given.
+        SplitTests Listing(string name, IReadOnlyList<string> filters)
         {
             var results = Path.Combine(paths.ResultsDirectory!, name);
 
             return new SplitTests
             {
                 Invocation = invocation,
-                Command = Given(settled ? [.. request.Excludes, .. remote] : [], cores.Value, results, filters, settled ? request.Labels : []),
+                Command = AsRun(cores.Value, results, filters),
                 Results = results,
                 Start = TestInvocationResolver.StartDirectory(command.WorkingDirectory, request.TreeRoot),
                 Tree = request.TreeRoot,
@@ -1040,17 +1053,12 @@ public sealed class TestService(
             };
         }
 
-        // A leg given a work item's changes lists its tests whole - what no setting leaves out among them, so a test only a
-        // setting leaves out is never taken for one no unit holds - each unit named for the item alone, and, where its
-        // settings leave anything out, as they give them.
-        var choosing = request.Affected is { } ask
-            ? new AffectedListings(
-                Listing(ShardedTests.Listing, [], settled: false),
-                [.. ask.Named.Select((named, at) => Listing(string.Create(CultureInfo.InvariantCulture, $"{ShardedTests.Listing}-named-{at + 1}"), [named.Unit], settled: true))],
-                request.Excludes.Count + remote.Count + request.Labels.Count == 0 ? null : Listing($"{ShardedTests.Listing}-settled", [], settled: true))
-            : null;
+        // A leg split, or given a work item's changes to choose among its tests, lists them as its command runs them; one given
+        // units named for the item lists those once more, together, given as the step's filter is.
+        var sharded = request.Split is null && request.Affected is null ? null : Listing(ShardedTests.Listing, request.Filters);
+        var named = request.Affected is { Named.Count: > 0 } ask ? Listing($"{ShardedTests.Listing}-named", [.. ask.Named.Select(one => one.Unit)]) : null;
 
-        return (settings, invocation, cores, command, counter, paths, ResultsIn, choosing?.Whole ?? (request.Split is null ? null : Listing(ShardedTests.Listing, request.Filters, settled: true)), choosing);
+        return (settings, invocation, cores, command, counter, paths, ResultsIn, sharded, named);
     }
 
     /// <summary>
@@ -1315,9 +1323,3 @@ public sealed class TestService(
                 + $"disagreed by {phase.ClockDrift}), so its duration and every mtime it stamped are suspect"]
             : [];
 }
-
-/// <summary>What a leg given a work item's ask lists of its tests to choose among them (<see cref="TestService"/>).</summary>
-/// <param name="Whole">Its tests whole: what no setting of the leg leaves out among them.</param>
-/// <param name="Named">Its tests as each unit named for the item chooses them, with what its settings leave out, in the order they were named.</param>
-/// <param name="Settled">Its tests as its settings give them, where they leave anything out; <see langword="null"/> where they leave nothing.</param>
-internal sealed record AffectedListings(SplitTests Whole, IReadOnlyList<SplitTests> Named, SplitTests? Settled);

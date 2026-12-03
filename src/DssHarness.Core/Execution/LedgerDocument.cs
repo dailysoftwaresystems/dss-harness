@@ -114,10 +114,30 @@ public sealed record LedgerDocumentLeg(
     /// tree the leg worked in is never read back, for it is the placing run's own to say (<see cref="LegEntry.Tree"/>).
     /// </summary>
     /// <param name="said">What each text read becomes on this machine.</param>
-    /// <exception cref="JsonException">The line's digest is no digest's shape (<see cref="ResultDigest.Read"/>).</exception>
+    /// <exception cref="JsonException">
+    /// The line's digest is no digest's shape (<see cref="ResultDigest.Read"/>), or what it says a work item's changes chose
+    /// of the leg's tests cannot be (<see cref="Testing.Affected.AffectedLeg.Problem"/>): the message says which, of which leg.
+    /// </exception>
     public LegEntry Entry(Func<string, string> said)
     {
         ArgumentNullException.ThrowIfNull(said);
+
+        ResultDigest? digest;
+
+        try
+        {
+            digest = ResultDigest.Read(Digest, said);
+        }
+        catch (JsonException ex)
+        {
+            throw new JsonException($"its digest of leg '{Leg}': {ex.Message}", ex);
+        }
+
+        // Another machine's word for its leg's choice, held to what a choice can be before anything reads it.
+        if (Affected?.Problem() is { } wrong)
+        {
+            throw new JsonException($"its choice of tests of leg '{Leg}': {wrong}");
+        }
 
         return new LegEntry
         {
@@ -161,7 +181,7 @@ public sealed record LedgerDocumentLeg(
             FailedUnits = FailedUnits is { } failed
                 ? failed with { Units = [.. failed.Units ?? []], Unread = failed.Unread is { } unread ? said(unread) : null }
                 : null,
-            Digest = ResultDigest.Read(Digest, said),
+            Digest = digest,
             Arms = [.. (Arms ?? []).Select(arm => new ArmEntry
             {
                 Arm = arm.Arm ?? string.Empty,

@@ -1,4 +1,5 @@
 {
+  "runsPrograms": true,
   "units": [
     { "unit": "tests.sub.test_deep.Deep", "file": "tests/sub/test_deep.py" },
     { "unit": "tests.test_cart.Built", "file": "tests/test_cart.py" },

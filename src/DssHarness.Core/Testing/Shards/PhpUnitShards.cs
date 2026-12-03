@@ -119,6 +119,9 @@ public sealed class PhpUnitShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.PhpUnit];
 
     /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
     /// <remarks>
     /// The class that runs it: a unit of its name, after the namespace it is in, whose file - where the listing names one,
     /// as PHPUnit 11.5 and later do - is one that declares that class. Where the listing names no file, every class of the

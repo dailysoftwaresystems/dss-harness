@@ -101,7 +101,9 @@ public sealed class AffectedMatchTests
     /// <summary>
     /// A .NET class is the unit of its namespace's name and a dot, then its own after the names of the types around it, each
     /// after a <c>+</c>; one of no namespace is its name alone; and one of a generic type is held by none, for the runner
-    /// prints its arguments and the graph does not.
+    /// prints its arguments and the graph does not. A class the listing also holds run with arguments - an NUnit fixture given
+    /// them - is held by none, whether as its name alone or with them: how NUnit names each instance is not read here, so
+    /// which units run the test is not told.
     /// </summary>
     [Fact]
     public void ADotnetClass_IsTheUnitOfTheNameItsRunnerPrints()
@@ -117,6 +119,12 @@ public sealed class AffectedMatchTests
             Assert.Empty(Held(strategy, listing, test with { Scope = "Alpha", Types = ["Based`1"] }));
             Assert.Empty(Held(strategy, listing, test with { Scope = "Alpha", Types = ["Based<T>"] }));
             Assert.Empty(Held(strategy, listing, test with { Scope = "Alpha" }));
+
+            var fixture = test with { Scope = "Ns", Types = ["Cart"] };
+            var given = new TestListing([new TestUnit("Ns.Cart", []), new TestUnit("Ns.Cart(\"eu\")", []), new TestUnit("Ns.Carts(1)", [])]);
+
+            Assert.Empty(Held(strategy, given, fixture));
+            Assert.Equal(["Ns.Cart"], Held(strategy, new TestListing([new TestUnit("Ns.Cart", []), new TestUnit("Ns.Carts(1)", [])]), fixture));
         }
     }
 
@@ -140,6 +148,78 @@ public sealed class AffectedMatchTests
             (programs.Whole, programs.WholeBecause));
         Assert.Equal((true, $"match at 'units.cpp': no unit {strategy.Runner} listed holds the test 'test'"), (tests.Whole, tests.WholeBecause));
         Assert.Empty(tests.Elsewhere);
+    }
+
+    /// <summary>
+    /// Asking a strategy which of its units hold each test a change reaches is linear in the units and the tests, never their
+    /// product: its index of the listing is made once, and each test finds its own units through it - in a suite, under
+    /// titles, in a file, or under any suite.
+    /// </summary>
+    /// <param name="kind">The strategy, and how its tests are named.</param>
+    [Theory]
+    [InlineData("doctest")]
+    [InlineData("boost")]
+    [InlineData("boost, any suite")]
+    [InlineData("jasmine")]
+    [InlineData("unittest")]
+    [InlineData("mocha")]
+    [InlineData("pytest")]
+    public void AskingWhichUnitsHoldEachTest_IsLinear(string kind)
+    {
+        LinearWork.Holds(
+            size =>
+            {
+                var (strategy, listing, tests) = Many(kind, size);
+
+                return () => Assert.Equal(size, tests.Sum(test => strategy.Holding(listing, test).Count()));
+            },
+            100,
+            kind);
+    }
+
+    /// <summary>
+    /// A strategy, a listing of <paramref name="size"/> units and as many tests of the graph's, each held by one unit of it.
+    /// </summary>
+    /// <param name="kind">The strategy, and how its tests are named.</param>
+    /// <param name="size">How many.</param>
+    private static (ITestShardStrategy Strategy, TestListing Listing, IReadOnlyList<AffectedTest> Tests) Many(string kind, int size)
+    {
+        var at = Enumerable.Range(0, size).Select(one => one.ToString("D5", System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        AffectedTest Of(string path, string name, IReadOnlyList<string?>? groups = null, IReadOnlyList<string>? types = null)
+            => new($"test:{name}", name, path, 1, 1, []) { Name = name, Groups = groups, Types = types ?? [] };
+
+        return kind switch
+        {
+            "doctest" => (
+                new DoctestShards(),
+                new TestListing([.. at.Select(one => new TestUnit($"case {one}", []))], [.. at.Select(_ => "suite=shop")]),
+                [.. at.Select(one => Of("tests/cases.cpp", $"case {one}", ["shop"]))]),
+            "boost" => (
+                new BoostTestShards(),
+                new TestListing([.. at.Select(one => new TestUnit($"shop/case{one}", []))]),
+                [.. at.Select(one => Of("tests/cases.cpp", $"case{one}", ["shop"]))]),
+            "boost, any suite" => (
+                new BoostTestShards(),
+                new TestListing([.. at.Select(one => new TestUnit($"shop/case{one}", []))]),
+                [.. at.Select(one => Of("tests/cases.cpp", $"case{one}", [null]))]),
+            "jasmine" => (
+                new JasmineShards(),
+                new TestListing([.. at.Select(one => new TestUnit($"shop case {one}", []))]),
+                [.. at.Select(one => Of("spec/cases.spec.js", $"case {one}", ["shop"]))]),
+            "unittest" => (
+                new UnittestShards(),
+                new TestListing([.. at.Select(one => new TestUnit($"tests.test_cases.Cases.test_{one}", []))]) { StartsIn = string.Empty },
+                [.. at.Select(one => Of("tests/test_cases.py", $"test_{one}", types: ["Cases"]))]),
+            "mocha" => (
+                new MochaShards(),
+                new TestListing([.. at.Select(one => new TestUnit($"shop case {one}", []) { Source = "test/cases.test.js" })]) { StartsIn = string.Empty },
+                [.. at.Select(one => Of("test/cases.test.js", $"case {one}", ["shop"]))]),
+            "pytest" => (
+                new PytestShards(),
+                new TestListing([.. at.Select(one => new TestUnit($"tests/test_cases.py::test_{one}", []) { Source = "tests/test_cases.py" })]) { StartsIn = string.Empty },
+                [.. at.Select(one => Of("tests/test_cases.py", $"test_{one}"))]),
+            _ => throw new ArgumentException($"No strategy of the kind '{kind}'.", nameof(kind)),
+        };
     }
 
     /// <summary>A test in the file at <paramref name="path"/>, of <paramref name="frameworks"/>, no type running it.</summary>

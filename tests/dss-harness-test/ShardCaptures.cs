@@ -31,7 +31,8 @@ internal sealed class ShardCaptures : IDisposable
 
     /// <summary>
     /// What the strategy of <paramref name="folder"/>'s runner lists of its project by what was captured of it, as a leg's
-    /// shards list it; the test is skipped where nothing is captured yet.
+    /// shards list it: the fixture of its strategy in the selection's registry test (<see cref="AffectedStrategyTests"/>),
+    /// which fails where nothing is captured - a strategy with no fixture is red there, never passed over.
     /// </summary>
     /// <param name="folder">Its captures' directory.</param>
     /// <param name="cancellationToken">Stops the listing.</param>
@@ -39,7 +40,7 @@ internal sealed class ShardCaptures : IDisposable
     {
         var capture = Of(folder);
 
-        Need(folder, capture.Strategy);
+        Captured(folder, capture.Strategy, Directory.Exists);
 
         if (capture.Here)
         {
@@ -63,11 +64,20 @@ internal sealed class ShardCaptures : IDisposable
             : text;
     }
 
-    /// <summary>Skips a test of a runner whose output is still to be captured.</summary>
-    public static void Need(string folder, ITestShardStrategy strategy)
-        => Assert.SkipUnless(
-            Directory.Exists(ShardFixtures.PathOf(folder)),
-            $"Waits for real output of {strategy.Runner}: none is captured yet in fixtures/shards/{folder}, and none is ever made up.");
+    /// <summary>
+    /// Fails where <paramref name="folder"/> holds nothing captured of <paramref name="strategy"/>'s runner, as
+    /// <paramref name="exists"/> says of its directory: a fixture listed from its runner's real output has none else.
+    /// </summary>
+    /// <param name="folder">Its captures' directory.</param>
+    /// <param name="strategy">The strategy whose runner it is of.</param>
+    /// <param name="exists">Whether a directory is there.</param>
+    public static void Captured(string folder, ITestShardStrategy strategy, Func<string, bool> exists)
+    {
+        if (!exists(ShardFixtures.PathOf(folder)))
+        {
+            Assert.Fail($"{strategy.Runner}'s fixture is listed from its runner's real output, and none is in fixtures/shards/{folder}.");
+        }
+    }
 
     /// <summary>What is captured of a runner, and where its listing is asked to go.</summary>
     public Capture Of(string folder)

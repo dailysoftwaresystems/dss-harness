@@ -17,12 +17,14 @@ namespace DssHarness.Core.Testing.Affected;
 /// its projects; where even that cannot be told - a doubt no project bounds, a test of the leg's runner no unit of its
 /// listing holds, a program its units run where nothing says which, a runner no strategy serves, no graph at all - every
 /// test of the leg runs, and the leg says what made it so. Nothing is capped: every test reached and every unit holding one
-/// is chosen, each once, linear in the tests and the units.
+/// is chosen, each once - a group of units that run in one process chosen once, however many of its tests are reached - in
+/// work linear in the tests, the units and what is chosen.
 /// </para>
 /// <para>
 /// The units named for an item - by its plan, its builder, a check - never come from the graph: they are the ask's
-/// (<see cref="AffectedAsk.Named"/>), and the leg's runner, given each alone as its filter, says which of its units it
-/// names. They join the units chosen here, so a test is run once; a name the runner lists nothing for is said on the leg.
+/// (<see cref="AffectedAsk.Named"/>), and the leg's runner, given them together as the step's filter is given, says which
+/// of its units they name. They join the units chosen here, so a test is run once; a name the runner is known to list
+/// nothing for is said on the leg, and so are those of which that is not known.
 /// </para>
 /// </remarks>
 public static class AffectedTests
@@ -62,53 +64,115 @@ public static class AffectedTests
     }
 
     /// <summary>
+    /// The doubt that leaves every test of a leg <paramref name="strategy"/> serves whole for <paramref name="ask"/> alone,
+    /// before anything of the leg is listed: a doubt of the ask no project bounds, or a program the changes reach where the
+    /// leg's units run programs, for nothing says which unit runs which. <see langword="null"/> where only the leg's listing
+    /// can tell what it runs - which is then listed, and nothing else is until it is.
+    /// </summary>
+    /// <param name="ask">The item's ask.</param>
+    /// <param name="strategy">The strategy that serves the leg's runner.</param>
+    public static AffectedDoubt? WholeBy(AffectedAsk ask, ITestShardStrategy strategy)
+    {
+        ArgumentNullException.ThrowIfNull(ask);
+        ArgumentNullException.ThrowIfNull(strategy);
+
+        return DoubtsOf(ask, strategy).FirstOrDefault(doubt => doubt.Unbounded);
+    }
+
+    /// <summary>
     /// The units <paramref name="leg"/> runs for <paramref name="ask"/>, as <paramref name="strategy"/> - the one that serves
     /// its runner - says which of <paramref name="listing"/>'s units hold each test, those the changes reach first, then
     /// those a doubt adds. Each unit a test is held by is chosen once, in the listing's order, with the units it must run in
-    /// one process with (<see cref="TestUnit.Together"/>); only a unit of the listing is ever chosen. A test held by none is
-    /// passed over where it is of a framework the leg's runner does not run - another leg's - and otherwise leaves the leg in
-    /// doubt; so does a doubt of the ask that no project bounds, and a program the changes reach where the leg's units run
-    /// programs. A leg in doubt runs whole, saying why.
+    /// one process with (<see cref="TestUnit.Together"/>), each group once; only a unit of the listing is ever chosen. A
+    /// test held by none is passed over where it is of a framework the leg's runner does not run - another leg's - and
+    /// otherwise leaves the leg in doubt; so does what leaves it whole before it is listed (<see cref="WholeBy"/>). A leg in
+    /// doubt runs whole, saying why. The work is a step for each unit indexed, each test asked of, each unit that holds it,
+    /// each change that reaches it there and each unit of a group chosen (<see cref="Work.Step"/>): linear in what is given.
     /// </summary>
     /// <param name="leg">The leg, as the configuration names it.</param>
     /// <param name="ask">The item's ask.</param>
     /// <param name="strategy">The strategy that serves the leg's runner.</param>
-    /// <param name="listing">What it listed of the leg's own build, whole: every unit the leg's command chooses.</param>
-    /// <param name="named">
-    /// What it listed for each unit named for the item, given that name alone as its filter, in the order they were named;
-    /// <see langword="null"/> where it was not asked - nothing was named, or the caller lists them once it knows the leg is
-    /// not whole.
+    /// <param name="listing">
+    /// What it listed of the leg's own build, its command as its tests run: every unit that command chooses, with what the
+    /// leg's settings leave out left out. <see langword="null"/> where the ask alone leaves the leg whole
+    /// (<see cref="WholeBy"/>), which is then not listed.
     /// </param>
-    /// <exception cref="ArgumentException"><paramref name="named"/> holds a listing for more or fewer names than were named.</exception>
-    public static AffectedLeg Units(string leg, AffectedAsk ask, ITestShardStrategy strategy, TestListing listing, IReadOnlyList<TestListing>? named = null)
+    /// <param name="named">
+    /// What it listed of the units named for the item, given them together as the step's filter is given;
+    /// <see langword="null"/> where it was not asked them: none was named, or it could not be.
+    /// </param>
+    /// <exception cref="ArgumentException"><paramref name="listing"/> is not given, and the ask alone does not leave the leg whole.</exception>
+    public static AffectedLeg Units(string leg, AffectedAsk ask, ITestShardStrategy strategy, TestListing? listing, TestListing? named = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leg);
         ArgumentNullException.ThrowIfNull(ask);
         ArgumentNullException.ThrowIfNull(strategy);
-        ArgumentNullException.ThrowIfNull(listing);
 
-        if (named is not null && named.Count != ask.Named.Count)
+        var doubts = DoubtsOf(ask, strategy);
+        var (unlisted, untold) = NamesOf(ask, named);
+        IReadOnlyList<string> programs = [.. ask.Answer.Programs.Select(program => program.Id)];
+
+        if (doubts.FirstOrDefault(doubt => doubt.Unbounded) is { } before)
         {
-            throw new ArgumentException($"{named.Count} listings were given for the {ask.Named.Count} units named for the item.", nameof(named));
+            return new AffectedLeg(leg, listing?.Units.Count ?? 0, [], doubts, true, programs) { WholeBecause = before.Said, Unlisted = unlisted, Untold = untold };
         }
 
-        // Only a unit of the listing is ever chosen, by itself: a strategy's answer is held to it.
-        var listed = new Dictionary<TestUnit, int>(ReferenceEqualityComparer.Instance);
-
-        for (var at = 0; at < listing.Units.Count; at++)
+        if (listing is null)
         {
-            listed.TryAdd(listing.Units[at], at);
+            throw new ArgumentException($"Leg '{leg}' is given no listing, and its ask alone does not leave it whole.", nameof(listing));
         }
 
-        var together = listing.Units.Where(unit => unit.Together is not null).ToLookup(unit => unit.Together!, StringComparer.Ordinal);
-        var chosen = new Choosing?[listing.Units.Count];
+        // Only a unit of the listing is ever chosen, by itself: a strategy's answer is held to it. Each group of units that run
+        // in one process, by the places of its units.
+        var units = listing.Units;
+        var place = new Dictionary<TestUnit, int>(ReferenceEqualityComparer.Instance);
+        var groups = new Dictionary<string, Group>(StringComparer.Ordinal);
+
+        for (var at = 0; at < units.Count; at++)
+        {
+            Work.Step();
+
+            var unit = units[at];
+
+            if (place.TryAdd(unit, at) && unit.Together is { } key)
+            {
+                if (!groups.TryGetValue(key, out var group))
+                {
+                    groups[key] = group = new Group();
+                }
+
+                group.Places.Add(at);
+            }
+        }
+
+        var chosen = new Choosing?[units.Count];
         var elsewhere = new List<string>();
-        var doubts = new List<AffectedDoubt>(ask.Answer.Doubts);
+
+        // A unit chosen, and the group it runs in with it, once: the group's other units hold no test of theirs for it.
+        Choosing Choose(int at, string source, IReadOnlyList<AffectedStep> path)
+        {
+            var choosing = chosen[at] ??= new Choosing(units[at], source, path);
+
+            if (units[at].Together is { } key && groups[key] is { Chosen: false } group)
+            {
+                group.Chosen = true;
+
+                foreach (var other in group.Places)
+                {
+                    Work.Step();
+                    chosen[other] ??= new Choosing(units[other], source, path);
+                }
+            }
+
+            return choosing;
+        }
 
         foreach (var (reach, source) in ask.Answer.Tests.Select(one => (one, AffectedSources.Changes))
             .Concat(ask.Answer.DoubtTests.Select(one => (one, AffectedSources.Doubt))))
         {
-            var held = strategy.Holding(listing, reach.Test).Where(listed.ContainsKey).ToHashSet<TestUnit>(ReferenceEqualityComparer.Instance);
+            Work.Step();
+
+            var held = strategy.Holding(listing, reach.Test).Where(place.ContainsKey).ToHashSet<TestUnit>(ReferenceEqualityComparer.Instance);
 
             if (held.Count == 0)
             {
@@ -124,87 +188,59 @@ public static class AffectedTests
                 continue;
             }
 
-            // Each unit with every one it must run in one process with, itself among them: a group once for each test, however
-            // many of it hold the test, so the work stays linear in the units.
-            var groups = new HashSet<string>(StringComparer.Ordinal);
-
-            foreach (var unit in held.SelectMany(one => one.Together is not { } key ? Enumerable.Repeat(one, 1) : groups.Add(key) ? together[key] : Enumerable.Empty<TestUnit>()))
+            foreach (var unit in held)
             {
-                var at = listed[unit];
-                var choosing = chosen[at] ??= new Choosing(unit, source, reach.Path);
+                Work.Step();
 
-                // A unit a test of its own selected is told so, whatever a sibling's selection told of it first.
-                if (held.Contains(unit))
-                {
-                    choosing.Holds(reach.Test.Id);
-                }
+                var choosing = Choose(place[unit], source, reach.Path);
 
+                choosing.Holds(reach.Test.Id);
                 choosing.SelectedBy(reach.Changes);
             }
         }
 
-        // A program its units run, where nothing says which unit runs which: every one may.
-        if (strategy.RunsPrograms)
+        // The units its runner lists for the names given for the item, each of the leg's own listing by its name, with the
+        // units it must run in one process with. A unit it lists that the leg's own listing does not hold leaves the leg in
+        // doubt, as a test no unit holds does.
+        foreach (var unit in named?.Units ?? [])
         {
-            doubts.AddRange(ask.Answer.Programs.Select(program =>
-                new AffectedDoubt(AffectedDoubtKinds.Program, string.Empty, $"the changes reach the program '{program.Id}', and nothing says which unit {strategy.Runner} listed runs it") { Id = program.Id, Unbounded = true }));
-        }
+            Work.Step();
 
-        // The units its runner lists for each name given for the item, each of the leg's own listing by its name, with the
-        // units it must run in one process with. A name it lists nothing for is said; a unit it lists that the leg's own
-        // listing does not hold leaves the leg in doubt, as a test no unit holds does.
-        var unlisted = new List<string>();
-        var byName = listing.Units.ToLookup(unit => unit.Name, StringComparer.Ordinal);
+            var mine = ListingIndex.Named(listing, unit.Name).ToList();
 
-        for (var at = 0; at < (named?.Count ?? 0); at++)
-        {
-            if (named![at].Units.Count == 0)
+            if (mine.Count == 0)
             {
-                unlisted.Add(ask.Named[at].Unit);
+                doubts.Add(new AffectedDoubt(AffectedDoubtKinds.Match, unit.Source ?? string.Empty, $"{strategy.Runner} lists the unit '{unit.Name}' for the units named for the item, and not among every unit of the leg") { Unbounded = true });
                 continue;
             }
 
-            var groups = new HashSet<string>(StringComparer.Ordinal);
-
-            foreach (var unit in named[at].Units)
+            foreach (var own in mine)
             {
-                if (!byName.Contains(unit.Name))
-                {
-                    doubts.Add(new AffectedDoubt(AffectedDoubtKinds.Match, unit.Source ?? string.Empty, $"{strategy.Runner} lists the unit '{unit.Name}' for the name '{ask.Named[at].Unit}', and not among every unit of the leg") { Unbounded = true });
-                    continue;
-                }
-
-                foreach (var one in byName[unit.Name].SelectMany(own => own.Together is not { } key ? Enumerable.Repeat(own, 1) : groups.Add(key) ? together[key] : Enumerable.Empty<TestUnit>()))
-                {
-                    chosen[listed[one]] ??= new Choosing(one, AffectedSources.Named, []);
-                }
+                Work.Step();
+                Choose(place[own], AffectedSources.Named, []);
             }
         }
 
         var whole = doubts.FirstOrDefault(doubt => doubt.Unbounded);
 
-        return new AffectedLeg(
-            leg,
-            listing.Units.Count,
-            [.. chosen.OfType<Choosing>().Select(one => one.Unit())],
-            doubts,
-            whole is not null,
-            [.. ask.Answer.Programs.Select(program => program.Id)],
-            [])
+        return new AffectedLeg(leg, units.Count, [.. chosen.OfType<Choosing>().Select(one => one.Unit())], doubts, whole is not null, programs)
         {
             WholeBecause = whole?.Said,
             Elsewhere = [.. elsewhere.Distinct(StringComparer.Ordinal)],
-            Unlisted = [.. unlisted],
+            Unlisted = unlisted,
+            Untold = untold,
         };
     }
 
     /// <summary>
-    /// The leg <paramref name="leg"/>, whose runner no one strategy of this build serves, for <paramref name="ask"/>: nothing
-    /// says which tests it runs of the changes', so it runs whole, saying so - never fewer.
+    /// The leg <paramref name="leg"/>, whose runner is given no choice of its tests for <paramref name="ask"/> - no one
+    /// strategy of this build serves it, it cannot be given one, or it could not list its tests: nothing says which of them
+    /// the changes reach, so it runs whole, saying why - never fewer. Whether its runner lists anything for the units named
+    /// for the item is not known.
     /// </summary>
     /// <param name="leg">The leg, as the configuration names it.</param>
     /// <param name="ask">The item's ask.</param>
-    /// <param name="why">Why no one strategy serves it, as a clause: none does, or each of several might.</param>
+    /// <param name="why">Why its runner is given no choice, as a clause.</param>
     public static AffectedLeg Unserved(string leg, AffectedAsk ask, string why)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leg);
@@ -213,7 +249,11 @@ public static class AffectedTests
 
         var runner = new AffectedDoubt(AffectedDoubtKinds.Runner, string.Empty, why) { Unbounded = true };
 
-        return new AffectedLeg(leg, 0, [], [.. ask.Answer.Doubts, runner], true, [.. ask.Answer.Programs.Select(program => program.Id)], []) { WholeBecause = runner.Said };
+        return new AffectedLeg(leg, 0, [], [.. ask.Answer.Doubts, runner], true, [.. ask.Answer.Programs.Select(program => program.Id)])
+        {
+            WholeBecause = runner.Said,
+            Untold = [.. ask.Named.Select(named => named.Unit)],
+        };
     }
 
     /// <summary>
@@ -226,9 +266,50 @@ public static class AffectedTests
             && strategy.Frameworks.Count > 0
             && !test.Frameworks.Intersect(strategy.Frameworks, StringComparer.Ordinal).Any();
 
+    /// <summary>
+    /// The ask's doubts for a leg <paramref name="strategy"/> serves, each once: its own, then a program the changes reach where
+    /// the leg's units run programs (<see cref="ITestShardStrategy.RunsPrograms"/>), for nothing says which unit runs which.
+    /// </summary>
+    private static List<AffectedDoubt> DoubtsOf(AffectedAsk ask, ITestShardStrategy strategy)
+    {
+        var doubts = new List<AffectedDoubt>(ask.Answer.Doubts);
+
+        if (strategy.RunsPrograms)
+        {
+            doubts.AddRange(ask.Answer.Programs.Select(program =>
+                new AffectedDoubt(AffectedDoubtKinds.Program, string.Empty, $"the changes reach the program '{program.Id}', and nothing says which unit {strategy.Runner} listed runs it") { Id = program.Id, Unbounded = true }));
+        }
+
+        return doubts;
+    }
+
+    /// <summary>
+    /// Of the units named for the item, those the leg's runner is known to list nothing for, and those of which that is not
+    /// known, from what it listed of them together (<paramref name="named"/>): every name, where it listed nothing; none, where
+    /// it listed something for the one name given; and where it listed something for several, or was not asked, not which.
+    /// </summary>
+    private static (IReadOnlyList<string> Unlisted, IReadOnlyList<string> Untold) NamesOf(AffectedAsk ask, TestListing? named)
+    {
+        IReadOnlyList<string> names = [.. ask.Named.Select(one => one.Unit)];
+
+        return names.Count == 0 ? ([], [])
+            : named is null ? ([], names)
+            : named.Units.Count == 0 ? (names, [])
+            : names.Count == 1 ? ([], [])
+            : ([], names);
+    }
+
     /// <summary>A test the graph says a change reaches or a doubt adds, in the selection's words, with what reaches it.</summary>
     private static AffectedReach Reach(CodebaseAffected affected, GraphAffectedTest test)
         => new(AffectedTest.Of(test), [.. affected.ChangesOf(test).Select(AffectedChange.Of)], [.. affected.PathOf(test).Select(AffectedStep.Of)]);
+
+    /// <summary>The units that run in one process: where they are in the listing, and whether they are chosen.</summary>
+    private sealed class Group
+    {
+        public List<int> Places { get; } = [];
+
+        public bool Chosen { get; set; }
+    }
 
     /// <summary>A unit being chosen: what selected it so far.</summary>
     private sealed class Choosing(TestUnit unit, string source, IReadOnlyList<AffectedStep> path)
@@ -247,11 +328,13 @@ public static class AffectedTests
             }
         }
 
-        /// <summary>Was selected by <paramref name="changes"/>.</summary>
+        /// <summary>Holds a test <paramref name="changes"/> reach: each a step.</summary>
         public void SelectedBy(IEnumerable<AffectedChange> changes)
         {
             foreach (var change in changes)
             {
+                Work.Step();
+
                 if (_seen.Add(change))
                 {
                     _changes.Add(change);

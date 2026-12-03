@@ -118,6 +118,9 @@ public sealed class PytestShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Pytest, Codebase.CodeTestFrameworks.Unittest];
 
     /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
     public int? NoTests => 5;
 
     /// <inheritdoc/>
@@ -255,7 +258,9 @@ public sealed class PytestShards : ITestShardStrategy
     /// <paramref name="types"/> and named <paramref name="name"/>: those whose node id is the file's path, the types and the
     /// name joined by <c>::</c>, or that and its case's id in brackets: a name of Python's never holds one, so an id that goes on
     /// in brackets is a case of the test, whatever made its cases - a mark on it, a fixture's <c>params</c>, a hook of a
-    /// <c>conftest.py</c>, which the test's own declaration may not say. A name code makes answers none.
+    /// <c>conftest.py</c>, which the test's own declaration may not say. A name code makes answers none. Found by the listing's
+    /// index of each file's units by their ids after the file, their cases' brackets left out
+    /// (<see cref="ListingIndex.OfFile(TestListing, string, string, Func{TestUnit, IEnumerable{string}}, string)"/>).
     /// </summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
     /// <param name="path">The test's file, from the tree's root, with <c>/</c> between.</param>
@@ -274,8 +279,15 @@ public sealed class PytestShards : ITestShardStrategy
 
         var expected = string.Join(Separator, [.. types, name]);
 
-        return ListingIndex.OfFile(listing, path).Where(unit => unit.Name[(unit.Name.IndexOf(Separator, StringComparison.Ordinal) + Separator.Length)..] is { } rest
-            && (rest == expected || (rest.Length > expected.Length && rest.StartsWith(expected, StringComparison.Ordinal) && rest[expected.Length] == '[')));
+        return ListingIndex.OfFile(listing, path, nameof(PytestShards), unit => [Test(unit.Name)], expected);
+
+        // The id after its file, without the brackets that name one of its cases: a name of Python's never holds one.
+        static string Test(string id)
+        {
+            var rest = id[(id.IndexOf(Separator, StringComparison.Ordinal) + Separator.Length)..];
+
+            return rest.IndexOf('[', StringComparison.Ordinal) is var bracket and >= 0 ? rest[..bracket] : rest;
+        }
     }
 
     /// <summary>Whether <paramref name="command"/> starts pytest: by its own program, or by Python given <c>-m pytest</c>.</summary>

@@ -84,6 +84,9 @@ public sealed class GoogleTestShards : ITestShardStrategy
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.GoogleTest];
 
     /// <inheritdoc/>
+    public bool RunsPrograms => false;
+
+    /// <inheritdoc/>
     /// <remarks>
     /// A test of one suite, both named whole: the unit <c>Suite.Test</c>; and of a test a runner makes cases of - typed or
     /// parameterized - every unit its listing prints for it, <c>[prefix/]Suite[/n].Test[/n or name]</c>: the name split at

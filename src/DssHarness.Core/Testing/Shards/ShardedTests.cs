@@ -464,9 +464,10 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
     /// <summary>
     /// The shards <paramref name="listing"/>'s units are dealt to, the one asked for alone where one was, and by the name of
-    /// each test listed, the shard it was dealt to, whether that runs here or not.
+    /// each test listed, the shard it was dealt to, whether that runs here or not - none for a test of a unit listed that a
+    /// work item's changes did not choose.
     /// </summary>
-    private static (IReadOnlyList<Dealt> Shards, Dictionary<string, string> DealtTo) Deal(ShardedLeg leg, TestListing listing)
+    private static (IReadOnlyList<Dealt> Shards, Dictionary<string, string?> DealtTo) Deal(ShardedLeg leg, TestListing listing)
     {
         // What is dealt: every unit listed, or those a work item's changes chose of them.
         var units = leg.Chosen ?? listing.Units;
@@ -488,16 +489,24 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 + "for. No test was run.");
         }
 
-        // One shard run by itself is dealt by counts alone: no other machine that runs one of them has this one's times.
-        var dealt = ShardDealer.Deal(units, leg.Split.Shards, leg.Split.Shard is null ? leg.Costs?.Of(leg.Leg) : null);
+        var dealt = DealtUnits(leg, units);
         var every = dealt.Select((units, at) => new Dealt(at + 1, leg.Split.Shard is null ? dealt.Count : leg.Split.Shards, units)).ToList();
-        var dealtTo = new Dictionary<string, string>(StringComparer.Ordinal);
+        var dealtTo = new Dictionary<string, string?>(StringComparer.Ordinal);
 
         foreach (var shard in every)
         {
             foreach (var name in shard.Units.SelectMany(unit => unit.Names))
             {
                 dealtTo.TryAdd(name, shard.Name);
+            }
+        }
+
+        // What was listed and not chosen was dealt to none: a shard that reports it ran what it was not given, and was listed.
+        if (leg.Chosen is not null)
+        {
+            foreach (var name in listing.Units.SelectMany(unit => unit.Names))
+            {
+                dealtTo.TryAdd(name, null);
             }
         }
 
@@ -513,6 +522,36 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 $"shard {only} of {leg.Split.Shards} holds none of the leg's {ReportText.Counted(units.Count, "unit")}, which are dealt to "
                 + $"{ReportText.Counted(dealt.Count, "shard")} at most. No test was run: give {ShardSplit.ShardsOption} {dealt.Count} or fewer.");
     }
+
+    /// <summary>
+    /// Why the one shard <paramref name="leg"/> asks for alone holds none of the units a work item's changes chose of its
+    /// tests (<see cref="ShardedLeg.Chosen"/>), which are dealt to fewer shards than its number: that job of a matrix has none
+    /// of what was chosen to run, and is not selected - how many were chosen differs from one item to the next. Where it holds
+    /// some, every shard runs here, or nothing was chosen among the units listed, <see langword="null"/>.
+    /// </summary>
+    /// <param name="leg">The leg's tests, as chosen.</param>
+    internal static string? HoldsNone(ShardedLeg leg)
+    {
+        ArgumentNullException.ThrowIfNull(leg);
+
+        if (leg.Chosen is not { } units || leg.Split.Shard is not { } only)
+        {
+            return null;
+        }
+
+        var dealt = DealtUnits(leg, units).Count;
+
+        return only <= dealt
+            ? null
+            : $"shard {only} of {leg.Split.Shards} holds none of the {ReportText.Counted(units.Count, "unit")} its work item's changes chose, which are dealt to {ReportText.Counted(dealt, "shard")} at most";
+    }
+
+    /// <summary>
+    /// <paramref name="units"/> dealt to <paramref name="leg"/>'s shards. One shard run by itself is dealt by counts alone: no
+    /// other machine that runs one of them has this one's times.
+    /// </summary>
+    private static IReadOnlyList<IReadOnlyList<TestUnit>> DealtUnits(ShardedLeg leg, IReadOnlyList<TestUnit> units)
+        => ShardDealer.Deal(units, leg.Split.Shards, leg.Split.Shard is null ? leg.Costs?.Of(leg.Leg) : null);
 
     /// <summary>Makes each process of a shard: the leg's command, with a new results directory of its own, named for the shard and then numbered.</summary>
     private Func<ShardRun> Next(ShardedLeg leg, Dealt shard, int cores)
@@ -724,7 +763,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         ShardedLeg leg,
         Running shard,
         TestListing listing,
-        Dictionary<string, string> dealtTo,
+        Dictionary<string, string?> dealtTo,
         bool shownHere,
         Dictionary<string, double> seconds,
         Dictionary<Told, int>? told)
@@ -814,7 +853,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         ShardedLeg leg,
         Running shard,
         TestListing listing,
-        Dictionary<string, string> dealtTo,
+        Dictionary<string, string?> dealtTo,
         bool shownHere,
         Dictionary<string, double> seconds,
         Dictionary<Told, int>? told)
@@ -822,7 +861,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         var shown = shownHere || leg.Split.Shard is not null;
         var sources = new SourceFiles(_fileSystem, leg.Tests.Start);
         var units = shard.Dealt.Units;
-        var undealt = new SortedDictionary<string, string?>(StringComparer.Ordinal);
+        var undealt = new SortedDictionary<string, UndealtTest>(StringComparer.Ordinal);
         var listed = units
             .SelectMany(unit => unit.Tests.Count == 0 ? [unit.Name] : unit.Tests.Select(test => test.Name))
             .GroupBy(name => name, StringComparer.Ordinal)
@@ -854,13 +893,13 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 }
                 else if (leg.Strategy.ListedAs(test).FirstOrDefault(dealtTo.ContainsKey) is { } other)
                 {
-                    undealt[other] = dealtTo[other];
+                    undealt[other] = dealtTo[other] is { } to ? new UndealtTest(other, to) : new UndealtTest(other) { Unchosen = true };
                 }
                 else if (!test.Loaded)
                 {
                     // A report's word that a file was loaded is no test: where it names no unit of the listing - a form's
                     // units being what its list says - it was dealt nothing and holds nothing to be dealt.
-                    undealt[test.Full] = null;
+                    undealt[test.Full] = new UndealtTest(test.Full);
                 }
             }, leg.Strategy.MergedReports);
 
@@ -899,7 +938,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             }
         }
 
-        return (unreported, [.. undealt.Select(test => new UndealtTest(test.Key, test.Value))], unread);
+        return (unreported, [.. undealt.Values], unread);
     }
 
     /// <summary>
