@@ -735,7 +735,8 @@ public sealed class GitMirrorTests
         var git = Path.Combine(tree, ".git");
         var pins = new GitDirectoryPins();
         pins.Pin(tree, git, git);
-        var client = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
+        var runner = new Gated(harness.ProcessRunner, verb: null, entered: null, gate: Task.CompletedTask);
+        var client = new GitClient(runner, Substitute.For<IHarnessOutput>(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
         var names = new GitMergeNames("ours", "both", "theirs");
         var file = Path.Combine(tree, "m.txt");
         var witness = TestLinks.Witnessed(file);
@@ -763,6 +764,13 @@ public sealed class GitMirrorTests
 
         Assert.True(clean.IsClean);
         Assert.Equal("a\nb\n", Encoding.UTF8.GetString(Assert.Single(await client.ReadBlobsAsync(tree, [clean.Blob!], token))!));
+
+        // Each version hashed into the question's own store is asked as a question, which writes nothing of the repository's;
+        // the merged blob alone, written into the repository, as a writer, its object carried back.
+        var hashed = runner.Commands.Where(one => one.Arguments.Contains("hash-object", StringComparer.Ordinal)).ToArray();
+        Assert.Contains(hashed, one => one.OwnObjects);
+        Assert.All(hashed, one => Assert.Equal(one.OwnObjects, one.Arguments.Contains("--no-optional-locks", StringComparer.Ordinal)));
+        Assert.Single(hashed, one => !one.OwnObjects);
     }
 
     /// <summary>
@@ -2216,7 +2224,12 @@ public sealed class GitMirrorTests
         /// <summary>Where each git ran, and the git directory and work tree it was given: null where none.</summary>
         public (string? Directory, string? GitDirectory, string? WorkTree)[] Asked => [.. _asked];
 
+        /// <summary>Each git's arguments, and whether it was given an object store of its own (<c>GIT_OBJECT_DIRECTORY</c>).</summary>
+        public (string[] Arguments, bool OwnObjects)[] Commands => [.. _commands];
+
         private readonly System.Collections.Concurrent.ConcurrentQueue<(string?, string?, string?)> _asked = new();
+
+        private readonly System.Collections.Concurrent.ConcurrentQueue<(string[], bool)> _commands = new();
 
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
@@ -2224,6 +2237,7 @@ public sealed class GitMirrorTests
             var asked = at >= 0 && at < request.Arguments.Count ? request.Arguments[at] : string.Empty;
             _verbs.Enqueue(asked);
             _asked.Enqueue((request.WorkingDirectory, request.Environment.GetValueOrDefault("GIT_DIR"), request.Environment.GetValueOrDefault("GIT_WORK_TREE")));
+            _commands.Enqueue(([.. request.Arguments], request.Environment.ContainsKey("GIT_OBJECT_DIRECTORY")));
 
             if (asked == verb)
             {

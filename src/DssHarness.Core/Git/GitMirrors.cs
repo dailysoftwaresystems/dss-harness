@@ -127,7 +127,8 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// that git refreshes no index there.
     /// </summary>
     /// <param name="arguments">The command's arguments, as git takes them.</param>
-    public static bool WritesNothing(IReadOnlyList<string> arguments) => KindOf(arguments) is GitVerbKind.Question or GitVerbKind.Reader;
+    /// <param name="ownObjects">Whether the objects it writes go to a store of the question's own, never the repository's (<see cref="KindOf"/>).</param>
+    public static bool WritesNothing(IReadOnlyList<string> arguments, bool ownObjects = false) => KindOf(arguments, ownObjects) is GitVerbKind.Question or GitVerbKind.Reader;
 
     /// <summary>
     /// The class of the verb <paramref name="arguments"/> run, as its owner lists it - a question in a form that reads no
@@ -341,6 +342,29 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// <exception cref="UnauthorizedAccessException">This process may not make or read the mirror.</exception>
     /// <exception cref="OperationCanceledException">The sync was stopped.</exception>
     internal async Task<GitMet> MeetAsync(
+        GitDirectoryPins? pins,
+        string directory,
+        IReadOnlyList<string> arguments,
+        NestedRepository? nested,
+        string? index,
+        bool ownObjects,
+        CancellationToken cancellationToken,
+        Func<GitOver, Task> refresh,
+        Func<GitOver, IReadOnlyList<string>, IReadOnlySet<string>, Task<IReadOnlySet<string>>> mark,
+        Action<string> say)
+    {
+        var met = await MeetingAsync(pins, directory, arguments, nested, index, ownObjects, cancellationToken, refresh, mark, say).ConfigureAwait(false);
+        var given = met.Arguments ?? arguments;
+
+        // What writes nothing - weighed as the meeting weighed it - is asked over a mirror with --no-optional-locks, so git
+        // refreshes no index there.
+        return met.Over is not null && WritesNothing(arguments, ownObjects) && !given.Contains("--no-optional-locks", StringComparer.Ordinal)
+            ? met with { Arguments = ["--no-optional-locks", .. given] }
+            : met;
+    }
+
+    /// <inheritdoc cref="MeetAsync"/>
+    private async Task<GitMet> MeetingAsync(
         GitDirectoryPins? pins,
         string directory,
         IReadOnlyList<string> arguments,

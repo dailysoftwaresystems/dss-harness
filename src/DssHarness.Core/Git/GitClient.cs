@@ -2193,11 +2193,6 @@ public sealed partial class GitClient(
                 before = met.Before;
                 back = met.Back;
                 mapped = met.Answered;
-
-                if (GitMirrors.WritesNothing(arguments) && !arguments.Contains("--no-optional-locks", StringComparer.Ordinal))
-                {
-                    arguments = ["--no-optional-locks", .. arguments];
-                }
             }
         }
 
