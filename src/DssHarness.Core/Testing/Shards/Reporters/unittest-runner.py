@@ -10,7 +10,8 @@ always prints; the result class here records what each test came to and how long
 exactly one file there, in the JUnit form the harness's results reader reads: a ``<testcase>`` a test, named by its dotted
 id. What a class's or a module's fixture came to - a ``setUpClass`` that skips, a ``setUpModule`` that fails - is told of
 each test of that class or module the run was given, as unittest tells it of the fixture alone; a subtest's outcome is its
-test's, and a subtest that skips leaves its test's own. A character XML cannot hold is written as U+FFFD.
+test's, and a test one of whose subtests skips ran: unittest tells no success of it then, so it is passed unless another
+part of it fails or it skips itself. A character XML cannot hold is written as U+FFFD.
 
 Where ``DSSHARNESS_TOP_LEVEL`` names a directory, it is put first on ``sys.path``, as unittest's discovery puts its top
 level: what a discovery listed by ids from there is importable by those ids in a run that names them. Read against
@@ -124,8 +125,11 @@ class JunitResult(unittest.TextTestResult):
 
     def addSkip(self, test, reason):
         super().addSkip(test, reason)
-        # A subtest that skips leaves its test to say what it came to, as unittest counts it a success beside the skip.
-        if not isinstance(test, unittest.case._SubTest):
+        # A subtest that skips: its test ran, though unittest tells no success of a test once a subtest of it skipped
+        # (testPartExecutor); what else of it fails, or its own skip, is recorded over this.
+        if isinstance(test, unittest.case._SubTest):
+            self._record(test.test_case, "passed")
+        else:
             self._record(test, "skipped", reason)
 
     def addExpectedFailure(self, test, err):

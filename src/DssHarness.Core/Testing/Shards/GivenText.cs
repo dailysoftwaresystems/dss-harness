@@ -72,7 +72,12 @@ internal static class GivenText
     /// <param name="given">What gives each.</param>
     /// <param name="room">How much of a line they may take.</param>
     /// <param name="run">Makes the run that is given what gives some of them.</param>
-    /// <param name="length">How much of a line one takes, with what joins it to the next; what an argument of its own does, where left out.</param>
+    /// <param name="joined">
+    /// Where they are joined in one argument: that argument with none of them in it - what stands around them there, counted
+    /// once a run with the argument's own blank and quotes (<see cref="LengthOf"/>) - and how much of a line one takes with
+    /// what joins it to the next (<see cref="LengthWithin"/>), so no run's argument is longer than <paramref name="room"/>;
+    /// each an argument of its own (<see cref="LengthOf"/>), where left out.
+    /// </param>
     /// <exception cref="HarnessException">No command line holds one of them, or those that must run together.</exception>
     public static IReadOnlyList<ShardRun> Runs(
         string runner,
@@ -80,11 +85,16 @@ internal static class GivenText
         Func<TestUnit, string> given,
         int room,
         Func<IReadOnlyList<string>, ShardRun> run,
-        Func<string, int>? length = null)
+        (string Around, Func<string, int> Length)? joined = null)
     {
         ArgumentNullException.ThrowIfNull(run);
 
-        var runs = Divide(Whole(units).Select(part => part.Select(given).ToList()), part => part.Sum(length ?? LengthOf), around: 0, out var tooLong, room);
+        var runs = Divide(
+            Whole(units).Select(part => part.Select(given).ToList()),
+            part => part.Sum(joined?.Length ?? LengthOf),
+            around: joined is { } argument ? LengthOf(argument.Around) : 0,
+            out var tooLong,
+            room);
 
         return runs is null
             ? throw new HarnessException(

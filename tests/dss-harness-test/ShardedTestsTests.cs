@@ -266,12 +266,13 @@ public sealed class ShardedTestsTests
         kit.Strategy.PrintsItsSummary = prints;
         kit.Strategy.Made = run => run with { Report = Path.Combine(run.Results, "report.xml") };
         kit.Exits = _ => 1;
+        kit.Times = _ => null;
         kit.Written = report => report.Replace("<testcase name=\"B.1\"/>", "<testcase name=\"B.1\"><failure message=\"broke\"/></testcase>", StringComparison.Ordinal);
 
         var result = await kit.RunAsync(new ShardSplit(2));
 
         Assert.Equal(LegVerdict.Failed, result.Entry.Verdict);
-        Assert.Equal(failed.Length == 0 ? Array.Empty<string>() : [failed], result.Entry.Digest!.Failures.Select(failure => failure.Id));
+        Assert.Equal(failed.Length == 0 ? Array.Empty<string>() : [failed], (result.Entry.Digest?.Failures ?? []).Select(failure => failure.Id));
     }
 
     /// <summary>

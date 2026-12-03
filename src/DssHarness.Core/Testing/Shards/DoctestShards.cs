@@ -572,7 +572,7 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
                 unit => unit.Tests[0].Given,
                 GivenText.RoomOf(tests.Command),
                 names => Reported(tests, next(), [$"--{Filter}={string.Join(',', names)}"], Filter),
-                name => GivenText.LengthWithin($"{name},")));
+                joined: ($"--{Filter}=", name => GivenText.LengthWithin($"{name},"))));
         }
 
         var places = units.Where(IsPlaced)

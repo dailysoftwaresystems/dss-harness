@@ -102,7 +102,7 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
     public void A_variable_of_its_environment_is_refused()
         => Assert.Equal(
             "its environment sets BOOST_TEST_LOG_LEVEL, which each shard would read over the report and the choice it is given: unset it, or give the option in args",
-            _strategy.Problem(Tests("units|--run_test=shop/adds") with { Variable = name => name == "BOOST_TEST_LOG_LEVEL" ? "test_suite" : null }));
+            _strategy.Problem(Tests("units|--log_level=test_suite") with { Variable = name => name == "BOOST_TEST_LOG_LEVEL" ? "test_suite" : null }));
 
     /// <summary>A listing that is no list of units, or that Boost.Test does not write, is refused and no test is read as none.</summary>
     [Fact]

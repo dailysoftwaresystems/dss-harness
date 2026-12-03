@@ -195,7 +195,7 @@ public sealed class MochaShards : ITestShardStrategy
             unit => unit.Tests[0].Given,
             GivenText.RoomOf(tests.Command, StartOf(tests, tests.Command)!.ByShell),
             titles => Reported(tests, next(), titles),
-            title => GivenText.LengthWithin($"{Regex.Escape(title)}|"));
+            joined: ($"{Grep}=^(?:)$", title => GivenText.LengthWithin($"{Regex.Escape(title)}|")));
     }
 
     /// <inheritdoc/>

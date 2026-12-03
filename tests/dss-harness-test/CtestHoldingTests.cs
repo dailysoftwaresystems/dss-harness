@@ -25,8 +25,8 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     /// doc_units)</c> declares it, which would run its tests if asked another framework's listing option - a script, one of
     /// another language, and one its framework's strategy would refuse (<c>--no-run</c>) are unknown, and the listing names
     /// each; with any of them, no entry is answered for any test - a doubt, so the leg runs whole, never a wrong pass. Each
-    /// known program is asked once for each directory, by its own strategy's listing alone, its entries' own filters taken
-    /// off and read of that one answer; an entry whose filter is a wildcard that may choose more is asked by its own command.
+    /// known program is asked once for each directory, by its own strategy's listing alone, its entries' own filters - a
+    /// wildcard that may choose more among them - taken off and read of that one answer.
     /// </summary>
     [Fact]
     public async Task An_entry_no_strategy_knows_makes_every_test_a_doubt()
@@ -43,9 +43,9 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
         Assert.Equal(["doc_one", "doc_none", "fails", "from_a_directory", "disabled", "will_fail"], Entries(listing.Programs.Keys));
         Assert.All(listing.Programs.Values, programs => Assert.IsType<DoctestShards>(Assert.Single(programs).Strategy));
         Assert.Equal(
-            ["--list-test-cases", "--test-case=in* --list-test-cases", "--list-test-cases"],
+            ["--list-test-cases", "--list-test-cases"],
             asked.Skip(2).Select(command => string.Join(' ', command.Arguments.TakeWhile(argument => argument != "--reporters=xml"))));
-        Assert.Equal(["D:/a/app/app/build", "D:/a/app/app/build", "D:/a/app/app"], asked.Skip(2).Select(command => command.WorkingDirectory));
+        Assert.Equal(["D:/a/app/app/build", "D:/a/app/app"], asked.Skip(2).Select(command => command.WorkingDirectory));
         Assert.Empty(_strategy.Holding(listing, Doctest("adds")));
     }
 
@@ -70,29 +70,30 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     }
 
     /// <summary>
-    /// An entry whose program's listing fails however it does - here the file it writes cannot be written - is one whose
-    /// program no strategy can say, as any other unknown entry is: the listing still lists every entry, and names it.
+    /// An entry whose program's listing fails however it does - here, where it starts from another directory than the
+    /// others, the file it writes cannot be written - is one whose program no strategy can say, as any other unknown entry
+    /// is: the listing still lists every entry, and names it; the entries whose own listing did not fail are known.
     /// </summary>
     [Fact]
     public async Task An_entry_whose_listing_fails_in_any_way_is_unknown()
     {
         var listing = await _strategy.ListAsync(
-            Tests(ShardFixtures.Text("ctest", "programs-show-only.json"), [], fails: "--test-case=in*"),
+            Tests(ShardFixtures.Text("ctest", "programs-show-only.json"), [], fails: command => command.WorkingDirectory == "D:/a/app/app"),
             TestContext.Current.CancellationToken);
 
         Assert.Equal(
             [
-                "4.3.2", $"{CtestShards.Unknown}doc", $"{CtestShards.Unknown}doc_one", $"{CtestShards.Unknown}doc_no_run", $"{CtestShards.Unknown}plain",
-                $"{CtestShards.Unknown}script", $"{CtestShards.Unknown}python",
+                "4.3.2", $"{CtestShards.Unknown}doc", $"{CtestShards.Unknown}doc_no_run", $"{CtestShards.Unknown}plain", $"{CtestShards.Unknown}script",
+                $"{CtestShards.Unknown}python", $"{CtestShards.Unknown}from_a_directory",
             ],
             listing.About);
-        Assert.Equal(["doc_none", "fails", "from_a_directory", "disabled", "will_fail"], Entries(listing.Programs.Keys));
+        Assert.Equal(["doc_one", "doc_none", "fails", "disabled", "will_fail"], Entries(listing.Programs.Keys));
     }
 
     /// <summary>
     /// Where every entry's program is known, an entry holds a test where its program's own strategy says what it listed
     /// holds it - doctest's, by the test's name - and a test no program lists is held by none, which is a doubt. The entry
-    /// is the capture's <c>doc</c>, given an option of doctest's own that chooses nothing (<c>--no-colors</c>), so its
+    /// is the capture's <c>doc</c>, given an option only doctest takes that chooses nothing (<c>--no-intro</c>), so its
     /// program lists itself as the capture shows.
     /// </summary>
     [Fact]
@@ -107,21 +108,24 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     }
 
     /// <summary>
-    /// Entries that start one program, with a filter of their own its strategy reads here - doctest's test-case filter, as
-    /// doctest_discover_tests adds one, a wildcard among them - or with none, list the program once, its filter taken off, and
+    /// Entries that start one program alike, each with a filter of its own its strategy reads here - doctest's test-case
+    /// filter, as doctest_discover_tests adds one, a wildcard among them - list the program once, their filters taken off, and
     /// each holds what its filter chooses of that listing: among several entries, only those that choose a test hold it; one
-    /// with no filter holds every test; one whose filter chooses no listed name holds none.
+    /// whose filter chooses no listed name holds none. One that starts it otherwise - given an option only doctest takes,
+    /// that chooses nothing, and no filter - lists it as it starts it, and holds every test.
     /// </summary>
     [Fact]
     public async Task Entries_of_one_program_list_it_once_and_each_holds_what_its_filter_chooses()
     {
         var asked = new List<TestCommand>();
-        var listing = await _strategy.ListAsync(
-            Tests(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc", "doc_one", "doc_none", "fails", "will_fail"), asked),
-            TestContext.Current.CancellationToken);
+        var document = JsonDepth.ParseNode(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc", "doc_one", "doc_none", "fails", "will_fail"))!;
+
+        document["tests"]![0]!["command"]!.AsArray().Add("--no-intro");
+
+        var listing = await _strategy.ListAsync(Tests(document.ToJsonString(), asked), TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            ["--list-test-cases --reporters=xml"],
+            ["--no-intro --list-test-cases --reporters=xml", "--list-test-cases --reporters=xml"],
             asked.Where(command => Path.GetFileName(command.Program) == "doc_units.exe")
                 .Select(command => string.Join(' ', command.Arguments.Where(argument => !argument.StartsWith("--out=", StringComparison.Ordinal)))));
         Assert.Equal(["doc", "fails", "will_fail"], _strategy.Holding(listing, Doctest("fails")).Select(unit => unit.Name));
@@ -305,7 +309,7 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
 
     /// <inheritdoc/>
     /// <remarks>
-    /// ctest lists the capture's <c>doc</c> entry alone, given doctest's <c>--no-colors</c>, and its program lists itself as
+    /// ctest lists the capture's <c>doc</c> entry alone, given doctest's <c>--no-intro</c>, and its program lists itself as
     /// its capture shows: the program is built of the fixture's project, wherever it is.
     /// </remarks>
     Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
@@ -326,7 +330,7 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
         return names.OrderBy(name => Array.IndexOf(order, name));
     }
 
-    /// <summary>ctest's description of its entries with only the one named <paramref name="name"/> kept, given doctest's <c>--no-colors</c> as well.</summary>
+    /// <summary>ctest's description of its entries with only the one named <paramref name="name"/> kept, given doctest's <c>--no-intro</c> as well.</summary>
     private static string Only(string described, string name)
     {
         var document = JsonDepth.ParseNode(described)!;
@@ -337,16 +341,16 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
             tests.Remove(entry);
         }
 
-        tests.Single()!["command"]!.AsArray().Add("--no-colors");
+        tests.Single()!["command"]!.AsArray().Add("--no-intro");
         return document.ToJsonString();
     }
 
     /// <summary>
     /// ctest's leg listed for the selection, answering ctest as 4.3.2 did and the entries' doctest program as it listed itself,
-    /// its listing written where it is asked to - but where its arguments hold <paramref name="fails"/>, which fails as a file
+    /// its listing written where it is asked to - but where <paramref name="fails"/> says of its command, which fails as a file
     /// that cannot be written does; every other command is no question it was measured to answer.
     /// </summary>
-    private SplitTests Tests(string described, List<TestCommand> asked, string? fails = null)
+    private SplitTests Tests(string described, List<TestCommand> asked, Func<TestCommand, bool>? fails = null)
         => Shards.Tests(
             _temp.Path,
             Ctest.Program,
@@ -364,7 +368,7 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
 
                 Assert.Equal("doc_units.exe", Path.GetFileName(command.Program));
 
-                if (fails is not null && command.Arguments.Contains(fails))
+                if (fails?.Invoke(command) == true)
                 {
                     throw new IOException("The process cannot access the file because it is being used by another process.");
                 }

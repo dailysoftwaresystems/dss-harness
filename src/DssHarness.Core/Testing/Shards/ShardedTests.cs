@@ -908,25 +908,22 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 }
             }, leg.Strategy.MergedReports);
 
-            if (problem is null && named && !ran)
+            if (problem is null && named)
             {
-                if (shown && phase.Witnessed == false)
+                // One none of whose tests ran need print nothing the pattern matches where a test is shown to run; and where
+                // what the pattern would be matched on went to the run's report, which was read whole, that report - every
+                // test it was dealt in it - stands for what its console would have said, a test of it ran or none did.
+                if (phase.Witnessed == false && (!leg.Strategy.PrintsItsSummary || (!ran && shown)))
                 {
                     phase = phase with { Witnessed = null };
                 }
 
-                if (shownHere && phase.ProgramExit is { } ended && ended == leg.Strategy.NoTests)
+                if (!ran && shownHere && phase.ProgramExit is { } ended && ended == leg.Strategy.NoTests)
                 {
                     phase = phase with { ExitCode = 0 };
                 }
 
-                shard.Ran[at] = process with { Phase = phase, NoneRan = true };
-            }
-            else if (problem is null && named && !leg.Strategy.PrintsItsSummary && phase.Witnessed == false)
-            {
-                // What the pattern would be matched on went to the run's report, which was read whole: that report, every
-                // test it was dealt in it, stands for what its console would have said.
-                shard.Ran[at] = process with { Phase = phase with { Witnessed = null } };
+                shard.Ran[at] = process with { Phase = phase, NoneRan = !ran };
             }
 
             problem ??= leg.Strategy.Otherwise(leg.Tests, listing, run);

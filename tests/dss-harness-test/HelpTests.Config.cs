@@ -194,7 +194,7 @@ public sealed partial class HelpTests
                 + $"read; `{nameof(DotnetTest)}.{nameof(DotnetTest.OptionName)}`, which the targets file's pattern is made to agree "
                 + $"with): the command's arguments (`{nameof(DotnetTest)}.{nameof(DotnetTest.Given)}`); in the place of one that names a "
                 + "response file after `@`, until `dotnet`'s own arguments end, the lines that file holds, read as `dotnet`'s own "
-                + "command line reads one (the SDK's `Parser.TokenPerLine`, read of 10.0.115) by "
+                + "command line reads one (the SDK's `TokenPerLine` of its `Parser`, read of 10.0.115) by "
                 + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.ResponseFileLines)}` - a line that names "
                 + "another file read in turn, and a `--` among them ending its own there, as System.CommandLine reads what a file gives "
                 + "it in its place - and after them the words each application reads of one: each line trimmed, none that is blank or "
@@ -721,7 +721,7 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "by the rule's own reading, first: one of those properties after any spelling the SDK gives that option - `--property`, "
-                + $"`-property`, `/property`, `/p`, `-p`, `--p` (its `CommonOptions.PropertyOption`) - word by word (`{nameof(DotnetTest)}."
+                + $"`-property`, `/property`, `/p`, `-p`, `--p` (its `PropertyOption` of `CommonOptions`) - word by word (`{nameof(DotnetTest)}."
                 + $"{nameof(DotnetTest.Handed)}`)",
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);

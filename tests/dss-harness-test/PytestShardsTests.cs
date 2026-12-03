@@ -264,14 +264,15 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
 
     /// <summary>
     /// Says what pytest says of its collection - the given output, the given exit - where the tests start, which holds each
-    /// file a node id of it names, as pytest's root does; and keeps every command's line.
+    /// file a node id of it names, as pytest's root does - a line of pytest's own words, such as an error that names a node id
+    /// it did not find, names none; and keeps every command's line.
     /// </summary>
     private Answers Saying(List<string> asked, int exit, string output)
         => new((command, _) =>
         {
             asked.Add(Line(command));
 
-            foreach (var file in output.Split('\n').Where(line => line.Contains("::", StringComparison.Ordinal)).Select(line => line[..line.IndexOf("::", StringComparison.Ordinal)]))
+            foreach (var file in output.Split('\n').Where(line => line.Contains("::", StringComparison.Ordinal) && !line.StartsWith("ERROR: ", StringComparison.Ordinal)).Select(line => line[..line.IndexOf("::", StringComparison.Ordinal)]))
             {
                 if (!File.Exists(_temp.Combine(file)))
                 {

@@ -321,7 +321,7 @@ public sealed class PestShards : ITestShardStrategy
                     About = [ShardReports.At(tests, log), .. classes.SelectMany(given => (string[])[Regex.Unescape(given), $"{Prefix}{Regex.Unescape(given)}"])],
                 };
             },
-            given => GivenText.LengthWithin($"{given}|"));
+            joined: ($"{Filter}=/^(?:)::/", given => GivenText.LengthWithin($"{given}|")));
     }
 
     /// <inheritdoc/>

@@ -288,7 +288,7 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
                 unit => unit.Name,
                 GivenText.RoomOf(tests.Command),
                 names => Reported(tests, next(), $"{Filter}={string.Join(':', names)}"),
-                name => GivenText.LengthWithin($"{name}:"));
+                joined: ($"{Filter}=", name => GivenText.LengthWithin($"{name}:")));
         }
 
         var run = next();

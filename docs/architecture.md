@@ -13627,7 +13627,7 @@ platform reads one - one dash or two, never three, in any case, up to a `:` or `
 `CommandLineParser`, read; `DotnetTest.OptionName`, which the targets file's pattern is made to agree
 with): the command's arguments (`DotnetTest.Given`); in the place of one that names a response file
 after `@`, until `dotnet`'s own arguments end, the lines that file holds, read as `dotnet`'s own command
-line reads one (the SDK's `Parser.TokenPerLine`, read of 10.0.115) by
+line reads one (the SDK's `TokenPerLine` of its `Parser`, read of 10.0.115) by
 `TestingPlatformConfiguration.ResponseFileLines` - a line that names another file read in turn, and a
 `--` among them ending its own there, as System.CommandLine reads what a file gives it in its place -
 and after them the words each application reads of one: each line trimmed, none that is blank or
@@ -13681,7 +13681,7 @@ refused it before any test started - which the leg's line says on every SDK, as 
 prove nothing - of one it refused, it is said of none, as that process ran no test; said, a note on the leg's line.
 What `dotnet test`'s own arguments give before the build is read with them, by the rule's own reading,
 first: one of those properties after any spelling the SDK gives that option - `--property`,
-`-property`, `/property`, `/p`, `-p`, `--p` (its `CommonOptions.PropertyOption`) - word by word
+`-property`, `/property`, `/p`, `-p`, `--p` (its `PropertyOption` of `CommonOptions`) - word by word
 (`DotnetTest.Handed`), and a variable after `-e` or `--environment`, over the leg's own; so the
 applications already run one at a time when the targets file looks, and it refuses nothing.
 

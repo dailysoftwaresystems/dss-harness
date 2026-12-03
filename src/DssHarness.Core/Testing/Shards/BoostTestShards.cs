@@ -218,7 +218,7 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
             unit => unit.Given!,
             GivenText.RoomOf(tests.Command),
             paths => Reported(tests, next(), string.Join(':', paths)),
-            path => GivenText.LengthWithin($"{path}:"));
+            joined: ($"--{Filter}=", path => GivenText.LengthWithin($"{path}:")));
     }
 
     /// <inheritdoc/>

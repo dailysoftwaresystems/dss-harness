@@ -177,7 +177,7 @@ public sealed class JasmineShards : ITestShardStrategy
             unit => unit.Tests[0].Given,
             GivenText.RoomOf(tests.Command, StartOf(tests, tests.Command)!.ByShell),
             names => Reported(tests, next(), names),
-            name => GivenText.LengthWithin($"{Regex.Escape(name)}|"));
+            joined: ($"{Filter}=^(?:)$", name => GivenText.LengthWithin($"{Regex.Escape(name)}|")));
     }
 
     /// <inheritdoc/>

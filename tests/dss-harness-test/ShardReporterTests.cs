@@ -164,7 +164,8 @@ public sealed class ShardReporterTests : IDisposable
         Assert.Equal(
             [("adds", true), ("fails", true), ("is a todo", false), ("is pending by option", false), ("skips itself", false)],
             tests.Where(test => test.Name is "adds" or "fails" or "is a todo" or "is pending by option" or "skips itself").Select(test => (test.Name, test.Ran)).Distinct().OrderBy(test => test.Name, StringComparer.Ordinal));
-        Assert.DoesNotContain(tests, test => test.Name is "cart" or "when empty" || test.Name.EndsWith(".mjs", StringComparison.Ordinal));
+        Assert.DoesNotContain(tests, test => !test.Loaded && (test.Name is "cart" or "when empty" || test.Name.EndsWith(".mjs", StringComparison.Ordinal)));
+        Assert.All(tests.Where(test => test.Loaded), test => Assert.Equal((test.Source, false), (test.Name, test.Ran)));
         Assert.All(tests, test => Assert.EndsWith(".mjs", test.Source, StringComparison.Ordinal));
     }
 
