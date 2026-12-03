@@ -3667,7 +3667,11 @@ the `claude-code` client every one of them through the engine's tool server (`Ag
 `AgentCallRecords`, each call answered by `AgentToolRuntime.ServeAsync`, whose end the launch's
 stream tells; `ClaudeCodeTools.ServerTools`, `Served`): the
 tools are the one
-table `AgentTools` holds (what a step is offered, what help prints and what runs); each call is
+registry `AgentTools.Registry` holds - the runtime's own and the run's graph and measure tools
+(`AgentToolDefinition.OfTheRun`, offered only where the run gives them) - and a step's are chosen
+from it in one place, `AgentTools.Offered`, by the step's capabilities and what its run gives
+(`AgentToolOffer`): what a step is offered, what the server serves, what help prints, what runs and
+what `docs/tools.md` says, which `ToolsDocumentTests` holds to the registry; each call is
 held to its tool's schema (`JsonSchemaSubset`), each path to the agent's roots by `ConfinedPaths` -
 its spelling, its links followed, a write through no link below its root - before the policy is
 asked; reads and searches go through `AgentFiles` (git's listing in a work tree, a walk elsewhere),

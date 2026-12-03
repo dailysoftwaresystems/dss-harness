@@ -2292,7 +2292,10 @@ place of a client's own - the `claude-api` and `glm` clients below - and serving
 the `claude-code` client every one of them through the engine's tool server: `view_file`, `find_files`,
 `search_files` and `read_result` (read), `create_file`, `replace_in_file`, `insert_in_file`, `create_directory`, `delete_file`,
 `delete_directory` and `move_path` (write), `run_command` (run) and `web_fetch` and `web_search` (web), each under
-the capability that gives it; the run's reporter is given those that read and no other. Each
+the capability that gives it, and the run's own `graph` (read) and `measure` (run), offered only where the run
+gives them; the run's reporter is given those that read and no other.
+[Agent tools](docs/tools.md) says each tool: its name on each client, its input, what it answers and
+may touch, and what it refuses. Each
 call is decided before it runs and recorded: a tool the step was not given, or an input its schema
 does not hold, is refused with how the tool is called; a path is read against the agent's working
 directory - refused spelled empty, with a NUL or a leading `~`, and on Windows a share or a
@@ -3192,6 +3195,7 @@ installs them all does, to have those tests fetch the packages and fail instead.
 ## Documentation
 
 - [Architecture](docs/architecture.md) — layering, paths, hosts and legs, parallel execution, contamination guarantees
+- [Agent tools](docs/tools.md) — every tool an agent is given, by name on each client, its input and what it may touch
 - [Releasing](docs/releasing.md) — channels, trusted publishing, the release pipelines
 
 ## License

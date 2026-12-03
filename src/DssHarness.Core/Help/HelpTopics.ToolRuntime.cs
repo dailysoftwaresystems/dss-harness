@@ -37,17 +37,18 @@ public static partial class HelpTopics
     /// </summary>
     private static string ToolRuntimeProse()
     {
-        var defaults = Agents.AgentCommandSettings.Default;
         var tools = string.Join(
             "; ",
-            Agents.Runtime.AgentTools.All(defaults).Select(tool => $"{tool.Name} ({tool.Needs.ToString().ToLowerInvariant()}{(tool.Barrier ? ", alone in its turn" : string.Empty)})"));
+            Agents.Runtime.AgentTools.Registry.Select(tool => $"{tool.Name} ({tool.Needs.ToString().ToLowerInvariant()}{(tool.Barrier ? ", alone in its turn" : string.Empty)})"));
 
         return "The tool runtime is the harness's own tools, built for the API clients to give their agents in place of a "
             + "client's own - the claude-api and glm clients below - and serving the claude-code client every one of them "
             + "through the engine's tool server, each under the "
             + $"capability that gives it: {tools}. The run's reporter is given "
-            + $"{string.Join(", ", Agents.Runtime.AgentTools.All(defaults).Where(tool => Agents.Policy.AgentPolicyGround.ReporterCapabilities.Contains(tool.Needs)).Select(tool => tool.Name))}, "
-            + "those that read, and no other. Each call is decided before it runs and recorded: a tool the step was not given, or "
+            + $"{string.Join(", ", Agents.Runtime.AgentTools.Registry.Where(tool => !tool.OfTheRun && Agents.Policy.AgentPolicyGround.ReporterCapabilities.Contains(tool.Needs)).Select(tool => tool.Name))}, "
+            + "those that read, and no other. "
+            + $"The page {Agents.Runtime.AgentTools.DocumentAddress} says each tool: its name on each client, its input, what it answers and may touch, and what it refuses. "
+            + "Each call is decided before it runs and recorded: a tool the step was not given, or "
             + "an input its schema does not hold, is refused with how the tool is called; a path is read against the agent's "
             + "working directory, refused spelled empty, with a NUL or a leading ~ - on Windows also a share or a device's "
             + $"prefix, a device's name ({string.Join(", ", Agents.Runtime.ConfinedPaths.DeviceNames.Take(4))} and the rest), "

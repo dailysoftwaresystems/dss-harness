@@ -174,22 +174,10 @@ public sealed class ClaudeCodeClient(
         var policy = new AgentPolicy(_fileSystem, _platform, ground);
 
         // The runtime's tools the launch takes from the engine's tool server: every one the runtime offers the step - its
-        // file tools, its command tool and the web's, by the step's capabilities - and the graph tool, on a step that has
-        // one (graph: tools), each with an ask rule, from the same owner the API clients' tools come from: the tool runtime.
-        var served = ClaudeCodeTools.Served(AgentTools.Offered(ground, run.Commands, run.WebSearch));
-
-        if (run.Graph is not null && !served.Contains(AgentGraphSupport.ToolName, StringComparer.Ordinal))
-        {
-            served = [.. served, AgentGraphSupport.ToolName];
-        }
-
-        // The run's measure tool, served the same way where its run is given one: what an agent measures a neighbour of
-        // a class with, from the same owner the API clients' tool comes from - and by the one rule that owner offers it
-        // by, on a ground that runs commands alone, so the launch is never told to take a tool the server does not list.
-        if (run.Measure is not null && AgentMeasureSupport.OfferedOn(ground) && !served.Contains(AgentMeasureSupport.ToolName, StringComparer.Ordinal))
-        {
-            served = [.. served, AgentMeasureSupport.ToolName];
-        }
+        // file tools, its command tool and the web's by the step's capabilities, and the run's graph and measure tools
+        // where the run gives them - each with an ask rule, from the one owner the API clients' tools come from
+        // (AgentTools.Offered), so the launch is never told to take a tool the server does not list.
+        var served = ClaudeCodeTools.Served(AgentTools.Offered(ground, AgentToolOffer.Of(run)));
 
         if (served.Count > 0 && _tools is null)
         {

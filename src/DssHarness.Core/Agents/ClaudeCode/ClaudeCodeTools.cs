@@ -56,31 +56,31 @@ public static class ClaudeCodeTools
     public const string Server = Runtime.AgentToolServer.Name;
 
     /// <summary>
-    /// The tools the engine's tool server serves, by the runtime's names: every tool of the tool runtime - its file tools,
-    /// its command tool and the web's, each to a launch whose step the runtime offers it to - and the run's graph and
-    /// measure tools, offered where its run is given one (<c>graph: tools</c>; a repository that declares legs), each with
-    /// an ask rule as every tool has.
+    /// The tools the engine's tool server serves, by the runtime's names: every tool of the registry
+    /// (<see cref="Runtime.AgentTools.Registry"/>) - the runtime's file tools, its command tool and the web's, each to a
+    /// launch whose step the runtime offers it to, and the run's graph and measure tools, offered where its run is given
+    /// one (<c>graph: tools</c>; a repository that declares legs) - each with an ask rule as every tool has.
     /// </summary>
-    public static IReadOnlyList<string> ServerTools { get; } =
-        [.. Runtime.AgentTools.All(AgentCommandSettings.Default)
-            .Select(tool => tool.Name)
-            .Concat([AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName])];
+    public static IReadOnlyList<string> ServerTools { get; } = [.. Runtime.AgentTools.Registry.Select(tool => tool.Name)];
 
     /// <summary>
-    /// The runtime's file tools, by the runtime's names, in its table's order: what the engine's tool server serves every
+    /// The runtime's file tools, by the runtime's names, in the registry's order: what the engine's tool server serves every
     /// launch of an agent that reads or writes. Claude Code would open each file by a path the engine decided earlier, in
     /// its own process - a link a command put on the way in between reaching what the isolation keeps from every command;
     /// the runtime opens each and decides the open file again by where the system names it.
     /// </summary>
     public static IReadOnlyList<string> FileTools { get; } =
-        [.. Runtime.AgentTools.All(AgentCommandSettings.Default)
-            .Where(tool => tool.Needs is AgentCapability.Read or AgentCapability.Write)
+        [.. Runtime.AgentTools.Registry
+            .Where(tool => !tool.OfTheRun && tool.Needs is AgentCapability.Read or AgentCapability.Write)
             .Select(tool => tool.Name)];
 
-    /// <summary>The tools of the engine's tool server <paramref name="capability"/> gives, as Claude Code names them, in the runtime's table's order.</summary>
+    /// <summary>
+    /// The runtime's own tools of the engine's tool server <paramref name="capability"/> gives, as Claude Code names them,
+    /// in the registry's order: the run's graph and measure tools are not given by a capability alone.
+    /// </summary>
     /// <param name="capability">The capability.</param>
     public static IReadOnlyList<string> ServedOf(AgentCapability capability)
-        => [.. Runtime.AgentTools.All(AgentCommandSettings.Default).Where(tool => tool.Needs == capability).Select(tool => ServedName(tool.Name))];
+        => [.. Runtime.AgentTools.Registry.Where(tool => !tool.OfTheRun && tool.Needs == capability).Select(tool => ServedName(tool.Name))];
 
     /// <summary>What Claude Code calls a tool of the engine's tool server: <c>mcp__dssharness__web_search</c>.</summary>
     /// <param name="tool">The tool, by the runtime's name.</param>

@@ -1089,7 +1089,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             Assert.Contains(AgentTools.ReadResult, refused.Text, StringComparison.Ordinal);
         }
 
-        var schema = JsonNode.Parse(AgentTools.All(AgentCommandSettings.Default).Single(tool => tool.Name == AgentTools.SearchFiles).Schema)!;
+        var schema = JsonNode.Parse(AgentTools.Registry.Single(tool => tool.Name == AgentTools.SearchFiles).Schema)!;
         Assert.Null(schema["properties"]!["max_results"]);
     }
 
@@ -1101,7 +1101,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     [Fact]
     public async Task EveryToolsSchema_AndAMeasuresAnswer_AreWrittenAsAnAgentReadsThem()
     {
-        var tools = AgentTools.All(AgentCommandSettings.Default);
+        var tools = AgentTools.Registry;
 
         Assert.All(tools, tool => Assert.DoesNotContain("\\u", tool.Schema, StringComparison.Ordinal));
         Assert.Contains("The pattern a file's path relative to the directory must match.", tools.Single(tool => tool.Name == AgentTools.FindFiles).Schema, StringComparison.Ordinal);
