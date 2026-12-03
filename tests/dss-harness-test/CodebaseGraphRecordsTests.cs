@@ -224,6 +224,9 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { References = [.. sound.References, new ExtractReference("toy:A", CodeEdgeKinds.Calls, "Run", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.This) { Link = 0 } }] }, "a reference to 'Run' links its qualifier of kind 'this', and only a chain of a value, of a name or of a type is written as links"),
             (sound with { References = [.. sound.References, new ExtractReference("toy:A", CodeEdgeKinds.Calls, "Run", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Type, "B") { Link = 0 } }] }, "a reference to 'Run' links its qualifier and names 'B' too: a linked chain's names are its links'"),
             (sound with { Generated = " " }, "it says it is generated and not why"),
+            (sound with { Gives = new ExtractSettings("Py test", 0, new Dictionary<string, IReadOnlyList<string>>()) }, "it gives settings of the kind 'Py test', which is no kind's name"),
+            (sound with { Gives = new ExtractSettings("pytest", -1, new Dictionary<string, IReadOnlyList<string>>()) }, "it gives settings of 'pytest' at the rank -1, below zero"),
+            (sound with { Gives = new ExtractSettings("pytest", 0, new Dictionary<string, IReadOnlyList<string>> { [" "] = ["test_*.py"] }) }, "it gives a setting of 'pytest' with no name, or with no words"),
             (sound with { Dynamic = [new ExtractDynamic(1, "", "macro")] }, "it marks a line dynamic and not why"),
             (sound with { Dynamic = [new ExtractDynamic(9, "macro", "macro")] }, "it marks line 9 dynamic, outside its 3 lines"),
             (sound with { Literals = LiteralRow.Table(new LiteralRow("value", 2, "toy:Z")) }, "its literal 'value' is held by 'toy:Z', which it holds no node of"),
@@ -357,6 +360,7 @@ public sealed class CodebaseGraphRecordsTests
             WrittenWhole = true,
             FolderUnit = true,
             TestsBelow = true,
+            Gives = new ExtractSettings("pytest", 2, new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["python_files"] = ["check_*.py", "tests.py"], ["python_classes"] = [] }),
             LayoutRoots = ["src", "."],
             Dynamic =
             [
@@ -408,6 +412,8 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal([(true, false), (false, true)], back.References.Select(reference => (reference.Probe, reference.Around)));
         Assert.Equal(["A", "b"], back.Published!);
         Assert.Equal((true, true, true, true), (back.PublishesTaken, back.BoundWithin, back.FolderUnit, back.TestsBelow));
+        Assert.Equal(("pytest", 2), (back.Gives!.Kind, back.Gives.Rank));
+        Assert.Equal(["python_classes:", "python_files:check_*.py,tests.py"], back.Gives.Values.OrderBy(value => value.Key, StringComparer.Ordinal).Select(value => $"{value.Key}:{string.Join(',', value.Value)}"));
         Assert.Equal((true, true), (back.KindsApart, back.WrittenWhole));
         Assert.Equal(["src", "."], back.LayoutRoots!);
         Assert.Equal(
@@ -802,6 +808,8 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal("it is binary and names an extract", (read with { State = CodeFileStates.Binary }).Problem());
         Assert.Equal("it is parsed and names no implementation", (read with { Language = null }).Problem());
         Assert.NotNull((read with { Extract = "../x.json" }).Problem());
+        Assert.Null((read with { Settings = "digest" }).Problem());
+        Assert.Equal("it names the settings it was read with and no extract", new CodeGraphFileEntry(new string('b', 64), CodeFileStates.Binary, 3) { Settings = "digest" }.Problem());
     }
 
     /// <summary>
@@ -832,6 +840,15 @@ public sealed class CodebaseGraphRecordsTests
             "its file 'src/a.toy' names the extract 'aa/x.json', which is not the one 'toy' at version 1 makes of its blob",
             (manifest with { Files = new Dictionary<string, CodeGraphFileEntry> { ["src/a.toy"] = files["src/a.toy"] with { Extract = "aa/x.json" } } }).Problem());
         Assert.Equal("its digest is not the digest of what it says", (manifest with { Digest = "0" }).Problem());
+
+        // A file read with settings names the extract made of them: one that says it was read with others names another.
+        var settled = files["src/a.toy"] with { Settings = "digest", Extract = CodeGraphIds.ExtractName(Blob, "src/a.toy", "toy", 1, "digest") };
+        var withSettings = new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal) { ["src/a.toy"] = settled };
+        Assert.Null((manifest with { Files = withSettings, Digest = CodeGraphManifest.DigestOf(extractors, withSettings) }).Problem());
+        var otherSettings = new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal) { ["src/a.toy"] = settled with { Settings = "other" } };
+        Assert.Equal(
+            $"its file 'src/a.toy' names the extract '{settled.Extract}', which is not the one 'toy' at version 1 makes of its blob",
+            (manifest with { Files = otherSettings, Digest = CodeGraphManifest.DigestOf(extractors, otherSettings) }).Problem());
 
         // Its key naming is held to the shape's one rule of a sound keyNaming - the one the definition's check words for its
         // block - a policy named twice among it.
@@ -1251,7 +1268,8 @@ public sealed class CodebaseGraphRecordsTests
 
     /// <summary>
     /// An extract's name holds its blob, the whole digest of its path, its implementation and version: a renamed file is
-    /// read again, a raised version too; the name an earlier build gave it held eight characters of the digest alone.
+    /// read again, a raised version too; the name an earlier build gave it held eight characters of the digest alone. One read
+    /// with settings a configuration gave holds their digest with its path's, of the same length.
     /// </summary>
     [Fact]
     public void AnExtractsName_HoldsItsBlobPathImplementationAndVersion()
@@ -1262,6 +1280,10 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal($"aa/{Blob}-{CodeGraphIds.Sha256("src/a.toy")[..8]}.toy-2.json", CodeGraphIds.EarlierExtractName(Blob, "src/a.toy", "toy", 2));
         Assert.NotEqual(name, CodeGraphIds.ExtractName(Blob, "src/b.toy", "toy", 2));
         Assert.NotEqual(name, CodeGraphIds.ExtractName(Blob, "src/a.toy", "toy", 3));
+
+        var settled = CodeGraphIds.ExtractName(Blob, "src/a.toy", "toy", 2, "digest");
+        Assert.Equal((name.Length, false), (settled.Length, settled == name));
+        Assert.NotEqual(settled, CodeGraphIds.ExtractName(Blob, "src/a.toy", "toy", 2, "other"));
     }
 
     /// <summary>A store over a real directory, and a run's layout in it.</summary>

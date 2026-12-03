@@ -120,8 +120,8 @@ public sealed record CodeGraphManifest(
 
         // An earlier build's name of the same extract still reads: the next sync reads its file again, under the name made now.
         return entry.Extract is { } name
-            && name != CodeGraphIds.ExtractName(entry.Blob!, path, language, version.Version)
-            && name != CodeGraphIds.EarlierExtractName(entry.Blob!, path, language, version.Version)
+            && name != CodeGraphIds.ExtractName(entry.Blob!, path, language, version.Version, entry.Settings)
+            && (entry.Settings is not null || name != CodeGraphIds.EarlierExtractName(entry.Blob!, path, language, version.Version))
             ? $"its file '{path}' names the extract '{name}', which is not the one '{language}' at version {version.Version.ToString(CultureInfo.InvariantCulture)} makes of its blob"
             : null;
     }
@@ -157,6 +157,12 @@ public sealed record CodeGraphFileEntry([property: JsonIgnore(Condition = JsonIg
     /// <summary>Its extract's name under the graph's <c>extracts</c> directory (<see cref="CodeGraphIds.ExtractName"/>), where it was read.</summary>
     public string? Extract { get; init; }
 
+    /// <summary>
+    /// The digest of the settings it was read with, which its extract's name holds (<see cref="CodeGraphSettings.Digest"/>); null
+    /// where it was read with none.
+    /// </summary>
+    public string? Settings { get; init; }
+
     /// <summary>What is wrong with this entry; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
         => !CodeFileStates.All.Contains(State, StringComparer.Ordinal) ? $"its state is '{State}', which is none of {string.Join(", ", CodeFileStates.All)}"
@@ -166,12 +172,13 @@ public sealed record CodeGraphFileEntry([property: JsonIgnore(Condition = JsonIg
             : CodeFileStates.Extracted.Contains(State, StringComparer.Ordinal) != (Extract is not null) ? $"it is {State} and {(Extract is null ? "names no extract" : "names an extract")}"
             : CodeFileStates.Extracted.Contains(State, StringComparer.Ordinal) && Language is null ? $"it is {State} and names no implementation"
             : Extract is { } name && OrchestrationRules.RelativePathProblem(name, "its extract's name") is { } path ? path
+            : Settings is not null && Extract is null ? "it names the settings it was read with and no extract"
             : null;
 }
 
 /// <summary>
 /// One file's extract as it is kept, once, under <c>extracts/</c>: the implementation and version that made it, and the
-/// blob and the path it was made for, which are its name.
+/// blob and the path it was made for, and the settings it was read with, which are its name.
 /// </summary>
 /// <param name="Schema">The graph's schema it was written under.</param>
 /// <param name="Language">The implementation that made it.</param>
@@ -182,6 +189,9 @@ public sealed record CodeGraphFileEntry([property: JsonIgnore(Condition = JsonIg
 /// <param name="Extract">The extract, every node's digest set.</param>
 public sealed record CodeGraphStoredExtract(int Schema, string Language, int Version, string Blob, string Path, int Lines, FileExtract Extract)
 {
+    /// <summary>The digest of the settings it was read with (<see cref="CodeGraphSettings.Digest"/>); null where it was read with none.</summary>
+    public string? Settings { get; init; }
+
     /// <summary>What is wrong with this extract; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
         => Schema != CodeGraphManifest.CurrentSchema ? $"its schema is {Schema.ToString(CultureInfo.InvariantCulture)}, and this build reads {CodeGraphManifest.CurrentSchema.ToString(CultureInfo.InvariantCulture)}"

@@ -270,15 +270,20 @@ internal sealed class PythonReading
     private readonly string _path;
 
     /// <summary>
-    /// Whether pytest collects the file by its name - its default <c>python_files</c>, <c>test_*.py</c> and <c>*_test.py</c>
-    /// (<see cref="PytestFile"/>): the one file whose <c>test*</c> functions and <c>Test*</c> classes are tests.
+    /// Whether pytest collects the file by its name - its <c>python_files</c>, <c>test_*.py</c> and <c>*_test.py</c> where its
+    /// configuration sets none (<see cref="PytestNaming.CollectsFile"/>): the one file whose functions and classes pytest's naming
+    /// names are tests.
     /// </summary>
     private readonly bool _pytestFile;
 
+    /// <summary>What pytest collects tests by, as the configuration above the file names it (<see cref="PytestNaming"/>).</summary>
+    private readonly PytestNaming _naming;
+
     /// <summary>
-    /// Whether a runner collects the file by its name - pytest's files, and unittest's and Django's <c>test*.py</c>, <c>tests.py</c>
-    /// among them (<see cref="CollectedFile"/>): where a class built on a base another file declares may be a <c>TestCase</c> subclass
-    /// a runner finds by its type, and which each <c>conftest.py</c> above it is run before (<see cref="RunBefore"/>).
+    /// Whether a runner collects the file by its name - pytest's files (<see cref="_pytestFile"/>), and unittest's and Django's
+    /// <c>test*.py</c>, <c>tests.py</c> among them (<see cref="UnittestFile"/>): where a class built on a base another file declares may
+    /// be a <c>TestCase</c> subclass a runner finds by its type, and which each <c>conftest.py</c> above it is run before
+    /// (<see cref="RunBefore"/>).
     /// </summary>
     private readonly bool _collectedFile;
 
@@ -508,11 +513,12 @@ internal sealed class PythonReading
     /// <summary>The names the lambdas and comprehensions the run under way is inside bind, by how many of them bind each: their own, as a body's locals are.</summary>
     private readonly Dictionary<string, int> _inner = new(StringComparer.Ordinal);
 
-    /// <summary>Reads <paramref name="text"/>, the file <paramref name="path"/>.</summary>
+    /// <summary>Reads <paramref name="text"/>, the file <paramref name="path"/>, whose tests pytest collects by <paramref name="naming"/>.</summary>
     /// <param name="language">The implementation's name, which prefixes every id.</param>
     /// <param name="path">The file's path.</param>
     /// <param name="text">Its text.</param>
-    public PythonReading(string language, string path, CodeText text)
+    /// <param name="naming">What pytest collects tests by, as the configuration above the file names it.</param>
+    public PythonReading(string language, string path, CodeText text, PytestNaming naming)
     {
         _text = PythonLexer.Scan(text);
         _scan = _text.Scan;
@@ -521,27 +527,27 @@ internal sealed class PythonReading
         var name = CodeGraphIds.FileName(path);
         _package = name is "__init__.py" or "__init__.pyi";
         _conftest = name == "conftest.py";
-        _pytestFile = PytestFile(name);
-        _collectedFile = CollectedFile(name);
+        _naming = naming;
+        _pytestFile = naming.CollectsFile(path);
+        _collectedFile = _pytestFile || UnittestFile(name);
         _paths = new PythonPaths(_extract, path, _pytestFile, Words, names => _reading is { } run ? Named(names, run) : null, declared => _classes.Contains(declared) || _functions.Contains(declared));
         (_lineOf, _lineStarts, _blockEnd) = Lines();
     }
 
     /// <summary>
-    /// Whether pytest collects the file named <paramref name="name"/> by its name: its default <c>python_files</c>, <c>test_*.py</c>
-    /// and <c>*_test.py</c>, and no other - so neither a <c>testing.py</c> nor a <c>testclient.py</c>, whose names unittest's pattern
-    /// takes; a directory's name makes no file one.
+    /// Whether unittest and Django collect the file named <paramref name="name"/> by its name - <c>test*.py</c>, so <c>tests.py</c>, the
+    /// module Django's <c>startapp</c> writes - which those runners search for <c>TestCase</c> subclasses alone; a directory's name
+    /// makes no file one. pytest's files are its naming's (<see cref="PytestNaming.CollectsFile"/>): by default neither a
+    /// <c>testing.py</c> nor a <c>testclient.py</c>, whose names unittest's pattern takes.
     /// </summary>
-    private static bool PytestFile(string name)
-        => name.EndsWith(".py", StringComparison.Ordinal) && name[..^3] is var stem && (stem.StartsWith("test_", StringComparison.Ordinal) || stem.EndsWith("_test", StringComparison.Ordinal));
+    private static bool UnittestFile(string name)
+        => name.EndsWith(".py", StringComparison.Ordinal) && name.StartsWith("test", StringComparison.Ordinal);
 
     /// <summary>
-    /// Whether a runner collects the file named <paramref name="name"/> by its name: pytest's (<see cref="PytestFile"/>), and unittest's
-    /// and Django's <c>test*.py</c> - so <c>tests.py</c>, the module Django's <c>startapp</c> writes - which those runners search for
-    /// <c>TestCase</c> subclasses alone; a directory's name makes no file one.
+    /// Whether a method named <paramref name="name"/> of a class that may be either runner's, or a name a class binds, is a test of one
+    /// of them by its name: pytest's python_functions, or unittest's <c>test*</c>.
     /// </summary>
-    private static bool CollectedFile(string name)
-        => PytestFile(name) || (name.EndsWith(".py", StringComparison.Ordinal) && name.StartsWith("test", StringComparison.Ordinal));
+    private bool Testlike(string name) => _naming.CollectsFunction(name) || name.StartsWith("test", StringComparison.Ordinal);
 
     /// <summary>A class the file declares: its key, its qualified name - its scope - and the names it declares, each once.</summary>
     private sealed record ClassInfo(QualifiedName Key, QualifiedName Qualified, HashSet<string> Names);
@@ -1501,7 +1507,7 @@ internal sealed class PythonReading
             var mine = index - chained.Count;
             var key = mine < 0 ? chained[index] : given[mine];
 
-            if (_extract.Node(key).Name.StartsWith("test", StringComparison.Ordinal) && (frame.Depth == 1 ? _pytestFile : frame.Owner is not null))
+            if (frame.Depth == 1 ? _pytestFile && _naming.CollectsFunction(_extract.Node(key).Name) : frame.Owner is not null && Testlike(_extract.Node(key).Name))
             {
                 var (start, stop) = apart && mine >= 0 ? pieces[mine] : (value, end);
                 var holds = apart ? mine >= 0 : mine == given.Count - 1;
@@ -2159,10 +2165,14 @@ internal sealed class PythonReading
         _bodies.Add(new Body(outer, qualified, key,
             () =>
             {
-                // A test is what a runner collects: a test* function at a pytest file's top, and a test* method of a test class -
-                // one a test by a base another file declares a test by its type; a fixture never. A runner lists a test* method
-                // of any other class too, wherever a test class is built on that one.
-                var named = fixture is null && defined.StartsWith("test", StringComparison.Ordinal);
+                // A test is what a runner collects: a function at a pytest file's top pytest's naming names, and a method of a
+                // test class so named - pytest's python_functions of a class pytest alone runs, unittest's test* of a TestCase and
+                // of a class that may be one by a base another file declares, a test by its type; a fixture never. A runner lists
+                // a method of any other class either names too - a test class whose bases may make it either's among them -
+                // wherever a test class is built on that one.
+                var named = fixture is null && (!method || _pytestTypes.Contains(holder) ? _naming.CollectsFunction(defined)
+                    : _maybeTestTypes.Contains(holder) || (_testTypes.Contains(holder) && _extract.Node(holder).TestBase) ? defined.StartsWith("test", StringComparison.Ordinal)
+                    : Testlike(defined));
                 var test = named && (method ? _testTypes.Contains(holder) : _pytestFile && frame.Depth == 1);
                 var byType = named && !test && method && _maybeTestTypes.Contains(holder);
                 var listed = named && (test || method);
@@ -3012,7 +3022,7 @@ internal sealed class PythonReading
         _cases[name] = cases;
         bool? collects = _collects.TryGetValue(key, out var said) ? said : null;
         var testBase = cases == Cases.Case;
-        var test = testBase || (_pytestFile && (collects == true || name.StartsWith("Test", StringComparison.Ordinal)));
+        var test = testBase || (_pytestFile && (collects == true || _naming.CollectsClass(name)));
         var byType = !test && _collectedFile && cases == Cases.Maybe;
 
         if (test)

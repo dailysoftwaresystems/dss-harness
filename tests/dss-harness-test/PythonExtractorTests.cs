@@ -2359,6 +2359,107 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     }
 
     /// <summary>
+    /// What pytest collects tests by is the naming the file is read with, where its configuration sets one: a module its
+    /// <c>python_files</c> names - by its name, or by its path where a pattern holds a <c>/</c> - and in it each function, and each
+    /// method of a class pytest alone runs, its <c>python_functions</c> names - a name its top binds to a value among them - and each
+    /// class its <c>python_classes</c> names, each a prefix or a pattern as fnmatch reads it; a <c>TestCase</c>'s methods are
+    /// unittest's <c>test*</c> ones whatever it says. A setting it does not set is pytest's default.
+    /// </summary>
+    [Fact]
+    public void WhatPytestsNamingNames_IsATest_AndNothingElse()
+    {
+        const string text = """
+            import unittest
+
+
+            class CheckCart:
+                def check_adds(self):
+                    pass
+
+                def test_old(self):
+                    pass
+
+
+            class TestCart:
+                def check_old(self):
+                    pass
+
+
+            class Case(unittest.TestCase):
+                def test_x(self):
+                    pass
+
+                def check_y(self):
+                    pass
+
+
+            def check_free():
+                pass
+
+
+            def it_spec():
+                pass
+
+
+            def test_free():
+                pass
+
+
+            def make():
+                def check():
+                    pass
+
+                return check
+
+
+            check_made = make()
+            """;
+        var naming = Naming((PytestNaming.Files, ["check_*.py", "suites/*/flow_*.py"]), (PytestNaming.Classes, ["Check"]), (PytestNaming.Functions, ["check", "*_spec"]));
+
+        foreach (var path in new[] { "pkg/check_cart.py", "suites/a/flow_cart.py", "deep/suites/b/flow_cart.py" })
+        {
+            var module = path[..^3].Replace('/', '.');
+            Assert.Equal(
+                [$"python:{module}.CheckCart", $"python:{module}.CheckCart.check_adds", $"python:{module}.Case", $"python:{module}.Case.test_x", $"python:{module}.check_free", $"python:{module}.it_spec", $"python:{module}.check_made"],
+                Read(path, text, naming).Nodes.Where(node => node.Test).Select(node => node.Id.Whole()));
+        }
+
+        // A module the naming does not name is no pytest file, whatever pytest's defaults would say of it.
+        foreach (var path in new[] { "pkg/test_cart.py", "suites/flow_cart.py", "pkg/check_cart.pyi" })
+        {
+            Assert.DoesNotContain(Read(path, text, naming).Nodes, node => node.Test && node.Kind == CodeNodeKinds.Member && node.Name is "check_free" or "test_free");
+        }
+
+        // A setting the configuration does not set is pytest's default.
+        var files = Naming((PytestNaming.Files, ["check_*.py"]));
+        Assert.Equal(["TestCart", "Case", "test_x", "test_free"], Read("pkg/check_cart.py", text, files).Nodes.Where(node => node.Test).Select(node => node.Name));
+
+        // One that sets nothing collects nothing by it.
+        Assert.DoesNotContain(Read("pkg/test_cart.py", text, Naming((PytestNaming.Files, []))).Nodes, node => node.Test && node.Name == "test_free");
+    }
+
+    /// <summary>
+    /// A pattern of pytest's naming is matched as Python's fnmatch matches it: a <c>*</c> any run of characters, a <c>/</c> among
+    /// them, a <c>?</c> any one, a <c>[...]</c> one of those it holds - a range, a <c>]</c> right after its <c>[</c> - or of none after
+    /// a <c>!</c>, a <c>[</c> no <c>]</c> closes itself, letters' case as written; one written from a disk's root or holding a
+    /// backslash is one the reader cannot match to a path of the tree.
+    /// </summary>
+    [Fact]
+    public void APytestPattern_IsMatchedAsFnmatchMatchesIt()
+    {
+        (string Text, string Pattern, bool Matches)[] cases =
+        [
+            ("test_cart.py", "test_*.py", true), ("test_.py", "test_*.py", true), ("cart_test.py", "test_*.py", false), ("a/b/c.py", "a*c.py", true),
+            ("check1.py", "check?.py", true), ("check12.py", "check?.py", false), ("checkb.py", "check[a-c].py", true), ("checkd.py", "check[a-c].py", false),
+            ("checkd.py", "check[!a-c].py", true), ("check].py", "check[]].py", true), ("check[.py", "check[.py", true), ("Check.py", "check*.py", false),
+            ("aaab", "*a*b", true), ("aaa", "*a*b", false), (string.Empty, "*", true), ("x", string.Empty, false),
+        ];
+
+        Assert.All(cases, one => Assert.Equal(one.Matches, PytestNaming.Matches(one.Text, one.Pattern)));
+        Assert.Equal([true, true, true, false, false], new[] { "/srv/test_*.py", "C:/test_*.py", "tests\\test_*.py", "tests/test_*.py", "test_*.py" }.Select(PytestNaming.Unmatchable));
+    }
+
+    /// <summary>
     /// A class of a test file built on a base a <c>*</c> import may bind - a name no import of the file binds by itself - may be a test
     /// class by that base, as one built on a base an import binds may: it says so with its <c>test*</c> methods, and the link makes them
     /// tests where it finds a <c>TestCase</c> subclass among its bases; one built on a name the language answers to says nothing.
@@ -2905,7 +3006,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             .Concat(Enumerable.Range(0, width).Select(at => new string(' ', depth) + $"v{at} = {at}"))
             .Append(new string(' ', depth) + "def m(self):")
             .Append(new string(' ', depth + 1) + "return self." + string.Join('.', Enumerable.Range(0, chain).Select(at => $"a{at}")));
-        var reading = new PythonReading("python", "pkg/wide.py", new CodeFileInput("pkg/wide.py", string.Join('\n', lines) + "\n").Text);
+        var reading = new PythonReading("python", "pkg/wide.py", new CodeFileInput("pkg/wide.py", string.Join('\n', lines) + "\n").Text, PytestNaming.Default);
 
         reading.Read();
         return reading.Work;
@@ -2987,6 +3088,13 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         => [.. Assert.Single(extract.Literals ?? [], literal => literal.Value == value).Places.Select(place => (place.Node!.Whole(), place.Line))];
 
     private static FileExtract Read(string path, string text) => new PythonExtractor().Extract(new CodeFileInput(path, text));
+
+    /// <summary><paramref name="text"/>, the file at <paramref name="path"/>, read with <paramref name="settings"/>, as a configuration above it gives them.</summary>
+    private static FileExtract Read(string path, string text, IReadOnlyList<ExtractSettings> settings) => new PythonExtractor().Extract(new CodeFileInput(path, text) { Settings = settings });
+
+    /// <summary>The settings of pytest's naming, each of <paramref name="values"/> set.</summary>
+    private static IReadOnlyList<ExtractSettings> Naming(params (string Name, string[] Words)[] values)
+        => [new ExtractSettings(PytestNaming.Kind, 2, values.ToDictionary(value => value.Name, value => (IReadOnlyList<string>)value.Words, StringComparer.Ordinal))];
 
     private static CodeGraphFile Py(string path, string text) => new(path, "python", Read(path, text));
 

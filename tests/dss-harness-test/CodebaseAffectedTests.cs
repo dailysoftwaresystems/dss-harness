@@ -1437,6 +1437,56 @@ public sealed class CodebaseAffectedTests
     }
 
     /// <summary>
+    /// The Python files below a configuration of pytest's are read with what it says pytest collects tests by - python_files,
+    /// python_classes, python_functions - so a change of what such a test calls reaches it, and a test pytest's defaults name and
+    /// the configuration does not is none; the nearest configuration above a file is the one it is read with, though it sets
+    /// none, as pytest takes the first it finds. A change of the configuration's naming reads the files below it again. A
+    /// pattern the reader cannot apply is a doubt of every change below the configuration's projects - of every test where it
+    /// is in none.
+    /// </summary>
+    [Fact]
+    public void WhatPytestsNamingNames_IsATestOfTheFilesBelowItsConfiguration()
+    {
+        const string Naming = "[pytest]\npython_files = check_*.py\npython_classes = Check\npython_functions = check\n";
+        var tree = AffectedTree.Of(
+            ("shop/pytest.ini", Naming),
+            ("shop/cart.py", "def total():\n    return 1\n"),
+            ("shop/tests/check_cart.py", "from cart import total\n\n\nclass CheckCart:\n    def check_total(self):\n        assert total()\n\n\ndef check_free():\n    assert total()\n\n\ndef test_old():\n    assert total()\n"),
+            ("shop/legacy/pytest.ini", "[pytest]\n"),
+            ("shop/legacy/check_old.py", "from cart import total\n\n\ndef check_old():\n    assert total()\n"),
+            ("shop/legacy/test_kept.py", "from cart import total\n\n\ndef test_kept():\n    assert total()\n"),
+            ("web/tests/check_page.py", "def check_page():\n    assert True\n"),
+            ("web/tests/test_page.py", "def test_page():\n    assert True\n"),
+            ("api/pyproject.toml", "[project]\nname = \"api\"\n\n[tool.pytest.ini_options]\npython_files = [\"check_*.py\"]\n"),
+            ("api/pytest.ini", "[pytest]\n"),
+            ("api/check_api.py", "def check_api():\n    assert True\n"));
+
+        Assert.Equal(
+            ["python:shop.legacy.test_kept.test_kept", "python:shop.tests.check_cart.CheckCart.check_total", "python:shop.tests.check_cart.check_free"],
+            AffectedTree.Named(tree.Affected("shop/cart.py").Tests));
+        Assert.Empty(tree.Affected("web/tests/check_page.py").Tests);
+        Assert.Equal(["python:web.tests.test_page.test_page"], AffectedTree.Named(tree.Affected("web/tests/test_page.py").Tests));
+
+        // Of two configurations of one directory, the one pytest takes first - a pytest.ini before a pyproject.toml - alone.
+        Assert.Empty(tree.Affected("api/check_api.py").Tests);
+
+        // pytest's defaults again: the files below the configuration are read again, and what only its naming named is no test -
+        // check_cart.py no module pytest collects, so its test_old none either.
+        var defaults = tree.With(("shop/pytest.ini", "[pytest]\n"));
+        Assert.Equal(["python:shop.legacy.test_kept.test_kept"], AffectedTree.Named(defaults.Affected("shop/cart.py").Tests));
+
+        var unread = AffectedTree.Of(
+            ("lab/pytest.ini", "[pytest]\npython_files = /srv/check_*.py\n"),
+            ("lab/util.py", "def helper():\n    return 1\n"),
+            ("lab/tests/test_lab.py", "def test_lab():\n    assert True\n"));
+        var doubted = unread.Affected("lab/util.py");
+        var doubt = Assert.Single(doubted.Doubts);
+
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "lab/pytest.ini"), (doubt.Kind, doubt.Path));
+        Assert.Equal([doubt], doubted.Unbounded);
+    }
+
+    /// <summary>
     /// What PHPUnit's configuration has it load before any test - its bootstrap - is a change of the package that looks for
     /// it, under each name PHPUnit looks for it by, phpunit.xml.dist among them; where the file stops reading as XML, what it
     /// loads may be any file below the package's folder, so a change of any of them is in doubt for its tests.

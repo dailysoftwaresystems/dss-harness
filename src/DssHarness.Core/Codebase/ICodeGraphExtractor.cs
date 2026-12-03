@@ -48,6 +48,19 @@ public interface ICodeGraphExtractor
     /// </summary>
     IReadOnlyList<string>? BuiltBy => null;
 
+    /// <summary>
+    /// The kinds of settings it reads a file with (<see cref="ExtractSettings"/>), each given by the nearest configuration above
+    /// the file that gives the kind (<see cref="CodeGraphSettings"/>): pytest's naming, of what its tests are, for Python. Empty
+    /// where it reads a file by its path and text alone.
+    /// </summary>
+    IReadOnlyList<string> Takes => [];
+
+    /// <summary>
+    /// The kinds of settings a file it reads may give the files below it (<see cref="FileExtract.Gives"/>): what a graph read
+    /// from its records looks at, those few files alone, to know the settings its files were read with. Empty where none does.
+    /// </summary>
+    IReadOnlyList<string> Gives => [];
+
     /// <summary>What it reads, and what it does not see, as <c>help codebase-graph-languages</c> says them for it.</summary>
     CodeGraphExtractorHelp Help { get; }
 
@@ -56,7 +69,7 @@ public interface ICodeGraphExtractor
     /// <paramref name="input"/> and answers alike for the same input every time; a file it cannot make sense of it
     /// answers as far as it can, never with an exception.
     /// </summary>
-    /// <param name="input">The file's path and its decoded text.</param>
+    /// <param name="input">The file's path, its decoded text and the settings it is read with.</param>
     FileExtract Extract(CodeFileInput input);
 }
 
@@ -68,6 +81,13 @@ public interface ICodeGraphExtractor
 /// </param>
 public sealed record CodeFileInput(string Path, CodeText Text)
 {
+    /// <summary>
+    /// The settings it is read with: of each kind its implementation takes (<see cref="ICodeGraphExtractor.Takes"/>), those the
+    /// nearest configuration above it gives, where that sets any (<see cref="CodeGraphSettings.For"/>); none - each tool's
+    /// defaults - where none does. Part of what its extract is of (<see cref="CodeGraphIds.ExtractName"/>).
+    /// </summary>
+    public IReadOnlyList<ExtractSettings> Settings { get; init; } = [];
+
     /// <summary>
     /// The file's lines, as every span of its extract counts them (<see cref="CodeFileText.Lines"/>): each read from the
     /// text when it is asked for (<see cref="CodeText.Lines"/>), so only the lines an implementation keeps are held.

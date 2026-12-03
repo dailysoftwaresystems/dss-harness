@@ -171,6 +171,15 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     public bool TestsBelow { get; init; }
 
     /// <summary>
+    /// The settings the file gives the reading of every file below its directory, as a tool's configuration does - pytest's,
+    /// which says what names it collects tests by - where it is such a configuration: a file of an implementation that takes
+    /// their kind (<see cref="ICodeGraphExtractor.Takes"/>) is read with them where this is the nearest file above it that gives
+    /// the kind (<see cref="CodeGraphSettings"/>). <see langword="null"/> where it gives none.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ExtractSettings? Gives { get; init; }
+
+    /// <summary>
     /// What is wrong with this extract of a file of <paramref name="lineCount"/> lines made by
     /// <paramref name="language"/>; <see langword="null"/> where nothing is. The shape alone: a node's digest is checked
     /// against the file's lines where the lines are at hand.
@@ -289,6 +298,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             ?? (PublishesTaken && Published is null ? "it publishes what its imports take, and publishes nothing of its own: only a file it publishes names of does" : null)
             ?? (LayoutRoots is { } layoutRoots && (layoutRoots.Count == 0 || layoutRoots.Any(string.IsNullOrWhiteSpace)) ? "a root of its layout it names is empty, or it names none" : null)
             ?? (Generated is { } generated && string.IsNullOrWhiteSpace(generated) ? "it says it is generated and not why" : null)
+            ?? Gives?.Problem()
             ?? (Dynamic ?? []).Select(dynamic => dynamic is null || string.IsNullOrWhiteSpace(dynamic.Why) ? "it marks a line dynamic and not why"
                 : dynamic.Kind is null ? $"it marks line {dynamic.Line.ToString(CultureInfo.InvariantCulture)} dynamic and names no kind of what it saw"
                 : string.IsNullOrWhiteSpace(dynamic.Kind) ? $"it marks line {dynamic.Line.ToString(CultureInfo.InvariantCulture)} dynamic with a kind that is empty"
@@ -1517,6 +1527,33 @@ public static class CodeQualifierKinds
 
     /// <summary>Every kind.</summary>
     public static IReadOnlyList<string> All { get; } = [This, Base, Named, Type, Prefix, Value, Scope, Selector, Key, StyleVariable, StyleMixin, StyleFunction, Keyframes, FontFace, Own, Module, Fixture, Anonymous];
+}
+
+/// <summary>
+/// The settings of one kind a configuration file gives the reading of every file below its directory (<see cref="FileExtract.Gives"/>):
+/// a file of an implementation that takes the kind (<see cref="ICodeGraphExtractor.Takes"/>) is read with those of the nearest
+/// directory above it, its own first, that holds a file giving the kind - of the files there, the one of the lowest rank alone, as a
+/// tool takes one configuration and no other; one that sets none of them gives the tool's defaults (<see cref="CodeGraphSettings"/>).
+/// </summary>
+/// <param name="Kind">The kind, which what reads them names: lower-case letters, digits and dashes.</param>
+/// <param name="Rank">Its place among the files of one directory that give the kind, the lowest the one taken: zero or more.</param>
+/// <param name="Values">Each setting it sets, by its name, with its words in the order the file writes them; one it does not set is absent.</param>
+public sealed record ExtractSettings(string Kind, int Rank, IReadOnlyDictionary<string, IReadOnlyList<string>> Values)
+{
+    /// <summary>
+    /// Whether <paramref name="kind"/> is a kind's name: lower-case letters, digits and dashes - what an extract gives and what an
+    /// implementation says it takes or gives (<see cref="ICodeGraphExtractor.Takes"/>, <see cref="ICodeGraphExtractor.Gives"/>).
+    /// </summary>
+    /// <param name="kind">The name.</param>
+    public static bool IsKind(string? kind)
+        => !string.IsNullOrEmpty(kind) && kind.All(character => char.IsAsciiLetterLower(character) || char.IsAsciiDigit(character) || character == '-');
+
+    /// <summary>What is wrong with these settings; <see langword="null"/> where nothing is.</summary>
+    public string? Problem()
+        => !IsKind(Kind) ? $"it gives settings of the kind '{Kind}', which is no kind's name"
+            : Rank < 0 ? $"it gives settings of '{Kind}' at the rank {Rank.ToString(CultureInfo.InvariantCulture)}, below zero"
+            : Values is null || Values.Any(value => string.IsNullOrWhiteSpace(value.Key) || value.Value is null || value.Value.Any(word => word is null)) ? $"it gives a setting of '{Kind}' with no name, or with no words"
+            : null;
 }
 
 /// <summary>A place an implementation saw something it cannot bind, or stopped reading, and the kind of thing it saw there.</summary>

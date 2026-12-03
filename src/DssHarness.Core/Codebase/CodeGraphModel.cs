@@ -640,21 +640,26 @@ public static class CodeGraphIds
     /// two characters and the path's part its whole SHA-256 - an implementation's answer may read the path, so a file's
     /// extract is its path's, and two paths of one blob never share an extract, however many files a tree holds. Every name
     /// is of one length for a blob, a language and a version, whatever the path, so the graphify step checks the longest a
-    /// run makes against the platform's path budget before it syncs (<c>PathBudget</c>).
+    /// run makes against the platform's path budget before it syncs (<c>PathBudget</c>). A file read with settings a
+    /// configuration above it gives (<see cref="CodeGraphSettings"/>) has their digest hashed with its path: an extract is of
+    /// the settings it was read with too, and one read with others is another, of the same length.
     /// </summary>
     /// <param name="blob">The blob id git gives the file's content.</param>
     /// <param name="path">The file's path, relative to the tree with forward separators.</param>
     /// <param name="language">The implementation that made it.</param>
     /// <param name="version">Its version.</param>
-    public static string ExtractName(string blob, string path, string language, int version)
+    /// <param name="settings">The digest of the settings it was read with (<see cref="CodeGraphSettings.Digest"/>); <see langword="null"/> where it was read with none.</param>
+    public static string ExtractName(string blob, string path, string language, int version, string? settings = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(blob);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentException.ThrowIfNullOrWhiteSpace(language);
 
+        var read = settings is null ? path : $"{path}\n{settings}";
+
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"{blob[..2]}/{blob}-{Sha256(path)}.{language}-{version}{OrchestratorLayout.GraphExtractExtension}");
+            $"{blob[..2]}/{blob}-{Sha256(read)}.{language}-{version}{OrchestratorLayout.GraphExtractExtension}");
     }
 
     /// <summary>

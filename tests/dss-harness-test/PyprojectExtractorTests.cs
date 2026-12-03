@@ -141,6 +141,55 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
     }
 
     /// <summary>
+    /// A configuration of pytest's gives the Python files below it what pytest collects tests by - its python_files, python_classes
+    /// and python_functions, each word as pytest reads it - with its rank among pytest's files of one directory, the first pytest
+    /// takes the lowest, a file of another name a workflow's claims give the reader after them all; one that sets none gives none
+    /// of them, and a file that is no configuration of pytest's gives nothing. A
+    /// value the reader cannot read or apply - a quote that never closes, a python_files pattern written from a disk's root or
+    /// holding a backslash - is marked a doubt of every change below the file's projects.
+    /// </summary>
+    [Fact]
+    public void APytestConfiguration_GivesWhatPytestCollectsTestsBy()
+    {
+        (string Path, string Text, int? Rank, string Values)[] read =
+        [
+            ("pytest.ini", "[pytest]\npython_files = check_*.py tests.py\npython_classes = Check\npython_functions = check *_spec\n", 2, "python_classes:Check python_files:check_*.py,tests.py python_functions:check,*_spec"),
+            ("pytest.toml", "[pytest]\npython_files = [\"check_*.py\", \"tests.py\"]\n", 0, "python_files:check_*.py,tests.py"),
+            (".pytest.toml", string.Empty, 1, string.Empty),
+            (".pytest.ini", "[pytest]\naddopts = -q\n", 3, string.Empty),
+            ("pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\npython_functions = \"check\"\n", 4, "python_functions:check"),
+            ("tox.ini", "[pytest]\npython_classes = Check\n", 5, "python_classes:Check"),
+            ("setup.cfg", "[tool:pytest]\npython_files =\n    check_*.py\n", 6, "python_files:check_*.py"),
+            ("ci/pytest-ci.toml", "[pytest]\npython_classes = [\"Check\"]\n", 7, "python_classes:Check"),
+            ("tox.ini", "[tox]\nenvlist = py3\n", null, string.Empty),
+            ("pyproject.toml", "[project]\nname = \"shop\"\n", null, string.Empty),
+        ];
+
+        foreach (var (path, text, rank, values) in read)
+        {
+            var gives = Read(path, text).Gives;
+
+            Assert.Equal((rank, rank is null ? null : PytestNaming.Kind), (gives?.Rank, gives?.Kind));
+            Assert.Equal(values, string.Join(' ', (gives?.Values ?? new Dictionary<string, IReadOnlyList<string>>()).OrderBy(value => value.Key, StringComparer.Ordinal).Select(value => $"{value.Key}:{string.Join(',', value.Value)}")));
+        }
+
+        (string Path, string Text)[] unread =
+        [
+            ("pytest.ini", "[pytest]\npython_files = 'check_*.py\n"),
+            ("pytest.ini", "[pytest]\npython_files = /srv/check_*.py\n"),
+            ("pytest.toml", "[pytest]\npython_files = [\"tests\\\\check_*.py\"]\n"),
+        ];
+
+        foreach (var (path, text) in unread)
+        {
+            var mark = Assert.Single(Read(path, text).Dynamic);
+            Assert.Equal((2, PyprojectExtractor.UnreadNaming, true), (mark.Line, mark.Kind, mark.ProjectWide));
+        }
+
+        Assert.Empty(Read("pytest.ini", "[pytest]\npython_files = suites/*/check_*.py\npython_functions = 'check'\n").Dynamic);
+    }
+
+    /// <summary>
     /// A testpaths entry outside the configuration's directory - one whose <c>..</c> climbs above it, or one written from a
     /// disk's root - is marked a doubt of every change below the file's projects, for pytest collects tests there that run
     /// with what the file loads; an entry inside it, a pattern's among them, is marked nothing.

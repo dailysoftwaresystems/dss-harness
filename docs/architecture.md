@@ -7164,7 +7164,11 @@ a change of what one of pytest's own files loads reaches the project that looks 
 file's directory, the root pytest runs them from (`FileExtract.TestsBelow`, which the walk of what changes affect follows
 from the file's text to the tests below its folder) - whatever project holds them, or none - but a `testpaths` entry
 outside that directory, by `..` or written from a disk's root, whose tests the file's place does not tell: its line is
-marked dynamic, a doubt of every change below the file's projects. A string's value is TOML's: a basic one's escapes decoded, a multi-line one's line break right
+marked dynamic, a doubt of every change below the file's projects - of every test where it is in none, which never leaves a
+test out. A configuration of pytest's - one of pytest's own files, or a project's file that holds pytest's options - gives the
+Python files below it what pytest collects tests by (`FileExtract.Gives`: kind `pytest`, its `python_files`, `python_classes`
+and `python_functions`, each word as pytest reads it), ranked as pytest takes the first of one directory - `pytest.toml`,
+`.pytest.toml`, `pytest.ini`, `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`. A string's value is TOML's: a basic one's escapes decoded, a multi-line one's line break right
 after its opener none of it, one or two quotes before its closer its own and a backslash that ends a line's text taking the
 blanks and line breaks after it. An INI file's options are configparser's: a line indented deeper than the last line that
 continued none continues its option, a comment or a blank line ends none, and a section's name is the text from its `[` to
@@ -7294,11 +7298,17 @@ the fixture of that name, which the test still requires: every name where it is 
 class's own marks pytest applies to every class built on it too, so the class says the names they give in place of a fixture
 (`ExtractNode.Parametrizes`), and the linker finds no fixture of such a name for a test of a class built on it, any number of
 levels up along the bases it found, each type once: the reference is none, counted nowhere and signed nothing.
-A test is what a runner collects: a pytest file - `test_*.py` or `*_test.py`, pytest's default `python_files` - holds tests in
-its `test*` functions and its `Test*` classes, and no other file's names make one, so a `testing.py` or a `testclient.py`
-holds none of them; a `TestCase` subclass - built on a class an import reaches by a name ending in `TestCase`, or on a class
+A test is what a runner collects: a pytest file - one its `python_files` names, `test_*.py` or `*_test.py` where pytest's
+configuration sets none - holds tests in the functions its `python_functions` names and the classes its `python_classes` names,
+`test*` and `Test*` by default, each a prefix or a pattern matched as Python's fnmatch matches it (`PytestNaming`), and no
+other file's names make one, so by default a `testing.py` or a `testclient.py` holds none of them. The naming is what the
+nearest configuration of pytest's above the file gives (`ExtractSettings`, `CodeGraphSettings`), which the file is read with
+(`CodeFileInput.Settings`): a `python_files` pattern holds a `/` to be matched to the file's path, else its name, and one
+written from a disk's root or holding a backslash, as a value whose quote never closes, the reader cannot apply - its line of
+the configuration a `ProjectWide` doubt; a `TestCase` subclass - built on a class an import reaches by a name ending in `TestCase`, or on a class
 of the file that is one - is a test class wherever it is declared, as unittest runs it by its type, and a type tests are built
-on (`ExtractNode.TestBase`); and a test class's `test*` methods are tests. A class of a file a runner collects by its name -
+on (`ExtractNode.TestBase`); and a test class's methods so named are tests - a pytest class's by `python_functions`, a
+`TestCase`'s by unittest's `test*` whatever pytest's naming says. A class of a file a runner collects by its name -
 pytest's, and unittest's and Django's `test*.py`, `tests.py` among them - built on a base another file declares, or on one a
 `*` import may bind, says it may be a test class by that base (`ExtractNode.TestByType`), as does each `test*` method it
 holds, and the link makes them tests where a type tests are built on is among its bases, any number of levels up; a base the
@@ -7650,12 +7660,23 @@ manifest with its digest; `symbols.jsonl`, the link result naming the manifest's
 again where either does not match - as lines, its head counting what follows and then each node, edge, count and node's
 signs of what the graph does not see on one of its own - a node's id written against the id of the node that contains it
 where that is shorter, an edge, a count and signs naming each node by its place - since it grows with the repository and a list read or written whole is held whole while it is
-(`JsonLineWriter`, `JsonLineReader`); `extracts/<ab>/<blob>-<path>.<language>-<version>.json`, written once, before the manifest that names them - each node's names written against its parent's and each node a field names by its place (`StoredName`, `FileExtractJson`), so a file nested any depth is kept in bytes that grow with its depth and reads back to the very ids it was given; and each text and each list of texts once, a text or a list met again - the list by being the very one, as Dart's `show` and `hide` shared by every configuration of one import are - written as its place among those written before it (`StoredTexts`), so a type name every reference names and a long address cost their length once however often they stand, and read back to one instance again: schema 2, whose records a build of schema 1 refuses by the manifest's schema before opening any;
+(`JsonLineWriter`, `JsonLineReader`); `extracts/<ab>/<blob>-<path>.<language>-<version>.json` - the path's part hashed with the digest of the settings the file
+was read with, where it was read with any (`CodeGraphIds.ExtractName`, `CodeGraphFileEntry.Settings`) - written once, before the manifest that names them - each node's names written against its parent's and each node a field names by its place (`StoredName`, `FileExtractJson`), so a file nested any depth is kept in bytes that grow with its depth and reads back to the very ids it was given; and each text and each list of texts once, a text or a list met again - the list by being the very one, as Dart's `show` and `hide` shared by every configuration of one import are - written as its place among those written before it (`StoredTexts`), so a type name every reference names and a long address cost their length once however often they stand, and read back to one instance again: schema 2, whose records a build of schema 1 refuses by the manifest's schema before opening any;
 `views/<agent>.json`, an agent's view (`CodeGraphView`); and `sync.jsonl`, one line for each sync - what it listed,
 hashed, read, reused and removed, the references it found, how many files it could not read (`Unreadable`) and, for one
 that failed or a view a moved base could not be held against, why (`Failed`); the store's appends
 to it take turns within the process. An extract is named by its path too: an implementation's answer may read the path - its generated
-names, its test directories, a file's own names - so a renamed file is read again. The last sync to end with none under
+names, its test directories, a file's own names - so a renamed file is read again. And by the settings it was read with:
+a file of an implementation that takes settings (`ICodeGraphExtractor.Takes`) is read with those the nearest configuration
+above it gives (`ICodeGraphExtractor.Gives`, `FileExtract.Gives`, `CodeGraphSettings`) - pytest's naming, for Python - as this
+process last linked the tree; once every extract is at hand, as the tree is linked, the settings are known as they stand, and
+each file read with others - one kept whose configuration changed, in any sync and whether or not it was asked of - is read
+again with them, its blob as it was. One pass is whole, for an implementation that gives settings takes none - the
+registry refuses one that does both, and a kind that is no name of lower-case letters, digits and dashes
+(`ExtractSettings.IsKind`) - and a sync refuses an extract giving a kind its implementation does not say it gives, which a
+graph read from its records would not look at. A side of a change, compared with another or with the tree, is read with the settings
+the tree's files were read with - as this process last linked it, else as its records say - so the views made of it are the
+tree's own. The last sync to end with none under
 way removes each extract neither the manifest nor a view names, where one may have been left: at a process's first
 sync, after a record was written that no longer names an extract the one it replaced named - or in place of one the
 sync did not hold, a view's first, a seeded base, a rebuild - after a sync that did not end, and after a view was
@@ -8101,7 +8122,8 @@ own, where nothing linked makes or names it and it is handed on, or code of its 
 and a type or a function in none marked `Found` where nothing but tests does; a change of a file below the folder of a
 project whose code loads or runs, by a value its implementation does not read, what may be any file of the project (a
 mark with `ProjectWide`: a runner's set-up a variable names, a test bound to a value no name says), the folder of the
-file's projects - the tree's root where it is built with none - found by the changed file's folders, one step a folder,
+file's projects - the tree's root where it is built with none, so a change anywhere is in doubt for every test, which never
+leaves a test out where the projects cannot say which tests are the file's - found by the changed file's folders, one step a folder,
 among the files the view lists with such a mark as it is indexed (`CodebaseGraphQueries.WideFiles`); a test made in a
 function nothing linked calls, whose file it runs in is not known; and a use of a macro where a declaration stands that
 the link finds writes no test (`TestByMacro`), for what it declares is not read. A type marked so that the product names too is no doubt, or almost every change would be

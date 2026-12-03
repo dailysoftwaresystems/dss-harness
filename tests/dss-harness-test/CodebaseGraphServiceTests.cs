@@ -152,6 +152,44 @@ public sealed class CodebaseGraphServiceTests
         Assert.Contains(new CodeGraphExtractorVersion("toy", 2), graph.Manifest().Extractors);
     }
 
+    /// <summary>
+    /// A file is read with the settings the nearest configuration above it gives - what pytest collects tests by, for a Python
+    /// file - its entry and its extract's name holding their digest: a configuration whose settings changed has each file below
+    /// it that takes them read again, its blob as it was, and no other; one changed otherwise has none read again but itself.
+    /// </summary>
+    [Fact]
+    public async Task AConfigurationsChangedSettings_ReadTheFilesBelowItAgain_AndNoOther()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor());
+        graph.Write("shop/pytest.ini", "[pytest]\npython_files = check_*.py\n");
+        graph.Write("shop/tests/check_cart.py", "def check_total():\n    assert True\n");
+        graph.Write("web/test_page.py", "def test_page():\n    assert True\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        var files = graph.Manifest().Files;
+        Assert.NotNull(files["shop/tests/check_cart.py"].Settings);
+        Assert.Null(files["web/test_page.py"].Settings);
+        Assert.Contains((await graph.ReadOnlyAsync())!.Extract("shop/tests/check_cart.py")!.Nodes, node => node is { Name: "check_total", Test: true });
+
+        // A file changed below it is read once, with the settings the last link knew.
+        graph.Write("shop/tests/check_cart.py", "def check_total():\n    assert 1\n");
+        Assert.Equal(1, (await graph.SyncAsync()).Extracted);
+
+        graph.Write("shop/pytest.ini", "[pytest]\npython_files = check_*.py\naddopts = -q\n");
+        var same = await graph.SyncAsync();
+
+        Assert.Equal(1, same.Extracted);
+
+        graph.Write("shop/pytest.ini", "[pytest]\n");
+        var changed = await graph.SyncAsync();
+
+        Assert.Equal(2, changed.Extracted);
+        Assert.Null(graph.Manifest().Files["shop/tests/check_cart.py"].Settings);
+        Assert.DoesNotContain((await graph.ReadOnlyAsync())!.Extract("shop/tests/check_cart.py")!.Nodes, node => node.Test);
+    }
+
     /// <summary>A new implementation that claims files the fallback listed takes them, and reads them.</summary>
     [Fact]
     public async Task ANewClaimant_TakesItsFilesFromTheFallback()
@@ -407,7 +445,8 @@ public sealed class CodebaseGraphServiceTests
 
     /// <summary>
     /// Every state a file the core does not give an implementation is in: a Git LFS pointer, undecodable, claimed by two
-    /// that both say yes, a link git records as one, a submodule - each listed with why; and none for its size alone.
+    /// that both say yes, a link git records as one, a submodule, an extract that is none - one that gives settings of a kind
+    /// its implementation does not say it gives among them - each listed with why; and none for its size alone.
     /// </summary>
     [Fact]
     public async Task EveryStateTheCoreGivesAFile_IsListedWithWhy()
@@ -420,6 +459,7 @@ public sealed class CodebaseGraphServiceTests
         graph.Write("both.amb", "either\n");
         graph.Write("boom.toy", "boom\n");
         graph.Write("wrong.toy", "wrong\n");
+        graph.Write("gives.toy", "gives\n");
         graph.Write("linked", "target.toy");
         await graph.RunGitAsync("config", "core.symlinks", "false");
         await graph.CommitAsync();
@@ -447,11 +487,12 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal((CodeFileStates.Submodule, "a submodule, which the graph does not enter"), states["vendor/sub"]);
         Assert.Equal(CodeFileStates.Unreadable, states["wrong.toy"].State);
         Assert.StartsWith("its implementation 'toy' answered what is no extract: its node 'toy:Wrong': its lines 1-9 are not lines of the file's 1", states["wrong.toy"].Why, StringComparison.Ordinal);
-        Assert.Equal(["bad.toy", "boom.toy", "wrong.toy"], synced.Unreadable.Select(file => file.Path));
+        Assert.Equal((CodeFileStates.Unreadable, "its implementation 'toy' answered what is no extract: it gives settings of 'toy-naming', which 'toy' does not say it gives"), states["gives.toy"]);
+        Assert.Equal(["bad.toy", "boom.toy", "gives.toy", "wrong.toy"], synced.Unreadable.Select(file => file.Path));
 
         // Settled states are kept, unread, while their blob is; an unreadable file is looked at again.
         var again = await graph.SyncAsync();
-        Assert.Equal((0, 0, synced.Files - 3), (again.Extracted, again.Hashed, again.Reused));
+        Assert.Equal((0, 0, synced.Files - 4), (again.Extracted, again.Hashed, again.Reused));
     }
 
     /// <summary>

@@ -27,13 +27,13 @@ internal sealed class AffectedTree
     public CodebaseGraphQueries Queries { get; }
 
     /// <summary>The tree of <paramref name="files"/>.</summary>
-    public static AffectedTree Of(params (string Path, string Text)[] files) => new(files.ToDictionary(file => file.Path, file => Made(file.Path, file.Text), StringComparer.Ordinal), previous: null);
+    public static AffectedTree Of(params (string Path, string Text)[] files) => new(Settled(files.ToDictionary(file => file.Path, file => Made(file.Path, file.Text), StringComparer.Ordinal)), previous: null);
 
     /// <summary>The tree with each of <paramref name="files"/> added, or its text changed.</summary>
     public AffectedTree With(params (string Path, string Text)[] files)
         => new(
-            _files.Where(file => !files.Any(other => other.Path == file.Key)).Select(file => (file.Key, file.Value)).Concat(files.Select(file => (Key: file.Path, Value: Made(file.Path, file.Text))))
-                .ToDictionary(file => file.Key, file => file.Value, StringComparer.Ordinal),
+            Settled(_files.Where(file => !files.Any(other => other.Path == file.Key)).Select(file => (file.Key, file.Value)).Concat(files.Select(file => (Key: file.Path, Value: Made(file.Path, file.Text))))
+                .ToDictionary(file => file.Key, file => file.Value, StringComparer.Ordinal)),
             _linked);
 
     /// <summary>The tree with each of <paramref name="files"/> added, as its extract says it is, in no language's words: what the core reads of one, whatever makes it.</summary>
@@ -41,7 +41,7 @@ internal sealed class AffectedTree
         => new(_files.Concat(files.Select(file => KeyValuePair.Create(file.Path, Made(file.Path, file.Extract)))).ToDictionary(StringComparer.Ordinal), _linked);
 
     /// <summary>The tree with each of <paramref name="paths"/> taken out.</summary>
-    public AffectedTree Without(params string[] paths) => new(_files.Where(file => !paths.Contains(file.Key)).ToDictionary(StringComparer.Ordinal), _linked);
+    public AffectedTree Without(params string[] paths) => new(Settled(_files.Where(file => !paths.Contains(file.Key)).ToDictionary(StringComparer.Ordinal)), _linked);
 
     /// <summary>The tree with the file at <paramref name="path"/> held in <paramref name="state"/>, as a sync holds one it does not read, with <paramref name="why"/>.</summary>
     public AffectedTree Held(string path, string state, string? why = null)
@@ -98,11 +98,29 @@ internal sealed class AffectedTree
             extract);
     }
 
-    private static File Made(string path, string text, ICodeGraphExtractor? reader = null)
+    /// <summary>
+    /// <paramref name="files"/>, each read with the settings the configurations among them give it, as a sync links a tree
+    /// (<see cref="CodeGraphSettings"/>): each read with others read again with these.
+    /// </summary>
+    private static Dictionary<string, File> Settled(Dictionary<string, File> files)
+    {
+        var settings = CodeGraphSettings.Of(files.Select(file => (file.Key, file.Value.Extract)));
+
+        return files.ToDictionary(
+            file => file.Key,
+            file => file.Value.Text is { } text && file.Value.Entry.Language is { } language && CodeGraphExtractors.OfThisBuild.Find(language) is { } reader
+                && settings.For(file.Key, reader.Takes) is var given && CodeGraphSettings.Digest(given) != file.Value.Entry.Settings
+                    ? Made(file.Key, text, reader, given)
+                    : file.Value,
+            StringComparer.Ordinal);
+    }
+
+    private static File Made(string path, string text, ICodeGraphExtractor? reader = null, IReadOnlyList<ExtractSettings>? settings = null)
     {
         CodeText held = text;
         var extractor = reader ?? CodeGraphExtractors.OfThisBuild.Route(path, held).Extractor ?? throw new InvalidOperationException($"Nothing reads {path}.");
-        var input = new CodeFileInput(path, held);
+        var input = new CodeFileInput(path, held) { Settings = settings ?? [] };
+        var digest = CodeGraphSettings.Digest(input.Settings);
         var extract = extractor.Extract(input).WithDigests(held);
 
         Assert.Null(extract.Problem(extractor.Language, input.Lines.Count));
@@ -113,7 +131,7 @@ internal sealed class AffectedTree
             : CodeFileStates.Parsed;
 
         return new File(
-            new CodeGraphFileEntry(Blob, state, text.Length) { Language = extractor.Language, Lines = input.Lines.Count, Extract = CodeGraphIds.ExtractName(Blob, path, extractor.Language, extractor.Version) },
+            new CodeGraphFileEntry(Blob, state, text.Length) { Language = extractor.Language, Lines = input.Lines.Count, Extract = CodeGraphIds.ExtractName(Blob, path, extractor.Language, extractor.Version, digest), Settings = digest },
             new CodeGraphFile(path, extractor.Language, state == CodeFileStates.Generated ? null : extract),
             extract)
         {
