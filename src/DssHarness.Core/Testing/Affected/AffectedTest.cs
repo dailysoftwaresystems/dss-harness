@@ -49,7 +49,10 @@ public sealed record AffectedTest(string Id, string Qualified, string Path, int 
     /// <summary>The namespace or other scope the outermost of <see cref="Types"/> is declared in; <see langword="null"/> where it is the repository's own.</summary>
     public string? Scope { get; init; }
 
-    /// <summary>The files that declare the running type - or the test, where no type declares it.</summary>
+    /// <summary>
+    /// The files that run it: those that declare the running type; where no type declares it, those of the code that calls the
+    /// function it is made in for its caller, else the test's own.
+    /// </summary>
     public IReadOnlyList<string> Files { get; init; } = [];
 
     /// <summary>

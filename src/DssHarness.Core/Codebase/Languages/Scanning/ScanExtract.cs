@@ -150,10 +150,11 @@ internal sealed class ScanExtract
     /// says it by (<see cref="CodeGraphLimit.Signs"/>), so an answer says of the file that limit in full:
     /// <paramref name="reflects"/> where the code there finds or makes declarations while it runs
     /// (<see cref="ExtractDynamic.Reflects"/>), <paramref name="unread"/> where code there is no part of the extract
-    /// (<see cref="ExtractDynamic.Unread"/>).
+    /// (<see cref="ExtractDynamic.Unread"/>), <paramref name="projectWide"/> where what it loads or runs may be any file of
+    /// its file's projects (<see cref="ExtractDynamic.ProjectWide"/>).
     /// </summary>
-    public void Dynamic(int line, string why, string kind, bool reflects = false, bool unread = false)
-        => _dynamic.Add(new ExtractDynamic(line, why, kind) { Reflects = reflects, Unread = unread });
+    public void Dynamic(int line, string why, string kind, bool reflects = false, bool unread = false, bool projectWide = false)
+        => _dynamic.Add(new ExtractDynamic(line, why, kind) { Reflects = reflects, Unread = unread, ProjectWide = projectWide });
 
     /// <summary>The extract, every node given its id: those with a body first, in the order they were added, then those without.</summary>
     public FileExtract Build()

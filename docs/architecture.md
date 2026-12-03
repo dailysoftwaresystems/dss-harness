@@ -6900,7 +6900,21 @@ A test says what a runner lists it by (`ExtractNode.Listed`, `ExtractTest`), in 
 written for - each it may be where the file and its imports do not say, none where nothing says any
 (`CodeTestFrameworks`) - the names of the groups around it, outermost first, its own name, the title printed in its
 place, whether a runner makes several cases of it, whether only a test type runs it (`ByType`: a mixin's `test_*`
-method, a base's `[TestMethod]`) and its tags, a name code makes left out, or null among the groups; its groups, and its
+method, a base's `[TestMethod]`) and its tags, a name code makes left out, or null among the groups - as one is after
+those written around a test made in a function its caller calls (`TitledGroup.InCaller`): a JavaScript or a Pest test a
+helper makes, a Pest test a closure the file keeps makes, a Dart test outside `main`'s own code - a local function's or
+a closure's the code keeps in a variable or hands back - a test of a Python class
+a function makes, a use of a C++ macro of the project's own that writes a framework's test - another file's, given
+arguments and a body where a declaration stands, a test where the link finds the macro it calls is one, or a macro
+whose text calls one, any number of macros up (`ExtractNode.TestByMacro`, `CodeGraphLinker.TestsByMacro`), the macro then no test itself, and the code it is where the
+macro writes none - each run in groups its caller's code makes, which every strategy that
+names a test by its groups takes for any. Such a test runs in its caller's file, never the function's: the files it is
+listed by (`GraphAffectedTest.Files`) are those of the code that calls the function - through each function that calls
+that one in turn, to a test, a group or a file's top (`CodebaseAffectedIndex.CalledIn`) - which each strategy that holds
+a test by its file reads, Mocha's among them; one that nothing linked calls is no test listed but an `unlinked` doubt of
+its file's projects. And what such a function makes runs inside the group, the test or the file's top that calls it, so
+a change of that reaches it (`CodebaseAffectedIndex.MadeIn`), each function walked once, and only those from which such a
+function is reached; its groups, and its
 tags, are each held as the last of them after those before it, so once however many tests share them (`CodeTestNames`),
 in memory and in the record. With the types it is declared in, its scope and its lines that is all that says which unit
 of a runner's own listing holds it. A test a base type declares is each type's that runs it, whatever file declares
@@ -6930,7 +6944,9 @@ methods C# calls by a contract (a `foreach`'s `GetEnumerator`, `Deconstruct`, `G
 hashing, ordering and printing do (`Equals`, `GetHashCode`, `CompareTo`, `ToString`), and the `begin` and `end` a C++
 range-for calls. `Unmade`: no
 value is made of a type itself, an abstract or a static one, whether or not it is one of tests. `WithProject`: its
-project's tests are run with it - an assembly's fixture or attribute, a module initializer, a GoogleTest environment.
+project's tests are run with it - an assembly's fixture or attribute, a module initializer, a GoogleTest environment, a
+C++ program's own `main` that runs a framework's tests (`RUN_ALL_TESTS`, `InitGoogleTest`, Boost's `unit_test_main`, a
+`doctest::Context` or a `Catch::Session` it makes).
 `Top`: it stands for what its file's top does, run where the file is loaded - JavaScript's and Python's `(module)`,
 PHP's `(script)`, a sheet's `(sheet)`, C#'s `<Main>$`, which is a member of the `Program` the compiler makes of those
 statements unless the file declares that itself, so `WebApplicationFactory<Program>` reaches them. `Textual`: text that
@@ -6994,7 +7010,7 @@ and keeps what it read before the place it stops reading, marked. One stop is th
 but stops at an anchored scalar written as a flow mapping's value before another entry, `{ x: &x w, y: z }`, which is valid
 YAML; the `broken-yaml` limit names it where it is seen, and its root fix is upstream. An empty JSON or YAML
 file, or one of comments alone, is no stop. `xml` (`.xml`, `.config`, `.props`, `.targets`, `.resx`, `.xaml`, `.axaml`, `.manifest`, `.nuspec`, `.xsd`, `.xsl`,
-`.xslt`, `.rng`, `.wsdl`, `.wxs`, `.wxi`, but the MSBuild projects and solutions `msbuild` keeps) reads every element however deep, makes its root a section, an element with an id-like
+`.xslt`, `.rng`, `.wsdl`, `.wxs`, `.wxi`, and PHPUnit's `phpunit.xml.dist`, but the MSBuild projects and solutions `msbuild` keeps) reads every element however deep, makes its root a section, an element with an id-like
 attribute (`name`, `key`, `id`, `x:Name`) an element named by its path and that attribute - the path told only where a
 node is named by it, so elements that name nothing cost no more than their reading - and keys of a `.resx`'s
 `data name=`, of a `.props` or `.targets`'s `PropertyGroup` children and of a `.config`'s `appSettings` `<add key>` and
@@ -7264,7 +7280,20 @@ look for by names of their own, beside it and in each directory above it - every
 outer ones too, each name one import of every level (`ExtractImport.EveryLevel`), which the linker finds by one walk down
 the tree's directories, so what the extract says of it is the name alone however deep the project stands: lock files, runners' configurations, `Directory.Build.props` (`MsbuildItems`,
 `NpmTools`, `PackageTools`, `PyprojectFiles`) - never the project's own code or data, nor what only checks, formats or
-measures its code. The second are its items. MSBuild's are worked out as the build does (`MsbuildItems`), once every
+measures its code. A runner's configuration that is code, JSON or YAML - `jest.config`, `vitest.config`, `vite.config`,
+`playwright.config`, `.mocharc`, `cypress.config` - imports in turn what it has the runner load (a YAML alias read as
+the value its anchor names), the strings its
+`setupFiles`, `setupFilesAfterEnv`, `globalSetup`, `globalTeardown`, `require`, `file`, `supportFile`, `testEnvironment`,
+`environment`, `transform`, `moduleNameMapper`, `resolver`, `runner`, `testRunner`, `testSequencer` and `snapshotResolver`
+give, however deep in their lists and objects, read by the one
+rule package.json's sections are (`NpmTools.Loaded`), so a change of a set-up file is one of the project; a value of
+them the reader does not read is marked `ProjectWide`, a doubt of every change below the project's folder - and so, in
+JSON and YAML (`NpmTools.LoadsOf`, `DataNodes.Wide`), is a value that is an alias whose anchor the file does not hold, a
+merge of one anywhere in the file (`IDataValue.Unmerged`), and the rest of such a file past where it stops reading; and
+so is what a package's manifest or PHPUnit's configuration holds past where it stops reading, and what a
+pyproject.toml or a pytest.toml holds past a value that never closes, for what they have their tools load first may be
+among it. The second
+are its items. MSBuild's are worked out as the build does (`MsbuildItems`), once every
 property is read: `Include`, `Exclude`, `Update` and `Remove` in their order, where each file is copied (`Link`,
 `LinkBase`, `TargetPath` - an SDK's `LinkBase` and `RecursiveDir`, of the seven types it links, so a project that takes
 in none, an item of another type, or an SDK told not to link sees one from outside it by its name alone), the name it is embedded by (`LogicalName`, or the default one), and the one kind of file the
@@ -7340,15 +7369,33 @@ package by its name and refers to each package its `require` and `require-dev` n
 platform's: `php`, `ext-*`, `lib-*`, `composer-plugin-api` - none; it declares no address root, since a class is found by
 its namespace.
 
-`pyproject` reads a Python project's `pyproject.toml` and `setup.cfg` - TOML and the INI form a setup.cfg is written in, a line
-at a time, a value over several lines read whole and its arrays and tables nested on a stack of the reading's own - into a
-project node named by the project's name, and declares the roots of the layout its words name (`FileExtract.LayoutRoots`),
+`pyproject` reads a Python project's `pyproject.toml` and `setup.cfg`, and pytest's own configuration - `pytest.ini`,
+`.pytest.ini`, `tox.ini`, `pytest.toml`, `.pytest.toml`, which is no project and makes no node - TOML and the INI form a
+setup.cfg, a pytest.ini and a tox.ini are written in, a line at a time, a value over several lines read whole and its arrays and tables nested on a stack of the reading's own - into a
+project node named by the project's name - a project's file's - and declares the roots of the layout its words name (`FileExtract.LayoutRoots`),
 each a directory beside the file under which a bare Python import is looked for: setuptools' `package-dir` root and
 `packages.find`'s `where`, Poetry's `packages`' `from`, the directory of each of Hatch's wheel `packages`, PDM's `package-dir`
 and pytest's `pythonpath` - each read as its tool reads it, a string of pytest's paths split into its words as pytest splits it
-(`shlex`) and a setup.cfg's `where` the first entry of its list, the one directory setuptools looks in. A string's value is TOML's: a basic one's escapes decoded, a multi-line one's line break right
+(`shlex`) and a setup.cfg's `where` the first entry of its list, the one directory setuptools looks in. What pytest loads
+before any test is imported, so a change of it is one of the project: each plugin `addopts` names with `-p` - but one
+`-p no:` turns off - and pytest-django's settings module (`DJANGO_SETTINGS_MODULE`, `--ds`), each a dotted name found as
+Python finds a module, its file or its package's `__init__.py`, from the file's directory and then under each root of the
+layout. pytest's options are read by one owner (`PyprojectExtractor.PytestTables`) wherever pytest reads them - a
+pyproject.toml's `[tool.pytest.ini_options]` and native `[tool.pytest]`, a pytest.toml's `[pytest]`, a setup.cfg's
+`[tool:pytest]`, a pytest.ini's and a tox.ini's `[pytest]` or `[tool:pytest]` - with no interpolation, as pytest reads them;
+a change of what one of pytest's own files loads reaches the project that looks for that file, and every test below the
+file's directory, the root pytest runs them from (`FileExtract.TestsBelow`, which the walk of what changes affect follows
+from the file's text to the tests below its folder) - whatever project holds them, or none - but a `testpaths` entry
+outside that directory, by `..` or written from a disk's root, whose tests the file's place does not tell: its line is
+marked dynamic, a doubt of every change below the file's projects - of every test where it is in none, which never leaves a
+test out. A configuration of pytest's - one of pytest's own files, or a project's file that heads pytest's table or section,
+even one that sets nothing in it, or sets anything there, a string or not, as pytest 9.2.0's `config/findpaths.py` takes one,
+but a `pyproject.toml`'s bare `[tool.pytest]` - gives the Python files below it what pytest collects tests by
+(`FileExtract.Gives`: kind `pytest`, its `python_files`, `python_classes` and `python_functions`, each word as pytest reads
+it, an empty list none), ranked as pytest takes the first of one directory - `pytest.toml`, `.pytest.toml`, `pytest.ini`,
+`.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`. A string's value is TOML's: a basic one's escapes decoded, a multi-line one's line break right
 after its opener none of it, one or two quotes before its closer its own and a backslash that ends a line's text taking the
-blanks and line breaks after it. A setup.cfg's options are configparser's: a line indented deeper than the last line that
+blanks and line breaks after it. An INI file's options are configparser's: a line indented deeper than the last line that
 continued none continues its option, a comment or a blank line ends none, and a section's name is the text from its `[` to
 its last `]`. A value no string writes, or one a setup.cfg's interpolation computes, names none; a value whose bracket or
 string never closes is read to the file's end - a one-line string to its line's - the line it begins on marked dynamic. The
@@ -7367,7 +7414,11 @@ costs its lines once. `async for`, `async with` and `match` head compound statem
 path - `pkg/sub/mod.py` is `pkg.sub.mod`, an
 `__init__.py` its directory's package - one open scope that every name it declares is reachable from and that its own
 top-level code is looked up in, the code of a member of its own over the file's lines, `(module)`, where that names
-anything. Each file imports the `__init__.py` of its package, and each a runner collects, with each `conftest.py`, every
+anything. A `test*` name a pytest file's top or a class binds to a value (`test_x = make()`) is a test listed as a
+function or a method of its name is, its code the value's, so a change of `make` reaches it; one bound to a value that
+says nothing of what it runs (`cases[0]`) is marked `ProjectWide`, as is one whose value's code another name holds (`a`
+of `test_a = test_b = make()` and of `test_a, test_b = make()`). Each file imports the `__init__.py` of its package,
+and each a runner collects, with each `conftest.py`, every
 `conftest.py` above it - on its first line, by a prefix no code writes - since Python and pytest run those first. A class is a type and a scope; a function's body is a closed scope under the function's
 qualified name, whose parent is the function or the module around it and never a class, as Python looks a body's names up -
 what it declares is held by the function as its `Parent` and named under it. What a function's or a class's head runs where it
@@ -7472,11 +7523,25 @@ the fixture of that name, which the test still requires: every name where it is 
 class's own marks pytest applies to every class built on it too, so the class says the names they give in place of a fixture
 (`ExtractNode.Parametrizes`), and the linker finds no fixture of such a name for a test of a class built on it, any number of
 levels up along the bases it found, each type once: the reference is none, counted nowhere and signed nothing.
-A test is what a runner collects: a pytest file - `test_*.py` or `*_test.py`, pytest's default `python_files` - holds tests in
-its `test*` functions and its `Test*` classes, and no other file's names make one, so a `testing.py` or a `testclient.py`
-holds none of them; a `TestCase` subclass - built on a class an import reaches by a name ending in `TestCase`, or on a class
+A test is what a runner collects: a pytest file - one its `python_files` names, `test_*.py` or `*_test.py` where pytest's
+configuration sets none - holds tests in the functions its `python_functions` names and the classes its `python_classes` names,
+`test*` and `Test*` by default, each a prefix or a pattern, and no other file's names make one, so by default a `testing.py`
+or a `testclient.py` holds none of them; an empty list is no pattern, which collects nothing by it. A pattern is matched as
+pytest 9.2.0 matches it (`path_matches_patterns`, `fnmatch_ex`, `_matches_prefix_or_glob_option`): by `fnmatch.fnmatch`, which
+keeps letters' case on Linux and macOS and ignores it on Windows, so - one tree tested on either - matched either way
+(`PytestNaming.Fnmatch`); a prefix by `startswith`, case as written everywhere. pytest takes the first configuration of its own
+it finds from where a run starts, and reads all of it, and nothing says where a run starts: the file is read with every
+configuration of pytest's above it a run may take, each whole (`CodeFileInput.Settings`, `FileSettings`, `ExtractSettings`,
+`CodeGraphSettings`) - a setting one does not set its default - and with pytest's defaults where none stands at the tree's
+root, so a run started there finds none. A module is a test module where one of those runs collects it, and its classes and
+functions tests where one of the runs that collect it names them: never a test one run collects left out, and none listed
+that no run collects but where two runs collect one module. What a directory's files are read with is made once, of its
+parent's and its own configuration's. A `python_files` pattern holds a `/` to be matched to the file's
+path, else its name, and one written from a disk's root or holding a backslash, as a value whose quote never closes, the
+reader cannot apply - its line of the configuration a `ProjectWide` doubt; a `TestCase` subclass - built on a class an import reaches by a name ending in `TestCase`, or on a class
 of the file that is one - is a test class wherever it is declared, as unittest runs it by its type, and a type tests are built
-on (`ExtractNode.TestBase`); and a test class's `test*` methods are tests. A class of a file a runner collects by its name -
+on (`ExtractNode.TestBase`); and a test class's methods so named are tests - a pytest class's by `python_functions`, a
+`TestCase`'s by unittest's `test*` whatever pytest's naming says. A class of a file a runner collects by its name -
 pytest's, and unittest's and Django's `test*.py`, `tests.py` among them - built on a base another file declares, or on one a
 `*` import may bind, says it may be a test class by that base (`ExtractNode.TestByType`), as does each `test*` method it
 holds, and the link makes them tests where a type tests are built on is among its bases, any number of levels up; a base the
@@ -7828,12 +7893,23 @@ manifest with its digest; `symbols.jsonl`, the link result naming the manifest's
 again where either does not match - as lines, its head counting what follows and then each node, edge, count and node's
 signs of what the graph does not see on one of its own - a node's id written against the id of the node that contains it
 where that is shorter, an edge, a count and signs naming each node by its place - since it grows with the repository and a list read or written whole is held whole while it is
-(`JsonLineWriter`, `JsonLineReader`); `extracts/<ab>/<blob>-<path>.<language>-<version>.json`, written once, before the manifest that names them - each node's names written against its parent's and each node a field names by its place (`StoredName`, `FileExtractJson`), so a file nested any depth is kept in bytes that grow with its depth and reads back to the very ids it was given; and each text and each list of texts once, a text or a list met again - the list by being the very one, as Dart's `show` and `hide` shared by every configuration of one import are - written as its place among those written before it (`StoredTexts`), so a type name every reference names and a long address cost their length once however often they stand, and read back to one instance again: schema 2, whose records a build of schema 1 refuses by the manifest's schema before opening any;
+(`JsonLineWriter`, `JsonLineReader`); `extracts/<ab>/<blob>-<path>.<language>-<version>.json` - the path's part hashed with the digest of the settings the file
+was read with, where it was read with any (`CodeGraphIds.ExtractName`, `CodeGraphFileEntry.Settings`) - written once, before the manifest that names them - each node's names written against its parent's and each node a field names by its place (`StoredName`, `FileExtractJson`), so a file nested any depth is kept in bytes that grow with its depth and reads back to the very ids it was given; and each text and each list of texts once, a text or a list met again - the list by being the very one, as Dart's `show` and `hide` shared by every configuration of one import are - written as its place among those written before it (`StoredTexts`), so a type name every reference names and a long address cost their length once however often they stand, and read back to one instance again: schema 2, whose records a build of schema 1 refuses by the manifest's schema before opening any;
 `views/<agent>.json`, an agent's view (`CodeGraphView`); and `sync.jsonl`, one line for each sync - what it listed,
 hashed, read, reused and removed, the references it found, how many files it could not read (`Unreadable`) and, for one
 that failed or a view a moved base could not be held against, why (`Failed`); the store's appends
 to it take turns within the process. An extract is named by its path too: an implementation's answer may read the path - its generated
-names, its test directories, a file's own names - so a renamed file is read again. The last sync to end with none under
+names, its test directories, a file's own names - so a renamed file is read again. And by the settings it was read with:
+a file of an implementation that takes settings (`ICodeGraphExtractor.Takes`) is read with those every configuration above
+it a run may take gives (`ICodeGraphExtractor.Gives`, `FileExtract.Gives`, `CodeGraphSettings`, `FileSettings`) - pytest's
+naming, for Python - as this process last linked the tree; once every extract is at hand, as the tree is linked, the settings are known as they stand, and
+each file read with others - one kept whose configuration changed, in any sync and whether or not it was asked of - is read
+again with them, its blob as it was. One pass is whole, for an implementation that gives settings takes none - the
+registry refuses one that does both, and a kind that is no name of lower-case letters, digits and dashes
+(`ExtractSettings.IsKind`) - and a sync refuses an extract giving a kind its implementation does not say it gives, which a
+graph read from its records would not look at. A side of a change, compared with another or with the tree, is read with the settings
+the tree's files were read with - as this process last linked it, else as its records say - so the views made of it are the
+tree's own. The last sync to end with none under
 way removes each extract neither the manifest nor a view names, where one may have been left: at a process's first
 sync, after a record was written that no longer names an extract the one it replaced named - or in place of one the
 sync did not hold, a view's first, a seeded base, a rebuild - after a sync that did not end, and after a view was
@@ -8279,8 +8355,15 @@ names none either; a part of a changed file or declaration that was not read (`u
 generated code that names or reads what is reached (`generated`); and a declaration reached that something the graph
 does not link may make or call (`unlinked`): a type that may be made (not `Unmade`), runs no tests and is no program's
 own, where nothing linked makes or names it and it is handed on, or code of its language finds declarations as it runs;
-and a type or a function in none marked `Found` where nothing but tests does. A type marked so that the product names
-too is no doubt, or almost every change would be one. One kind is never the graph's own: what changed that could not be
+and a type or a function in none marked `Found` where nothing but tests does; a change of a file below the folder of a
+project whose code loads or runs, by a value its implementation does not read, what may be any file of the project (a
+mark with `ProjectWide`: a runner's set-up a variable names, a test bound to a value no name says), the folder of the
+file's projects - the tree's root where it is built with none, so a change anywhere is in doubt for every test, which never
+leaves a test out where the projects cannot say which tests are the file's - found by the changed file's folders, one step a folder,
+among the files the view lists with such a mark as it is indexed (`CodebaseGraphQueries.WideFiles`); a test made in a
+function nothing linked calls, whose file it runs in is not known; and a use of a macro where a declaration stands that
+the link finds writes no test (`TestByMacro`), for what it declares is not read. A type marked so that the product names too is no doubt, or almost every change would be
+one. One kind is never the graph's own: what changed that could not be
 told, which no view can see (`untold`), is given with the changes (`CodebaseAffected.Of`'s fourth argument), met by the
 changes in its file - by every one where it names no file - and walked as each doubt is: it adds the tests of the
 projects the caller says it is of, and leaves every test in doubt where it says none, or none whose tests the graph
@@ -8293,9 +8376,10 @@ Each place is gone through once, and what the walk asks of a view besides its ed
 once a view, in one pass: the types a test is run by and the tests a type runs through groups of types that lead to one
 another, a chain with none of those asked for passed over once for all that ask. What the generated files a view keeps
 out of its links read is read against the join its link made, where the view keeps it (`CodebaseGraphQueries.Join`), so
-the tree is joined once, and from the kept-out files the view lists once as it is indexed
-(`CodebaseGraphQueries.KeptOutFiles`), so the first asking costs those files alone, however many the view holds; a view
-read back from the store, which keeps no join, joins the tree once for them. Which changes reach a test is asked of
+the tree is joined once, and from the kept-out files the view lists as it is indexed, each as its node is met, with no
+pass over its files of their own (`CodebaseGraphQueries.KeptOutFiles`); of the join's sets, those they read alone are
+indexed, so the first asking costs those files and what they read, however many files the view holds and however many
+globs the rest of its code reads; a view read back from the store, which keeps no join, joins the tree once for them. Which changes reach a test is asked of
 all at once, when first asked, in one pass over the strongly connected sets of the places reached, each set keeping the
 reaches that reached it and taking its own once - the orders of its sources, one object for one content, let go once no
 set still to be asked holds it and no place lists it - and one list for every test the same changes reach. Rejected: a doubt wherever a file has a

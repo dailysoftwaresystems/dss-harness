@@ -569,12 +569,13 @@ public sealed class DartAffectedTests
 
     /// <summary>
     /// A test a function declares, or a function inside <c>main</c>, is run where that is called, in groups the text does
-    /// not write around it: it is listed by no name and in no group, with its tags. One of another function than
-    /// <c>main</c>, and a group of its own, refers to it, and is reached from it - and is run with it, so what reaches the
-    /// test leads on to that function and to whatever calls it.
+    /// not write around it: it is listed by its name and the groups written around it there, then one code makes - the
+    /// caller's - with its tags, and a test written in a group of such a function by that group's. One of another function
+    /// than <c>main</c>, and a group of its own, refers to it, and is reached from it - and is run with it, so what reaches
+    /// the test leads on to that function and to whatever calls it.
     /// </summary>
     [Fact]
-    public void ATestAnotherFunctionDeclares_IsListedByNoName_AndRefersToIt()
+    public void ATestAnotherFunctionDeclares_IsListedInTheGroupsItsCallerMakes_AndRefersToIt()
     {
         const string Text = """
             import 'package:test/test.dart';
@@ -603,8 +604,8 @@ public sealed class DartAffectedTests
 
         Assert.Equal(
             [
-                Row("checksCart.'adds'", null, tags: "cart"), Row("checksCart.'Cart'.'empties'", null), Row("main", null, cases: true), Row("main.'innermost'", null),
-                Row("main.'inner'", null), Row("main.'arrow'", null), Row("main.'outer'", "outer"),
+                Row("checksCart.'adds'", "adds", "?", tags: "cart"), Row("checksCart.'Cart'.'empties'", "empties", "? > Cart"), Row("main", null, cases: true),
+                Row("main.'innermost'", "innermost", "?"), Row("main.'inner'", "inner", "?"), Row("main.'arrow'", "arrow", "?"), Row("main.'outer'", "outer"),
             ],
             RunnerTestRow.Of(extract));
         Assert.Equal(
@@ -619,8 +620,40 @@ public sealed class DartAffectedTests
             ["dart:lib/testing.dart.checksCart.'adds'", "dart:lib/testing.dart.checksCart.'Cart'", "dart:lib/testing.dart.checksCart.'Cart'.'empties'"],
             extract.Nodes.Where(node => node.WithHolder).Select(node => node.Id.Whole()));
 
-        static RunnerTestRow Row(string id, string? name, bool cases = false, string? tags = null)
-            => new($"dart:lib/testing.dart.{id}", CodeTestFrameworks.Dart, name, Cases: cases, Tags: tags);
+        static RunnerTestRow Row(string id, string? name, string? groups = null, bool cases = false, string? tags = null)
+            => new($"dart:lib/testing.dart.{id}", CodeTestFrameworks.Dart, name, groups, Cases: cases, Tags: tags);
+    }
+
+    /// <summary>
+    /// A test a closure kept in a variable makes - its body a block or an arrow - runs where the closure is called, as one a
+    /// local function makes: listed in groups its caller makes, never as though <c>main</c>'s own code made it; one a closure
+    /// handed to a group makes is that group's.
+    /// </summary>
+    [Fact]
+    public void ATestAKeptClosureMakes_IsListedInTheGroupsItsCallerMakes()
+    {
+        var rows = RunnerTestRow.Of(Read("lib/testing.dart", """
+            import 'package:test/test.dart';
+
+            void main() {
+              final check = () {
+                test('kept', () {});
+              };
+              var later = () => test('arrow', () {});
+              group('G', () {
+                check();
+                later();
+                test('in group', () {});
+              });
+            }
+            """));
+
+        Assert.Contains(Row("main.'kept'", "kept", "?"), rows);
+        Assert.Contains(Row("main.'arrow'", "arrow", "?"), rows);
+        Assert.Contains(Row("main.'G'.'in group'", "in group", "G"), rows);
+
+        static RunnerTestRow Row(string id, string? name, string? groups = null)
+            => new($"dart:lib/testing.dart.{id}", CodeTestFrameworks.Dart, name, groups);
     }
 
     /// <summary>
@@ -1008,7 +1041,7 @@ public sealed class DartAffectedTests
     {
         var help = new DartExtractor().Help;
 
-        Assert.Equal(4, new DartExtractor().Version);
+        Assert.Equal(5, new DartExtractor().Version);
         Assert.Contains("each path the code makes of them", help.Reads, StringComparison.Ordinal);
         Assert.Contains("what a runner lists each test by", help.Reads, StringComparison.Ordinal);
         Assert.Equal(

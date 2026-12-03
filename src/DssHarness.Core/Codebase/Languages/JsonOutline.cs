@@ -18,7 +18,7 @@ internal static class JsonOutline
     public const string NotAnObject = "no-object";
 
     /// <summary>What a file that is no object gives, as an extractor's help says it, under its short name, with the sign of its mark.</summary>
-    public static CodeGraphLimit Unread { get; } = new("non-object-files", "a file that is no JSON object - one that does not parse or holds another value: nothing in it is read, the line it stops at marked dynamic") { Signs = [NotAnObject] };
+    public static CodeGraphLimit Unread { get; } = new("non-object-files", "a file that is no JSON object - one that does not parse or holds another value: nothing in it is read, the line it stops at marked dynamic - of a package's manifest a doubt of every change below its project, for what its tools load first is not read") { Signs = [NotAnObject] };
 
     /// <summary>Why a file that stops parsing is no object.</summary>
     private const string NoJson = "the file stops reading as JSON here";

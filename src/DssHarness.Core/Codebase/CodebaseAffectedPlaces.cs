@@ -385,6 +385,15 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             }
         }
 
+        // What a function it calls makes for its caller - a test, a group - runs in it: in a group, a test, a file's top.
+        if (node.Test || node.Top)
+        {
+            foreach (var made in _index.MadeIn(id).Select(At).OfType<string>())
+            {
+                yield return Step(made, Held);
+            }
+        }
+
         if (type is not null)
         {
             foreach (var step in OfMember(id, node, type))
@@ -506,8 +515,9 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>
     /// What a file, or a set of files, leads to where its text changed: what reads it, and the sets it is in; what
     /// generated code the graph does not link reads it by; each project that takes it in, and no further; what imports it -
-    /// but for code that imports code, which is reached by what that declares, and by what loading it does - and the
-    /// project it declares.
+    /// but for code that imports code, which is reached by what that declares, and by what loading it does - the project
+    /// it declares; and, of a file every test below its directory runs with (<see cref="FileExtract.TestsBelow"/>), those
+    /// tests, whatever project holds them, or none.
     /// </summary>
     private IEnumerable<GraphStep> OfContent(string id)
     {
@@ -518,7 +528,8 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             .Concat((path is null ? [] : _index.ReadInGenerated(path)).Select(read => Step(Key(Reading, read), Holds)))
             .Concat(Follow(id, Taking, to => queries.IsSet(to.To) ? Key(Content, to.To) : Key(Taken, to.To)))
             .Concat(Follow(id, Importing, to => Importer(to.To)))
-            .Concat((path is null ? [] : queries.InFile(path)).Where(held => queries.KindOfNode(held) == CodeNodeKinds.Project).Select(held => Step(Key(Project, held), Held)));
+            .Concat((path is null ? [] : queries.InFile(path)).Where(held => queries.KindOfNode(held) == CodeNodeKinds.Project).Select(held => Step(Key(Project, held), Held)))
+            .Concat(path is not null && queries.ExtractOf(path) is { TestsBelow: true } ? [Step(Key(Under, CodeGraphIds.DirectoryOf(path)), Holds)] : []);
 
         string? Importer(string to)
             => CodeGraphIds.PathOf(to) is not { } importer || !_index.IsCode(importer) ? Key(Content, to)

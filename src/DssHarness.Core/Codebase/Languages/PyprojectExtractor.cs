@@ -13,12 +13,18 @@ namespace DssHarness.Core.Codebase.Languages;
 /// paths split into its words and a setup.cfg's <c>where</c> its first entry. What the project is built and tested with are its
 /// imports (<see cref="ProjectFiles"/>) - what the tools look for, and what the file says its build reads - and what it says it is
 /// packed with besides its packages is what it takes in (<see cref="PyprojectFiles"/>). A value written as anything but a string -
-/// or, in a setup.cfg, one an interpolation computes - names nothing.
+/// or, in a setup.cfg, one an interpolation computes - names nothing. pytest's own configuration - <c>pytest.ini</c>,
+/// <c>.pytest.ini</c>, <c>tox.ini</c>, <c>pytest.toml</c>, <c>.pytest.toml</c> - is no project and makes no node: its options are
+/// read as a project file's are, by the one owner of them (<see cref="PytestTables"/>), its <c>pythonpath</c> its roots and the
+/// modules its options load its imports (<see cref="PytestLoads"/>); and every test below its directory, the root pytest runs
+/// them from, runs with it (<see cref="FileExtract.TestsBelow"/>), whatever project holds them, or none - but a <c>testpaths</c>
+/// entry outside that directory, which is marked (<see cref="PytestOutside"/>).
 /// </summary>
 /// <remarks>
-/// TOML, and the INI form a setup.cfg is written in, are read a line at a time: a value over several lines - an array, an inline
-/// table, a multi-line string, a continued option - is read whole, arrays and tables nested however deep held on a stack of the
-/// reading's own; a string's value is TOML's, a multi-line one's among them, and a setup.cfg's options are configparser's. A value
+/// TOML, and the INI form a setup.cfg, a pytest.ini and a tox.ini are written in, are read a line at a time: a value over several
+/// lines - an array, an inline table, a multi-line string, a continued option - is read whole, arrays and tables nested however deep
+/// held on a stack of the reading's own; a string's value is TOML's, a multi-line one's among them, and an INI file's options are
+/// configparser's. A value
 /// whose bracket or string never closes is read to the file's end - a one-line string to its line's - and the line it begins on is
 /// marked dynamic. The file is outlined: no key of it is a node and no value a literal, so the sites operation searches it by its
 /// text.
@@ -34,9 +40,6 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
         ["tool", "pdm", "build", "package-dir"],
     ];
 
-    /// <summary>The key of pytest's <c>pythonpath</c> in a pyproject.toml: an array's each string a root, and one string each word it writes (<see cref="TomlRoot"/>).</summary>
-    private static readonly string[] PytestPaths = ["tool", "pytest", "ini_options", "pythonpath"];
-
     /// <summary>The keys of a pyproject.toml whose strings are packages, each in the directory that is a root: Hatch's wheel's.</summary>
     private static readonly string[][] TomlPackages = [["tool", "hatch", "build", "targets", "wheel", "packages"]];
 
@@ -46,27 +49,47 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     /// <summary>The kind of the marks the reading makes, the sign of the limit of its help that says them (<see cref="CodeGraphLimit.Signs"/>): a value that never closes.</summary>
     internal const string Unclosed = "unclosed";
 
+    /// <summary>The kind of the marks the reading makes, the sign of the limit of its help that says them: tests pytest collects outside the configuration's directory.</summary>
+    internal const string Outside = "tests-outside";
+
+    /// <summary>The kind of the marks the reading makes, the sign of the limit of its help that says them: a naming of pytest's the reader cannot read or apply.</summary>
+    internal const string UnreadNaming = "unread-naming";
+
+    /// <summary>
+    /// The files pytest takes its configuration from, in the order it takes the first of one directory (<see cref="ExtractSettings.Rank"/>):
+    /// each of them where it is pytest's - a pytest.toml and a pytest.ini even where it sets nothing. A file of another name a
+    /// workflow's claims give the reader, which pytest takes only where it is handed it, ranks after them all.
+    /// </summary>
+    private static readonly string[] PytestRanks = ["pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"];
+
     /// <inheritdoc/>
     public string Language => "pyproject";
 
     /// <inheritdoc/>
-    public int Version => 2;
+    public int Version => 3;
 
     /// <inheritdoc/>
-    public CodeGraphClaims Claims { get; } = new([new("pyproject.toml"), new("setup.cfg")], []);
+    public CodeGraphClaims Claims { get; } = new(
+        [new("pyproject.toml"), new("setup.cfg"), new("pytest.ini"), new(".pytest.ini"), new("tox.ini"), new("pytest.toml"), new(".pytest.toml")],
+        []);
 
     /// <inheritdoc/>
     public bool Outlines => true;
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Gives { get; } = [PytestNaming.Kind];
+
+    /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "Python projects (pyproject.toml and setup.cfg): a project node for each, named by its name, and the roots of the layout it names - setuptools' package-dir root and packages.find's where, a setup.cfg's first entry of it, Poetry's packages' from, the directory of each of Hatch's wheel packages, PDM's package-dir and pytest's pythonpath, a string of it split into its words as pytest splits it - each a directory beside the file under which Python's bare imports are looked for. What a project is built and tested with it imports: beside it setup.py, MANIFEST.in, requirements.txt, pylock.toml, noxfile.py, toxfile.py, the lock files and settings of Poetry, PDM, Hatch, Pixi and conda, and hatch_build.py and pdm_build.py; in its directory and each above it pytest's and tox's configuration, the lock files and settings of uv and pipenv, and .python-version; and what it names itself: the files setuptools takes its dynamic version and dependencies from (a setup.cfg's file:), and the build scripts of Poetry, Hatch and PDM. What it says it is packed with besides its packages it takes in: setuptools' package-data, below any directory of the package's name, and data-files, Poetry's include, Hatch's include, artifacts, only-include and force-include - the last where it puts each file - Flit's external-data and its sdist's include, and PDM's includes, source-includes and wheel-data",
+        "Python projects (pyproject.toml and setup.cfg), and pytest's own configuration (pytest.ini, .pytest.ini, tox.ini, pytest.toml, .pytest.toml), which is no project and which every test below its directory runs with, whatever project holds them, or none - a change of it, or of what it loads, is a change of those tests: a project node for each project's file, named by its name, and the roots of the layout a file names - setuptools' package-dir root and packages.find's where, a setup.cfg's first entry of it, Poetry's packages' from, the directory of each of Hatch's wheel packages, PDM's package-dir and pytest's pythonpath - in a pyproject.toml's [tool.pytest.ini_options] or [tool.pytest], a pytest.toml's [pytest], a setup.cfg's [tool:pytest], a pytest.ini's or a tox.ini's [pytest] or [tool:pytest] - a string of it split into its words as pytest splits it - each a directory beside the file under which Python's bare imports are looked for. What a project is built and tested with it imports: beside it setup.py, MANIFEST.in, requirements.txt, pylock.toml, noxfile.py, toxfile.py, the lock files and settings of Poetry, PDM, Hatch, Pixi and conda, and hatch_build.py and pdm_build.py; in its directory and each above it pytest's and tox's configuration, the lock files and settings of uv and pipenv, and .python-version; and what it names itself: the files setuptools takes its dynamic version and dependencies from (a setup.cfg's file:), the build scripts of Poetry, Hatch and PDM, and, wherever pytest's options are, the modules pytest loads before any test - a plugin its addopts names with -p, but one -p no: turns off, and pytest-django's settings module (DJANGO_SETTINGS_MODULE, --ds) - each found as Python finds a module, its file or its package's __init__.py, from the file's directory and then under each root of the layout. What pytest collects tests by - python_files, python_classes, python_functions, read as pytest reads them, an empty list no pattern - a configuration of pytest's gives every Python file below its directory: pytest takes the first configuration of its own it finds from where a run starts - of a directory, the first of pytest.toml, .pytest.toml, pytest.ini, .pytest.ini, a pyproject.toml, a tox.ini and a setup.cfg that is pytest's, one that heads pytest's table or section pytest's even where it sets nothing in it - and nothing says where a run starts, so a file is read with every such configuration above it, each whole, and with pytest's defaults where none stands at the tree's root. What it says it is packed with besides its packages it takes in: setuptools' package-data, below any directory of the package's name, and data-files, Poetry's include, Hatch's include, artifacts, only-include and force-include - the last where it puts each file - Flit's external-data and its sdist's include, and PDM's includes, source-includes and wheel-data",
         [
             ("other-keys", "dependencies, optional dependencies, the build backend, scripts and entry points, and every tool's configuration but the roots, the build's files and what the project is packed with: not read - no key of the file is a node and no value a literal, so the sites operation searches the file by its text"),
             ("computed-roots", "a root a value computes - a setup.cfg's interpolation, a setup.py's code - and a directory package-dir maps one package to, which is no root and not where its package-data is looked for"),
             ("packed-files", "what include-package-data and MANIFEST.in, or a setup.py's code, pack, and what any tool's exclude leaves out"),
-            ("other-configurations", "a requirements file of another name than requirements.txt, unless the project's dynamic dependencies name it, and those one takes in with -r; a build backend of the project's own (backend-path); what pytest's options name, such as a plugin, another configuration or a Django settings module; a configuration under any other name no tool looks for; and what only checks, formats or measures code, such as Ruff's, mypy's and coverage.py's configurations"),
-            new CodeGraphLimit("unclosed-values", "a value whose bracket or string never closes: the rest of the file is read as that value - a one-line string's, the rest of its line - and the line it begins on is marked dynamic") { Signs = [Unclosed] },
+            ("other-configurations", "a requirements file of another name than requirements.txt, unless the project's dynamic dependencies name it, and those one takes in with -r; a build backend of the project's own (backend-path); what pytest's options name but those modules and its pythonpath, such as another configuration; a configuration under any other name no tool looks for; and what only checks, formats or measures code, such as Ruff's, mypy's and coverage.py's configurations"),
+            new CodeGraphLimit("unread-naming", "a python_files, python_classes or python_functions value the reader cannot read - a quote that never closes, which pytest refuses - and a python_files pattern it cannot match to a path of the tree - one written from a disk's root, or one holding a backslash, a separator on Windows alone: which files and names pytest collects tests by is not told, so the line is marked dynamic, a doubt of every change below the file's projects - of every test where it is in none, which never leaves a test out") { Signs = [UnreadNaming] },
+            new CodeGraphLimit("tests-outside", "a testpaths entry that leaves the configuration's directory - by .., or written from the root of the disk: pytest collects tests there that run with what the configuration loads, which the file's place does not tell, so the line is marked dynamic, a doubt of every change below the file's projects - of every test where it is in none, which never leaves a test out") { Signs = [Outside] },
+            new CodeGraphLimit("unclosed-values", "a value whose bracket or string never closes: the rest of the file is read as that value - a one-line string's, the rest of its line - and the line it begins on is marked dynamic, where it is the rest of the file a doubt of every change below the file's projects - of every test where it is in none, which never leaves a test out - for pytest's options there, which may load any file of them, are not read") { Signs = [Unclosed] },
         ]);
 
     /// <inheritdoc/>
@@ -75,30 +98,69 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
         ArgumentNullException.ThrowIfNull(input);
 
         var lines = input.Lines;
-        var cfg = CodeGraphIds.FileName(input.Path) == "setup.cfg";
+        var fileName = CodeGraphIds.FileName(input.Path);
+        var claimed = fileName.ToLowerInvariant();
+
+        // A project's file, or one of pytest's own configuration, which is no project: pytest's options are read in either.
+        var project = claimed is "pyproject.toml" or "setup.cfg";
+        var ini = claimed is "setup.cfg" or "pytest.ini" or ".pytest.ini" or "tox.ini";
+        var tables = PytestTables(claimed);
         var dynamic = new List<ExtractDynamic>();
-        var entries = cfg ? Ini(lines) : Toml(lines, dynamic);
+        var keysWritten = new List<IReadOnlyList<string>>();
+        var entries = ini ? Ini(lines, keysWritten) : Toml(lines, dynamic, keysWritten);
         var roots = new List<string>();
         var files = new ProjectFiles(input.Path, lines.Count);
+        var options = new List<(string Word, int Line)>();
+
+        // pytest takes a pytest.ini or a pytest.toml as its configuration even where it sets nothing, a tox.ini, a pyproject.toml
+        // and a setup.cfg where it heads pytest's table or sets anything in it (PytestHolds); a project's file is its project's,
+        // whose tests are those below it.
+        var pytest = !project && claimed is not "tox.ini";
+        var naming = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        var stated = new HashSet<string>(StringComparer.Ordinal);
         (string Value, int Line)? name = null;
 
         foreach (var entry in entries)
         {
-            if (cfg ? IniName(entry.Path) : TomlNames.Any(names => Is(entry.Path, names)))
+            // Cleaned, "/ /" is a blank, which names nothing.
+            if (PytestOption(entry.Path, tables) is { } option)
+            {
+                stated.Add(option);
+                roots.AddRange(PytestRoots(option, entry).Where(root => !string.IsNullOrWhiteSpace(root)).Select(root => ExtractText.Whole(root)));
+
+                if (PytestOutside(option, entry))
+                {
+                    dynamic.Add(new ExtractDynamic(entry.Line, "a testpaths entry outside the configuration's directory, whose tests run with what it loads", Outside) { ProjectWide = true });
+                }
+
+                if (!PytestNamed(option, entry, naming))
+                {
+                    dynamic.Add(new ExtractDynamic(entry.Line, $"a {option} the reader cannot read or apply, so what pytest collects tests by is not told", UnreadNaming) { ProjectWide = true });
+                }
+
+                options.AddRange(PytestWords(option, entry).Select(word => (word, entry.Line)));
+                continue;
+            }
+
+            if (!project)
+            {
+                continue;
+            }
+
+            if (ini ? IniName(entry.Path) : TomlNames.Any(names => Is(entry.Path, names)))
             {
                 name ??= (entry.Value, entry.Line);
                 continue;
             }
 
-            // Cleaned, "/ /" is a blank, which names nothing.
-            foreach (var root in (cfg ? IniRoots(entry.Path, entry.Value) : TomlRoot(entry)).Where(root => !string.IsNullOrWhiteSpace(root)))
+            foreach (var root in (ini ? IniRoots(entry.Path, entry.Value) : TomlRoot(entry)).Where(root => !string.IsNullOrWhiteSpace(root)))
             {
                 roots.Add(ExtractText.Whole(root));
             }
 
-            if (entry.Option is { } option)
+            if (entry.Option is { } written)
             {
-                PyprojectFiles.OfIni(entry.Path[0], option, entry.Value, entry.Line, files);
+                PyprojectFiles.OfIni(entry.Path[0], written, entry.Value, entry.Line, files);
             }
             else
             {
@@ -106,17 +168,41 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             }
         }
 
-        files.Find(PyprojectFiles.Beside, PyprojectFiles.Above);
+        // A table of pytest's the file heads, or a key it sets in one, makes it pytest's configuration though it sets no string
+        // there - a table that holds nothing, an empty array, a number - and a naming option set to an empty array sets no
+        // pattern, which collects nothing by it: not pytest's default.
+        foreach (var key in keysWritten)
+        {
+            if (!PytestHolds(key, claimed, tables))
+            {
+                continue;
+            }
+
+            pytest = true;
+
+            if (PytestOption(key, tables) is { } option && PytestNaming.Settings.Contains(option, StringComparer.Ordinal) && !stated.Contains(option))
+            {
+                naming[option] = [];
+            }
+        }
+
+        PytestLoads(options, roots, files);
+
+        if (project)
+        {
+            files.Find(PyprojectFiles.Beside, PyprojectFiles.Above);
+        }
 
         var id = $"{Language}:{input.Path}";
-        var fileName = CodeGraphIds.FileName(input.Path);
         var header = name is { } named && named.Line <= lines.Count ? ExtractText.Signature(ExtractText.Flat(lines[named.Line - 1])) : fileName;
 
-        return new FileExtract([new ExtractNode(id, CodeNodeKinds.Project, ProjectFiles.Name(name?.Value) ?? fileName, input.Path, 1, Math.Max(lines.Count, 1), header.Length > 0 ? header : fileName)])
+        return new FileExtract(project ? [new ExtractNode(id, CodeNodeKinds.Project, ProjectFiles.Name(name?.Value) ?? fileName, input.Path, 1, Math.Max(lines.Count, 1), header.Length > 0 ? header : fileName)] : [])
         {
             LayoutRoots = roots.Count > 0 ? [.. roots.Distinct(StringComparer.Ordinal)] : null,
             Imports = files.Imports,
             Dynamic = dynamic,
+            TestsBelow = pytest && !project,
+            Gives = pytest ? new ExtractSettings(PytestNaming.Kind, Array.IndexOf(PytestRanks, claimed) is var rank and >= 0 ? rank : PytestRanks.Length, naming) : null,
             Items = files.Items,
         };
     }
@@ -131,23 +217,12 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     private static bool Is(IReadOnlyList<string> path, string[] keys) => path.SequenceEqual(keys, StringComparer.Ordinal);
 
     /// <summary>
-    /// The roots a pyproject.toml's string <paramref name="entry"/> names: itself, for a root's key - pytest's <c>pythonpath</c> written as
-    /// one string each word it writes, as pytest splits it (<see cref="ShellWords"/>), and an element of its array as written - and a
-    /// package's directory, for a package's.
+    /// The roots a pyproject.toml's string <paramref name="entry"/> names: itself, for a root's key, and a package's directory, for a
+    /// package's; pytest's <c>pythonpath</c> is pytest's options' own (<see cref="PytestRoots"/>).
     /// </summary>
     private static IEnumerable<string> TomlRoot(Entry entry)
     {
-        if (Is(entry.Path, PytestPaths))
-        {
-            foreach (var word in (entry.Element ? [entry.Value] : ShellWords(entry.Value)) ?? [])
-            {
-                if (Root(word) is { } root)
-                {
-                    yield return root;
-                }
-            }
-        }
-        else if (TomlRoots.Any(keys => Is(entry.Path, keys)) && Root(entry.Value) is { } root)
+        if (TomlRoots.Any(keys => Is(entry.Path, keys)) && Root(entry.Value) is { } root)
         {
             yield return root;
         }
@@ -155,6 +230,134 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
         {
             yield return package[..slash];
         }
+    }
+
+    /// <summary>
+    /// The tables a file pytest reads its options from holds them in, by the name <paramref name="claimed"/> the file is claimed by
+    /// (in lower case), each by its keys - an INI file's by its section's name - as pytest looks for them: a pyproject.toml's
+    /// <c>[tool.pytest.ini_options]</c> and its native <c>[tool.pytest]</c>, a pytest.toml's <c>[pytest]</c>, a setup.cfg's
+    /// <c>[tool:pytest]</c>, and a pytest.ini's and a tox.ini's <c>[pytest]</c>, or <c>[tool:pytest]</c>.
+    /// </summary>
+    private static string[][] PytestTables(string claimed) => claimed switch
+    {
+        "pyproject.toml" => [["tool", "pytest", "ini_options"], ["tool", "pytest"]],
+        "pytest.toml" or ".pytest.toml" => [["pytest"]],
+        "setup.cfg" => [["tool:pytest"]],
+        _ => [["pytest"], ["tool:pytest"]],
+    };
+
+    /// <summary>
+    /// The name of pytest's option a value set under the keys <paramref name="path"/> sets, where it stands in one of
+    /// <paramref name="tables"/> (<see cref="PytestTables"/>) - an INI file's in lower case, as its reader gives it;
+    /// <see langword="null"/> for any other.
+    /// </summary>
+    private static string? PytestOption(IReadOnlyList<string> path, string[][] tables)
+        => tables.Any(table => path.Count == table.Length + 1 && path.Take(table.Length).SequenceEqual(table, StringComparer.Ordinal)) ? path[^1] : null;
+
+    /// <summary>
+    /// Whether <paramref name="path"/> - a table or a section the file heads, or the keys of a value it sets - makes the file
+    /// <paramref name="claimed"/> pytest's configuration, as pytest 9.2.0's <c>config/findpaths.py</c> takes one: one of
+    /// <paramref name="tables"/> (<see cref="PytestTables"/>) - even where it holds nothing - or anything below one; but a
+    /// pyproject.toml's bare <c>[tool.pytest]</c>, which pytest takes only where something is set in it.
+    /// </summary>
+    private static bool PytestHolds(IReadOnlyList<string> path, string claimed, string[][] tables)
+        => !(claimed == "pyproject.toml" && path is ["tool", "pytest"])
+            && tables.Any(table => path.Count >= table.Length && path.Take(table.Length).SequenceEqual(table, StringComparer.Ordinal));
+
+    /// <summary>
+    /// The roots pytest's option <paramref name="option"/> names by <paramref name="entry"/>: of its <c>pythonpath</c>, an element of
+    /// an array as written, and one string each word it writes, as pytest splits it (<see cref="ShellWords"/>) - none where a quote
+    /// never closes, which pytest refuses; pytest reads its options with no interpolation, so no text is computed.
+    /// </summary>
+    private static IEnumerable<string> PytestRoots(string option, Entry entry)
+        => option == "pythonpath" ? ((entry.Element ? [entry.Value] : ShellWords(entry.Value)) ?? []).Select(Root).OfType<string>() : [];
+
+    /// <summary>
+    /// Whether pytest's option <paramref name="option"/> is its <c>testpaths</c> and <paramref name="entry"/> names a directory
+    /// outside the configuration's own - one whose <c>..</c> climbs above it, or one written from the root of a disk - where
+    /// pytest collects tests that run with what the configuration loads: an element of an array as written, and each word a
+    /// string writes (<see cref="ShellWords"/>). A path inside it, a pattern's among them, is a place of the tests below it.
+    /// </summary>
+    private static bool PytestOutside(string option, Entry entry)
+        => option == "testpaths"
+            && ((entry.Element ? [entry.Value] : ShellWords(entry.Value)) ?? []).Any(path => path.Trim() is { Length: > 0 } written
+                && (written[0] is '/' or '\\' || (written.Length > 1 && written[1] == ':') || CodeGraphIds.Normalize(written) is null));
+
+    /// <summary>
+    /// Keeps in <paramref name="naming"/> the words of pytest's option <paramref name="option"/> where it is one of its naming's
+    /// (<see cref="PytestNaming.Settings"/>), as pytest reads them by <paramref name="entry"/> - an element of an array as written,
+    /// each word a string writes (<see cref="ShellWords"/>) - after those an earlier element gave; and whether the reader can
+    /// apply them: not where a quote never closes, which pytest refuses, nor where a python_files pattern is one it cannot match
+    /// to a path of the tree (<see cref="PytestNaming.Unmatchable"/>). True of any other option.
+    /// </summary>
+    private static bool PytestNamed(string option, Entry entry, Dictionary<string, IReadOnlyList<string>> naming)
+    {
+        if (!PytestNaming.Settings.Contains(option, StringComparer.Ordinal))
+        {
+            return true;
+        }
+
+        List<string>? words = entry.Element ? [entry.Value] : ShellWords(entry.Value);
+
+        if (words is null)
+        {
+            return false;
+        }
+
+        naming[option] = naming.TryGetValue(option, out var before) ? [.. before, .. words] : words;
+        return option != PytestNaming.Files || !words.Any(PytestNaming.Unmatchable);
+    }
+
+    /// <summary>
+    /// The words of pytest's option <paramref name="option"/>, as pytest reads them by <paramref name="entry"/>: of its
+    /// <c>addopts</c>, an element of an array as written, and one string each word it writes (<see cref="ShellWords"/>); of
+    /// pytest-django's <c>DJANGO_SETTINGS_MODULE</c>, the <c>--ds</c> option that names the same module; none of any other
+    /// option, nor of one whose quote never closes.
+    /// </summary>
+    private static IEnumerable<string> PytestWords(string option, Entry entry)
+    {
+        if (option == "addopts")
+        {
+            return (entry.Element ? [entry.Value] : ShellWords(entry.Value)) ?? [];
+        }
+
+        return string.Equals(option, "DJANGO_SETTINGS_MODULE", StringComparison.OrdinalIgnoreCase) ? [$"--ds={entry.Value.Trim()}"] : [];
+    }
+
+    /// <summary>
+    /// Imports each module pytest's options (<paramref name="words"/>, each with its line) have it load before any test: a
+    /// plugin <c>-p</c> names (<c>-p tests.plugin</c>, <c>-ptests.plugin</c>) but one it turns off (<c>no:</c>), and the
+    /// settings module pytest-django's <c>--ds</c> names - each a dotted name of Python's, imported as Python finds a module,
+    /// its file or its package's <c>__init__.py</c>, from the file's directory and then under each root of the layout
+    /// (<paramref name="roots"/>), the first of them the tree holds. A name that is no dotted name of Python's - a plugin
+    /// turned off, a value an option computes - names no file of the tree.
+    /// </summary>
+    private static void PytestLoads(List<(string Word, int Line)> words, List<string> roots, ProjectFiles files)
+    {
+        for (var at = 0; at < words.Count; at++)
+        {
+            var (word, line) = words[at];
+            string? module = (word is "-p" or "--ds") ? (at + 1 < words.Count ? words[++at].Word : null)
+                : word.StartsWith("--ds=", StringComparison.Ordinal) ? word["--ds=".Length..]
+                : word.StartsWith("-p", StringComparison.Ordinal) && !word.StartsWith("--", StringComparison.Ordinal) ? word[2..]
+                : null;
+
+            // One -p turns off (no:cacheprovider) is no dotted name, nor is a value an option computes.
+            if (module is null || !module.Split('.').All(IsIdentifier))
+            {
+                continue;
+            }
+
+            var path = module.Replace('.', '/');
+            files.Import(
+                roots.Prepend(".").Distinct(StringComparer.Ordinal)
+                    .SelectMany(root => new[] { $"{path}.py", $"{path}/__init__.py" }.Select(file => root == "." ? file : ProjectFiles.Join(root, file)))
+                    .OfType<string>(),
+                line);
+        }
+
+        static bool IsIdentifier(string part)
+            => part.Length > 0 && (char.IsLetter(part[0]) || part[0] == '_') && part.All(letter => char.IsLetterOrDigit(letter) || letter == '_');
     }
 
     /// <summary>
@@ -261,9 +464,11 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     /// <summary>
     /// Each string a TOML file sets, by the keys it stands under - its table's, then its own, then an inline table's; an array's
     /// elements each under the array's keys - in the order the file writes them: none under more keys than any value that is
-    /// read is (<see cref="Under"/>). A value whose bracket or string never closes is marked on <paramref name="dynamic"/>.
+    /// read is (<see cref="Under"/>). A value whose bracket or string never closes is marked on <paramref name="dynamic"/>. The
+    /// keys of each table it heads and of each value it sets that closes - a string or not, an empty array among them - are added
+    /// to <paramref name="written"/>, in that order too.
     /// </summary>
-    private static List<Entry> Toml(IReadOnlyList<string> lines, List<ExtractDynamic> dynamic)
+    private static List<Entry> Toml(IReadOnlyList<string> lines, List<ExtractDynamic> dynamic, List<IReadOnlyList<string>> written)
     {
         var entries = new List<Entry>();
         IReadOnlyList<string>? table = [];
@@ -284,6 +489,12 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
                 // [table] and [[array of tables]]: the keys every key after it stands under.
                 var array = at + 1 < text.Length && text[at + 1] == '[';
                 table = Under([], Key(text, at + (array ? 2 : 1), ']', out _) ?? []);
+
+                if (table is not null)
+                {
+                    written.Add(table);
+                }
+
                 line++;
                 continue;
             }
@@ -294,7 +505,14 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
                 continue;
             }
 
+            // A value that never closes is none the file sets whole, and says nothing of what its keys hold.
+            var marks = dynamic.Count;
             line = Value(lines, line, equal + 1, Under(table, key), entries, dynamic);
+
+            if (dynamic.Count == marks && Under(table, key) is { } assigned)
+            {
+                written.Add(assigned);
+            }
         }
 
         return entries;
@@ -482,7 +700,8 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
 
                         if (written is null)
                         {
-                            dynamic.Add(new ExtractDynamic(begins + 1, "a string that never closes: the rest of the file is read as it", Unclosed) { Unread = true });
+                            // What follows it is read as it - pytest's options among it, whose modules may be any file of the project.
+                            dynamic.Add(new ExtractDynamic(begins + 1, "a string that never closes: the rest of the file is read as it", Unclosed) { Unread = true, ProjectWide = true });
                             return lines.Count;
                         }
 
@@ -526,7 +745,8 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
 
         if (nests.Count > 0)
         {
-            dynamic.Add(new ExtractDynamic(begins + 1, "a bracket that never closes: the rest of the file is read as its value", Unclosed) { Unread = true });
+            // What follows it is read as its value - pytest's options among it, whose modules may be any file of the project.
+            dynamic.Add(new ExtractDynamic(begins + 1, "a bracket that never closes: the rest of the file is read as its value", Unclosed) { Unread = true, ProjectWide = true });
         }
 
         return lines.Count;
@@ -696,9 +916,10 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     /// reads it - with its value whole, and the line it is written on, as Python's configparser reads one: a line whose text begins
     /// with <c>#</c> or <c>;</c> a comment, and a blank one, neither ending a value; a line indented deeper than the one before it that
     /// continued none continuing its option; a section's header, a line whose text begins with <c>[</c>, its name the text from there
-    /// to its last <c>]</c> as written; an option's name and its value parted by its first <c>=</c> or <c>:</c>.
+    /// to its last <c>]</c> as written, added to <paramref name="written"/> whether or not it holds an option; an option's name and
+    /// its value parted by its first <c>=</c> or <c>:</c>.
     /// </summary>
-    private static List<Entry> Ini(IReadOnlyList<string> lines)
+    private static List<Entry> Ini(IReadOnlyList<string> lines, List<IReadOnlyList<string>> written)
     {
         var entries = new List<Entry>();
         var section = string.Empty;
@@ -744,6 +965,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             if (trimmed[0] == '[' && trimmed.LastIndexOf(']') is var close and > 1)
             {
                 section = trimmed[1..close];
+                written.Add([section]);
                 continue;
             }
 
@@ -770,8 +992,8 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     /// The roots a setup.cfg's option under <paramref name="path"/> names by <paramref name="value"/>, each read as the tool that reads it
     /// does: <c>[options]</c>'s <c>package_dir</c> the directory of its entry with no package's name; <c>[options.packages.find]</c>'s
     /// <c>where</c> the first entry of its list - its lines where it is written over several, else its parts between commas - which
-    /// setuptools takes as the one directory it looks in; <c>[tool:pytest]</c>'s <c>pythonpath</c> each word it writes, as pytest splits it
-    /// (<see cref="ShellWords"/>); a value an interpolation computes none.
+    /// setuptools takes as the one directory it looks in; a value an interpolation computes none. <c>[tool:pytest]</c>'s
+    /// <c>pythonpath</c> is pytest's options' own (<see cref="PytestRoots"/>).
     /// </summary>
     private static IEnumerable<string> IniRoots(IReadOnlyList<string> path, string value)
     {
@@ -795,16 +1017,6 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             if (value.Split(value.Contains('\n') ? '\n' : ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) is [var first, ..] && Root(first) is { } root)
             {
                 yield return root;
-            }
-        }
-        else if (path is ["tool:pytest", "pythonpath"])
-        {
-            foreach (var word in ShellWords(value) ?? [])
-            {
-                if (Root(word) is { } root)
-                {
-                    yield return root;
-                }
             }
         }
     }

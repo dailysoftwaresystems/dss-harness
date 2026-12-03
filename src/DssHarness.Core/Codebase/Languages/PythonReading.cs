@@ -253,7 +253,8 @@ internal sealed class PythonReading
         Unclosed = "unclosed",
         RefusedEscape = "refused-escape",
         UnreadHead = "unread-head",
-        FoundDeclarations = "found-declarations";
+        FoundDeclarations = "found-declarations",
+        BoundTest = "bound-test";
 
     /// <summary>
     /// The keywords a compound statement begins with: its header to a colon, then its suite. <c>async for</c> and <c>async
@@ -270,15 +271,23 @@ internal sealed class PythonReading
     private readonly string _path;
 
     /// <summary>
-    /// Whether pytest collects the file by its name - its default <c>python_files</c>, <c>test_*.py</c> and <c>*_test.py</c>
-    /// (<see cref="PytestFile"/>): the one file whose <c>test*</c> functions and <c>Test*</c> classes are tests.
+    /// Whether pytest collects the file by its name - its <c>python_files</c>, <c>test_*.py</c> and <c>*_test.py</c> where its
+    /// configuration sets none (<see cref="PytestNaming.CollectsFile"/>): the one file whose functions and classes pytest's naming
+    /// names are tests.
     /// </summary>
     private readonly bool _pytestFile;
 
     /// <summary>
-    /// Whether a runner collects the file by its name - pytest's files, and unittest's and Django's <c>test*.py</c>, <c>tests.py</c>
-    /// among them (<see cref="CollectedFile"/>): where a class built on a base another file declares may be a <c>TestCase</c> subclass
-    /// a runner finds by its type, and which each <c>conftest.py</c> above it is run before (<see cref="RunBefore"/>).
+    /// What pytest collects tests by in the file: of the runs that collect it, of every configuration above it a run may take - of
+    /// every such run where none collects it (<see cref="PytestNaming.Within"/>).
+    /// </summary>
+    private readonly PytestNaming _naming;
+
+    /// <summary>
+    /// Whether a runner collects the file by its name - pytest's files (<see cref="_pytestFile"/>), and unittest's and Django's
+    /// <c>test*.py</c>, <c>tests.py</c> among them (<see cref="UnittestFile"/>): where a class built on a base another file declares may
+    /// be a <c>TestCase</c> subclass a runner finds by its type, and which each <c>conftest.py</c> above it is run before
+    /// (<see cref="RunBefore"/>).
     /// </summary>
     private readonly bool _collectedFile;
 
@@ -346,6 +355,9 @@ internal sealed class PythonReading
 
     /// <summary>The test classes the file declares, by key: a method of one named <c>test*</c> is a test.</summary>
     private readonly HashSet<QualifiedName> _testTypes = [];
+
+    /// <summary>Whether each class asked of is made by a function - declared in one, or in a class that is (<see cref="MadeInFunction"/>) - by key.</summary>
+    private readonly Dictionary<QualifiedName, bool> _madeInFunction = [];
 
     /// <summary>Those of <see cref="_testTypes"/> pytest alone runs: no <c>TestCase</c> subclass, nor one that may be.</summary>
     private readonly HashSet<QualifiedName> _pytestTypes = [];
@@ -458,6 +470,13 @@ internal sealed class PythonReading
     private readonly List<Body> _bodies = [];
 
     /// <summary>
+    /// The test* names the file binds to a value at a pytest file's top or in a class (<see cref="Assign"/>), each with the
+    /// class it is in - none at the top - whether its value says what it runs, and its line: listed once every class's bases
+    /// are read (<see cref="BoundTests"/>).
+    /// </summary>
+    private readonly List<(QualifiedName Key, QualifiedName? Class, bool Read, int Line)> _boundTests = [];
+
+    /// <summary>
     /// The names the functions around the code under way bind - their locals and parameters, a closure's - by how many of them bind
     /// each: the code's own, nearer than any declaration or import of its name, as a body's locals are (<see cref="Bodies"/>).
     /// </summary>
@@ -498,11 +517,12 @@ internal sealed class PythonReading
     /// <summary>The names the lambdas and comprehensions the run under way is inside bind, by how many of them bind each: their own, as a body's locals are.</summary>
     private readonly Dictionary<string, int> _inner = new(StringComparer.Ordinal);
 
-    /// <summary>Reads <paramref name="text"/>, the file <paramref name="path"/>.</summary>
+    /// <summary>Reads <paramref name="text"/>, the file <paramref name="path"/>, whose tests pytest collects by <paramref name="naming"/>.</summary>
     /// <param name="language">The implementation's name, which prefixes every id.</param>
     /// <param name="path">The file's path.</param>
     /// <param name="text">Its text.</param>
-    public PythonReading(string language, string path, CodeText text)
+    /// <param name="naming">What pytest collects tests by, as the configuration above the file names it.</param>
+    public PythonReading(string language, string path, CodeText text, PytestNaming naming)
     {
         _text = PythonLexer.Scan(text);
         _scan = _text.Scan;
@@ -511,27 +531,27 @@ internal sealed class PythonReading
         var name = CodeGraphIds.FileName(path);
         _package = name is "__init__.py" or "__init__.pyi";
         _conftest = name == "conftest.py";
-        _pytestFile = PytestFile(name);
-        _collectedFile = CollectedFile(name);
+        _naming = naming.Within(path);
+        _pytestFile = naming.CollectsFile(path);
+        _collectedFile = _pytestFile || UnittestFile(name);
         _paths = new PythonPaths(_extract, path, _pytestFile, Words, names => _reading is { } run ? Named(names, run) : null, declared => _classes.Contains(declared) || _functions.Contains(declared));
         (_lineOf, _lineStarts, _blockEnd) = Lines();
     }
 
     /// <summary>
-    /// Whether pytest collects the file named <paramref name="name"/> by its name: its default <c>python_files</c>, <c>test_*.py</c>
-    /// and <c>*_test.py</c>, and no other - so neither a <c>testing.py</c> nor a <c>testclient.py</c>, whose names unittest's pattern
-    /// takes; a directory's name makes no file one.
+    /// Whether unittest and Django collect the file named <paramref name="name"/> by its name - <c>test*.py</c>, so <c>tests.py</c>, the
+    /// module Django's <c>startapp</c> writes - which those runners search for <c>TestCase</c> subclasses alone; a directory's name
+    /// makes no file one. pytest's files are its naming's (<see cref="PytestNaming.CollectsFile"/>): by default neither a
+    /// <c>testing.py</c> nor a <c>testclient.py</c>, whose names unittest's pattern takes.
     /// </summary>
-    private static bool PytestFile(string name)
-        => name.EndsWith(".py", StringComparison.Ordinal) && name[..^3] is var stem && (stem.StartsWith("test_", StringComparison.Ordinal) || stem.EndsWith("_test", StringComparison.Ordinal));
+    private static bool UnittestFile(string name)
+        => name.EndsWith(".py", StringComparison.Ordinal) && name.StartsWith("test", StringComparison.Ordinal);
 
     /// <summary>
-    /// Whether a runner collects the file named <paramref name="name"/> by its name: pytest's (<see cref="PytestFile"/>), and unittest's
-    /// and Django's <c>test*.py</c> - so <c>tests.py</c>, the module Django's <c>startapp</c> writes - which those runners search for
-    /// <c>TestCase</c> subclasses alone; a directory's name makes no file one.
+    /// Whether a method named <paramref name="name"/> of a class that may be either runner's, or a name a class binds, is a test of one
+    /// of them by its name: pytest's python_functions, or unittest's <c>test*</c>.
     /// </summary>
-    private static bool CollectedFile(string name)
-        => PytestFile(name) || (name.EndsWith(".py", StringComparison.Ordinal) && name.StartsWith("test", StringComparison.Ordinal));
+    private bool Testlike(string name) => _naming.CollectsFunction(name) || name.StartsWith("test", StringComparison.Ordinal);
 
     /// <summary>A class the file declares: its key, its qualified name - its scope - and the names it declares, each once.</summary>
     private sealed record ClassInfo(QualifiedName Key, QualifiedName Qualified, HashSet<string> Names);
@@ -586,6 +606,7 @@ internal sealed class PythonReading
             // Each body is read once every declaration of the file is made, as Python runs a body once the module is: a name it
             // reads that the file declares or imports below it is the file's, not a builtin's or a value's.
             Bodies();
+            BoundTests();
 
             // What the top does outside its declarations is the module's own code; a name the module assigns is what it declares,
             // so a read of it there is a use of it, as anywhere else.
@@ -1415,11 +1436,16 @@ internal sealed class PythonReading
         var owner = frame.Parent is { } holder && _methods.TryGetValue(holder, out var method) ? method : null;
         var keys = new List<QualifiedName>();
 
+        // The names of the target lists before the last - a of a = b = value - each given the whole value, whose code the last
+        // list's names hold.
+        var chained = new List<QualifiedName>();
+
         // Each name's signature is its target list's, from where the list begins - (a, b) = of each of a and b.
         var from = at;
 
         foreach (var group in groups)
         {
+            chained.AddRange(keys);
             keys.Clear();
             var signatureEnd = group.Value < 0 ? end : group.Value;
 
@@ -1476,6 +1502,23 @@ internal sealed class PythonReading
 
         bool Assigns(string name) => groups.Any(group => group.Names.Any(target => !target.Attribute && Text(target.At) == name));
 
+        // A test* name pytest collects, bound to a value rather than declared - at a pytest file's top, or in a class: a test
+        // that runs what the value is, the value's code its own. Only the name that holds the value's code - the last, or each
+        // its own element - is told what it runs: a name of an earlier target list (test_a = test_b = make()), and one given
+        // a part of a value not taken apart (test_a, test_b = make()), run what the reader does not tell.
+        for (var index = 0; index < chained.Count + given.Count; index++)
+        {
+            var mine = index - chained.Count;
+            var key = mine < 0 ? chained[index] : given[mine];
+
+            if (frame.Depth == 1 ? _pytestFile && _naming.CollectsFunction(_extract.Node(key).Name) : frame.Owner is not null && Testlike(_extract.Node(key).Name))
+            {
+                var (start, stop) = apart && mine >= 0 ? pieces[mine] : (value, end);
+                var holds = apart ? mine >= 0 : mine == given.Count - 1;
+                _boundTests.Add((key, frame.Depth == 1 ? null : frame.Parent, holds && Says(start, stop), _scan[start].Line));
+            }
+        }
+
         // pytestmark, at the module's top or in a class: the marks pytest applies to every test under it - one, or each of a list's or
         // a tuple's - the last assignment's, as Python keeps it (<see cref="Parametrized"/>).
         if (Assigns("pytestmark"))
@@ -1512,6 +1555,67 @@ internal sealed class PythonReading
                 runs.Push(new CodeRun(_text, start, stop, apart ? given[index] : given[^1], Bind(start, stop)) { Own = run.Own });
             }
         });
+    }
+
+    /// <summary>
+    /// Whether the value from <paramref name="start"/> to <paramref name="stop"/> says what a test bound to it runs: a lambda,
+    /// whose code it is; a name or a chain of names - a function, another test - and each call on it after, what the call it
+    /// names gives: <c>make()</c>, <c>mod.make(1)(2)</c>, <c>pytest.mark.slow(f)</c>. Any other - an element, a conditional,
+    /// an operator's result - says nothing of it.
+    /// </summary>
+    private bool Says(int start, int stop)
+    {
+        if (Is(start, "lambda"))
+        {
+            return true;
+        }
+
+        if (!_scan.IsName(start))
+        {
+            return false;
+        }
+
+        var at = _scan.Next(start);
+
+        while (at < stop && _scan.Is(at, ".") && _scan.IsName(_scan.Next(at)))
+        {
+            at = _scan.Next(_scan.Next(at));
+        }
+
+        while (at < stop && _scan.Is(at, "("))
+        {
+            at = _scan.Past(at);
+        }
+
+        return at >= stop;
+    }
+
+    /// <summary>
+    /// Lists each test* name the file binds to a value (<see cref="_boundTests"/>) as a test* function or method is listed: at
+    /// a pytest file's top a test of pytest's; in a class a test where the class is a test class, a test by its type where it
+    /// may be one, and listed for the test classes built on it whatever it is - in groups its caller makes where a function
+    /// makes the class. One whose value says nothing of what it runs is marked: the test may run any code of the file's
+    /// projects (<see cref="ExtractDynamic.ProjectWide"/>).
+    /// </summary>
+    private void BoundTests()
+    {
+        foreach (var (key, holder, read, line) in _boundTests)
+        {
+            var name = _extract.Node(key).Name;
+            var test = holder is null || _testTypes.Contains(holder);
+            var byType = !test && _maybeTestTypes.Contains(holder!);
+            IReadOnlyList<string> frameworks = holder is not null && !_pytestTypes.Contains(holder) ? [CodeTestFrameworks.Pytest, CodeTestFrameworks.Unittest] : [CodeTestFrameworks.Pytest];
+            var listed = holder is not null && MadeInFunction(holder)
+                ? TitledGroup.Test(frameworks, TitledGroup.InCaller(null), name, false, []) with { ByType = true }
+                : new ExtractTest(frameworks) { Name = name, ByType = holder is not null };
+
+            _extract.Change(key, node => node with { Test = test, TestByType = byType, Listed = listed });
+
+            if (!read && (test || byType))
+            {
+                _extract.Dynamic(line, $"the test {name}, bound to a value the reader does not read", BoundTest, projectWide: true);
+            }
+        }
     }
 
     /// <summary>The elements of the value from <paramref name="value"/> to <paramref name="end"/>, split at its top's commas - a tuple's, a parenthesized or bracketed one's inside its brackets.</summary>
@@ -2065,10 +2169,14 @@ internal sealed class PythonReading
         _bodies.Add(new Body(outer, qualified, key,
             () =>
             {
-                // A test is what a runner collects: a test* function at a pytest file's top, and a test* method of a test class -
-                // one a test by a base another file declares a test by its type; a fixture never. A runner lists a test* method
-                // of any other class too, wherever a test class is built on that one.
-                var named = fixture is null && defined.StartsWith("test", StringComparison.Ordinal);
+                // A test is what a runner collects: a function at a pytest file's top pytest's naming names, and a method of a
+                // test class so named - pytest's python_functions of a class pytest alone runs, unittest's test* of a TestCase and
+                // of a class that may be one by a base another file declares, a test by its type; a fixture never. A runner lists
+                // a method of any other class either names too - a test class whose bases may make it either's among them -
+                // wherever a test class is built on that one.
+                var named = fixture is null && (!method || _pytestTypes.Contains(holder) ? _naming.CollectsFunction(defined)
+                    : _maybeTestTypes.Contains(holder) || (_testTypes.Contains(holder) && _extract.Node(holder).TestBase) ? defined.StartsWith("test", StringComparison.Ordinal)
+                    : Testlike(defined));
                 var test = named && (method ? _testTypes.Contains(holder) : _pytestFile && frame.Depth == 1);
                 var byType = named && !test && method && _maybeTestTypes.Contains(holder);
                 var listed = named && (test || method);
@@ -2086,11 +2194,17 @@ internal sealed class PythonReading
                     IReadOnlyList<string> frameworks = method && !_pytestTypes.Contains(holder) ? [CodeTestFrameworks.Pytest, CodeTestFrameworks.Unittest] : [CodeTestFrameworks.Pytest];
                     var cases = parametrized.Cases || decorators.Any(decorator => Packaged(decorator, holder) is { } dotted && CaseDecorators.Contains(dotted));
 
+                    // A class a function makes is run by whatever name its caller binds it to - a group code makes - however
+                    // many times it is made.
+                    var listedBy = method && MadeInFunction(holder)
+                        ? TitledGroup.Test(frameworks, TitledGroup.InCaller(null), defined, cases, []) with { ByType = true }
+                        : new ExtractTest(frameworks) { Name = defined, Cases = cases, ByType = method };
+
                     _extract.Change(key, node => node with
                     {
                         Test = test,
                         TestByType = byType,
-                        Listed = new ExtractTest(frameworks) { Name = defined, Cases = cases, ByType = method },
+                        Listed = listedBy,
                     });
                 }
                 else if (fixture is null && decorators.Any(decorator => HandsOn(decorator, defined, holder)))
@@ -2452,6 +2566,38 @@ internal sealed class PythonReading
             Constant(_scan, Argument(arguments, "name", arguments.Count)) is { } named && IsIdentifier(named) ? named : string.Empty,
             Says("autouse", "False"),
             Says("params", "None"));
+    }
+
+    /// <summary>
+    /// Whether the class of <paramref name="type"/> is made by a function: declared in one, or in a class that is - each
+    /// class walked once, whatever nests in it, its answer kept for those declared in it.
+    /// </summary>
+    private bool MadeInFunction(QualifiedName type)
+    {
+        var walked = new List<QualifiedName>();
+        var at = type;
+        bool made;
+
+        while (!_madeInFunction.TryGetValue(at, out made))
+        {
+            walked.Add(at);
+            var kind = _extract.Node(at).Parent is { } parent ? _extract.Node(parent).Kind : null;
+
+            if (kind != CodeNodeKinds.Type)
+            {
+                made = kind == CodeNodeKinds.Member;
+                break;
+            }
+
+            at = _extract.Node(at).Parent!;
+        }
+
+        foreach (var each in walked)
+        {
+            _madeInFunction[each] = made;
+        }
+
+        return made;
     }
 
     /// <summary>
@@ -2880,7 +3026,7 @@ internal sealed class PythonReading
         _cases[name] = cases;
         bool? collects = _collects.TryGetValue(key, out var said) ? said : null;
         var testBase = cases == Cases.Case;
-        var test = testBase || (_pytestFile && (collects == true || name.StartsWith("Test", StringComparison.Ordinal)));
+        var test = testBase || (_pytestFile && (collects == true || _naming.CollectsClass(name)));
         var byType = !test && _collectedFile && cases == Cases.Maybe;
 
         if (test)

@@ -300,11 +300,17 @@ public sealed class PytestShards : ITestShardStrategy
     /// <remarks>
     /// By the files that declare the type that runs it (<see cref="AffectedTest.Files"/>): a test a base class declares is
     /// run by each class built on it, its node id naming the file of that class, which may be another; by its own file
-    /// where no type runs it.
+    /// where no type runs it. One of a class a function makes answers none: pytest names it by whatever its caller binds
+    /// the class to (<see cref="AffectedTest.Groups"/>, a group code makes).
     /// </remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
     {
         ArgumentNullException.ThrowIfNull(test);
+
+        if (test.Groups?.Contains(null) == true)
+        {
+            return [];
+        }
 
         IReadOnlyList<string> files = test.Files.Count > 0 ? test.Files : [test.Path];
 

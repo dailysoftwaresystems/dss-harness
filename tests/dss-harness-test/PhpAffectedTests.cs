@@ -896,6 +896,80 @@ public sealed class PhpAffectedTests
     }
 
     /// <summary>
+    /// A Pest test a function makes is run where the function is called, in the groups its caller is in, which no text
+    /// says: listed by what it prints in a group code makes, then those written around it there, so a runner that names a
+    /// test by its groups takes it for any; it refers to the function and is run with it, so what reaches it leads on to the
+    /// function and to whatever calls it. A dataset is none of a function's.
+    /// </summary>
+    [Fact]
+    public void APestTestAFunctionMakes_IsListedInTheGroupsItsCallerMakes()
+    {
+        const string Text = """
+            <?php
+            function sharedTests(): void
+            {
+                it('pushes', function () { push(); });
+                describe('when empty', function () {
+                    test('is empty', fn () => empty());
+                });
+                dataset('kept', [1]);
+            }
+            describe('Stack', function () {
+                sharedTests();
+            });
+            """;
+        var extract = Read("tests/StackTest.php", Text);
+
+        Assert.Equal(
+            [
+                new RunnerTestRow("php:sharedTests.'pushes'", CodeTestFrameworks.Pest, "it pushes", "?"),
+                new RunnerTestRow("php:sharedTests.'when empty'.'is empty'", CodeTestFrameworks.Pest, "is empty", "? > when empty"),
+            ],
+            RunnerTestRow.Of(extract).OrderBy(row => row.Id, StringComparer.Ordinal));
+        Assert.Equal(["php:sharedTests.'pushes'", "php:sharedTests.'when empty'"], extract.Nodes.Where(node => node.WithHolder).Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(extract.Nodes, node => node.SubKind == CodeSubKinds.Fixture);
+        Assert.Equal(
+            [("php:sharedTests.'pushes'", 4), ("php:sharedTests.'when empty'", 5)],
+            Link(("tests/StackTest.php", Text)).Edges.Where(edge => edge is { Kind: CodeEdgeKinds.References, To: "php:sharedTests" }).Select(edge => (edge.From, edge.Line)).Order());
+        Assert.Null(extract.Problem("php", CodeFileText.Lines(Text).Count));
+    }
+
+    /// <summary>
+    /// A Pest test a closure the file keeps makes - given to a variable, an element or a property, or returned - runs wherever
+    /// the closure is called, which no text says: listed in a group code makes, however near the group it is written in is,
+    /// as one a function makes. One a closure given where it is written makes - a group's, a test's - runs there. A dataset
+    /// is none of a kept closure's.
+    /// </summary>
+    [Fact]
+    public void APestTestAKeptClosureMakes_IsListedInAGroupCodeMakes()
+    {
+        const string Text = """
+            <?php
+            $shared = function () {
+                it('pushes', fn () => push());
+                dataset('kept', [1]);
+            };
+            describe('Stack', function () use ($shared) {
+                $more = static fn () => test('pops', fn () => pop());
+                $shared();
+                $more();
+                test('peeks', function () { peek(); });
+            });
+            """;
+        var extract = Read("tests/StackTest.php", Text);
+
+        Assert.Equal(
+            [
+                new RunnerTestRow("php:tests/StackTest.php.'Stack'.'peeks'", CodeTestFrameworks.Pest, "peeks", "Stack"),
+                new RunnerTestRow("php:tests/StackTest.php.'Stack'.'pops'", CodeTestFrameworks.Pest, "pops", "?"),
+                new RunnerTestRow("php:tests/StackTest.php.'pushes'", CodeTestFrameworks.Pest, "it pushes", "?"),
+            ],
+            RunnerTestRow.Of(extract).OrderBy(row => row.Id, StringComparer.Ordinal));
+        Assert.DoesNotContain(extract.Nodes, node => node.SubKind == CodeSubKinds.Fixture);
+        Assert.Null(extract.Problem("php", CodeFileText.Lines(Text).Count));
+    }
+
+    /// <summary>
     /// What the code of a test's description calls is the test's own, in a string's hole and an attribute too, and a test's
     /// word there is a call like any other: only what stands after the description makes tests. A <c>dataset</c> its code
     /// names is none.
@@ -1077,7 +1151,7 @@ public sealed class PhpAffectedTests
     {
         var help = new PhpExtractor().Help;
 
-        Assert.Equal(6, new PhpExtractor().Version);
+        Assert.Equal(7, new PhpExtractor().Version);
         Assert.Contains("each path the code makes of them", help.Reads, StringComparison.Ordinal);
         Assert.Contains("what a runner lists each test by", help.Reads, StringComparison.Ordinal);
         Assert.Equal(

@@ -51,7 +51,10 @@ internal enum ScanPathMeaning
 /// costs what it writes. Each name it looks at - by its index, or as the chain is gone through - is a step the chain it is
 /// given counts (<see cref="Work"/>), however the rule is written.
 /// </param>
-/// <param name="Call">What a call of a chain of names means; <see langword="null"/> where it makes no path.</param>
+/// <param name="Call">
+/// What a call of a chain of names means; <see langword="null"/> where it makes no path. Each name it looks at is a step
+/// the chain it is given counts, as <paramref name="Value"/>'s is.
+/// </param>
 /// <param name="Member">
 /// What a member of a path means, by its name and whether it is called: what an expression's member is read by, and a
 /// chain's last name where its call means nothing by itself; <see langword="null"/> where it makes no path.
@@ -390,7 +393,7 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
 
         // Read from its end, last first.
         names.Reverse();
-        meaning = (chain ? rules.Call(names) : null) ?? (on ? rules.Member(names[^1], true) : null);
+        meaning = (chain ? rules.Call(new Looked(names)) : null) ?? (on ? rules.Member(names[^1], true) : null);
         return _called[scan[callee].Start] = meaning;
     }
 
@@ -578,14 +581,23 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
     }
 
     /// <summary>
-    /// The names of a chain a rule's value is asked of (<see cref="ScanPathRules.Value"/>): each name the rule looks at, by
-    /// its index or as the chain is gone through, a step - however the rule is written - so that what the steps hold is
-    /// what every rule looks at, and not only the loops written in it today.
+    /// The names of a chain a rule is asked of - its value (<see cref="ScanPathRules.Value"/>), its call
+    /// (<see cref="ScanPathRules.Call"/>), where what it joins begins (<see cref="ScanPathRules.Below"/>): each name the
+    /// rule looks at, by its index or as the chain is gone through, a step - however the rule is written - so that what the
+    /// steps hold is what every rule looks at, and not only the loops written in it today. Every chain a rule is asked of is
+    /// one.
     /// </summary>
     private sealed class Looked : IReadOnlyList<string>
     {
         /// <summary>The chain's names, first first.</summary>
-        private readonly List<string> _names = [];
+        private readonly List<string> _names;
+
+        /// <summary>A chain of no name yet, to which <see cref="Add"/> puts each.</summary>
+        public Looked() => _names = [];
+
+        /// <summary>The chain of <paramref name="names"/>, first first.</summary>
+        /// <param name="names">Its names.</param>
+        public Looked(IEnumerable<string> names) => _names = [.. names];
 
         /// <inheritdoc/>
         public int Count => _names.Count;
@@ -604,14 +616,7 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
         public void Add(string name) => _names.Add(name);
 
         /// <inheritdoc/>
-        public IEnumerator<string> GetEnumerator()
-        {
-            foreach (var name in _names)
-            {
-                Work.Step();
-                yield return name;
-            }
-        }
+        public IEnumerator<string> GetEnumerator() => Work.Each(_names).GetEnumerator();
 
         /// <inheritdoc/>
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
@@ -832,7 +837,8 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
                 return Members(new Value(value, isText: true), scan.Next(end), from);
             }
 
-            var names = new List<string> { scan.Text(at) };
+            var names = new Looked();
+            names.Add(scan.Text(at));
             var (before, last) = (at, at);
 
             while (rules.Parts.Contains(TextAt(scan, scan.Next(last))) && scan.IsName(scan.Next(scan.Next(last))))
@@ -1009,7 +1015,7 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
             var text = new StringBuilder();
 
             foreach (var (value, _) in parts
-                .Concat(held.Select(hole => (Value: (Chain(hole.Start, hole.End) is { } names ? rules.Value(names) : null) ?? PathText.Unseen, hole.Start)))
+                .Concat(held.Select(hole => (Value: (Chain(hole.Start, hole.End) is { } names ? rules.Value(new Looked(names)) : null) ?? PathText.Unseen, hole.Start)))
                 .OrderBy(piece => piece.Start))
             {
                 text.Append(value);

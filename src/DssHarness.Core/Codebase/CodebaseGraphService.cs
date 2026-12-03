@@ -1063,6 +1063,12 @@ public sealed class CodebaseGraphService(
         public CodeGraphSymbolsFile? Symbols { get; init; }
 
         /// <summary>
+        /// The settings its configurations give its files (<see cref="CodeGraphSettings"/>), where it was linked in this process:
+        /// what the next sync of it reads a file with first. Null where it was not.
+        /// </summary>
+        public CodeGraphSettings? Settings { get; init; }
+
+        /// <summary>
         /// When its record was written by its last whole sync in this process, as the file system stamped it: a check
         /// trusts a file's recorded size and time only where that time is older, as git trusts an entry older than its
         /// index - a file written in the same tick as its look, or after it, may have changed again with neither moving.
@@ -1099,6 +1105,9 @@ public sealed class CodebaseGraphService(
 
         /// <summary>The extract of each file this sync read, by its path: linked from memory, never read back from disk.</summary>
         private readonly ConcurrentDictionary<string, FileExtract> _read = new(StringComparer.Ordinal);
+
+        /// <summary>The settings this sync reads a file with (<see cref="Settings"/>), once known.</summary>
+        private CodeGraphSettings? _settings;
 
         /// <summary>The credential slots and the tool's own state under the run's worktrees root: what the graph never lists.</summary>
         private readonly IReadOnlyList<string> _never;
@@ -1241,6 +1250,7 @@ public sealed class CodebaseGraphService(
             var tree = new Tree(_view, _tree, entries, here.Where(overlay.ContainsKey).ToHashSet(StringComparer.Ordinal), linked.Files, linked.Linked, baseTree.Base)
             {
                 View = view,
+                Settings = linked.Settings,
                 Written = Stamped(_run.GraphViewFile(_view)),
             };
 
@@ -1316,12 +1326,12 @@ public sealed class CodebaseGraphService(
             var digest = CodeGraphManifest.DigestOf(_versions, files);
             var held = _graph.Base is { } known && previous is not null && known.Base == previous.Digest && ownPrevious ? known : null;
             CodeGraphSymbolsFile? symbols = null;
-            (IReadOnlyDictionary<string, CodeGraphFile>? Files, CodeGraphLinked? Linked) linked = (null, null);
+            (IReadOnlyDictionary<string, CodeGraphFile>? Files, CodeGraphLinked? Linked, CodeGraphSettings? Settings) linked = (null, null, null);
 
             // A link made under other naming policies joined its keys otherwise: the files read alike, the link is made again.
             if (previous is not null && ownPrevious && previous.Digest == digest && SameNaming(previous))
             {
-                linked = held?.Linked is not null && held.Base == digest ? (held.Files, held.Linked) : (null, null);
+                linked = held?.Linked is not null && held.Base == digest ? (held.Files, held.Linked, held.Settings) : (null, null, null);
 
                 // What this process wrote of the manifest as it stands is what the disk holds: it is not read back.
                 symbols = held?.Symbols is { } kept && kept.Graph == digest ? kept : Symbols(digest);
@@ -1360,6 +1370,7 @@ public sealed class CodebaseGraphService(
             {
                 Manifest = manifest,
                 Symbols = symbols,
+                Settings = linked.Settings,
                 Written = whole ? Stamped(_run.GraphManifestFile) : written,
             };
 
@@ -1616,7 +1627,7 @@ public sealed class CodebaseGraphService(
             _service._store.WriteGraphView(_run, view);
             Replaced(current.Entries, entries);
 
-            var tree = new Tree(_view, _tree, entries, here.Where(overlay.ContainsKey).ToHashSet(StringComparer.Ordinal), linked.Files, linked.Linked, current.Base) { View = view, Written = current.Written };
+            var tree = new Tree(_view, _tree, entries, here.Where(overlay.ContainsKey).ToHashSet(StringComparer.Ordinal), linked.Files, linked.Linked, current.Base) { View = view, Written = current.Written, Settings = linked.Settings };
             _graph.Views[_view] = tree;
 
             return tree with { Synced = Said(tree, entries, listed, removed, linked.Linked, rebuilt: null, seededFrom: null) };
@@ -2187,7 +2198,9 @@ public sealed class CodebaseGraphService(
                         return null;
                     }
 
-                    var name = CodeGraphIds.ExtractName(file.Blob!, path, claimant.Language, claimant.Version);
+                    // Read with the settings it was read with before: whether those are still the ones the tree's configurations
+                    // give it is told once every file is known, as the tree is linked (LinkAsync).
+                    var name = CodeGraphIds.ExtractName(file.Blob!, path, claimant.Language, claimant.Version, before.Settings);
 
                     if (name != before.Extract || !Present(name, from))
                     {
@@ -2308,6 +2321,14 @@ public sealed class CodebaseGraphService(
         }
 
         /// <summary>
+        /// The settings a file is read with (<see cref="CodeGraphSettings"/>): those the tree's configurations gave as this process
+        /// last linked it - a view's, else the base's - until this sync links it and knows them as they stand now, when every
+        /// file read with others is read again (<see cref="LinkAsync"/>); none where the process linked neither.
+        /// </summary>
+        private CodeGraphSettings Settings
+            => _settings ??= ((_request.Agent is null ? null : _graph.Views.GetValueOrDefault(_view)) ?? _graph.Base)?.Settings ?? CodeGraphSettings.None;
+
+        /// <summary>
         /// One file read, whatever its size, by the core's rules first - its bytes streamed into its text, binary or
         /// undecodable, gone since it was listed - and then by the implementation that claims it, whose extract is completed
         /// with every node's digest: its entry, the extract to store once its blob is confirmed, and how the file stood when
@@ -2351,7 +2372,7 @@ public sealed class CodebaseGraphService(
             // keeps of the file is what its implementation keeps.
             using (decoded)
             {
-                var read = _service.Read(path, blob, decoded, standing.Length, _shape, standing.Written);
+                var read = _service.Read(path, blob, decoded, standing.Length, _shape, standing.Written, Settings);
                 return (read.Entry, read.Stored, read.Settled ? standing : null);
             }
         }
@@ -2360,9 +2381,11 @@ public sealed class CodebaseGraphService(
         /// Links every file of <paramref name="entries"/> - from what <paramref name="from"/> linked, a file it held alike
         /// given as the very file it was, where it was linked in this process; whole otherwise - each other extract taken
         /// from this sync's reads or read back, one that does not read made again from its file, and a generated file's left
-        /// out under <c>exclude</c>.
+        /// out under <c>exclude</c>. Once every extract is at hand, the settings the tree's configurations give its files are
+        /// known as they stand (<see cref="CodeGraphSettings"/>), and each file read with other settings than those - a file
+        /// kept whose configuration changed, one read before they were known - is read again with them.
         /// </summary>
-        private async Task<(IReadOnlyDictionary<string, CodeGraphFile> Files, CodeGraphLinked Linked)> LinkAsync(SortedDictionary<string, CodeGraphFileEntry> entries, Tree? from)
+        private async Task<(IReadOnlyDictionary<string, CodeGraphFile> Files, CodeGraphLinked Linked, CodeGraphSettings Settings)> LinkAsync(SortedDictionary<string, CodeGraphFileEntry> entries, Tree? from)
         {
             var files = new Dictionary<string, CodeGraphFile>(StringComparer.Ordinal);
             var toMake = new List<(string Path, string Blob)>();
@@ -2390,21 +2413,41 @@ public sealed class CodebaseGraphService(
                 files[path] = Linked(path, entry, extract);
             }
 
-            foreach (var (path, made) in await ReadAsync(toMake).ConfigureAwait(false))
+            await MadeAsync(toMake).ConfigureAwait(false);
+
+            var settings = CodeGraphSettings.Of(files.Values.Select(file => (file.Path, file.Extract)));
+            var unsettled = new List<(string Path, string Blob)>();
+            _settings = settings;
+
+            foreach (var (path, entry) in entries)
             {
-                entries[path] = made;
-
-                // Read after all: counted as read, and no longer as kept.
-                if (_reusedPaths.Remove(path))
+                if (entry.Extract is not null && entry.Language is { } language && _service._extractors.Find(language) is { } reader && reader.Takes.Count > 0
+                    && settings.For(path, reader.Takes).Digest != entry.Settings)
                 {
-                    _reused--;
+                    unsettled.Add((path, entry.Blob!));
                 }
-
-                files[path] = Linked(path, made, _read.GetValueOrDefault(path));
             }
 
+            await MadeAsync(unsettled).ConfigureAwait(false);
+
             List<CodeGraphFile> list = [.. entries.Keys.Select(path => files[path])];
-            return (files, from?.Linked is { } linked ? CodeGraphLinker.Relink(linked, list, _shape.KeyNaming) : CodeGraphLinker.Link(list, _shape.KeyNaming));
+            return (files, from?.Linked is { } linked ? CodeGraphLinker.Relink(linked, list, _shape.KeyNaming) : CodeGraphLinker.Link(list, _shape.KeyNaming), settings);
+
+            // Each file read while linking: counted as read, and no longer as kept.
+            async Task MadeAsync(IReadOnlyList<(string Path, string Blob)> toRead)
+            {
+                foreach (var (path, made) in await ReadAsync(toRead).ConfigureAwait(false))
+                {
+                    entries[path] = made;
+
+                    if (_reusedPaths.Remove(path))
+                    {
+                        _reused--;
+                    }
+
+                    files[path] = Linked(path, made, _read.GetValueOrDefault(path));
+                }
+            }
         }
 
         /// <summary>The extract <paramref name="name"/> of <paramref name="path"/>, where it reads as one made for it; null where it does not.</summary>
@@ -2537,6 +2580,7 @@ public sealed class CodebaseGraphService(
             tree,
             [.. paths.Where(path => held.TryGetValue(path, out var at) && at.Blob is not null).Select(path => (path, held[path].Blob!))],
             request.Shape,
+            SettingsOf(request),
             cancellationToken).ConfigureAwait(false);
         var nodes = new List<CodeChangedNode>();
         var uncompared = new List<CodeUncomparedFile>();
@@ -2592,11 +2636,14 @@ public sealed class CodebaseGraphService(
         var never = NeverListed(request.WorktreesRoot);
         var listed = files.Select(file => file.Path).Where(path => Lists(path, never, request.Shape, _platform.PathComparison) && !Sync.Unnameable(path)).ToHashSet(StringComparer.Ordinal);
 
-        // A commit's sides are read of the main checkout's repository, which holds every agent's base.
+        // A commit's sides are read of the main checkout's repository, which holds every agent's base; each with the settings the
+        // tree's files were read with, so the views made of them are the tree's own.
+        var settings = SettingsOf(request);
         var blobs = await BlobSidesAsync(
             request.Repository.MainCheckoutRoot,
             [.. files.Where(file => listed.Contains(file.Path)).SelectMany(file => new[] { file.Before, file.After, file.Other }.OfType<CodeFileSide.Blob>().Distinct().Select(blob => (file.Path, blob.Id)))],
             request.Shape,
+            settings,
             cancellationToken).ConfigureAwait(false);
 
         // A file no graph lists is not read - whether each side holds one, and the same bytes, tells it - but where
@@ -2629,7 +2676,7 @@ public sealed class CodebaseGraphService(
 
         SideRead Extracted(string path, CodeFileDecoding decoded, long length, string digest)
         {
-            var read = Read(path, digest, decoded, length, request.Shape, written: null);
+            var read = Read(path, digest, decoded, length, request.Shape, written: null, settings);
 
             // The lines are kept past the text, which lets go of what it reads once it is disposed.
             return SideOf(read with { Lines = read.Lines is { } lines ? [.. lines] : null }, digest);
@@ -2855,15 +2902,39 @@ public sealed class CodebaseGraphService(
     }
 
     /// <summary>
+    /// The settings the files of <paramref name="request"/>'s tree were read with (<see cref="CodeGraphSettings"/>): as this process
+    /// last linked it - a view's, else the base's - else as the records say, of each file an implementation that gives settings
+    /// read (<see cref="ICodeGraphExtractor.Gives"/>), the few a tree holds, alone looked at; none where the run has no graph.
+    /// </summary>
+    private CodeGraphSettings SettingsOf(CodebaseGraphSync request)
+    {
+        var graph = GraphOf(request.Run);
+        var held = (request.Agent is { } agent ? graph.Views.GetValueOrDefault(agent) : null) ?? graph.Base;
+
+        if (held?.Settings is { } settings)
+        {
+            return settings;
+        }
+
+        return (held?.Entries ?? ManifestOrNull(request.Run)?.Files) is { } entries
+            ? CodeGraphSettings.Of(entries
+                .Where(file => file.Value is { Language: { } language, Extract: not null } && _extractors.Find(language) is { } extractor && extractor.Gives.Count > 0)
+                .Select(file => (file.Key, ExtractOrNull(request.Run, file.Value.Extract!, file.Key)?.Extract)))
+            : CodeGraphSettings.None;
+    }
+
+    /// <summary>
     /// Each blob of <paramref name="held"/> read as a sync reads a file, as the file at the path that names it: an
     /// implementation's answer may read the path. Every blob is read, whatever its size, its bytes let go once its extracts
-    /// are made (<see cref="EachBlobAsync"/>).
+    /// are made (<see cref="EachBlobAsync"/>); with the settings the tree's own files were read with (<see cref="SettingsOf"/>),
+    /// so what is made of a side is what the tree's graph makes of its file.
     /// </summary>
     /// <param name="tree">A tree of the repository that holds them.</param>
     /// <param name="held">Each path with its blob.</param>
     /// <param name="shape">How the workflow shapes the graph.</param>
+    /// <param name="settings">The settings the tree's configurations give its files (<see cref="CodeGraphSettings"/>).</param>
     /// <param name="cancellationToken">Stops the reads.</param>
-    private async Task<IReadOnlyDictionary<(string Path, string Blob), SideRead>> BlobSidesAsync(string tree, IReadOnlyList<(string Path, string Blob)> held, CodebaseGraphShape shape, CancellationToken cancellationToken)
+    private async Task<IReadOnlyDictionary<(string Path, string Blob), SideRead>> BlobSidesAsync(string tree, IReadOnlyList<(string Path, string Blob)> held, CodebaseGraphShape shape, CodeGraphSettings settings, CancellationToken cancellationToken)
     {
         List<string> blobs = [.. held.Select(one => one.Blob).Distinct(StringComparer.Ordinal)];
         IReadOnlyList<long?> sizes = blobs.Count == 0 ? [] : await _gitClient.ReadBlobSizesAsync(tree, blobs, cancellationToken).ConfigureAwait(false);
@@ -2879,7 +2950,7 @@ public sealed class CodebaseGraphService(
                 foreach (var path in pathsOf[blob])
                 {
                     sides[(path, blob)] = contents is { } bytes
-                        ? SideOf(Read(path, blob, CodeFileText.Decode(bytes), bytes.Length, shape, written: null), FileContentHash.Of(bytes))
+                        ? SideOf(Read(path, blob, CodeFileText.Decode(bytes), bytes.Length, shape, written: null, settings), FileContentHash.Of(bytes))
                         : SideRead.NoBlob;
                 }
             },
@@ -3120,7 +3191,8 @@ public sealed class CodebaseGraphService(
     /// <param name="length">How many bytes they are.</param>
     /// <param name="shape">What the workflow's <c>codebaseGraph</c> says: the languages it uses, and whether generated code is kept out.</param>
     /// <param name="written">When the file was written, which its entry records; null for a blob.</param>
-    private FileRead Read(string path, string blob, CodeFileDecoding decoded, long length, CodebaseGraphShape shape, DateTime? written)
+    /// <param name="settings">The settings the tree's configurations give its files (<see cref="CodeGraphSettings"/>).</param>
+    private FileRead Read(string path, string blob, CodeFileDecoding decoded, long length, CodebaseGraphShape shape, DateTime? written, CodeGraphSettings settings)
     {
         if (!decoded.IsRead)
         {
@@ -3129,7 +3201,7 @@ public sealed class CodebaseGraphService(
 
         try
         {
-            return Read(path, blob, decoded.Text, length, shape, written);
+            return Read(path, blob, decoded.Text, length, shape, written, settings);
         }
         catch (CodeTextChangedException)
         {
@@ -3141,15 +3213,14 @@ public sealed class CodebaseGraphService(
 
     /// <summary>
     /// What <paramref name="text"/>, the decoded text of the file at <paramref name="path"/>, is by the implementation that
-    /// claims it (<see cref="Read(string, string, CodeFileDecoding, long, CodebaseGraphShape, DateTime?)"/>), read by
-    /// position: its lines are the text's, made strings only as they are read.
+    /// claims it (<see cref="Read(string, string, CodeFileDecoding, long, CodebaseGraphShape, DateTime?, CodeGraphSettings)"/>),
+    /// read by position - its lines are the text's, made strings only as they are read - with the settings of each kind it
+    /// takes that <paramref name="settings"/> give the file, whose digest its extract's name and its entry hold.
     /// </summary>
-    private FileRead Read(string path, string blob, CodeText text, long length, CodebaseGraphShape shape, DateTime? written)
+    private FileRead Read(string path, string blob, CodeText text, long length, CodebaseGraphShape shape, DateTime? written, CodeGraphSettings settings)
     {
         var route = _extractors.Route(path, text, shape.Claims);
-
-        var input = new CodeFileInput(path, text);
-        var lines = input.Lines;
+        var lines = text.Lines;
 
         if (route.Failed is { } failed)
         {
@@ -3162,11 +3233,13 @@ public sealed class CodebaseGraphService(
         }
 
         var extractor = shape.Uses(claimant.Language) ? claimant : _extractors.Fallback;
+        var given = settings.For(path, extractor.Takes);
+        var digest = given.Digest;
         FileExtract extract;
 
         try
         {
-            extract = extractor.Extract(input).WithDigests(text);
+            extract = extractor.Extract(new CodeFileInput(path, text) { Settings = given.Settings }).WithDigests(text);
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or CodeTextChangedException))
         {
@@ -3175,9 +3248,11 @@ public sealed class CodebaseGraphService(
             return new FileRead(new CodeGraphFileEntry(blob, CodeFileStates.Unreadable, length) { Why = $"its implementation '{extractor.Language}' failed on it: {ex.Message.TrimEnd('.')}", Mtime = written }, null, false, lines);
         }
 
-        var stored = new CodeGraphStoredExtract(CodeGraphManifest.CurrentSchema, extractor.Language, extractor.Version, blob, path, lines.Count, extract);
+        var stored = new CodeGraphStoredExtract(CodeGraphManifest.CurrentSchema, extractor.Language, extractor.Version, blob, path, lines.Count, extract) { Settings = digest };
 
-        if (stored.Problem() is { } wrong)
+        // A file gives settings only of a kind its implementation says it gives: those alone a graph read from its records looks
+        // at to know what its files were read with (SettingsOf).
+        if ((stored.Problem() ?? (extract.Gives is { } gives && !extractor.Gives.Contains(gives.Kind, StringComparer.Ordinal) ? $"it gives settings of '{gives.Kind}', which '{extractor.Language}' does not say it gives" : null)) is { } wrong)
         {
             return new FileRead(new CodeGraphFileEntry(blob, CodeFileStates.Unreadable, length) { Why = $"its implementation '{extractor.Language}' answered what is no extract: {wrong}", Mtime = written }, null, false, lines);
         }
@@ -3189,7 +3264,8 @@ public sealed class CodebaseGraphService(
             Why = extract.Generated,
             Lines = lines.Count,
             Mtime = written,
-            Extract = CodeGraphIds.ExtractName(blob, path, extractor.Language, extractor.Version),
+            Extract = CodeGraphIds.ExtractName(blob, path, extractor.Language, extractor.Version, digest),
+            Settings = digest,
         };
 
         return new FileRead(entry, stored, true, lines);
@@ -3217,7 +3293,7 @@ public sealed class CodebaseGraphService(
         {
             return _store.ReadGraphExtract(run.GraphExtractFile(name)) is { } stored
                 && stored.Path == path
-                && CodeGraphIds.ExtractName(stored.Blob, stored.Path, stored.Language, stored.Version) == name
+                && CodeGraphIds.ExtractName(stored.Blob, stored.Path, stored.Language, stored.Version, stored.Settings) == name
                 ? stored
                 : null;
         }
