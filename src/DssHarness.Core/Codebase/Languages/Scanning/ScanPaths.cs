@@ -47,7 +47,8 @@ internal enum ScanPathMeaning
 /// (<see cref="PathText.Here"/>), the file itself below it, a separator a language names; <see langword="null"/> where
 /// its value is not seen. It is asked of a chain's first name, then of its first two, and so on to its end, however
 /// long the chain is, so each name of a chain is to be looked at a bounded number of times over all those asks: a chain
-/// costs what it writes.
+/// costs what it writes. Each name it looks at - by its index, or as the chain is gone through - is a step the chain it is
+/// given counts (<see cref="Work"/>), however the rule is written.
 /// </param>
 /// <param name="Call">What a call of a chain of names means; <see langword="null"/> where it makes no path.</param>
 /// <param name="Member">
@@ -241,12 +242,12 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
 
     /// <summary>
     /// The value the chain of names at <paramref name="at"/> begins with, as <see cref="ScanPathRules.Value"/> says it of
-    /// its first names, however many - a step each, the rule asked once a name - and the last token of its names;
-    /// <see langword="null"/> where it begins with none.
+    /// its first names, however many - a step each, the rule asked once a name, and a step each name it looks at
+    /// (<see cref="Looked"/>) - and the last token of its names; <see langword="null"/> where it begins with none.
     /// </summary>
     private static (string Value, int Last)? ValueAt(ScannedText scan, ScanPathRules rules, int at)
     {
-        var names = new List<string>();
+        var names = new Looked();
 
         while (true)
         {
@@ -573,6 +574,46 @@ internal sealed class ScanPaths(ScanExtract extract, string file, ScanPathRules 
         }
 
         return around;
+    }
+
+    /// <summary>
+    /// The names of a chain a rule's value is asked of (<see cref="ScanPathRules.Value"/>): each name the rule looks at, by
+    /// its index or as the chain is gone through, a step - however the rule is written - so that what the steps hold is
+    /// what every rule looks at, and not only the loops written in it today.
+    /// </summary>
+    private sealed class Looked : IReadOnlyList<string>
+    {
+        /// <summary>The chain's names, first first.</summary>
+        private readonly List<string> _names = [];
+
+        /// <inheritdoc/>
+        public int Count => _names.Count;
+
+        /// <inheritdoc/>
+        public string this[int index]
+        {
+            get
+            {
+                Work.Step();
+                return _names[index];
+            }
+        }
+
+        /// <summary>Puts <paramref name="name"/> at the chain's end.</summary>
+        public void Add(string name) => _names.Add(name);
+
+        /// <inheritdoc/>
+        public IEnumerator<string> GetEnumerator()
+        {
+            foreach (var name in _names)
+            {
+                Work.Step();
+                yield return name;
+            }
+        }
+
+        /// <inheritdoc/>
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     /// <summary>What was found of one text, by its tokens.</summary>

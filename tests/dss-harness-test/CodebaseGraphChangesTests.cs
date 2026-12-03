@@ -820,8 +820,9 @@ public sealed class CodebaseGraphChangesTests
 
     /// <summary>
     /// What a batch changed was before it is told in work linear in the view and in the batch, with no term of the two
-    /// together - the sync of the view, its two links in memory, and what is asked of each - held by the steps it counts,
-    /// never by a clock: views of n, 2n and 3n files with one batch, batches of n, 2n and 3n changes in one view, and a
+    /// together - the sync of the view, its two links in memory, and the telling between them: the walk, the places and
+    /// steps it tells, the edges it looks at and what each view is asked - held by the steps it counts, never by a clock:
+    /// views of n, 2n and 3n files with one batch, batches of n, 2n and 3n changes in one view, and a
     /// batch grown alike in a view twice as large. The view is a chain of classes, each calling the next, and each change
     /// takes a method out of its file, so every batch is linked again.
     /// </summary>
