@@ -1,7 +1,6 @@
 using System.Text.RegularExpressions;
 using DssHarness.Core.Codebase;
-using DssHarness.Core.Codebase.Languages;
-using DssHarness.Core.Codebase.Languages.Scanning;
+using DssHarness.Core.Codebase.Lexing;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
@@ -23,11 +22,15 @@ namespace DssHarness.Core.Testing.Shards;
 /// configuration file, <c>cypress.config.js</c>, <c>.mjs</c>, <c>.cjs</c> or <c>.ts</c>, without which it runs none. Cypress
 /// has no way to list its specs without running them, so they are found here by name: from the <c>specPattern</c> and the
 /// <c>excludeSpecPattern</c> the configuration's <c>e2e</c> block writes as a literal - a string or an array of strings - and
-/// from the default where that block writes no <c>specPattern</c>; never from its component block, nor from a comment. Its
-/// file is read by JavaScript's and TypeScript's rules (<see cref="JsLexer"/>): the <c>e2e</c> key of the object a
-/// configuration exports or gives to <c>defineConfig</c>. A configuration that computes either - a name, a call, a template
-/// with a hole, a spread into the block - refuses the leg, naming why, as does a pattern that holds what is read here as
-/// nothing but itself and Cypress's patterns read otherwise (<c>[ ] ( ) !</c>).
+/// from the default where that block writes no <c>specPattern</c>, or the configuration no block; never from its component
+/// block, nor from a comment. Its file is read by JavaScript's and TypeScript's rules (<see cref="JsLexer"/>): the <c>e2e</c>
+/// key of the one object it exports - by <c>export default</c> or <c>module.exports =</c> - itself or given alone to
+/// <c>defineConfig</c>. Where that object is not written out whole - the configuration exports a name, a call of anything
+/// else, another file's <c>require</c>, or none, or the object spreads another into itself or computes a key - its block may
+/// give a pattern no reading here sees, so the default is never taken for it: the leg is refused, naming why, as it is where
+/// the block or a pattern is computed - a name, a call, a template with a hole, a spread - and where a pattern holds what is
+/// read here as nothing but itself and Cypress's patterns read otherwise (<c>[ ] ( ) !</c>). So a configuration that cannot
+/// be read refuses its leg before it is built, as a command this strategy cannot read does, and is never read as the default.
 /// </para>
 /// <para>
 /// The documentation shows the <c>junit</c> reporter given its file by <c>--reporter-options mochaFile=</c>, and a JUnit
@@ -232,7 +235,7 @@ public sealed class CypressShards : ITestShardStrategy
 
         if (read.Unread is { } why)
         {
-            return ([], [], $"'{file}' {why}, and the spec files are found by it: write it as a string or an array of strings in its e2e block");
+            return ([], [], $"'{file}' {why}");
         }
 
         IReadOnlyList<string> patterns = read.Patterns ?? [DefaultPattern];
@@ -244,48 +247,207 @@ public sealed class CypressShards : ITestShardStrategy
     }
 
     /// <summary>What a configuration's <c>e2e</c> block writes of the patterns its spec files are found by.</summary>
+    /// <remarks>
+    /// Read only where the whole of it is written out: the one object the configuration exports - by <c>export default</c> or
+    /// <c>module.exports =</c>, itself or given alone to <c>defineConfig</c>, as Cypress's documentation writes it - whose own
+    /// keys are each a name or a plain string; its <c>e2e</c> key's block, whose keys are too; and its two patterns. Where any of
+    /// that is computed, spread from another object, or not found, the patterns are not taken for the default: they are said
+    /// to be unread, and the leg is refused naming why.
+    /// </remarks>
     private static class E2e
     {
+        /// <summary>What follows a reason the patterns are not read where the remedy is to write them plainly in the block.</summary>
+        private const string WriteThem = ", and the spec files are found by it: write it as a string or an array of strings in its e2e block";
+
+        /// <summary>What follows a reason the exported object is not read.</summary>
+        private const string ExportIt = ", and the e2e block that gives its spec files' pattern is read here from an object written out whole alone: "
+            + "export the object itself, or give it alone to defineConfig, as Cypress's documentation does";
+
+        /// <summary>The name of the documented helper a configuration's object is given to.</summary>
+        private const string DefineConfig = "defineConfig";
+
         /// <summary>
-        /// Reads the <c>e2e</c> key of the object a configuration exports or gives a call - one whose brace follows a
-        /// <c>(</c>, a <c>=</c> or <c>default</c> - and of it the patterns: each <see langword="null"/> where the block writes no
-        /// such key, and why they cannot be read where it computes the block or either of them.
+        /// Reads the <c>e2e</c> key of the object the configuration exports, and of it the patterns: each
+        /// <see langword="null"/> where the block writes no such key, or the object no block; and why they cannot be read
+        /// where the configuration exports no object written out whole, or computes or spreads any of what holds them.
         /// </summary>
         /// <param name="scan">The configuration's tokens.</param>
         public static (IReadOnlyList<string>? Patterns, IReadOnlyList<string>? LeftOut, string? Unread) Read(ScannedText scan)
         {
-            var opened = new Stack<int>();
-            var found = new List<int>();
+            var exported = Exports(scan);
 
-            for (var at = 0; at < scan.Count; at++)
+            if (exported.Count != 1)
             {
-                if (scan.Opens(at))
+                return (null, null, exported.Count == 0 ? $"exports no configuration{ExportIt}" : $"exports its configuration more than once{ExportIt}");
+            }
+
+            if (ObjectOf(scan, exported[0]) is not { } open)
+            {
+                return (null, null, $"exports what it computes, not an object written out whole{ExportIt}");
+            }
+
+            int? block = null;
+
+            foreach (var entry in Entries(scan, open))
+            {
+                switch (entry.Kind)
                 {
-                    opened.Push(at);
-                }
-                else if ((scan.Is(at, "}") || scan.Is(at, ")") || scan.Is(at, "]")) && opened.Count > 0)
-                {
-                    opened.Pop();
-                }
-                else if (Key(scan, at) == "e2e" && opened.TryPeek(out var open) && scan.Is(open, "{") && Exported(scan, open))
-                {
-                    found.Add(at);
+                    case EntryKind.Spread:
+                        return (null, null, $"spreads another object into the object it exports, which may give it an e2e block{ExportIt}");
+                    case EntryKind.ComputedKey:
+                        return (null, null, $"computes a key of the object it exports, which may be an e2e block{ExportIt}");
+                    case EntryKind.Valued when entry.Key == "e2e":
+                        if (block is not null)
+                        {
+                            return (null, null, $"writes its e2e block more than once{WriteThem}");
+                        }
+
+                        if (!scan.Is(entry.Value, "{") || scan.Past(entry.Value) != entry.End)
+                        {
+                            return (null, null, $"computes its e2e block, where its spec files' pattern is{WriteThem}");
+                        }
+
+                        block = entry.Value;
+                        break;
+                    case EntryKind.Computed when entry.Key == "e2e":
+                        return (null, null, $"computes its e2e block, where its spec files' pattern is{WriteThem}");
                 }
             }
 
-            return found switch
-            {
-                [] => (null, null, null),
-                [var key] => scan.Is(key + 2, "{")
-                    ? Block(scan, key + 2)
-                    : (null, null, "computes its e2e block, where its spec files' pattern is"),
-                _ => (null, null, "writes its e2e block more than once"),
-            };
+            return block is { } e2e ? Block(scan, e2e) : (null, null, null);
         }
 
-        /// <summary>Whether the object whose brace is at <paramref name="open"/> is one a configuration exports or gives a call.</summary>
-        private static bool Exported(ScannedText scan, int open)
-            => scan.Previous(open) is var before and >= 0 && (scan.Is(before, "(") || scan.Is(before, "=") || scan.Is(before, "default"));
+        /// <summary>
+        /// Where each value a configuration exports begins: after <c>export default</c>, after <c>module.exports =</c> and after
+        /// <c>export =</c>, at the top level of its text alone, each once.
+        /// </summary>
+        private static List<int> Exports(ScannedText scan)
+        {
+            var exported = new List<int>();
+
+            for (var at = 0; at < scan.Count; at = scan.Opens(at) ? scan.Past(at) : at + 1)
+            {
+                if (scan.Is(at, "export") && (scan.Is(at + 1, "default") || scan.Is(at + 1, "=")))
+                {
+                    exported.Add(at + 2);
+                }
+                else if (scan.Is(at, "module") && scan.Is(at + 1, ".") && scan.Is(at + 2, "exports"))
+                {
+                    // Anything assigned to it, or to a key of it, is exported; only the whole of it, given an object, is read.
+                    exported.Add(scan.Is(at + 3, "=") ? at + 4 : -1);
+                }
+                else if (scan.Is(at, "exports") && scan.Is(at + 1, ".") && !scan.Is(at - 1, "."))
+                {
+                    exported.Add(-1);
+                }
+            }
+
+            return exported;
+        }
+
+        /// <summary>
+        /// Where the brace of the object exported from <paramref name="at"/> is, written out whole there: itself, or given
+        /// alone to <c>defineConfig</c> - only a type said of it after <c>as</c> or <c>satisfies</c> beside it - with nothing that
+        /// computes from it after; null where what is exported is anything else.
+        /// </summary>
+        private static int? ObjectOf(ScannedText scan, int at)
+        {
+            if (at < 0)
+            {
+                return null;
+            }
+
+            int open, end;
+
+            if (scan.Is(at, "{"))
+            {
+                (open, end) = (at, scan.Past(at));
+            }
+            else
+            {
+                var name = scan.Is(at, DefineConfig) ? at : scan.IsName(at) && scan.Is(at + 1, ".") && scan.Is(at + 2, DefineConfig) ? at + 2 : -1;
+
+                if (name < 0 || !scan.Is(name + 1, "(") || !scan.Is(name + 2, "{"))
+                {
+                    return null;
+                }
+
+                open = name + 2;
+                end = scan.Past(name + 1);
+
+                // The call holds the object alone - a trailing comma after it, or a type said of it, beside it.
+                var after = scan.Past(open);
+
+                if (!(after == end - 1 || (scan.Is(after, ",") && after + 1 == end - 1) || scan.Is(after, "as") || scan.Is(after, "satisfies")))
+                {
+                    return null;
+                }
+            }
+
+            // What follows is the statement's end, or a type said of it; a name begins a statement of its own. Anything else
+            // - a member, a call, an operator - computes another value of it.
+            return end >= scan.Count || scan.Is(end, ";") || scan.IsName(end) ? open : null;
+        }
+
+        /// <summary>The kinds of entry an object written out holds.</summary>
+        private enum EntryKind
+        {
+            /// <summary>A key, a name or a plain string, and its value after <c>:</c>.</summary>
+            Valued,
+
+            /// <summary>A name that gives its value by code: a method, a getter or a setter, or a name alone, which is a variable's.</summary>
+            Computed,
+
+            /// <summary>A key written as an expression in brackets.</summary>
+            ComputedKey,
+
+            /// <summary>Another object spread into it.</summary>
+            Spread,
+        }
+
+        /// <summary>
+        /// The entries of the object whose brace is at <paramref name="open"/>, each with its kind, its key where it has one,
+        /// where its value begins and where it ends: before its <c>,</c> or the object's end.
+        /// </summary>
+        private static IEnumerable<(EntryKind Kind, string? Key, int Value, int End)> Entries(ScannedText scan, int open)
+        {
+            var close = Math.Min(scan.Past(open) - 1, scan.Count);
+
+            for (var at = open + 1; at < close;)
+            {
+                var end = Next(scan, at, close);
+                var entry = at;
+
+                at = end + 1;
+
+                if (scan.Is(entry, "..."))
+                {
+                    yield return (EntryKind.Spread, null, entry, end);
+                }
+                else if (scan.Is(entry, "["))
+                {
+                    yield return (EntryKind.ComputedKey, null, entry, end);
+                }
+                else if (Key(scan, entry) is { } key)
+                {
+                    yield return (EntryKind.Valued, key, entry + 2, end);
+                }
+                else
+                {
+                    // A method, a getter, a setter, an async or generator method, or a name alone: each named by the key it gives.
+                    var named = entry;
+
+                    while (named + 1 < end && (scan.Is(named, "get") || scan.Is(named, "set") || scan.Is(named, "async") || scan.Is(named, "*")))
+                    {
+                        named++;
+                    }
+
+                    yield return scan.Is(named, "[")
+                        ? (EntryKind.ComputedKey, null, entry, end)
+                        : (EntryKind.Computed, scan.IsName(named) ? scan.Text(named) : scan.Value(named), entry, end);
+                }
+            }
+        }
 
         /// <summary>The name of the key at <paramref name="at"/>, written as a name or a plain string and followed by <c>:</c>; null where it is none.</summary>
         private static string? Key(ScannedText scan, int at)
@@ -294,35 +456,34 @@ public sealed class CypressShards : ITestShardStrategy
         /// <summary>The patterns of the block whose brace is at <paramref name="open"/>.</summary>
         private static (IReadOnlyList<string>? Patterns, IReadOnlyList<string>? LeftOut, string? Unread) Block(ScannedText scan, int open)
         {
-            var close = Math.Min(scan.Past(open) - 1, scan.Count);
             IReadOnlyList<string>? patterns = null, leftOut = null;
 
-            for (var at = open + 1; at < close; at = Next(scan, at, close) + 1)
+            foreach (var entry in Entries(scan, open))
             {
-                if (scan.Is(at, "..."))
+                switch (entry.Kind)
                 {
-                    return (null, null, "spreads another object into its e2e block, which may give its spec files' pattern");
-                }
+                    case EntryKind.Spread:
+                        return (null, null, $"spreads another object into its e2e block, which may give its spec files' pattern{WriteThem}");
+                    case EntryKind.ComputedKey:
+                        return (null, null, $"computes a key of its e2e block, which may be its spec files' pattern{WriteThem}");
+                    case EntryKind.Computed when entry.Key is SpecPattern or ExcludeSpecPattern:
+                        return (null, null, $"computes its {entry.Key}{WriteThem}");
+                    case EntryKind.Valued when entry.Key is SpecPattern or ExcludeSpecPattern:
+                        if (Strings(scan, entry.Value, entry.End) is not { } values)
+                        {
+                            return (null, null, $"computes its {entry.Key}{WriteThem}");
+                        }
 
-                var key = Key(scan, at) ?? (scan.IsName(at) ? scan.Text(at) : null);
+                        if (entry.Key == SpecPattern)
+                        {
+                            patterns = values;
+                        }
+                        else
+                        {
+                            leftOut = values;
+                        }
 
-                if (key is not (SpecPattern or ExcludeSpecPattern))
-                {
-                    continue;
-                }
-
-                if (!scan.Is(at + 1, ":") || Strings(scan, at + 2, Next(scan, at, close)) is not { } values)
-                {
-                    return (null, null, $"computes its {key}");
-                }
-
-                if (key == SpecPattern)
-                {
-                    patterns = values;
-                }
-                else
-                {
-                    leftOut = values;
+                        break;
                 }
             }
 

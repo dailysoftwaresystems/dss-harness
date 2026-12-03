@@ -40,7 +40,7 @@ internal static class MisplacedKeys
         {
             // Read as the serializer reads it - at any depth, its comments and trailing commas let by - so a file it
             // accepts is one this can look through.
-            document = JsonDocument.Parse(json, Json.JsonDepth.Document with { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            document = Json.JsonDepth.ParseDocument(json, Json.JsonDepth.Document with { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
         }
         catch (JsonException)
         {

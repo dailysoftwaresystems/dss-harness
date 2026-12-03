@@ -1,6 +1,4 @@
-using DssHarness.Core.Codebase.Languages.Scanning;
-
-namespace DssHarness.Core.Codebase.Languages;
+namespace DssHarness.Core.Codebase.Lexing;
 
 /// <summary>
 /// The lexical rules of JavaScript and TypeScript for the structural scanner: comments (<c>//</c>, <c>/* */</c>, a first

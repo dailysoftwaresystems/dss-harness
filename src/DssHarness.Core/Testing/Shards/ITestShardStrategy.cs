@@ -46,6 +46,24 @@ public interface ITestShardStrategy
     string? Problem(SplitTests tests);
 
     /// <summary>
+    /// Why the tests as <paramref name="tests"/>' command gives them cannot be listed to say which it holds, to end a
+    /// sentence that names them: what refuses their shards (<see cref="Problem"/>) but how and where a run writes its
+    /// report, which a listing writes none of; <see langword="null"/> where they can. <see cref="Problem"/> itself where the
+    /// runner's strategy does not tell the two apart.
+    /// </summary>
+    /// <param name="tests">The tests, as a command that starts them gives them.</param>
+    string? ListingProblem(SplitTests tests) => Problem(tests);
+
+    /// <summary>
+    /// <paramref name="tests"/>' command without the options that only say how and where a run writes its report, which a
+    /// listing writes none of: so a program that several commands start alike, each writing a report of its own - as a
+    /// ctest entry of <c>gtest_discover_tests</c>' <c>XML_OUTPUT_DIR</c> does - is listed once. The command itself where the
+    /// runner's strategy names none.
+    /// </summary>
+    /// <param name="tests">The tests, as a command that starts them gives them.</param>
+    TestCommand Unreported(SplitTests tests) => tests.Command;
+
+    /// <summary>
     /// Lists the units of the leg's own build that its command chooses, each once, no test run; none where it chooses none.
     /// A runner that cannot list them cannot be split: nothing would show that its shards ran every test between them.
     /// </summary>
@@ -189,6 +207,13 @@ public interface ITestShardStrategy
 /// </param>
 public sealed record TestListing(IReadOnlyList<TestUnit> Units, params IReadOnlyList<string> About)
 {
+    /// <summary>
+    /// Whether <see cref="About"/> says one thing of each unit, in the units' order, which a strategy reads of a unit by its
+    /// place: the listings of several programs of one strategy, made one, keep it so only where each says it does
+    /// (<see cref="CtestShards.Holding"/>). False where it says something of the whole listing, however many units it has.
+    /// </summary>
+    public bool AboutEachUnit { get; init; }
+
     /// <summary>
     /// What else than its runner may have had a shard not report a test listed here, as a sentence that follows the ones it
     /// did not; <see langword="null"/> where nothing is known of it.

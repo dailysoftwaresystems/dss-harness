@@ -61,8 +61,9 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             $"Such a step asks before any of its legs runs, keeping the ask in its directory ({OrchestratorLayout.AffectedAskFileName}); "
-                + "it ends skipped, saying its noTests, where its item's changes reach no test, leave none in doubt and no unit is named "
-                + $"for it; and what each leg chose is kept under its item in {OrchestratorLayout.AffectedTestsFileName}, never smaller - "
+                + "it ends skipped, saying its noTests, without building or listing, where its item's changes reach no test, leave none "
+                + "in doubt and no unit is named for it - a unit no test the graph knows is held by is caught wherever a leg is listed "
+                + $"anyway: an item step that runs, the gate, and CI; and what each leg chose is kept under its item in {OrchestratorLayout.AffectedTestsFileName}, never smaller - "
                 + "a unit once chosen stays, a leg once run whole stays whole - and a step of no work item runs every test, saying why.",
             prose,
             StringComparison.Ordinal);

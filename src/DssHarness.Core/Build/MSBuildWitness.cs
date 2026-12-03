@@ -1385,7 +1385,7 @@ internal sealed partial class MSBuildWitness
         try
         {
             using var stream = _fileSystem.OpenRead(built);
-            using var document = JsonDocument.Parse(stream, JsonDepth.Document with { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            using var document = JsonDepth.ParseDocument(stream, JsonDepth.Document with { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
             var solution = document.RootElement.GetProperty("solution");
             var directory = Path.GetDirectoryName(Named(solution.GetProperty("path"), Path.GetDirectoryName(built)!))!;
 

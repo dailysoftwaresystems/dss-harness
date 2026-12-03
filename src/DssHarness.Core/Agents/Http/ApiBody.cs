@@ -147,7 +147,7 @@ public static class ApiBody
     {
         ArgumentNullException.ThrowIfNull(json);
 
-        using var document = JsonDocument.Parse(json, JsonDepth.Document);
+        using var document = JsonDepth.ParseDocument(json);
 
         return document.RootElement is { ValueKind: JsonValueKind.Array } list && list.GetArrayLength() == 0;
     }

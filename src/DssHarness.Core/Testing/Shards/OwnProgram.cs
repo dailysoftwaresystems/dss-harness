@@ -61,17 +61,20 @@ internal interface IOwnOptions
 internal interface IReadsItsFilter : ITestShardStrategy
 {
     /// <summary>
-    /// The command of <paramref name="tests"/> without what of it chooses among its program's tests; null where it holds
-    /// nothing of that, or holds what is not read here.
+    /// The command of <paramref name="tests"/> without what of it chooses among its program's tests, and without its reports
+    /// (<see cref="ITestShardStrategy.Unreported"/>), so the entries that start one program alike, each choosing its own
+    /// tests and writing its own report, list it once; null where it holds what is not read here.
     /// </summary>
     /// <param name="tests">An entry's tests, as its own command runs them.</param>
     TestCommand? Unfiltered(SplitTests tests);
 
     /// <summary>
-    /// What a command that starts the program <paramref name="listing"/> lists chooses of it, by its units' names: made once
-    /// for the listing, in steps linear in its names, and asked of each such command in steps linear in its filter; null
-    /// where that filter cannot be read here - a wildcard that may choose more than one name - so it is listed by its own
-    /// command.
+    /// What a command that starts the program <paramref name="listing"/> lists chooses of it, by its units' names, as its
+    /// framework matches its filter: made once for the listing, in steps linear in its names. A filter of whole names is
+    /// looked up, in steps linear in it; one with a wildcard is matched against every name of the listing, as the program
+    /// itself matches it, each pair in the steps its framework's own matching takes - a glob's at most the product of the
+    /// two lengths - so entries that each give a wildcard cost what the programs themselves would. Null where that filter
+    /// cannot be read here, so the entry is listed by its own command.
     /// </summary>
     /// <param name="program">The program's tests, its command unfiltered (<see cref="Unfiltered"/>).</param>
     /// <param name="listing">What the program listed (<see cref="ProgramAsync"/>).</param>
@@ -118,6 +121,12 @@ internal static class NamedByFilter
 
         var alone = none with { Command = none.Command with { Arguments = [.. none.Command.Arguments, .. OptionValues.Of(tests.Invocation.FilterArg!, name)] } };
 
+        // The name given alone is held to the strategy's filter too: a command given no name says nothing of the option.
+        if (NotItsFilter(strategy, none, alone) is { } notIts)
+        {
+            return NamedChoice.Unread(notIts);
+        }
+
         return Choosing(strategy, none, listing)(alone) is { } chosen
             ? NamedChoice.Of(chosen.Order(StringComparer.Ordinal).SelectMany(unit => ListingIndex.Named(listing, unit)))
             : NamedChoice.Unread($"what '{name}' chooses is not read here as {strategy.Runner} reads it");
@@ -163,12 +172,23 @@ internal static class NamedByFilter
 
         var none = tests with { Command = tests.Command with { Arguments = OptionValues.Without(tests.Command.Arguments, option) } };
 
-        return strategy.Unfiltered(none) is { } unfiltered
-            && strategy.Unfiltered(tests) is { } read
-            && unfiltered.Arguments.SequenceEqual(read.Arguments, StringComparer.Ordinal)
-            ? (none, null)
-            : (null, $"its names are given after '{option}', which is not the filter {strategy.Runner} is read here by");
+        return NotItsFilter(strategy, none, tests) is { } why ? (null, why) : (none, null);
     }
+
+    /// <summary>
+    /// Why what <paramref name="given"/> is given after the invocation's filter option is not the filter
+    /// <paramref name="strategy"/> reads here: taking the strategy's own filter off it leaves another command than taking it
+    /// off <paramref name="none"/>, the command with every name after that option taken off; null where it is that filter.
+    /// </summary>
+    /// <param name="strategy">The strategy.</param>
+    /// <param name="none">The tests, their command given no name.</param>
+    /// <param name="given">The tests, their command given one name or every name after the invocation's filter option.</param>
+    private static string? NotItsFilter(IReadsItsFilter strategy, SplitTests none, SplitTests given)
+        => strategy.Unfiltered(none) is { } unfiltered
+            && strategy.Unfiltered(given) is { } read
+            && unfiltered.Arguments.SequenceEqual(read.Arguments, StringComparer.Ordinal)
+            ? null
+            : $"its names are given after '{given.Invocation.FilterArg}', which is not the filter {strategy.Runner} is read here by";
 
     /// <summary>What <paramref name="strategy"/>'s filter chooses of <paramref name="listing"/>, the chooser made once for the listing.</summary>
     private static Func<SplitTests, IReadOnlySet<string>?> Choosing(IReadsItsFilter strategy, SplitTests none, TestListing listing)

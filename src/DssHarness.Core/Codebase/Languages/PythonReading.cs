@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using DssHarness.Core.Codebase.Languages.Scanning;
+using DssHarness.Core.Codebase.Lexing;
 
 namespace DssHarness.Core.Codebase.Languages;
 

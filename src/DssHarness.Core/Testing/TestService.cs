@@ -948,10 +948,11 @@ public sealed class TestService(
                 : namedAs is not null ? await sharding.ListAsync(leg, tests, "to tell which units named for its work item its whole run runs", cancellationToken).ConfigureAwait(false)
                 : null;
             // The units named for the item: where the runner's own filter is read here and the names are given as it, what they
-            // choose together and each alone is read of its program's whole listing, listed once with no name
-            // (ShardedTests.ProgramAsync) - every strategy that reads its runner's filter: doctest's, Catch2's, Boost.Test's,
-            // GoogleTest's and xUnit v3's own runner's - for Boost.Test's tree no listing of a filter holds; otherwise they are
-            // listed as the runner lists them, given together, and each is read of that.
+            // choose together - and each alone, where the strategy reads a name (ITestShardStrategy.Named) - is read of its
+            // program's whole listing, listed once with no name (ShardedTests.ProgramAsync) - every strategy that reads its
+            // runner's filter: GoogleTest's, doctest's, Catch2's, Boost.Test's and xUnit v3's own runner's - for Boost.Test's
+            // tree no listing of a filter holds; otherwise they are listed as the runner lists them, given together, and each is
+            // read of that.
             var (nameless, _) = namedAs is not null && strategy is IReadsItsFilter own ? NamedByFilter.Unnamed(own, namedAs) : (null, null);
             var program = nameless is null ? null : await sharding.ProgramAsync(leg, nameless, "for the units named for its work item", cancellationToken).ConfigureAwait(false);
             var together = program is null ? null : NamedByFilter.Together((IReadsItsFilter)strategy, namedAs!, program);

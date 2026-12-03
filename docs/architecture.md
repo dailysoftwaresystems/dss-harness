@@ -7106,7 +7106,10 @@ claimants of its exact name, else of an ending `codebaseGraph.claims` maps, else
 several, and none or several saying yes lists it `ambiguous`. Everything else about the graph - `codebaseGraph.languages`,
 V52's names and `help codebase-graph-languages`, which says each implementation and each of its limits under its short
 name - is read from the registry. A test keeps the core from mentioning
-anything under `Codebase\Languages\`. Every span counts lines as `CodeFileText.Lines` cuts them - CR LF, LF and CR
+anything under `Codebase\Languages\`. The lexers, and the lexical layer they stand on - a token, a scan's brackets, a
+literal's reading, Unicode's names - live beside it in `Codebase\Lexing\`, which that test does not cover: each language's
+lexical rules have one owner there, which the implementations read through and which a reader outside the graph may name
+as well, as Cypress's configuration is read through `JsLexer`. Every span counts lines as `CodeFileText.Lines` cuts them - CR LF, LF and CR
 alone, as an editor and git count - and an implementation that reads a parser's positions turns each into a line by
 `CodeFileText.LineIndex`, since a parser may also break lines at NEL and the Unicode separators.
 An implementation reads its file's text by position (`CodeFileInput.Text`, a `CodeText`), never as
@@ -7147,8 +7150,8 @@ limit of each language a file it shows a place in was read by - each pinned, and
 node at its line saying the way the task says it decides, never any card that spans the line, so a change that drops a use, a
 literal's place, a key's join or a selector's reach from an answer, or leaves a place the graph reads to the text search, goes red.
 
-A language no parser this tool can carry reads goes through the structural scanner (`Codebase\Languages\Scanning\`),
-whose core knows no language: a language's lexer cuts the text into tokens (`ScanToken`), its comments apart and each
+A language no parser this tool can carry reads goes through the structural scanner (`Codebase\Languages\Scanning\`, over the lexical layer
+in `Codebase\Lexing\`), whose core knows no language: a language's lexer cuts the text into tokens (`ScanToken`), its comments apart and each
 conditional's directives marked as opening, alternative or closing - each lexer's run a `ScanLexing`, which holds what
 every language's reads alike: the tokens and comments it collects, a name's characters, a line break, a punctuator read
 alone, and the one reading of the language's comments (`CommentEnd`) its code and the code its literals hold are both
@@ -7161,7 +7164,7 @@ nothing, and ending its statement with the rest of its branch - and a stray pare
 brace so it never ends a body, a closer with nothing open it could close passed over at once, with no walk down what is
 open; it gives a group's bounds and the bracket that closes one (`CloseOf`), a statement's end - past a `;`,
 or the closer a language gives (`EndsStatement`) - the code between two indices, the comments above a declaration
-(`CommentsAbove`) and a header on one line (`Spelled`, and as a node's signature `Signature`). `ScanCalls` reads a call alike for every such
+(`CommentsAbove`) and a header on one line (`Spelled`, and as a node's signature `ExtractText.Signature`). `ScanCalls` reads a call alike for every such
 language by the rules it gives (`ScanCallRules`: its keywords, and how it writes type arguments - the punctuators a
 type holds and what may follow a list in an expression, which C++ gives a declaration's types more of than code's,
 where `<` compares too) - a name, type arguments, `(` - its arity counted by the commas at its own depth; splits a list
@@ -12552,27 +12555,46 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   (`SplitTests.ForSelection`): a listing to deal the tests starts ctest alone, as it did before any entry was asked. For
   the selection, each entry whose command one other strategy knows by its own options, and no strategy by how it starts
   (`OwnProgram`), is listed by that strategy, once for each command and directory, and holds a test where that
-  strategy's `Holding` says so; a program several entries start alike is asked that once. Where that strategy reads the
+  strategy's `Holding` says so; a program several entries start alike is asked that once. Each framework's own CMake
+  function writes its entries, a test each, in a form so known, as its script reads: `gtest_discover_tests`'
+  `--gtest_filter=` the test and `--gtest_also_run_disabled_tests` (CMake 4.3's `GoogleTestAddTests.cmake`),
+  `doctest_discover_tests`' `--test-case=` the test, its commas escaped (doctest 2.5.3's `doctestAddTests.cmake`), and
+  `catch_discover_tests`' test name followed by `--order decl` as one argument - a value after a blank, which only
+  Catch2's parser reads as an option's (`find_first_separator`), and its reporter and its `--out` given so too (Catch2
+  3.16.1's `CatchAddTests.cmake`); an entry that gives its program a name alone names no option and is known to none.
+  What would refuse its listing
+  refuses the entry (`ITestShardStrategy.ListingProblem`): what refuses its shards but where a report is written, which no
+  listing writes, so each entry's own report - `gtest_discover_tests`' `XML_OUTPUT_DIR`, `doctest_discover_tests`'
+  `JUNIT_OUTPUT_DIR`, `catch_discover_tests`' `OUTPUT_DIR` - refuses none, and is taken off the command listed
+  (`ITestShardStrategy.Unreported`), so entries alike but for their reports are one command. Where that strategy reads the
   entry's own filter here (`IReadsItsFilter`), each framework's own matching ported from its source - GoogleTest's
   positive and negative `:` globs on a name's bytes (`gtest.cc`), doctest's `wildcmp` and case rule with its long and
   short spellings (`doctest.h`), Catch2's `TestSpecParser` state for state with its tags, hidden tests and `--nothrow`,
   Boost.Test's `--run_test` as `deduce_run_status` applies it, dependencies and labels among it, xUnit.net's own runner's
   `-class`, `-method`, `-namespace`, `-trait`, `-displayName`, their exclusions and its query language as 4.0.2 reads
   and matches them (`XunitFilter`, read from its packages: no recursion, so a query of any depth is read in steps of its
-  length; a filter of whole names looked up in `XunitCases`) - the program is listed
+  length and chooses a test in steps of its size, each group still open kept on a stack of its own, `XunitFilter.Choice`;
+  a filter of whole names looked up in `XunitCases`) - the program is listed
   choosing every test, once for all its entries (`IReadsItsFilter.ProgramAsync`: Boost.Test's also drawn as a tree,
   `--list_content=DOT`, read beside `--list_content` in one order), and each entry holds what its filter chooses of that
   listing (`ProgramListing.Chosen`): the listings are as many as the programs, not the entries, and a filter of whole
   names is looked up, so one entry a test is linear. `Holding` indexes a listing's entries once (`ListingIndex.Own`),
-  the programs' listings of one strategy and one place as one: a test asks each strategy once, however many programs,
+  the programs' listings of one strategy and one place as one - what each says of each unit kept beside it where each
+  says it says one thing a unit (`TestListing.AboutEachUnit`, as doctest's suites of a unit are), never by a count that
+  happens to match: a test asks each strategy once, however many programs,
   and finds its entries by a lookup a unit. A form not read - a GoogleTest file of
   options, a Catch2 spec that may name a tag alias or a file of specs beside specs, a filter beyond ASCII on a Windows
   leg, xUnit.net's VSTest filter, its options on the testing platform's command line (each takes several values), a
-  pattern of its beyond ASCII, and any filter of a program one of whose names holds a dotless i or a long s, which
+  query one of whose segments holds a `[` after its start (4.0.2's parser reads it as part of a name, as was measured,
+  its help as a trait's after a method's name, which a later runner may read it as), a pattern of its beyond ASCII, and
+  any filter of a program one of whose names holds a dotless i or a long s, which
   runtimes fold to ASCII or not by their own tables - has its entry listed by its own command. An entry whose command names
   no framework's option - the bare program `add_test` usually declares - may hold any test, and asking it another
   framework's listing option would run it (doctest runs its tests given an option it does not know), so it is known to
-  none, as is one whose listing failed in any way: then no entry is said to hold any test, and the leg runs whole. Which
+  none, as is one whose listing its strategy refuses - a Catch2 spec that begins with `/` on a Windows leg, which Catch2
+  reads there as an option; xUnit.net's tests given by their ids (`-id`, `-run`) or in its file of arguments (`@@`) - and
+  one whose listing failed in any way, as where a second Catch2 file of specs, or xUnit.net 3.x's display name filter,
+  has the program refuse its command: then no entry is said to hold any test, and the leg runs whole. Which
   program was built from which sources is the build's to record, and no strategy reads CMake's model of it.
 - **`dotnet test` on VSTest** (`VstestShards`) shows a test by its display name, which need say neither its class nor
   its method, so each assembly it names is asked again, by itself, through `dotnet vstest --ListFullyQualifiedTests`,
@@ -12621,7 +12643,12 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   tests are given in an `--input-file`, any of whose lines chooses, each name quoted and escaped, in place of the
   command's specs. Names that differ in their case alone choose each other and are kept in one shard, and one that no
   quoted name can be is refused. Its JUnit report holds no test that asserts nothing, so a shard is read by an XML
-  report added beside every reporter of the command's.
+  report added beside every reporter of the command's. One built with its Bazel support reads its environment as it
+  would under Bazel, `BAZEL_TEST` or not (`readBazelEnvVars`): `TESTBRIDGE_TEST_ONLY` in place of its specs, its own split
+  where `TEST_SHARD_INDEX`, `TEST_TOTAL_SHARDS` and `TEST_SHARD_STATUS_FILE` are all set, and a JUnit report more at
+  `XML_OUTPUT_FILE`. Nothing says how a program was built, so each of those refuses its shards, and the first two its
+  listing. A ctest entry's own file of specs is read as Catch2 reads it, its bytes as UTF-8 with a byte order mark kept
+  as the first line's own; one that is no UTF-8, and a second file, which Catch2 refuses, are not read.
 - GoogleTest and Catch2 are known by their args, which a script may hand to several programs, each writing its list
   over the one before it: a list of the last one's tests alone would have every shard run none of the others' and pass.
   So each program's list is also printed - GoogleTest always prints it, Catch2 by a second XML reporter to its output -
@@ -12658,7 +12685,9 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   and no report says why a test was skipped, so each run also keeps PHPUnit's own log, and is red where that says it
   skipped a test for want of one it was not given (`Otherwise`). That log has one reader, which Pest's strategy shares
   (`DependenceSkips`).
-- **doctest** (`DoctestShards`) is a program known by an option only doctest takes, with its `dt-` prefix or without. It
+- **doctest** (`DoctestShards`) is a program known by an option only doctest takes, with its `dt-` prefix or without -
+  never by a name another program may take too, as `--test-suite=` or `--no-skip`, so no other program's command is
+  taken for doctest's or started to list it. It
   lists its test cases by `--list-test-cases` as its XML reporter writes them, and is given a shard's names in one
   `--test-case=`, a comma and a backslash escaped: of several it reads the last, so the shard's takes the place of the
   command's. Its filters are wildcards with no escape, matched as doctest matches them, byte by byte of a name's UTF-8
@@ -12666,13 +12695,17 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   with a wildcard that another could match - another begins as it does before its first wildcard, and another ends as
   it does after its last, each counted in a tree of the names (`Spelled`) - is given by its place: doctest numbers the
   tests that pass the command's filters in the order it runs them and runs one range of the numbers by `--first` and
-  `--last`, which the listing, made in that order with those filters, gives. Each range of a shard's places is a run of
-  its own that keeps every filter of the command. So is a name beyond ASCII on a Windows leg, whose program reads its
-  command line in the system's code page. No name is ever matched against another. Its own XML report is read back, given `--duration=true` so that it says what each case took, which names every
+  `--last`, which the listing, made in that order with those filters, gives. The tests of each run of consecutive places
+  are dealt as one (`DoctestShards.PlacedRuns`), so a shard runs each such run in one process that keeps every filter of
+  the command, never a process a test. On a Windows leg, whose program reads its command line in the system's code page,
+  a name beyond ASCII is given as the pattern of its bytes - a `?` for each byte beyond ASCII (`DoctestShards.BytesOf`) -
+  weighed as any name with a wildcard is, and by its place where that pattern could match another. No name is ever
+  matched against another. Its own XML report is read back, given `--duration=true` so that it says what each case took, which names every
   test case of the program, the ones a shard was not given as skipped with no results: those are read as loaded, not run.
   A name written across two lines comes back from the listing with a blank for the break, so a shard dealt it runs
   nothing of it and is red. `--quiet`, with which it writes no report, is refused.
-- **Boost.Test** (`BoostTestShards`) is a program known by an option only Boost.Test takes. It lists its tests by
+- **Boost.Test** (`BoostTestShards`) is a program known by an option only Boost.Test takes - never by a name a program
+  of gflags may define too, as `--log_level` or `--output_format`. It lists its tests by
   `--list_content` to its report sink, each enabled test case a unit by its path from the master suite, and is given a
   shard's paths in one `--run_test`. Boost itself makes every name expressible as a path. A unit it lists as disabled - a
   suite of no enabled case among them - is no unit, for one named by its path runs. Its listing lists every unit whatever
@@ -12680,6 +12713,12 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   another has that one run first in its own shard, which the listing does not say, so a shard whose XML report names a
   listed test it was not given is red, naming it (`Otherwise`). Its XML report is read back; its JUnit log names every
   unit, the ones not run too, and is not. No report says what a test took, so its units are dealt by how many they are.
+  On a Windows leg, whose program reads its command line in the system's code page while Boost.Test matches a name's
+  UTF-8, a level of a path beyond ASCII is given by the ASCII it begins with and a `*`, or a `*` and the ASCII it ends
+  with, where that matches no other unit beside it - every one under the same suite, disabled ones and suites among them,
+  counted in a tree of their characters and one of them read backwards (`BoostTestShards.Levels`, `KeyTree`, which
+  doctest's filter is read by too) - and as it is where none does, which a code page other than UTF-8 reads as another
+  name: that shard is red. What a shard ran is told by its units' paths, whatever they were given by (`Otherwise`).
 - **mocha** (`MochaShards`) lists by a dry run as its `json` reporter writes it, each test a unit by its full title with
   its file, and is given a shard's titles in one anchored, escaped `--grep`, its JSON report written by
   `--reporter-option output=`. **jasmine** (`JasmineShards`) lists by its `enumerate` command, told its configuration by
@@ -12689,23 +12728,36 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   not name is red, naming it (`Otherwise`).
 - **`node --test`** (`NodeTestShards`) lists nothing: its files are found by the names Node takes - a `.js`, `.cjs` or
   `.mjs` file below a directory named `test`, or named `test`, `test-*` or `*[._-]test`, and a `.ts`, `.mts` or `.cts`
-  one so named where Node strips TypeScript's types - each file a unit, and a shard's files are given in as many runs as
-  one command line holds (`GivenText`); its console keeps Node's TAP reporter beside this tool's. Whether Node strips
+  one so named where Node strips TypeScript's types - as Node's own glob takes them (`NodeTestShards.Found`, read in
+  22.12.0's and 23.5.0's sources): a name with a wildcard in Node's pattern whatever the case of its ASCII letters on a
+  Windows or a macOS leg, `test.js` and the directory `test` as written, and never a file or a directory whose name begins
+  with `.`, nor `node_modules`. Each file is a unit, and a shard's files are given in as many runs as one command line
+  holds (`GivenText`); its console keeps the reporter Node's whole run prints with beside this tool's - `tap` below
+  23.0.0, `spec` from it, a semver-major change read as `tap` in 22.12.0 and `spec` in 23.5.0, so in no 22 and from
+  23.0.0 - by the version `node --version` says, asked once as the files are found. Whether Node strips
   types is what its runner's source reads (`--experimental-strip-types`): the last of that flag, the flag that implies
-  it and its `no-` form, in `NODE_OPTIONS` before the command line; where none is given, the version `node --version`
-  says, from 22.18.0 of 22 and from 23.6.0 on (`NodeTestShards.TypedAsync`). **Cypress** (`CypressShards`) lists nothing either: its spec files are found by the
+  it and its `no-` form, in `NODE_OPTIONS` before the command line; where none is given, that version: from 22.18.0 of 22
+  and from 23.6.0 on (`NodeTestShards.Typed`). **Cypress** (`CypressShards`) lists nothing either: its spec files are found by the
   `specPattern` its configuration's `e2e` block writes plainly - read by JavaScript's rules, never from a comment or the
   component block - or Cypress's default where it writes none, each a run of its own, whose JUnit report is read as of
-  the spec it was given (`ShardRun.Source`) - written from its documentation alone, as it says.
+  the spec it was given (`ShardRun.Source`) - written from its documentation alone, as it says. The block is read from
+  the one object the configuration exports (`export default`, `module.exports =`), itself or given alone to
+  `defineConfig`, written out whole; one that exports a name, a call, another file's `require` or nothing, or whose object
+  spreads another or computes a key, is refused naming why, never read as one that names no pattern.
 - **Pest** (`PestShards`) lists by PHPUnit's `--list-tests-xml`, each test file a unit by the class Pest makes of it,
   whose file is found by Pest's own rule from the files below its test directory; a shard is given its classes in one
   `--filter`, as Pest reads a test's name. It was measured with its plugins registered and without, alike.
 - **pytest** (`PytestShards`) lists by `--collect-only` at `--verbosity=-1`, read as UTF-8, each node id a unit, and is
   given a shard's ids as its arguments; a test its JUnit report names is read by the name pytest makes of its node id
   (`PytestShards.Reported`). An id of a file not below where its tests start, which a shard could not be given, refuses
-  the listing; `--basetemp`, which each pytest empties as it starts, is refused. **unittest** (`UnittestShards`) is
-  listed by its own loader through its `main`, given a runner of this tool's that writes their ids to a file and runs
-  none, and is given a shard's ids, the start directory of `discover` kept for their imports.
+  the listing. Each pytest empties its `--basetemp` as it starts, so each shard is given one of its own beside its
+  results, last on its line, which pytest reads over any the command, its configuration's `addopts` or `PYTEST_ADDOPTS`
+  gives. A configuration's `verbosity_test_cases`, which pytest reads over `--verbosity` as it prints its collection, has
+  a listing that ended well and named no node id asked again with `--override-ini=verbosity_test_cases=-1` last.
+  **unittest** (`UnittestShards`) is listed by its own loader through its `main`, given a runner of this tool's that
+  writes their ids to a file and runs none, and is given a shard's ids, the top level of `discover` - its `-t`, else its
+  third word, else its start directory - put first on Python's path, as the discovery put it, for their imports
+  (`UnittestShards.TopLevelOf`); the program it runs through `-c` is weighed beside the ids on each run's line.
 - No report of jasmine's or of `node --test`'s names each test's file, and `python -m unittest` writes none, so a shard
   of theirs runs a reporter of this tool's through the runner's own hook - jasmine's `--reporter=`, Node's
   `--test-reporter`, unittest's `main` - embedded in the tool and written beside the shard's results (`ShardReporters`,
@@ -12714,10 +12766,16 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   (`ResultFiles.ReadTests`). A report in JSON is read a token at a time (`JsonTokens`), and a string or member name of
   it that is no Unicode text - half of a surrogate pair escaped alone, as JavaScript writes a lone one, or a byte that is
   no UTF-8 - is a break of the document as any other is: the tests before it are given, the report is said by its path
-  as not read whole, and nothing is thrown. That rule has one owner, `JsonDepth.TextOf`, which every reading of JSON
-  goes through: the stream's tokens, and each node or document made (`JsonDepth.Parse*`), whose strings that escape or
-  hold more than ASCII are read once as it is made - so a runner's listing, Dart's lines, an agent's stream and a flow's
-  records each meet such a string as JSON that is none, where they read it, and never as a throw from where it is used.
+  as not read whole, and nothing is thrown. That rule has one owner, `JsonDepth.TextOf`, which these readings of JSON go
+  through: the stream's tokens; each node or document made by `JsonDepth.Parse*` - of a text, a part of one, its bytes, a
+  stream, or the value a reader stands on, comments and trailing commas read where the caller's options say - whose
+  strings that escape or hold more than ASCII are read once as it is made; the first such string of a configuration file
+  or a web source's answer, found with its line (`JsonDepth.NoUnicodeIn`); a project file's outline (`JsonOutline`); and
+  what an API's error says of itself (`ApiAnswers.Members`) - so a runner's listing, Dart's lines, an agent's stream, a
+  flow's records, a configuration, a project file, an API's error, a host's answers, a tool's settings and the web
+  index's lines each meet such a string as JSON that is none, where they read it, and never as a throw from where it is
+  used. No document or node is made anywhere else: no code but the owner's calls the framework's own parse of one, which
+  a test reads from the built code's instructions.
 
 A GoogleTest, Catch2, doctest or Boost.Test program is told as xUnit v3's own executable is, by one rule (`OwnProgram`),
 which never takes a command another strategy knows by how it starts, nor a ctest or `dotnet test` one, so no two
@@ -13035,7 +13093,10 @@ leg of a run with no graph (`noGraph`).
 An answer reaches nothing only where it reaches no test and no program, adds none and holds no doubt no project bounds
 (`AffectedAnswer.ReachesNothing`), and a step's ask selects nothing only where its answer reaches nothing and no unit
 is named for its item, which always runs (`AffectedAsk.SelectsNothing`, the one rule a work item's test step that asks is
-skipped by, read before any of its legs runs: `TestStepRunner.NothingToRun`). A whole leg
+skipped by, read before any of its legs runs: `TestStepRunner.NothingToRun`). Such a step is skipped without building
+or listing any leg - if the ask finds none, none run, and the existing check judges that - so a unit no test the graph
+knows is held by is not chosen there: it is caught wherever a leg is listed anyway, by an item step that runs, which
+chooses it under its doubt, by the gate, which runs what such steps kept or the leg whole, and by CI. A whole leg
 says what made it so and is given no choice. Nothing is capped.
 
 **How a leg runs its choice.** A test run given an item's ask (`TestRequest.Affected`; for a leg on a host, the hidden
@@ -13057,17 +13118,20 @@ lists nothing, each name is one it lists nothing for (`AffectedLeg.Unlisted`), a
 lists nothing; of several, what each chose of that one listing is read in process, as the strategy reads its runner's
 filter (`ITestShardStrategy.Named`, `NamedChoice`) - a name that chose nothing is one it lists nothing for - and where
 the strategy does not read it, the leg says it is not known, with why (`AffectedLeg.Untold`, `AffectedUntold`).
-GoogleTest reads a name - one with no wildcard, `:` or `-`, given after its own filter option - and doctest, Catch2 and
-Boost.Test read each name as they read a ctest entry's own filter (`NamedByFilter`, through `IReadsItsFilter.Chooser`: the
-command with every name taken off and that one given alone, where what the filter option gives is the filter they read,
-`NamedByFilter.Unnamed`). For every runner whose own filter is read here so (`IReadsItsFilter`: doctest's, Catch2's,
-Boost.Test's, GoogleTest's and xUnit v3's own runner's), what the names choose together - and, for the first three, each
-alone - is read of its program's whole listing, listed once with no name (`ShardedTests.ProgramAsync`,
-`IReadsItsFilter.ProgramAsync`, `NamedByFilter.Together`) - Boost.Test's tree, which no listing of a filter holds, for its
-listing lists every test whatever the filter - and no listing of the names is made; every other strategy, xUnit v3's for
-each name among them, says why not, a regular expression or a filter expression of its runner's own among them. A leg
-its ask alone leaves whole lists the units named and, where any is named, itself once, to tell which of them its whole
-run runs; where shards were asked, every unit its command runs, to deal them. The units chosen and those named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one
+GoogleTest, doctest, Catch2 and Boost.Test read each name as they read a ctest entry's own filter (`NamedByFilter`, through
+`IReadsItsFilter.Chooser`: the command with every name taken off and that one given alone, where what the filter option
+gives is the filter they read, `NamedByFilter.Unnamed`), GoogleTest's wildcards among it; a GoogleTest name that holds `:`
+or `-`, which part the names given together otherwise than it alone, is not read. For every runner whose own filter is
+read here so (`IReadsItsFilter`: GoogleTest's, doctest's, Catch2's, Boost.Test's and xUnit v3's own runner's), what the
+names choose together - and, for the first four, each alone - is read of its program's whole listing, listed once with
+no name (`ShardedTests.ProgramAsync`, `IReadsItsFilter.ProgramAsync`, `NamedByFilter.Together`) - Boost.Test's tree,
+which no listing of a filter holds, for its listing lists every test whatever the filter - and no listing of the names
+is made. Catch2 takes one file of specs and refuses a second (`Catch2Shards.SpecsOf`), so what names given together
+after its `--input-file` choose is not read so: they are listed, and list nothing it runs. Every other strategy, xUnit
+v3's for each name among them, says why not, a regular expression or a filter expression of its runner's own among
+them. A leg its ask alone leaves whole lists the units named and, where any is named, itself once, to tell which of
+them its whole run runs; where shards were asked, every unit its command runs, to deal them. The units chosen and those
+named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one
 process, or as many as its runner needs, or to the step's shards, whose listing's fingerprint is of every unit listed; a
 shard that reports a test of a unit listed and not chosen names it so (`UndealtTest.Unchosen`). A leg its changes leave
 whole runs its command as written, or dealt to the shards asked for; one no single strategy serves, or whose runner

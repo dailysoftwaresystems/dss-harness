@@ -289,7 +289,32 @@ public static partial class ResultFiles
     /// <param name="each">Told each test.</param>
     private static void MochaTests(IReadOnlyList<JsonNode> tests, IReadOnlyList<JsonNode> pending, Action<ReportedTest> each)
     {
-        // How many tests of each file and full title did not run: two alike, one pending, are one run and one not.
+        var told = tests.OfType<JsonObject>().ToList();
+        var notRun = MochaNotRun(told, pending);
+
+        for (var at = 0; at < told.Count; at++)
+        {
+            var seconds = NumberOf(Member(told[at], "duration")) / 1000 ?? (notRun[at] ? 0 : (double?)null);
+
+            each(new ReportedTest(TextOf(Member(told[at], "fullTitle")) ?? string.Empty, null, seconds, !notRun[at]) { Source = TextOf(Member(told[at], "file")) });
+        }
+    }
+
+    /// <summary>
+    /// Which of Mocha's tests did not run, as its JSON says by its lists - a dry run's listing and a run's report alike: the
+    /// one owner of that rule. A test did not run where the pending list names one of its file and full title, as many of
+    /// them as it names so: two alike, one pending, are one run and one not, the first of them in the list's order the one
+    /// that did not.
+    /// </summary>
+    /// <param name="tests">The tests, as <c>tests</c> lists them.</param>
+    /// <param name="pending">The pending ones, as <c>pending</c> lists them; an entry that is no object names none.</param>
+    /// <returns>For each of <paramref name="tests"/>, in its order, whether it did not run.</returns>
+    internal static IReadOnlyList<bool> MochaNotRun(IReadOnlyList<JsonNode?> tests, IEnumerable<JsonNode?> pending)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(pending);
+
+        // How many tests of each file and full title did not run.
         var notRun = new Dictionary<(string File, string Full), int>();
 
         foreach (var test in pending.OfType<JsonObject>())
@@ -299,21 +324,21 @@ public static partial class ResultFiles
             notRun[key] = notRun.GetValueOrDefault(key) + 1;
         }
 
-        foreach (var test in tests.OfType<JsonObject>())
-        {
-            var key = KeyOf(test);
-            var skipped = notRun.TryGetValue(key, out var left) && left > 0;
+        var said = new bool[tests.Count];
 
-            if (skipped)
+        for (var at = 0; at < tests.Count; at++)
+        {
+            var key = KeyOf(tests[at]);
+
+            if (notRun.TryGetValue(key, out var left) && left > 0)
             {
                 notRun[key] = left - 1;
+                said[at] = true;
             }
-
-            var seconds = NumberOf(Member(test, "duration")) / 1000 ?? (skipped ? 0 : (double?)null);
-
-            each(new ReportedTest(key.Full, null, seconds, !skipped) { Source = TextOf(Member(test, "file")) });
         }
 
-        static (string File, string Full) KeyOf(JsonObject test) => (TextOf(Member(test, "file")) ?? string.Empty, TextOf(Member(test, "fullTitle")) ?? string.Empty);
+        return said;
+
+        static (string File, string Full) KeyOf(JsonNode? test) => (TextOf(Member(test, "file")) ?? string.Empty, TextOf(Member(test, "fullTitle")) ?? string.Empty);
     }
 }

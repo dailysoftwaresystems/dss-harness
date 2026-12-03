@@ -1,7 +1,7 @@
 // Writes the table of Unicode's character names that DssHarness.Core embeds (UnicodeNames), from
 // two files of the Unicode Character Database, downloaded by hand and never committed:
 //
-//     dotnet run .github/scripts/unicode-names.cs <ucd>/UnicodeData.txt <ucd>/NameAliases.txt <version> src/DssHarness.Core/Codebase/Languages/Scanning/unicode-names.bin
+//     dotnet run .github/scripts/unicode-names.cs <ucd>/UnicodeData.txt <ucd>/NameAliases.txt <version> src/DssHarness.Core/Codebase/Lexing/unicode-names.bin
 //
 // A Python string's \N{...} names a character as CPython 3.15 reads a name, and .NET holds no character
 // name to ask - and under invariant globalization loads no ICU, whose names would be whichever

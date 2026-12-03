@@ -38,8 +38,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// Only one for the affected-tests selection (<see cref="SplitTests.ForSelection"/>) lists what each entry's program holds:
 /// once for each program, where the entry's strategy reads the entry's own filter here (<see cref="IReadsItsFilter"/>) -
 /// so the listings are as many as the programs <c>gtest_discover_tests</c>, <c>doctest_discover_tests</c> and
-/// <c>catch_discover_tests</c> start, not as their entries - and by the entry's own command where it does not, or the
-/// filter is one it does not read.
+/// <c>catch_discover_tests</c> start, not as their entries, the report each entry is given to write taken off as its filter
+/// is - and by the entry's own command where it does not, or the filter is one it does not read. Where an entry's report is
+/// written refuses none: no listing writes it.
 /// </para>
 /// </remarks>
 public sealed class CtestShards : ITestShardStrategy
@@ -255,16 +256,18 @@ public sealed class CtestShards : ITestShardStrategy
             }
 
             // The listings of one strategy that start in one place are asked as one, their units together - and their words
-            // of each unit, where each listing has one a unit - so a test asks each strategy once, however many programs.
+            // of each unit, where each listing says it has one a unit (TestListing.AboutEachUnit) - so a test asks each
+            // strategy once, however many programs.
             Groups =
             [
                 .. programs.Values
-                    .GroupBy(program => (program.Strategy, program.Listing.StartsIn, Aligned: program.Listing.About.Count == program.Listing.Units.Count))
+                    .GroupBy(program => (program.Strategy, program.Listing.StartsIn, program.Listing.AboutEachUnit))
                     .Select(same => new Group(
                         same.Key.Strategy,
-                        new TestListing([.. same.SelectMany(program => program.Listing.Units)], same.Key.Aligned ? [.. same.SelectMany(program => program.Listing.About)] : [])
+                        new TestListing([.. same.SelectMany(program => program.Listing.Units)], same.Key.AboutEachUnit ? [.. same.SelectMany(program => program.Listing.About)] : [])
                         {
                             StartsIn = same.Key.StartsIn,
+                            AboutEachUnit = same.Key.AboutEachUnit,
                         })),
             ];
             Owner = owner;
@@ -307,11 +310,13 @@ public sealed class CtestShards : ITestShardStrategy
 
     /// <summary>
     /// What the program of each entry is, as the one strategy whose <see cref="ITestShardStrategy.Matches"/> holds for the
-    /// entry's own command listed it - asked once for each program its filter taken off where the strategy reads that filter
-    /// here, else once for each command, by that strategy's own listing, which runs no test - and
-    /// the names of the entries no strategy can say that of: one whose command no strategy, or more than one, knows; one it
-    /// would refuse - its program where its filter is read here, else as it stands; one that sets its own environment or names no directory it starts in, which the listing
-    /// could not start as ctest does; and one whose listing failed, however it did.
+    /// entry's own command listed it - asked once for each program, its filter and its reports taken off, where the strategy
+    /// reads that filter here, else once for each command, its reports taken off (<see cref="ITestShardStrategy.Unreported"/>),
+    /// by that strategy's own listing, which runs no test - and the names of the entries no strategy can say that of: one
+    /// whose command no strategy, or more than one, knows; one whose listing it would refuse
+    /// (<see cref="ITestShardStrategy.ListingProblem"/>) - its program where its filter is read here, else as it stands - but
+    /// never for where a report is written, which no listing writes; one that sets its own environment or names no directory
+    /// it starts in, which the listing could not start as ctest does; and one whose listing failed, however it did.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="listed">The entries ctest listed.</param>
@@ -378,14 +383,15 @@ public sealed class CtestShards : ITestShardStrategy
             return null;
         }
 
-        // The program the entry starts, choosing every test, listed once for every entry that starts it, and the entry's
-        // own filter read of that listing - what would refuse the program refuses the entry; else, where the filter is one
-        // not read here, the entry's own command.
+        // The program the entry starts, choosing every test and writing no report of its own, listed once for every entry
+        // that starts it, and the entry's own filter read of that listing - what would refuse the program's listing refuses
+        // the entry; else, where the filter is one not read here, the entry's own command, its reports taken off. Where an
+        // entry has its reports written is no listing's: a shard's refusal of that refuses no entry.
         if (strategy is IReadsItsFilter reads && reads.Unfiltered(own) is { } unfiltered)
         {
             var program = Starting(own, unfiltered);
 
-            if (strategy.Problem(program) is not null
+            if (strategy.ListingProblem(program) is not null
                 || await ListedAsync(program, strategy, reads, asked, cancellationToken).ConfigureAwait(false) is not { Chooser: { } chooser } listed)
             {
                 return null;
@@ -397,8 +403,10 @@ public sealed class CtestShards : ITestShardStrategy
             }
         }
 
-        return strategy.Problem(own) is null && await ListedAsync(own, strategy, null, asked, cancellationToken).ConfigureAwait(false) is { } itself
-            ? new ProgramListing(strategy, itself.Listing)
+        var itself = Starting(own, strategy.Unreported(own));
+
+        return strategy.ListingProblem(itself) is null && await ListedAsync(itself, strategy, null, asked, cancellationToken).ConfigureAwait(false) is { } listedItself
+            ? new ProgramListing(strategy, listedItself.Listing)
             : null;
     }
 

@@ -217,7 +217,7 @@ internal static class TestingPlatformConfiguration
         ArgumentNullException.ThrowIfNull(held);
 
         using var stream = new MemoryStream(held);
-        using var document = JsonDocument.Parse(stream, JsonDepth.Document with { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+        using var document = JsonDepth.ParseDocument(stream, JsonDepth.Document with { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
 
         if (document.RootElement.ValueKind != JsonValueKind.Object)
         {

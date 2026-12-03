@@ -1,6 +1,7 @@
 using System.Globalization;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 
@@ -31,7 +32,11 @@ namespace DssHarness.Core.Testing.Shards;
 /// disabled is no unit: the whole run runs none of it, and no shard is given it. <c>--list_content</c> lists every unit
 /// whatever the command's own <c>--run_test</c> chooses, so a command that gives one is refused for shards - they would run
 /// what it leaves out; a ctest entry's own <c>--run_test</c> is read here as Boost.Test reads it, of its program's whole
-/// tree (<see cref="IReadsItsFilter"/>). A suite named alone selects nothing. A run that selects nothing
+/// tree (<see cref="IReadsItsFilter"/>). A program on Windows reads its command line in the system's code page, and
+/// Boost.Test matches a name by its bytes, which are UTF-8: there a level of a path beyond ASCII is given by the ASCII it
+/// begins with and a <c>*</c>, or a <c>*</c> and the ASCII it ends with, where that matches no other unit beside it, and as
+/// it is where none does - which a code page other than UTF-8 reads as another name, so that shard is red
+/// (<see cref="Levels"/>). A suite named alone selects nothing. A run that selects nothing
 /// ends with 200, which is every setup error's too, so no shard is taken to have passed by it; a failure ends with 201.
 /// </para>
 /// <para>
@@ -69,15 +74,17 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
     private const string Waits = "with which it does not end";
 
     /// <summary>
-    /// The parameters only a Boost.Test program takes, as its help names them; a boolean one may be written <c>no_</c> too. The
-    /// names another program may take as well (<c>--help</c>, <c>--version</c>, <c>--usage</c>, <c>--random</c>,
-    /// <c>--logger</c>) are left out: they tell nothing.
+    /// The parameters only a Boost.Test program takes, as its help names them - its test filter, its listings, and the
+    /// machinery of Boost.Test's own words; a boolean one may be written <c>no_</c> too. The names another program may take as
+    /// well - <c>--help</c>, <c>--version</c>, <c>--usage</c>, <c>--random</c>, <c>--logger</c>, and every name a program of
+    /// flags written with underscores, as gflags reads them, may well define (<c>--log_level</c>, <c>--log_format</c>,
+    /// <c>--log_sink</c>, <c>--output_format</c>, <c>--report_level</c>, <c>--report_format</c>, <c>--report_sink</c>,
+    /// <c>--result_code</c>, <c>--show_progress</c>, <c>--color_output</c>, <c>--build_info</c>) - are left out: they tell
+    /// nothing, so no command of another program is taken for Boost.Test's, nor started to list it.
     /// </summary>
     private static readonly IReadOnlySet<string> Own = RunnerOptions.Set(
-        "auto_start_dbg break_exec_path build_info catch_system_errors color_output detect_fp_exceptions detect_memory_leaks "
-        + "list_content list_labels log_format log_level log_sink output_format report_format report_level "
-        + "report_memory_leaks_to report_sink result_code run_test save_pattern show_progress use_alt_stack "
-        + "wait_for_debugger");
+        "auto_start_dbg break_exec_path catch_system_errors detect_fp_exceptions detect_memory_leaks list_content list_labels "
+        + "report_memory_leaks_to run_test save_pattern use_alt_stack wait_for_debugger");
 
     private static readonly RunnerOptions Options = new()
     {
@@ -100,22 +107,42 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
         ["version"] = "with which it prints its version and runs none",
         ["wait_for_debugger"] = Waits,
         ["auto_start_dbg"] = Waits,
-        ["logger"] = "with which it names the log and the report together, and each shard is given a report of its own",
-        ["output_format"] = "with which it names the log and the report together, and each shard is given a report of its own",
         [Filter] = "with which it chooses its tests again in each shard, and its listing lists every test whatever that chooses: "
             + "the shards would run what it leaves out",
     };
 
+    /// <summary>What names the log and the report together: a shard's, which is given a report of its own, and no listing's.</summary>
+    private static readonly Dictionary<string, string> RefusedReports = new(StringComparer.Ordinal)
+    {
+        ["logger"] = "with which it names the log and the report together, and each shard is given a report of its own",
+        ["output_format"] = "with which it names the log and the report together, and each shard is given a report of its own",
+    };
+
+    /// <summary>
+    /// The parameters that only say how and where it writes its log and its report, which a listing writes none of: its
+    /// listing is written to the stream its <c>--report_sink</c> names, whatever its format and level say.
+    /// </summary>
+    private static readonly string[] Reporting = ["log_format", "log_level", "log_sink", "logger", "output_format", "report_format", "report_level", "report_sink"];
+
     /// <summary>What a boolean parameter is given where it is said no to.</summary>
     private static readonly IReadOnlySet<string> No = RunnerOptions.Set("no false n 0 off");
 
-    /// <summary>The environment variables Boost.Test reads as its options, which each shard would inherit over its own.</summary>
+    /// <summary>
+    /// The environment variables Boost.Test reads as its options, which each shard would inherit over its own: those that
+    /// choose or list its tests, or say what it ends with, which a listing would inherit too, and then those of its log and
+    /// its report alone.
+    /// </summary>
     private static readonly string[] Environments =
     [
-        $"{Environment}RUN_FILTERS", $"{Environment}LIST_CONTENT", $"{Environment}LIST_LABELS", $"{Environment}LOG_LEVEL",
-        $"{Environment}LOG_FORMAT", $"{Environment}LOG_SINK", $"{Environment}LOGGER", $"{Environment}OUTPUT_FORMAT",
-        $"{Environment}REPORT_FORMAT", $"{Environment}REPORT_LEVEL", $"{Environment}REPORT_SINK", $"{Environment}RESULT_CODE",
+        $"{Environment}RUN_FILTERS", $"{Environment}LIST_CONTENT", $"{Environment}LIST_LABELS", $"{Environment}RESULT_CODE",
         $"{Environment}RANDOM", $"{Environment}SAVE_PATTERN",
+    ];
+
+    /// <summary>The environment variables of its log and its report, which a listing writes none of (<see cref="Environments"/>).</summary>
+    private static readonly string[] ReportEnvironments =
+    [
+        $"{Environment}LOG_LEVEL", $"{Environment}LOG_FORMAT", $"{Environment}LOG_SINK", $"{Environment}LOGGER", $"{Environment}OUTPUT_FORMAT",
+        $"{Environment}REPORT_FORMAT", $"{Environment}REPORT_LEVEL", $"{Environment}REPORT_SINK",
     ];
 
     /// <inheritdoc/>
@@ -139,9 +166,6 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
     public NamedChoice Named(SplitTests tests, TestListing listing, string name) => NamedByFilter.Of(this, tests, listing, name);
 
     /// <inheritdoc/>
-    public int? NoTests => 200;
-
-    /// <inheritdoc/>
     public bool Matches(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -163,15 +187,26 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
 
         var words = Options.Read(tests.Command.Arguments);
 
+        return ListingProblem(tests)
+            ?? words.Refused(RefusedReports)
+            ?? words.Values("log_sink").Where(sink => sink is not ("stdout" or "stderr")).Select(sink => ShardReports.Apart(tests, sink)).FirstOrDefault(problem => problem is not null)
+            ?? Set(tests, ReportEnvironments);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Its log and its report, in args or its environment, are none of a listing's, which is written where it names.</remarks>
+    public string? ListingProblem(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var words = Options.Read(tests.Command.Arguments);
+
         return words.UnclearProblem
             ?? words.Refused(Refused)
             ?? (words.Options.FirstOrDefault(option => option.Name == "result_code" && SaysNo(option)) is { } passes
                 ? $"its args give '{passes.Arguments[0]}', with which it ends as one that passed, whatever its tests came to"
                 : null)
-            ?? words.Values("log_sink").Where(sink => sink is not ("stdout" or "stderr")).Select(sink => ShardReports.Apart(tests, sink)).FirstOrDefault(problem => problem is not null)
-            ?? (Environments.FirstOrDefault(variable => tests.Variable(variable) is { Length: > 0 }) is { } set
-                ? $"its environment sets {set}, which each shard would read over the report and the choice it is given: unset it, or give the option in args"
-                : null);
+            ?? Set(tests, Environments);
 
         // A boolean parameter said no to: by its no_ spelling, or by its value.
         static bool SaysNo(RunnerWord option)
@@ -180,13 +215,30 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
     }
 
     /// <inheritdoc/>
+    /// <remarks>Each parameter of its log and its report taken off (<see cref="Reporting"/>).</remarks>
+    public TestCommand Unreported(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var words = Options.Read(tests.Command.Arguments);
+
+        return words.UnclearProblem is null ? tests.Command with { Arguments = words.With([], null, Reporting) } : tests.Command;
+    }
+
+    /// <summary>Why the first of <paramref name="variables"/> the environment of <paramref name="tests"/> sets refuses them; none where it sets none.</summary>
+    private static string? Set(SplitTests tests, string[] variables)
+        => variables.FirstOrDefault(variable => tests.Variable(variable) is { Length: > 0 }) is { } set
+            ? $"its environment sets {set}, which each shard would read over the report and the choice it is given: unset it, or give the option in args"
+            : null;
+
+    /// <inheritdoc/>
     public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var units = Units(await ContentAsync(tests, "--list_content", ListName, cancellationToken).ConfigureAwait(false));
+        var units = Units(await ContentAsync(tests, "--list_content", ListName, cancellationToken).ConfigureAwait(false), tests.Platform == PlatformNames.Windows);
 
-        return new TestListing([.. units.Select(unit => unit.Unit)], [.. units.Select(unit => unit.Path)]);
+        return new TestListing([.. units.Select(unit => unit.Unit)], [.. units.Select(unit => unit.Path)]) { AboutEachUnit = true };
     }
 
     /// <summary>What <paramref name="option"/> has the program list, written by its results reporter to a file of <paramref name="name"/>.</summary>
@@ -250,8 +302,10 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
             return null;
         }
 
-        // What it was given is its own --run_test, the only one on its line, by its colon.
-        var given = Options.Read(run.Command.Arguments).Values(Filter).SelectMany(value => value.Split(':')).ToHashSet(StringComparer.Ordinal);
+        // What it was given is its own --run_test, the only one on its line, by its colon: each a unit's path, or what names
+        // the unit at each level on a Windows leg (Levels), which stands for the unit's own path.
+        var paths = Options.Read(run.Command.Arguments).Values(Filter).SelectMany(value => value.Split(':')).ToHashSet(StringComparer.Ordinal);
+        var given = listing.Units.Where(unit => unit.Given is { } named && paths.Contains(named)).Select(unit => unit.Name).Concat(paths).ToHashSet(StringComparer.Ordinal);
         var listed = listing.Units.Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
         var others = new SortedSet<string>(StringComparer.Ordinal);
 
@@ -462,10 +516,15 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
     /// listing.
     /// </summary>
     /// <param name="text">The listing.</param>
-    private static IReadOnlyList<(TestUnit Unit, string Path)> Units(string text)
+    /// <param name="windows">
+    /// Whether the program runs on Windows, where each unit is given by the name each of its levels is given there
+    /// (<see cref="Levels"/>); elsewhere by its path.
+    /// </param>
+    private static IReadOnlyList<(TestUnit Unit, string Path)> Units(string text, bool windows)
     {
         var lines = Lines(text);
-        var suites = new List<string>();
+        var levels = windows ? Levels(lines) : null;
+        var suites = new List<(string Name, string Given)>();
         var units = new List<(TestUnit Unit, string Path)>();
 
         for (var at = 0; at < lines.Count; at++)
@@ -477,21 +536,83 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
                 suites.RemoveRange(depth, suites.Count - depth);
             }
 
-            var path = string.Join('/', [.. suites, name]);
+            var level = (Name: name, Given: levels?[at] ?? name);
 
             if (at + 1 < lines.Count && lines[at + 1].Depth > depth)
             {
-                suites.Add(name);
+                suites.Add(level);
                 continue;
             }
 
             if (enabled)
             {
-                units.Add((new TestUnit(path, [new ListedTest(path, path)]) { Given = path }, path));
+                var path = string.Join('/', [.. suites.Select(suite => suite.Name), name]);
+
+                units.Add((new TestUnit(path, [new ListedTest(path, path)]) { Given = string.Join('/', [.. suites.Select(suite => suite.Given), level.Given]) }, path));
             }
         }
 
         return units;
+    }
+
+    /// <summary>
+    /// How each unit of <paramref name="lines"/> is named at its level of a path a Windows leg's program is given: a name
+    /// within ASCII as it is; one beyond it by the ASCII it begins with and a <c>*</c>, or a <c>*</c> and the ASCII it ends
+    /// with, where that matches no other unit beside it - every one under the same suite, a disabled one and a suite among
+    /// them - as Boost.Test matches a level with a <c>*</c> at an end, and runs a disabled unit a pattern matches as it runs one
+    /// named by its path (1.92.0 on Windows: <c>shop/cr*</c> ran a disabled <c>shop/crate</c> beside <c>shop/crème</c>, and
+    /// <c>shop/crème</c> given whole matched nothing in code page 1252). A program there reads its command line in the system's
+    /// code page, and Boost.Test matches a name by its bytes, which are UTF-8; ASCII is alike in both. A name no such pattern
+    /// chooses alone is given as it is, which a program reads in a code page that is not UTF-8 as another name: its shard is
+    /// red. Found in steps linear in the names: the names beside each other in a tree of their characters, and in one of them
+    /// read backwards (<see cref="KeyTree"/>).
+    /// </summary>
+    private static string?[] Levels(List<(int Depth, string Name, bool Enabled)> lines)
+    {
+        var parents = new int[lines.Count];
+        var open = new Stack<int>();
+        var beside = new Dictionary<int, (KeyTree Forward, KeyTree Backward)>();
+
+        for (var at = 0; at < lines.Count; at++)
+        {
+            while (open.Count > lines[at].Depth)
+            {
+                open.Pop();
+            }
+
+            parents[at] = open.Count > 0 ? open.Peek() : -1;
+
+            if (!beside.TryGetValue(parents[at], out var trees))
+            {
+                beside[parents[at]] = trees = (new KeyTree(), new KeyTree());
+            }
+
+            trees.Forward.Add(lines[at].Name);
+            trees.Backward.Add(KeyTree.Backwards(lines[at].Name));
+            open.Push(at);
+        }
+
+        var levels = new string?[lines.Count];
+
+        for (var at = 0; at < lines.Count; at++)
+        {
+            var name = lines[at].Name;
+            var first = name.AsSpan().IndexOfAnyExceptInRange((char)0, (char)0x7F);
+
+            if (first < 0)
+            {
+                continue;
+            }
+
+            var end = name[(name.AsSpan().LastIndexOfAnyExceptInRange((char)0, (char)0x7F) + 1)..];
+            var (forward, backward) = beside[parents[at]];
+
+            levels[at] = forward.Count(name.AsSpan(0, first), null) == 1 ? $"{name[..first]}*"
+                : backward.Count(KeyTree.Backwards(end), null) == 1 ? $"*{end}"
+                : null;
+        }
+
+        return levels;
     }
 
     /// <summary>The lines of a listing <c>--list_content</c> writes, each a unit: its depth under the master suite, its name, and whether it is enabled by default.</summary>
@@ -513,14 +634,14 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
     }
 
     /// <inheritdoc/>
-    /// <remarks>Every <c>--run_test</c> taken off.</remarks>
+    /// <remarks>Every <c>--run_test</c> taken off, and its log and its report (<see cref="Unreported"/>).</remarks>
     TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         var words = Options.Read(tests.Command.Arguments);
 
-        return words.UnclearProblem is null ? tests.Command with { Arguments = words.With([], null, Filter) } : null;
+        return words.UnclearProblem is null ? tests.Command with { Arguments = words.With([], null, [Filter, .. Reporting]) } : null;
     }
 
     /// <inheritdoc/>

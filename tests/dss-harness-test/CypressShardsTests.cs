@@ -94,8 +94,10 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
     /// <summary>
     /// A configuration whose spec files' patterns cannot be read as the text it writes - computed, spread into its e2e block,
-    /// its block computed or written twice, a pattern of what Cypress reads as more than a character - and no configuration
-    /// at all, are refused before anything is built, and the listing would refuse them too.
+    /// its block computed or written twice, a pattern of what Cypress reads as more than a character - one that exports no
+    /// object written out whole - another file's, a call's, one spread from another or with a key computed, none, two - and no
+    /// configuration at all, are refused before anything is built, and the listing would refuse them too: none is read as
+    /// one that names no pattern, whose default would leave out the spec files the whole run runs.
     /// </summary>
     [Theory]
     [InlineData(
@@ -123,6 +125,42 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
         "module.exports = { e2e: { excludeSpecPattern: '!(a).cy.js' } };\n",
         "'cypress.config.js' writes the pattern '!(a).cy.js', whose '(', ')', '!' Cypress reads as more than a character, and the spec files are found here by '*', '**', '?' and '{a,b}' alone: write it with those")]
     [InlineData(
+        "module.exports = { e2e: { ['specPattern']: 'src/**/*.cy.js' } };\n",
+        "'cypress.config.js' computes a key of its e2e block, which may be its spec files' pattern, and the spec files are found by it: write it as a string or an array of strings in its e2e block")]
+    [InlineData(
+        "module.exports = { e2e: { get specPattern() { return 'src/**/*.cy.js'; } } };\n",
+        "'cypress.config.js' computes its specPattern, and the spec files are found by it: write it as a string or an array of strings in its e2e block")]
+    [InlineData(
+        "module.exports = { e2e() { return { specPattern: 'src/**/*.cy.js' }; } };\n",
+        "'cypress.config.js' computes its e2e block, where its spec files' pattern is, and the spec files are found by it: write it as a string or an array of strings in its e2e block")]
+    [InlineData(
+        "module.exports = require('./cypress.base.js');\n",
+        "'cypress.config.js' exports what it computes, not an object written out whole, " + ExportIt)]
+    [InlineData(
+        "const { defineConfig } = require('cypress');\nconst base = require('./cypress.base.js');\nmodule.exports = defineConfig(base);\n",
+        "'cypress.config.js' exports what it computes, not an object written out whole, " + ExportIt)]
+    [InlineData(
+        "module.exports = defineConfig({ video: false }).with(base);\n",
+        "'cypress.config.js' exports what it computes, not an object written out whole, " + ExportIt)]
+    [InlineData(
+        "module.exports.e2e = { specPattern: 'src/**/*.cy.js' };\n",
+        "'cypress.config.js' exports what it computes, not an object written out whole, " + ExportIt)]
+    [InlineData(
+        "import base from './cypress.base.js';\nexport default defineConfig({ ...base, video: false });\n",
+        "'cypress.config.js' spreads another object into the object it exports, which may give it an e2e block, " + ExportIt)]
+    [InlineData(
+        "module.exports = { e2e: { specPattern: 'cypress/e2e/**/*.cy.js' }, ...base };\n",
+        "'cypress.config.js' spreads another object into the object it exports, which may give it an e2e block, " + ExportIt)]
+    [InlineData(
+        "module.exports = { [name]: { specPattern: 'src/**/*.cy.js' } };\n",
+        "'cypress.config.js' computes a key of the object it exports, which may be an e2e block, " + ExportIt)]
+    [InlineData(
+        "const config = { e2e: { specPattern: 'src/**/*.cy.js' } };\n",
+        "'cypress.config.js' exports no configuration, " + ExportIt)]
+    [InlineData(
+        "module.exports = { video: false };\nmodule.exports = { e2e: { specPattern: 'src/**/*.cy.js' } };\n",
+        "'cypress.config.js' exports its configuration more than once, " + ExportIt)]
+    [InlineData(
         null,
         "no configuration file of Cypress's (cypress.config.js, cypress.config.mjs, cypress.config.cjs, cypress.config.ts) is where its tests start, and Cypress runs none without one")]
     public async Task A_configuration_whose_patterns_cannot_be_read_is_refused(string? configuration, string refused)
@@ -137,6 +175,25 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
         var listed = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken));
 
         Assert.Equal($"Cypress's spec files could not be found: {refused}. No test was run.", listed.Message);
+    }
+
+    /// <summary>
+    /// The object a configuration exports is read where it is written out whole however it is exported: by <c>export =</c>,
+    /// given to <c>defineConfig</c> through the module that holds it with a comma after it, or with a type said of it.
+    /// </summary>
+    [Theory]
+    [InlineData("export = { e2e: { specPattern: 'src/*.cy.js' } };\n")]
+    [InlineData("const cypress = require('cypress');\nmodule.exports = cypress.defineConfig({ e2e: { specPattern: 'src/*.cy.js' } },);\n")]
+    [InlineData("import { defineConfig } from 'cypress';\nexport default defineConfig({ e2e: { specPattern: 'src/*.cy.js' } } as Configuration)\nconst unused = 1;\n")]
+    public async Task An_object_written_out_whole_is_read_however_it_is_exported(string configuration)
+    {
+        _temp.WriteFile("cypress/e2e/a.cy.js", string.Empty);
+        _temp.WriteFile("src/f.cy.js", string.Empty);
+        _temp.WriteFile("cypress.config.ts", configuration);
+
+        var listing = await _strategy.ListAsync(Tests("cypress|run"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(["src/f.cy.js"], listing.Units.Select(unit => unit.Source));
     }
 
     /// <summary>
@@ -188,6 +245,10 @@ public sealed class CypressShardsTests : IDisposable, IListsItsFixture<CypressSh
 
     /// <inheritdoc/>
     IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(CypressShards));
+
+    /// <summary>What follows a reason the object a configuration exports is not read.</summary>
+    private const string ExportIt = "and the e2e block that gives its spec files' pattern is read here from an object written out whole alone: "
+        + "export the object itself, or give it alone to defineConfig, as Cypress's documentation does";
 
     private static TestUnit Unit(string path) => new(path, []) { Source = path, Given = path };
 

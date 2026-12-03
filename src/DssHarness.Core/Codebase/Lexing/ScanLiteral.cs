@@ -1,7 +1,7 @@
 using System.Text;
 using AngleSharp.Html;
 
-namespace DssHarness.Core.Codebase.Languages.Scanning;
+namespace DssHarness.Core.Codebase.Lexing;
 
 /// <summary>How a literal's backslashes are read, by the language and the form that writes it: what its value is decoded by.</summary>
 internal enum ScanEscapes
