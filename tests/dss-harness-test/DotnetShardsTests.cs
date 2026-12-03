@@ -688,7 +688,7 @@ public sealed class DotnetShardsTests : IDisposable
 
                 return () => Assert.Equal(
                     [("--no-progress", 0), ("--no-progress", 0)],
-                    DotnetTest.Words(["@d.rsp"], files, own ? at : null, at, own));
+                    DotnetTest.Words(["@d.rsp"], files, own ? at : null, at, own).Each);
             },
             4,
             "the steps of reading files that each name two that name the same");
@@ -697,8 +697,9 @@ public sealed class DotnetShardsTests : IDisposable
     /// <summary>
     /// A response file named again gives what it holds where it is named last, once - by dotnet's reading and by an
     /// application's, each word with the file it is in and the argument it stands under: the last of each option, which is
-    /// what each keeps of one given twice, stands where they read it. A listing leaves out a name of it that gives no word
-    /// there, so a report option its words hold is left out of them where they stand.
+    /// what each keeps of one given twice, stands where they read it. The earlier name of it does not hold what it gives,
+    /// and a listing leaves out such a name that gives no word there, so a report option its words hold is left out of
+    /// them where they stand.
     /// </summary>
     [Fact]
     public void A_response_file_named_again_gives_its_words_where_it_is_named_last()
@@ -708,6 +709,8 @@ public sealed class DotnetShardsTests : IDisposable
         File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), "@b.rsp\n@c.rsp\n@b.rsp\n");
         File.WriteAllText(Path.Combine(_temp.Path, "b.rsp"), "--report-trx\n--filter-class\nB\n");
         File.WriteAllText(Path.Combine(_temp.Path, "c.rsp"), "--filter-class\nC\n");
+
+        var (each, whole) = DotnetTest.Words(["@b.rsp", "@c.rsp", "@b.rsp"], files, _temp.Path, null, own: true);
 
         Assert.Equal(
             [
@@ -728,12 +731,79 @@ public sealed class DotnetShardsTests : IDisposable
                 new AskedArgument("B", "b.rsp", Own: false),
             ],
             DotnetTest.ApplicationGiven(["@a.rsp"], files, _temp.Path));
-        Assert.Equal(
-            [("--filter-class", 1), ("C", 1), ("--report-trx", 2), ("--filter-class", 2), ("B", 2)],
-            DotnetTest.Words(["@b.rsp", "@c.rsp", "@b.rsp"], files, _temp.Path, null, own: true));
+        Assert.Equal([("--filter-class", 1), ("C", 1), ("--report-trx", 2), ("--filter-class", 2), ("B", 2)], each);
+        Assert.Equal([false, true, true], whole);
         Assert.Equal(
             ["@c.rsp", "--filter-class", "B"],
             TestApplications.Listing(["@b.rsp", "@c.rsp", "@b.rsp"], files, _temp.Path, null, own: true));
+    }
+
+    /// <summary>
+    /// A response file two arguments reach - one that the first one's file names in turn and the second's too - stands
+    /// under the second alone, so the first does not hold what it gives: a listing gives the first as the words that stand
+    /// under it but a report's, never as it is named, which would give the shared file's words again - here a report option,
+    /// which the platform's TRX extension refuses beside a listing - and the second, whose one word is a report's, not at
+    /// all. Alike by dotnet's reading and by an application's.
+    /// </summary>
+    /// <param name="own">Whether they are dotnet test's own, or an application's.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_argument_whose_file_reaches_one_a_later_argument_reaches_is_given_a_listing_as_its_words(bool own)
+    {
+        var files = new HarnessFactory().FileSystem;
+
+        File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), "--filter-class\nA\n@c.rsp\n");
+        File.WriteAllText(Path.Combine(_temp.Path, "b.rsp"), "@c.rsp\n");
+        File.WriteAllText(Path.Combine(_temp.Path, "c.rsp"), "--report-trx\n");
+
+        var (each, whole) = DotnetTest.Words(["@a.rsp", "@b.rsp"], files, own ? _temp.Path : null, _temp.Path, own);
+
+        Assert.Equal([("--filter-class", 0), ("A", 0), ("--report-trx", 1)], each);
+        Assert.Equal([false, true], whole);
+        Assert.Equal(["--filter-class", "A"], TestApplications.Listing(["@a.rsp", "@b.rsp"], files, own ? _temp.Path : null, _temp.Path, own));
+    }
+
+    /// <summary>
+    /// A response file that gives no word - it holds none but a comment and a file that holds none - is left out of a
+    /// listing, never given as it is named: by dotnet's reading and by an application's.
+    /// </summary>
+    /// <param name="own">Whether they are dotnet test's own, or an application's.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_response_file_that_gives_no_word_is_left_out_of_a_listing(bool own)
+    {
+        var files = new HarnessFactory().FileSystem;
+
+        File.WriteAllText(Path.Combine(_temp.Path, "e.rsp"), "# nothing to give\n@f.rsp\n");
+        File.WriteAllText(Path.Combine(_temp.Path, "f.rsp"), "\n");
+
+        Assert.Equal(["--filter-class", "A"], TestApplications.Listing(["--filter-class", "A", "@e.rsp"], files, own ? _temp.Path : null, _temp.Path, own));
+    }
+
+    /// <summary>
+    /// Neither dotnet test's listing nor an application's is handed a report option through a response file two of the
+    /// arguments reach: the first, whose file names that one in turn, is given as the words that stand under it but a
+    /// report's, as dotnet reads its own before its --, and as each application reads its own after it.
+    /// </summary>
+    /// <param name="given">What the args give after --no-build.</param>
+    /// <param name="listed">What dotnet test's listing is given.</param>
+    [Theory]
+    [InlineData(new[] { "@a.rsp", "@b.rsp" }, new[] { "test", "--no-build", "--filter-class", "A", "--list-tests" })]
+    [InlineData(new[] { "--", "@a.rsp", "@b.rsp" }, new[] { "test", "--no-build", "--list-tests", "--", "--filter-class", "A" })]
+    public async Task A_listing_is_handed_no_report_through_a_file_two_arguments_reach(string[] given, string[] listed)
+    {
+        File.WriteAllText(Path.Combine(_temp.Path, "a.rsp"), "--filter-class\nA\n@c.rsp\n");
+        File.WriteAllText(Path.Combine(_temp.Path, "b.rsp"), "@c.rsp\n");
+        File.WriteAllText(Path.Combine(_temp.Path, "c.rsp"), "--report-trx\n");
+
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), only: "T");
+
+        _ = await new TestingPlatformShards().ListAsync(PlatformTests(answers, ["--no-build", .. given]), TestContext.Current.CancellationToken);
+
+        Assert.Equal(listed, answers.Asked[0].Arguments);
+        Assert.Equal(["--filter-class", "A", "--list-tests", "json"], answers.Asked[1].Arguments.Skip(1));
     }
 
     /// <summary>

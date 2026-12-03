@@ -323,7 +323,7 @@ internal static class DotnetTest
     /// file is read.
     /// </param>
     public static IReadOnlyList<AskedArgument> Given(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start, string? applicationsStart)
-        => [.. Read(arguments, fileSystem, start, applicationsStart, own: true).Select(word => word.Asked)];
+        => [.. Read(arguments, fileSystem, start, applicationsStart, own: true).Words.Select(word => word.Asked)];
 
     /// <summary>
     /// What <paramref name="arguments"/> give a test application of Microsoft.Testing.Platform that is handed them, each as
@@ -338,7 +338,7 @@ internal static class DotnetTest
     /// <param name="fileSystem">What a response file is read through.</param>
     /// <param name="start">Where the application starts, whole; <see langword="null"/> where that is not known.</param>
     public static IReadOnlyList<AskedArgument> ApplicationGiven(IReadOnlyList<string> arguments, IFileSystem fileSystem, string? start)
-        => [.. Read(arguments, fileSystem, null, start, own: false).Select(word => word.Asked)];
+        => [.. Read(arguments, fileSystem, null, start, own: false).Words.Select(word => word.Asked)];
 
     /// <summary>
     /// What a <c>dotnet test</c> on Microsoft.Testing.Platform hands its test applications of <paramref name="arguments"/>
@@ -444,7 +444,7 @@ internal static class DotnetTest
     {
         ArgumentNullException.ThrowIfNull(added);
 
-        var read = Read(arguments, fileSystem, start, null, own: true);
+        var read = Read(arguments, fileSystem, start, null, own: true).Words;
         var end = read.FindIndex(word => !word.Asked.Own);
         var at = end < 0 ? arguments.Count : read[end].From;
 
@@ -454,15 +454,21 @@ internal static class DotnetTest
     /// <summary>
     /// Each word <paramref name="arguments"/> give, as <see cref="Given"/> reads those of a <c>dotnet test</c> where
     /// <paramref name="own"/>, and as <see cref="ApplicationGiven"/> reads an application's where not, with the index of the
-    /// one of <paramref name="arguments"/> it is read of: a response file's words each of the file's.
+    /// one of <paramref name="arguments"/> it is read of: a response file's words each of the file's. And of each of
+    /// <paramref name="arguments"/>, whether all it gives as it is named stands under it: not where a file it reaches is
+    /// named again later, whose words stand there (<see cref="ResponseFileWalk{TKey, T}.Ordered"/>).
     /// </summary>
     /// <param name="arguments">The arguments.</param>
     /// <param name="fileSystem">What a response file is read through.</param>
     /// <param name="start">Where a <c>dotnet test</c> starts; <see langword="null"/> where they are an application's.</param>
     /// <param name="applicationsStart">Where the applications start, whole; <see langword="null"/> where that is not known.</param>
     /// <param name="own">Whether they are a <c>dotnet test</c>'s.</param>
-    public static IReadOnlyList<(string Text, int From)> Words(IReadOnlyList<string> arguments, IFileSystem fileSystem, string? start, string? applicationsStart, bool own)
-        => [.. Read(arguments, fileSystem, start, applicationsStart, own).Select(word => (word.Asked.Text, word.From))];
+    public static (IReadOnlyList<(string Text, int From)> Each, IReadOnlyList<bool> Whole) Words(IReadOnlyList<string> arguments, IFileSystem fileSystem, string? start, string? applicationsStart, bool own)
+    {
+        var read = Read(arguments, fileSystem, start, applicationsStart, own);
+
+        return ([.. read.Words.Select(word => (word.Asked.Text, word.From))], read.Whole);
+    }
 
     /// <summary>
     /// Each argument <paramref name="arguments"/> give, as <see cref="Given"/> reads those of a <c>dotnet test</c> - or, where
@@ -470,9 +476,11 @@ internal static class DotnetTest
     /// <paramref name="arguments"/> it is read of: a file of <c>dotnet</c>'s from <paramref name="start"/>, one of the
     /// applications' from <paramref name="applicationsStart"/>, and none of theirs where that is null. Each file is read
     /// once, as <c>dotnet</c> reads one or as an application does, and what it gives stands where it is named last
-    /// (<see cref="ResponseFileWalk{TKey, T}"/>): the work is linear in the files and the names of them.
+    /// (<see cref="ResponseFileWalk{TKey, T}"/>): the work is linear in the files and the names of them. And of each of
+    /// <paramref name="arguments"/>, whether all it gives as it is named stands under it
+    /// (<see cref="ResponseFileWalk{TKey, T}.Ordered"/>).
     /// </summary>
-    private static List<(AskedArgument Asked, int From)> Read(IReadOnlyList<string> arguments, IFileSystem fileSystem, string? start, string? applicationsStart, bool own)
+    private static (List<(AskedArgument Asked, int From)> Words, IReadOnlyList<bool> Whole) Read(IReadOnlyList<string> arguments, IFileSystem fileSystem, string? start, string? applicationsStart, bool own)
     {
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(fileSystem);
@@ -492,7 +500,9 @@ internal static class DotnetTest
             top.Add(Take(argument));
         }
 
-        return [.. walk.Ordered(top).Select(word => (word.Value with { In = word.In }, word.From))];
+        var ordered = walk.Ordered(top);
+
+        return ([.. ordered.Items.Select(word => (word.Value with { In = word.In }, word.From))], ordered.Whole);
 
         // One argument: the command's own, or a line of a file dotnet read in its place, or a word of one an application did.
         ResponseFileWalk<(bool Own, string Path), AskedArgument>.Item Take(string argument)

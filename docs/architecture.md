@@ -12670,7 +12670,11 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   `DotnetTest.Words`): `dotnet test`'s listing and each application's are given a response file that holds one as the
   words it holds but those, one that holds none as it is named, one that gives no word where it is named - named
   again later, where its words stand - left out there, and a response file after a report's option is never
-  taken for its value. An application that lists another number than `dotnet test` shows
+  taken for its value. But one whose files reach a file named again later is never given as it is named, though it
+  holds none: read so, it gives that file's words again where they do not stand, a report's option among them where
+  they hold one, so it is given as the words that stand under it but those (`ResponseFileWalk.Ordered` says of each
+  argument whether all it gives as it is named stands under it). An application that lists another number than
+  `dotnet test` shows
   of it is refused: its project gives it something the listing does not know. They are given their tests in a file after
   `--`: by class, else by method, where each of them takes that as xUnit v3 does, the command gives neither it nor a
   filter that goes with none of them, and every name is read as itself; else by id. An id is made of a theory's data, so
