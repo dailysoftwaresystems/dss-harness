@@ -5740,6 +5740,146 @@ public sealed class FlowResumeTests
         }
     }
 
+    /// <summary>The recovery that puts right a step working in an agent, and takes what it put right into that agent.</summary>
+    private const string TakingIn = """
+        name: flow
+        maxOpenAgents: 3
+        recover:
+          onSuccess: failed-step
+          onFailure: pause
+          steps:
+            - name: mend
+              type: orient
+            - name: take-in
+              type: refresh
+              of: source
+              all: true
+        steps:
+          - name: two
+            type: create-agent
+            agent: worker.md
+          - name: check
+            type: build
+            in: two
+            dependsOn: [two]
+            onFailure: recover
+          - name: long
+            type: build
+            in: two
+            dependsOn: [two]
+        """;
+
+    /// <summary>
+    /// A take-in of the recovery's source that waits for its agent's tree - another step of that agent still runs on it -
+    /// when the run is paused stays raised and unstarted, and so does the redirect it holds back: the resume runs it once,
+    /// on the agent its record names, and only then sends the failed step back to run again; nothing is raised twice.
+    /// </summary>
+    [Fact]
+    public async Task ATakeInThatWaitsWhenTheRunPauses_RunsOnceAtTheResume_ThenItsStepRunsAgain()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(TakingIn);
+        var runner = new Runner()
+            .On("check", run => run.Visit == 1 ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "leg 'windows' ended Red (20)") : FlowStepResult.Ended(passed: true, 0))
+            .Hold("long");
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+
+        using (records)
+        {
+            var watched = new Watched(records);
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), records: watched);
+            var running = coordinator.RunAsync(Token);
+
+            // The take-in is raised as the recovery sends the check back, and waits: the long step holds the agent's tree.
+            await watched.SeenAsync(snapshot => snapshot.Steps.Any(step => step.Instance == "recover.take-in")).WaitAsync(Token);
+            coordinator.RequestPause("command");
+            runner.Complete("long");
+
+            Assert.Equal(FlowRunStatus.Paused, (await running.WaitAsync(Token)).Status);
+        }
+
+        Assert.DoesNotContain("recover.take-in", runner.Started);
+        Assert.DoesNotContain("check+2", runner.Started);
+
+        var next = new Runner();
+        var (_, _, again) = Records("r1", temp.Path, definition);
+
+        using (again)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, next, new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: again);
+
+            Assert.Equal(FlowRunStatus.Done, (await coordinator.RunAsync(Token).WaitAsync(Token)).Status);
+            Assert.Equal([new FlowTargetRecord("a1", FlowTargetRecord.Done, 1, HarnessExit.Success)], coordinator.Instances["recover.take-in"].Targets);
+            Assert.Equal(FlowInstanceState.Done, coordinator.Instances["check+2"].State);
+            Assert.DoesNotContain(coordinator.Instances.Keys, instance => instance.StartsWith("recover+2", StringComparison.Ordinal) || instance == "recover.take-in+2");
+        }
+
+        Assert.Equal(["recover.take-in", "check+2"], next.Started);
+    }
+
+    /// <summary>
+    /// A take-in of the recovery's source is raised in the very write that holds the redirect sending its step back: the
+    /// write before it holds neither. So a crash just before that write leaves neither - the resume decides the send-back
+    /// again and raises one take-in - and a crash just after it leaves both: either way the resume runs the take-in once,
+    /// then sends the step back to run again, and the run holds one take-in.
+    /// </summary>
+    [Fact]
+    public async Task ATakeInIsRaisedInTheWriteOfItsRedirect_AndACrashOnEitherSideOfItRunsItOnce()
+    {
+        var definition = Parse(TakingIn);
+        Runner Failing() => new Runner().On("check", run => run.Visit == 1 ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "leg 'windows' ended Red (20)") : FlowStepResult.Ended(passed: true, 0));
+        var snapshots = new List<FlowSnapshot>();
+        int raisedAt;
+
+        using (var whole = new TempDirectory())
+        {
+            var (_, _, records) = Records("r1", whole.Path, definition);
+
+            using (records)
+            {
+                var cut = new Cut(new Intercepted(records, (_, _, _, snapshot) => snapshots.Add(snapshot)), int.MaxValue, (_, snapshot) => snapshot.Steps.Any(step => step.Instance == "recover.take-in"));
+
+                Assert.Equal(FlowRunStatus.Done, (await TestAdvice.Coordinator(definition, Failing(), new RunnerFacts(), records: cut).RunAsync(Token).WaitAsync(Token)).Status);
+                raisedAt = cut.Marked!.Value;
+            }
+        }
+
+        var at = snapshots.FindIndex(snapshot => snapshot.Steps.Any(step => step.Instance == "recover.take-in"));
+
+        Assert.Contains(snapshots[at].Redirects ?? [], redirect => redirect.SentBack == "check");
+        Assert.DoesNotContain(snapshots[at - 1].Redirects ?? [], redirect => redirect.SentBack == "check");
+
+        foreach (var cutAt in new[] { raisedAt - 1, raisedAt })
+        {
+            using var crashed = new TempDirectory();
+            var (harness, layout, records) = Records("r1", crashed.Path, definition);
+
+            using (records)
+            {
+                _ = await TestAdvice.Coordinator(definition, Failing(), new RunnerFacts(), records: new Cut(records, cutAt)).RunAsync(Token).WaitAsync(Token);
+            }
+
+            var steps = harness.OrchestrationStore.ReadFlow(layout)!.Steps;
+
+            Assert.Equal(cutAt == raisedAt, steps.Any(step => step.Instance == "recover.take-in"));
+
+            var next = new Runner();
+            var (_, _, again) = Records("r1", crashed.Path, definition);
+
+            using (again)
+            {
+                var coordinator = TestAdvice.Coordinator(definition, next, new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: again);
+
+                Assert.Equal(FlowRunStatus.Done, (await coordinator.RunAsync(Token).WaitAsync(Token)).Status);
+                Assert.Equal(FlowInstanceState.Done, coordinator.Instances["check+2"].State);
+                Assert.Single(coordinator.Instances.Values, instance => instance.Step.Name == "take-in");
+            }
+
+            Assert.Single(next.Started, instance => instance == "recover.take-in");
+            Assert.True(next.Started.IndexOf("recover.take-in") < next.Started.IndexOf("check+2"), string.Join(", ", next.Started));
+        }
+    }
+
     /// <summary>The run's records, cut: the writes up to the cut reach the disk, and none after it - a process ended there.</summary>
     /// <param name="inner">The records the writes up to the cut reach.</param>
     /// <param name="writes">How many writes reach them.</param>
