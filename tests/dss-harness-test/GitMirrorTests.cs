@@ -330,10 +330,10 @@ public sealed class GitMirrorTests
 
         foreach (var (directory, arguments, option, place) in new (string, string[], string, string)[]
         {
-            (tree, ["--git-dir=" + gitDirectory, "status"], "--git-dir", gitDirectory),
+            (tree, ["--git-dir=" + gitDirectory, "ls-files"], "--git-dir", gitDirectory),
             (outside, ["--git-dir", gitDirectory, "unpack-file", "abc"], "--git-dir", gitDirectory),
-            (outside, ["-c", "a.b=c", "--work-tree=../tree/src", "--git-dir=" + module, "status"], "--work-tree", Path.Combine(tree, "src")),
-            (outside, ["-C", "../tree", "status"], "-C", tree),
+            (outside, ["-c", "a.b=c", "--work-tree=../tree/src", "--git-dir=" + module, "ls-files"], "--work-tree", Path.Combine(tree, "src")),
+            (outside, ["-C", "../tree", "ls-files"], "-C", tree),
             (outside, ["-C..", "-C", "", "--git-dir=x.git", "-C", "git", "rev-parse"], "-C", gitDirectory),
             (outside, ["-C", "..", "--git-dir=git", "rev-parse"], "--git-dir", gitDirectory),
             (tree, ["--git-dir=" + Path.Combine(outside, "r.git"), "rev-parse", "HEAD"], "--git-dir", Path.Combine(outside, "r.git")),
@@ -365,6 +365,55 @@ public sealed class GitMirrorTests
         Assert.Contains($"its own option '--git-dir' names '{own}'", stash.Message, StringComparison.Ordinal);
         Assert.Contains($"its own option '--git-dir' names '{own}'", commits.Message, StringComparison.Ordinal);
         Assert.Equal(2, requests.Count);
+    }
+
+    /// <summary>
+    /// A git of the tool's that runs the repository's hooks, which runs over the tree itself, runs where trees are pinned only
+    /// as a commit or a push in the root of a tree a launch pinned, naming no place by its own options - refused, said, and
+    /// run nowhere below that root, as any other verb, or naming a place, on every system - and as it always did where no
+    /// pinned tree is met.
+    /// </summary>
+    [Fact]
+    public async Task AHookedGit_RunsAsACommitOrAPushInAPinnedTreesRoot_AndIsRefusedAnywhereElseItMeetsOne()
+    {
+        using var temp = new TempDirectory();
+        var (tree, _, pins) = Pinned(temp);
+        var below = Path.Combine(tree, "own");
+        var outside = temp.Combine("outside");
+        Directory.CreateDirectory(Path.Combine(below, ".git"));
+        Directory.CreateDirectory(outside);
+        var output = Substitute.For<IHarnessOutput>();
+        var (git, requests) = Scripted(pins, output);
+        var token = TestContext.Current.CancellationToken;
+        var limit = TimeSpan.FromMinutes(1);
+
+        foreach (var (directory, arguments) in new (string, string[])[]
+        {
+            (below, ["commit", "-m", "x"]),
+            (tree, ["merge", "x"]),
+            (tree, ["-C", "own", "push"]),
+            (outside, ["--git-dir=" + Path.Combine(tree, ".git"), "commit"]),
+        })
+        {
+            var said = $"'git {string.Join(' ', arguments)}' is refused in '{directory}': a git of the tool's that runs the repository's hooks "
+                + "runs over the tree itself, never over a mirror, and so only as a commit or a push in the root of a tree a launch "
+                + "pinned, naming no place by its own options - never below one, in a submodule's, a linked worktree's or a "
+                + "repository of its own's directory, whose configuration and hooks may be the work's";
+
+            var answered = await git.RunWithHooksAsync(directory, arguments, limit, isolation: null, values: null, token);
+
+            Assert.Equal(128, answered.ExitCode);
+            Assert.Equal(said, answered.StandardError);
+            output.Received(1).Warn("git", said);
+        }
+
+        Assert.Empty(requests);
+
+        await git.RunWithHooksAsync(tree, ["commit", "-m", "x"], limit, isolation: null, values: null, token);
+        await git.RunWithHooksAsync(tree, ["push", "origin"], limit, isolation: null, values: null, token);
+        await git.RunWithHooksAsync(outside, ["merge", "x"], limit, isolation: null, values: null, token);
+
+        Assert.Equal(["commit", "push", "merge"], Verbs(requests));
     }
 
     /// <summary>

@@ -2150,6 +2150,14 @@ public sealed partial class GitClient(
         Func<string?>? back = null;
         GitAnswered? mapped = null;
 
+        // A hooked git runs over the tree itself, so only where the pins let it (GitMirrors.Hooked).
+        if (hooks is not null && GitMirrors.Hooked(pins, directory, arguments) is { } unhooked)
+        {
+            say(unhooked);
+
+            return new GitCommandResult(Refused, string.Empty, unhooked, TimedOut: false);
+        }
+
         if (over is null && hooks is null)
         {
             var met = await _mirrors.MeetAsync(

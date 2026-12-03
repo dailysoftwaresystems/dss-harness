@@ -51,7 +51,8 @@ namespace DssHarness.Core.Git;
 /// (<see cref="GitDirectoryPin.GitMirrored"/>) - and is refused where the tool neither made nor pinned the <c>.git</c>
 /// (<see cref="GitDirectoryPins.Above"/>). No hook ever runs over a mirror: the one git of the tool's that runs the
 /// repository's hooks, a run's commit and push (<see cref="IGitClient.RunWithHooksAsync"/>), runs inside the isolation over
-/// the tree itself, and every other runs none.
+/// the tree itself, and only as a commit or a push in the root of a tree a launch pinned (<see cref="Hooked"/>); every other
+/// runs none.
 /// </para>
 /// <para>
 /// One git over a mirror's work tree at a time with its sync: a writer is held with its sync back, so nothing syncs into
@@ -184,6 +185,43 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         var at = GitHooks.SubcommandAt(arguments);
 
         return at >= 0 && at < arguments.Count && arguments[at] == "worktree" ? arguments.ElementAtOrDefault(at + 1) == "list" : null;
+    }
+
+    /// <summary>
+    /// Why a git of the tool's that runs the repository's hooks (<see cref="IGitClient.RunWithHooksAsync"/>) is refused where
+    /// trees are pinned; null where it runs. It runs over the tree itself, inside the isolation, never over a mirror - a hook
+    /// is the repository's code - and so only as a commit or a push in the root of a tree a launch pinned exactly, whose
+    /// configuration and hooks the isolation seals, naming no place by its own options (<see cref="NamedPlaces"/>): in a
+    /// directory below one - a submodule's, a linked worktree's, a repository of its own's, whose configuration and hooks
+    /// may be the work's - or as any other verb, refused, on every system; where no pinned tree is met, as it always did.
+    /// </summary>
+    /// <param name="pins">The pins; none where null.</param>
+    /// <param name="directory">The directory git is run in.</param>
+    /// <param name="arguments">The command's arguments, as git takes them.</param>
+    internal static string? Hooked(GitDirectoryPins? pins, string directory, IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        if (pins is null)
+        {
+            return null;
+        }
+
+        var named = NamedPlaces(arguments, directory);
+
+        if (!pins.Covers(directory) && !named.Any(one => pins.Reaches(one.Place)))
+        {
+            return null;
+        }
+
+        var at = GitGlobalOptions.SubcommandAt(arguments);
+
+        return at >= 0 && arguments[at] is "commit" or "push" && named.Count == 0 && pins.Of(directory) is not null
+            ? null
+            : $"'git {string.Join(' ', arguments)}' is refused in '{directory}': a git of the tool's that runs the repository's hooks "
+                + "runs over the tree itself, never over a mirror, and so only as a commit or a push in the root of a tree a launch "
+                + "pinned, naming no place by its own options - never below one, in a submodule's, a linked worktree's or a "
+                + "repository of its own's directory, whose configuration and hooks may be the work's";
     }
 
     /// <summary>

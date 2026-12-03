@@ -4804,8 +4804,10 @@ the repository's hooks (`GitHooks`: every command `GitClient` runs is given `cor
 `/dev/null`, `\\.\NUL` on Windows, through `GitOwnSettings.Apply` with the tool's other settings, but the subcommands
 that only read, `GitHooks.Questions`, which answer where the hooks are as git runs them) but a commit's and a push's
 (`IGitClient.RunWithHooksAsync`), which `GitPublisher` runs inside the isolation `CommitStepRunner` and
-`PushStepRunner` ask of the main checkout's ground (`ExecutionGrounds.OfHooks`) before anything is staged or pushed; a
-push inside one, to a remote over http or https, is handed the credential git's helpers give for its address, asked
+`PushStepRunner` ask of the main checkout's ground (`ExecutionGrounds.OfHooks`) before anything is staged or pushed -
+over the tree itself, never over a mirror, so where trees are pinned only as a commit or a push in the root of a tree a
+launch pinned, naming no place by its own options, on every system, and refused, said, anywhere else it meets one
+(`GitMirrors.Hooked`), where the configuration it reads is the isolation's sealed one; a push inside one, to a remote over http or https, is handed the credential git's helpers give for its address, asked
 outside (`IGitClient.CredentialAsync`, `git credential fill`), as values its environment holds and the one helper its
 command line names reads (`GitCredentialValues`). Both answer `isolation` beside what they answered.
 A step's records are kept where the one owner of a step instance's
