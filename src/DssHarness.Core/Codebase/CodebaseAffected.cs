@@ -93,11 +93,11 @@ public sealed class CodebaseAffected
         Doubts = [.. met.Select(one => one.Doubt)];
         _doubted = new CodebaseAffectedWalk(_places, [.. Doubts.Select(doubt => doubt.Projects.Select(CodebaseAffectedPlaces.OfDoubt).ToList())]);
 
-        var added = _doubted.Reached.Where(IsRun).ToHashSet(StringComparer.Ordinal);
+        var added = _doubted.Reached.Where(IsListed).ToHashSet(StringComparer.Ordinal);
         var bounded = _doubted.Reaching(added);
         Unbounded = [.. Doubts.Where((_, order) => !bounded.Contains(order))];
 
-        _reached = _walk.Reached.Where(IsRun).ToHashSet(StringComparer.Ordinal);
+        _reached = _walk.Reached.Where(IsListed).ToHashSet(StringComparer.Ordinal);
         _runs = _reached.Union(added).ToDictionary(place => _places.RunOf(OfPlace(place)), place => place);
         Tests = [.. _walk.Reached.Where(_reached.Contains).Select(TestAt)];
         DoubtTests = [.. _doubted.Reached.Where(place => added.Contains(place) && !_reached.Contains(place)).Select(TestAt)];
@@ -353,6 +353,16 @@ public sealed class CodebaseAffected
 
     private static bool IsRun(string place) => CodebaseAffectedPlaces.Parsed(place).As == CodebaseAffectedPlaces.Run;
 
+    /// <summary>Whether <paramref name="place"/> is of a test a runner's unit may be told to hold: one whose file it runs in is known (<see cref="Unplaced"/>).</summary>
+    private bool IsListed(string place) => IsRun(place) && Unplaced(place) is null;
+
+    /// <summary>
+    /// The test <paramref name="place"/> is of, where it is made in a function nothing linked calls, so the file it runs in is
+    /// not known (<see cref="CodebaseAffectedIndex.CalledIn"/>): a doubt, and no test listed; null for any other place.
+    /// </summary>
+    private string? Unplaced(string place)
+        => IsRun(place) && _places.RunOf(OfPlace(place)) is (var test, null) && _queries.Affecting.CalledIn(test) is [] ? test : null;
+
     private static bool IsReading(string place) => CodebaseAffectedPlaces.Parsed(place).As == CodebaseAffectedPlaces.Reading;
 
     private static string OfPlace(string place) => CodebaseAffectedPlaces.Parsed(place).Of;
@@ -390,7 +400,9 @@ public sealed class CodebaseAffected
             RunBy = type,
             Types = [.. around.Select(one => one.Name).Reverse()],
             Scope = (around.Count > 0 ? around[^1] : node).Scope?.Whole(),
-            Files = type is null ? [path] : [.. _queries.PartsOf(type).Select(part => part.Path).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+            Files = type is not null ? [.. _queries.PartsOf(type).Select(part => part.Path).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)]
+                : _queries.Affecting.CalledIn(id) is { Count: > 0 } calling ? calling
+                : [path],
         };
     }
 
@@ -519,7 +531,15 @@ public sealed class CodebaseAffected
     {
         var (@as, of) = CodebaseAffectedPlaces.Parsed(place);
 
-        if (@as == CodebaseAffectedPlaces.Generated)
+        if (Unplaced(place) is { } test && _queries.PartsOf(test) is [var part, ..])
+        {
+            yield return new GraphAffectedDoubt(GraphAffectedDoubts.Unlinked, part.Path, "it is a test made in a function nothing linked calls, so the file that runs it is not known")
+            {
+                Id = test,
+                Projects = _queries.Affecting.ProjectsOf(part.Path),
+            };
+        }
+        else if (@as == CodebaseAffectedPlaces.Generated)
         {
             var path = CodeGraphIds.PathOf(of)!;
             var (by, name) = CodebaseAffectedPlaces.Parsed(_walk.CameFrom(place));
@@ -612,6 +632,19 @@ public sealed class CodebaseAffected
             yield return Doubt(GraphAffectedDoubts.UnreadCode, count == 1
                 ? $"line {line} is not read in full: {first.Why}"
                 : $"{ReportText.Counted(count, "place")} of it are not read in full, the first on line {line}: {first.Why}");
+        }
+
+        // Code that loads or runs, by a value the graph does not read, what may be any file of its projects may load or run
+        // this one: a doubt of that code's file, for its projects' tests.
+        foreach (var wide in queries.Affecting.Wide(path))
+        {
+            yield return new GraphAffectedDoubt(
+                GraphAffectedDoubts.Unlinked,
+                wide.Path,
+                $"line {wide.Mark.Line.ToString(CultureInfo.InvariantCulture)} holds {wide.Mark.Why}, and what that loads or runs may be any file of its projects")
+            {
+                Projects = wide.Projects,
+            };
         }
 
         GraphAffectedDoubt Doubt(string kind, string why) => new(kind, path, why) { Projects = queries.Affecting.ProjectsOf(path) };
@@ -726,7 +759,11 @@ public sealed record GraphAffectedTest(string Id, ExtractTest Listed, string Qua
     /// <summary>The scope the outermost of <see cref="Types"/> is declared in - or the test, where no type declares it - by its qualified name; <see langword="null"/> where it is the repository's own.</summary>
     public string? Scope { get; init; }
 
-    /// <summary>The files that declare the type that runs it - or the test, where no type declares it - relative to the tree with forward separators.</summary>
+    /// <summary>
+    /// The files that run it, relative to the tree with forward separators: those that declare the type that runs it; where
+    /// no type declares it, the files of the code that calls the function it is made in for its caller
+    /// (<see cref="CodebaseAffectedIndex.CalledIn"/>), else its own.
+    /// </summary>
     public IReadOnlyList<string> Files { get; init; } = [];
 }
 
@@ -748,7 +785,12 @@ public static class GraphAffectedDoubts
     /// <summary>Generated code the graph does not link names or reads what a change reaches.</summary>
     public const string Generated = "generated";
 
-    /// <summary>Something the graph does not link - reflection, a container, a framework - may be what makes or calls what a change reaches.</summary>
+    /// <summary>
+    /// Something the graph does not link - reflection, a container, a framework - may be what makes or calls what a change
+    /// reaches; or code that loads or runs, by a value the graph does not read, what may be any file of its projects may load
+    /// or run what a change changed (<see cref="ExtractDynamic.ProjectWide"/>); or a test is made in a function nothing linked
+    /// calls, so where it runs is not known.
+    /// </summary>
     public const string Unlinked = "unlinked";
 
     /// <summary>

@@ -138,6 +138,9 @@ internal sealed class CFamilyReading
     /// <summary>The scope each test is kept to, which no code is in: nothing calls a test by its name.</summary>
     private static readonly QualifiedName Uncalled = QualifiedName.Of("(tests)");
 
+    /// <summary>The frameworks a test a macro of another file writes may be of: each whose tests C++ is read for, as nothing here says which.</summary>
+    private static readonly IReadOnlyList<string> MacroFrameworks = [CodeTestFrameworks.GoogleTest, CodeTestFrameworks.Catch2, CodeTestFrameworks.Doctest, CodeTestFrameworks.Boost];
+
     /// <summary>The smart pointers of the standard library: a call through one is through the type it holds.</summary>
     private static readonly HashSet<string> Holders = new(StringComparer.Ordinal) { "unique_ptr", "shared_ptr", "weak_ptr" };
 
@@ -243,6 +246,12 @@ internal sealed class CFamilyReading
 
     /// <summary>The function-like ones among them.</summary>
     private readonly HashSet<string> _functionMacros = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Those among them whose text writes a framework's test - itself, or through another of them - by name, each with the
+    /// framework's macro it writes: a use of one is a test (<see cref="MacroUse"/>).
+    /// </summary>
+    private readonly Dictionary<string, CFamilyTestMacro> _testMacros = new(StringComparer.Ordinal);
 
     /// <summary>The variables of the file's and its namespaces' scope that are function pointers, by name: a call of one is through the pointer.</summary>
     private readonly HashSet<string> _pointers = new(StringComparer.Ordinal);
@@ -553,20 +562,31 @@ internal sealed class CFamilyReading
         if (_cpp && MadeTest(body, past) is { } made)
         {
             _extract.Change(key, node => node with { Test = true, Listed = TitledGroup.Test(made.Frameworks, TitledGroup.InCaller(null), null, made.Cases, []) });
+            _testMacros[name] = made;
         }
     }
 
     /// <summary>
     /// The framework's macro that makes a test - one with its body after it, or that registers one - which the text of a
-    /// macro's body from <paramref name="from"/> writes, where it writes one the file does not define itself; none where
-    /// it writes none.
+    /// macro's body from <paramref name="from"/> writes, where it writes one the file does not define itself, or writes a
+    /// macro the file defines above whose text writes one (<see cref="_testMacros"/>); none where it writes none. A macro of
+    /// another file's that writes one is the link's to find (<see cref="CodeGraphLinker.TestsByMacro"/>).
     /// </summary>
     private CFamilyTestMacro? MadeTest(ScannedText body, int from)
     {
         foreach (var at in body.Code(from, body.Count))
         {
-            if (body.IsName(at) && body.Is(body.Next(at), "(") && !_macros.Contains(body.Text(at))
-                && CFamilyTests.Find(body.Text(at)) is { Form: CFamilyTestForm.Test or CFamilyTestForm.Registers } macro)
+            if (!body.IsName(at) || !body.Is(body.Next(at), "("))
+            {
+                continue;
+            }
+
+            if (_testMacros.TryGetValue(body.Text(at), out var written))
+            {
+                return written;
+            }
+
+            if (!_macros.Contains(body.Text(at)) && CFamilyTests.Find(body.Text(at)) is { Form: CFamilyTestForm.Test or CFamilyTestForm.Registers } macro)
             {
                 return macro;
             }
@@ -1432,7 +1452,7 @@ internal sealed class CFamilyReading
 
             if ((named == at && !passed) || !_scan.IsName(rest) || rest >= end)
             {
-                return Macro(named, end, rest);
+                return Macro(named, end, rest, frame);
             }
 
             _extract.Dynamic(_scan[named].Line, $"the macro {_scan.Text(named)} stands in a declaration, which is not expanded", UnexpandedMacro);
@@ -1518,9 +1538,20 @@ internal sealed class CFamilyReading
             : _scan.Is(at, "&") || _scan.Is(at, "*") || _scan.Is(at, "!") || _scan.Is(at, "-") || _scan.Is(at, "+") || _scan.Is(at, "~") || _scan.Is(at, "{")
                 || (_scan.Is(at, "[") && !_scan.Is(_scan.Next(at), "["));
 
-    /// <summary>A macro standing where a declaration begins: marked, its arguments passed over - and its body, where one follows.</summary>
-    private int Macro(int at, int end, int past)
+    /// <summary>
+    /// A macro standing where a declaration begins: marked, its arguments passed over - and its body, where one follows. In
+    /// C++, a macro the file does not define, or defines writing a framework's test, given arguments - and a body, where one
+    /// follows: <c>MY_TEST(Cart, adds) { ... }</c>, <c>STACK_TESTS(VectorTest)</c> - is a node of its own over them, its body
+    /// its code, that calls the macro: a test of names code makes where the link finds the macro's text writes a framework's
+    /// test (<see cref="ExtractNode.TestByMacro"/>), whichever file defines it (<see cref="MacroUse"/>).
+    /// </summary>
+    private int Macro(int at, int end, int past, ScanFrame frame)
     {
+        if (_cpp && (!_macros.Contains(_scan.Text(at)) || _testMacros.ContainsKey(_scan.Text(at))) && _scan.Is(_scan.Next(at), "(") && !_conditional[at])
+        {
+            return MacroUse(at, end, past, frame);
+        }
+
         _extract.Dynamic(_scan[at].Line, $"the macro {_scan.Text(at)} stands here in the place of a declaration, which is not seen", UnexpandedMacro, unread: true);
 
         if (_scan.Is(past, ";"))
@@ -1535,6 +1566,55 @@ internal sealed class CFamilyReading
         }
 
         return past;
+    }
+
+    /// <summary>
+    /// A use of a macro at <paramref name="at"/> where a declaration stands (<see cref="Macro"/>) - another file's, or one of the
+    /// file's own whose text writes a framework's test - given arguments and, where its brace is at <paramref name="past"/>, a
+    /// body: a node over them, named as written, its body its code - its arguments are the macro's to read, which no name of
+    /// them says - with a call of the macro. A test of names code makes where the link finds the macro's text writes a
+    /// framework's test (<see cref="ExtractNode.TestByMacro"/>), and else the code it is, and a doubt where it is reached, for
+    /// what its macro declares is not read. Marked, for the macro is not expanded. Answers the index past it.
+    /// </summary>
+    private int MacroUse(int at, int end, int past, ScanFrame frame)
+    {
+        var name = _scan.Text(at);
+        var open = _scan.Next(at);
+        var body = _scan.Is(past, "{") ? past : -1;
+        var stop = body >= 0 ? _scan.Bounds(body, end).Past : past;
+        var last = body >= 0 ? Math.Max(body, stop - 1) : Math.Max(at, past - 1);
+        var line = _scan[at].Line;
+        var spelled = ExtractText.Flat(_scan.Spelled(at, past));
+        var key = _extract.Add(new ExtractNode(Id(frame.Qualify(spelled), local: true), CodeNodeKinds.Member, spelled, frame.Qualify(spelled), line, _scan[last].EndLine, _scan.Signature(at, past))
+        {
+            SubKind = "test",
+            Scope = frame.Scope,
+            Parent = frame.Parent,
+            Summary = ScanComments.Summary(_scan, at),
+            Modifiers = Marks(at, []),
+            BodyStart = body >= 0 ? _scan[body].Line : null,
+            SeenIn = Uncalled,
+            TestByMacro = true,
+            Listed = TitledGroup.Test(MacroFrameworks, TitledGroup.InCaller(null), null, false, []),
+        });
+
+        _extract.Dynamic(line, $"the macro {name} stands here in the place of a declaration, which is not expanded: a test where its text writes one", UnexpandedMacro);
+        _extract.Reference(key, CodeEdgeKinds.Calls, name, line, ScanCalls.Arity(_scan, open, _scan.CloseOf(open), null));
+
+        if (body >= 0)
+        {
+            Body(inType: frame.Owner is not null, [], () =>
+            {
+                var pointers = new HashSet<string>(StringComparer.Ordinal);
+
+                foreach (var (from, to) in _scan.Inside(body, last))
+                {
+                    Calls(_scan, from, to, key, new Dictionary<string, QualifiedName?>(), pointers, frame.Owner);
+                }
+            });
+        }
+
+        return _scan.Is(stop, ";") ? stop + 1 : stop;
     }
 
     /// <summary>

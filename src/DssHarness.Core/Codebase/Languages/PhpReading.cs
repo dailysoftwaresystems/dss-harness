@@ -231,6 +231,15 @@ internal sealed class PhpReading
     /// <summary>Each group of Pest's tests, by its key.</summary>
     private readonly Dictionary<QualifiedName, TitledGroup> _groups = [];
 
+    /// <summary>Where the call of each of Pest's tests and groups the file's own text writes stands, by its node's key.</summary>
+    private readonly Dictionary<QualifiedName, int> _calledAt = [];
+
+    /// <summary>
+    /// For each token of the file's own text, where the innermost closure it stands in that the file keeps rather than calls
+    /// where it writes it begins (<see cref="KeptClosures"/>); -1 where it stands in none. Made the first time a test is met.
+    /// </summary>
+    private int[]? _keptAround;
+
     /// <summary>Each of Pest's tests by the name it prints, the first of each.</summary>
     private readonly Dictionary<string, QualifiedName> _printed = new(StringComparer.Ordinal);
 
@@ -2651,15 +2660,18 @@ internal sealed class PhpReading
     /// <param name="parent">The key of the group it stands in, or of the function that makes it; none at the file's top.</param>
     private (int Described, int From, int To, QualifiedName Key)? Test(ScannedText scan, int at, int to, ScannedCall call, QualifiedName? parent)
     {
-        // Made in a function, it is run in the groups its caller is in, which no text here says.
+        // Made in a function, it is run in the groups its caller is in, which no text here says; so is one made in a closure
+        // the file keeps - in a variable, an element, a property, or returned - nearer than the group it is written in, which
+        // runs wherever the closure is called.
         var inFunction = parent is not null && !_extract.Node(parent).Test;
+        var inClosure = !inFunction && ReferenceEquals(scan, _scan) && (_keptAround ??= KeptClosures())[at] > (parent is { } held && _calledAt.TryGetValue(held, out var heldAt) ? heldAt : -1);
 
         var word = scan.Text(at);
         var line = scan[at].Line;
         var pieces = ScanCalls.Split(scan, call.Open + 1, call.Close, null);
 
         // A dataset is Pest's where a file or a group declares it, never as a function runs.
-        if (call.Close >= scan.Count || (pieces.Count == 0 && word != "arch") || (inFunction && word == "dataset"))
+        if (call.Close >= scan.Count || (pieces.Count == 0 && word != "arch") || ((inFunction || inClosure) && word == "dataset"))
         {
             return null;
         }
@@ -2732,9 +2744,14 @@ internal sealed class PhpReading
             }
         }
 
-        var around = inFunction ? TitledGroup.InCaller(null) : parent is null ? null : _groups.GetValueOrDefault(parent);
+        var around = inFunction || inClosure ? TitledGroup.InCaller(null) : parent is null ? null : _groups.GetValueOrDefault(parent);
         var printed = word == "it" && said is not null ? $"it {said}" : said;
         var key = _extract.Add(word == "describe" ? node : node with { Listed = TitledGroup.Test([CodeTestFrameworks.Pest], around, printed, cases, tags) });
+
+        if (ReferenceEquals(scan, _scan))
+        {
+            _calledAt[key] = at;
+        }
 
         // ->with('emails'): the dataset of that name, wherever it is declared.
         foreach (var (dataset, named) in datasets)
@@ -2770,6 +2787,73 @@ internal sealed class PhpReading
         }
 
         return (described, from, last + 1, key);
+    }
+
+    /// <summary>
+    /// For each token of the file's own text, where the innermost closure or arrow function it stands in begins, of those the
+    /// file keeps rather than calls where it writes them - given by <c>=</c> to a variable, an element or a property, or
+    /// returned - by the bracket or the arrow its code begins after; -1 where it stands in none. One pass over the tokens,
+    /// the closures open kept on a stack, so each is gone through once whatever holds what.
+    /// </summary>
+    private int[] KeptClosures()
+    {
+        var kept = new List<(int Open, int Close)>();
+
+        for (var at = 0; at < _scan.Count; at = _scan.Next(at))
+        {
+            if (!IsWord(_scan, at, "function") && !IsWord(_scan, at, "fn"))
+            {
+                continue;
+            }
+
+            var before = IsWord(_scan, _scan.Previous(at), "static") ? _scan.Previous(_scan.Previous(at)) : _scan.Previous(at);
+            var parameters = _scan.Is(_scan.Next(at), "&") ? _scan.Next(_scan.Next(at)) : _scan.Next(at);
+            var closed = _scan.Match(parameters);
+
+            // A named function is no closure, and one written where it is called or given runs there.
+            if ((!_scan.Is(before, "=") && !IsWord(_scan, before, "return")) || !_scan.Is(parameters, "(") || closed <= 0)
+            {
+                continue;
+            }
+
+            // Past its parameters, a closure's use (...) and its return type: its body's brace, or an arrow function's arrow.
+            var body = _scan.Next(closed);
+
+            while (body < _scan.Count && !_scan.Is(body, "{") && !_scan.Is(body, "=>") && !_scan.EndsStatement(body))
+            {
+                body = _scan.Opens(body) ? _scan.Past(body) : _scan.Next(body);
+            }
+
+            if (_scan.Is(body, "{") && _scan.Match(body) is var close and > 0)
+            {
+                kept.Add((body, close));
+            }
+            else if (_scan.Is(body, "=>"))
+            {
+                kept.Add((body, _scan.StatementEnd(body, _scan.Count)));
+            }
+        }
+
+        var innermost = new int[_scan.Count];
+        var open = new Stack<(int Open, int Close)>();
+        var next = 0;
+
+        for (var at = 0; at < _scan.Count; at++)
+        {
+            while (open.TryPeek(out var top) && at >= top.Close)
+            {
+                open.Pop();
+            }
+
+            innermost[at] = open.TryPeek(out var inside) ? inside.Open : -1;
+
+            while (next < kept.Count && kept[next].Open == at)
+            {
+                open.Push(kept[next++]);
+            }
+        }
+
+        return innermost;
     }
 
     /// <summary>

@@ -2102,6 +2102,15 @@ internal sealed class DartReading
             if (scan.Is(at, "(") && scan.Match(at) is var close and > 0 && OpensClosure(scan, at, close))
             {
                 Parameterized(scan, at, close, locals, typed);
+
+                // A closure kept - in a variable, or handed back - runs where it is called, as a local function does: what it
+                // makes is made there. One in another ends before that does.
+                var before = scan.Previous(at);
+
+                if (_testFile && at >= run.LocalEnd && before >= 0 && (scan.Is(before, "=") || (scan.IsName(before) && scan.Text(before) == "return")))
+                {
+                    run.LocalEnd = Body(scan, close + 1, to).Last;
+                }
             }
             else if (scan.Is(at, "{") && IsSwitchExpression(scan, at))
             {

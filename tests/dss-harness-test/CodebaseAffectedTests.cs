@@ -1257,6 +1257,175 @@ public sealed class CodebaseAffectedTests
         Assert.Empty(tree.Affected("tools/main.cpp", "cpp:tools/main.cpp:main(int,char**)").Tests);
     }
 
+    /// <summary>
+    /// What a runner's configuration has the runner load before every test - a set-up file, a global set-up, Mocha's first
+    /// file, a test environment, a transformer's options however deep its value holds them - is a change of
+    /// its project, as package.json's own sections' are: a change of one reaches every test the project runs, whether the
+    /// configuration is code, JSON or YAML - a YAML alias read as the value its anchor names. One the configuration names by
+    /// a value the reader does not read may be any file below the project's folder, so a change of any of them is in doubt
+    /// for the project's tests.
+    /// </summary>
+    [Fact]
+    public void WhatARunnersConfigurationLoads_IsAChangeOfItsProject()
+    {
+        var tree = AffectedTree.Of(
+            ("web/package.json", "{ \"name\": \"web\" }\n"),
+            ("web/jest.config.js", "module.exports = {\n  rootDir: 'test',\n  setupFiles: ['<rootDir>/setup.js', 'jest-canvas-mock'],\n  setupFilesAfterEnv: [path.join(__dirname, 'test/after.js')],\n  globalSetup: require.resolve('./test/global.js'),\n  testEnvironment: '<rootDir>/env.js',\n  transform: { js: ['babel-jest', { configFile: './babel.js', cache: false, workers: 2 }] },\n};\n"),
+            ("web/test/setup.js", "global.ready = true;\n"),
+            ("web/test/after.js", "global.after = true;\n"),
+            ("web/test/global.js", "module.exports = async () => {};\n"),
+            ("web/test/env.js", "module.exports = class Env {};\n"),
+            ("web/test/babel.js", "module.exports = {};\n"),
+            ("web/test/cart.test.js", "test('adds', () => {});\n"),
+            ("api/package.json", "{ \"name\": \"api\" }\n"),
+            ("api/.mocharc.json", "{ \"require\": [\"ts-node/register\", \"./test/setup.js\"], \"file\": \"./test/first.js\" }\n"),
+            ("api/test/setup.js", "global.ready = true;\n"),
+            ("api/test/first.js", "global.first = true;\n"),
+            ("api/test/order.spec.js", "it('ships', () => {});\n"),
+            ("jobs/package.json", "{ \"name\": \"jobs\" }\n"),
+            ("jobs/.mocharc.yml", "x-hooks: &hooks ./test/hooks.js\nrequire:\n  - *hooks\n  - ./test/more.js\n"),
+            ("jobs/test/hooks.js", "global.ready = true;\n"),
+            ("jobs/test/more.js", "global.more = true;\n"),
+            ("jobs/test/run.spec.js", "it('runs', () => {});\n"));
+
+        (string Setup, string Test)[] loaded =
+        [
+            ("web/test/setup.js", "web/test/cart.test.js"), ("web/test/after.js", "web/test/cart.test.js"), ("web/test/global.js", "web/test/cart.test.js"),
+            ("web/test/env.js", "web/test/cart.test.js"), ("web/test/babel.js", "web/test/cart.test.js"),
+            ("api/test/setup.js", "api/test/order.spec.js"), ("api/test/first.js", "api/test/order.spec.js"),
+            ("jobs/test/hooks.js", "jobs/test/run.spec.js"), ("jobs/test/more.js", "jobs/test/run.spec.js"),
+        ];
+
+        foreach (var (setup, test) in loaded)
+        {
+            var affected = tree.Affected(setup);
+
+            Assert.Equal([test], affected.Tests.Select(one => one.Path));
+            Assert.Empty(affected.Doubts);
+        }
+
+        // Named by a value the reader does not read: any file below the project's folder may be what it loads.
+        var computed = tree.With(("web/jest.config.js", "const setups = ['./test/setup.js'];\nmodule.exports = { setupFiles: setups };\n"));
+        var doubted = computed.Affected("web/test/after.js");
+        var doubt = Assert.Single(doubted.Doubts);
+
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "web/jest.config.js", "npm:web/package.json"), (doubt.Kind, doubt.Path, Assert.Single(doubt.Projects)));
+        Assert.Equal(["web/test/cart.test.js"], doubted.DoubtTests.Select(one => one.Path));
+        Assert.Empty(computed.Affected("api/test/setup.js").Doubts);
+    }
+
+    /// <summary>
+    /// What pytest's options have it load before any test - a plugin <c>-p</c> names, pytest-django's settings module - is a
+    /// change of the project whose configuration names it, found as Python finds a module, from the configuration's directory
+    /// or under a root of its layout, whether a pyproject.toml or a setup.cfg says it; one <c>-p no:</c> turns off names none.
+    /// </summary>
+    [Fact]
+    public void WhatPytestsOptionsLoad_IsAChangeOfItsProject()
+    {
+        var tree = AffectedTree.Of(
+            ("shop/pyproject.toml", "[project]\nname = \"shop\"\n\n[tool.pytest.ini_options]\naddopts = \"-p tests.plugin -p no:cacheprovider\"\nDJANGO_SETTINGS_MODULE = \"shop.settings\"\npythonpath = [\"src\"]\n"),
+            ("shop/tests/plugin.py", "READY = True\n"),
+            ("shop/src/shop/__init__.py", ""),
+            ("shop/src/shop/settings.py", "DEBUG = True\n"),
+            ("shop/tests/test_cart.py", "def test_adds():\n    assert True\n"),
+            ("jobs/setup.cfg", "[metadata]\nname = jobs\n\n[tool:pytest]\naddopts =\n    -pfixtures.hooks\n"),
+            ("jobs/fixtures/hooks/__init__.py", "READY = True\n"),
+            ("jobs/tests/test_run.py", "def test_runs():\n    assert True\n"));
+
+        (string Loaded, string Test)[] loaded =
+        [
+            ("shop/tests/plugin.py", "shop/tests/test_cart.py"), ("shop/src/shop/settings.py", "shop/tests/test_cart.py"), ("jobs/fixtures/hooks/__init__.py", "jobs/tests/test_run.py"),
+        ];
+
+        foreach (var (file, test) in loaded)
+        {
+            Assert.Equal([test], tree.Affected(file).Tests.Select(one => one.Path));
+        }
+    }
+
+    /// <summary>
+    /// A test a helper of another file makes runs in the file whose code calls the helper - through each function that calls
+    /// it in turn - so that file is what it is listed by, never the helper's; and a change of the group that calls the helper
+    /// reaches it, for it runs there. One a helper nothing linked calls makes is no test listed but a doubt: which file runs
+    /// it is not known.
+    /// </summary>
+    [Fact]
+    public void ATestAHelperOfAnotherFileMakes_RunsInTheFileThatCallsIt()
+    {
+        var tree = AffectedTree.Of(
+            ("package.json", "{ \"name\": \"shop\" }\n"),
+            ("test/shared.js", "export function behavesLikeACart(make) {\n  it('adds', () => { make().add(1); });\n}\nexport function viaAnother(make) {\n  behavesLikeACart(make);\n}\nexport function unused() {\n  it('never', () => {});\n}\n"),
+            ("test/cart.test.js", "import { behavesLikeACart } from './shared.js';\ndescribe('Cart', () => {\n  behavesLikeACart(() => ({ add() {} }));\n});\n"),
+            ("test/order.test.js", "import { viaAnother } from './shared.js';\ndescribe('Order', () => {\n  viaAnother(() => ({ add() {} }));\n});\n"));
+
+        var affected = tree.Affected("test/shared.js");
+        var made = Assert.Single(affected.Tests);
+
+        Assert.Equal("test/shared.js", made.Path);
+        Assert.Equal(["test/cart.test.js", "test/order.test.js"], made.Files);
+
+        var doubt = Assert.Single(affected.Doubts);
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "test/shared.js"), (doubt.Kind, doubt.Path));
+        Assert.EndsWith("never", doubt.Id, StringComparison.Ordinal);
+
+        // A change of the group that calls the helper - itself, or through a function - runs what the helper makes in it.
+        Assert.Contains(tree.Affected("test/cart.test.js").Tests, test => test.Path == "test/shared.js");
+        Assert.Contains(tree.Affected("test/order.test.js").Tests, test => test.Path == "test/shared.js");
+    }
+
+    /// <summary>
+    /// A test* name a pytest file binds to a value - <c>test_one = make(1)</c> - is a test that runs what the value is: a
+    /// change of make reaches it. One bound to a value that says nothing of what it runs may run any code of its project, so
+    /// a change of any file below the project's folder is in doubt for its tests.
+    /// </summary>
+    [Fact]
+    public void ATestBoundToAValue_IsReachedByWhatTheValueCalls()
+    {
+        var tree = AffectedTree.Of(
+            ("pyproject.toml", "[project]\nname = \"shop\"\n"),
+            ("tests/helpers.py", "def make(n):\n    def check():\n        assert n\n    return check\n"),
+            ("tests/test_bound.py", "from helpers import make\n\ntest_one = make(1)\ntest_other = CASES[0]\n"));
+
+        var affected = tree.Affected("tests/helpers.py", "python:tests.helpers.make");
+        var doubt = Assert.Single(affected.Doubts);
+
+        Assert.Contains(affected.Tests, test => test.Id.EndsWith(".test_one", StringComparison.Ordinal));
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "tests/test_bound.py"), (doubt.Kind, doubt.Path));
+        Assert.Contains(affected.DoubtTests, test => test.Id.EndsWith(".test_other", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A use of a macro of the project's own that writes a framework's test - another file's, given arguments and a body
+    /// where a declaration stands - is a test where it is used, reached by a change of the macro's file through what it
+    /// includes as by what its body calls, and the macro no test of its own: so the file that uses it is what the test is
+    /// listed by; a use of a macro whose text writes such a macro of another file is one as well. A use of a macro no file
+    /// of the tree defines is no test but a doubt of whether it is one.
+    /// </summary>
+    [Fact]
+    public void AUseOfAMacroThatWritesATest_IsATestWhereItIsUsed()
+    {
+        var tree = AffectedTree.Of(
+            ("tests/cart_test.h", "#pragma once\n#include <gtest/gtest.h>\n#define CART_TEST(name) TEST(Cart, name)\n"),
+            ("tests/cart.h", "void add();\n"),
+            ("tests/cart_test.cpp", "#include \"cart_test.h\"\n#include \"cart.h\"\nCART_TEST(Adds)\n{\n    add();\n}\nBENCH_CASE(Speed)\n{\n    add();\n}\n"),
+            ("tests/base_test.h", "#pragma once\n#include <gtest/gtest.h>\n#define BASE_TEST(name) TEST(Base, name)\n"),
+            ("tests/shop_test.h", "#pragma once\n#include \"base_test.h\"\n#define SHOP_TEST(name) BASE_TEST(name)\n"),
+            ("tests/shop_test.cpp", "#include \"shop_test.h\"\n#include \"cart.h\"\nSHOP_TEST(Pays)\n{\n    add();\n}\n"));
+
+        Assert.Equal("tests/cart_test.cpp", Assert.Single(tree.Affected("tests/cart_test.h").Tests).Path);
+
+        // A macro whose text writes another file's that writes a test writes one too, and that one is what its uses are made of.
+        Assert.Equal("tests/shop_test.cpp", Assert.Single(tree.Affected("tests/base_test.h").Tests).Path);
+        Assert.Equal("tests/shop_test.cpp", Assert.Single(tree.Affected("tests/shop_test.h").Tests).Path);
+
+        var called = tree.Affected("tests/cart.h");
+        var doubt = Assert.Single(called.Doubts);
+
+        Assert.Equal(["tests/cart_test.cpp", "tests/shop_test.cpp"], called.Tests.Select(test => test.Path).Order(StringComparer.Ordinal));
+        Assert.Equal((GraphAffectedDoubts.Unlinked, "tests/cart_test.cpp"), (doubt.Kind, doubt.Path));
+        Assert.Contains("BENCH_CASE", doubt.Id, StringComparison.Ordinal);
+    }
+
     // ---- Any size ----
 
     /// <summary>

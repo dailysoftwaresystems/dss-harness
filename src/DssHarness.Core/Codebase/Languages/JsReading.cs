@@ -49,14 +49,16 @@ internal sealed class JsReading
     /// <summary>
     /// The kinds of the marks the reading makes, each the sign of a limit of JavaScript's help and TypeScript's
     /// (<see cref="CodeGraphLimit.Signs"/>): a call through a function value, a member a name the code computes finds among
-    /// declarations, an import of a module the code computes, code a string holds, and a call on a value typed any.
+    /// declarations, an import of a module the code computes, code a string holds, a call on a value typed any, and a file a
+    /// runner's configuration has it load by a value the reader does not read.
     /// </summary>
     internal const string
         FunctionValue = "function-value",
         ComputedMember = "computed-member",
         ComputedImport = "computed-import",
         ComputedCode = "computed-code",
-        AnyValue = "any-value";
+        AnyValue = "any-value",
+        RunnerLoad = "runner-load";
 
     /// <summary>The words that begin a declaration of locals, none of which an expression holds where code is strict, as a module's is.</summary>
     private static readonly HashSet<string> DeclaringWords = new(StringComparer.Ordinal) { "const", "let", "var" };
@@ -386,6 +388,7 @@ internal sealed class JsReading
         _constructors = Constructors();
         Directives(0, _scan.Count);
         Names();
+        RunnerLoads();
 
         var top = _top = new ScanFrame(_scope, _scope, null, null);
         _bodies = [];
@@ -1058,6 +1061,174 @@ internal sealed class JsReading
 
     /// <summary>The specifier the string at <paramref name="at"/> is (<see cref="NamedBy"/>); <see langword="null"/> where it is none.</summary>
     private string? Specifier(int at) => NamedBy(_scan, at);
+
+    // ---- What a runner's configuration loads ----
+
+    /// <summary>
+    /// What a runner's configuration has the runner load before or around the tests, where the file is one
+    /// (<see cref="NpmTools.IsRunnerConfiguration"/>): the value of each key of that name (<see cref="NpmTools.Loads"/>),
+    /// whatever object holds it, its strings read as package.json's sections' are (<see cref="NpmTools.Loaded"/>) - from the
+    /// file's own directory, or from each <c>rootDir</c> a Jest configuration gives as a string - each imported for what
+    /// loading it does alone, as <c>import './x'</c> is: a string, a list of them, or a path joined from <c>__dirname</c> and
+    /// strings; <c>false</c>, <c>null</c> and <c>undefined</c> load nothing, and <c>require.resolve</c> of a string is imported
+    /// where it is called. Any other value - a variable, a call, a template with a hole - and a <c>rootDir</c> given one, where
+    /// the file loads anything, is marked: what it loads may be any file of the file's projects
+    /// (<see cref="ExtractDynamic.ProjectWide"/>).
+    /// </summary>
+    private void RunnerLoads()
+    {
+        var name = CodeGraphIds.FileName(_path);
+
+        if (!NpmTools.IsRunnerConfiguration(name))
+        {
+            return;
+        }
+
+        var jest = name.StartsWith("jest.config.", StringComparison.Ordinal);
+        var roots = new List<string>();
+        var loads = new List<(string Key, int Value, int End)>();
+        int? unreadRoot = null;
+
+        for (var at = 0; at < _scan.Count; at = _scan.Next(at))
+        {
+            // A key of an object: a name or a string before a colon, where a brace or a comma begins the property.
+            var key = _scan.IsName(at) ? _scan.Text(at) : NamedBy(_scan, at);
+            var previous = _scan.Previous(at);
+            var value = _scan.Next(_scan.Next(at));
+
+            if (key is null || !_scan.Is(_scan.Next(at), ":") || !(_scan.Is(previous, "{") || _scan.Is(previous, ",")) || value >= _scan.Count)
+            {
+                continue;
+            }
+
+            if (jest && key == "rootDir")
+            {
+                var end = ValueEnd(value);
+
+                if (NamedBy(_scan, value) is { } root && _scan.Next(value) >= end)
+                {
+                    roots.Add(root);
+                }
+                else
+                {
+                    unreadRoot ??= _scan[value].Line;
+                }
+            }
+            else if (NpmTools.Loads.Contains(key))
+            {
+                loads.Add((key, value, ValueEnd(value)));
+            }
+        }
+
+        IReadOnlyList<string> froms = roots.Count > 0 ? roots : ["."];
+
+        foreach (var (key, value, end) in loads)
+        {
+            var line = _scan[value].Line;
+
+            if (LoadedBy(value, end) is not { } texts)
+            {
+                _extract.Dynamic(line, $"what {key} loads, given a value the reader does not read", RunnerLoad, projectWide: true);
+                continue;
+            }
+
+            // A path joined from __dirname is the file's own directory's, whatever root the runner names the rest from.
+            foreach (var tried in texts.SelectMany(text => (text.Beside ? ["."] : froms).Select(root => NpmTools.Loaded(text.Text, root))))
+            {
+                var first = true;
+
+                foreach (var target in tried)
+                {
+                    _extract.Import(new ExtractImport(CodeImportForms.Relative, CodeGraphIds.Clean(target), line) { Show = [], Fallback = !first });
+                    first = false;
+                }
+            }
+        }
+
+        if (unreadRoot is { } rootLine && loads.Count > 0)
+        {
+            _extract.Dynamic(rootLine, "the rootDir the files it loads are named from, given a value the reader does not read", RunnerLoad, projectWide: true);
+        }
+    }
+
+    /// <summary>Where the value of a property that begins at <paramref name="value"/> ends: at the comma or the bracket after it, past every group it holds.</summary>
+    private int ValueEnd(int value)
+    {
+        var at = value;
+
+        while (at < _scan.Count && !_scan.Is(at, ",") && !_scan.Is(at, "}") && !_scan.Is(at, "]") && !_scan.Is(at, ")") && !_scan.Is(at, ";"))
+        {
+            at = _scan.Opens(at) ? _scan.Past(at) : _scan.Next(at);
+        }
+
+        return at;
+    }
+
+    /// <summary>
+    /// The strings the value from <paramref name="value"/> to <paramref name="end"/> of a runner's configuration names the
+    /// files it loads by (<see cref="RunnerLoads"/>), each with whether it is from the file's own directory rather than the
+    /// runner's root: a string; each one of a list's items and an object's values, however deep; a path joined from
+    /// <c>__dirname</c> and strings - <c>path.join(__dirname, 'setup.js')</c> - as <c>./</c> and those, from the file's
+    /// directory; none for <c>true</c>, <c>false</c>, <c>null</c>, <c>undefined</c>, a number and <c>require.resolve</c> of
+    /// a string, imported where it is called; <see langword="null"/> where the reader does not read it, or a part of it.
+    /// </summary>
+    private List<(string Text, bool Beside)>? LoadedBy(int value, int end)
+    {
+        if (value >= end)
+        {
+            return null;
+        }
+
+        if (_scan.Next(value) >= end)
+        {
+            return NamedBy(_scan, value) is { } text ? [(text, false)]
+                : _scan.Is(value, "false") || _scan.Is(value, "true") || _scan.Is(value, "null") || _scan.Is(value, "undefined") || _scan[value].Kind == ScanTokenKind.Number ? []
+                : null;
+        }
+
+        // A list's items, an object's values - a transformer's options, a module mapping's files - each read so.
+        if ((_scan.Is(value, "[") || _scan.Is(value, "{")) && _scan.Past(value) >= end)
+        {
+            var items = new List<(string Text, bool Beside)>();
+            var listed = _scan.Is(value, "[");
+
+            foreach (var (start, stop) in ScanCalls.Split(_scan, value + 1, _scan.CloseOf(value), _types))
+            {
+                // An object's property is a key, a colon and its value; any other - a spread, a computed key - is not read.
+                var colon = _scan.Next(start);
+
+                if ((listed ? LoadedBy(start, stop) : _scan.Is(colon, ":") ? LoadedBy(_scan.Next(colon), stop) : null) is not { } item)
+                {
+                    return null;
+                }
+
+                items.AddRange(item);
+            }
+
+            return items;
+        }
+
+        // require.resolve('./x'), or path.join(__dirname, 'x'): a name, a dot, the call's name and its parentheses alone.
+        var member = _scan.Next(_scan.Next(value));
+        var open = _scan.Next(member);
+
+        if (!_scan.IsName(value) || !_scan.Is(_scan.Next(value), ".") || !_scan.Is(open, "(") || _scan.Past(open) < end)
+        {
+            return null;
+        }
+
+        if (_scan.Is(value, "require") && _scan.Is(member, "resolve"))
+        {
+            return WholeSpecifier(_scan, open) is not null ? [] : null;
+        }
+
+        var pieces = ScanCalls.Split(_scan, open + 1, _scan.CloseOf(open), _types);
+        var names = pieces.Skip(1).Select(piece => _scan.Next(piece.Start) >= piece.End ? NamedBy(_scan, piece.Start) : null).ToList();
+
+        return (_scan.Is(member, "join") || _scan.Is(member, "resolve")) && pieces.Count > 1 && _scan.Is(pieces[0].Start, "__dirname") && _scan.Next(pieces[0].Start) >= pieces[0].End && names.TrueForAll(piece => piece is not null)
+            ? [($"./{string.Join('/', names)}", true)]
+            : null;
+    }
 
     // ---- Statements: what stands at a module's top and in a namespace ----
 

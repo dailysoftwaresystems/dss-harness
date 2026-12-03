@@ -661,7 +661,11 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         Assert.DoesNotContain(extract.Scopes, scope => !scope.Open);
     }
 
-    /// <summary>A macro standing in the place of a declaration - at a namespace's scope, or alone on its line in a class - is marked and declares nothing.</summary>
+    /// <summary>
+    /// A macro standing in the place of a declaration - at a namespace's scope, or alone on its line in a class - is marked and
+    /// declares nothing; one given arguments is a node of its own, the file's alone, a test where the link finds its macro's
+    /// text writes one (<see cref="ExtractNode.TestByMacro"/>).
+    /// </summary>
     [Fact]
     public void AMacroInThePlaceOfADeclaration_IsMarked_AndDeclaresNothing()
     {
@@ -677,11 +681,12 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
             """);
 
         Assert.Equal(
-            [(2, "the macro DECLARE_MODULE stands here in the place of a declaration, which is not seen"), (4, "the macro Q_OBJECT stands here in the place of a declaration, which is not seen")],
+            [(2, "the macro DECLARE_MODULE stands here in the place of a declaration, which is not expanded: a test where its text writes one"), (4, "the macro Q_OBJECT stands here in the place of a declaration, which is not seen")],
             extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why)));
         Assert.Equal(Enumerable.Repeat(CFamilyReading.UnexpandedMacro, 2), extract.Dynamic.Select(dynamic => dynamic.Kind));
         CodeGraphContract.Signed(new CppExtractor(), extract, "m.hpp");
-        Assert.Equal(["cpp:app", "cpp:app.Widget", "cpp:app.Widget.show()"], extract.Nodes.Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
+        Assert.Equal(["cpp:app", "cpp:app.Widget", "cpp:app.Widget.show()", "cpp:m.hpp:app.DECLARE_MODULE(io)"], extract.Nodes.Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
+        Assert.Equal(["cpp:m.hpp:app.DECLARE_MODULE(io)"], extract.Nodes.Where(node => node.TestByMacro).Select(node => node.Id.Whole()));
     }
 
     /// <summary>A literal inside a parameter's type's arguments is the type's: such a function is no variable its type makes.</summary>

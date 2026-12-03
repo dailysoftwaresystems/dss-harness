@@ -783,6 +783,18 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     public bool TestByType { get; init; }
 
     /// <summary>
+    /// Whether it is a test where the macro it is written by makes one, which its own file cannot tell - a use of a macro
+    /// another file defines, given arguments and a body where a declaration stands (<c>MY_TEST(Cart, adds) { ... }</c>), that
+    /// calls the macro: a test, listed as it says (<see cref="Listed"/>), where the linker finds the macro it calls is one whose
+    /// text writes a framework's test - a macro its own file marks a test (<see cref="Test"/>), or one whose text calls such a
+    /// macro, any number of macros up - and else the code it is, its
+    /// listing passed over (<see cref="CodeGraphLinker.TestsByMacro"/>). The linker gives each such test its <c>tests</c>
+    /// edges as it gives a marked one.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TestByMacro { get; init; }
+
+    /// <summary>
     /// Whether it is a type tests are built on: a type every type built on it, any number of levels down, is a test type by -
     /// a Python <c>TestCase</c> subclass, which unittest runs by its type wherever it is declared - where that type says it
     /// may be one (<see cref="TestByType"/>). The types the linker walks from to the tests by their type. Only a type says it.
@@ -1001,7 +1013,8 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             : MembersByReceiver && Kind != CodeNodeKinds.Type && (Kind != CodeNodeKinds.Member || Extends is null) ? $"its members are reached by a receiver alone, and a node of kind '{Kind}' is no type, nor a member that extends one"
             : Selectors is { } selectors && (selectors.Count == 0 || !selectors.All(IsSelector)) ? "a selector it declares names no element with a dash and no pipe after a bar, or it declares none"
             : Templates is { } templates && (templates.Count == 0 || templates.Any(string.IsNullOrWhiteSpace)) ? "a template it names is empty, or it names none"
-            : Listed is { } test && (Kind != CodeNodeKinds.Member || (test.ByType ? Parent is null : !Test && !TestByType)) ? "it says what a runner lists it by, and it is no member that is a test, nor one a test type runs"
+            : TestByMacro && (Kind != CodeNodeKinds.Member || Listed is null) ? "it is a test by the macro it is written by, and it is no member a runner lists"
+            : Listed is { } test && (Kind != CodeNodeKinds.Member || (test.ByType ? Parent is null : !Test && !TestByType && !TestByMacro)) ? "it says what a runner lists it by, and it is no member that is a test, nor one a test type or its macro makes one"
             : Listed?.Problem() is { } listed ? listed
             : RunsNone && Kind != CodeNodeKinds.Type ? $"a runner runs no test of it but of the types built on it, and a node of kind '{Kind}' is no type"
             : Unmade && Kind != CodeNodeKinds.Type ? $"no value is made of it itself, and a node of kind '{Kind}' is no type"
@@ -1519,6 +1532,15 @@ public sealed record ExtractDynamic(int Line, string Why, string Kind)
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Unread { get; init; }
+
+    /// <summary>
+    /// Whether what the code there loads or runs, by a value its implementation does not read, may be any file of the projects
+    /// its file is built with - a runner's set-up file a variable names, a test bound to a value no name says: a change of any
+    /// file below the folder of one of those projects - the tree's root, where the file is built with none - may be of it, and
+    /// is in doubt for their tests.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ProjectWide { get; init; }
 }
 
 /// <summary>

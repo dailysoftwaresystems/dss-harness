@@ -122,6 +122,10 @@ public sealed class CodebaseGraphQueries
 
         _extracts = extracts;
         _keptOut = [.. keptOut];
+
+        // The files whose code loads or runs what may be any file of their projects, listed as each extract is met here, so
+        // what a change may be of there is looked for among them alone, however many files the view holds.
+        _wideFiles = [.. extracts.Where(file => !keptOut.Contains(file.Key) && file.Value?.Dynamic.Any(mark => mark.ProjectWide) == true).Select(file => file.Key).Order(StringComparer.Ordinal)];
         _references = new(() => extracts
             .SelectMany(file => (file.Value?.References ?? []).Where(reference => !reference.Probe).Select(reference => (reference.Name, Place: (file.Key, reference.From.Whole(), reference.Line))))
             .ToLookup(reference => reference.Name, reference => reference.Place, StringComparer.Ordinal));
@@ -130,7 +134,11 @@ public sealed class CodebaseGraphQueries
         // file declares (CodeGraphLinker.TestsByType), never one its file only marks as one that may be, which no runner may
         // collect - is test code whole: its classes, fixtures and helpers beside the tests.
         _testsByType = CodeGraphLinker.TestsByType(extracts.Values.SelectMany(extract => extract?.Nodes ?? []), symbols.Edges).ToHashSet(StringComparer.Ordinal);
-        _testFiles = extracts.Where(file => file.Value?.Nodes.Any(node => node.Test || (node.TestByType && _testsByType.Contains(node.Id.Whole()))) == true).Select(file => file.Key).ToHashSet(StringComparer.Ordinal);
+
+        // A use of a macro is a test where the link found the macro it calls writes one, and the code it is elsewhere; a macro
+        // whose uses are tests is no test itself, but what they are made of (CodeGraphLinker.TestsByMacro).
+        var (byMacro, macros) = CodeGraphLinker.TestsByMacro(extracts.Values.SelectMany(extract => extract?.Nodes ?? []), symbols.Edges);
+        _testFiles = extracts.Where(file => file.Value?.Nodes.Any(node => node.Test || (node.TestByType && _testsByType.Contains(node.Id.Whole())) || (node.TestByMacro && byMacro.Contains(node.Id.Whole()))) == true).Select(file => file.Key).ToHashSet(StringComparer.Ordinal);
 
         // Each file's nodes by their ids, made once a file rather than looked for once a node.
         var declared = extracts.ToDictionary(file => file.Key, file => (file.Value?.Nodes ?? []).ToLookup(node => node.Id), StringComparer.Ordinal);
@@ -143,7 +151,7 @@ public sealed class CodebaseGraphQueries
 
         foreach (var symbol in symbols.Nodes.Where(node => node.Set is null))
         {
-            List<NodeAt> at = [.. symbol.Paths.SelectMany(path => declared[path][symbol.Id].Select(node => new NodeAt(path, node)))];
+            List<NodeAt> at = [.. symbol.Paths.SelectMany(path => declared[path][symbol.Id].Select(node => new NodeAt(path, Linked(node))))];
 
             // A declaration whose extract the graph no longer holds has no lines to name: it is left out, and its file said.
             if (at.Count == 0 && !string.Equals(symbol.Kind, CodeNodeKinds.File, StringComparison.Ordinal))
@@ -197,6 +205,13 @@ public sealed class CodebaseGraphQueries
 
         Unheld = [.. unheld];
         _unheld = unheld;
+
+        // A node as the link says it is: a use of a macro a test where its macro writes one, and else listed by nothing; such a
+        // macro what its uses are made of, listed by nothing itself.
+        ExtractNode Linked(ExtractNode node)
+            => node.TestByMacro ? (byMacro.Contains(node.Id.Whole()) ? node with { Test = true } : node with { Listed = null })
+                : node is { Test: true, SubKind: "macro" } && macros.Contains(node.Id.Whole()) ? node with { Listed = null }
+                : node;
         _symbols = kept.ToDictionary(node => node.Id, StringComparer.Ordinal);
         _handles = kept.ToDictionary(node => node.Handle, node => node.Id, StringComparer.Ordinal);
         _nodes = nodes;
@@ -351,6 +366,7 @@ public sealed class CodebaseGraphQueries
 
     /// <summary>The files the view keeps out of its links (<see cref="IsKeptOut"/>), by path in order: listed as the view is indexed, each as its node is met.</summary>
     private readonly IReadOnlyList<string> _keptOut;
+    private readonly IReadOnlyList<string> _wideFiles;
 
     /// <summary>
     /// The file at <paramref name="full"/> by the path the view names its files by - relative to the tree the view is of,
@@ -912,6 +928,13 @@ public sealed class CodebaseGraphQueries
     /// alone, however many files the view holds.
     /// </summary>
     internal IReadOnlyList<string> KeptOutFiles => _keptOut;
+
+    /// <summary>
+    /// The files of the links whose code loads or runs, by a value their implementation does not read, what may be any file of
+    /// their projects (<see cref="ExtractDynamic.ProjectWide"/>), by path in order: listed as the view is indexed, no pass over
+    /// the view's files made for them.
+    /// </summary>
+    internal IReadOnlyList<string> WideFiles => _wideFiles;
 
     /// <summary>Whether a file of <paramref name="entry"/> is kept out of the view's links: generated code.</summary>
     private static bool KeptOut(CodeGraphFileEntry entry) => string.Equals(entry.State, CodeFileStates.Generated, StringComparison.Ordinal);

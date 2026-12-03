@@ -252,7 +252,8 @@ internal sealed class PythonReading
         Unclosed = "unclosed",
         RefusedEscape = "refused-escape",
         UnreadHead = "unread-head",
-        FoundDeclarations = "found-declarations";
+        FoundDeclarations = "found-declarations",
+        BoundTest = "bound-test";
 
     /// <summary>
     /// The keywords a compound statement begins with: its header to a colon, then its suite. <c>async for</c> and <c>async
@@ -460,6 +461,13 @@ internal sealed class PythonReading
     private readonly List<Body> _bodies = [];
 
     /// <summary>
+    /// The test* names the file binds to a value at a pytest file's top or in a class (<see cref="Assign"/>), each with the
+    /// class it is in - none at the top - whether its value says what it runs, and its line: listed once every class's bases
+    /// are read (<see cref="BoundTests"/>).
+    /// </summary>
+    private readonly List<(QualifiedName Key, QualifiedName? Class, bool Read, int Line)> _boundTests = [];
+
+    /// <summary>
     /// The names the functions around the code under way bind - their locals and parameters, a closure's - by how many of them bind
     /// each: the code's own, nearer than any declaration or import of its name, as a body's locals are (<see cref="Bodies"/>).
     /// </summary>
@@ -588,6 +596,7 @@ internal sealed class PythonReading
             // Each body is read once every declaration of the file is made, as Python runs a body once the module is: a name it
             // reads that the file declares or imports below it is the file's, not a builtin's or a value's.
             Bodies();
+            BoundTests();
 
             // What the top does outside its declarations is the module's own code; a name the module assigns is what it declares,
             // so a read of it there is a use of it, as anywhere else.
@@ -1417,11 +1426,16 @@ internal sealed class PythonReading
         var owner = frame.Parent is { } holder && _methods.TryGetValue(holder, out var method) ? method : null;
         var keys = new List<QualifiedName>();
 
+        // The names of the target lists before the last - a of a = b = value - each given the whole value, whose code the last
+        // list's names hold.
+        var chained = new List<QualifiedName>();
+
         // Each name's signature is its target list's, from where the list begins - (a, b) = of each of a and b.
         var from = at;
 
         foreach (var group in groups)
         {
+            chained.AddRange(keys);
             keys.Clear();
             var signatureEnd = group.Value < 0 ? end : group.Value;
 
@@ -1478,6 +1492,23 @@ internal sealed class PythonReading
 
         bool Assigns(string name) => groups.Any(group => group.Names.Any(target => !target.Attribute && Text(target.At) == name));
 
+        // A test* name pytest collects, bound to a value rather than declared - at a pytest file's top, or in a class: a test
+        // that runs what the value is, the value's code its own. Only the name that holds the value's code - the last, or each
+        // its own element - is told what it runs: a name of an earlier target list (test_a = test_b = make()), and one given
+        // a part of a value not taken apart (test_a, test_b = make()), run what the reader does not tell.
+        for (var index = 0; index < chained.Count + given.Count; index++)
+        {
+            var mine = index - chained.Count;
+            var key = mine < 0 ? chained[index] : given[mine];
+
+            if (_extract.Node(key).Name.StartsWith("test", StringComparison.Ordinal) && (frame.Depth == 1 ? _pytestFile : frame.Owner is not null))
+            {
+                var (start, stop) = apart && mine >= 0 ? pieces[mine] : (value, end);
+                var holds = apart ? mine >= 0 : mine == given.Count - 1;
+                _boundTests.Add((key, frame.Depth == 1 ? null : frame.Parent, holds && Says(start, stop), _scan[start].Line));
+            }
+        }
+
         // pytestmark, at the module's top or in a class: the marks pytest applies to every test under it - one, or each of a list's or
         // a tuple's - the last assignment's, as Python keeps it (<see cref="Parametrized"/>).
         if (Assigns("pytestmark"))
@@ -1514,6 +1545,67 @@ internal sealed class PythonReading
                 runs.Push(new CodeRun(_text, start, stop, apart ? given[index] : given[^1], Bind(start, stop)) { Own = run.Own });
             }
         });
+    }
+
+    /// <summary>
+    /// Whether the value from <paramref name="start"/> to <paramref name="stop"/> says what a test bound to it runs: a lambda,
+    /// whose code it is; a name or a chain of names - a function, another test - and each call on it after, what the call it
+    /// names gives: <c>make()</c>, <c>mod.make(1)(2)</c>, <c>pytest.mark.slow(f)</c>. Any other - an element, a conditional,
+    /// an operator's result - says nothing of it.
+    /// </summary>
+    private bool Says(int start, int stop)
+    {
+        if (Is(start, "lambda"))
+        {
+            return true;
+        }
+
+        if (!_scan.IsName(start))
+        {
+            return false;
+        }
+
+        var at = _scan.Next(start);
+
+        while (at < stop && _scan.Is(at, ".") && _scan.IsName(_scan.Next(at)))
+        {
+            at = _scan.Next(_scan.Next(at));
+        }
+
+        while (at < stop && _scan.Is(at, "("))
+        {
+            at = _scan.Past(at);
+        }
+
+        return at >= stop;
+    }
+
+    /// <summary>
+    /// Lists each test* name the file binds to a value (<see cref="_boundTests"/>) as a test* function or method is listed: at
+    /// a pytest file's top a test of pytest's; in a class a test where the class is a test class, a test by its type where it
+    /// may be one, and listed for the test classes built on it whatever it is - in groups its caller makes where a function
+    /// makes the class. One whose value says nothing of what it runs is marked: the test may run any code of the file's
+    /// projects (<see cref="ExtractDynamic.ProjectWide"/>).
+    /// </summary>
+    private void BoundTests()
+    {
+        foreach (var (key, holder, read, line) in _boundTests)
+        {
+            var name = _extract.Node(key).Name;
+            var test = holder is null || _testTypes.Contains(holder);
+            var byType = !test && _maybeTestTypes.Contains(holder!);
+            IReadOnlyList<string> frameworks = holder is not null && !_pytestTypes.Contains(holder) ? [CodeTestFrameworks.Pytest, CodeTestFrameworks.Unittest] : [CodeTestFrameworks.Pytest];
+            var listed = holder is not null && MadeInFunction(holder)
+                ? TitledGroup.Test(frameworks, TitledGroup.InCaller(null), name, false, []) with { ByType = true }
+                : new ExtractTest(frameworks) { Name = name, ByType = holder is not null };
+
+            _extract.Change(key, node => node with { Test = test, TestByType = byType, Listed = listed });
+
+            if (!read && (test || byType))
+            {
+                _extract.Dynamic(line, $"the test {name}, bound to a value the reader does not read", BoundTest, projectWide: true);
+            }
+        }
     }
 
     /// <summary>The elements of the value from <paramref name="value"/> to <paramref name="end"/>, split at its top's commas - a tuple's, a parenthesized or bracketed one's inside its brackets.</summary>

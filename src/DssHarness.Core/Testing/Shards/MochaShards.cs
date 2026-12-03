@@ -201,7 +201,10 @@ public sealed class MochaShards : ITestShardStrategy
     {
         ArgumentNullException.ThrowIfNull(test);
 
-        return Holding(listing, test.Path, test.Groups, test.Name);
+        // The files that run it: a test a function makes for its caller runs in the caller's, never in the function's.
+        IReadOnlyList<string> files = test.Files.Count > 0 ? test.Files : [test.Path];
+
+        return files.SelectMany(file => Holding(listing, file, test.Groups, test.Name)).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
     }
 
     /// <summary>

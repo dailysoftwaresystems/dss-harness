@@ -184,6 +184,51 @@ public static class CodeGraphLinker
         return found;
     }
 
+    /// <summary>
+    /// The declarations of <paramref name="nodes"/> that are tests by the macro they are written by
+    /// (<see cref="ExtractNode.TestByMacro"/>), by id, as <paramref name="edges"/> - a link's - say: each so marked that calls a
+    /// macro its own file marks a test - one whose text writes a framework's test - or a macro whose text calls one of those,
+    /// any number of macros up, wherever another file defines it, and the link found it through what the file includes; with
+    /// those macros, and each of them their text calls in turn, whose tests are their uses. The one owner of which
+    /// those are: the link's <c>tests</c> edges are made from them, and a view lists each as a test, each other so marked as
+    /// the code it is, and each of those macros as none (<see cref="CodebaseGraphQueries"/>).
+    /// </summary>
+    /// <param name="nodes">Every declaration the link holds, each as its extract says it.</param>
+    /// <param name="edges">The link's edges: its <c>calls</c> among them.</param>
+    internal static (HashSet<string> Tests, HashSet<string> Macros) TestsByMacro(IEnumerable<ExtractNode> nodes, IEnumerable<CodeEdge> edges)
+    {
+        var all = nodes.ToList();
+        var marked = all.Where(node => node.TestByMacro).Select(node => node.Id.Whole()).ToHashSet(StringComparer.Ordinal);
+        var tests = new HashSet<string>(StringComparer.Ordinal);
+        var used = new HashSet<string>(StringComparer.Ordinal);
+
+        if (marked.Count == 0)
+        {
+            return (tests, used);
+        }
+
+        // A macro whose text writes a framework's test, and each whose text calls one of those, any number of macros up -
+        // through what each file includes, wherever each is defined.
+        var defined = all.Where(node => node.SubKind == "macro").Select(node => node.Id.Whole()).ToHashSet(StringComparer.Ordinal);
+        var calls = edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls).ToList();
+        var between = calls.Where(edge => defined.Contains(edge.From) && defined.Contains(edge.To)).ToList();
+        var callers = between.ToLookup(edge => edge.To, edge => edge.From, StringComparer.Ordinal);
+        var macros = Walk.Visit(all.Where(node => node is { Test: true, SubKind: "macro" }).Select(node => node.Id.Whole()), id => id, id => callers[id], comparer: StringComparer.Ordinal)
+            .ToHashSet(StringComparer.Ordinal);
+
+        foreach (var edge in calls.Where(edge => marked.Contains(edge.From) && macros.Contains(edge.To)))
+        {
+            tests.Add(edge.From);
+            used.Add(edge.To);
+        }
+
+        // A macro a used one's text calls, of those, is what its uses are made of too.
+        var called = between.ToLookup(edge => edge.From, edge => edge.To, StringComparer.Ordinal);
+        used.UnionWith(Walk.Visit([.. used], id => id, id => called[id].Where(macros.Contains), comparer: StringComparer.Ordinal));
+
+        return (tests, used);
+    }
+
     /// <summary>One declaration of one file, placed.</summary>
     /// <param name="Node">What its extract says of it.</param>
     /// <param name="File">The file that declares it.</param>
@@ -4228,12 +4273,14 @@ public static class CodeGraphLinker
 
         /// <summary>
         /// Each <c>tests</c> edge: from a test to each member it calls directly, as sure as the call - a test its own file
-        /// marks, and one that is a test by its type (<see cref="CodeGraphLinker.TestsByType"/>).
+        /// marks, one that is a test by its type (<see cref="CodeGraphLinker.TestsByType"/>), and one by its macro
+        /// (<see cref="CodeGraphLinker.TestsByMacro"/>).
         /// </summary>
         private void Tests()
         {
             var tests = _declarations.Where(declaration => declaration.Node.Test).Select(declaration => declaration.Id.Whole()).ToHashSet(StringComparer.Ordinal);
             tests.UnionWith(TestsByType(_declarations.Select(declaration => declaration.Node), _edges));
+            tests.UnionWith(TestsByMacro(_declarations.Select(declaration => declaration.Node), _edges).Tests);
 
             foreach (var call in _edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls && tests.Contains(edge.From)).ToList())
             {

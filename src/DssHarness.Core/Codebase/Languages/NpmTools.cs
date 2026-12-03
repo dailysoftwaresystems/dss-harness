@@ -20,6 +20,63 @@ internal static class NpmTools
     /// <summary>The sections of <c>package.json</c> that hold a tool's configuration.</summary>
     public static IReadOnlyList<string> Sections { get; } = ["babel", "jest", "mocha"];
 
+    /// <summary>The directory Jest's own configuration names its files from, as it writes it.</summary>
+    public const string RootDirectory = "<rootDir>/";
+
+    /// <summary>
+    /// The runners' configurations, by the name each is written under before its extension, that the runner reads for the
+    /// files it loads before or around the tests (<see cref="Loads"/>): Jest's, Vitest's - its own, its workspace's, and
+    /// Vite's, which holds its test section - Playwright's, Mocha's and Cypress's.
+    /// </summary>
+    public static IReadOnlySet<string> Runners { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "jest.config", "vitest.config", "vitest.workspace", "vite.config", "playwright.config", ".mocharc", "cypress.config", "cypress",
+    };
+
+    /// <summary>
+    /// The keys of a runner's configuration that name the files it loads before or around the tests, whatever object holds
+    /// them: Jest's and Vitest's set-up files, a global set-up or tear-down, what Mocha requires or loads first
+    /// (<c>file</c>), Cypress's support file, and the code Jest and Vitest run the tests in or with - a test environment,
+    /// its transformers and module mappings, a resolver, a runner, a sequencer, a snapshot resolver.
+    /// </summary>
+    public static IReadOnlySet<string> Loads { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "setupFiles", "setupFilesAfterEnv", "globalSetup", "globalTeardown", "require", "file", "supportFile",
+        "testEnvironment", "environment", "transform", "moduleNameMapper", "resolver", "runner", "testRunner", "testSequencer", "snapshotResolver",
+    };
+
+    /// <summary>Whether the file named <paramref name="name"/> is a runner's configuration (<see cref="Runners"/>), whatever extension it has.</summary>
+    /// <param name="name">A file's name, with no directory.</param>
+    public static bool IsRunnerConfiguration(string name)
+        => name.LastIndexOf('.') is var dot and > 0 && Runners.Contains(name[..dot]);
+
+    /// <summary>
+    /// The paths a tool tries <paramref name="text"/> as, a string of its configuration that may name a file it loads, the one
+    /// rule of every configuration that says so: from <paramref name="from"/> - or from Jest's own root, where
+    /// <see cref="RootDirectory"/> begins it - as Node looks for a module where it is written as one (<c>./</c>,
+    /// <c>../</c>, <c>&lt;rootDir&gt;/</c>), and as a file where only its extension says it is one; none where it names a
+    /// package's module - <c>jsdom</c>, <c>ts-jest/presets/default</c> - or is no path at all.
+    /// </summary>
+    /// <param name="text">The string, as the configuration holds it.</param>
+    /// <param name="from">The directory its paths are from, from the configuration's own.</param>
+    public static IReadOnlyList<string> Loaded(string text, string from)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        var rooted = text.StartsWith(RootDirectory, StringComparison.Ordinal);
+        var path = rooted ? text[RootDirectory.Length..] : text;
+
+        if (!PackageManifest.IsPath(path) || ProjectFiles.Join(from, path) is not { } file)
+        {
+            return [];
+        }
+
+        // Any other name is a package's: jsdom, ts-jest/presets/default.
+        return rooted || path.StartsWith("./", StringComparison.Ordinal) || path.StartsWith("../", StringComparison.Ordinal) ? [.. PackageManifest.Module(file)]
+            : CodeGraphIds.FileName(path).Contains('.', StringComparison.Ordinal) ? [file]
+            : [];
+    }
+
     /// <summary>The extensions a file a tool loads is tried with where it is named without one.</summary>
     public static IReadOnlyList<string> Extensions { get; } = [.. Code.Select(extension => $".{extension}"), ".jsx", ".tsx", ".json"];
 
@@ -79,6 +136,78 @@ internal static class NpmTools
             "ng", "nx", "next", "nuxt", "astro", "vue-cli-service", "metro", "react-native",
         },
         new HashSet<string>(StringComparer.Ordinal) { "tsc", "vue-tsc" });
+
+    /// <summary>
+    /// Imports what a runner's configuration written as data - JSON or YAML: jest.config.json, .mocharc.json, .mocharc.yml,
+    /// cypress.json - has the runner load before or around the tests: each string a member of that name
+    /// (<see cref="Loads"/>), however deep, holds - alone, or however deep in its lists and objects - read as package.json's
+    /// sections' are (<see cref="Loaded"/>) - from the file's directory, or the <c>rootDir</c> its top gives - each the first
+    /// of the paths it is tried as that the tree holds; a value that is a YAML alias is read as the value its anchor names,
+    /// wherever that is. Read on stacks of its own, each value once, and what each such member holds once the file is gone
+    /// through.
+    /// </summary>
+    /// <param name="root">The file's value, as its reader walks it.</param>
+    /// <param name="links">What the file says of other files.</param>
+    internal static void LoadsOf(IDataValue root, FileLinks links)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+        ArgumentNullException.ThrowIfNull(links);
+
+        var from = root.Members.Where(member => member.Place.Name == "rootDir").Select(member => member.Value.Text).LastOrDefault(text => !string.IsNullOrWhiteSpace(text)) ?? ".";
+        var anchored = new Dictionary<object, IDataValue>(ReferenceEqualityComparer.Instance);
+        var loads = new List<(IDataValue Value, int Line)>();
+        var pending = new Stack<IDataValue>([root]);
+
+        while (pending.TryPop(out var value))
+        {
+            if (value.Identity is { } identity)
+            {
+                anchored.TryAdd(identity, value);
+            }
+
+            foreach (var (place, line, member) in value.Members)
+            {
+                if (place.Name is { } name && Loads.Contains(name))
+                {
+                    loads.Add((member, line));
+                }
+
+                pending.Push(member);
+            }
+        }
+
+        // Each string such a member holds, however deep - a list's items, an object's values: a transformer's options, a
+        // module mapping's files - in the order the file writes them, each value an anchor names read once a member.
+        foreach (var (value, line) in loads)
+        {
+            var seen = new HashSet<IDataValue>(ReferenceEqualityComparer.Instance);
+            var held = new Stack<(IDataValue Value, int Line)>([(Anchored(value), line)]);
+
+            while (held.TryPop(out var one))
+            {
+                if (!seen.Add(one.Value))
+                {
+                    continue;
+                }
+
+                if (one.Value.Holds)
+                {
+                    foreach (var item in one.Value.Members.Reverse())
+                    {
+                        held.Push((Anchored(item.Value), item.Line));
+                    }
+                }
+                else if (one.Value.Text is { } text && Loaded(text, from) is { Count: > 0 } tried)
+                {
+                    links.File(one.Line, tried);
+                }
+            }
+        }
+
+        // The value an alias names, which the walk met where its anchor is; any other, itself.
+        IDataValue Anchored(IDataValue value)
+            => value.Alias is { Target: { } target } && anchored.TryGetValue(target, out var named) ? named : value;
+    }
 
     /// <summary><paramref name="name"/> with each of <paramref name="extensions"/>.</summary>
     private static IEnumerable<string> Each(string name, params string[] extensions) => extensions.Select(extension => $"{name}.{extension}");

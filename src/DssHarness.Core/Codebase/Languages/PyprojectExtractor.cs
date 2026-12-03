@@ -37,6 +37,12 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     /// <summary>The key of pytest's <c>pythonpath</c> in a pyproject.toml: an array's each string a root, and one string each word it writes (<see cref="TomlRoot"/>).</summary>
     private static readonly string[] PytestPaths = ["tool", "pytest", "ini_options", "pythonpath"];
 
+    /// <summary>The key of pytest's <c>addopts</c> in a pyproject.toml: the options it runs with, a plugin <c>-p</c> names among them (<see cref="PytestLoads"/>).</summary>
+    private static readonly string[] PytestOptions = ["tool", "pytest", "ini_options", "addopts"];
+
+    /// <summary>The key of pytest-django's settings module in a pyproject.toml, which pytest loads before any test (<see cref="PytestLoads"/>).</summary>
+    private static readonly string[] PytestSettings = ["tool", "pytest", "ini_options", "DJANGO_SETTINGS_MODULE"];
+
     /// <summary>The keys of a pyproject.toml whose strings are packages, each in the directory that is a root: Hatch's wheel's.</summary>
     private static readonly string[][] TomlPackages = [["tool", "hatch", "build", "targets", "wheel", "packages"]];
 
@@ -50,7 +56,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     public string Language => "pyproject";
 
     /// <inheritdoc/>
-    public int Version => 2;
+    public int Version => 3;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = new([new("pyproject.toml"), new("setup.cfg")], []);
@@ -60,12 +66,12 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "Python projects (pyproject.toml and setup.cfg): a project node for each, named by its name, and the roots of the layout it names - setuptools' package-dir root and packages.find's where, a setup.cfg's first entry of it, Poetry's packages' from, the directory of each of Hatch's wheel packages, PDM's package-dir and pytest's pythonpath, a string of it split into its words as pytest splits it - each a directory beside the file under which Python's bare imports are looked for. What a project is built and tested with it imports: beside it setup.py, MANIFEST.in, requirements.txt, pylock.toml, noxfile.py, toxfile.py, the lock files and settings of Poetry, PDM, Hatch, Pixi and conda, and hatch_build.py and pdm_build.py; in its directory and each above it pytest's and tox's configuration, the lock files and settings of uv and pipenv, and .python-version; and what it names itself: the files setuptools takes its dynamic version and dependencies from (a setup.cfg's file:), and the build scripts of Poetry, Hatch and PDM. What it says it is packed with besides its packages it takes in: setuptools' package-data, below any directory of the package's name, and data-files, Poetry's include, Hatch's include, artifacts, only-include and force-include - the last where it puts each file - Flit's external-data and its sdist's include, and PDM's includes, source-includes and wheel-data",
+        "Python projects (pyproject.toml and setup.cfg): a project node for each, named by its name, and the roots of the layout it names - setuptools' package-dir root and packages.find's where, a setup.cfg's first entry of it, Poetry's packages' from, the directory of each of Hatch's wheel packages, PDM's package-dir and pytest's pythonpath, a string of it split into its words as pytest splits it - each a directory beside the file under which Python's bare imports are looked for. What a project is built and tested with it imports: beside it setup.py, MANIFEST.in, requirements.txt, pylock.toml, noxfile.py, toxfile.py, the lock files and settings of Poetry, PDM, Hatch, Pixi and conda, and hatch_build.py and pdm_build.py; in its directory and each above it pytest's and tox's configuration, the lock files and settings of uv and pipenv, and .python-version; and what it names itself: the files setuptools takes its dynamic version and dependencies from (a setup.cfg's file:), the build scripts of Poetry, Hatch and PDM, and the modules pytest loads before any test - a plugin its addopts names with -p, but one -p no: turns off, and pytest-django's settings module (DJANGO_SETTINGS_MODULE, --ds) - each found as Python finds a module, its file or its package's __init__.py, from the file's directory and then under each root of the layout. What it says it is packed with besides its packages it takes in: setuptools' package-data, below any directory of the package's name, and data-files, Poetry's include, Hatch's include, artifacts, only-include and force-include - the last where it puts each file - Flit's external-data and its sdist's include, and PDM's includes, source-includes and wheel-data",
         [
             ("other-keys", "dependencies, optional dependencies, the build backend, scripts and entry points, and every tool's configuration but the roots, the build's files and what the project is packed with: not read - no key of the file is a node and no value a literal, so the sites operation searches the file by its text"),
             ("computed-roots", "a root a value computes - a setup.cfg's interpolation, a setup.py's code - and a directory package-dir maps one package to, which is no root and not where its package-data is looked for"),
             ("packed-files", "what include-package-data and MANIFEST.in, or a setup.py's code, pack, and what any tool's exclude leaves out"),
-            ("other-configurations", "a requirements file of another name than requirements.txt, unless the project's dynamic dependencies name it, and those one takes in with -r; a build backend of the project's own (backend-path); what pytest's options name, such as a plugin, another configuration or a Django settings module; a configuration under any other name no tool looks for; and what only checks, formats or measures code, such as Ruff's, mypy's and coverage.py's configurations"),
+            ("other-configurations", "a requirements file of another name than requirements.txt, unless the project's dynamic dependencies name it, and those one takes in with -r; a build backend of the project's own (backend-path); what pytest's options name but those modules, such as another configuration, and the options of pytest.ini and tox.ini, whose plugins are not looked for; a configuration under any other name no tool looks for; and what only checks, formats or measures code, such as Ruff's, mypy's and coverage.py's configurations"),
             new CodeGraphLimit("unclosed-values", "a value whose bracket or string never closes: the rest of the file is read as that value - a one-line string's, the rest of its line - and the line it begins on is marked dynamic") { Signs = [Unclosed] },
         ]);
 
@@ -80,6 +86,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
         var entries = cfg ? Ini(lines) : Toml(lines, dynamic);
         var roots = new List<string>();
         var files = new ProjectFiles(input.Path, lines.Count);
+        var options = new List<(string Word, int Line)>();
         (string Value, int Line)? name = null;
 
         foreach (var entry in entries)
@@ -96,6 +103,8 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
                 roots.Add(ExtractText.Whole(root));
             }
 
+            options.AddRange(PytestWords(entry, cfg).Select(word => (word, entry.Line)));
+
             if (entry.Option is { } option)
             {
                 PyprojectFiles.OfIni(entry.Path[0], option, entry.Value, entry.Line, files);
@@ -106,6 +115,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             }
         }
 
+        PytestLoads(options, roots, files);
         files.Find(PyprojectFiles.Beside, PyprojectFiles.Above);
 
         var id = $"{Language}:{input.Path}";
@@ -155,6 +165,59 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
         {
             yield return package[..slash];
         }
+    }
+
+    /// <summary>
+    /// The words of pytest's options <paramref name="entry"/> sets, as pytest reads them: of its <c>addopts</c> - in a
+    /// pyproject.toml an element of its array as written and one string each word it writes, in a setup.cfg's
+    /// <c>[tool:pytest]</c> each word it writes (<see cref="ShellWords"/>) - and of pytest-django's
+    /// <c>DJANGO_SETTINGS_MODULE</c>, the <c>--ds</c> option that names the same module; none of any other entry, nor of one
+    /// whose quote never closes.
+    /// </summary>
+    private static IEnumerable<string> PytestWords(Entry entry, bool cfg)
+    {
+        if (cfg ? entry.Path is ["tool:pytest", "addopts"] : Is(entry.Path, PytestOptions))
+        {
+            return (entry.Element ? [entry.Value] : ShellWords(entry.Value)) ?? [];
+        }
+
+        return (cfg ? entry.Path is ["tool:pytest", "django_settings_module"] : Is(entry.Path, PytestSettings)) ? [$"--ds={entry.Value.Trim()}"] : [];
+    }
+
+    /// <summary>
+    /// Imports each module pytest's options (<paramref name="words"/>, each with its line) have it load before any test: a
+    /// plugin <c>-p</c> names (<c>-p tests.plugin</c>, <c>-ptests.plugin</c>) but one it turns off (<c>no:</c>), and the
+    /// settings module pytest-django's <c>--ds</c> names - each a dotted name of Python's, imported as Python finds a module,
+    /// its file or its package's <c>__init__.py</c>, from the file's directory and then under each root of the layout
+    /// (<paramref name="roots"/>), the first of them the tree holds. A name that is no dotted name of Python's - a plugin
+    /// turned off, a value an option computes - names no file of the tree.
+    /// </summary>
+    private static void PytestLoads(List<(string Word, int Line)> words, List<string> roots, ProjectFiles files)
+    {
+        for (var at = 0; at < words.Count; at++)
+        {
+            var (word, line) = words[at];
+            string? module = (word is "-p" or "--ds") ? (at + 1 < words.Count ? words[++at].Word : null)
+                : word.StartsWith("--ds=", StringComparison.Ordinal) ? word["--ds=".Length..]
+                : word.StartsWith("-p", StringComparison.Ordinal) && !word.StartsWith("--", StringComparison.Ordinal) ? word[2..]
+                : null;
+
+            // One -p turns off (no:cacheprovider) is no dotted name, nor is a value an option computes.
+            if (module is null || !module.Split('.').All(IsIdentifier))
+            {
+                continue;
+            }
+
+            var path = module.Replace('.', '/');
+            files.Import(
+                roots.Prepend(".").Distinct(StringComparer.Ordinal)
+                    .SelectMany(root => new[] { $"{path}.py", $"{path}/__init__.py" }.Select(file => root == "." ? file : ProjectFiles.Join(root, file)))
+                    .OfType<string>(),
+                line);
+        }
+
+        static bool IsIdentifier(string part)
+            => part.Length > 0 && (char.IsLetter(part[0]) || part[0] == '_') && part.All(letter => char.IsLetterOrDigit(letter) || letter == '_');
     }
 
     /// <summary>

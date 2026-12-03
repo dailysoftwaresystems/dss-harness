@@ -364,6 +364,15 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             }
         }
 
+        // What a function it calls makes for its caller - a test, a group - runs in it: in a group, a test, a file's top.
+        if (node.Test || node.Top)
+        {
+            foreach (var made in _index.MadeIn(id).Select(At).OfType<string>())
+            {
+                yield return Step(made, Held);
+            }
+        }
+
         if (type is not null)
         {
             foreach (var step in OfMember(id, node, type))

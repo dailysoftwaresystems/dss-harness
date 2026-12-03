@@ -31,6 +31,17 @@ internal sealed class CodebaseAffectedIndex
     /// <summary>What takes a file in.</summary>
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Takers = [(GraphSide.In, CodeEdgeKinds.Includes)];
 
+    /// <summary>What calls, uses or names a declaration: what a function that makes tests for its caller may be run from.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Calling =
+    [
+        .. GraphRelations.Edges(GraphRelations.Callers),
+        .. GraphRelations.Edges(GraphRelations.Users),
+        .. GraphRelations.Edges(GraphRelations.References),
+    ];
+
+    /// <summary>What a declaration calls, uses or names: those of <see cref="Calling"/> the other way.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Called = [.. Calling.Select(edge => (edge.Side == GraphSide.In ? GraphSide.Out : GraphSide.In, edge.Kind))];
+
     /// <summary>What a member overrides.</summary>
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Overridden = GraphRelations.Edges(GraphRelations.Overrides);
 
@@ -49,15 +60,18 @@ internal sealed class CodebaseAffectedIndex
     private readonly ConcurrentDictionary<string, IReadOnlyList<string>> _above = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Folders> _byLanguage = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ExtractDynamic[]> _unread = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, IReadOnlyList<string>> _calledIn = new(StringComparer.Ordinal);
     private readonly Lazy<Dictionary<string, List<string>>> _projects;
     private readonly Lazy<Tests> _tests;
     private readonly Lazy<HashSet<string>> _withTests;
     private readonly Lazy<Folders> _tested;
     private readonly Lazy<HashSet<string>> _handedOn;
     private readonly Lazy<HashSet<string>> _marked;
+    private readonly Lazy<HashSet<string>> _making;
     private readonly Lazy<Reflection> _reflection;
     private readonly Lazy<ILookup<string, string>> _generated;
     private readonly Lazy<GeneratedReads> _generatedReads;
+    private readonly Lazy<ILookup<string, WideMark>> _wide;
 
     /// <summary>The types that run the tests of a type, and those of them that are test types.</summary>
     private readonly (Narrowed All, Narrowed TestTypes) _runners;
@@ -84,9 +98,11 @@ internal sealed class CodebaseAffectedIndex
         _tested = new(() => new Folders(_withTests.Value));
         _handedOn = new(HandedOn);
         _marked = new(Marked);
+        _making = new(Making);
         _reflection = new(() => new Reflection(_queries));
         _generated = new(NamesInGenerated);
         _generatedReads = new(() => new GeneratedReads(_queries));
+        _wide = new(WideByFolder);
     }
 
     // ---- What a file is ----
@@ -123,6 +139,42 @@ internal sealed class CodebaseAffectedIndex
 
         return new ArraySegment<ExtractDynamic>(marks, from, Bisect.First(marks.Length, at => marks[at].Line > end) - from);
     }
+
+    /// <summary>
+    /// The marks a change of the file at <paramref name="path"/> may be of, which say what their code loads or runs may be any
+    /// file of their projects (<see cref="ExtractDynamic.ProjectWide"/>): each whose projects' folders - the tree's root, where
+    /// its file is built with none - hold the file, at any depth, the nearest folder's first, each with its file and its
+    /// projects. Found by the file's folders, one step a folder, so asking it of each change costs what its path is deep.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
+    public IEnumerable<WideMark> Wide(string path)
+    {
+        for (var at = CodeGraphIds.DirectoryOf(path); ; at = CodeGraphIds.DirectoryOf(at))
+        {
+            Work.Step();
+
+            foreach (var mark in _wide.Value[at])
+            {
+                yield return mark;
+            }
+
+            if (at.Length == 0)
+            {
+                yield break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The marks of <see cref="Wide"/>, by each folder of their projects: one pass over the files the view lists with such a
+    /// mark (<see cref="CodebaseGraphQueries.WideFiles"/>) and their marks, each a counted step.
+    /// </summary>
+    private ILookup<string, WideMark> WideByFolder()
+        => Work.Each(_queries.WideFiles)
+            .SelectMany(path => Work.Each(_queries.ExtractOf(path)?.Dynamic ?? []).Where(mark => mark.ProjectWide).Select(mark => (Path: path, Mark: mark)))
+            .Select(marked => new WideMark(marked.Path, marked.Mark, ProjectsOf(marked.Path)))
+            .SelectMany(marked => marked.Projects.SelectMany(FoldersOf).DefaultIfEmpty(string.Empty).Distinct(StringComparer.Ordinal).Select(folder => (Folder: folder, Marked: marked)))
+            .ToLookup(one => one.Folder, one => one.Marked, StringComparer.Ordinal);
 
     /// <summary>The name of the implementation that made the node <paramref name="id"/>, which its id begins with.</summary>
     /// <param name="id">A declaration's id.</param>
@@ -314,6 +366,102 @@ internal sealed class CodebaseAffectedIndex
     public IEnumerable<(string Id, ExtractNode Node)> MarkedAbove(string id)
         => OverriddenBy(id).SelectMany(_marking.From).Distinct(StringComparer.Ordinal).Select(marked => (marked, MarkOf(marked)!));
 
+    /// <summary>
+    /// The files the test <paramref name="id"/> names is run in, where it is made in a function its caller calls - it, or a
+    /// group around it, runs with a function and in no group its own file writes around it (<see cref="ExtractNode.WithHolder"/>):
+    /// the files of the code that calls the function, through each function that calls that one in turn - a test, a group, a
+    /// file's top or a type's own code - by path in order; none where nothing linked calls it, so the file it runs in is not
+    /// known. <see langword="null"/> for any other test, which its own file runs. Told once a function, by a walk of what calls
+    /// it, each declaration once.
+    /// </summary>
+    /// <param name="id">A test's id, the view's.</param>
+    public IReadOnlyList<string>? CalledIn(string id) => MakerOf(id) is { } maker ? _calledIn.GetOrAdd(maker, CallingFiles) : null;
+
+    /// <summary>
+    /// The tests and the groups a function the declaration <paramref name="id"/> names calls makes to run where it is called
+    /// (<see cref="CalledIn"/>), by id: of each such function it calls, uses or names, itself or through functions that do in
+    /// turn - each function once, and only those from which such a function is reached.
+    /// </summary>
+    /// <param name="id">A declaration's id, the view's: a group, a test, a file's top.</param>
+    public IEnumerable<string> MadeIn(string id)
+    {
+        var making = _making.Value;
+
+        return making.Count == 0
+            ? []
+            : Walk.Visit(Callees(id).Where(making.Contains), one => one, one => Callees(one).Where(making.Contains), comparer: StringComparer.Ordinal)
+                .SelectMany(HeldBy)
+                .Where(held => _queries.PartsOf(held).Any(part => part.Node is { Test: true, WithHolder: true }));
+
+        IEnumerable<string> Callees(string one) => _queries.StepsBySet(one, Called).Select(step => step.To);
+    }
+
+    /// <summary>The function the test <paramref name="id"/> names, or a group around it, runs with, where it is made there for its caller (<see cref="CalledIn"/>); null where none is.</summary>
+    private string? MakerOf(string id)
+    {
+        for (var node = _queries.PartsOf(id).Select(part => part.Node).FirstOrDefault(); node is not null;)
+        {
+            Work.Step();
+
+            if (Holder(node) is not { } holder || _queries.PartsOf(holder).Select(part => part.Node).FirstOrDefault() is not { } held)
+            {
+                return null;
+            }
+
+            // A group around it written in its file: what runs it runs that.
+            if (held.Test)
+            {
+                node = held;
+                continue;
+            }
+
+            return node.WithHolder && _queries.KindOfNode(holder) == CodeNodeKinds.Member ? holder : null;
+        }
+
+        return null;
+    }
+
+    /// <summary>The files of the code that calls <paramref name="function"/>, through each function that calls that one in turn, as <see cref="CalledIn"/> says them.</summary>
+    private IReadOnlyList<string> CallingFiles(string function)
+    {
+        var files = new SortedSet<string>(StringComparer.Ordinal);
+
+        foreach (var at in Walk.Visit([function], one => one, one => Callers(one).Where(IsFunction), comparer: StringComparer.Ordinal))
+        {
+            foreach (var caller in Callers(at).Where(caller => !IsFunction(caller)))
+            {
+                files.UnionWith(CodeGraphIds.PathOf(caller) is { } path ? [path] : _queries.PartsOf(caller).Select(part => part.Path));
+            }
+        }
+
+        return [.. files];
+
+        // What it declares itself names it - a test it makes refers to it - and is run where it is.
+        IEnumerable<string> Callers(string one) => _queries.StepsBySet(one, Calling).Select(step => step.To).Where(caller => !Around(caller).Contains(one, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// The functions that make tests or groups to run where they are called (<see cref="CalledIn"/>), and each function that
+    /// calls one of those, itself or through others: what <see cref="MadeIn"/> walks, made once a view in one pass over its
+    /// nodes, each a counted step, and a walk of what calls them.
+    /// </summary>
+    private HashSet<string> Making()
+        => Walk.Visit(
+                Work.Each(_queries.Nodes)
+                    .Where(id => _queries.PartsOf(id).Any(part => part.Node is { Test: true, WithHolder: true }))
+                    .Select(id => _queries.PartsOf(id).Select(part => Holder(part.Node)).OfType<string>().FirstOrDefault())
+                    .OfType<string>()
+                    .Where(IsFunction),
+                one => one,
+                one => _queries.StepsBySet(one, Calling).Select(step => step.To).Where(IsFunction),
+                comparer: StringComparer.Ordinal)
+            .ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>Whether the node <paramref name="id"/> names is a function: a member that is no test, no group and no file's top, nor a data file's key.</summary>
+    private bool IsFunction(string id)
+        => _queries.KindOfNode(id) == CodeNodeKinds.Member
+            && _queries.PartsOf(id).All(part => part.Node is { Test: false, Top: false, Listed: null } && !CodeSubKinds.IsData(part.Node.SubKind));
+
     /// <summary>The tests the file at <paramref name="path"/> declares in no type, by id.</summary>
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>
     public IEnumerable<string> TestsIn(string path) => _tests.Value.InNone[path];
@@ -365,11 +513,19 @@ internal sealed class CodebaseAffectedIndex
     /// doubt says it: of a type that may be made, runs no tests and is no program's own, where nothing linked makes or
     /// names it and it is handed on (<see cref="IsHandedOn"/>) or its language's code finds declarations as it runs - and,
     /// where a mark of its own says what finds it, where nothing but tests does; of a member in no type, where such a mark
-    /// is on it and nothing but tests names it. Null for any other.
+    /// is on it and nothing but tests names it; and of a use of a macro where a declaration stands
+    /// (<see cref="ExtractNode.TestByMacro"/>) that the link finds writes no test, for what it declares is not read. Null for
+    /// any other.
     /// </summary>
     /// <param name="id">A type's or a member's id, the view's.</param>
     public string? Unlinked(string id)
     {
+        // A use of a macro where a declaration stands that the link finds writes no test: what it declares is not read.
+        if (_queries.PartsOf(id).Any(part => part.Node is { TestByMacro: true, Listed: null }))
+        {
+            return "it is a use of a macro where a declaration stands, which is not expanded, and the link finds no test its macro writes, so what it declares is not known";
+        }
+
         var marked = _marked.Value.Contains(id);
 
         if (_queries.KindOfNode(id) == CodeNodeKinds.Type
@@ -697,3 +853,12 @@ internal sealed class CodebaseAffectedIndex
         }
     }
 }
+
+/// <summary>
+/// A mark that says what its code loads or runs may be any file of its projects (<see cref="ExtractDynamic.ProjectWide"/>),
+/// as a change of a file below their folders meets it (<see cref="CodebaseAffectedIndex.Wide"/>).
+/// </summary>
+/// <param name="Path">The file it is in, relative to the tree with forward separators.</param>
+/// <param name="Mark">The mark.</param>
+/// <param name="Projects">The projects its file is built with, by id; none where it is built with none, and every test is in doubt.</param>
+internal sealed record WideMark(string Path, ExtractDynamic Mark, IReadOnlyList<string> Projects);

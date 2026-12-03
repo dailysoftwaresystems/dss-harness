@@ -76,6 +76,7 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Null((sound with { Nodes = [Node, member with { Test = true, Listed = listed }] }).Problem("toy", 3));
         Assert.Null((sound with { Nodes = [Node, member with { TestByType = true, Listed = new ExtractTest([]) }] }).Problem("toy", 3));
         Assert.Null((sound with { Nodes = [Node, member with { Listed = listed with { ByType = true } }] }).Problem("toy", 3));
+        Assert.Null((sound with { Nodes = [Node, member with { TestByMacro = true, Listed = listed }] }).Problem("toy", 3));
 
         // Code a file's top runs may be declared in what runs it, as a component runs its own.
         Assert.Null((sound with { Nodes = [Node with { RunsNone = true, WithProject = true, Found = true }, member with { WithHolder = true, WithProject = true, Found = true, Top = true, Textual = true, Entry = true }] }).Problem("toy", 3));
@@ -90,7 +91,8 @@ public sealed class CodebaseGraphRecordsTests
             Unread = "a shell",
         }).Problem("toy", 3));
 
-        const string NoListed = "it says what a runner lists it by, and it is no member that is a test, nor one a test type runs";
+        const string NoListed = "it says what a runner lists it by, and it is no member that is a test, nor one a test type or its macro makes one";
+        const string NoByMacro = "it is a test by the macro it is written by, and it is no member a runner lists";
         const string NoGiven = "a name it gives each file is empty";
         const string NoSeen = "where the project sees a file is told from where it sees it";
 
@@ -99,6 +101,8 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { Nodes = [Node with { Test = true, Listed = listed }] }, NoListed),
             (sound with { Nodes = [Node, member with { Listed = listed }] }, NoListed),
             (sound with { Nodes = [member with { Parent = null, Test = true, Listed = listed with { ByType = true } }] }, NoListed),
+            (sound with { Nodes = [Node with { TestByMacro = true, Listed = listed }] }, NoByMacro),
+            (sound with { Nodes = [Node, member with { TestByMacro = true }] }, NoByMacro),
             (sound with { Nodes = [Node with { Kind = CodeNodeKinds.Namespace }, member with { Listed = listed with { ByType = true } }] }, "its node 'toy:A.b' is a test only a test type runs, and 'toy:A', which holds it, is no type"),
             (sound with { Nodes = [Node, member with { Test = true, Listed = new ExtractTest([CodeTestFrameworks.XUnit, "mine"]) }] }, "the frameworks a runner lists it by are not all ones of xunit, "),
             (sound with { Nodes = [Node, member with { Test = true, Listed = new ExtractTest(null!) }] }, "the frameworks a runner lists it by are not all ones of xunit, "),
@@ -358,6 +362,7 @@ public sealed class CodebaseGraphRecordsTests
                 new ExtractDynamic(3, "a module's __all__ the code computes", "computed-exports"),
                 new ExtractDynamic(3, "a name looked up", "reflection") { Reflects = true },
                 new ExtractDynamic(3, "a block in another language", "blocks") { Unread = true },
+                new ExtractDynamic(3, "what setupFiles loads, given a value the reader does not read", "runner-load") { ProjectWide = true },
             ],
             Literals = [new ExtractLiteral("data", [new ExtractLiteralPlace(2) { Node = "toy:A.b", Joined = true }, new ExtractLiteralPlace(3)])],
             Paths =
@@ -404,7 +409,9 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal((true, true, true), (back.PublishesTaken, back.BoundWithin, back.FolderUnit));
         Assert.Equal((true, true), (back.KindsApart, back.WrittenWhole));
         Assert.Equal(["src", "."], back.LayoutRoots!);
-        Assert.Equal([("computed-exports", false, false), ("reflection", true, false), ("blocks", false, true)], back.Dynamic.Select(dynamic => (dynamic.Kind, dynamic.Reflects, dynamic.Unread)));
+        Assert.Equal(
+            [("computed-exports", false, false, false), ("reflection", true, false, false), ("blocks", false, true, false), ("runner-load", false, false, true)],
+            back.Dynamic.Select(dynamic => (dynamic.Kind, dynamic.Reflects, dynamic.Unread, dynamic.ProjectWide)));
         Assert.Equal([(2, "toy:A.b", true), (3, null, false)], Assert.Single(back.Literals!).Places.Select(place => (place.Line, place.Node?.Whole(), place.Joined)));
         Assert.Equal(
             [("../data/a.json", 2, "toy:A.b", true, null), (".", 3, null, false, "**/*.json")],
@@ -417,11 +424,22 @@ public sealed class CodebaseGraphRecordsTests
             back.Items!.Select(item => (string.Join(' ', item.Files), item.Line, item.Except is { } except ? string.Join(' ', except) : null, item.Seen, item.Copies, item.Embedded, item.Builds)));
         Assert.Equal("a shell", back.Unread);
 
+        // A use of a macro that is a test by the macro it is written by, read back as one.
+        var byMacro = new FileExtract([Node, Node with { Id = "toy:A.b", Kind = CodeNodeKinds.Member, Name = "b", Qualified = "A.b", Start = 2, End = 3, Parent = "toy:A", TestByMacro = true, Listed = new ExtractTest([CodeTestFrameworks.XUnit]) }]);
+        var byMacroText = Json(byMacro);
+        var byMacroBack = JsonSerializer.Deserialize<FileExtract>(byMacroText, JsonStateFile.LineOptions)!;
+
+        Assert.Null(byMacro.Problem("toy", 3));
+        Assert.Equal(byMacroText, Json(byMacroBack));
+        Assert.Equal([false, true], byMacroBack.Nodes.Select(node => node.TestByMacro));
+
         // A field left at its default is not written, so an extract that sets none of them is written as it was before they were.
-        var plain = Json(new FileExtract([Node]) { References = [new ExtractReference("toy:A", CodeEdgeKinds.Calls, "Go", 2)] });
+        var plain = Json(new FileExtract([Node]) { References = [new ExtractReference("toy:A", CodeEdgeKinds.Calls, "Go", 2)], Dynamic = [new ExtractDynamic(2, "a call through a pointer", "pointer-call")] });
 
         Assert.DoesNotContain("membersByReceiver", plain, StringComparison.Ordinal);
         Assert.DoesNotContain("testByType", plain, StringComparison.Ordinal);
+        Assert.DoesNotContain("testByMacro", plain, StringComparison.Ordinal);
+        Assert.DoesNotContain("projectWide", plain, StringComparison.Ordinal);
         Assert.DoesNotContain("testBase", plain, StringComparison.Ordinal);
         Assert.DoesNotContain("around", plain, StringComparison.Ordinal);
         Assert.DoesNotContain("publishesTaken", plain, StringComparison.Ordinal);

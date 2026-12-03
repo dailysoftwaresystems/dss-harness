@@ -625,6 +625,38 @@ public sealed class DartAffectedTests
     }
 
     /// <summary>
+    /// A test a closure kept in a variable makes - its body a block or an arrow - runs where the closure is called, as one a
+    /// local function makes: listed in groups its caller makes, never as though <c>main</c>'s own code made it; one a closure
+    /// handed to a group makes is that group's.
+    /// </summary>
+    [Fact]
+    public void ATestAKeptClosureMakes_IsListedInTheGroupsItsCallerMakes()
+    {
+        var rows = RunnerTestRow.Of(Read("lib/testing.dart", """
+            import 'package:test/test.dart';
+
+            void main() {
+              final check = () {
+                test('kept', () {});
+              };
+              var later = () => test('arrow', () {});
+              group('G', () {
+                check();
+                later();
+                test('in group', () {});
+              });
+            }
+            """));
+
+        Assert.Contains(Row("main.'kept'", "kept", "?"), rows);
+        Assert.Contains(Row("main.'arrow'", "arrow", "?"), rows);
+        Assert.Contains(Row("main.'G'.'in group'", "in group", "G"), rows);
+
+        static RunnerTestRow Row(string id, string? name, string? groups = null)
+            => new($"dart:lib/testing.dart.{id}", CodeTestFrameworks.Dart, name, groups);
+    }
+
+    /// <summary>
     /// <c>main</c> is a test that is its whole file, by whatever names a runner lists what its code declares: of a file
     /// whose name a runner looks for, one that declares no test itself among them, and of any other test file in which it
     /// declares one. No other function is, nor a method of its name, nor the <c>main</c> of a program.

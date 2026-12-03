@@ -1,5 +1,7 @@
+using DssHarness.Core.Codebase;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
@@ -129,6 +131,20 @@ public sealed class MochaShardsTests : IDisposable, IListsItsFixture<MochaShards
         Assert.Equal(Titles[..11], Named(_strategy.Holding(listing, "test/cart.spec.js", ["cart"], null)));
         Assert.Empty(_strategy.Holding(listing, "test/sub/b.spec.js", ["cart"], "adds"));
         Assert.Empty(_strategy.Holding(listing, "test/nothing.spec.js", ["cart"], "adds"));
+    }
+
+    /// <summary>
+    /// A graph test a helper of another file makes runs in the files of the code that calls the helper: it is held by those
+    /// files' units, never by the helper's own file's, which holds none.
+    /// </summary>
+    [Fact]
+    public async Task A_test_a_helper_makes_is_held_by_the_files_that_run_it()
+    {
+        var listing = await ((IListsItsFixture)this).ListedAsync(TestContext.Current.CancellationToken);
+        var made = new AffectedTest("javascript:test/shared.js.adds", "adds", "test/shared.js", 2, 2, [CodeTestFrameworks.Mocha]) { Groups = ["cart"], Name = "adds", Files = ["test/cart.spec.js"] };
+
+        Assert.Equal(["cart adds"], Named(_strategy.Holding(listing, made)));
+        Assert.Empty(_strategy.Holding(listing, made with { Files = [] }));
     }
 
     /// <inheritdoc/>

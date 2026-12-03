@@ -936,9 +936,11 @@ public sealed class CFamilyAffectedTests
     }
 
     /// <summary>
-    /// A macro of the file's own whose text writes a framework's test is a test itself, wherever it is used, in a suite and
-    /// by a name what it is given makes - none a text says - so a change of it is a doubt of which tests; one whose text
-    /// writes none is no test, nor is a use of either.
+    /// A macro of the file's own whose text writes a framework's test is a test itself, in a suite and by a name what it is
+    /// given makes - none a text says - where the link finds no use of it; each use of it where a declaration stands, with a
+    /// body or without, is a test by its macro, listed so (<see cref="ExtractNode.TestByMacro"/>), and so is a macro whose
+    /// text writes one of those, and a use of it. One whose text writes none is no test, nor is a use of it. Linked with
+    /// another file's such macro, a use of it tests what its body calls.
     /// </summary>
     [Fact]
     public void AMacroThatWritesATest_IsATestOfNamesCodeMakes()
@@ -949,11 +951,33 @@ public sealed class CFamilyAffectedTests
                 TEST_F(Fixture, Pushes) { push(); } \
                 TEST_F(Fixture, Pops) { pop(); }
             #define PLAIN(x) (x + 1)
+            #define MORE_TESTS(Fixture) STACK_TESTS(Fixture)
             STACK_TESTS(VectorTest)
+            PLAIN(seven);
+            MORE_TESTS(ListTest)
             """);
 
-        Assert.Equal([new RunnerTestRow("cpp:tests/stack_test.cpp:STACK_TESTS", CodeTestFrameworks.GoogleTest, null, "?")], RunnerTestRow.Of(extract));
-        Assert.Equal(["cpp:tests/stack_test.cpp:STACK_TESTS"], Ids(extract, node => node.Test));
+        Assert.Equal(
+            [
+                new RunnerTestRow("cpp:tests/stack_test.cpp:STACK_TESTS", CodeTestFrameworks.GoogleTest, null, "?"),
+                new RunnerTestRow("cpp:tests/stack_test.cpp:MORE_TESTS", CodeTestFrameworks.GoogleTest, null, "?"),
+                new RunnerTestRow("cpp:tests/stack_test.cpp:STACK_TESTS(VectorTest)", "googletest,catch2,doctest,boost", null, "?"),
+                new RunnerTestRow("cpp:tests/stack_test.cpp:MORE_TESTS(ListTest)", "googletest,catch2,doctest,boost", null, "?"),
+            ],
+            RunnerTestRow.Of(extract));
+        Assert.Equal(["cpp:tests/stack_test.cpp:STACK_TESTS", "cpp:tests/stack_test.cpp:MORE_TESTS"], Ids(extract, node => node.Test));
+        Assert.Equal(["cpp:tests/stack_test.cpp:STACK_TESTS(VectorTest)", "cpp:tests/stack_test.cpp:MORE_TESTS(ListTest)"], Ids(extract, node => node.TestByMacro));
+
+        // Linked with the header that defines its macro, a use of it is a test of what its body calls; a use of a macro no
+        // file defines tests nothing.
+        var linked = Link(
+            ("tests/cart_test.h", "#pragma once\n#include <gtest/gtest.h>\n#define CART_TEST(name) TEST(Cart, name)\n"),
+            ("tests/cart.h", "void add();\n"),
+            ("tests/cart_test.cpp", "#include \"cart_test.h\"\n#include \"cart.h\"\nCART_TEST(Adds)\n{\n    add();\n}\nBENCH_CASE(Speed)\n{\n    add();\n}\n"));
+        var tests = linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Tests).ToList();
+
+        Assert.Contains(tests, edge => edge is { From: "cpp:tests/cart_test.cpp:CART_TEST(Adds)", To: "cpp:add()" });
+        Assert.DoesNotContain(tests, edge => edge.From.Contains("BENCH_CASE", StringComparison.Ordinal));
     }
 
     /// <summary>An enumerator ends where its value does, and so holds a test its value registers.</summary>

@@ -935,6 +935,41 @@ public sealed class PhpAffectedTests
     }
 
     /// <summary>
+    /// A Pest test a closure the file keeps makes - given to a variable, an element or a property, or returned - runs wherever
+    /// the closure is called, which no text says: listed in a group code makes, however near the group it is written in is,
+    /// as one a function makes. One a closure given where it is written makes - a group's, a test's - runs there. A dataset
+    /// is none of a kept closure's.
+    /// </summary>
+    [Fact]
+    public void APestTestAKeptClosureMakes_IsListedInAGroupCodeMakes()
+    {
+        const string Text = """
+            <?php
+            $shared = function () {
+                it('pushes', fn () => push());
+                dataset('kept', [1]);
+            };
+            describe('Stack', function () use ($shared) {
+                $more = static fn () => test('pops', fn () => pop());
+                $shared();
+                $more();
+                test('peeks', function () { peek(); });
+            });
+            """;
+        var extract = Read("tests/StackTest.php", Text);
+
+        Assert.Equal(
+            [
+                new RunnerTestRow("php:tests/StackTest.php.'Stack'.'peeks'", CodeTestFrameworks.Pest, "peeks", "Stack"),
+                new RunnerTestRow("php:tests/StackTest.php.'Stack'.'pops'", CodeTestFrameworks.Pest, "pops", "?"),
+                new RunnerTestRow("php:tests/StackTest.php.'pushes'", CodeTestFrameworks.Pest, "it pushes", "?"),
+            ],
+            RunnerTestRow.Of(extract).OrderBy(row => row.Id, StringComparer.Ordinal));
+        Assert.DoesNotContain(extract.Nodes, node => node.SubKind == CodeSubKinds.Fixture);
+        Assert.Null(extract.Problem("php", CodeFileText.Lines(Text).Count));
+    }
+
+    /// <summary>
     /// What the code of a test's description calls is the test's own, in a string's hole and an attribute too, and a test's
     /// word there is a call like any other: only what stands after the description makes tests. A <c>dataset</c> its code
     /// names is none.
