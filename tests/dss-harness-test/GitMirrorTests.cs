@@ -1420,6 +1420,141 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// A verb that opens no name of the work tree - a reading of the configuration, of the treeless verbs, and a hash of a
+    /// file of the caller's own outside the tree, read unfiltered, into the repository's store - meets the mirror of the git
+    /// directories alone: no directory or file of the work tree is asked of, by a sync or by a listing, counted by the native
+    /// (<see cref="Asking"/>); the object the hash wrote is carried into the repository; and a question after them syncs the
+    /// work tree as ever.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task AVerbThatOpensNoNameOfTheWorkTree_MeetsTheGitDirectoriesMirrorAlone_OverTheRealGit()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        using var scratch = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        Directory.CreateDirectory(Path.Combine(tree, "deep", "er"));
+        File.WriteAllText(Path.Combine(tree, "deep", "er", "c.txt"), "c");
+        var git = Path.Combine(tree, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git);
+        var native = new Asking();
+        var pinned = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem) { Native = native });
+        var file = scratch.Combine("merged");
+        File.WriteAllText(file, "merged\n");
+        string[] treeNames = ["deep", "er", "c.txt", "a.txt"];
+
+        var hashed = await pinned.RunAsync(tree, ["hash-object", "-w", "--no-filters", "--", file], cancellationToken: token);
+        var read = await pinned.RunAsync(tree, ["config", "--get", "core.bare"], cancellationToken: token);
+
+        Assert.True(hashed.Succeeded, hashed.StandardError);
+        Assert.True(read.Succeeded, read.StandardError);
+        Assert.Equal(["false"], read.OutputLines);
+        Assert.DoesNotContain(native.ByName, asked => treeNames.Contains(asked.Name));
+
+        // Nor is the mirror's work tree listed, before git or after it: what such a git writes is in the git directories.
+        Assert.DoesNotContain(Path.Combine(git, GitMirrors.PlaceName, "tree"), native.Listed);
+        Assert.Equal(["blob"], (await harness.RunGitAsync(tree, ["cat-file", "-t", hashed.StandardOutput.Trim()], token)).OutputLines);
+
+        var status = await pinned.RunAsync(tree, ["status", "--porcelain"], cancellationToken: token);
+
+        Assert.True(status.Succeeded, status.StandardError);
+        Assert.Equal(["?? deep/"], status.OutputLines);
+        Assert.Contains(native.ByName, asked => asked.Name == "deep");
+    }
+
+    /// <summary>
+    /// Which hashes open no name of the work tree (<see cref="GitMirrors.HashesNoTreeFile"/>): read unfiltered, each file named
+    /// whole outside the tree, or the bytes read from the input; never one filtered, one that names its rules' path, one that
+    /// reads its paths from the input, one of a path inside the tree or not named whole, nor one with an option not known.
+    /// </summary>
+    [Fact]
+    public void AHashOfFilesOutsideTheTree_ReadUnfiltered_OpensNoNameOfTheWorkTree()
+    {
+        using var temp = new TempDirectory();
+        var tree = temp.Combine("tree");
+        var outside = temp.Combine("scratch", "merged");
+        var inside = Path.Combine(tree, "a.txt");
+
+        foreach (var (arguments, opensNone) in new (string[], bool)[]
+        {
+            (["hash-object", "-w", "--no-filters", "--", outside], true),
+            (["hash-object", "-w", "--no-filters", outside], true),
+            (["hash-object", "-t", "blob", "--no-filters", "--stdin"], true),
+            (["hash-object", "-w", "--", outside], false),
+            (["hash-object", "-w", "--no-filters", "--stdin-paths"], false),
+            (["hash-object", "-w", "--no-filters", "--path=a.txt", "--", outside], false),
+            (["hash-object", "-w", "--no-filters", "--", inside], false),
+            (["hash-object", "-w", "--no-filters", "--", "a.txt"], false),
+            (["hash-object", "-w", "--no-filters", "--", tree], false),
+            (["hash-object", "-w", "--no-filters"], false),
+            (["cat-file", "--no-filters", "--", outside], false),
+        })
+        {
+            Assert.True(opensNone == GitMirrors.HashesNoTreeFile(arguments, tree, tree), string.Join(' ', arguments));
+        }
+    }
+
+    /// <summary>
+    /// The records every process keeps are read once for each change, however many times a pin is answered from them: asked
+    /// ten times, the file is read once; changed by a launch's record, once more - each answer the file's as it stands.
+    /// </summary>
+    [Fact]
+    public void TheRecords_AreReadOnceForEachChange_HoweverManyTimesAPinIsAnswered()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var files = new ReadCounting(harness.FileSystem);
+        var file = temp.Combine("records", GitWorkRecords.FileName);
+        var records = new GitWorkRecords(files, new ProcessIdentity(new HostPlatform()), file);
+        var git = harness.FileSystem.ResolveLinks(Directory.CreateDirectory(temp.Combine("r", ".git")).FullName);
+
+        records.Record([git], [temp.Combine("w")]);
+        var before = files.Read(file);
+
+        Assert.All(Enumerable.Range(0, 10), _ => Assert.True(records.Seals(git)));
+        Assert.Equal(before + 1, files.Read(file));
+
+        records.Record([], [git]);
+        var changed = files.Read(file);
+
+        Assert.All(Enumerable.Range(0, 10), _ => Assert.False(records.Seals(git)));
+        Assert.Equal(changed + 1, files.Read(file));
+    }
+
+    /// <summary>
+    /// A file of the client's own hashed unfiltered is named to git whole on its command line, never read from its input, so a
+    /// git over a pinned tree knows it opens no name of the work tree (<see cref="GitMirrors.HashesNoTreeFile"/>): here the
+    /// bytes a checkout of a path would write, stored first as they stand.
+    /// </summary>
+    [Fact]
+    public async Task AFileOfTheClientsOwn_HashedUnfiltered_IsNamedWholeOnTheCommandLine_OverTheRealGit()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var runner = new Gated(harness.ProcessRunner, verb: null, entered: null, gate: Task.CompletedTask);
+        var client = new GitClient(runner, harness.Output, localVariables: harness.LocalVariables);
+
+        var read = await client.ReadCheckedOutAsync(tree, "a.txt", Encoding.UTF8.GetBytes("staged\n"), token);
+
+        Assert.Equal("staged\n", Encoding.UTF8.GetString(read).Replace("\r\n", "\n", StringComparison.Ordinal));
+
+        var hashed = Assert.Single(runner.Commands, command => command.Arguments.Contains("hash-object", StringComparer.Ordinal)).Arguments;
+
+        var at = Array.IndexOf(hashed, "hash-object");
+
+        Assert.Equal(["hash-object", "-w", "--no-filters", "--"], hashed[at..(at + 4)]);
+        Assert.True(Path.IsPathFullyQualified(Assert.Single(hashed[(at + 4)..])), string.Join(' ', hashed));
+        Assert.True(GitMirrors.HashesNoTreeFile(hashed, tree, tree), string.Join(' ', hashed));
+    }
+
+    /// <summary>
     /// The configuration the tool makes of a repository of its own carries an include of a configuration the isolation seals
     /// - the person's own, the launch's tree's - whole, as git reads it where it stands: a key no made configuration takes,
     /// and a filter, read over the mirror as from the repository itself; and a condition on the git directory in it weighed
@@ -1571,16 +1706,38 @@ public sealed class GitMirrorTests
                 GitMirrors.Staged(arguments, leftOut, "", Written));
         }
 
-        foreach (var arguments in new[] { new[] { "update-index", "--again" }, ["update-index", "-g"], ["update-index", "--stdin"], ["rm", "--pathspec-from-file=f"], ["add", "-p"], ["add", "--interactive"], ["commit", "-p"] })
+        // Paths read from the input are named nowhere: refused but where each has a flag alone set or cleared, staging nothing.
+        foreach (var arguments in new[]
+        {
+            new[] { "update-index", "--again" }, ["update-index", "-g"], ["update-index", "--stdin"], ["update-index", "-z", "--stdin"],
+            ["update-index", "--add", "--no-skip-worktree", "--stdin"], ["update-index", "--assume-unchanged", "--chmod=+x", "--stdin"],
+            ["rm", "--stdin"], ["rm", "--pathspec-from-file=f"], ["add", "-p"], ["add", "--interactive"], ["commit", "-p"],
+        })
         {
             Same(
                 new Staging(arguments, null, $"'git {string.Join(' ', arguments)}' stages from the work tree paths it does not name, and the mirror of the tree leaves entries out, which git over it would stage as removed: it is refused"),
                 GitMirrors.Staged(arguments, leftOut, "", Written));
         }
 
-        foreach (var asked in new[] { new[] { "--literal-pathspecs", "add", "--", "e" }, ["commit", "-m", "x"], ["checkout", "--", "d/p"], ["stash", "list"], ["stash", "pop"], ["rm", "--", "e"], ["update-index", "--refresh"] })
+        foreach (var asked in new[]
+        {
+            new[] { "--literal-pathspecs", "add", "--", "e" }, ["commit", "-m", "x"], ["checkout", "--", "d/p"], ["stash", "list"], ["stash", "pop"],
+            ["rm", "--", "e"], ["update-index", "--refresh"],
+            ["update-index", "--no-split-index", "--no-assume-unchanged", "-z", "--stdin"], ["update-index", "--no-skip-worktree", "-z", "--stdin"],
+        })
         {
             Same(new Staging(asked, null, null), GitMirrors.Staged(asked, leftOut, "", Written));
+        }
+
+        // Among many entries left out, each path is looked up by its own names: one at, above or below an entry is met,
+        // one beside them is not, whatever the order the entries come in.
+        LeftOutOf[] many = [.. Enumerable.Range(0, 64).Select(i => new LeftOutOf($"many/{i:D2}/deep/p", "a pipe")), new("z", "a pipe")];
+
+        foreach (var (path, met) in new[] { ("many/07/deep/p", true), ("many/07", true), ("many", true), ("many/63/deep/p/below", true), ("z/below", true), ("many/07/deep/q", false), ("many/7/deep/p", false), ("y", false), ("many/07/deeper", false) })
+        {
+            Same(
+                met ? new Staging(["rm", "--", path], null, $"'{path}', which 'git rm -- {path}' names, is or may hold an entry the mirror of the tree leaves out, which git over it would stage as removed: it is refused") : new Staging(["rm", "--", path], null, null),
+                GitMirrors.Staged(["rm", "--", path], many, "", Written));
         }
 
         Same(new Staging(["add", "-A"], null, null), GitMirrors.Staged(["add", "-A"], [], "", Written));

@@ -38,7 +38,9 @@ namespace DssHarness.Core.Git;
 /// (<see cref="AgentPolicy.GitTreelessReaders"/>, <see cref="AgentPolicy.GitReadingForms"/>), asked over the mirror of the git
 /// directories alone, the work tree's synced only where one is asked below its root, so its path from there is the tree's,
 /// and nothing carried back; the verbs that open no name of the work tree of their own and may write the git directory
-/// (<see cref="AgentPolicy.GitTreelessVerbs"/>), run over the mirror as a writer is, so that a fetch, a push, a reading of
+/// (<see cref="AgentPolicy.GitTreelessVerbs"/>), run over the mirror of the git directories as a writer is - its work tree
+/// neither synced nor listed but where it names a file of its command line's (<see cref="AgentPolicy.GitTreelessNamingFiles"/>),
+/// as a hash of files outside the tree is (<see cref="HashesNoTreeFile"/>) - so that a fetch, a push, a reading of
 /// the configuration or of a credential reads the configuration the mirror holds - the person's own, kept whole, where the
 /// isolation seals the git directory, and where the work writes it the one the tool made, its remotes carried as data and
 /// reached by a transport git counts safe alone (<see cref="GitTransport"/>), running no program the work configured - but
@@ -526,9 +528,17 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 + $"no git of the tool's is run over '{pin.Tree}'");
         }
 
-        // A verb that reads the git directory alone, a listing of the worktrees among them, meets the work tree's mirror only
-        // where it is asked below the tree's root, so its path from the root is the tree's.
-        var reads = kind is GitVerbKind.Reader || lists is true;
+        // A verb that opens no name of the work tree - a treeless one that names no file of its command line's, and a hash of
+        // files of the caller's own outside the tree, read unfiltered - meets the mirror of the git directories alone: the
+        // work tree's neither synced nor listed, so a fold that hashes k merged files costs k syncs of the git directory and
+        // the tree once, never k times the tree.
+        var opensNoTree = kind is GitVerbKind.Treeless && !AgentPolicy.GitTreelessNamingFiles.Contains(arguments[GitHooks.SubcommandAt(arguments)])
+            || HashesNoTreeFile(arguments, directory, pin.Tree);
+
+        // A verb that reads the git directory alone, a listing of the worktrees among them and a hash of files outside the
+        // tree into a store of its own, meets the work tree's mirror only where it is asked below the tree's root, so its path
+        // from the root is the tree's.
+        var reads = kind is GitVerbKind.Reader || lists is true || opensNoTree && kind is GitVerbKind.Question;
 
         // Whatever writes a mirror holds its place's lock alone - its hold, its sync, a writer to its sync back - in this
         // process as in another, and a git that reads it holds the lock beside the others that read: nothing syncs into what
@@ -624,7 +634,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
             // The work tree is mirrored where an open can wait. Where none can, git is given the tree itself, and an init the
             // mirror's work tree made anew holding the directories on the way to where it is asked and to what it makes.
-            if (waits && (!reads || Relative(directory).Length > 0))
+            if (waits && (!(reads || opensNoTree) || Relative(directory).Length > 0))
             {
                 mirror.Sync(cancellationToken);
             }
@@ -700,7 +710,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                     return new GitMet(null, unstaged);
                 }
 
-                var baseline = mirror.Listed(cancellationToken);
+                var baseline = mirror.Listed(cancellationToken, tree: !opensNoTree);
 
                 return new GitMet(over, null)
                 {
@@ -778,6 +788,71 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     /// pinned (<see cref="GitPinnedAt.Refused"/>).
     /// </summary>
     private static bool ReadsTheWorks(GitPinnedAt at) => at.Refused is not null || at.Pin is { GitMirrored: true };
+
+    /// <summary>The options of <c>git hash-object</c> that open no name of the work tree, nor read any rule from it.</summary>
+    private static readonly HashSet<string> HashingAlone = ["-w", "--no-filters", "--literally", "--stdin"];
+
+    /// <summary>
+    /// Whether <paramref name="arguments"/> run <c>git hash-object</c>, in <paramref name="directory"/>, of files that open no
+    /// name of the tree <paramref name="tree"/>: read unfiltered (<c>--no-filters</c>), so no attribute file of the work tree
+    /// is read; each named on the command line whole and outside the tree, or the bytes read from the input; and no option but
+    /// those (<see cref="HashingAlone"/>) and <c>-t</c> with its type. Paths read from the input are named nowhere to weigh, so a
+    /// hash that reads them is none.
+    /// </summary>
+    /// <param name="arguments">The command's arguments, as git takes them.</param>
+    /// <param name="directory">The directory git runs in.</param>
+    /// <param name="tree">The pinned tree's root.</param>
+    internal static bool HashesNoTreeFile(IReadOnlyList<string> arguments, string directory, string tree)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        var at = GitHooks.SubcommandAt(arguments);
+
+        if (at < 0 || at >= arguments.Count || arguments[at] != "hash-object")
+        {
+            return false;
+        }
+
+        var unfiltered = false;
+        var stdin = false;
+        var files = 0;
+        var paths = false;
+
+        for (var i = at + 1; i < arguments.Count; i++)
+        {
+            var word = arguments[i];
+
+            if (!paths && word == "--")
+            {
+                paths = true;
+            }
+            else if (!paths && word == "-t" && i + 1 < arguments.Count)
+            {
+                i++;
+            }
+            else if (!paths && word.StartsWith('-'))
+            {
+                if (!HashingAlone.Contains(word))
+                {
+                    return false;
+                }
+
+                unfiltered |= word == "--no-filters";
+                stdin |= word == "--stdin";
+            }
+            else if (!Path.IsPathFullyQualified(word)
+                || PathContainment.IsInsideOrSame(Path.TrimEndingDirectorySeparator(tree), Path.GetFullPath(word, directory), HeldDirectory.NamesCompared))
+            {
+                return false;
+            }
+            else
+            {
+                files++;
+            }
+        }
+
+        return unfiltered && (files > 0 || stdin);
+    }
 
     /// <summary>Whether the command <paramref name="arguments"/> ask for is git's <c>init</c>, which makes a repository where it is asked.</summary>
     private static bool Makes(IReadOnlyList<string> arguments)
@@ -1129,9 +1204,11 @@ public sealed class GitMirrors(IFileSystem fileSystem)
                 : new Staging(arguments, null, null);
         }
 
+        var index = new LeftOutIndex(leftOut);
+
         if (arguments[at] is "update-index" or "rm" or "mv")
         {
-            return NamedAlone(arguments, at, below, leftOut);
+            return NamedAlone(arguments, at, below, index);
         }
 
         if (arguments[at] is not ("add" or "commit"))
@@ -1244,7 +1321,7 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
         if (named.Count > 0)
         {
-            return named.FirstOrDefault(name => Meets(name, literal, below, leftOut)) is { } meeting
+            return named.FirstOrDefault(name => Meets(name, literal, below, index)) is { } meeting
                 ? new Staging(arguments, null, MeetsLeftOut(meeting, arguments))
                 : new Staging(arguments, null, null);
         }
@@ -1278,15 +1355,32 @@ public sealed class GitMirrors(IFileSystem fileSystem)
         => $"'git {string.Join(' ', arguments)}' stages from the work tree paths it does not name, and the mirror of the tree leaves entries out, which git over it would stage as removed: it is refused";
 
     /// <summary>
+    /// The options of <c>git update-index</c> that set or clear a flag of each path it is given and stage nothing of it: the
+    /// object each entry records is left as it is, so no name of the work tree is read (git's <c>mark_valid_only</c> and
+    /// <c>mark_skip_worktree_only</c>).
+    /// </summary>
+    private static readonly HashSet<string> FlagsAlone = ["--skip-worktree", "--no-skip-worktree", "--assume-unchanged", "--no-assume-unchanged"];
+
+    /// <summary>
+    /// The options of <c>git update-index</c> that stage from the work tree, or write entries, beside the flags they are
+    /// given: with any of them a path read from the input may stage what the mirror leaves out.
+    /// </summary>
+    private static readonly HashSet<string> StagingOptions = ["--add", "--remove", "--force-remove", "--refresh", "--really-refresh", "--again", "-g", "--index-info", "--cacheinfo", "--chmod", "--info-only", "--replace"];
+
+    /// <summary>
     /// How a verb that stages the paths it names alone - <c>update-index</c>, <c>rm</c>, <c>mv</c> - runs over a mirror that
     /// leaves entries out: refused where a path it names is or may hold one (<see cref="Meets"/>), and where it stages paths
     /// it does not name - <c>--again</c>, which stages again each entry the index holds otherwise than its commit, and paths
-    /// read from its input or a file; as asked otherwise.
+    /// read from its input or a file; but paths read from its input to set or clear a flag alone
+    /// (<see cref="FlagsAlone"/>), which stages nothing of them; as asked otherwise.
     /// </summary>
-    private static Staging NamedAlone(IReadOnlyList<string> arguments, int at, string below, IReadOnlyList<LeftOutOf> leftOut)
+    private static Staging NamedAlone(IReadOnlyList<string> arguments, int at, string below, LeftOutIndex index)
     {
         var literal = arguments.Take(at).Contains("--literal-pathspecs", StringComparer.Ordinal);
         var paths = false;
+        var input = false;
+        var flags = false;
+        var stages = false;
 
         for (var i = at + 1; i < arguments.Count; i++)
         {
@@ -1300,29 +1394,36 @@ public sealed class GitMirrors(IFileSystem fileSystem)
 
             if (!paths && word.StartsWith('-'))
             {
-                if (word is "--again" or "-g" or "--stdin" || word.StartsWith("--pathspec-from-file", StringComparison.Ordinal))
+                if (word is "--again" or "-g" || word.StartsWith("--pathspec-from-file", StringComparison.Ordinal))
                 {
                     return new Staging(arguments, null, Unnamed(arguments));
                 }
 
+                input |= word == "--stdin";
+                flags |= FlagsAlone.Contains(word);
+                stages |= StagingOptions.Contains(word.Split('=', 2)[0]);
                 continue;
             }
 
-            if (Meets(word, literal, below, leftOut))
+            if (Meets(word, literal, below, index))
             {
                 return new Staging(arguments, null, MeetsLeftOut(word, arguments));
             }
         }
 
-        return new Staging(arguments, null, null);
+        // Paths read from the input are named nowhere to weigh: only a flag set or cleared on each, staging nothing, runs.
+        return input && (arguments[at] != "update-index" || !flags || stages)
+            ? new Staging(arguments, null, Unnamed(arguments))
+            : new Staging(arguments, null, null);
     }
 
     /// <summary>
-    /// Whether the path <paramref name="named"/>, from <paramref name="below"/>, is an entry of <paramref name="leftOut"/>, a
+    /// Whether the path <paramref name="named"/>, from <paramref name="below"/>, is an entry of <paramref name="index"/>, a
     /// directory above one - the tree's root among them - or a path below one, which the mirror holds nothing of; or, where
-    /// it is no literal path, a pattern that may match one.
+    /// it is no literal path, a pattern that may match one. A lookup in the index for the path and for each directory above
+    /// it: linear in the path's length, whatever the mirror leaves out.
     /// </summary>
-    private static bool Meets(string named, bool literal, string below, IReadOnlyList<LeftOutOf> leftOut)
+    private static bool Meets(string named, bool literal, string below, LeftOutIndex index)
     {
         if (!literal && (named.StartsWith(':') || named.AsSpan().IndexOfAny("*?[") >= 0))
         {
@@ -1348,12 +1449,62 @@ public sealed class GitMirrors(IFileSystem fileSystem)
             }
         }
 
-        var path = string.Join('/', parts);
+        return index.Meets(string.Join('/', parts));
+    }
 
-        return leftOut.Any(left => path.Length == 0
-            || string.Equals(left.Path, path, HeldDirectory.NamesCompared)
-            || left.Path.StartsWith(path + "/", HeldDirectory.NamesCompared)
-            || path.StartsWith(left.Path + "/", HeldDirectory.NamesCompared));
+    /// <summary>
+    /// What a mirror leaves out (<see cref="TreeMirror.LeftOutNamed"/>), as <see cref="Meets"/> looks a path up in it: each
+    /// entry's path, and each directory above one, in two sets compared as the system compares names - made once for a
+    /// command, each entry's names once, so the paths a command names cost their own length each, never the entries left out
+    /// over again.
+    /// </summary>
+    private sealed class LeftOutIndex
+    {
+        private readonly HashSet<string> _entries;
+        private readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> _entriesBySpan;
+        private readonly HashSet<string> _above;
+
+        public LeftOutIndex(IReadOnlyList<LeftOutOf> leftOut)
+        {
+            var comparer = StringComparer.FromComparison(HeldDirectory.NamesCompared);
+
+            _entries = new HashSet<string>(comparer);
+            _above = new HashSet<string>(comparer);
+
+            foreach (var left in leftOut)
+            {
+                _entries.Add(left.Path);
+
+                for (var slash = left.Path.IndexOf('/', StringComparison.Ordinal); slash > 0; slash = left.Path.IndexOf('/', slash + 1))
+                {
+                    _above.Add(left.Path[..slash]);
+                }
+            }
+
+            _entriesBySpan = _entries.GetAlternateLookup<ReadOnlySpan<char>>();
+        }
+
+        /// <summary>
+        /// Whether <paramref name="path"/>, from the tree's root, is an entry left out, a directory above one - the root, an
+        /// empty path, where anything is left out - or a path below one.
+        /// </summary>
+        public bool Meets(string path)
+        {
+            if (_entries.Count > 0 && (path.Length == 0 || _entries.Contains(path) || _above.Contains(path)))
+            {
+                return true;
+            }
+
+            for (var slash = path.IndexOf('/', StringComparison.Ordinal); slash > 0; slash = path.IndexOf('/', slash + 1))
+            {
+                if (_entriesBySpan.Contains(path.AsSpan(0, slash)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 
     /// <summary>

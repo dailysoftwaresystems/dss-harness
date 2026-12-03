@@ -882,14 +882,17 @@ public sealed partial class GitClient(
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
 
         // A path given for them all names their rules, and git reads no list of files on its standard input beside it:
-        // they are named as arguments, a handful of this client's own. Otherwise every name that can travel on standard
-        // input does, and each that cannot is asked about on its own.
-        var alone = how.AsPath is null ? files.Where(NeedsAHashOfItsOwn).ToHashSet(StringComparer.Ordinal) : [];
+        // they are named as arguments, a handful of this client's own. So are files of this client's own read unfiltered,
+        // each named whole - a handful too, outside every tree - so a git over a tree an isolated agent works over knows it
+        // opens no name of the work tree, and meets the mirror of the git directories alone (GitMirrors.HashesNoTreeFile).
+        // Otherwise every name that can travel on standard input does, and each that cannot is asked about on its own.
+        var named = how.AsPath is not null || !how.Filtered && files.All(Path.IsPathFullyQualified);
+        var alone = !named ? files.Where(NeedsAHashOfItsOwn).ToHashSet(StringComparer.Ordinal) : [];
         var together = files.Where(file => !alone.Contains(file)).ToList();
 
         if (together.Count > 0)
         {
-            var hashed = how.AsPath is null
+            var hashed = !named
                 ? await RunAsync(["--stdin-paths"], string.Join('\n', together) + '\n').ConfigureAwait(false)
                 : await RunAsync(["--", .. together], null).ConfigureAwait(false);
 

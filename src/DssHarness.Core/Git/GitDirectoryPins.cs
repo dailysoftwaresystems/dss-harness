@@ -18,8 +18,8 @@ namespace DssHarness.Core.Git;
 /// <para>
 /// Whether the work writes a pinned git directory is every launch's fact, not this process's alone: each launch records what
 /// it seals and what its work writes (<see cref="GitWorkRecords"/>) before its work starts, and a pin is answered with its git
-/// directory mirrored as one the work writes unless every live launch of every process's seals it, read each time a pin is
-/// answered.
+/// directory mirrored as one the work writes unless every live launch of every process's seals it, as the records stand each
+/// time a pin is answered - read once for each change of them (<see cref="GitWorkRecords.Seals"/>).
 /// </para>
 /// </remarks>
 /// <param name="records">The records every process's launches keep; none where left out, and then a pin says what this process's launches pinned alone.</param>

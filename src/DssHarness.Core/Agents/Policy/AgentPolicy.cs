@@ -411,6 +411,20 @@ public sealed partial class AgentPolicy
     ];
 
     /// <summary>
+    /// The verbs of <see cref="GitTreelessVerbs"/> that open or write what their command line names - which may be a name of
+    /// the work tree - or make a work tree of their own: met over a tree an isolated agent works over with the mirror's work
+    /// tree synced and listed, as a writer's is. Every other treeless verb opens no name of the work tree at all, and meets the
+    /// mirror of the git directories alone (<see cref="Git.GitMirrors"/>).
+    /// </summary>
+    public static IReadOnlySet<string> GitTreelessNamingFiles { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "init", // the repository it makes, where it is asked
+        "worktree", // a tree its command line names
+        "merge-file", // the three files its command line names
+        "unpack-file", // a file of its own where it runs
+    };
+
+    /// <summary>
     /// The git verbs that write the work tree, or the index from it: the verbs that write the index
     /// (<see cref="GitIndexVerbs"/>), and the state-writing verbs that move the work tree's files. Each with what it opens
     /// beyond the index.

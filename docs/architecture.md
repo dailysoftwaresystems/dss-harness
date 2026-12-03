@@ -4638,7 +4638,12 @@ list over a copy of its index (`NestedRepositoryFiles`) and its `.git` so git ta
 verb that opens no name of the work tree of its own and may write the git directory (`AgentPolicy.GitTreelessVerbs`) runs
 over the mirror as a writer does - a fetch, a push, a reading of the configuration or of a credential reading the
 configuration the mirror holds, the person's kept whole where the isolation seals it and the one the tool made where the
-work writes it, what it wrote (refs, objects) carried back - but a verb of worktrees that writes their records, which
+work writes it, what it wrote (refs, objects) carried back - over the mirror of the git directories alone, the work
+tree's neither synced nor listed but where it is asked below the root, unless it opens what its command line names or
+makes a work tree (`AgentPolicy.GitTreelessNamingFiles`: `init`, `worktree`, `merge-file`, `unpack-file`); so is a
+`hash-object` of files of the caller's own outside the tree, read unfiltered (`GitMirrors.HashesNoTreeFile`, each file
+named whole by `GitClient.HashAsync`), a writer into the repository's store or a question into a store of its own - so a
+fold that merges k paths costs k syncs of the git directories and the tree once, never k times the tree - but a verb of worktrees that writes their records, which
 name the git directory each worktree's `.git` leads to: where the isolation seals them it runs where it is asked with the
 tree's pinned git directories, as over the mirror a worktree it made would name the mirror's; where the work writes them
 it is refused, as the tool mirrors no linked worktree of such a repository, the records of its linked worktrees are the
@@ -4719,7 +4724,15 @@ alone; a sync back a crash stopped part way is finished from its journal when th
 what the crash left is removed, each step done again only where it is not done, and what it could not carry is said
 (`TreeMirror.Finished`); a sync back that could not be made at all is git's refusal (128). A writer so costs its sync
 and two listings of the mirror's work tree, before and after it, each reading every directory's entries once - linear in
-the tree's entries, as git's own status of the tree is - and the journal, linear in what git changed. Each place has
+the tree's entries, as git's own status of the tree is - and the journal, linear in what git changed; one that opens no
+name of the work tree lists the git directories alone (`TreeMirror.Listed(tree: false)`). Whether a path a writer names
+meets what the mirror leaves out is a lookup of the path and each directory above it in two sets made once for the command
+(`GitMirrors.Meets`), linear in the paths named, whatever is left out; `update-index` reading its paths from its input
+runs where it sets or clears a flag alone (`--[no-]skip-worktree`, `--[no-]assume-unchanged`), which stages nothing. The
+records every process keeps (`GitWorkRecords`) are read and parsed once for each change - the file is written anew whole
+at each, so one that stands as it stood holds what the last read found - and a made configuration asks for the sealed
+configurations once for its whole reading, so the pins a sync answers cost a look at the file each and a lookup per
+include. Each place has
 one lock (`MirrorLock`: a file named by the place itself - whole, as git names its git directory, letter case folded
 where the system folds it, `MirrorLock.PathOf` - in the directory of the mirrors' locks,
 `GitDirectoryPins.Locks`: the isolation's own `mirror-locks`, which every launch hides, or, for pins no records keep, as a

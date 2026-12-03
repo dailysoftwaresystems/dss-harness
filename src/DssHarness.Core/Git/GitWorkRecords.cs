@@ -32,6 +32,11 @@ namespace DssHarness.Core.Git;
 /// <param name="file">The file; null where the isolation's own directory cannot be named (<see cref="FileIn"/>), and then no launch of this process pins a git directory, nor reads one sealed.</param>
 public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity identity, string? file)
 {
+    private readonly Lock _reading = new();
+
+    /// <summary>The file as last read, with how it stood then; null before any read, or where none was there.</summary>
+    private (FileStanding Standing, GitWorkRecordFile? File)? _read;
+
     /// <summary>The file's name, in the isolation's own directory.</summary>
     public const string FileName = "git-directories.json";
 
@@ -128,18 +133,60 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
 
         var whole = Whole(gitDirectory);
 
-        return MachineWideFile.Update(path, MachineWideFile.Window, () =>
+        if (Current(path) is not { } read)
         {
-            if (!MachineWideFile.TryRead<GitWorkRecordFile>(fileSystem, path, out var read, out _) || read is null)
+            return false;
+        }
+
+        var live = read.Records.Where(record => identity.Stands(record.Machine, record.ProcessId, record.ProcessStamp)).ToList();
+
+        return live.Any(record => record.Sealed.Any(directory => Within(directory, whole)))
+            && !live.Any(record => record.Writes is not { } writes || writes.Any(place => Within(place, whole)));
+    }
+
+    /// <summary>
+    /// The file at <paramref name="path"/> as it stands: read and parsed once for each change - every change is the file
+    /// written anew whole (<see cref="JsonStateFile"/>), so one that stands as it stood when last read, its length,
+    /// its write and its making alike (<see cref="IFileSystem.StandingOf"/>), holds what that read found - else under the
+    /// lock every change is made under, as every read of it is. So a pin answered many times over, a sync's includes among
+    /// them, costs a look at the file each and one read for each change. Null where none is there, or it cannot be read.
+    /// </summary>
+    private GitWorkRecordFile? Current(string path)
+    {
+        FileStanding? standing;
+
+        try
+        {
+            standing = fileSystem.StandingOf(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        if (standing is null)
+        {
+            return null;
+        }
+
+        lock (_reading)
+        {
+            if (_read is { } kept && kept.Standing == standing)
             {
-                return false;
+                return kept.File;
             }
+        }
 
-            var live = read.Records.Where(record => identity.Stands(record.Machine, record.ProcessId, record.ProcessStamp)).ToList();
+        // Looked at before the read: a change that lands between the two stands otherwise at the next look, which reads it.
+        var file = MachineWideFile.Update(path, MachineWideFile.Window, () =>
+            MachineWideFile.TryRead<GitWorkRecordFile>(fileSystem, path, out var read, out _) ? read : null);
 
-            return live.Any(record => record.Sealed.Any(directory => Within(directory, whole)))
-                && !live.Any(record => record.Writes is not { } writes || writes.Any(place => Within(place, whole)));
-        });
+        lock (_reading)
+        {
+            _read = (standing, file);
+        }
+
+        return file;
     }
 
     /// <summary>Why no launch's work starts while the file cannot be written.</summary>

@@ -1449,7 +1449,8 @@ internal sealed partial class TreeMirror : IDisposable
                 var entries = new List<GitConfigEntry>();
                 var carried = new HashSet<GitConfigEntry>();
                 var notCarried = new List<string>();
-                Settings(System.IO.Path.Join(level.Named, name), entries, depth: 0, new Carrying(names, carried, notCarried));
+                var sealedConfigurations = owner._configurations().ToHashSet(StringComparer.FromComparison(HeldDirectory.NamesCompared));
+                Settings(System.IO.Path.Join(level.Named, name), entries, depth: 0, new Carrying(names, carried, notCarried, sealedConfigurations));
                 var made = GitMirrorSettings.Made(entries, carried);
                 Made(level, name, Encoding.UTF8.GetBytes(made.Text));
                 List<string> said = [.. made.NotCarried, .. notCarried];
@@ -1532,7 +1533,7 @@ internal sealed partial class TreeMirror : IDisposable
                 var target = System.IO.Path.GetFullPath(included, from);
 
                 // The person's own configuration, which the work cannot write, carried whole - as git reads it where it stands.
-                if (owner._configurations().Any(configuration => string.Equals(configuration, target, HeldDirectory.NamesCompared))
+                if (carrying.Sealed.Contains(target)
                     && Included(target, depth + 1, carrying.Names, carrying.NotCarried) is { } copy)
                 {
                     var whole = new GitConfigEntry("include", null, "path", copy);
@@ -1547,9 +1548,10 @@ internal sealed partial class TreeMirror : IDisposable
 
         /// <summary>
         /// What reading a made configuration carries whole (<see cref="Settings"/>): the names its conditions are weighed
-        /// against, the includes carried whole, and what they do not carry, to be said.
+        /// against, the includes carried whole, what they do not carry, to be said, and the configurations the isolation seals,
+        /// asked once for the whole reading, so each include met is a lookup.
         /// </summary>
-        private sealed record Carrying(GitDirectoryNames Names, HashSet<GitConfigEntry> Carried, List<string> NotCarried);
+        private sealed record Carrying(GitDirectoryNames Names, HashSet<GitConfigEntry> Carried, List<string> NotCarried, IReadOnlySet<string> Sealed);
 
         /// <summary>
         /// The bytes of the file at <paramref name="path"/>, reached by handles, a link followed, never into a hidden place and
