@@ -2417,11 +2417,11 @@ public sealed class ShardedTestsTests
     private sealed class Splitting(IReadOnlyList<TestUnit> units) : ITestShardStrategy, IReadsItsFilter
     {
         /// <summary>Marks the listing of its program whole, which alone what a name chooses is read of where it reads its own filter.</summary>
-        public const string Whole = "the program whole";
+        public const string WholeProgram = "the program whole";
 
         /// <summary>
         /// Whether its own filter - each --only - is read here, as Boost.Test's is: what a name chooses then read only of its
-        /// program's whole listing (<see cref="Whole"/>), as Boost.Test's tree is in no other.
+        /// program's whole listing (<see cref="WholeProgram"/>), as Boost.Test's tree is in no other.
         /// </summary>
         public bool ReadsOwnFilter { get; set; }
 
@@ -2429,7 +2429,7 @@ public sealed class ShardedTestsTests
             => ReadsOwnFilter ? tests.Command with { Arguments = OptionValues.Without(tests.Command.Arguments, "--only") } : null;
 
         async Task<TestListing> IReadsItsFilter.ProgramAsync(SplitTests program, CancellationToken cancellationToken)
-            => (await ListAsync(program, cancellationToken)) with { About = [Whole] };
+            => (await ListAsync(program, cancellationToken)) with { About = [WholeProgram] };
 
         Func<SplitTests, IReadOnlySet<string>?> IReadsItsFilter.Chooser(SplitTests program, TestListing listing)
             => tests => tests.Command.Arguments.Index().Where(at => at.Item == "--only").Select(at => tests.Command.Arguments[at.Index + 1]).Where(name => listing.Units.Any(unit => unit.Name == name)).ToHashSet(StringComparer.Ordinal);
@@ -2446,7 +2446,7 @@ public sealed class ShardedTestsTests
 
         public NamedChoice Named(SplitTests tests, TestListing listing, string name)
             => NamesUnread is { } why ? NamedChoice.Unread(why)
-                : ReadsOwnFilter && !listing.About.Contains(Whole) ? NamedChoice.Unread("its program's tree is not in what it is given")
+                : ReadsOwnFilter && !listing.About.Contains(WholeProgram) ? NamedChoice.Unread("its program's tree is not in what it is given")
                 : NamedChoice.Of(listing.Units.Where(unit => unit.Name == name));
 
         public string Reports { get; set; } = "*.xml";

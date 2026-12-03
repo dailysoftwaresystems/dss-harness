@@ -274,6 +274,10 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             }
         }
 
+        // The keys it declares outside every scope, which a program its project runs may be given under: read once, however
+        // many programs it runs.
+        var keys = (Nodes ?? []).Where(node => node.SubKind == CodeSubKinds.Key && node.Scope is null).Select(node => node.Name).ToHashSet(StringComparer.Ordinal);
+
         return (Imports ?? []).Select(import => import?.Problem(lineCount) is { } wrong ? $"an import of '{import.Target}': {wrong}" : import is null ? "it holds an import that is null" : null).FirstOrDefault(found => found is not null)
             ?? (Imports ?? []).Select((import, at) => import.Fallback && (at == 0 || Imports![at - 1].Form == CodeImportForms.Scope)
                 ? $"its import of '{import.Target}' stands in for the import before it, and no import of a file is before it" : null).FirstOrDefault(found => found is not null)
@@ -307,7 +311,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             ?? (Runs is { Count: 0 } ? "it lists no program its project runs: where there is none, the list is absent" : null)
             ?? (Runs ?? []).Select(run => run is null ? "it holds a program it runs that is null"
                 : run.Problem(lineCount) is { } wrong ? $"the program its project runs on line {run.Line.ToString(CultureInfo.InvariantCulture)}: {wrong}"
-                : run.Key is { } key && !Nodes.Any(node => node.SubKind == CodeSubKinds.Key && node.Scope is null && node.Name == key) ? $"the program its project runs on line {run.Line.ToString(CultureInfo.InvariantCulture)} is given under the key '{key}', which is none of the keys it declares outside a scope"
+                : run.Key is { } key && !keys.Contains(key) ?$"the program its project runs on line {run.Line.ToString(CultureInfo.InvariantCulture)} is given under the key '{key}', which is none of the keys it declares outside a scope"
                 : null).FirstOrDefault(found => found is not null)
             ?? (Unread is { } unread && string.IsNullOrWhiteSpace(unread) ? "it says its code is in a language nothing reads and not which" : null)
             ?? (TagsOfTests().Any(tag => string.IsNullOrEmpty(tag.Name)) ? "a tag a test of it carries is empty" : null)

@@ -91,8 +91,7 @@ public sealed class CodebaseAffectedRepositoryTests
             $"{Tests}/SamplingLimitsTests.cs",
         ];
 
-        var tree = AffectedTree.Of([.. files.Select(path => (path, File.ReadAllText(Path.Combine(Prose.RepositoryRoot(), path)).ReplaceLineEndings("
-")))]);
+        var tree = AffectedTree.Of([.. files.Select(path => (path, File.ReadAllText(Path.Combine(Prose.RepositoryRoot(), path)).ReplaceLineEndings("\n")))]);
         var affected = tree.Affected("src/DssHarness.Cli/Program.cs");
 
         Assert.Equal(

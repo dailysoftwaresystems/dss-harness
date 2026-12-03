@@ -389,7 +389,6 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
         Assert.Null(extract.WithDigests(Text).Problem("msbuild", 22));
 
         // A reference that takes the assembly, and a task that asks for no path, run nothing.
-        Assert.Null(Extractor.Extract(new CodeFileInput("A.csproj", "<Project><ItemGroup><ProjectReference Include=\"B.csproj\" ReferenceOutputAssembly=\"true\" /></ItemGroup><Target Name=\"T\"><MSBuild Projects=\"C.csproj\" Targets=\"Restore\"><Output TaskParameter=\"TargetOutputs\" ItemName=\"_C\" /></MSBuild><ItemGroup><AssemblyMetadata Include=\"CPath\" Value=\"@(_C)\" /></ItemGroup></Target></Project>
-")).Runs);
+        Assert.Null(Extractor.Extract(new CodeFileInput("A.csproj", "<Project><ItemGroup><ProjectReference Include=\"B.csproj\" ReferenceOutputAssembly=\"true\" /></ItemGroup><Target Name=\"T\"><MSBuild Projects=\"C.csproj\" Targets=\"Restore\"><Output TaskParameter=\"TargetOutputs\" ItemName=\"_C\" /></MSBuild><ItemGroup><AssemblyMetadata Include=\"CPath\" Value=\"@(_C)\" /></ItemGroup></Target></Project>\n")).Runs);
     }
 }

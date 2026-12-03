@@ -836,8 +836,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
             durationWarningFactor: 0);
 
         Directory.CreateDirectory(directory);
-        File.WriteAllText(Path.Combine(directory, OrchestratorLayout.StepLedgerFileName), report.ToJson(cancelled: false, unfinished: []) + "
-");
+        File.WriteAllText(Path.Combine(directory, OrchestratorLayout.StepLedgerFileName), report.ToJson(cancelled: false, unfinished: []) + "\n");
 
         var cut = LegStepRunner.CutAccountOf(harness.FileSystem, layout, Run(new WorkflowStep { Name = "checks", Type = "test" }, repository.Path));
 
