@@ -24,6 +24,21 @@ internal static class Work
         }
     }
 
+    /// <summary>
+    /// <paramref name="items"/>, a step each as it is gone through (<see cref="Step"/>): where a pipeline of queries is the
+    /// loop an algorithm's cost is made of.
+    /// </summary>
+    /// <typeparam name="T">What is gone through.</typeparam>
+    /// <param name="items">The items.</param>
+    public static IEnumerable<T> Each<T>(IEnumerable<T> items)
+    {
+        foreach (var item in items)
+        {
+            Step();
+            yield return item;
+        }
+    }
+
     /// <summary>The steps <paramref name="action"/> takes, in its flow and in what it starts.</summary>
     /// <param name="action">What is counted.</param>
     public static long Counted(Action action)

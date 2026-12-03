@@ -117,7 +117,7 @@ internal sealed class JsPaths(string file, Func<string, JsBound?> bound, IReadOn
     /// <remarks>
     /// Its names are gone through from the last back, and no further than one more name than the module once more: so where
     /// each of a chain's first names is asked in turn (<see cref="Value"/>), a run of those is gone through by the one ask
-    /// that ends just past it, and a chain costs what it writes.
+    /// that ends just past it, and a chain costs what it writes: each name looked at a step the chain counts.
     /// </remarks>
     private (JsPathModule Module, string? Name)? Of(IReadOnlyList<string> names)
     {
@@ -131,8 +131,6 @@ internal sealed class JsPaths(string file, Func<string, JsBound?> bound, IReadOn
         // What the binding exports stands before the names after the first.
         for (var at = names.Count - 1; at >= 0; at--)
         {
-            Work.Step();
-
             if ((at > 0 ? names[at] : binding.Export) is not { } part || Itself.Contains(part))
             {
                 continue;

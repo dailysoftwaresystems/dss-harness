@@ -816,9 +816,10 @@ public sealed class CodebaseAffectedTests
 
     /// <summary>
     /// What the generated files a view keeps out of its links read is read against the join its link made, where the view
-    /// keeps it: the first asking costs the kept-out files alone, the same for a tree of five hundred files as for one of
-    /// fifty (each step counted, by <c>Work.Counted</c>) - never the tree joined again. A view read back from the
-    /// store, which keeps no join, joins the tree once for them, and answers the same.
+    /// keeps it: the first asking costs the kept-out files alone, which the view lists as it is indexed, the same for a
+    /// tree of five hundred files as for one of fifty (each step counted, by <c>Work.Counted</c>) - never the tree joined
+    /// again, nor gone through for its kept-out files. A view read back from the store, which keeps no join, joins the
+    /// tree once for them, and answers the same.
     /// </summary>
     [Fact]
     public void WhatGeneratedCodeReads_IsReadAgainstTheLinksOwnJoin_NeverTheTreeJoinedAgain()

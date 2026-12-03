@@ -218,10 +218,10 @@ internal sealed class CFamilyReading
     private readonly Dictionary<(ScannedText Scan, int At), int> _members = [];
 
     /// <summary>
-    /// The scopes written before each <c>::</c> a body reads, joined by dots, by the text, the index of the <c>::</c> and
-    /// the fixture its <c>TestFixture</c> means (<see cref="Qualifier"/>).
+    /// The reference each scope a body reads after a <c>::</c> was made as, by the text and the index of the scope's name:
+    /// what the name after its own <c>::</c> links its qualifier to (<see cref="Scoped"/>).
     /// </summary>
-    private readonly Dictionary<(ScannedText Scan, int Colons, string? Fixture), string?> _qualifiers = [];
+    private readonly Dictionary<(ScannedText Scan, int At), int> _scopes = [];
 
     /// <summary>The file's closed scope: what its names with internal linkage are put in, named by the file's own id.</summary>
     private readonly QualifiedName _closed;
@@ -3545,7 +3545,7 @@ internal sealed class CFamilyReading
 
         if (scan.Is(previous, "::"))
         {
-            _extract.Reference(key, CodeEdgeKinds.Calls, word, line, call.Arity, Qualifier(scan, previous) is { } scope ? new ExtractQualifier(CodeQualifierKinds.Named, scope) : null);
+            _extract.Reference(key, CodeEdgeKinds.Calls, word, line, call.Arity, Scoped(scan, previous, key));
             return;
         }
 
@@ -3595,9 +3595,11 @@ internal sealed class CFamilyReading
     /// its receiver is where the file says. A local, a function pointer the code declares, a parameter of the macro it is
     /// the text of (<paramref name="taken"/>), a word of the language, a template's type parameter, a label - one a
     /// <c>goto</c> names among them - and a type - one <c>struct</c>, <c>union</c>, <c>enum</c> or <c>class</c> names, one
-    /// a declaration's name follows, a scope a <c>::</c> follows, a template a list of its arguments does - is none; a type
-    /// a brace initializes, <c>Point{1, 2}</c>, is one made, as a <c>new</c>'s is; a name a <c>case</c> or a conditional
-    /// writes before its colon is a value the code reads, and is.
+    /// a declaration's name follows, a scope a <c>::</c> follows that begins its chain, a template a list of its arguments
+    /// does - is none; a type a brace initializes, <c>Point{1, 2}</c>, is one made, as a <c>new</c>'s is; a name a
+    /// <c>case</c> or a conditional writes before its colon is a value the code reads, and is. A scope written between two
+    /// <c>::</c> is a use - <c>b</c> of <c>a::b::c</c>, a template's name before its arguments too - and what is written
+    /// after a <c>::</c> is qualified by the scopes before it, as a chain's links (<see cref="Scoped"/>).
     /// </summary>
     private void Used(ScannedText scan, int at, QualifiedName key, Dictionary<string, QualifiedName?> locals, HashSet<string> pointers, IReadOnlySet<string>? taken)
     {
@@ -3624,7 +3626,8 @@ internal sealed class CFamilyReading
 
             if (scan.Is(listed, "{"))
             {
-                Mention(key, CodeEdgeKinds.Instantiates, QualifiedName.Of(scoped && Qualifier(scan, previous) is { } scopes ? $"{scopes}.{word}" : word), line);
+                // The type made, as its scopes are written: by their links, the type's chain.
+                _extract.Reference(key, CodeEdgeKinds.Instantiates, word, line, qualifier: scoped && Scoped(scan, previous, key) is { } scope ? scope with { Kind = CodeQualifierKinds.Type } : null);
                 return;
             }
 
@@ -3636,7 +3639,8 @@ internal sealed class CFamilyReading
 
         if (scoped)
         {
-            _extract.Reference(key, CodeEdgeKinds.Uses, word, line, qualifier: Qualifier(scan, previous) is { } scope ? new ExtractQualifier(CodeQualifierKinds.Named, scope) : null);
+            // The scope a chain's next name links its qualifier to.
+            _scopes[(scan, at)] = _extract.Reference(key, CodeEdgeKinds.Uses, word, line, qualifier: Scoped(scan, previous, key));
             return;
         }
 
@@ -4011,49 +4015,68 @@ internal sealed class CFamilyReading
     }
 
     /// <summary>
-    /// The scopes written before the <c>::</c> at <paramref name="colons"/>, joined by dots; <see langword="null"/> where it
-    /// stands alone, the global scope's. Each is the one before it in its chain and the name between, worked out once
-    /// (<see cref="_qualifiers"/>): a chain's names, each qualified by those before it, are read once, however long it is.
+    /// What a name written after the <c>::</c> at <paramref name="colons"/> is qualified by, as a named one: none where the
+    /// <c>::</c> stands alone, the global scope's; the scope before it by its one name where that scope begins its chain;
+    /// else a link (<see cref="ExtractQualifier.Link"/>) to the reference made for that scope, whose own qualifier says the
+    /// scopes before it in turn. So a chain of scopes is a reference of one name a scope, never each scope written again by
+    /// every name after it, and is read once however long it is. A scope no reference was made for as the body was read - a
+    /// template's name before its arguments, <c>a::Box&lt;int&gt;::make()</c> - is made one here, a use as every scope a
+    /// <c>::</c> stands after is (<see cref="Used"/>), so that its chain links on.
     /// </summary>
-    private string? Qualifier(ScannedText scan, int colons)
+    /// <param name="scan">The text.</param>
+    /// <param name="colons">The index of the <c>::</c>.</param>
+    /// <param name="key">The key of the node whose code it is, which a scope's reference made here is made from.</param>
+    private ExtractQualifier? Scoped(ScannedText scan, int colons, QualifiedName key)
     {
-        if (_qualifiers.TryGetValue((scan, colons, _fixture), out var known))
+        // Back to the chain's first scope, or to one a reference was made for: the scopes between, last first.
+        var scopes = new List<int>();
+
+        for (var at = ScopeBefore(scan, colons); at >= 0; at = scan.Is(scan.Previous(at), "::") ? ScopeBefore(scan, scan.Previous(at)) : -1)
         {
-            return known;
-        }
+            scopes.Add(at);
 
-        // Back to the chain's start, or to the scope before whose qualifier is known: the names between, last first.
-        var names = new List<(int Colons, string Name)>();
-        var at = scan.Previous(colons);
-        string? qualifier = null;
-
-        for (var scope = colons; ; scope = scan.Previous(at), at = scan.Previous(scope))
-        {
-            if (scan.Is(at, ">") && ScanCalls.TypeArgumentsStart(scan, at, CppCodeTypes) is var less and >= 0)
-            {
-                at = scan.Previous(less);
-            }
-
-            if (!scan.IsName(at) || _keywords.Contains(scan.Text(at)))
-            {
-                break;
-            }
-
-            names.Add((scope, Meant(scan.Text(at))));
-
-            if (!scan.Is(scan.Previous(at), "::") || _qualifiers.TryGetValue((scan, scan.Previous(at), _fixture), out qualifier))
+            if (_scopes.ContainsKey((scan, at)))
             {
                 break;
             }
         }
 
-        for (var name = names.Count - 1; name >= 0; name--)
+        ExtractQualifier? qualifier = null;
+
+        for (var index = scopes.Count - 1; index >= 0; index--)
         {
-            qualifier = qualifier is null ? names[name].Name : $"{qualifier}.{names[name].Name}";
-            _qualifiers[(scan, names[name].Colons, _fixture)] = qualifier;
+            var at = scopes[index];
+
+            if (qualifier is null)
+            {
+                // The first: by its one name, where no reference made for it writes the scopes before it - the global scope's.
+                qualifier = _scopes.TryGetValue((scan, at), out var made) && _extract.ReferenceAt(made).Qualifier is { Link: not null } or { Name: not null }
+                    ? new ExtractQualifier(CodeQualifierKinds.Named) { Link = made }
+                    : new ExtractQualifier(CodeQualifierKinds.Named, Meant(scan.Text(at)));
+                continue;
+            }
+
+            var reference = _scopes[(scan, at)] = _extract.Reference(key, CodeEdgeKinds.Uses, scan.Text(at), scan[at].Line, qualifier: qualifier);
+            qualifier = new ExtractQualifier(CodeQualifierKinds.Named) { Link = reference };
         }
 
         return qualifier;
+    }
+
+    /// <summary>
+    /// The index of the scope's name written before the <c>::</c> at <paramref name="colons"/>, past a template's arguments
+    /// after it; -1 where none is - before the global scope's, or a word of the language.
+    /// </summary>
+    private int ScopeBefore(ScannedText scan, int colons)
+    {
+        var at = scan.Previous(colons);
+
+        if (scan.Is(at, ">") && ScanCalls.TypeArgumentsStart(scan, at, CppCodeTypes) is var less and >= 0)
+        {
+            at = scan.Previous(less);
+        }
+
+        return scan.IsName(at) && !_keywords.Contains(scan.Text(at)) ? at : -1;
     }
 
     // ---- Names, types and declarators ----
