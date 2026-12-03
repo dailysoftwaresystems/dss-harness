@@ -470,7 +470,10 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "any repository's. On Linux and macOS no git of the tool's opens a name of such a tree or of its git "
+            "any repository's. On Windows, where no open of the tool's waits on what is no regular file, no mirror is made "
+                + "yet: a git of the tool's there meets such a tree as it always did, no verb classed or refused by what it "
+                + "opens, but a git that runs hooks, judged as below. On Linux and macOS no git of the tool's opens a name of "
+                + "such a tree or of its git "
                 + "directories, which the work could have written: each runs over a mirror made in the tree's git directory, which "
                 + "the isolation seals - the tree's files and its git directories' as hard links of their regular files, each told "
                 + "regular once linked, the tree's links as links that lead no further than the mirror, no pipe, socket or device "

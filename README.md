@@ -1870,7 +1870,9 @@ many refs it lists, told every five minutes while it is waited for
 (`core.fsmonitor=false`), no object replaced (`GIT_NO_REPLACE_OBJECTS=1`) and, in a tree an isolated
 agent or execution works over - a worktree or the main checkout - with the git directories git
 named before it ran (`GIT_DIR`, `GIT_COMMON_DIR`), whatever the tree's own files say later
-(`GitOwnSettings`). On Linux and macOS no git of the tool's opens a name of such a tree or of its
+(`GitOwnSettings`). On Windows, where no open of the tool's waits on what is no regular file, no mirror is
+made yet: a git of the tool's there meets such a tree as it always did, no verb classed or refused by what it opens,
+but a git that runs hooks, judged as below. On Linux and macOS no git of the tool's opens a name of such a tree or of its
 git directories, which the work could have written: each runs over a mirror made in the tree's git
 directory, which the isolation seals - the tree's files and its git directories' as hard links of
 their regular files, each told regular once linked, the tree's links as links that lead no further
