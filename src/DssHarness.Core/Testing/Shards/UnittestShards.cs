@@ -211,15 +211,19 @@ public sealed class UnittestShards : ITestShardStrategy
         var expected = string.Join('.', [.. types, name]);
 
         return ListingIndex.Own(listing, nameof(UnittestShards), Ends.Of)[TextSlice.Of(expected)]
-            .Where(unit => unit.Name.Length > expected.Length && unit.Name.EndsWith($".{expected}", StringComparison.Ordinal) && Meets(ModuleOf(unit.Name)));
+            .Where(unit => Holds(unit.Name));
 
-        // The module is the id before its classes, which are written with a capital: its end meets the file's dotted path.
-        bool Meets(string module)
+        // A step for each unit asked of, whatever it answers.
+        bool Holds(string id)
         {
             Work.Step();
 
-            return dotted == module || dotted.EndsWith($".{module}", StringComparison.Ordinal) || module.EndsWith($".{dotted}", StringComparison.Ordinal);
+            return id.Length > expected.Length && id.EndsWith($".{expected}", StringComparison.Ordinal) && Meets(ModuleOf(id));
         }
+
+        // The module is the id before its classes, which are written with a capital: its end meets the file's dotted path.
+        bool Meets(string module)
+            => dotted == module || dotted.EndsWith($".{module}", StringComparison.Ordinal) || module.EndsWith($".{dotted}", StringComparison.Ordinal);
 
         static string ModuleOf(string id) => string.Join('.', id.Split('.').TakeWhile(part => part.Length > 0 && char.IsLower(part[0])));
     }
