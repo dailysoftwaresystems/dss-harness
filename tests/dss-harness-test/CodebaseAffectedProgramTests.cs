@@ -101,7 +101,8 @@ public sealed class CodebaseAffectedProgramTests
     /// An MSBuild task that names no target builds what the program's project builds by default, as MSBuild takes it: an
     /// SDK's targets build it, so the key it gives the path under reaches as one of GetTargetPath does; default targets of
     /// the project's own that give no path, and ones its file cannot tell, leave the project's tests in doubt, saying why -
-    /// never nothing.
+    /// never nothing. The key is still a way to what the task built, so the test that calls the code naming it is reached,
+    /// and the doubt adds the project's other tests.
     /// </summary>
     [Fact]
     public void ATaskThatNamesNoTarget_BuildsWhatTheProgramsProjectBuildsByDefault_AndWhereThatCannotBeToldIsADoubt()
@@ -121,7 +122,8 @@ public sealed class CodebaseAffectedProgramTests
         Assert.Equal(
             [$"program {Runner}: it builds what src/App/App.csproj builds to run it, and its task names no target, and what the program's project builds by default is not to be told from its file, so which of its tests run it is not known; msbuild:{Runner}"],
             Doubts(imported));
-        Assert.Equal(["csharp:OtherTests.Other()", "csharp:RunsTests.Runs()"], AffectedTree.Named(imported.DoubtTests));
+        Assert.Equal(["csharp:RunsTests.Runs()"], AffectedTree.Named(imported.Tests));
+        Assert.Equal(["csharp:OtherTests.Other()"], AffectedTree.Named(imported.DoubtTests));
     }
 
     /// <summary>
