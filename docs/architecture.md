@@ -6729,7 +6729,8 @@ statements unless the file declares that itself, so `WebApplicationFactory<Progr
 takes its name's place, a C or C++ macro. `Entry`: a program begins at it, a C or C++ `main`, named by its file's path
 so that two programs' are two nodes; a C# `Main` the compiler takes for one - static, with a body, of no type parameter,
 taking nothing or a `string[]` alone, returning nothing, an `int`, a `Task` or a `Task<int>`, read through any
-nullability written on its strings or its task and through the file's aliases - and C#'s `<Main>$`. `Found`: code that
+nullability written on its strings or its task and through the file's aliases, and a type written as a name the file
+cannot read taken for any, as a `global using` alias another file declares may make it - and C#'s `<Main>$`. `Found`: code that
 does not name it may find it - an attribute, a decorator or an
 annotation hands it over, but one that only describes it; a view or a page a framework finds by where it stands. A
 dynamic mark says whether the code there finds declarations as it runs (`Reflects`: reflection, `eval`, a member by a
@@ -12562,9 +12563,11 @@ place at each separator of a name - doctest's before each `<`, Boost.Test's befo
 Catch2's before each ` - ` and GoogleTest's at each suite part with the test part (`ListingIndex.Sliced`) - keys a slice
 of the name, never a copy, hashed from its prefixes' hashes in constant steps - modulo a prime, at a base drawn once a
 process from the runtime's randomized string hash, so no names are known ahead to meet - and compared character by
-character where two hashes meet (`TextSlice`, `TextSlices`): characters linear in the names' length too. unittest's index answers only
-units that hold the test, never candidates filtered after: it is asked for the test's file's dotted path with its types
-and name, whole or from an end of the path, so modules that share a class and a name are each found alone.
+character where two hashes meet (`TextSlice`, `TextSlices`): characters linear in the names' length too. An index answers only units
+that hold the test, never candidates filtered after: unittest's is asked for the test's file's dotted path with its types
+and name, whole or from an end of the path, so modules that share a class and a name are each found alone; doctest's
+keys each name - whole, or before an angle bracket for a template's cases - by itself and with each suite the listing
+says its unit is in, so the programs of a listing made one that share a name are each found by their suite alone.
 
 **More, never fewer.** Each unit a test is held by is chosen once, in the listing's order, with every unit it must run in
 one process with, each such group walked once, its other units holding none of the test's changes; only a unit of the

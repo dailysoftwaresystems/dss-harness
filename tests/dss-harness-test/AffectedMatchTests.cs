@@ -153,11 +153,13 @@ public sealed class AffectedMatchTests
     /// <summary>
     /// Asking a strategy which of its units hold each test a change reaches is linear in the units and the tests, never their
     /// product: its index of the listing is made once, and each test finds its own units through it - in a suite, under
-    /// titles, in a file, under any suite, or in one of many modules that share a class and a name.
+    /// titles, in a file, under any suite, in one of many modules that share a class and a name, or in the suite of one of
+    /// many programs made one listing that share a name.
     /// </summary>
     /// <param name="kind">The strategy, and how its tests are named.</param>
     [Theory]
     [InlineData("doctest")]
+    [InlineData("doctest, programs of one name")]
     [InlineData("boost")]
     [InlineData("boost, any suite")]
     [InlineData("jasmine")]
@@ -265,6 +267,10 @@ public sealed class AffectedMatchTests
                 new DoctestShards(),
                 new TestListing([.. at.Select(one => new TestUnit($"case {one}", []))], [.. at.Select(_ => "suite=shop")]),
                 [.. at.Select(one => Of("tests/cases.cpp", $"case {one}", ["shop"]))]),
+            "doctest, programs of one name" => (
+                new DoctestShards(),
+                new TestListing([.. at.Select(_ => new TestUnit("case", []))], [.. at.Select(one => $"suite=shop{one}")]),
+                [.. at.Select(one => Of("tests/cases.cpp", "case", [$"shop{one}"]))]),
             "boost" => (
                 new BoostTestShards(),
                 new TestListing([.. at.Select(one => new TestUnit($"shop/case{one}", []))]),

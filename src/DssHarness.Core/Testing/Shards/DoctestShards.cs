@@ -316,8 +316,10 @@ public sealed class DoctestShards : ITestShardStrategy
     /// angle brackets. Where the graph names a suite, only a unit of that suite answers - one whose suites the listing does
     /// not say, as a listing of several programs made one may not, answers none; where it names none (the test is in none,
     /// or code makes the suite's name), a unit of any suite does. A name code makes answers none. Found through the
-    /// listing's index of every name and the name before each of its angle brackets, made once (<see cref="ListingIndex.Own"/>):
-    /// a step for each unit indexed and each unit found (<see cref="Work.Step"/>).
+    /// listing's index of every name and the name before each of its angle brackets, by itself and in each suite the
+    /// listing says it is in, made once (<see cref="ListingIndex.Own"/>): every unit found holds the test, however many
+    /// programs of a listing made one share a name - a step for each unit indexed, each character of its names and suites,
+    /// and each unit found (<see cref="Work.Step"/>).
     /// </summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
     /// <param name="groups">The graph's names of the suites around the test, outermost first; a <see langword="null"/> entry where code makes one.</param>
@@ -332,57 +334,71 @@ public sealed class DoctestShards : ITestShardStrategy
             return [];
         }
 
-        var suite = groups is { Count: > 0 } ? groups[^1] : null;
+        var index = ListingIndex.Own(listing, nameof(DoctestShards), NameIndex.Of);
+        var asked = TextSlice.Of(name);
+        var suite = groups is { Count: > 0 } && groups[^1] is { } innermost ? TextSlice.Of(innermost) : (TextSlice?)null;
 
-        return ListingIndex.Own(listing, nameof(DoctestShards), NameIndex.Of)[TextSlice.Of(name)]
-            .Where(one => Holds(one.Unit.Name) && (suite is null || one.Suites?.Contains(suite) == true))
-            .Select(one => one.Unit);
+        // Its own name, and where it has cases the name before an angle bracket of each of them.
+        IEnumerable<(TextSlice Name, bool Whole)> keys = cases ? [(asked, true), (asked, false)] : [(asked, true)];
 
-        bool Holds(string listed)
-        {
-            Work.Step();
+        return keys
+            .SelectMany(key => suite is { } within ? index.InSuite[(key.Name, key.Whole, within)] : index.AnySuite[key])
+            .Select(unit =>
+            {
+                Work.Step();
 
-            return listed == name || (cases && listed.Length > name.Length && listed.StartsWith(name, StringComparison.Ordinal) && listed[name.Length] == '<');
-        }
+                return unit;
+            });
     }
 
     /// <summary>
-    /// A listing's units by every name a test of the graph's is held by: its own, and the name before each of its angle
-    /// brackets - a template test's, whose cases are named for their types - each with the suites the listing says it is in.
+    /// A listing's units by every name a test of the graph's is held by - its own, whole, and the name before each of its
+    /// angle brackets, a template test's, whose cases are named for their types - of any suite (<see cref="AnySuite"/>) and in
+    /// each suite the listing says it is in (<see cref="InSuite"/>): each unit once under each, in the listing's order, and
+    /// each name and suite a slice, never a copy (<see cref="TextSlice"/>).
     /// </summary>
-    private static class NameIndex
+    /// <param name="AnySuite">The units by each name, whatever their suites.</param>
+    /// <param name="InSuite">The units by each name and each of their suites; none whose suites the listing does not say.</param>
+    private sealed record NameIndex(
+        ILookup<(TextSlice Name, bool Whole), TestUnit> AnySuite,
+        ILookup<(TextSlice Name, bool Whole, TextSlice Suite), TestUnit> InSuite)
     {
-        /// <summary>The index of <paramref name="listing"/>, each unit once under each name, in the listing's order.</summary>
+        /// <summary>The index of <paramref name="listing"/>.</summary>
         /// <param name="listing">What doctest listed: its own, or the listings of several of its programs made one.</param>
-        public static ILookup<TextSlice, (TestUnit Unit, IReadOnlySet<string>? Suites)> Of(TestListing listing)
-            => listing.Units
+        public static NameIndex Of(TestListing listing)
+        {
+            var units = listing.Units
                 .Select((unit, at) =>
                 {
                     Work.Step();
 
                     // Its suites as the listing says them, a unit in its order; none where a listing made of several says none.
-                    var suites = listing.About.ElementAtOrDefault(at) is { } about && about.StartsWith(Suite, StringComparison.Ordinal)
-                        ? about[Suite.Length..].Split(Suites).ToHashSet(StringComparer.Ordinal)
-                        : null;
+                    IReadOnlyList<TextSlice> suites = listing.About.ElementAtOrDefault(at) is { } about && about.StartsWith(Suite, StringComparison.Ordinal)
+                        ? [.. about[Suite.Length..].Split(Suites).Distinct(StringComparer.Ordinal).Select(TextSlice.Of)]
+                        : [];
 
-                    return (Unit: unit, Suites: (IReadOnlySet<string>?)suites);
+                    return (Unit: unit, Names: Names(unit.Name).ToList(), Suites: suites);
                 })
-                .SelectMany(one => Names(one.Unit.Name).Select(name => (Name: name, One: one)))
-                .ToLookup(pair => pair.Name, pair => pair.One);
+                .ToList();
+
+            return new(
+                units.SelectMany(one => one.Names.Select(key => (Key: key, one.Unit))).ToLookup(pair => pair.Key, pair => pair.Unit),
+                units.SelectMany(one => one.Names.SelectMany(key => one.Suites.Select(suite => (Key: (key.Name, key.Whole, suite), one.Unit)))).ToLookup(pair => pair.Key, pair => pair.Unit));
+        }
 
         /// <summary>
-        /// The names a unit is found by: its own, and what comes before each of its angle brackets, each once - each of a length
-        /// of its own - and each a slice of its name, never a copy (<see cref="TextSlice"/>).
+        /// The names a unit is found by: its own, whole, and what comes before each of its angle brackets, each once - each
+        /// of a length of its own - and each a slice of its name.
         /// </summary>
-        private static IEnumerable<TextSlice> Names(string name)
+        private static IEnumerable<(TextSlice Name, bool Whole)> Names(string name)
         {
             var slices = new TextSlices(name);
 
-            yield return slices.Whole;
+            yield return (slices.Whole, true);
 
             for (var at = name.IndexOf('<', StringComparison.Ordinal); at >= 0; at = name.IndexOf('<', at + 1))
             {
-                yield return slices.Slice(0, at);
+                yield return (slices.Slice(0, at), false);
             }
         }
     }

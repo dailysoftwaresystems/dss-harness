@@ -875,6 +875,9 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// <summary>Each constant the file's types declare, by its type's and its own name, with its text in quotes (<see cref="Quoted"/>) where the file writes that out: found the first time a constant names a collection, and held once however many say it.</summary>
         private Dictionary<(string Type, string Name), string?>? _constants;
 
+        /// <summary>The names of the types and delegates the file declares (<see cref="DeclaredTypes"/>), once read.</summary>
+        private HashSet<string>? _declaredTypes;
+
         /// <summary>The delegate types the file declares, by name: a variable of one is called only through the delegate.</summary>
         private readonly HashSet<string> _delegates = root.DescendantNodes(node => node is not BlockSyntax).OfType<DelegateDeclarationSyntax>()
             .Select(declared => declared.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
@@ -1775,8 +1778,10 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// Whether the compiler may take <paramref name="method"/> for where its program begins: a static <c>Main</c> with a
         /// body, of no type parameter of its own or of a type around it, taking nothing or a <c>string[]</c> alone, and
         /// returning nothing, an <c>int</c>, a <c>Task</c> or a <c>Task&lt;int&gt;</c> - by the types as written, their
-        /// nullability no part of them, and an alias the file declares read as what it stands for as well as by its own name:
-        /// more programs, never fewer.
+        /// nullability no part of them, and an alias the file declares read as what it stands for as well as by its own name.
+        /// A type written as a name the file cannot read - neither an alias of its own, nor a type it declares, nor one the
+        /// rule names - may be any, a <c>global using</c> alias another file declares among them: it is taken for what the
+        /// rule asks wherever it stands. More programs, never fewer.
         /// </summary>
         /// <param name="method">The method.</param>
         /// <param name="typeParameters">The type parameters in its scope: its own and those of the types around it.</param>
@@ -1794,9 +1799,10 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
         /// <summary>Whether <paramref name="type"/> may be <c>string[]</c>: an array of one rank, of strings.</summary>
         private bool Strings(TypeSyntax type)
-            => Forms(type).Any(one => one is ArrayTypeSyntax { RankSpecifiers.Count: 1 } strings
-                && strings.RankSpecifiers[0].Sizes.Count == 1
-                && Forms(strings.ElementType).Any(element => element is PredefinedTypeSyntax { Keyword.ValueText: "string" } || WrittenAs(element) is "String"));
+            => Forms(type).Any(one => Unread(one)
+                || (one is ArrayTypeSyntax { RankSpecifiers.Count: 1 } strings
+                    && strings.RankSpecifiers[0].Sizes.Count == 1
+                    && Forms(strings.ElementType).Any(element => element is PredefinedTypeSyntax { Keyword.ValueText: "string" } || WrittenAs(element) is "String" || Unread(element))));
 
         /// <summary>
         /// Whether <paramref name="type"/> may be what a program's beginning returns: nothing, an <c>int</c>, a <c>Task</c> or a
@@ -1806,7 +1812,30 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
             => Forms(type).Any(one => one is PredefinedTypeSyntax { Keyword.ValueText: "void" }
                 || Int(one)
                 || WrittenAs(one) is "Task"
-                || (Unqualified(one) is GenericNameSyntax { Identifier.ValueText: "Task", TypeArgumentList.Arguments: [{ } result] } && Forms(result).Any(Int)));
+                || Unread(one)
+                || (Unqualified(one) is GenericNameSyntax { Identifier.ValueText: "Task", TypeArgumentList.Arguments: [{ } result] } && Forms(result).Any(argument => Int(argument) || Unread(argument))));
+
+        /// <summary>
+        /// Whether <paramref name="type"/> is a name the file cannot read: a name alone - an alias is never qualified nor
+        /// generic - that no alias of the file is, no type the file declares and none the rule of a program's beginning names.
+        /// </summary>
+        private bool Unread(TypeSyntax type)
+            => type is IdentifierNameSyntax { Identifier.ValueText: var name }
+                && name is not ("String" or "Int32" or "Task")
+                && !_aliases.Contains(name)
+                && !DeclaredTypes.Contains(name);
+
+        /// <summary>The names of the types and delegates the file declares, read once, the first time a program's beginning asks.</summary>
+        private HashSet<string> DeclaredTypes => _declaredTypes ??= root
+            .DescendantNodes(node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax)
+            .Select(node => node switch
+            {
+                BaseTypeDeclarationSyntax declared => declared.Identifier.ValueText,
+                DelegateDeclarationSyntax declared => declared.Identifier.ValueText,
+                _ => null,
+            })
+            .OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
 
         /// <summary>Whether <paramref name="type"/>, read, is an <c>int</c>.</summary>
         private static bool Int(TypeSyntax type) => type is PredefinedTypeSyntax { Keyword.ValueText: "int" } || WrittenAs(type) is "Int32";
