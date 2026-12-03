@@ -47,7 +47,8 @@ nothing of the class is done while one of its sites is left.
 5. A finding that needs a path that is not yours, or a decision nobody made: decline it, with that as the reason.
    Nobody is stopped for it; the next round's reviewer weighs it.
 6. Add or correct the test for each behaviour you change.
-7. Build and run your tests as before. Where you cannot, say why in what you ran. Keep to the paths this work owns.
+7. Build with `build_leg` and run your tests with `measure`, as before. Where you cannot, say why in what you ran.
+   Keep to the paths this work owns.
 
 ## What to return
 

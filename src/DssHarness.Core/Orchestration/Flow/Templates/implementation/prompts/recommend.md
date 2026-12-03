@@ -44,6 +44,6 @@ Where it says there is none, say so in your reason, and weigh by what each answe
 
 ## What to return
 
-The answer you recommend, word for word as offered; why: the point of the bar that decides it and what you read or
-ran that shows it; and the text it takes, or nothing. A fix in that text says what to change and where, and claims
+The answer you recommend, word for word as offered; why: the point of the bar that decides it and what you read that
+shows it; and the text it takes, or nothing. A fix in that text says what to change and where, and claims
 only what you checked.

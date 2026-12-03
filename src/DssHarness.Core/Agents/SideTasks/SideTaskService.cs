@@ -174,7 +174,8 @@ public sealed class SideTaskService(
     /// </summary>
     public const string AgentSystemPrompt =
         "You are the agent of a DssHarness side-task: a conversation with one person over this repository's main tree. "
-        + "Answer the person directly, and read, change and run what the task needs, as the person's own session could. "
+        + "Answer the person directly, and read, change, build and test what the task needs with the DssHarness tools you are given - "
+        + "never a shell or a program of your own. Nothing you change is committed by you: the person commits it. "
         + "There is no workflow, no step and no output shape: your answer is text for the person. "
         + "Every action you ask for is decided and recorded by DssHarness.";
 

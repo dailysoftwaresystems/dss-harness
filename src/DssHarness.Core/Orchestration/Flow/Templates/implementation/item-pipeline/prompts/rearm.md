@@ -29,8 +29,8 @@ missed is yours to add and to close with the rest, and nothing of the class is d
 2. Repair it where the class decides: the test that fails to kill the mutant is part of the class's pin, and the pin
    is table-driven over the axes of the universe a test can range over, run on each leg and in each configuration it
    names - a repair that pins one case alone is not done.
-3. Build and run your tests as before, and measure what you changed where the record claims it. Keep to the paths this
-   work owns.
+3. Build with `build_leg` and run your tests with `measure` as before, measuring what you changed where the record
+   claims it. Keep to the paths this work owns.
 
 ## What to return
 
