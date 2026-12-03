@@ -646,7 +646,7 @@ public sealed class ShardedTestsTests
         var result = await kit.RunAsync(new ShardSplit(2));
 
         Assert.Equal(LegVerdict.Failed, result.Entry.Verdict);
-        Assert.Equal([new LegRedTest("A.2", "A", 1), new LegRedTest("Z.1", null, 1), new LegRedTest("B.1", "B", 2)], result.Entry.Red!.Tests);
+        Assert.Equal([new LegRedTest("A.2", "A", 1) { Class = "A" }, new LegRedTest("Z.1", null, 1) { Class = "Z" }, new LegRedTest("B.1", "B", 2) { Class = "B" }], result.Entry.Red!.Tests);
         Assert.Null(result.Entry.Red.Unknown);
     }
 
@@ -686,7 +686,7 @@ public sealed class ShardedTestsTests
 
         var result = await kit.RunAsync(new ShardSplit(2));
 
-        Assert.Equal([new LegRedTest("A.1", "A", 1)], result.Entry.Red!.Tests);
+        Assert.Equal([new LegRedTest("A.1", "A", 1) { Class = "A" }], result.Entry.Red!.Tests);
         Assert.Equal("s2of2 did not report 1 unit(s) it was dealt whole: B", result.Entry.Red.Unknown);
     }
 
@@ -707,7 +707,7 @@ public sealed class ShardedTestsTests
         var result = await kit.RunAsync(new ShardSplit(2, null, Proves: true));
 
         Assert.Equal((LegVerdict.Failed, "test.whole exited 3"), (result.Entry.Verdict, result.Entry.Detail));
-        Assert.Equal([new LegRedTest("B.1", "B")], result.Entry.Red!.Tests);
+        Assert.Equal([new LegRedTest("B.1", "B") { Class = "B" }], result.Entry.Red!.Tests);
         Assert.Null(result.Entry.Red.Unknown);
     }
 

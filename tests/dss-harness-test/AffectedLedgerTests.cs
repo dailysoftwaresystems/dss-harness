@@ -113,7 +113,7 @@ public sealed class AffectedLedgerTests
         using (var json = JsonDocument.Parse(document))
         {
             Assert.Equal(
-                """{"leg":"linux","listed":0,"units":[],"doubts":[{"kind":"noGraph","path":"","why":"the run has no codebase","projects":[],"tests":[],"unbounded":true}],"whole":true,"programs":[],"wholeBecause":"noGraph: the run has no codebase","elsewhere":[],"unlisted":[],"untold":[]}""",
+                """{"leg":"linux","listed":0,"units":[],"doubts":[{"kind":"noGraph","path":"","why":"the run has no codebase","projects":[],"tests":[],"unbounded":true}],"whole":true,"programs":[],"wholeBecause":"noGraph: the run has no codebase","elsewhere":[],"unlisted":[],"untold":[],"again":false,"absent":[]}""",
                 JsonSerializer.Serialize(json.RootElement.GetProperty("legs")[0].GetProperty("affected"), Plain));
         }
 
