@@ -128,6 +128,8 @@ public static partial class HelpTopics
                 ($"  <step>/{OrchestratorLayout.StepPullRequestBodyFileName}", "a pull-request step that opened one: the body it opened it with"),
                 ($"  <step>/{OrchestratorLayout.StepFoldFileName}", "a fold, delete-agent, refresh or rebase step: what its dry run named and stood, the question it asked, each consent given by name, how its apply ended"),
                 ($"  <step>/{OrchestratorLayout.StepTargetsDirectoryName}/<agent>/", "a refresh or a rebase of others or of source: what it did to each target, as above"),
+                ($"  <step>/{OrchestratorLayout.ProofFileName}", "a test step with a red leg: its proof of who broke each red test - each run it made, each view of a copy, each test's runs, verdict and owner - written as each run ends, whole once it ended ('help workflows')"),
+                ($"  <step>/{OrchestratorLayout.ProofDirectoryName}/<n>/", "the ledger of each run that proof made, numbered from 1"),
                 ($"  <step>/{OrchestratorLayout.StepGraphFileName}", "a reason step that has a codebase graph: the line of its prompt - what its pack cost, or why none was given - one line for each call of the graph tool, and one for each escape of its narrowing of reads and each whole read that narrowing answered with the file's outline"),
                 ($"  <step>/{OrchestratorLayout.StepWorkingSetFileName}", "a reason step that has a codebase graph: the nodes it edited, served, read and found, which seed the packs of the steps after it ('help codebase-graph')"),
                 ($"  <step>/{Agents.AgentCallRecords.WebFileName}", "a step whose agent asks the web: each address its web_fetch and web_search decided before it was asked, what each answered, and each search source's part ('help web-search'); written by every client whose step has the web"),
@@ -141,7 +143,7 @@ public static partial class HelpTopics
                 ($"  {OrchestratorLayout.GraphDirectoryName}/{OrchestratorLayout.GraphSyncFileName}", "one line for each sync of the graph"),
                 ($"  {OrchestratorLayout.GraphDirectoryName}/{OrchestratorLayout.GraphViewsDirectoryName}/<agent>{OrchestratorLayout.GraphExtractExtension}", "an agent's view of the graph: what its worktree holds that the base does not"),
                 ($"  {OrchestratorLayout.PreExistingIssuesFileName}", "each pre-existing issue the run listed, proven"),
-                ($"  {OrchestratorLayout.AffectedTestsFileName}", "the run's record of affected tests: the units each test step that keeps them (affected) ran, under the key it filled, written before the step runs - which run.affectedTests reads - and what each leg of a work item's test step chose (filterFrom changes or both), under the item, never smaller, which filterFrom items reads leg by leg"),
+                ($"  {OrchestratorLayout.AffectedTestsFileName}", "the run's record of affected tests: the units each test step that keeps them (affected) ran, under the key it filled, written before the step runs - which run.affectedTests reads - and what each leg of a work item's test step chose (filterFrom changes or both), under the item, never smaller, which filterFrom items reads leg by leg - and how each unit each of those steps ran came out, each red test with its verdict, the newest kept, which the gate reads as the item's own result"),
                 ($"  {OrchestratorLayout.EventsFileName}", "the run's history, one event to a line, written after the state it tells of"),
                 ($"  {OrchestratorLayout.ReportFileName}, {OrchestratorLayout.ReportJsonFileName}", "the report of the run's last session"),
                 ($"  {OrchestratorLayout.InboxFileName}, {OrchestratorLayout.StopFileName}", "an answer, and a pause or a stop, handed to the engine running the run"),
@@ -442,7 +444,10 @@ public static partial class HelpTopics
             + "round, fixed there or left, and what its loops left; the tests each work item affected, each entry of the run's "
             + "record of affected tests as it reads, each leg's choice counted by what chose each unit, the units named and run "
             + "nowhere, what the graph missed - each unit a check named that no leg chose for the changes or a doubt, said where "
-            + "every leg chose - and their totals; and the signals a reader starts from: the slowest and most "
+            + "every leg chose - and their totals; who broke each red test the run's test steps proved - its verdict, what the "
+            + "run's red results say of it, its owner or not known, and how it came out in each run of its proof - with each "
+            + "proof's count of each verdict, its runs, the views of a copy it made and whether it ended, and their totals; "
+            + "and the signals a reader starts from: the slowest and most "
             + "expensive steps, the most retried, every fallback, the longest wait for a person, queue waits over a share of a "
             + "step's own time, a cache share of input under the bound on an attempt whose input reaches past it, a step that "
             + "read past the depth of one graph answer (its query was too wide), a leg's "
@@ -450,7 +455,7 @@ public static partial class HelpTopics
             + "counted. Every row of a list holds an id of its own - a "
             + "failed attempt '<instance>@<attempt>', a signal '<kind>#<n>' - and notes say what the report could not read "
             + $"(events.jsonl not read whole - a torn last line, or the lines from the first that holds a NUL on, what a "
-            + $"power loss left of a pass - a definition or a record of affected tests that does not read). Its thresholds are the keys of "
+            + $"power loss left of a pass - a definition, a record of affected tests or a step's {OrchestratorLayout.ProofFileName} that does not read). Its thresholds are the keys of "
             + $"defaults.report in config.json: {string.Join("; ", FlowReportThresholds.Keys.Select(key => $"{key.Key} ({key.Takes}, {key.Default} where none is given)"))}. "
             + $"The rows can be kept to named instances (--steps; one the run does not hold is refused), the dollars grouped "
             + $"(--by {string.Join(", ", FlowRunReport.Groupings)}) and the signal lists bounded (--top). A run still going is "

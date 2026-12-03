@@ -246,6 +246,16 @@ public sealed record FlowProof(int Schema, string Step, int Attempt, string? Ite
         => Ended && Legs.FirstOrDefault(proved => string.Equals(proved.Leg, leg, StringComparison.Ordinal)) is { Tests: [_, ..] tests }
             && tests.All(test => test.Verdict == FlowProofVerdicts.Before);
 
+    /// <summary>What is wrong with this record; null when nothing is.</summary>
+    public string? Problem()
+        => Schema != CurrentSchema ? $"its schema is {Schema.ToString(CultureInfo.InvariantCulture)}, and this build reads {CurrentSchema.ToString(CultureInfo.InvariantCulture)}"
+            : !FlowInstanceId.IsWellFormed(Step) ? $"it names '{Step}', which is not an instance id"
+            : Legs is null || Runs is null || Views is null || Legs.Any(leg => leg is null || string.IsNullOrWhiteSpace(leg.Leg) || leg.Tests is null) ? "it says what it proved and not every list it is made of"
+            : Legs.SelectMany(leg => leg.Tests).Any(test => test is null || string.IsNullOrWhiteSpace(test.Test) || test.Runs is null) ? "it holds a red test it says nothing of"
+            : Legs.SelectMany(leg => leg.Tests).FirstOrDefault(test => !FlowProofVerdicts.All.Contains(test.Verdict, StringComparer.Ordinal)) is { } unknown
+                ? $"its red test '{unknown.Test}' was proved '{unknown.Verdict}', which is none of {string.Join(", ", FlowProofVerdicts.All)}"
+            : null;
+
     /// <summary>How many red tests each verdict holds, every verdict named.</summary>
     [JsonIgnore]
     public IReadOnlyDictionary<string, int> Counted
@@ -880,7 +890,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
             };
 
             owner._fileSystem.CreateDirectory(ask.Directory);
-            JsonStateFile.Write(owner._fileSystem, file, proof);
+            owner._store.WriteProof(file, proof);
             return proof;
         }
     }

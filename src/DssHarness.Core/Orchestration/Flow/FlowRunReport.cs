@@ -93,6 +93,8 @@ public sealed record FlowReportThresholds(
 /// </param>
 /// <param name="Affected">The run's record of affected tests, <c>affected-tests.json</c>; null where the run keeps none, or it does not read.</param>
 /// <param name="AffectedWhy">Why the record of affected tests could not be read, where the file is there and does not read; null where it reads or is not there.</param>
+/// <param name="Proofs">Each test step's proof of who broke its red tests (<c>proof.json</c>), in the order the run made the steps; null where none was read.</param>
+/// <param name="ProofsUnread">Each proof that is there and does not read, with why; null where none is.</param>
 public sealed record FlowRunReportSource(
     OrchestratorLayout Layout,
     FlowFile Flow,
@@ -109,7 +111,9 @@ public sealed record FlowRunReportSource(
     string? DefinitionWhy = null,
     FlowEngineState? Engine = null,
     FlowAffectedTestsFile? Affected = null,
-    string? AffectedWhy = null)
+    string? AffectedWhy = null,
+    IReadOnlyList<FlowProof>? Proofs = null,
+    IReadOnlyList<(string File, string Why)>? ProofsUnread = null)
 {
     /// <summary>What the run's engine is doing, none where the source names none.</summary>
     public FlowEngineState EngineOrNone => Engine ?? FlowEngineState.NoEngine;
@@ -165,6 +169,11 @@ public static partial class FlowRunReport
             notes.Add($"'{source.Layout.AffectedTestsFile}' does not read: {unread} - so the report says nothing of the tests the run's work items affected");
         }
 
+        foreach (var (file, why) in source.ProofsUnread ?? [])
+        {
+            notes.Add($"'{file}' does not read: {why} - so the report says nothing of who broke the red tests it proved");
+        }
+
         return new JsonObject
         {
             ["schema"] = Schema,
@@ -182,6 +191,7 @@ public static partial class FlowRunReport
             ["people"] = new JsonArray([.. PeopleOf(source, at)]),
             ["convergence"] = ConvergenceOf(source),
             ["affectedTests"] = AffectedOf(source.Affected),
+            ["whoBrokeIt"] = WhoBrokeItOf(source.Proofs),
             ["signals"] = new JsonArray([.. Numbered(SignalsOf(source, steps, thresholds, at)).Select(signal => new JsonObject
             {
                 ["id"] = signal.Id,
@@ -362,6 +372,21 @@ public static partial class FlowRunReport
             yield return new("affected tests", told);
         }
 
+        if (report["whoBrokeIt"] is JsonObject proved)
+        {
+            var told = new List<string>();
+
+            told.AddRange(proved["tests"]!.AsArray().Select(test
+                => $"{test!["id"]!.GetValue<string>()}: {test["said"]!.GetValue<string>()} - owner {test["owner"]?.GetValue<string>() ?? "not known"}; runs: {RunsSaid(test["runs"]!)}"));
+            told.AddRange(proved["proofs"]!.AsArray().Select(proof
+                => $"{proof!["id"]!.GetValue<string>()}: {VerdictsSaid(proof)}; {Said(proof["runs"])} run(s), {Said(proof["views"])} view(s) of a copy"
+                    + (proof["ended"]!.GetValue<bool>() ? string.Empty : "; cut off before it ended, so it names no owner")));
+
+            var all = proved["totals"]!;
+            told.Add($"in all, {Said(all["tests"])} red test(s): {VerdictsSaid(all)}; {Said(all["runs"])} run(s), {Said(all["views"])} view(s) of a copy");
+            yield return new("who broke it", told);
+        }
+
         if (report["signals"] is JsonArray { Count: > 0 } signals)
         {
             yield return new("signals", [.. signals.Select(signal => $"{signal!["id"]!.GetValue<string>()}: {signal["said"]!.GetValue<string>()}")]);
@@ -433,6 +458,74 @@ public static partial class FlowRunReport
             },
         };
     }
+
+    /// <summary>
+    /// Who broke each red test the run's test steps proved (<see cref="FlowProof"/>, <see cref="RedProof"/>): each red test
+    /// with its verdict, its owner or none, what the run's red results say of it (<see cref="FlowProofTest.Said"/>) and how
+    /// it came out in each run of its proof; each proof with how many red tests each verdict holds, its runs and the views
+    /// of a copy it made, and whether it ended; and the run's totals of each. None where no step's proof was read.
+    /// </summary>
+    /// <param name="proofs">Each test step's proof, in the order the run made the steps; null where none was read.</param>
+    private static JsonObject? WhoBrokeItOf(IReadOnlyList<FlowProof>? proofs)
+    {
+        if (proofs is not [_, ..])
+        {
+            return null;
+        }
+
+        static string IdOf(FlowProof proof) => $"{proof.Step}@{proof.Attempt.ToString(CultureInfo.InvariantCulture)}";
+
+        static JsonObject Counted(IReadOnlyList<FlowProof> each, JsonObject into)
+        {
+            var counted = each.Select(proof => proof.Counted).ToList();
+
+            foreach (var verdict in FlowProofVerdicts.All)
+            {
+                into[verdict] = counted.Sum(count => count[verdict]);
+            }
+
+            into["runs"] = each.Sum(proof => proof.Runs.Count);
+            into["views"] = each.Sum(proof => proof.Views.Count);
+            return into;
+        }
+
+        return new JsonObject
+        {
+            ["tests"] = new JsonArray([.. proofs.SelectMany(proof => proof.Legs.SelectMany(leg => leg.Tests.Select(test => (JsonNode)new JsonObject
+            {
+                ["id"] = $"{IdOf(proof)}/{leg.Leg}/{test.Test}",
+                ["step"] = proof.Step,
+                ["leg"] = leg.Leg,
+                ["test"] = test.Test,
+                ["unit"] = test.Unit,
+                ["verdict"] = test.Verdict,
+                ["owner"] = test.Owner,
+                ["combinedOnly"] = test.CombinedOnly,
+                ["selectedBy"] = new JsonArray([.. test.Evidence.Select(reach => (JsonNode?)JsonValue.Create(reach.Item))]),
+                ["runs"] = new JsonObject
+                {
+                    ["with"] = test.Runs.With,
+                    ["again"] = test.Runs.Again,
+                    ["without"] = test.Runs.Without,
+                    ["withoutAgain"] = test.Runs.WithoutAgain,
+                },
+                ["said"] = test.Said(proof.ItemSaid),
+            })))]),
+            ["proofs"] = new JsonArray([.. proofs.Select(proof => (JsonNode)Counted([proof], new JsonObject { ["id"] = IdOf(proof), ["ended"] = proof.Ended }))]),
+            ["totals"] = Counted(proofs, new JsonObject { ["tests"] = proofs.Sum(proof => proof.Legs.Sum(leg => leg.Tests.Count)) }),
+        };
+    }
+
+    /// <summary>How many red tests each verdict holds, as a report's line says them.</summary>
+    private static string VerdictsSaid(JsonNode counted) => string.Join(", ", FlowProofVerdicts.All.Select(verdict => $"{Said(counted[verdict])} {verdict}"));
+
+    /// <summary>How a red test came out in each run of its proof, as a report's line says it: its own run, then each run made, those not made left out.</summary>
+    private static string RunsSaid(JsonNode runs)
+        => string.Join(
+            ", ",
+            new[] { ("its run", "with"), ("again in its tree", "again"), ("without the item's changes", "without"), ("once more there", "withoutAgain") }
+                .Where(run => runs[run.Item2] is not null)
+                .Select(run => $"{run.Item1} {runs[run.Item2]!.GetValue<string>()}"));
 
     /// <summary>One aligned table over <paramref name="head"/> and <paramref name="rows"/>, its columns padded to their widest.</summary>
     private static string Table(IReadOnlyList<string> head, IReadOnlyList<string[]> rows)

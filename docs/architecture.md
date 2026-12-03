@@ -3068,8 +3068,8 @@ goes through the step's own legs (`LegStepRunner.RunAgainAsync`: the step's isol
 queue, the engine told what holds them back), each run takes every test it is for at once and each other item is tried
 once, so the work grows with what is still to be told, with no cap and no clock. A step that proves its red holds its
 tree until its attempt ends - it never says every leg is placed (`LegStepRunner.ProvesItsRed`) - so the proof reads the
-tree its legs ran on. The proof is kept in the step's directory (`proof.json`, `FlowProof`, written as each run ends and
-whole once it ended; each run's ledger under `proof/<n>/`), taken away as the next attempt proves; each red entry of the
+tree its legs ran on. The proof is kept in the step's directory (`proof.json`, `FlowProof`, written through
+`OrchestrationStore.WriteProof` as each run ends and whole once it ended; each run's ledger under `proof/<n>/`), taken away as the next attempt proves; each red entry of the
 step's output says each red test's verdict, owner and why (`tests`, `RedProof.Tell`), the output counts them
 (`proof`), and `{run.red}` says each after its leg as the proof words it (`FlowProofTest.Said`, `FlowChecks.RedLines`).
 The one owner of a step's ending from its legs (`FlowCoordinator.Ends`) reads the proof (`FlowStepResult.Proof`): a leg
@@ -5216,7 +5216,11 @@ left, what loops left), the affected tests (each entry of the run's record of af
 `FlowAffectedTests.Told`, each of its legs' choice counted by what chose each unit, the units named for an item that
 no leg's runner listed - named, and run nowhere - and what the graph missed, `FlowAffectedTests.Missed`: each unit a
 check named that no leg chose for the changes or a doubt, said only where every leg of the entry chose; and the run's
-totals of each - a record that does not read is a note, `OrchestrationStore.ReadAffectedTestsOrWhy`) and the signals a
+totals of each - a record that does not read is a note, `OrchestrationStore.ReadAffectedTestsOrWhy`), who broke it
+(`FlowRunReport.WhoBrokeItOf`, from each test step's `proof.json`, read through `OrchestrationStore.ReadProofOrWhy` - one
+that does not read is a note: each red test with what the proof's one owner of the words says of it,
+`FlowProofTest.Said`, its owner or not known and how it came out in each run of its proof; each proof with its count of
+each verdict, its runs, its views of a copy and whether it ended; and the totals) and the signals a
 reader starts from - the slowest and most
 expensive steps, the most retried, every fallback, the longest wait for a person, queue waits past a share of a step's
 own time, a cache share under its bound on an attempt whose input reaches past it, a step that read past the depth of

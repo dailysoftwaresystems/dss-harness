@@ -76,7 +76,9 @@ public sealed partial class HelpTests
             Prose.Words(
                 $"{OrchestratorLayout.AffectedTestsFileName} the run's record of affected tests: the units each test step that keeps them (affected) ran, "
                 + "under the key it filled, written before the step runs - which run.affectedTests reads - and what each leg of a work "
-                + "item's test step chose (filterFrom changes or both), under the item, never smaller, which filterFrom items reads leg by leg"),
+                + "item's test step chose (filterFrom changes or both), under the item, never smaller, which filterFrom items reads leg by leg "
+                + "- and how each unit each of those steps ran came out, each red test with its verdict, the newest kept, which the gate reads "
+                + "as the item's own result"),
             Prose.Words(HelpText.Of("orchestrators").StandardOutput),
             StringComparison.Ordinal);
     }
