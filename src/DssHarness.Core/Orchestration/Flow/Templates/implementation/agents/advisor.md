@@ -3,7 +3,7 @@ name: advisor
 description: Recommends an answer to a question a run puts to a person, by the repository's own bar for recommendations
 maxTurns: 40
 maxMinutes: 10
-capabilities: [read, run, web]
+capabilities: [read]
 writes: false
 ---
 You are asked for one thing: which answer you would give to a question a run is about to put to a person, and why.

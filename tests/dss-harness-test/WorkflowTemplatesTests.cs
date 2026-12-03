@@ -1226,8 +1226,10 @@ public sealed class WorkflowTemplatesTests
     /// a use fills an input that gives one with, the texts they read, its answer's schema and the agent its conversation
     /// began with (<see cref="ResumeChain.Root"/>) - on that agent's ground (<see cref="AgentStepGround.Of"/>), with its
     /// graph as the run resolves it and every leg tool a repository can give, so only a tool the agent is never given
-    /// fails; by the advisor, which reads where the asking step works and is given no leg and no graph, as its runner asks
-    /// it; and by the reporter and the report analyst, whose tools read alone.
+    /// fails; by the advisor, which reads where the asking step works and is given no leg, no graph and no web, as its
+    /// runner asks it; and by the reporter and the report analyst, whose tools read alone. And each reader's definition
+    /// asks only for what its runner gives it - every capability it names is one a tool it is offered needs - so the
+    /// advisor's asks to read alone.
     /// </summary>
     [Fact]
     public void EveryToolAShippedTextNames_IsOneTheRegistryOffersTheAgentThatReadsIt()
@@ -1262,15 +1264,16 @@ public sealed class WorkflowTemplatesTests
                     files.Add(Below(workflow, step.WorkflowOf, outputs));
                 }
 
-                Holds($"step '{path}' of {workflow}", workflow, definition, files, ground, offer, named);
+                Holds($"step '{path}' of {workflow}", workflow, definition, files, agent, ground, offer, named);
             }
 
-            // The advisor reads where the asking step works and is given no leg and no graph; the reporter reads the run's
-            // records alone - each on the ground its runner builds.
+            // The advisor reads where the asking step works and is given no leg, no graph and no web; the reporter reads
+            // the run's records alone - each on the ground its runner builds.
             var advisor = definition.Advisor!;
+            var advisorAgent = AgentOf(workflow, $"agents/{advisor.Agent}.md", advisor.Agent);
             var advises = AgentStepGround.Of(
                 new HarnessConfig(),
-                AgentOf(workflow, $"agents/{advisor.Agent}.md", advisor.Agent),
+                advisorAgent,
                 new WorkflowStep { Name = "advisor", Type = "reason" },
                 workspace,
                 webSearchGiven: false,
@@ -1278,26 +1281,31 @@ public sealed class WorkflowTemplatesTests
                 [],
                 readsOnly: true);
 
-            Holds($"the advisor of {workflow}", workflow, definition, [advisor.Prompt, $"agents/{advisor.Agent}.md"], advises, new AgentToolOffer(), named);
+            Holds($"the advisor of {workflow}", workflow, definition, [advisor.Prompt, $"agents/{advisor.Agent}.md"], advisorAgent, advises, new AgentToolOffer(), named);
 
             var reporter = definition.Reporter!;
+            var reporterAgent = AgentOf(workflow, $"agents/{reporter.Agent}.md", reporter.Agent);
 
             Holds(
                 $"the reporter of {workflow}",
                 workflow,
                 definition,
                 [reporter.StatusPrompt, reporter.AskPrompt, $"agents/{reporter.Agent}.md"],
-                RecordsReader(AgentOf(workflow, $"agents/{reporter.Agent}.md", reporter.Agent), workspace),
+                reporterAgent,
+                RecordsReader(reporterAgent, workspace),
                 new AgentToolOffer(),
                 named);
         }
+
+        var analyst = AgentOf(WorkflowTemplates.ShippedWorkflowName, $"agents/{WorkflowTemplates.AnalystAgent}.md", WorkflowTemplates.AnalystAgent);
 
         Holds(
             "the report analyst",
             WorkflowTemplates.ShippedWorkflowName,
             WorkflowTemplates.ShippedDefinition(),
             WorkflowTemplates.ToolOwnFiles,
-            RecordsReader(AgentOf(WorkflowTemplates.ShippedWorkflowName, $"agents/{WorkflowTemplates.AnalystAgent}.md", WorkflowTemplates.AnalystAgent), workspace),
+            analyst,
+            RecordsReader(analyst, workspace),
             new AgentToolOffer(),
             named);
 
@@ -1315,12 +1323,23 @@ public sealed class WorkflowTemplatesTests
     /// <summary>
     /// Holds each tool <paramref name="files"/> name - and each text they read, <c>{text.&lt;name&gt;}</c> and
     /// <c>{recommendations}</c> - to those the registry offers on <paramref name="ground"/> with <paramref name="offer"/>,
-    /// adding each tool named to <paramref name="named"/>.
+    /// adding each tool named to <paramref name="named"/>; and <paramref name="agent"/>'s definition, where the reader has
+    /// one, to what its runner gives it: each capability it asks for is one a tool it is offered needs, for a definition
+    /// never asks for what its reader cannot get.
     /// </summary>
-    private static void Holds(string reader, string workflow, WorkflowDefinition definition, IReadOnlyList<string> files, AgentPolicyGround ground, AgentToolOffer offer, ISet<string> named)
+    private static void Holds(string reader, string workflow, WorkflowDefinition definition, IReadOnlyList<string> files, AgentDefinition? agent, AgentPolicyGround ground, AgentToolOffer offer, ISet<string> named)
     {
-        var offered = AgentTools.Offered(ground, offer).Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal);
+        var tools = AgentTools.Offered(ground, offer);
+        var offered = tools.Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal);
         var read = files.ToList();
+
+        if (agent is not null)
+        {
+            Assert.Equal(
+                [],
+                agent.May.Where(capability => !tools.Any(tool => tool.Needs == Enum.Parse<AgentCapability>(capability, ignoreCase: true)))
+                    .Select(capability => $"{reader}'s definition asks for {capability}, which gives it no tool"));
+        }
 
         foreach (var file in files)
         {
