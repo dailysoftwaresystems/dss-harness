@@ -216,16 +216,15 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
 
     /// <summary>
     /// A ctest entry's own test-case filter is taken off its program, its other filters kept, and read of the program's
-    /// listing as doctest reads a filter: its names apart at each comma no backslash escapes, each choosing the names read
-    /// alike with it; a wildcard that is a listed name no other can match chooses it, and any other wildcard, or a filter
-    /// given no value, is not read here.
+    /// listing as doctest reads a filter: its patterns apart at each comma no backslash escapes, each matched as doctest
+    /// matches one, a wildcard too; a filter given no value is none, and chooses every name.
     /// </summary>
     [Theory]
     [InlineData("units|--test-case=adds", "Adds|adds")]
     [InlineData("units|--test-case=fails|-tc=with a\\, comma and \\\\ backslash,fails", "fails|with a, comma and \\ backslash")]
     [InlineData("units|--test-case=with * stars? and", "with * stars? and")]
     [InlineData("units|--test-case=gone", "")]
-    [InlineData("units|--test-case=in*", null)]
+    [InlineData("units|--test-case=in*", "in a begun suite|in a decorated suite|in a suite")]
     [InlineData("units|--test-case=", null)]
     public void An_entrys_own_filter_is_read_of_its_programs_listing(string command, string? chosen)
     {
@@ -235,8 +234,85 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
         var choose = reads.Chooser(program, new TestListing([.. Names.Select(name => new TestUnit(name, []))]));
 
         Assert.Equal("units --test-suite=*", Line(program.Command));
-        Assert.Equal(chosen?.Split('|', StringSplitOptions.RemoveEmptyEntries), choose(tests)?.Order(StringComparer.Ordinal));
-        Assert.Null(reads.Unfiltered(Tests("units|--no-skip")));
+        Assert.Equal(chosen?.Split('|', StringSplitOptions.RemoveEmptyEntries) ?? Names.Distinct().Order(StringComparer.Ordinal), choose(tests)!.Order(StringComparer.Ordinal));
+        Assert.Equal("units --no-skip", Line(reads.Unfiltered(Tests("units|--no-skip"))!));
+    }
+
+    /// <summary>
+    /// Each filter is read as doctest reads it, which its help says of every filter - comma separated strings, wildcards,
+    /// any of them matching - and its source of how: <c>wildcmp</c> by the bytes of a name's UTF-8, a <c>?</c> one byte,
+    /// the case of ASCII letters folded unless <c>--case-sensitive</c> or <c>--cs</c> says yes as doctest reads a yes or is
+    /// given as a flag; of one spelling of the option the last given a value, its unprefixed spelling before its <c>dt-</c>
+    /// one, and its long and short spellings together; an empty pattern none.
+    /// </summary>
+    [Theory]
+    [InlineData("--test-case=*SIZES*", "sizes<double>|sizes<int>")]
+    [InlineData("--test-case=*SIZES*|--case-sensitive", "")]
+    [InlineData("--test-case=*SIZES*|-cs=No", "sizes<double>|sizes<int>")]
+    [InlineData("--test-case=*SIZES*|--dt-cs=ON", "")]
+    [InlineData("--test-case=*SIZES*|--case-sensitive|-cs=No", "sizes<double>|sizes<int>")]
+    [InlineData("--test-case=*SIZES*|--cs=maybe", "sizes<double>|sizes<int>")]
+    [InlineData("--test-case=sizes<int>,shapes<*>", "shapes<char>|shapes<float>|shapes<long>|shapes<short>|sizes<int>")]
+    [InlineData("--test-case=s?zes<int>", "sizes<int>")]
+    [InlineData("--test-case=café ?", "")]
+    [InlineData("--test-case=café ???", "café ✓")]
+    [InlineData("--test-case=*s", "  Scenario: a cart empties|Adds|adds|fails|over two lines|with : colons and / slashes")]
+    [InlineData("--test-case=a*s*", "Adds|adds")]
+    [InlineData("--test-case=adds|--test-case=", "Adds|adds")]
+    [InlineData("--dt-test-case=fails|--test-case=adds", "Adds|adds")]
+    [InlineData("--dt-test-case=fails", "fails")]
+    [InlineData("--tc=fails|--test-case=adds", "Adds|adds|fails")]
+    [InlineData("--test-case=,adds,,", "Adds|adds")]
+    [InlineData("--test-case=,", null)]
+    [InlineData("--test-case=*", null)]
+    public void Each_filter_is_read_as_doctest_reads_it(string arguments, string? chosen)
+    {
+        IReadsItsFilter reads = _strategy;
+        var tests = Tests($"units|{arguments}");
+        var program = tests with { Command = reads.Unfiltered(tests)! };
+        var choose = reads.Chooser(program, new TestListing([.. Names.Select(name => new TestUnit(name, []))]));
+
+        Assert.Equal(chosen?.Split('|', StringSplitOptions.RemoveEmptyEntries) ?? Names.Distinct().Order(StringComparer.Ordinal), choose(tests)!.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// The test-case filters of a program's entries that each name a test, as <c>doctest_discover_tests</c> gives one an entry,
+    /// are read in work linear in the entries: a name with no wildcard is looked up, and no entry asks every name.
+    /// </summary>
+    [Fact]
+    public void Entries_filters_of_names_are_read_in_work_linear_in_the_entries()
+        => LinearWork.Holds(
+            size =>
+            {
+                IReadsItsFilter reads = _strategy;
+                var names = Enumerable.Range(0, size).Select(at => $"t{at:D6}").ToList();
+                var entries = names.Select(name => Tests($"units|--test-case={name}")).ToList();
+                var listing = new TestListing([.. names.Select(name => new TestUnit(name, []))]);
+
+                return () =>
+                {
+                    var choose = reads.Chooser(entries[0] with { Command = reads.Unfiltered(entries[0])! }, listing);
+
+                    foreach (var entry in entries)
+                    {
+                        Assert.Single(choose(entry)!);
+                    }
+                };
+            },
+            100,
+            "doctest's filters of names");
+
+    /// <summary>On a Windows leg a pattern beyond ASCII is not read here: the program reads its command line in the system's code page.</summary>
+    [Fact]
+    public void On_a_Windows_leg_a_pattern_beyond_ASCII_is_not_read()
+    {
+        IReadsItsFilter reads = _strategy;
+        var tests = Tests("units|--test-case=café*") with { Platform = PlatformNames.Windows };
+        var ascii = Tests("units|--test-case=adds") with { Platform = PlatformNames.Windows };
+        var choose = reads.Chooser(tests with { Command = reads.Unfiltered(tests)! }, new TestListing([.. Names.Select(name => new TestUnit(name, []))]));
+
+        Assert.Null(choose(tests));
+        Assert.Equal(["Adds", "adds"], choose(ascii)!.Order(StringComparer.Ordinal));
     }
 
     /// <summary>A listing that names no test case, or that doctest does not write, is refused and no test is read as none.</summary>

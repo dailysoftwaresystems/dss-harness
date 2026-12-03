@@ -62,6 +62,24 @@ internal static class ListingIndex
             _ => listing.Units.SelectMany(unit => keysOf(unit).Distinct(StringComparer.Ordinal).Select(made => (Key: made, Unit: unit))).ToLookup(pair => pair.Key, pair => pair.Unit, StringComparer.Ordinal))[key];
     }
 
+    /// <summary>
+    /// A strategy's own index of <paramref name="listing"/>, of any shape: made by <paramref name="make"/> at the first
+    /// question asked under <paramref name="kind"/>, and kept while the listing is.
+    /// </summary>
+    /// <typeparam name="T">The index.</typeparam>
+    /// <param name="listing">A strategy's listing.</param>
+    /// <param name="kind">What names the index, the same for the same <paramref name="make"/>.</param>
+    /// <param name="make">Makes the index of a listing.</param>
+    public static T Own<T>(TestListing listing, string kind, Func<TestListing, T> make)
+        where T : class
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(kind);
+        ArgumentNullException.ThrowIfNull(make);
+
+        return (T)IndexOf(listing).Own.GetOrAdd(kind, _ => make(listing));
+    }
+
     private static Index IndexOf(TestListing listing) => Indexes.GetValue(listing, made => new Index(made));
 
     /// <summary>One listing's index.</summary>
@@ -77,6 +95,9 @@ internal static class ListingIndex
 
         /// <summary>Each strategy's own index, by its kind.</summary>
         public ConcurrentDictionary<string, ILookup<string, TestUnit>> Keyed { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Each strategy's own index of another shape, by its kind (<see cref="Own{T}"/>).</summary>
+        public ConcurrentDictionary<string, object> Own { get; } = new(StringComparer.Ordinal);
 
         /// <summary>Each unit's place in the listing, the first where it is listed twice.</summary>
         public IReadOnlyDictionary<TestUnit, int> Order { get; } = OrderOf(listing);

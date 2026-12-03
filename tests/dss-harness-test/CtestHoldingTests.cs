@@ -106,26 +106,63 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
     }
 
     /// <summary>
-    /// Entries that start one program with a filter of their own its strategy reads here - doctest's test-case filter, as
-    /// doctest_discover_tests adds one - list the program once, its filter taken off, and each holds what its filter chooses
-    /// of that listing: a name; a name no test has, nothing. An entry whose filter is a wildcard that may
-    /// choose more than one name is listed by its own command - here answered, as every listing is, with the capture whole.
+    /// Entries that start one program, with a filter of their own its strategy reads here - doctest's test-case filter, as
+    /// doctest_discover_tests adds one, a wildcard among them - or with none, list the program once, its filter taken off, and
+    /// each holds what its filter chooses of that listing: among several entries, only those that choose a test hold it; one
+    /// with no filter holds every test; one whose filter chooses no listed name holds none.
     /// </summary>
     [Fact]
     public async Task Entries_of_one_program_list_it_once_and_each_holds_what_its_filter_chooses()
     {
         var asked = new List<TestCommand>();
         var listing = await _strategy.ListAsync(
-            Tests(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc_one", "doc_none", "fails", "will_fail"), asked),
+            Tests(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc", "doc_one", "doc_none", "fails", "will_fail"), asked),
             TestContext.Current.CancellationToken);
 
         Assert.Equal(
-            ["--list-test-cases --reporters=xml", "--test-case=in* --list-test-cases --reporters=xml"],
+            ["--list-test-cases --reporters=xml"],
             asked.Where(command => Path.GetFileName(command.Program) == "doc_units.exe")
                 .Select(command => string.Join(' ', command.Arguments.Where(argument => !argument.StartsWith("--out=", StringComparison.Ordinal)))));
-        Assert.Equal(["doc_one", "fails", "will_fail"], _strategy.Holding(listing, Doctest("fails")).Select(unit => unit.Name));
-        Assert.Equal(["doc_one"], _strategy.Holding(listing, Doctest("adds")).Select(unit => unit.Name));
+        Assert.Equal(["doc", "fails", "will_fail"], _strategy.Holding(listing, Doctest("fails")).Select(unit => unit.Name));
+        Assert.Equal(["doc", "doc_one"], _strategy.Holding(listing, Doctest("in a suite")).Select(unit => unit.Name));
+        Assert.Equal(["doc"], _strategy.Holding(listing, Doctest("adds")).Select(unit => unit.Name));
+        Assert.Empty(_strategy.Holding(listing, Doctest("is listed by no program")));
     }
+
+    /// <summary>
+    /// Which entries hold each test a change reaches is found in work linear in the entries and the tests: the entries are
+    /// indexed once for the listing, and a test asks the program they share once and finds its entries by one lookup - one
+    /// entry a test, as <c>gtest_discover_tests</c> makes them, is never their product.
+    /// </summary>
+    [Fact]
+    public void Which_entries_hold_each_test_is_found_in_work_linear_in_the_entries()
+        => LinearWork.Holds(
+            size =>
+            {
+                var names = Enumerable.Range(0, size).Select(at => $"Cart.Test{at}").ToList();
+                var program = new TestListing([.. names.Select(name => new TestUnit(name, []))]);
+                var googleTest = new GoogleTestShards();
+                var listing = new TestListing([.. names.Select(name => new TestUnit(name, []))], "4.3.2")
+                {
+                    Programs = names.ToDictionary(
+                        name => name,
+                        name => (IReadOnlyList<ProgramListing>)[new ProgramListing(googleTest, program) { Chosen = new HashSet<string>([name], StringComparer.Ordinal) }],
+                        StringComparer.Ordinal),
+                };
+                var tests = Enumerable.Range(0, size)
+                    .Select(at => new AffectedTest($"units.cpp:{at}", $"Cart.Test{at}", "tests/units.cpp", at, at, ["googletest"]) { Groups = ["Cart"], Name = $"Test{at}" })
+                    .ToList();
+
+                return () =>
+                {
+                    foreach (var test in tests)
+                    {
+                        Assert.Equal([test.Qualified], _strategy.Holding(listing, test).Select(unit => unit.Name));
+                    }
+                };
+            },
+            100,
+            "which ctest entries hold each test");
 
     /// <summary>ctest's description of its entries with only those named <paramref name="names"/> kept, as they are.</summary>
     private static string Kept(string described, params string[] names)

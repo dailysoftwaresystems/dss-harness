@@ -140,35 +140,132 @@ public sealed class CtestShards : ITestShardStrategy
     /// of what it listed of the entry's command. Where any entry's program is known to no strategy - a command that names no
     /// framework's own option, a script, an entry of an environment of its own - that entry may hold any test, so none is
     /// answered for any: a doubt, and the leg runs whole; which entries those are the listing keeps. So is every entry of a
-    /// listing not made for the selection, which lists no program (<see cref="SplitTests.ForSelection"/>). A program several
-    /// entries start alike is asked once, and each listing's units that hold the test are found once: an entry whose own
-    /// filter was read holds the test where a unit it chooses does (<see cref="ProgramListing.Chosen"/>), weighed by the
-    /// fewer of the two, so the work is linear in what the entries choose.
+    /// listing not made for the selection, which lists no program (<see cref="SplitTests.ForSelection"/>). The entries are
+    /// indexed once for the listing (<see cref="Entries"/>), so a test asks each listing several entries share once, and finds
+    /// the entries that hold what it answers by one lookup a name: an entry whose own filter was read holds the test where a
+    /// unit it chooses does (<see cref="ProgramListing.Chosen"/>). The work for a test is the programs and what holds it, never
+    /// the entries - one an entry a test, as <c>gtest_discover_tests</c> makes them, is linear in the tests.
     /// </remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
     {
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(test);
 
-        if (listing.Units.Any(unit => !listing.Programs.ContainsKey(unit.Name)))
+        var entries = ListingIndex.Own(listing, nameof(CtestShards), Entries.Of);
+
+        if (!entries.Known)
         {
             return [];
         }
 
-        var holding = new Dictionary<TestListing, HashSet<string>>(ReferenceEqualityComparer.Instance);
+        var holding = new HashSet<TestUnit>(ReferenceEqualityComparer.Instance);
 
-        return [.. listing.Units.Where(unit => listing.Programs[unit.Name].Any(Holds))];
-
-        bool Holds(ProgramListing program)
+        foreach (var program in entries.Programs)
         {
-            if (!holding.TryGetValue(program.Listing, out var held))
+            Work.Step();
+
+            var held = program.Strategy.Holding(program.Listing, test).Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
+
+            if (held.Count > 0)
             {
-                holding[program.Listing] = held = program.Strategy.Holding(program.Listing, test).Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
+                holding.UnionWith(program.Whole);
             }
 
-            return program.Chosen is not { } chosen ? held.Count > 0
-                : chosen.Count < held.Count ? chosen.Any(held.Contains) : held.Any(chosen.Contains);
+            foreach (var name in held)
+            {
+                Work.Step();
+
+                if (program.Choosing.TryGetValue(name, out var choosing))
+                {
+                    holding.UnionWith(choosing);
+                }
+            }
         }
+
+        return [.. holding.OrderBy(unit => entries.Place[unit])];
+    }
+
+    /// <summary>
+    /// A listing's entries by the programs they start (<see cref="TestListing.Programs"/>), made once for it in steps linear
+    /// in the entries and the names they choose: whether every entry's program is known, each listing of a program once, and
+    /// of each the entries that choose each of its names and those that hold whatever it holds.
+    /// </summary>
+    private sealed class Entries
+    {
+        private Entries(TestListing listing)
+        {
+            var programs = new Dictionary<TestListing, Program>(ReferenceEqualityComparer.Instance);
+            var place = new Dictionary<TestUnit, int>(ReferenceEqualityComparer.Instance);
+
+            for (var at = 0; at < listing.Units.Count && Known; at++)
+            {
+                Work.Step();
+
+                var entry = listing.Units[at];
+
+                place.TryAdd(entry, at);
+
+                if (!listing.Programs.TryGetValue(entry.Name, out var started))
+                {
+                    Known = false;
+                    break;
+                }
+
+                foreach (var program in started)
+                {
+                    if (!programs.TryGetValue(program.Listing, out var known))
+                    {
+                        programs[program.Listing] = known = new Program(program.Strategy, program.Listing);
+                    }
+
+                    if (program.Chosen is not { } chosen)
+                    {
+                        known.Whole.Add(entry);
+                        continue;
+                    }
+
+                    foreach (var name in chosen)
+                    {
+                        Work.Step();
+
+                        if (!known.Choosing.TryGetValue(name, out var choosing))
+                        {
+                            known.Choosing[name] = choosing = [];
+                        }
+
+                        choosing.Add(entry);
+                    }
+                }
+            }
+
+            Programs = [.. programs.Values];
+            Place = place;
+        }
+
+        /// <summary>Whether every entry's program is known.</summary>
+        public bool Known { get; } = true;
+
+        /// <summary>Each listing of a program the entries start, once.</summary>
+        public IReadOnlyList<Program> Programs { get; }
+
+        /// <summary>Each entry's place in the listing, the first where it is listed twice.</summary>
+        public IReadOnlyDictionary<TestUnit, int> Place { get; }
+
+        /// <summary>Indexes <paramref name="listing"/>.</summary>
+        /// <param name="listing">A listing of ctest's.</param>
+        public static Entries Of(TestListing listing) => new(listing);
+    }
+
+    /// <summary>One program's listing, as several entries may start it, with the entries that start it.</summary>
+    /// <param name="Strategy">The strategy that listed it.</param>
+    /// <param name="Listing">What it listed.</param>
+    private sealed record Program(ITestShardStrategy Strategy, TestListing Listing)
+    {
+        /// <summary>The entries that hold whatever it holds: their own filter is not read here.</summary>
+        public List<TestUnit> Whole { get; } = [];
+
+        /// <summary>The entries that choose each of its names by their own filter.</summary>
+        public Dictionary<string, List<TestUnit>> Choosing { get; } = new(StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -176,7 +273,7 @@ public sealed class CtestShards : ITestShardStrategy
     /// entry's own command listed it - asked once for each program its filter taken off where the strategy reads that filter
     /// here, else once for each command, by that strategy's own listing, which runs no test - and
     /// the names of the entries no strategy can say that of: one whose command no strategy, or more than one, knows; one it
-    /// would refuse as it stands; one that sets its own environment or names no directory it starts in, which the listing
+    /// would refuse - its program where its filter is read here, else as it stands; one that sets its own environment or names no directory it starts in, which the listing
     /// could not start as ctest does; and one whose listing failed, however it did.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
@@ -239,22 +336,33 @@ public sealed class CtestShards : ITestShardStrategy
         var own = Starting(tests, new TestCommand(whole[0], [.. whole.Skip(1)], tests.Command.Environment, start));
         var serving = TestShardStrategies.Serving([.. TestShardStrategies.All.Where(strategy => strategy is not CtestShards)], own);
 
-        if (serving is not [var strategy] || strategy.Problem(own) is not null)
+        if (serving is not [var strategy])
         {
             return null;
         }
 
-        // The program the entry starts, its own filter taken off, listed once for every entry that starts it so, and the
-        // entry's filter read of that listing; else, or where that filter is one not read here, the entry's own command.
-        if (strategy is IReadsItsFilter reads
-            && reads.Unfiltered(own) is { } unfiltered
-            && await ListedAsync(Starting(own, unfiltered), strategy, reads, asked, cancellationToken).ConfigureAwait(false) is { Chooser: { } chooser } program
-            && chooser(own) is { } chosen)
+        // The program the entry starts, choosing every test, listed once for every entry that starts it, and the entry's
+        // own filter read of that listing - what would refuse the program refuses the entry; else, where the filter is one
+        // not read here, the entry's own command.
+        if (strategy is IReadsItsFilter reads && reads.Unfiltered(own) is { } unfiltered)
         {
-            return new ProgramListing(strategy, program.Listing) { Chosen = chosen };
+            var program = Starting(own, unfiltered);
+
+            if (strategy.Problem(program) is not null
+                || await ListedAsync(program, strategy, reads, asked, cancellationToken).ConfigureAwait(false) is not { Chooser: { } chooser } listed)
+            {
+                return null;
+            }
+
+            if (chooser(own) is { } chosen)
+            {
+                return new ProgramListing(strategy, listed.Listing) { Chosen = chosen };
+            }
         }
 
-        return await ListedAsync(own, strategy, null, asked, cancellationToken).ConfigureAwait(false) is { } listed ? new ProgramListing(strategy, listed.Listing) : null;
+        return strategy.Problem(own) is null && await ListedAsync(own, strategy, null, asked, cancellationToken).ConfigureAwait(false) is { } whole
+            ? new ProgramListing(strategy, whole.Listing)
+            : null;
     }
 
     /// <summary>The leg's tests as <paramref name="command"/> runs them, from where it starts.</summary>

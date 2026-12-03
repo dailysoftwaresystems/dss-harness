@@ -31,8 +31,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// listing, made in that order with those filters, gives (<c>Context::run</c>). So no name is ever matched against
 /// another. On a Windows leg a name beyond ASCII is given by its place too, for a program reads its command line in the
 /// system's code page. Each range of a shard's places is a process of its own, which keeps every filter of the command.
-/// Of several <c>--test-case=</c> the last alone is read, so the shard's is the only one on a command line that gives names;
-/// the suite, file and exclusion filters stay, for the listing was made with them. A comma and a backslash in a name are
+/// Of several <c>--test-case=</c> the last that holds a value is read, and of several <c>--tc=</c> too, the two together;
+/// the shard's is the only one on a command line that gives names; the suite, file and exclusion filters stay, for the
+/// listing was made with them. A ctest entry's own test-case filter is read here as doctest reads it (<see cref="IReadsItsFilter"/>). A comma and a backslash in a name are
 /// escaped to the filter.
 /// A name written across two lines is listed, and reported, in an attribute, which every XML reader gives back with one blank
 /// in place of the break: its unit is named so, and a filter of that name chooses nothing, so a shard dealt it reports none of
@@ -182,6 +183,12 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
     private const string Range = "with which it runs a range of its tests by their numbers, which are each shard's own";
     private const string Inside = "with which it chooses inside a test, and a shard is given whole tests";
 
+    /// <summary>What doctest reads as a yes, whatever the case of its letters.</summary>
+    private static readonly string[] Yes = ["1", "true", "on", "yes"];
+
+    /// <summary>What doctest reads as a no, whatever the case of its letters.</summary>
+    private static readonly string[] No = ["0", "false", "off", "no"];
+
     /// <inheritdoc/>
     public string Runner => "doctest";
 
@@ -204,59 +211,206 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
     bool IOwnOptions.IsOwn(string argument) => IsOwnOption(argument);
 
     /// <inheritdoc/>
-    /// <remarks>Its <c>--test-case=</c>, in any of its spellings; its other filters stay, and the listing applies them.</remarks>
+    /// <remarks>Its <c>--test-case=</c>, in any of its spellings, taken off; its other filters stay, and the listing applies them.</remarks>
     TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         var words = Options.Read(tests.Command.Arguments);
 
-        return words.UnclearProblem is null && words.Gives(Filter) ? tests.Command with { Arguments = words.With([], null, Filter) } : null;
+        return words.UnclearProblem is null ? tests.Command with { Arguments = words.With([], null, Filter) } : null;
     }
 
     /// <inheritdoc/>
     /// <remarks>
-    /// The last <c>--test-case=</c>, which doctest reads, its names apart at each comma no backslash escapes. Each is read as
-    /// doctest reads a filter, in one table of the listing's names read so (<see cref="Spelled"/>): one with no wildcard
-    /// chooses the names read alike with it, and one with a wildcard that is a listed name no other can match
-    /// (<see cref="Spelled.Alone"/>) those too; any other wildcard may choose more, and is not read.
+    /// The patterns doctest reads of its test-case filter (<see cref="TestCases"/>), each matched as doctest matches one
+    /// (<see cref="Wildcmp"/>) against each name of the listing read as doctest reads a name (<see cref="Read"/>) - a pattern
+    /// with no wildcard looked up in one table of them - under the case rule its command gives (<see cref="IsCaseSensitive"/>);
+    /// no pattern chooses every name. Not read on a Windows leg where a pattern holds what is beyond ASCII: the program reads
+    /// its command line in the system's code page, and its filter matches bytes.
     /// </remarks>
     Func<SplitTests, IReadOnlySet<string>?> IReadsItsFilter.Chooser(SplitTests program, TestListing listing)
     {
         ArgumentNullException.ThrowIfNull(program);
         ArgumentNullException.ThrowIfNull(listing);
 
-        var caseSensitive = Options.Read(program.Command.Arguments).Gives(CaseSensitive);
-        var spelled = new Spelled([.. listing.Units.Select(unit => unit.Name)], caseSensitive);
+        var caseSensitive = IsCaseSensitive(program.Command.Arguments);
+        var keys = listing.Units.Select(unit => unit.Name).Distinct(StringComparer.Ordinal).ToLookup(name => Read(name, caseSensitive), StringComparer.Ordinal);
 
         return tests =>
         {
-            // A filter given no value is none: doctest reads it as not given, and runs every test.
-            if (Options.Read(tests.Command.Arguments).Values(Filter).LastOrDefault() is not { Length: > 0 } filter)
+            var patterns = TestCases(tests.Command.Arguments);
+
+            if (patterns.Count == 0)
+            {
+                return keys.SelectMany(alike => alike).ToHashSet(StringComparer.Ordinal);
+            }
+
+            if (tests.Platform == PlatformNames.Windows && patterns.Any(pattern => pattern.AsSpan().ContainsAnyExceptInRange((char)0, (char)0x7F)))
             {
                 return null;
             }
 
             var chosen = new HashSet<string>(StringComparer.Ordinal);
 
-            foreach (var pattern in Patterns(filter))
+            foreach (var key in patterns.Select(pattern => Read(pattern, caseSensitive)))
             {
-                var key = Read(pattern, caseSensitive);
-                var wild = key.AsSpan().IndexOfAny('*', '?') >= 0;
-
-                if (wild && !(spelled.Keys.Contains(key) && spelled.Alone(key)))
+                if (key.AsSpan().IndexOfAny('*', '?') < 0)
                 {
-                    return null;
+                    chosen.UnionWith(keys[key]);
+                    continue;
                 }
 
-                chosen.UnionWith(spelled.Keys[key]);
+                foreach (var alike in keys.Where(alike => Wildcmp(alike.Key, key)))
+                {
+                    chosen.UnionWith(alike);
+                }
             }
 
             return chosen;
         };
     }
 
-    /// <summary>The names a test-case filter gives, apart at each comma no backslash escapes, a backslash before a comma or a backslash taken off (<c>parseCommaSepArgs</c>).</summary>
+    /// <summary>
+    /// The patterns of a command's test-case filter as doctest reads them: of <c>test-case=</c> and of <c>tc=</c> each the value
+    /// its option reader finds (<see cref="OptionValue"/>), apart at each comma no backslash escapes, a backslash before a comma
+    /// or a backslash taken off, and an empty part left out (<c>parseCommaSepArgs</c>); the two together.
+    /// </summary>
+    /// <param name="arguments">The command's arguments.</param>
+    internal static IReadOnlyList<string> TestCases(IReadOnlyList<string> arguments)
+        => [.. new[] { "test-case=", "tc=" }.Select(option => OptionValue(arguments, option)).OfType<string>().SelectMany(Patterns)];
+
+    /// <summary>
+    /// The value doctest reads of an option (<c>parseOption</c>): as <paramref name="option"/> is written, else with its
+    /// <c>dt-</c> prefix (<see cref="OptionIn"/>); null where neither is given a value.
+    /// </summary>
+    /// <param name="arguments">The command's arguments.</param>
+    /// <param name="option">The option's name, with its <c>=</c>.</param>
+    private static string? OptionValue(IReadOnlyList<string> arguments, string option)
+        => OptionIn(arguments, option, value: true) ?? OptionIn(arguments, Prefix + option, value: true);
+
+    /// <summary>
+    /// Where doctest finds an option (<c>parseOptionImpl</c>): from the last argument to the first, the first that holds
+    /// <paramref name="pattern"/> with only dashes before it, and at least one - for a value, the first such with a value
+    /// after it; for a flag, the first that ends with it. The value, or for a flag the empty text; null where none is.
+    /// </summary>
+    /// <param name="arguments">The command's arguments.</param>
+    /// <param name="pattern">The option's name, with its <c>=</c> where it takes a value.</param>
+    /// <param name="value">Whether a value is read.</param>
+    private static string? OptionIn(IReadOnlyList<string> arguments, string pattern, bool value)
+    {
+        for (var at = arguments.Count - 1; at >= 0; at--)
+        {
+            Work.Step();
+
+            var argument = arguments[at];
+            var found = argument.IndexOf(pattern, StringComparison.Ordinal);
+
+            if (found <= 0 || argument.AsSpan(0, found).ContainsAnyExcept('-'))
+            {
+                continue;
+            }
+
+            var rest = argument[(found + pattern.Length)..];
+
+            if (!value ? rest.Length == 0 : rest.Length > 0)
+            {
+                return rest;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Whether a command's filters are matched by case, as doctest reads it (<c>DOCTEST_PARSE_AS_BOOL_OR_FLAG</c>): the
+    /// value of <c>case-sensitive=</c>, else of <c>cs=</c>, where it is a yes or a no doctest knows; else whether either is
+    /// given as a flag; else not.
+    /// </summary>
+    /// <param name="arguments">The command's arguments.</param>
+    internal static bool IsCaseSensitive(IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        foreach (var option in new[] { "case-sensitive=", "cs=" })
+        {
+            if (OptionValue(arguments, option) is not { } given)
+            {
+                continue;
+            }
+
+            if (Array.Exists(Yes, word => Ascii.EqualsIgnoreCase(given, word)))
+            {
+                return true;
+            }
+
+            if (Array.Exists(No, word => Ascii.EqualsIgnoreCase(given, word)))
+            {
+                return false;
+            }
+        }
+
+        return new[] { "case-sensitive", "cs" }.Any(flag => OptionIn(arguments, flag, value: false) is not null || OptionIn(arguments, Prefix + flag, value: false) is not null);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="name"/> matches <paramref name="pattern"/> as doctest's <c>detail::wildcmp</c> matches them,
+    /// both read as doctest reads a name (<see cref="Read"/>): a <c>?</c> any one character, a <c>*</c> any run of them, the
+    /// last <c>*</c> taken one character further where what follows it fails.
+    /// </summary>
+    /// <param name="name">A name, read.</param>
+    /// <param name="pattern">A pattern, read.</param>
+    internal static bool Wildcmp(string name, string pattern)
+    {
+        var (at, wild) = (0, 0);
+
+        // Up to the first '*', each character matched alike or by a '?'.
+        while (at < name.Length && (wild == pattern.Length || pattern[wild] != '*'))
+        {
+            Work.Step();
+
+            if (wild == pattern.Length || (pattern[wild] != name[at] && pattern[wild] != '?'))
+            {
+                return false;
+            }
+
+            (wild, at) = (wild + 1, at + 1);
+        }
+
+        var (resumeWild, resumeAt) = (wild, at);
+
+        while (at < name.Length)
+        {
+            Work.Step();
+
+            if (wild < pattern.Length && pattern[wild] == '*')
+            {
+                if (++wild == pattern.Length)
+                {
+                    return true;
+                }
+
+                (resumeWild, resumeAt) = (wild, at + 1);
+            }
+            else if (wild < pattern.Length && (pattern[wild] == name[at] || pattern[wild] == '?'))
+            {
+                (wild, at) = (wild + 1, at + 1);
+            }
+            else
+            {
+                (wild, at) = (resumeWild, resumeAt++);
+            }
+        }
+
+        while (wild < pattern.Length && pattern[wild] == '*')
+        {
+            wild++;
+        }
+
+        return wild == pattern.Length;
+    }
+
+    /// <summary>The patterns a test-case filter gives, apart at each comma no backslash escapes, a backslash before a comma or a backslash taken off, an empty one left out (<c>parseCommaSepArgs</c>).</summary>
     /// <param name="filter">The filter's value.</param>
     private static IEnumerable<string> Patterns(string filter)
     {
@@ -272,7 +426,11 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
             }
             else if (filter[at] == ',')
             {
-                yield return pattern.ToString();
+                if (pattern.Length > 0)
+                {
+                    yield return pattern.ToString();
+                }
+
                 pattern.Clear();
             }
             else
@@ -281,7 +439,10 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
             }
         }
 
-        yield return pattern.ToString();
+        if (pattern.Length > 0)
+        {
+            yield return pattern.ToString();
+        }
     }
 
     /// <inheritdoc/>
@@ -354,7 +515,7 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
         // A filter is a wildcard pattern matched without regard to case: whatever else a name given as one would run is tied
         // to it, so the two are never dealt apart and the shard that runs one runs exactly what it was dealt; a name no filter
         // of it chooses alone is given by its place, the test's number among those listed, which doctest's range reads.
-        var (placed, tied) = Chosen([.. cases.Select(test => test.Name).Distinct(StringComparer.Ordinal)], words.Gives(CaseSensitive), tests.Platform == PlatformNames.Windows);
+        var (placed, tied) = Chosen([.. cases.Select(test => test.Name).Distinct(StringComparer.Ordinal)], IsCaseSensitive(tests.Command.Arguments), tests.Platform == PlatformNames.Windows);
         var together = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var alike in tied)
