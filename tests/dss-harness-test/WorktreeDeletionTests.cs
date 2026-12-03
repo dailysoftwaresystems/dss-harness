@@ -1046,7 +1046,7 @@ public sealed class WorktreeDeletionTests
 
         Assert.NotNull(witness);
         Assert.Equal(0, witness.Release());
-        Assert.Equal($"Could not copy the index '{index}' to compare the files it marks: '{index}' is a pipe, which is no file to read.", refused.Message);
+        Assert.Equal($"Could not copy the index '{index}' to compare the files it marks: '{index}' is a pipe, which is no file to read", refused.Message);
     }
 
     [Fact]
