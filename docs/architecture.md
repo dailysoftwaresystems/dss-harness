@@ -13714,7 +13714,11 @@ property and the file; and it is said on the leg's line where they are not, nami
 a file the results read is it and else the options alone. Every property is held to it after the
 run, whoever gave it, and a file a note before the run named is not said again. An MSBuild older
 than 17.10 (`MSBuildWitness.DigestsSince`), whose `StableStringHash` takes no algorithm, as its
-documentation says, makes no digest and says such a value as `_`. What one as new or newer makes is
+documentation says, makes no digest and says such a value as `_` - the .NET SDKs 8.0.1xx and 8.0.2xx
+(MSBuild 17.8 and 17.9; an older one says nothing at all): there the run settings file a project gives
+VSTest, a response, configuration or run settings file a project hands the applications, and a
+report's file name a property after `-p:` gives are not known, and the tests prove nothing where they
+count. What one as new or newer makes is
 never taken on its word: each record says MSBuild's version and its digest, under the witness's key,
 of a fixed calibration text (`ReportDigest.Calibration`, a character of each length UTF-8 gives one and
 letters of both cases), which the harness makes too (`MSBuildWitness.Calibrated`, through which every

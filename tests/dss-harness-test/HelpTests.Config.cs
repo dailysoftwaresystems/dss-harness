@@ -290,6 +290,32 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The config topic, the README and the architecture each say what an MSBuild older than the first that makes digests
+    /// leaves unknown - the run settings file a project gives VSTest, a file a project hands the applications, a report's
+    /// name a property after -p: gives - which SDKs those are, and that a newer one whose calibration is not the harness's
+    /// is read so too; by the gate the code holds.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysWhatAnMSBuildOlderThanTheDigestsLeavesUnknown()
+    {
+        var said = $"An MSBuild older than {MSBuildWitness.DigestsSince} - the .NET SDKs 8.0.1xx and 8.0.2xx; one older than 17.8 says "
+            + "nothing at all - says no path a project hands the applications, so the run settings file a project gives VSTest, a "
+            + "response, configuration or run settings file a project hands the applications, and a report's file name a property "
+            + "after -p: gives are not known, and the tests prove nothing where they count; so too where a newer MSBuild's digest "
+            + "of the harness's calibration text is not the harness's own, which the leg says.";
+
+        Assert.Contains(said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(said.Replace("-p:", "`-p:`", StringComparison.Ordinal), Prose.Document("README.md"), StringComparison.Ordinal);
+        Assert.Contains(
+            $"says such a value as `_` - the .NET SDKs 8.0.1xx and 8.0.2xx (MSBuild 17.8 and 17.9; an older one says nothing at "
+                + "all): there the run settings file a project gives VSTest, a response, configuration or run settings file a "
+                + "project hands the applications, and a report's file name a property after `-p:` gives are not known, and the "
+                + "tests prove nothing where they count.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The config topic, the README and the architecture each say that a report given one file's name - an option that ends
     /// -filename, a VSTest logger's LogFileName - is written over by each application: refused where the results read it,
     /// said on the leg's line where they do not; and the architecture says why VSTest's TRX logger, given no name, loses none.

@@ -493,7 +493,12 @@ them, and has the applications run one at a time first. A response file, a resul
 configuration file or run settings the args hand the applications, each reads from where `dotnet test`
 starts it - its project's `RunWorkingDirectory`, as the build said it - and the harness reads it
 there; where the projects of the leg's build said different ones, it is not read, and the tests prove
-nothing. All that MSBuild says is heard where the
+nothing. An MSBuild older than 17.10 - the .NET SDKs 8.0.1xx and 8.0.2xx; one older than 17.8 says
+nothing at all - says no path a project hands the applications, so the run settings file a project
+gives VSTest, a response, configuration or run settings file a project hands the applications, and a
+report's file name a property after `-p:` gives are not known, and the tests prove nothing where they
+count; so too where a newer MSBuild's digest of the harness's calibration text is not the harness's
+own, which the leg says. All that MSBuild says is heard where the
 args name `{buildArgs}` and the leg built its project; elsewhere none of it is judged, before the
 tests or after them - what a project hands its applications, the configuration file beside each
 application, where `dotnet test` starts each application, and in a run whole a report the args name
