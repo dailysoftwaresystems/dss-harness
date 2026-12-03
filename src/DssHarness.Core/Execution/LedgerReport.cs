@@ -150,6 +150,9 @@ public sealed record LedgerLine(
     /// <summary>What a work item's changes chose of the leg's tests, as <see cref="LegEntry.Affected"/> says.</summary>
     public Testing.Affected.AffectedLeg? Affected { get; init; }
 
+    /// <summary>Every test the leg's run reported red, as <see cref="LegEntry.Red"/> says.</summary>
+    public Testing.LegRed? Red { get; init; }
+
     /// <summary>What the leg's failing phase digested to, as <see cref="LegEntry.Digest"/> says: the typed errors, whole.</summary>
     public ResultDigest? Digest { get; init; }
 
@@ -472,6 +475,7 @@ public sealed class LedgerReport
                     FailedUnits = entry.FailedUnits,
                     Shards = entry.Shards,
                     Affected = entry.Affected,
+                    Red = entry.Red,
                     Digest = entry.Digest,
                     Arms = entry.Arms,
                     Tree = entry.Tree,
@@ -561,6 +565,7 @@ public sealed class LedgerReport
         rows.AddRange(RenderTimings());
         rows.AddRange(RenderFirstErrors());
         rows.AddRange(RenderFailedUnits());
+        rows.AddRange(RenderRedTests());
         rows.AddRange(RenderShards());
         rows.AddRange(RenderTails());
         rows.AddRange(RenderKeptOnFailure());
@@ -602,6 +607,26 @@ public sealed class LedgerReport
             rows.Add(string.Empty);
             rows.Add($"{line.Leg}: {ReportText.Counted(units.Count, "unit")} failed to build");
             rows.AddRange(units.Select(unit => "  " + unit.Named));
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// Each test each red leg's run reported red, as a block below the table: how many under the leg - and why which are red
+    /// is not known, or not all of it, where it is not - then each test by its name, with the unit of the leg's listing that
+    /// holds it and the shard that ran it where it has them: every one, however many, as the leg's line keeps them
+    /// (<see cref="LegEntry.Red"/>). Below rather than in the table, as the units a build failed are.
+    /// </summary>
+    private IReadOnlyList<string> RenderRedTests()
+    {
+        var rows = new List<string>();
+
+        foreach (var line in Lines.Where(line => line.Red is not null))
+        {
+            rows.Add(string.Empty);
+            rows.Add($"{line.Leg}: {line.Red!.Describe()}");
+            rows.AddRange(line.Red.Tests.Select(test => "  " + test.Describe()));
         }
 
         return rows;
@@ -1088,6 +1113,17 @@ public sealed class LedgerReport
                 // which changes, the doubts, each name its runner lists nothing for - or that it ran whole and why, its texts
                 // shown as every other's are.
                 Affected = line.Affected?.Through(show),
+
+                // Only where the leg's tests failed and that is its verdict: every test its run reported red, by its name,
+                // however many, each with the listed unit that holds it and the shard that ran it, and why which are red is
+                // not known, or not all of it, where it is not - shown as every other text is.
+                Red = line.Red is { } red
+                    ? new
+                    {
+                        red.Tests,
+                        Unknown = red.Unknown is { } unknown ? show(unknown) : null,
+                    }
+                    : null,
 
                 // Where the leg worked: its path alone for a leg in its tree, and for a copy the tree it is a copy of and the
                 // reading it holds, where that is known - this run's, or what a run on what is staged found there.

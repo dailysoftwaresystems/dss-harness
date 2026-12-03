@@ -391,6 +391,11 @@ public static partial class HelpTopics
         builder.AppendLine("and its build directory are watched as for one process, from before");
         builder.AppendLine("the listing until the last process has ended, and its set-ups come up once.");
         builder.AppendLine();
+        builder.AppendLine("Every test a red leg's shards report red is named too, however many, each with the unit");
+        builder.AppendLine("of the listing that holds it and the shard that ran it - the whole command's with none -");
+        builder.AppendLine("beneath the table and in --json under red; a unit a shard did not report whole says");
+        builder.AppendLine("which of them are red is not known whole ('help legs').");
+        builder.AppendLine();
         builder.AppendLine("Below the ledger's table, and in --json under shards, each leg says how many shards");
         builder.AppendLine("it ran of how many units - and why, where they ran one at a time (oneAtATime) - and");
         builder.AppendLine("each shard its units, its tests, its time and its");

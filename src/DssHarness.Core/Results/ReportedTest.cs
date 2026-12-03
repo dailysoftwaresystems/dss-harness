@@ -30,4 +30,12 @@ public sealed record ReportedTest(string Name, string? Class, double? Seconds, b
     /// tests: a source file none of whose tests was chosen is reported by nothing else.
     /// </summary>
     public bool Loaded { get; init; }
+
+    /// <summary>
+    /// Whether the file says it did not pass - it failed, errored, timed out or crashed, or, where the form says it of a
+    /// source file's loading (Dart's), that loading failed - by the same rule a reader of the form's failures gathers a
+    /// failure by, where the form has one; false for one that passed, was skipped or did not run. Each is named, however
+    /// many: unlike the digest, which keeps the first of them for a model to read, nothing here is cut.
+    /// </summary>
+    public bool Red { get; init; }
 }

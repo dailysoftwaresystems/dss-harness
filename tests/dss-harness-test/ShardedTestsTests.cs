@@ -69,6 +69,7 @@ public sealed class ShardedTestsTests
             ["list", "s1of3", "s2of3", "s3of3"],
             Directory.GetDirectories(Path.Combine(kit.Records, Leg, "results", "test")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Null(result.Entry.TailPhase);
+        Assert.Null(result.Entry.Red);
     }
 
     /// <summary>
@@ -627,6 +628,87 @@ public sealed class ShardedTestsTests
             result.Entry.Digest!.Failures.Select(failure => (failure.Id, failure.Shard!.Value, failure.Log is not null)));
         Assert.Equal((2, "test.s1of3"), (result.Entry.Digest.Failed, result.Entry.TailPhase));
         Assert.Null(result.Entry.TestCount);
+    }
+
+    /// <summary>
+    /// Every test a red leg's shards report red is kept on its line, however many - by its name, with the unit of the listing
+    /// that holds it and the shard that ran it, a shard's after the one before it; one no unit lists is kept with no unit.
+    /// </summary>
+    [Fact]
+    public async Task EveryTestTheShardsReportRed_IsKept_WithItsUnitAndItsShard()
+    {
+        using var kit = new Kit(Units(("A", 2), ("B", 1)));
+
+        kit.Exits = _ => 1;
+        kit.Fails = test => test is "A.2" or "B.1" or "Z.1";
+        kit.Reports = (process, tests) => process == "s1of2" ? [.. tests, "Z.1"] : tests;
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(LegVerdict.Failed, result.Entry.Verdict);
+        Assert.Equal([new LegRedTest("A.2", "A", 1), new LegRedTest("Z.1", null, 1), new LegRedTest("B.1", "B", 2)], result.Entry.Red!.Tests);
+        Assert.Null(result.Entry.Red.Unknown);
+    }
+
+    /// <summary>
+    /// However many tests the shards report red, the leg's line names every one: 120, where the digest beside them keeps
+    /// the first 50 for a reader.
+    /// </summary>
+    [Fact]
+    public async Task EveryTestTheShardsReportRed_IsKept_HoweverMany()
+    {
+        using var kit = new Kit(Units(("A", 60), ("B", 60)));
+
+        kit.Exits = _ => 1;
+        kit.Fails = _ => true;
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.True(kit.Strategy.Everything.Count > ResultDigest.Bound, "more red tests than the digest keeps");
+        Assert.Equal(
+            kit.Strategy.Everything.Select(test => test[..test.IndexOf('.', StringComparison.Ordinal)]).Order(StringComparer.Ordinal),
+            result.Entry.Red!.Tests.Select(test => test.Unit!).Order(StringComparer.Ordinal));
+        Assert.Equal(kit.Strategy.Everything.Order(StringComparer.Ordinal), result.Entry.Red.Tests.Select(test => test.Name).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A shard that did not report a unit it was dealt whole may hold a red test no report names: which of the leg's tests
+    /// are red is said not to be known whole, naming the shard and the unit, beside those its reports did name.
+    /// </summary>
+    [Fact]
+    public async Task AShardThatDidNotReportAUnitItWasDealt_SaysWhichTestsAreRedIsNotKnownWhole()
+    {
+        using var kit = new Kit(Units(("A", 3), ("B", 2)));
+
+        kit.Exits = _ => 1;
+        kit.Fails = test => test == "A.1";
+        kit.Reports = (process, tests) => process == "s2of2" ? tests.Except(["B.2"]) : tests;
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal([new LegRedTest("A.1", "A", 1)], result.Entry.Red!.Tests);
+        Assert.Equal("s2of2 did not report 1 unit(s) it was dealt whole: B", result.Entry.Red.Unknown);
+    }
+
+    /// <summary>
+    /// A test the leg's whole command reports red, its shards held to it, is kept with the unit that holds it and no shard:
+    /// the command ran every unit.
+    /// </summary>
+    [Fact]
+    public async Task ATestTheWholeCommandReportsRed_IsKeptWithItsUnit_AndNoShard()
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+        var whole = false;
+
+        kit.During = process => whole = process == "whole";
+        kit.Exits = process => process == "whole" ? 3 : 0;
+        kit.Fails = test => whole && test == "B.1";
+
+        var result = await kit.RunAsync(new ShardSplit(2, null, Proves: true));
+
+        Assert.Equal((LegVerdict.Failed, "test.whole exited 3"), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal([new LegRedTest("B.1", "B")], result.Entry.Red!.Tests);
+        Assert.Null(result.Entry.Red.Unknown);
     }
 
     /// <summary>
@@ -2076,6 +2158,9 @@ public sealed class ShardedTestsTests
         /// <summary>Which tests its reports say were skipped.</summary>
         public Func<string, bool> Skips { get; set; } = _ => false;
 
+        /// <summary>Which tests its reports say failed.</summary>
+        public Func<string, bool> Fails { get; set; } = _ => false;
+
         /// <summary>Which processes say how many tests they ran.</summary>
         public Func<string, bool> Counts { get; set; } = _ => true;
 
@@ -2311,7 +2396,7 @@ public sealed class ShardedTestsTests
                     request.OnOutputLine?.Invoke($"ran {reported.Count} tests");
                 }
 
-                var cases = reported.Select(test => $"<testcase name=\"{System.Security.SecurityElement.Escape(test)}\"{(Times(test) is { } time ? $" time=\"{time}\"" : string.Empty)}{(Skips(test) ? "><skipped/></testcase>" : "/>")}\n");
+                var cases = reported.Select(test => $"<testcase name=\"{System.Security.SecurityElement.Escape(test)}\"{(Times(test) is { } time ? $" time=\"{time}\"" : string.Empty)}{(Skips(test) ? "><skipped/></testcase>" : Fails(test) ? "><failure message=\"broke\"/></testcase>" : "/>")}\n");
 
                 var written = JestSource is { } source
                     ? new JsonObject

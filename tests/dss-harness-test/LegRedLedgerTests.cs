@@ -1,0 +1,121 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using DssHarness.Core.Execution;
+using DssHarness.Core.Testing;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// Every test a red leg's run reported red, in its records: the block below the ledger's table names each, however many,
+/// with the unit that holds it and the shard that ran it; the document holds them whole, and what reads it back - as the
+/// machine that placed the leg reads its host's - gives them; a line an earlier release wrote, which names none, reads as
+/// one that named none.
+/// </summary>
+public sealed class LegRedLedgerTests
+{
+    private const string Unknown = "s2of2 did not report 1 unit(s) it was dealt whole: Shop.SlowTests";
+
+    private static readonly LegRed Red = new(
+        [
+            new LegRedTest("Shop.CartTests.Adds", "Shop.CartTests", 1),
+            new LegRedTest("Shop.Gone", null, 2),
+            new LegRedTest("Shop.BoxTests.Fills", "Shop.BoxTests"),
+            new LegRedTest("whole.test"),
+        ],
+        Unknown);
+
+    private static readonly JsonSerializerOptions Plain = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    /// <summary>
+    /// Below the ledger's table, each red leg says how many of its tests its run reported red, and why which are red is not
+    /// known whole where it is not; then each test by its name, with its unit and its shard where it has them.
+    /// </summary>
+    [Fact]
+    public void TheLedger_NamesEveryRedTestOfALeg_BelowItsTable()
+    {
+        var rows = Report(Entry(Red)).Render().ToList();
+        var at = rows.IndexOf($"linux: 4 test(s) reported red; {Unknown}");
+
+        Assert.True(at > 0, "the block stands below the table");
+        Assert.Equal(string.Empty, rows[at - 1]);
+        Assert.Equal(
+            ["  Shop.CartTests.Adds (unit 'Shop.CartTests', shard 1)", "  Shop.Gone (shard 2)", "  Shop.BoxTests.Fills (unit 'Shop.BoxTests')", "  whole.test"],
+            rows.Skip(at + 1).Take(4));
+    }
+
+    /// <summary>
+    /// However many tests a leg's run reported red, its line and its document name every one: a run of 120 red tests is not
+    /// cut where the digest beside it keeps the first 50 for a reader.
+    /// </summary>
+    [Fact]
+    public void EveryRedTest_IsNamed_HoweverMany()
+    {
+        var many = new LegRed([.. Enumerable.Range(1, 120).Select(at => new LegRedTest($"Suite.t{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}"))]);
+        var rows = Report(Entry(many)).Render();
+
+        Assert.True(many.Tests.Count > Core.Results.ResultDigest.Bound, "more red tests than the digest keeps");
+        Assert.Contains("linux: 120 test(s) reported red", rows);
+        Assert.Equal(many.Tests.Select(test => $"  {test.Name}"), rows.Where(row => row.StartsWith("  Suite.t", StringComparison.Ordinal)));
+        Assert.Equal(many.Tests, LedgerDocument.Read(Report(Entry(many)).ToJson(cancelled: false, unfinished: []))!.Legs!.Single().Entry(text => text).Red!.Tests);
+    }
+
+    /// <summary>
+    /// The document holds every red test whole under the leg, why which are red is not known as this machine shows a text;
+    /// read back it gives the tests it was written from, and that why as any text another machine wrote is read.
+    /// </summary>
+    [Fact]
+    public void TheDocument_HoldsEveryRedTestWhole_AndIsReadBackWithThem()
+    {
+        var document = Report(Entry(Red)).ToJson(cancelled: false, unfinished: [], shown: text => text.Replace("dealt", "given", StringComparison.Ordinal));
+
+        using (var json = JsonDocument.Parse(document))
+        {
+            Assert.Equal(
+                """{"tests":[{"name":"Shop.CartTests.Adds","unit":"Shop.CartTests","shard":1},{"name":"Shop.Gone","shard":2},{"name":"Shop.BoxTests.Fills","unit":"Shop.BoxTests"},{"name":"whole.test"}],"unknown":"s2of2 did not report 1 unit(s) it was given whole: Shop.SlowTests"}""",
+                JsonSerializer.Serialize(json.RootElement.GetProperty("legs")[0].GetProperty("red"), Plain));
+        }
+
+        var read = LedgerDocument.Read(Report(Entry(Red)).ToJson(cancelled: false, unfinished: []))!.Legs!.Single();
+
+        Assert.Equal(Red.Tests, read.Entry(text => text).Red!.Tests);
+        Assert.Equal(Unknown, read.Entry(text => text).Red!.Unknown);
+        Assert.Equal("SAID", read.Entry(_ => "SAID").Red!.Unknown);
+    }
+
+    /// <summary>
+    /// A leg whose run reported no red tests - it passed, or something other than its tests decided it - says nothing of
+    /// them: not below the table, not in the document. A line an earlier release wrote of a red leg, which names none, reads
+    /// back as one that named none, the rest of it as it was.
+    /// </summary>
+    [Fact]
+    public void ALegOfNoRedTests_AndALineAnEarlierReleaseWrote_NameNone()
+    {
+        var none = Report(Entry(null));
+
+        Assert.DoesNotContain(none.Render(), row => row.Contains("reported red", StringComparison.Ordinal));
+
+        using (var json = JsonDocument.Parse(none.ToJson(cancelled: false, unfinished: [])))
+        {
+            Assert.False(json.RootElement.GetProperty("legs")[0].TryGetProperty("red", out _));
+        }
+
+        var earlier = JsonNode.Parse(Report(Entry(Red)).ToJson(cancelled: false, unfinished: []))!.AsObject();
+
+        Assert.True(earlier["legs"]![0]!.AsObject().Remove("red"), "the line named its red tests before they were taken out");
+
+        var read = LedgerDocument.Read(earlier.ToJsonString())!.Legs!.Single().Entry(text => text);
+
+        Assert.Equal((LegVerdict.Failed, "test.s1of2 exited 1", (LegRed?)null), (read.Verdict, read.Detail, read.Red));
+    }
+
+    private static LegEntry Entry(LegRed? red) => new()
+    {
+        Leg = "linux",
+        Verdict = red is null ? LegVerdict.Passed : LegVerdict.Failed,
+        Detail = red is null ? string.Empty : "test.s1of2 exited 1",
+        Duration = TimeSpan.FromSeconds(70),
+        Red = red,
+    };
+
+    private static LedgerReport Report(LegEntry entry) => LedgerReport.From([entry], durationWarningFactor: 0);
+}

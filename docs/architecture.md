@@ -12605,6 +12605,11 @@ A shard of a runner whose report takes the place of what it prints (`PrintsItsSu
 jasmine - has that report read into the digest beside what the invocation declares, by the one reader of results files
 (`TestProcess.Report`, `TestResults.Read`'s `own`), each file once: doctest's XML, Boost.Test's report and mocha's JSON
 are read for their failures as a JUnit report is (`ResultFiles.DoctestFailures`, `BoostFailures`, `MochaFailures`).
+Every test a shard's reports say red is kept as they are read (`TestsRan.Red`), however many, with the unit of the listing
+that holds it - the first name its strategy lists it by (`ListedAs`) that a unit lists, looked up in one map of the
+listing's names - and the shard that ran it, the whole command's with no shard; a shard that did not report a unit it was
+dealt whole says which of them are red is not known whole (`TestsRan.RedUnread`), and the leg's line holds them all
+(`LegRed.Of`, *A leg whose tests failed names every test its run reported red* below).
 The ledger's line, `--json` and a step's measure keep each shard (`LegShards`), and the first two the whole command
 they were held to; every red one's log comes back
 from the host that ran its leg (`LedgerLine.FailingLogs`), and so does why a pass there proved nothing: said by that host's
@@ -14231,6 +14236,29 @@ back, nor one in which no line of the build's own named a failed unit (`FailedUn
 first failures, so a build of theirs not told to go on says that every unit it never reached was not
 built and says nothing of the code, and, where ninja's last status of its own said it, how many of
 the steps it had to run it ran.
+
+**A leg whose tests failed names every test its run reported red**, however many (`LegEntry.Red`, a
+`LegRed`): the digest keeps the first failures for a reader and cuts the rest (`ResultDigest.Bound`),
+and what tells who broke a red test runs each red one again by name, so this list cuts none. Each
+report of each test is read by the one reader of every test it names (`ResultFiles.ReadTests`), and a
+test is red there by the very rule that form's failures are read by, said once and read by both:
+`TrxFailedAs` of a TRX's outcome, `JUnitCase.RanRed` of a JUnit case, `DoctestRed`, `BoostRed`,
+`DartStream.Failed` with an error Dart names after a test ended in success, and Mocha's `failures`
+list counted by file and full title as its `pending` one is; Catch2's own XML, jest's and vitest's
+JSON and Playwright's, which no failure reader reads, by their own words - `success="false"`, a
+`failed` status, and a last try that failed, timed out or was interrupted (a pass on a retry is
+flaky, not red); a jest or vitest file whose own status is `failed` though none of its tests is,
+failed of itself - it could not load, or threw as it set up - and is red by its name, as a Dart
+file's loading test is. Tests in shards are read as each shard's reports are, each red one named with the
+unit of the leg's listing that holds it (`ITestShardStrategy.ListedAs`, the first name a unit lists)
+and the shard that ran it, the whole command's with none; a leg run in one process reads the reports
+its results name, a file that names no test - a compiler's log beside them - none of them. Where
+which tests are red is not known whole, `LegRed.Unknown` says why - no report of each test the
+harness reads (`LegRed.NoReport`), a report that could not be read whole, a unit a shard did not
+report whole - never that none was. The leg's red tests are listed beneath the table, and `--json`
+carries them as `red`: `tests`, each one's `name`, `unit` and `shard`, and `unknown`; a host's line
+carries them back as it carries the rest, and a line an earlier release wrote, which names none,
+reads as one that named none.
 
 `--keep-going` (`KeepGoing.Option`), on `build`, `test` and `run`, and `keepGoing` on a workflow's
 `build`, `test` and `run` steps, has each leg's build go on past its failing units. It rides the

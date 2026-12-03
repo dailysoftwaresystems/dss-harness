@@ -58,6 +58,12 @@ public sealed record JUnitCase(
     public IReadOnlyList<string> Output { get; init; } = Output ?? [];
 
     /// <summary>
+    /// Whether it ran and is red: the one rule a case of the form failed by, which the reader of a report's failures gathers
+    /// a case by (<c>ResultFiles.Read</c>) and the reader of each test it names says it red by (<c>ResultFiles.ReadTests</c>).
+    /// </summary>
+    public bool RanRed => Ran && Red;
+
+    /// <summary>
     /// The class its own <c>class</c> attribute names, as PHPUnit and Pest write it - the class whose dotted form its
     /// <c>classname</c> is - which says exactly where its <see cref="Id"/> splits into the class and the name, a name that
     /// holds a dot of its own as much as one that does not; <see langword="null"/> where the report writes none.

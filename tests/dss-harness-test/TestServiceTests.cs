@@ -329,6 +329,109 @@ public sealed partial class TestServiceTests
 
         Assert.Equal(LegVerdict.Passed, passed.Verdict.Verdict);
         Assert.Null(passed.Entry.Digest);
+        Assert.Null(passed.Entry.Red);
+    }
+
+    /// <summary>
+    /// A red leg whose tests ran in one process names every test the reports its results name say red, by its name, with no
+    /// unit and no shard, whatever form each report is - a JUnit report's failure, a TRX's failure and its time-out - and a
+    /// file that names no test, a log beside them, is none of them.
+    /// </summary>
+    [Fact]
+    public async Task ARedLegInOneProcess_NamesEveryTestItsReportsSayRed()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Fixture, "fixture");
+
+        var runner = new ScriptedRunner(
+            async () =>
+            {
+                await File.WriteAllTextAsync(Path.Combine(ResultsDirectory(temp), "junit.xml"), JUnit("one", "the charge was wrong"), TestContext.Current.CancellationToken);
+                await File.WriteAllTextAsync(
+                    Path.Combine(ResultsDirectory(temp), "r.trx"),
+                    """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
+                    <UnitTestResult testId="1" testName="Suite.a" outcome="Failed" />
+                    <UnitTestResult testId="2" testName="Suite.b" outcome="Timeout" />
+                    <UnitTestResult testId="3" testName="Suite.c" outcome="Passed" />
+                    </Results></TestRun>
+                    """,
+                    TestContext.Current.CancellationToken);
+                await File.WriteAllTextAsync(Path.Combine(ResultsDirectory(temp), "build.log"), "a log of the build", TestContext.Current.CancellationToken);
+            },
+            1,
+            "boom");
+        var result = await Service(factory, runner).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "tools/run-tests", Args = [], SuccessPattern = "tests passed" }, results: ["{resultsDir}/junit.xml", "{resultsDir}/r.trx", "{resultsDir}/build.log"]),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Failed, result.Verdict.Verdict);
+        Assert.Equal(
+            [new LegRedTest("Suite.a"), new LegRedTest("Suite.b"), new LegRedTest("demo.one")],
+            result.Entry.Red!.Tests.OrderBy(test => test.Name, StringComparer.Ordinal));
+        Assert.Null(result.Entry.Red.Unknown);
+    }
+
+    /// <summary>
+    /// However many tests a red leg's report says red, its line names every one, in the report's order: 120, where the
+    /// digest beside them keeps the first 50 for a reader.
+    /// </summary>
+    [Fact]
+    public async Task ARedLegInOneProcess_NamesEveryRedTest_HoweverMany()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Fixture, "fixture");
+
+        var names = Enumerable.Range(1, 120).Select(at => $"t{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}").ToList();
+        var report = $"<testsuite>{string.Concat(names.Select(name => $"<testcase classname=\"Suite\" name=\"{name}\"><failure message=\"no\"/></testcase>"))}</testsuite>";
+        var runner = new ScriptedRunner(
+            () => File.WriteAllTextAsync(Path.Combine(ResultsDirectory(temp), "junit.xml"), report, TestContext.Current.CancellationToken),
+            1,
+            "boom");
+        var result = await Service(factory, runner).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "tools/run-tests", Args = [], SuccessPattern = "tests passed" }, results: ["{resultsDir}/junit.xml"]),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(names.Count > ResultDigest.Bound, "more red tests than the digest keeps");
+        Assert.Equal(ResultDigest.Bound, result.Entry.Digest!.Failures.Count);
+        Assert.Equal(names.Select(name => new LegRedTest($"Suite.{name}")), result.Entry.Red!.Tests);
+    }
+
+    /// <summary>
+    /// A red leg whose tests wrote no report the harness reads of each test - its invocation names none, or what it names
+    /// was never written - names no red test and says which are red is not known; one whose report breaks off names those
+    /// before the break and says it could not be read whole.
+    /// </summary>
+    /// <param name="written">What the runner writes as its report; none where it writes nothing.</param>
+    /// <param name="results">What the invocation names as its results, by a <c>|</c>; none where it names nothing.</param>
+    /// <param name="red">The tests it names red, by a <c>|</c>.</param>
+    /// <param name="unknown">What it says of why which are red is not known, or as far as it says the same of every run.</param>
+    [Theory]
+    [InlineData(null, null, "", LegRed.NoReport)]
+    [InlineData(null, "{resultsDir}/junit.xml", "", LegRed.NoReport)]
+    [InlineData("<testsuite><testcase classname=\"demo\" name=\"one\"><failure/></testcase><testcase na", "{resultsDir}/junit.xml", "demo.one", "its report 'junit.xml' could not be read whole: it is no XML: ")]
+    public async Task ARedLegWhoseReportsNameNoTestOrBreakOff_SaysWhichAreRedIsNotKnown(string? written, string? results, string red, string unknown)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Fixture, "fixture");
+
+        var runner = new ScriptedRunner(
+            () => written is null ? Task.CompletedTask : File.WriteAllTextAsync(Path.Combine(ResultsDirectory(temp), "junit.xml"), written, TestContext.Current.CancellationToken),
+            1,
+            "boom");
+        var result = await Service(factory, runner).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "tools/run-tests", Args = [], SuccessPattern = "tests passed" }, results: results?.Split('|').ToList()),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Failed, result.Verdict.Verdict);
+        Assert.Equal(red.Split('|', StringSplitOptions.RemoveEmptyEntries), result.Entry.Red!.Tests.Select(test => test.Name));
+        Assert.StartsWith(unknown, result.Entry.Red.Unknown, StringComparison.Ordinal);
     }
 
     /// <summary>

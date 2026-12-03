@@ -765,6 +765,12 @@ public sealed class TestService(
                 new DigestTree(request.TreeRoot, working, _fileSystem, config.Worktrees.Root));
         }
 
+        // Every test the run reported red, by its name, however many, where its tests failed and that is its verdict - each
+        // part's own reports in shards, read as each shard's were; in one process, the reports of each test its results name.
+        var redTests = reached.Verdict != LegVerdict.Failed ? null
+            : split is null ? RedOfReports(ResultsRead(), paths.ResultsDirectory!)
+            : LegRed.Of(parts.Select(part => (part.Red, part.RedUnread)));
+
         var entry = new LegEntry
         {
             Leg = request.Leg,
@@ -779,6 +785,7 @@ public sealed class TestService(
             Affected = affected,
             KeptOnFailure = kept,
             Digest = digest,
+            Red = redTests,
 
             // What the count belongs to, decided here with the invocation that made it: the report
             // compares it only with the other legs of the same project and test set.
@@ -795,6 +802,57 @@ public sealed class TestService(
         var standing = failing ?? processes.FirstOrDefault()?.Phase;
 
         return new TestLegResult(reached, entry, standing?.LogFile ?? logFile, standing, comparison, contention, cores, command);
+    }
+
+    /// <summary>
+    /// The red tests of a leg whose tests ran in one process, from <paramref name="reports"/> - the files its results name,
+    /// whole - each read for every test it names (<see cref="ResultFiles.ReadTests"/>), never through a link: every test one
+    /// says red, by its name. A file that names no test - a compiler's log beside the tests' report - is none of them; one
+    /// that names tests and could not be read whole says which tests are red is not known whole; and where none names a
+    /// test, the leg's tests write no report the harness reads, and which are red is not known (<see cref="LegRed.NoReport"/>).
+    /// </summary>
+    /// <param name="reports">The files its results name, whole.</param>
+    /// <param name="results">The leg's results directory, which none is read through a link below.</param>
+    private LegRed RedOfReports(IReadOnlyList<string> reports, string results)
+    {
+        var red = new List<LegRedTest>();
+        var named = false;
+        string? unknown = null;
+
+        foreach (var report in reports)
+        {
+            var names = false;
+            string? problem;
+
+            try
+            {
+                problem = ResultFiles.ReadTests(
+                    () => UnfollowedFiles.OpenRead(_fileSystem, results, report),
+                    test =>
+                    {
+                        names = true;
+
+                        if (test.Red)
+                        {
+                            red.Add(new LegRedTest(test.Full));
+                        }
+                    });
+            }
+            catch (Exception ex) when (ex is LinkOnTheWayException or IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                problem = ex.Message.TrimEnd('.');
+                names = true;
+            }
+
+            named |= names;
+
+            if (names && problem is not null)
+            {
+                unknown ??= $"its report '{Path.GetRelativePath(results, report).Replace('\\', '/')}' could not be read whole: {problem}";
+            }
+        }
+
+        return new LegRed(red, named ? unknown : LegRed.NoReport);
     }
 
     /// <summary>

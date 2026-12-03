@@ -249,6 +249,14 @@ public sealed record LegEntry
     public Testing.Affected.AffectedLeg? Affected { get; init; }
 
     /// <summary>
+    /// Every test the leg's run reported red, by its name, however many, each with the listed unit that holds it and the
+    /// shard that ran it, and why which tests are red is not known where it is not (<see cref="Testing.LegRed"/>): read from
+    /// the reports of each test the leg's tests wrote, where its tests failed and that is its verdict. <see langword="null"/>
+    /// on every other leg - one that passed, one whose build failed, one something other than its tests decided.
+    /// </summary>
+    public Testing.LegRed? Red { get; init; }
+
+    /// <summary>
     /// The units the leg's build failed to build, where its build's own tool failed it and that failure is its verdict:
     /// each by its source, how many, and how far a tool that stops at its first failures got (<see cref="Build.FailedUnits"/>).
     /// <see langword="null"/> on every other leg.

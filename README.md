@@ -221,6 +221,15 @@ a ninja told to go on that never said it ended its build - a failed step, ninja'
 such word - was stopped from outside. `dssharness help
 legs` lists each generator's way.
 
+A leg whose tests failed names every test its run reported red, however many - by its name, with the
+unit of the leg's listing that holds it and the shard that ran it where its tests ran in shards or
+were chosen - lists them under the ledger, and carries them in `--json` as `red`, with `unknown`
+saying why which tests are red is not known, or not all of it, where it is not: its tests write no
+report of each test the harness reads, a report could not be read whole, or a shard did not report
+a unit it was dealt whole. A test is red where its report says it failed, errored, timed out or
+crashed, by the rule the digest reads that form's failures by where it reads them, so the digest's
+first failures are among them; the digest keeps the first for a reader, and this list cuts none.
+
 What a red leg's phase that did not pass printed is digested, typed: a build's log by the parsers its
 toolchain chose, a test's structured results where its invocation names any and, beside them, its log
 by its runner's parsers, a runner's failing step by every runtime's stack form, with

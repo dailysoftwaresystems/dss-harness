@@ -45,7 +45,7 @@ public static partial class ResultFiles
 
             each(results is null
                 ? new ReportedTest(name, null, null, Ran: false) { Loaded = true }
-                : new ReportedTest(name, null, DoctestSeconds(results)));
+                : new ReportedTest(name, null, DoctestSeconds(results)) { Red = DoctestRed(results) });
         });
 
         return ran ? null : "it is a listing of tests, and names none that ran";
@@ -80,7 +80,10 @@ public static partial class ResultFiles
                     break;
 
                 case XmlNodeType.Element when reader.LocalName == "TestCase":
-                    each(new ReportedTest(string.Join('/', [.. suites.Skip(1), reader["name"] ?? string.Empty]), null, null, !string.Equals(reader["result"], "skipped", StringComparison.Ordinal)));
+                    each(new ReportedTest(string.Join('/', [.. suites.Skip(1), reader["name"] ?? string.Empty]), null, null, !string.Equals(reader["result"], "skipped", StringComparison.Ordinal))
+                    {
+                        Red = BoostRed(reader["result"]),
+                    });
                     break;
 
                 case XmlNodeType.EndElement when reader.LocalName == "TestSuite" && suites.Count > 0:
@@ -108,7 +111,7 @@ public static partial class ResultFiles
 
         JUnitReport.ElementsOf(reader, Take, test =>
         {
-            if (ran && test.Element("OverallResultsAsserts") is { } results && (string?)results.Attribute("test_case_success") == "false")
+            if (ran && test.Element("OverallResultsAsserts") is { } results && DoctestRed(results))
             {
                 into.Add(DoctestFailure(test, suite, results));
             }
@@ -127,6 +130,18 @@ public static partial class ResultFiles
             return reader.LocalName == "TestCase";
         }
     }
+
+    /// <summary>
+    /// Whether a test case of doctest's report that ran did not pass: its results say <c>test_case_success="false"</c>, so an
+    /// expected failure is none. The one rule its failures and its tests are both read by.
+    /// </summary>
+    private static bool DoctestRed(XElement results) => (string?)results.Attribute("test_case_success") == "false";
+
+    /// <summary>
+    /// Whether a test case of Boost.Test's report whose <c>result</c> is <paramref name="result"/> did not pass: it says a
+    /// result, and neither <c>passed</c> nor <c>skipped</c>. The one rule its failures and its tests are both read by.
+    /// </summary>
+    private static bool BoostRed(string? result) => result is { } said && said is not ("passed" or "skipped");
 
     /// <summary>What a test case of doctest's report took, in seconds, as its results say given <c>--duration=true</c>; null where they do not.</summary>
     private static double? DoctestSeconds(XElement results)
@@ -195,7 +210,9 @@ public static partial class ResultFiles
                     suites.Add(reader["name"] ?? string.Empty);
                     break;
 
-                case XmlNodeType.Element when reader.LocalName == "TestCase" && reader["result"] is { } result && result is not ("passed" or "skipped"):
+                case XmlNodeType.Element when reader.LocalName == "TestCase" && BoostRed(reader["result"]):
+                    var result = reader["result"];
+
                     into.Add(new TestFailure(
                         "boost",
                         string.Join('/', [.. suites.Skip(1), reader["name"] ?? string.Empty]),
@@ -281,39 +298,58 @@ public static partial class ResultFiles
     /// <summary>
     /// Mocha's JSON report: each test once by its full title, with its file; <c>tests</c> names them all, and <c>pending</c> and
     /// <c>failures</c> name again those that did not run and those that failed. A test did not run where the pending list names
-    /// one of its file and full title, as many of them as it names so; a failed one ran, and its failure is the run's to tell.
-    /// A report that breaks off after its tests names those, as far as its pending ones were read, and the break is said.
+    /// one of its file and full title, as many of them as it names so; it is red where the failures list - what its failures
+    /// are read from (<see cref="MochaFailures"/>) - names one of its file and full title, as many as it names so, a hook's
+    /// failure naming no test. A report that breaks off after its tests names those, as far as its pending and failed ones
+    /// were read, and the break is said.
     /// </summary>
     /// <param name="tests">The tests, as <c>tests</c> lists them.</param>
     /// <param name="pending">The pending ones, as <c>pending</c> lists them.</param>
+    /// <param name="failures">The failed ones, as <c>failures</c> lists them.</param>
     /// <param name="each">Told each test.</param>
-    private static void MochaTests(IReadOnlyList<JsonNode> tests, IReadOnlyList<JsonNode> pending, Action<ReportedTest> each)
+    private static void MochaTests(IReadOnlyList<JsonNode> tests, IReadOnlyList<JsonNode> pending, IReadOnlyList<JsonNode> failures, Action<ReportedTest> each)
     {
-        // How many tests of each file and full title did not run: two alike, one pending, are one run and one not.
-        var notRun = new Dictionary<(string File, string Full), int>();
-
-        foreach (var test in pending.OfType<JsonObject>())
-        {
-            var key = KeyOf(test);
-
-            notRun[key] = notRun.GetValueOrDefault(key) + 1;
-        }
+        // How many tests of each file and full title did not run, and how many failed: two alike, one pending, are one run
+        // and one not; two alike, one failed, are one red and one not.
+        var notRun = Counted(pending);
+        var failed = Counted(failures);
 
         foreach (var test in tests.OfType<JsonObject>())
         {
             var key = KeyOf(test);
-            var skipped = notRun.TryGetValue(key, out var left) && left > 0;
-
-            if (skipped)
-            {
-                notRun[key] = left - 1;
-            }
-
+            var skipped = Take(notRun, key);
+            var red = !skipped && Take(failed, key);
             var seconds = NumberOf(Member(test, "duration")) / 1000 ?? (skipped ? 0 : (double?)null);
 
-            each(new ReportedTest(key.Full, null, seconds, !skipped) { Source = TextOf(Member(test, "file")) });
+            each(new ReportedTest(key.Full, null, seconds, !skipped) { Source = TextOf(Member(test, "file")), Red = red });
         }
 
         static (string File, string Full) KeyOf(JsonObject test) => (TextOf(Member(test, "file")) ?? string.Empty, TextOf(Member(test, "fullTitle")) ?? string.Empty);
+
+        static Dictionary<(string File, string Full), int> Counted(IReadOnlyList<JsonNode> named)
+        {
+            var counted = new Dictionary<(string File, string Full), int>();
+
+            foreach (var test in named.OfType<JsonObject>())
+            {
+                var key = KeyOf(test);
+
+                counted[key] = counted.GetValueOrDefault(key) + 1;
+            }
+
+            return counted;
+        }
+
+        // Whether the list counted one more of the key, which is taken.
+        static bool Take(Dictionary<(string File, string Full), int> counted, (string File, string Full) key)
+        {
+            if (counted.TryGetValue(key, out var left) && left > 0)
+            {
+                counted[key] = left - 1;
+                return true;
+            }
+
+            return false;
+        }
     }
 }

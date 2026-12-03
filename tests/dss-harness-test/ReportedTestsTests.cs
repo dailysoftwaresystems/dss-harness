@@ -45,20 +45,43 @@ public sealed class ReportedTestsTests
 
     /// <summary>
     /// A test each form says was not run - skipped, disabled, or left for a run that asks for it by name - is told from one
-    /// that ran, whatever that came to.
+    /// that ran, whatever that came to; and one that ran and did not pass is red - by the rule the form's failures are read
+    /// by, so a case JUnit names a failure or an error of, and a TRX result that failed, errored, timed out, was aborted or
+    /// lost its runner, each is red, and one that passed, was skipped or was never run is not.
     /// </summary>
     [Theory]
-    [InlineData("""<testsuite><testcase name="a" status="run"/></testsuite>""", true)]
-    [InlineData("""<testsuite><testcase name="a" status="fail"><failure/></testcase></testsuite>""", true)]
-    [InlineData("""<testsuite><testcase name="a" status="disabled"/></testsuite>""", false)]
-    [InlineData("""<testsuite><testcase name="a" status="notrun"/></testsuite>""", false)]
-    [InlineData("""<testsuite><testcase name="a"><skipped message="not today"/></testcase></testsuite>""", false)]
-    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Passed"/></Results></TestRun>""", true)]
-    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Failed"/></Results></TestRun>""", true)]
-    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="NotExecuted"/></Results></TestRun>""", false)]
-    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="NotRunnable"/></Results></TestRun>""", false)]
-    public void A_test_that_did_not_run_is_told_from_one_that_did(string report, bool ran)
-        => Assert.Equal([new ReportedTest("a", null, null, ran)], Read(report));
+    [InlineData("""<testsuite><testcase name="a" status="run"/></testsuite>""", true, false)]
+    [InlineData("""<testsuite><testcase name="a" status="fail"><failure/></testcase></testsuite>""", true, true)]
+    [InlineData("""<testsuite><testcase name="a"><error message="it threw"/></testcase></testsuite>""", true, true)]
+    [InlineData("""<testsuite><testcase name="a" status="disabled"/></testsuite>""", false, false)]
+    [InlineData("""<testsuite><testcase name="a" status="notrun"/></testsuite>""", false, false)]
+    [InlineData("""<testsuite><testcase name="a"><skipped message="not today"/></testcase></testsuite>""", false, false)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Passed"/></Results></TestRun>""", true, false)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Failed"/></Results></TestRun>""", true, true)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Error"/></Results></TestRun>""", true, true)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Timeout"/></Results></TestRun>""", true, true)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Aborted"/></Results></TestRun>""", true, true)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="Disconnected"/></Results></TestRun>""", true, true)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="NotExecuted"/></Results></TestRun>""", false, false)]
+    [InlineData("""<TestRun><Results><UnitTestResult testName="a" outcome="NotRunnable"/></Results></TestRun>""", false, false)]
+    public void A_test_that_did_not_run_is_told_from_one_that_did(string report, bool ran, bool red)
+        => Assert.Equal([new ReportedTest("a", null, null, ran) { Red = red }], Read(report));
+
+    /// <summary>
+    /// Every test a report says red is named, however many: a JUnit report and a TRX of 120 red tests each name 120, where
+    /// the digest beside them keeps the first 50 for a reader - nothing that names them for a run again is cut.
+    /// </summary>
+    [Fact]
+    public void Every_red_test_of_a_report_is_named_however_many()
+    {
+        var names = Enumerable.Range(1, 120).Select(at => $"t{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}").ToList();
+        var junit = $"<testsuite>{string.Concat(names.Select(name => $"<testcase classname=\"Suite\" name=\"{name}\"><failure message=\"no\"/></testcase>"))}</testsuite>";
+        var trx = $"<TestRun><Results>{string.Concat(names.Select(name => $"<UnitTestResult testName=\"Suite.{name}\" outcome=\"Failed\"/>"))}</Results></TestRun>";
+
+        Assert.Equal([.. names.Select(name => $"Suite.{name}")], Read(junit).Where(test => test.Red).Select(test => test.Full));
+        Assert.Equal([.. names.Select(name => $"Suite.{name}")], Read(trx).Where(test => test.Red).Select(test => test.Full));
+        Assert.True(names.Count > ResultDigest.Bound, "the report names more red tests than the digest keeps");
+    }
 
     /// <summary>A result whose definition the file does not hold - a run cut short before it wrote them - is read by its shown name.</summary>
     [Fact]
@@ -112,11 +135,44 @@ public sealed class ReportedTestsTests
         Assert.Equal(
             [
                 new ReportedTest(source, null, 0.248, Ran: false) { Source = source, Loaded = true },
-                new ReportedTest("charge adds one", null, 0.012) { Source = source },
-                new ReportedTest("load finds its record", null, 0.001) { Source = source },
+                new ReportedTest("charge adds one", null, 0.012) { Source = source, Red = true },
+                new ReportedTest("load finds its record", null, 0.001) { Source = source, Red = true },
                 new ReportedTest("keeps its records", null, 0) { Source = source },
             ],
             tests);
+    }
+
+    /// <summary>
+    /// A test of Dart's stream is red by the rule its failures are read by: one that ended other than in success, and one an
+    /// error names after it ended in success, as the protocol says such an error fails it; one skipped, and one that passed
+    /// with no error after, are not. A file that could not be loaded is red too, by the loading test Dart shows where it
+    /// ends in error.
+    /// </summary>
+    [Fact]
+    public void A_dart_test_is_red_where_it_failed_or_an_error_named_it_after_it_passed()
+    {
+        var stream = string.Join(
+            '\n',
+            """{"protocolVersion":"0.1.1","type":"start","time":0}""",
+            """{"suite":{"id":0,"platform":"vm","path":"test/a_test.dart"},"type":"suite","time":0}""",
+            """{"suite":{"id":1,"platform":"vm","path":"test/b_test.dart"},"type":"suite","time":0}""",
+            """{"test":{"id":2,"name":"loading test/b_test.dart","suiteID":1},"type":"testStart","time":1}""",
+            """{"testID":2,"error":"it does not compile","stackTrace":"","isFailure":false,"type":"error","time":2}""",
+            """{"testID":2,"result":"error","skipped":false,"hidden":false,"type":"testDone","time":2}""",
+            """{"test":{"id":3,"name":"adds","suiteID":0},"type":"testStart","time":3}""",
+            """{"testID":3,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":4}""",
+            """{"test":{"id":4,"name":"leaks","suiteID":0},"type":"testStart","time":5}""",
+            """{"testID":4,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":6}""",
+            """{"testID":4,"error":"This test failed after it had already completed.","stackTrace":"","isFailure":false,"type":"error","time":7}""",
+            """{"test":{"id":5,"name":"fails","suiteID":0},"type":"testStart","time":8}""",
+            """{"testID":5,"result":"failure","skipped":false,"hidden":false,"type":"testDone","time":9}""",
+            """{"test":{"id":6,"name":"waits","suiteID":0},"type":"testStart","time":10}""",
+            """{"testID":6,"result":"success","skipped":true,"hidden":false,"type":"testDone","time":10}""",
+            """{"success":false,"type":"done","time":11}""");
+
+        Assert.Equal(
+            [("loading test/b_test.dart", true), ("adds", false), ("leaks", true), ("fails", true), ("waits", false)],
+            Read(stream).Select(test => (test.Name, test.Red)));
     }
 
     /// <summary>
@@ -150,7 +206,8 @@ public sealed class ReportedTestsTests
     /// jest's report, which vitest writes too, names each test of each file by its whole name, with the file; one that did
     /// not run - left out by a name, or still to be written - took no time, and one that ran and says none is not timed.
     /// Each file is told too, with what it took beside its tests, which may be nothing, and so is one whose tests are none:
-    /// it could not be loaded. The form is the one jest 30.5.2's source and vitest 4.1.12's write; what each wrote of a
+    /// it could not be loaded, and is red. One that failed is red, and so is a file that failed of itself, none of its tests
+    /// red. The form is the one jest 30.5.2's source and vitest 4.1.12's write; what each wrote of a
     /// project's whole run is read in <see cref="ShardCapturesTests"/>.
     /// </summary>
     [Fact]
@@ -158,15 +215,15 @@ public sealed class ReportedTestsTests
         => Assert.Equal(
             [
                 new ReportedTest("store keeps", null, 0.25) { Source = "/app/a.test.js" },
-                new ReportedTest("store loses", null, null) { Source = "/app/a.test.js" },
+                new ReportedTest("store loses", null, null) { Source = "/app/a.test.js", Red = true },
                 new ReportedTest("store waits", null, 0, Ran: false) { Source = "/app/a.test.js" },
                 new ReportedTest("untold", null, 0, Ran: false) { Source = "/app/a.test.js" },
                 new ReportedTest("/app/a.test.js", null, 0.75, Ran: false) { Source = "/app/a.test.js", Loaded = true },
-                new ReportedTest("/app/b.test.js", null, 0, Ran: false) { Source = "/app/b.test.js", Loaded = true },
+                new ReportedTest("/app/b.test.js", null, 0, Ran: false) { Source = "/app/b.test.js", Loaded = true, Red = true },
             ],
             Read("""
                 {"numTotalTests":4,"coverageMap":{"testResults":[1]},"success":false,"testResults":[
-                {"name":"/app/a.test.js","startTime":1000,"endTime":2000,"assertionResults":[
+                {"name":"/app/a.test.js","status":"failed","startTime":1000,"endTime":2000,"assertionResults":[
                 {"fullName":"store keeps","title":"keeps","status":"passed","duration":250},
                 {"fullName":"store loses","title":"loses","status":"failed"},
                 {"fullName":"store waits","title":"waits","status":"pending","duration":null},
@@ -187,7 +244,7 @@ public sealed class ReportedTestsTests
                 new ReportedTest("opens", null, 0.5) { Source = "/app/e2e/a.spec.ts", Project = "chromium" },
                 new ReportedTest("opens", null, 0, Ran: false) { Source = "/app/e2e/a.spec.ts", Project = "" },
                 new ReportedTest("menu > closed > opens", null, 0.75) { Source = "/app/e2e/a.spec.ts", Project = "chromium" },
-                new ReportedTest("signs in", null, 0) { Source = "/app/e2e/sub/b.spec.ts", Project = "chromium" },
+                new ReportedTest("signs in", null, 0) { Source = "/app/e2e/sub/b.spec.ts", Project = "chromium", Red = true },
             ],
             Read("""
                 {"config":{"rootDir":"/app/e2e","version":"1.65.1","projects":[]},"suites":[
