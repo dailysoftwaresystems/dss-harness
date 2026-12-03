@@ -216,7 +216,7 @@ internal sealed partial class TreeMirror
                         step.Entry.Kind switch
                         {
                             PathKind.File => (told ? CopiedFrom(known, said) : null) ?? identity,
-                            PathKind.Link when told && KnownOf(known, System.IO.Path.GetDirectoryName(said) ?? string.Empty) is { } at && at.Links.TryGetValue(step.Entry.Name, out var linked) => linked,
+                            PathKind.Link when told && KnownOf(known, System.IO.Path.GetDirectoryName(said) ?? string.Empty) is { } holding && holding.Links.TryGetValue(step.Entry.Name, out var linked) => linked,
                             _ => null,
                         },
                         bytes);

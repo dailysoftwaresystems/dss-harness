@@ -815,7 +815,7 @@ internal sealed partial class TreeMirror : IDisposable
         /// <summary>Each link and <c>.git</c> file the mirror holds this sync, with what it says (<see cref="Weighed"/>).</summary>
         private readonly List<Saying> _says = [];
 
-        /// <summary>Each copy of a file a configuration includes this sync made, by both its spellings, with the file it is a copy of (<see cref="Copied"/>).</summary>
+        /// <summary>Each copy of a file a configuration includes this sync made, by both its spellings, with the file it is a copy of (<see cref="Copied(byte[], string)"/>).</summary>
         private readonly List<KeyValuePair<string, string>> _copies = [];
 
         /// <summary>How many copies of files a configuration includes this sync made: the name of the next.</summary>
@@ -1326,7 +1326,7 @@ internal sealed partial class TreeMirror : IDisposable
             return copy;
         }
 
-        /// <summary>Each copy of a file a configuration includes this sync made (<see cref="Copied"/>), by both its spellings, with the file it is a copy of.</summary>
+        /// <summary>Each copy of a file a configuration includes this sync made (<see cref="Copied(byte[], string)"/>), by both its spellings, with the file it is a copy of.</summary>
         public IReadOnlyList<KeyValuePair<string, string>> IncludedNamed => _copies;
 
         /// <summary>
