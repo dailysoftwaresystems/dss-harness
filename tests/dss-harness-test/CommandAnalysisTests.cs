@@ -230,7 +230,9 @@ public sealed class CommandAnalysisTests
     /// Each wrapper the reading strips reads its own options by its own grammar, from the one table of them, never one of its
     /// options as the program it runs: nice's glued, long, prefixed, signed and ended niceness, nohup's end, exec's name and
     /// flags, GNU time's format, output and flags, timeout's duration in any form, command's and builtin's end, busybox's
-    /// applet; cross-env's pairs are the command's environment as env's are. An option a whole grammar does not name - none
+    /// applet; bash's own time reads its -p and its -- before what it times, a group or a subshell among it, and a word with
+    /// a dash after them - quoted or not, after a redirect - makes it the program time, as bash in POSIX mode and a shell with
+    /// no time of its own read it; cross-env's pairs are the command's environment as env's are. An option a whole grammar does not name - none
     /// of its own, or the start of more than one - is refused, named, as env's is: another of the program's name may take it
     /// as one of its own, with a value, and what it runs would be another word.
     /// </summary>
@@ -246,10 +248,14 @@ public sealed class CommandAnalysisTests
             "/usr/bin/time -qp git push", "timeout .5 git push", "timeout -k 5 -s KILL 1e3 git push", "timeout --sig=KILL 5 git push",
             "timeout --s KILL 5 git push",
             "command -p -- git push", "builtin -- git push", "busybox nice -n10 git push",
+            "time -- git push", "time -p -v git push", "time \"-v\" git push", "time -p { git push; }", "time -- { git push; }",
+            "time -p -- ( git push )", "! time -v git push",
         })
         {
             Assert.Equal([["git", "push"]], Commands(command));
         }
+
+        Assert.Equal(["git", "push"], Assert.Single(CommandAnalysis.Commands("time >t.txt -v git push")).Words);
 
         Assert.Equal([["A=1", "B=2", "git", "push"]], Commands("cross-env A=1 B=2 git push"));
         Assert.Equal([["command", "-pv", "git"]], Commands("command -pv git"));

@@ -3267,7 +3267,10 @@ in, whose word keeps the substitution's text, so the word is the expansion it is
 and a `case`'s patterns never; inside `[[ ]]` its parentheses and operators words of the test; a
 redirect kept apart from the words as its own (`AnalyzedCommand`, `ShellRedirect`: its operator
 normalized and the file it names), wherever it stood, so a quoted word spelled as one is a word, a
-program's rules meet the words it is handed and a redirect is decided by its file; reserved words read only where a command begins, unquoted; a continued
+program's rules meet the words it is handed and a redirect is decided by its file; reserved words read only where a command begins, unquoted;
+bash's `time` read with its own `-p` and `--` before what it times, and as the program `time` - its options by its
+grammar below - where a word with a dash follows them, as bash in POSIX mode and a shell with no `time` of its own run
+it; a continued
 line joined and `$'...'` decoded. The `NAME=value` (and `NAME+=value`, `CommandAnalysis.AssignedName`)
 words before a program are kept as its environment and carried to what it runs, and a value that is a
 program git or another tool runs (`CommandAnalysis.ProgramValued`: `GIT_SSH_COMMAND`, `GIT_PAGER`,

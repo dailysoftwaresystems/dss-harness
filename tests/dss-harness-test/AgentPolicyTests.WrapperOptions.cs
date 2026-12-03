@@ -7,7 +7,7 @@ public sealed partial class AgentPolicyTests
     /// <summary>
     /// A wrapper's own options are read by its own grammar and never as the program it runs, so a push denied bare is denied
     /// through each spelling of them - nice's glued, long, signed and ended niceness, nohup's end, exec's name and flags, GNU
-    /// time's format, output and flags, timeout's duration in any form, command's and builtin's end, busybox's applet - xargs'
+    /// time's format, output and flags, bash's own time's -p and -- before a command or a group, timeout's duration in any form, command's and builtin's end, busybox's applet - xargs'
     /// own options in a cluster, xargs within xargs, through cross-env's pairs, as through env's, read by cross-env's own
     /// pattern, and through the command line cross-env-shell hands a shell, its words rewritten as cross-env rewrites them, a
     /// runner's too; and through a command ssh's -o runs, given before its destination or after it. An option a whole
@@ -28,6 +28,7 @@ public sealed partial class AgentPolicyTests
             "nice -+5 git push origin main", "nice -- git push origin main", "nohup -- git push origin main",
             "exec -a x git push origin main", "exec -l -- git push origin main",
             "time -v git push origin main", "time -f %e git push origin main", "time -o t.txt git push origin main",
+            "time -- git push origin main", "time -p -- { git push origin main; }", "time \"-v\" git push origin main",
             "timeout .5 git push origin main", "timeout -s KILL 1e3 git push origin main", "command -- git push origin main",
             "command -p -- git push origin main", "builtin -- git push origin main", "busybox nice -n10 git push origin main",
             "cross-env CI=1 git push origin main", "stdbuf -o0 nice -n10 git push origin main", "xargs -0n 1 git push origin main",
