@@ -202,8 +202,11 @@ internal sealed partial class MSBuildWitness
             <ItemGroup>
               <_DssHarnessName Include="$([MSBuild]::Unescape($([System.Text.RegularExpressions.Regex]::Replace('%(_DssHarnessLine.Identity)', '^\s*#.*$|(?:^|\s)@(\S+)|(?:^|\s)\S+', ';$1'))))" />
               <_DssHarnessNamed Include="$([MSBuild]::NormalizePath('$(Base)', '%(_DssHarnessName.Identity)'))" Condition="'%(_DssHarnessName.Identity)' != ''" />
+              <_DssHarnessNamed>
+                <Mark>$(Marks)$([MSBuild]::StableStringHash('$({DigestKey})%(Identity)', 'Sha256'))</Mark>
+              </_DssHarnessNamed>
               <_DssHarnessNext Include="@(_DssHarnessNamed)"
-                               Condition="Exists('$(_DssHarnessMark)') and Exists('%(_DssHarnessNamed.Identity)') and !Exists('$(Marks)$([MSBuild]::StableStringHash('$({DigestKey})%(_DssHarnessNamed.Identity)', 'Sha256'))')" />
+                               Condition="Exists('$(_DssHarnessMark)') and Exists('%(_DssHarnessNamed.Identity)') and !Exists('%(_DssHarnessNamed.Mark)')" />
             </ItemGroup>
             <MSBuild Projects="$(MSBuildThisFileFullPath)" Targets="Held" Properties="File=%(_DssHarnessNext.Identity);Base=$(Base);Marks=$(Marks)"
                      Condition="'@(_DssHarnessNext)' != ''" ContinueOnError="true">

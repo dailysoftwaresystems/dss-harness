@@ -2471,6 +2471,39 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
+    /// Every condition of the files the witness writes is one MSBuild reads: each of its strings, a quote paired with the
+    /// next as MSBuild's reader of conditions pairs them, holds whole expressions - a quote inside a quoted string, such as a
+    /// property function's quoted argument within <c>Exists('...')</c>, ends the string there, and MSBuild refuses the
+    /// condition (MSB4092), and with it the run of the project's tests.
+    /// </summary>
+    [Fact]
+    public void EveryConditionOfTheWitnesssFiles_HoldsWholeExpressionsInEachOfItsStrings()
+    {
+        using var leg = new Leg();
+
+        leg.Witness.BeginBuild();
+
+        var targets = leg.Witness.Saying(new Dictionary<string, string?>(), [])[MSBuildWitness.Imports]!;
+        var conditions = Directory.EnumerateFiles(Path.GetDirectoryName(targets)!)
+            .Where(file => file.EndsWith(".targets", StringComparison.Ordinal) || file.EndsWith(".proj", StringComparison.Ordinal))
+            .SelectMany(file => XDocument.Parse(File.ReadAllText(file)).Descendants()
+                .Select(element => (string?)element.Attribute("Condition"))
+                .OfType<string>()
+                .Select(condition => (File: Path.GetFileName(file), Condition: condition)))
+            .ToList();
+
+        Assert.Contains(conditions, one => one.File == "witness.responses.proj");
+        Assert.Contains(conditions, one => one.File == Path.GetFileName(targets));
+        Assert.DoesNotContain(conditions, one => !Whole(one.Condition));
+
+        // Its quotes paired, each string holding as many parentheses closed as opened.
+        static bool Whole(string condition)
+            => condition.Split('\'') is var parts
+                && parts.Length % 2 == 1
+                && parts.Where((_, at) => at % 2 == 1).All(text => text.Count(character => character == '(') == text.Count(character => character == ')'));
+    }
+
+    /// <summary>
     /// The targets file shows each file a value or a project names that MSBuild hashed - each named one, and the run settings
     /// file VSTest is given where it was there to hash - by its path from the tree's root the harness gives where it is in
     /// the tree, else as it is where it is below the NuGet package root, and by its digest alone anywhere else: the tree's
