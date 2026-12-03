@@ -1431,7 +1431,8 @@ public static class CodeQualifierKinds
 
     /// <summary>
     /// A type, by its name as the code writes it where the code says it is a type's - a variable's declared type, a type
-    /// made or cast, a type named in a declaration: looked for as a type or a scope alone, never as a value; where the file
+    /// made or cast, a type named in a declaration, a name C++ writes before <c>::</c>: looked for as a type or a scope alone,
+    /// never as a value; where the file
     /// writes its names whole (<see cref="FileExtract.WrittenWhole"/>), the type or scope of that whole qualified name alone.
     /// </summary>
     public const string Type = "type";

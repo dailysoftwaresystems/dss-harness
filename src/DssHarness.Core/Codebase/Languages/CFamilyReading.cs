@@ -3757,7 +3757,7 @@ internal sealed class CFamilyReading
             if (scan.Is(listed, "{"))
             {
                 // The type made, as its scopes are written: by their links, the type's chain.
-                _extract.Reference(key, CodeEdgeKinds.Instantiates, word, line, qualifier: scoped && Scoped(scan, previous, key) is { } scope ? scope with { Kind = CodeQualifierKinds.Type } : null);
+                _extract.Reference(key, CodeEdgeKinds.Instantiates, word, line, qualifier: scoped ? Scoped(scan, previous, key) : null);
                 return;
             }
 
@@ -4145,7 +4145,9 @@ internal sealed class CFamilyReading
     }
 
     /// <summary>
-    /// What a name written after the <c>::</c> at <paramref name="colons"/> is qualified by, as a named one: none where the
+    /// What a name written after the <c>::</c> at <paramref name="colons"/> is qualified by, as a type or a scope, never a
+    /// value - C++ looks a name before <c>::</c> up among namespaces and types alone, past a field or a local of that name
+    /// nearer (<see cref="CodeQualifierKinds.Type"/>): none where the
     /// <c>::</c> stands alone, the global scope's; the scope before it by its one name where that scope begins its chain;
     /// else a link (<see cref="ExtractQualifier.Link"/>) to the reference made for that scope, whose own qualifier says the
     /// scopes before it in turn. So a chain of scopes is a reference of one name a scope, never each scope written again by
@@ -4181,13 +4183,13 @@ internal sealed class CFamilyReading
             {
                 // The first: by its one name, where no reference made for it writes the scopes before it - the global scope's.
                 qualifier = _scopes.TryGetValue((scan, at), out var made) && _extract.ReferenceAt(made).Qualifier is { WritesNames: true }
-                    ? new ExtractQualifier(CodeQualifierKinds.Named) { Link = made }
-                    : new ExtractQualifier(CodeQualifierKinds.Named, Meant(scan.Text(at)));
+                    ? new ExtractQualifier(CodeQualifierKinds.Type) { Link = made }
+                    : new ExtractQualifier(CodeQualifierKinds.Type, Meant(scan.Text(at)));
                 continue;
             }
 
             var reference = _scopes[(scan, at)] = _extract.Reference(key, CodeEdgeKinds.Uses, scan.Text(at), scan[at].Line, qualifier: qualifier);
-            qualifier = new ExtractQualifier(CodeQualifierKinds.Named) { Link = reference };
+            qualifier = new ExtractQualifier(CodeQualifierKinds.Type) { Link = reference };
         }
 
         return qualifier;

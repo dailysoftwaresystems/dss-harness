@@ -1258,7 +1258,8 @@ public sealed class CodebaseAffectedTests
     }
 
     /// <summary>
-    /// What a runner's configuration has the runner load before every test - a set-up file, a global set-up, Mocha's first
+    /// What a runner's configuration has the runner load before every test - a set-up file, one joined to the configuration's
+    /// own directory and named as a module, with no extension, whatever root the runner names the rest from, a global set-up, Mocha's first
     /// file, a test environment, a transformer's options however deep its value holds them - is a change of
     /// its project, as package.json's own sections' are: a change of one reaches every test the project runs, whether the
     /// configuration is code, JSON or YAML - a YAML alias read as the value its anchor names. One the configuration names by
@@ -1270,7 +1271,7 @@ public sealed class CodebaseAffectedTests
     {
         var tree = AffectedTree.Of(
             ("web/package.json", "{ \"name\": \"web\" }\n"),
-            ("web/jest.config.js", "module.exports = {\n  rootDir: 'test',\n  setupFiles: ['<rootDir>/setup.js', 'jest-canvas-mock'],\n  setupFilesAfterEnv: [path.join(__dirname, 'test/after.js')],\n  globalSetup: require.resolve('./test/global.js'),\n  testEnvironment: '<rootDir>/env.js',\n  transform: { js: ['babel-jest', { configFile: './babel.js', cache: false, workers: 2 }] },\n};\n"),
+            ("web/jest.config.js", "module.exports = {\n  rootDir: 'test',\n  setupFiles: ['<rootDir>/setup.js', 'jest-canvas-mock'],\n  setupFilesAfterEnv: [path.join(__dirname, 'test/after')],\n  globalSetup: require.resolve('./test/global.js'),\n  testEnvironment: '<rootDir>/env.js',\n  transform: { js: ['babel-jest', { configFile: './babel.js', cache: false, workers: 2 }] },\n};\n"),
             ("web/test/setup.js", "global.ready = true;\n"),
             ("web/test/after.js", "global.after = true;\n"),
             ("web/test/global.js", "module.exports = async () => {};\n"),

@@ -526,7 +526,7 @@ public sealed class CFamilyAffectedTests
         Assert.Equal(("cpp:tests/cart_test.cc:shop.Basket.Adds", "shop.CartTest", "cpp:shop"), (test.Id.Whole(), test.Scope?.Whole(), test.Parent?.Whole()));
         Assert.Equal(
             [
-                "instantiates Basket 16", "instantiates CartTest 16", "calls add 17 (1)", "uses total 17", "calls add 18 (1) named CartTest", "calls add 19 (1) this",
+                "instantiates Basket 16", "instantiates CartTest 16", "calls add 17 (1)", "uses total 17", "calls add 18 (1) type CartTest", "calls add 19 (1) this",
             ],
             Made(extract, test.Id.Whole()));
         Assert.Equal(
@@ -578,8 +578,8 @@ public sealed class CFamilyAffectedTests
             ],
             extract.Nodes.Where(node => node.SubKind == CodeSubKinds.Fixture).Select(node => (node.Id.Whole(), node.Name)));
         Assert.Equal(5, extract.Nodes.Count);
-        Assert.Equal(["calls Values 2 (2) named testing", "calls lowest 2 (0)", "uses name_of 2"], Made(extract, "cpp:tests/cases.cc:Low/PriceTest.*"));
-        Assert.Equal(["calls Range 3 (2) named testing"], Made(extract, "cpp:tests/cases.cc:PriceTest.*"));
+        Assert.Equal(["calls Values 2 (2) type testing", "calls lowest 2 (0)", "uses name_of 2"], Made(extract, "cpp:tests/cases.cc:Low/PriceTest.*"));
+        Assert.Equal(["calls Range 3 (2) type testing"], Made(extract, "cpp:tests/cases.cc:PriceTest.*"));
         Assert.Equal(["references Types 4 type testing", "references Array 4", "references Chain 4"], Made(extract, "cpp:tests/cases.cc:ListTest.*"));
         Assert.Empty(Made(extract, "cpp:tests/cases.cc:SetTest.*"));
         Assert.Equal(["uses Kinds 7"], Made(extract, "cpp:tests/cases.cc:Mine/SetTest.*"));
@@ -746,16 +746,16 @@ public sealed class CFamilyAffectedTests
         var extract = Read("tests/math_test.cpp", DoctestTests);
 
         Assert.Equal(
-            ["uses TEST_SUITE(\"math\") 3 own cpp:tests/math_test.cpp:\"math\"", "calls timeout 3 (1) named doctest", "calls limit 3 (0)", "calls add 3 (1)"],
+            ["uses TEST_SUITE(\"math\") 3 own cpp:tests/math_test.cpp:\"math\"", "calls timeout 3 (1) type doctest", "calls limit 3 (0)", "calls add 3 (1)"],
             Made(extract, "cpp:tests/math_test.cpp:\"math\"/\"adds\""));
         Assert.Equal(
-            ["instantiates Cart 4", "uses TEST_SUITE(\"math\") 4 own cpp:tests/math_test.cpp:\"math\"", "calls test_suite 4 (1) named doctest", "calls hold 4 (0)"],
+            ["instantiates Cart 4", "uses TEST_SUITE(\"math\") 4 own cpp:tests/math_test.cpp:\"math\"", "calls test_suite 4 (1) type doctest", "calls hold 4 (0)"],
             Made(extract, "cpp:tests/math_test.cpp:\"math\"/\"holds\""));
         Assert.Equal(["uses Item 8", "calls grow 8 (1)"], Made(extract, "cpp:tests/math_test.cpp:\"sizes\""));
         Assert.Equal(["uses shapes_of.* 9 fixture cpp ?", "calls draw 9 (1)"], Made(extract, "cpp:tests/math_test.cpp:\"shapes\""));
         Assert.Equal(["uses Circle 10", "uses Square 10"], Made(extract, "cpp:tests/math_test.cpp:shapes_of.*"));
         Assert.Equal(["references Oval 11"], Made(extract, "cpp:tests/math_test.cpp:shapes_of.*~2"));
-        Assert.Equal(["calls skip 12 (0) named doctest"], Made(extract, "cpp:tests/math_test.cpp:\"last\""));
+        Assert.Equal(["calls skip 12 (0) type doctest"], Made(extract, "cpp:tests/math_test.cpp:\"last\""));
     }
 
     /// <summary>
@@ -794,21 +794,21 @@ public sealed class CFamilyAffectedTests
     {
         var extract = Read("tests/shop_test.cpp", BoostTests);
 
-        Assert.Equal(["calls label 3 (1) named utf"], Of("shop"));
+        Assert.Equal(["calls label 3 (1) type utf"], Of("shop"));
         Assert.Equal(["uses BOOST_AUTO_TEST_SUITE(shop) 4 own cpp:tests/shop_test.cpp:shop", "calls add 4 (1)"], Of("shop/adds"));
         Assert.Equal([.. Fixture("Cart", 5), "uses BOOST_AUTO_TEST_SUITE(shop) 5 own cpp:tests/shop_test.cpp:shop"], Of("shop/cart"));
         Assert.Equal(
-            [.. Fixture("Cart", 7), "uses BOOST_FIXTURE_TEST_SUITE(cart) 7 own cpp:tests/shop_test.cpp:shop/cart", "calls depends_on 6 (1) named utf", "calls first 6 (0)", "calls hold 7 (0)"],
+            [.. Fixture("Cart", 7), "uses BOOST_FIXTURE_TEST_SUITE(cart) 7 own cpp:tests/shop_test.cpp:shop/cart", "calls depends_on 6 (1) type utf", "calls first 6 (0)", "calls hold 7 (0)"],
             Of("shop/cart/holds"));
         Assert.Equal(
-            [.. Fixture("Shop", 8), "uses BOOST_FIXTURE_TEST_SUITE(cart) 8 own cpp:tests/shop_test.cpp:shop/cart", "calls disabled 8 (0) named utf", "calls sell 8 (0)"],
+            [.. Fixture("Shop", 8), "uses BOOST_FIXTURE_TEST_SUITE(cart) 8 own cpp:tests/shop_test.cpp:shop/cart", "calls disabled 8 (0) type utf", "calls sell 8 (0)"],
             Of("shop/cart/sells"));
         Assert.Equal(["uses BOOST_AUTO_TEST_SUITE(shop) 10 own cpp:tests/shop_test.cpp:shop", "uses Kinds 10", "calls grow 10 (1)"], Of("shop/sizes"));
         Assert.Equal(
-            ["uses BOOST_AUTO_TEST_SUITE(shop) 11 own cpp:tests/shop_test.cpp:shop", "calls xrange 11 (1) named data", "calls amounts 11 (0)", "calls check 11 (2)"],
+            ["uses BOOST_AUTO_TEST_SUITE(shop) 11 own cpp:tests/shop_test.cpp:shop", "calls xrange 11 (1) type data", "calls amounts 11 (0)", "calls check 11 (2)"],
             Of("shop/prices"));
         Assert.Equal(
-            [.. Fixture("Cart", 12), "uses BOOST_AUTO_TEST_SUITE(shop) 12 own cpp:tests/shop_test.cpp:shop", "calls make 12 (1) named data", "calls all 12 (0)", "calls check 12 (2)"],
+            [.. Fixture("Cart", 12), "uses BOOST_AUTO_TEST_SUITE(shop) 12 own cpp:tests/shop_test.cpp:shop", "calls make 12 (1) type data", "calls all 12 (0)", "calls check 12 (2)"],
             Of("shop/totals"));
         Assert.Equal([.. Fixture("Cart", 14), "uses Kinds 14"], Of("fills"));
         Assert.Equal(Fixture("Database", 15), Of("BOOST_TEST_GLOBAL_FIXTURE(Database)"));
@@ -888,7 +888,8 @@ public sealed class CFamilyAffectedTests
     /// A chain of two scopes or more reaches the repository's declaration through each scope it writes as a link: a
     /// templated scope between two <c>::</c> is a use of its type, as an untemplated one is, and the call after it the
     /// type's member; a type a brace initializes behind two scopes is made; and a chain written from inside a namespace is
-    /// looked for from there - each edge as sure as a chain of one scope is.
+    /// looked for from there - each edge as sure as a chain of one scope is. A name before <c>::</c> is a type's or a scope's,
+    /// never a value's, as C++ looks it up: a field of that name, nearer than the scope, is passed over.
     /// </summary>
     [Fact]
     public void AChainOfScopes_ReachesTheRepositorysDeclarations_ThroughEachScope()
@@ -917,12 +918,24 @@ public sealed class CFamilyAffectedTests
                 {
                     return util::Box<int>::make();
                 }
+                struct Maker
+                {
+                    int util = 0;
+                    int make()
+                    {
+                        take(util::Point{1, 2});
+                        return util::Plain::make() + util;
+                    }
+                };
                 }
                 """));
         string[] declared = ["cpp:app.util.Box", "cpp:app.util.Box.make()", "cpp:app.util.Point", "cpp:app.util.Plain", "cpp:app.util.Plain.make()"];
 
         Assert.Equal(
             [
+                "cpp:app.Maker.make() calls cpp:app.util.Plain.make() 21 exact",
+                "cpp:app.Maker.make() instantiates cpp:app.util.Point 20 exact",
+                "cpp:app.Maker.make() uses cpp:app.util.Plain 21 exact",
                 "cpp:app.relative() calls cpp:app.util.Box.make() 13 exact",
                 "cpp:app.relative() uses cpp:app.util.Box 13 exact",
                 "cpp:made() calls cpp:app.util.Box.make() 4 exact",

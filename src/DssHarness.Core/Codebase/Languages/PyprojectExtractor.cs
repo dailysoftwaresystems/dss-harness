@@ -125,7 +125,6 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             // Cleaned, "/ /" is a blank, which names nothing.
             if (PytestOption(entry.Path, tables) is { } option)
             {
-                pytest = true;
                 stated.Add(option);
                 roots.AddRange(PytestRoots(option, entry).Where(root => !string.IsNullOrWhiteSpace(root)).Select(root => ExtractText.Whole(root)));
 
