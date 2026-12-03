@@ -791,7 +791,7 @@ public sealed class DotnetTestEndToEndTests
         // The run settings file dotnet test is given is VSTest's alone.
         if (!testingPlatform)
         {
-            legs.Add(("settled", "set", ["--settings", "given.runsettings", .. giving], []));
+            legs.Add(("settled", "set", ["--settings", "s3cret-given.runsettings", .. giving], []));
         }
 
         foreach (var (name, chooses, more, variables) in legs)
@@ -815,13 +815,14 @@ public sealed class DotnetTestEndToEndTests
 
         temp.WriteFile("App.csproj", testingPlatform ? Application : Project);
         temp.WriteFile("App.cs", "public static class App { public static void Main() { } }\n");
-        temp.WriteFile("chosen.runsettings", "<RunSettings><NUnit><Where>cat == s3cret</Where></NUnit><RunConfiguration><MaxCpuCount>1</MaxCpuCount></RunConfiguration></RunSettings>\n");
-        temp.WriteFile("plain.runsettings", "<RunSettings><RunConfiguration><MaxCpuCount>1</MaxCpuCount><ResultsDirectory>s3cret</ResultsDirectory></RunConfiguration></RunSettings>\n");
-        temp.WriteFile("given.runsettings", "<RunSettings><RunConfiguration><TestCaseFilter>Name=s3cret</TestCaseFilter></RunConfiguration></RunSettings>\n");
+        temp.WriteFile("s3cret-chosen.runsettings", "<RunSettings><NUnit><Where>cat == s3cret</Where></NUnit><RunConfiguration><MaxCpuCount>1</MaxCpuCount></RunConfiguration></RunSettings>\n");
+        temp.WriteFile("s3cret-plain.runsettings", "<RunSettings><RunConfiguration><MaxCpuCount>1</MaxCpuCount><ResultsDirectory>s3cret</ResultsDirectory></RunConfiguration></RunSettings>\n");
+        temp.WriteFile("s3cret-given.runsettings", "<RunSettings><RunConfiguration><TestCaseFilter>Name=s3cret</TestCaseFilter></RunConfiguration></RunSettings>\n");
 
-        // Read from where dotnet test starts the application: the tree's root, where the leg runs it.
-        temp.WriteFile("plain.rsp", "--no-progress\n--timeout 1h\n");
-        temp.WriteFile("plain.testconfig.json", """{ "commandLineOptions": { "no-progress": true } }""");
+        // Read from where dotnet test starts the application: the tree's root, where the leg runs it. Each file an option
+        // names is named so that its path in a record would show: the targets file says each by a digest alone.
+        temp.WriteFile("s3cret.rsp", "--no-progress\n--timeout 1h\n");
+        temp.WriteFile("s3cret.testconfig.json", """{ "commandLineOptions": { "no-progress": true } }""");
 
         // Read by dotnet itself from where it starts, for the leg whose args name it.
         temp.WriteFile("cli.rsp", "--no-restore\n");
@@ -842,7 +843,7 @@ public sealed class DotnetTestEndToEndTests
                 <TestingPlatformCommandLineArguments>--filter s3cret</TestingPlatformCommandLineArguments>
                 <VSTestTestCaseFilter>Name=s3cret</VSTestTestCaseFilter>
                 <VSTestCLIRunSettings>RunConfiguration.TestCaseFilter=Name=s3cret</VSTestCLIRunSettings>
-                <RunSettingsFilePath>$(MSBuildThisFileDirectory)chosen.runsettings</RunSettingsFilePath>
+                <RunSettingsFilePath>$(MSBuildThisFileDirectory)s3cret-chosen.runsettings</RunSettingsFilePath>
                 <VSTestConsolePath>$(MSBuildThisFileDirectory)other/vstest.console.dll</VSTestConsolePath>
                 <VSTestTaskAssemblyFile>$(MSBuildThisFileDirectory)other/Tasks.dll</VSTestTaskAssemblyFile>
                 <VSTestListTests>true</VSTestListTests>
@@ -851,9 +852,9 @@ public sealed class DotnetTestEndToEndTests
                 <RuntimeEnvironmentVariable Include="xUnit__explicit" Value="only" />
               </ItemGroup>
               <PropertyGroup Condition="'$(CHOOSES)' == 'plain'">
-                <TestingPlatformCommandLineArguments>--results-directory s3cret --report-trx @plain.rsp --config-file plain.testconfig.json</TestingPlatformCommandLineArguments>
+                <TestingPlatformCommandLineArguments>--results-directory s3cret --report-trx --Report-Trx-Filename:s3cret.trx @s3cret.rsp --config-file s3cret.testconfig.json</TestingPlatformCommandLineArguments>
                 <VSTestCLIRunSettings>RunConfiguration.MaxCpuCount=1</VSTestCLIRunSettings>
-                <RunSettingsFilePath>plain.runsettings</RunSettingsFilePath>
+                <RunSettingsFilePath>s3cret-plain.runsettings</RunSettingsFilePath>
                 <VSTestTargets>$(MSBuildThisFileDirectory)nothing.targets</VSTestTargets>
                 <VSTestListTests>false</VSTestListTests>
               </PropertyGroup>

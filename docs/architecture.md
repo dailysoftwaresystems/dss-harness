@@ -6740,7 +6740,8 @@ project's tests are run with it - an assembly's fixture or attribute, a module i
 PHP's `(script)`, a sheet's `(sheet)`, C#'s `<Main>$`, which is a member of the `Program` the compiler makes of those
 statements unless the file declares that itself, so `WebApplicationFactory<Program>` reaches them. `Textual`: text that
 takes its name's place, a C or C++ macro. `Entry`: a program begins at it, a C or C++ `main`, named by its file's path
-so that two programs' are two nodes. `Found`: code that does not name it may find it - an attribute, a decorator or an
+so that two programs' are two nodes; a C# `Main` the compiler takes for one - static, with a body, of no type parameter,
+taking nothing or a `string[]` alone, returning nothing, an `int`, a `Task` or a `Task<int>` - and C#'s `<Main>$`. `Found`: code that does not name it may find it - an attribute, a decorator or an
 annotation hands it over, but one that only describes it; a view or a page a framework finds by where it stands. A
 dynamic mark says whether the code there finds declarations as it runs (`Reflects`: reflection, `eval`, a member by a
 computed name) and whether it stands for text nothing read (`Unread`), and a file whose code is in a language no
@@ -11605,15 +11606,24 @@ Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
   option
   by option where each word is one argument however a command line, MSBuild or a response file reads it - an option
   being, as the platform reads one, a word of one dash or two before any other character, named up to the first `:` or
-  `=`, and any other word a value of the option before it - each option by its name, where a report is written as it
-  is (`--results-directory`, and an option that begins `--report-` and ends `-filename`), each other value as `_`, and each
-  file that `--config-file`, `--settings` or an `@` names by its path, with a hash of what it held - and as `!` where
-  not. Each option is then counted by the one rule a `testconfig.json`'s options are, the files read as a run settings
+  `=`, and any other word a value of the option before it - each option by its name, and no value of any as it is: where
+  a report is written (`--results-directory`, and an option that begins `--report-` and ends `-filename`) and each file
+  that `--config-file`, `--settings` or an `@` names as a keyed digest of the path it names (`ReportDigest`), each other
+  value as `_`, and each file named, and each response file one of those names in turn, by the digest of its path with a
+  hash of what it held - and as `!` where not. The run settings file VSTest is given is said so too, with whether it is
+  of the old kinds by its extension. A small project beside the targets file (`witness.responses.proj`) hashes each
+  response file and each one it names in turn - a line that starts with `#` skipped, each read from where the application
+  starts - calling itself for each, so MSBuild, which builds a project once for the same properties, hashes each file
+  once however many name it; one being read already, marked by a directory named by its digest, is a cycle, which the
+  platform refuses, and is not read again. The harness finds each file by its digest among the files of the tree, which
+  it walks once, through no link, the first time one is asked (`MSBuildWitness.FileOf`); a file outside the tree is not
+  read. Each option is then counted by the one rule a `testconfig.json`'s options are, the files read as a run settings
   file is, from where the application starts: where `dotnet test` starts it (RunWorkingDirectory, or where it was
   started), or the project's directory where the platform's own task does, as MSBuild starts each task there, which is
   read from MSBuild's source and not measured; and a response file for the arguments it holds, read by its lines as the
-  platform reads it, each trimmed and one that is blank or starts with `#` skipped, which names no file that is read; a
-  value given to no option, words that cannot be told apart, and a file that cannot be read count.
+  platform reads it, each trimmed and one that is blank or starts with `#` skipped, and a response file one names in
+  turn read so too, a cycle not again; a value given to no option, words that cannot be told apart, and a file that
+  cannot be read count.
   The others count as a response file, a settings file or any option an extension adds can leave tests out, or pass
   tests that failed, behind words that say no filter. Each project says which of them it is given, and never what one
   says, which can be a secret. What MSBuild's command line gives, nothing a project sets as it is read changes. So the
@@ -12195,7 +12205,10 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   names in turn, a `--` among them ending what `dotnet` keeps (`DotnetTest.Given`) -
   by `--list-tests json`, which says each test's class,
   or where its platform has no JSON by xUnit v3's own runner, with none of the run's report options, which the
-  platform's TRX extension refuses beside a listing. An application that lists another number than `dotnet test` shows
+  platform's TRX extension refuses beside a listing - read as each reader reads them (`TestApplications.Listing`, over
+  `DotnetTest.Words`): `dotnet test`'s listing and each application's are given a response file that holds one as the
+  words it holds but those, one that holds none as it is named, and a response file after a report's option is never
+  taken for its value. An application that lists another number than `dotnet test` shows
   of it is refused: its project gives it something the listing does not know. They are given their tests in a file after
   `--`: by class, else by method, where each of them takes that as xUnit v3 does, the command gives neither it nor a
   filter that goes with none of them, and every name is read as itself; else by id. An id is made of a theory's data, so
@@ -12318,7 +12331,17 @@ is refused, and is told of the command's own arguments alone. What the command g
 reads it (`DotnetTest.ApplicationsRead`): what `dotnet test` hands it, a response file it names by its words, and each
 option by one dash or two and in any case (`DotnetTest.IsOption`) - its ids, a tree filter, a least count, the codes it
 passes over, its explicit tests, its filters, its results directory and a report's name; what `dotnet test` keeps for
-itself, by its own spelling. The witness asks the same of a configuration file the command names. Its `environmentVariables` section is refused whatever it
+itself, by its own spelling, each of them from its one list (`DotnetTest.PropertyOptions`,
+`DotnetTest.VariableOptions` among `DotnetTest.OwnValues`), joined to its value or not. Each application reads a
+response file, its results directory, its configuration file and its run settings from where `dotnet test` starts it:
+its project's RunWorkingDirectory, which the SDK makes whole from the project's directory as it reads the project, as
+the last build's record says it for every test project (`MSBuildWitness.ApplicationsStart`, carried by
+`SplitTests.ApplicationsStart`), or where `dotnet test` starts where the project names none; `dotnet test`'s own
+response files are read from where it starts. A listing starts each application there. Where the records say more
+directories than one, or one does not say it, none of what the applications read from there is read, and the leg's
+tests prove nothing for what it names (`DotnetTest.Unplaced`). A target that changes RunWorkingDirectory as the tests
+start (`ComputeRunArguments` runs after the build's record is written) is not seen. The witness asks the same of a
+configuration file the command names, from where each record says its application started. Its `environmentVariables` section is refused whatever it
 names and in any case of its name: the platform reads it from 2.3.3 on, and every variable in it reaches the process that
 runs the tests, which the leg's command alone is read of - a variable goes in the invocation's `env`. On 1.9.1 the section
 did nothing, and no version is kept, so it is refused there too, and the refusal says so. The file has one reader (`TestingPlatformConfiguration`),
@@ -12544,29 +12567,52 @@ not known, every file whose path ends as the unit's does. ctest's entries hold a
 one another strategy lists and holds the test by its own rule (`TestListing.Programs`), and a form's units the tests of
 the files its list names; where neither can say, no unit holds it. The interface answers none; a strategy that leaves it so is red in the registry test
 over every strategy's fixture (`fixtures/affected`), which holds each to its runner's real listing and the graph's
-reading of the same project. A strategy also names the frameworks its runner runs (`Frameworks`) and whether its units
-run programs (`RunsPrograms`). A listing's units are found by name, by file and by a strategy's own key through one index
-made once a listing (`ListingIndex`), so the match is linear in the tests and the units.
+reading of the same project, and is red too, never skipped, where a fixture's capture is missing. A strategy also names
+the frameworks its runner runs (`Frameworks`) and whether its units run programs (`RunsPrograms`), which every strategy
+says - neither answer is safe to leave unsaid - and the registry test holds to its fixture's word (`runsPrograms`). A
+.NET class the listing also holds run with arguments, an NUnit fixture given them, holds no test: how NUnit names each
+of its instances is not read here, so the leg runs whole. A listing's units are found by name, by file, by a strategy's
+own key and by an index of a strategy's own shape, each made once a listing (`ListingIndex`, `ListingIndex.Own`), each
+unit by itself however like another it is - the listings of several programs made one may name the same - so the match
+is linear in the tests and the units: a step for each unit indexed and each found (`Work.Step`). An index keyed by the
+place at each separator of a name - doctest's before each `<`, Boost.Test's before each case, unittest's after each dot -
+keys a slice of the name, never a copy, hashed from its prefixes' hashes in constant steps and compared character by
+character where two hashes meet (`TextSlice`, `TextSlices`): characters linear in the names' length too.
 
 **More, never fewer.** Each unit a test is held by is chosen once, in the listing's order, with every unit it must run in
-one process with; only a unit of the listing is ever chosen. A test no unit holds is another leg's only where the graph
-names its frameworks and none of them is one the runner runs; otherwise the leg runs whole (`match`). So does a leg under
-a doubt no project bounds, one whose units run programs where the changes reach a program (`program`), one no single
-strategy serves (`runner`), and every leg of a run with no graph (`noGraph`). A whole leg says what made it so and is
-given no choice. Nothing is capped.
+one process with, each such group walked once, its other units holding none of the test's changes; only a unit of the
+listing is ever chosen. A test no unit holds is another leg's only where the graph names its frameworks and none of them
+is one the runner runs; otherwise the leg runs whole (`match`). So does a leg under a doubt no project bounds, one whose
+units run programs where the changes reach a program (`program`) - both known before anything of the leg is listed
+(`AffectedTests.WholeBy`) - one no single strategy serves (`runner`), and every leg of a run with no graph (`noGraph`).
+An answer selects nothing only where it reaches no test and no program, adds none and holds no doubt no project bounds
+(`AffectedAnswer.SelectsNothing`). A whole leg says what made it so and is given no choice. Nothing is capped.
 
 **How a leg runs its choice.** A test run given an item's ask (`TestRequest.Affected`; for a leg on a host, the hidden
 `test --affected`, the ask's bytes carried as `check-mutations --held` carries a sweep's record) lists the leg's tests on its
-own build before any runs (`ShardedTests.ListAsync`, which says where in the tree they start): whole, its excludes and
-labels left aside, so a test only they leave out is never taken for one no unit holds; each unit named for the item
-alone, given as the step's filter is, so a name its runner lists nothing for is known (`AffectedLeg.Unlisted`); and, where
-its settings leave anything out, as they give it, so a chosen unit they leave out stays out (`Excluded`). The units chosen
-and those named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one process, or as many as its runner
-needs, or to the step's shards, whose listing's fingerprint is of every unit listed. A leg its changes leave whole runs
-its command as written; one no single strategy serves, or whose runner cannot be given a choice or could not list its
-tests, runs whole, saying why (`runner`). A leg whose changes choose none of its units, or none its runner runs, runs no
-test and is `skipped-not-selected`, saying so. The choice is on the leg's line, in the ledger and `--json`
-(`LegEntry.Affected`).
+own build before any runs (`ShardedTests.ListAsync`, which says where in the tree they start), once, as its command runs
+them: with what its excludes, a host's own (`remoteExcludes`) and its labels leave out left out, so what the choice is
+matched against, judged by and given is what runs (`TestService.Command`, its one owner) - a test the changes reach that
+only the leg's settings leave out is held by no unit, and the leg runs whole (`match`). The units named for the item are
+listed once more, together, given as the step's filter is: what its runner lists for them joins the choice. Where it
+lists nothing, each name is one it lists nothing for (`AffectedLeg.Unlisted`), and so is the one name given where that
+lists nothing; of several, what each chose of that one listing is read in process, as the strategy reads its runner's
+filter (`ITestShardStrategy.Named`, `NamedChoice`) - a name that chose nothing is one it lists nothing for - and where
+the strategy does not read it, the leg says it is not known, with why (`AffectedLeg.Untold`, `AffectedUntold`). Only
+GoogleTest reads a name - one with no wildcard, `:` or `-`, given after its own filter option - and every other strategy
+says why not, a regular expression or a filter expression of its runner's own among them. A
+leg its ask alone leaves whole lists only the units named, and, where shards were asked, every unit its command runs, to
+deal them. The units chosen and those named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one
+process, or as many as its runner needs, or to the step's shards, whose listing's fingerprint is of every unit listed; a
+shard that reports a test of a unit listed and not chosen names it so (`UndealtTest.Unchosen`). A leg its changes leave
+whole runs its command as written; one no single strategy serves, or whose runner cannot be given a choice or could not
+list its tests, runs whole, saying why (`runner`). A leg whose changes choose none of its units, or none its runner runs,
+runs no test and is `skipped-not-selected`, saying so; so is the one shard a job asks for alone that the units chosen,
+dealt, do not reach (`ShardedTests.HoldsNone`). The choice is kept as it is made, before any test runs - in the leg's
+records (`affected.json`, `LegRecords.Affected`) and for its line (`LegLedger.Chose`), which says it however that line is
+made - so a leg stopped, or ended by an exception, still shows it. It is on the leg's line, in the ledger and `--json`
+(`LegEntry.Affected`); a ledger line whose choice cannot be is refused as the ledger is read, saying which leg and what
+(`AffectedLeg.Problem`).
 
 ## Mutation testing
 
@@ -13616,8 +13662,9 @@ refused it before any test started - which the leg's line says on every SDK, as 
 prove nothing - of one it refused, it is said of none, as that process ran no test; said, a note on the leg's line.
 What `dotnet test`'s own arguments give before the build is read with them, by the rule's own reading,
 first: one of those properties after any spelling the SDK gives that option - `--property`,
-`-property`, `/property`, `/p`, `-p`, `--p` (its `CommonOptions.PropertyOption`) - word by word
-(`DotnetTest.Handed`), and a variable after `-e` or `--environment`, over the leg's own; so the
+`-property`, `/property`, `/p`, `-p`, `--p` (its `CommonOptions.PropertyOption`) - word by word, a
+response file among them read as the application reads one (`DotnetTest.Handed`), and a variable after
+`-e` or `--environment`, over the leg's own; so the
 applications already run one at a time when the targets file looks, and it refuses nothing.
 
 All that MSBuild says is heard by the witness alone, which there is where the args name `{buildArgs}`
@@ -13626,8 +13673,9 @@ after them: what a project hands its applications - a property, a file one names
 them - since no targets file is imported to read it; the configuration file beside each application,
 since nothing says which applications the build made; and in a run whole a report the args name one
 file for, since nothing says how many applications write it - in shards the listing says it, and it is
-refused over several (`DotnetOptions.RefuseOneReportOf`). Only the args are read then - their response files, a
-property after `-p`, the variables the applications start with and the configuration file
+refused over several (`DotnetOptions.RefuseOneReportOf`); and where `dotnet test` starts each application, since
+nothing says a project's RunWorkingDirectory. Only the args are read then, from where `dotnet test` starts - their
+response files, a property after `-p`, the variables the applications start with and the configuration file
 `--config-file` names - and a report they ask for runs the applications one at a time all the same.
 
 A report the leg's tests name one file for - on Microsoft.Testing.Platform an option that begins
@@ -13640,13 +13688,17 @@ written by each test application over the one before it where they
 share a results directory: VSTest's TRX logger writes over whatever is there, with a warning nothing
 reads (read of its `AcquireTrxFileNamePath` in the SDK's 10.0.115 and 11.0.100). In
 shards, whose every report the harness reads, it is refused over several assemblies, naming the
-option (`DotnetOptions.RefuseOneReportOf`); in a run whole it is refused before the tests start where
-the run's `results` are read from that file, which would then say one application's tests alone, and
-said on the leg's line where they are not (`DotnetTest.OneReportFile`, over the test applications the
-witness says the build made, and `DeclaredFiles.Names`, which tells what `results` would read the
-way `DeclaredFiles.Find` finds it: a plain entry, or a directory, compared as the directory's file
-system compares names, by which `Find` finds it there). Nothing is said where one application runs, or where no
-`--results-directory` is given them to share. Given no name, VSTest's TRX logger loses nothing: it
+option (`DotnetOptions.RefuseOneReportOf`); in a run whole every such report is judged, and the run is
+refused before the tests start where the run's `results` are read from any such file, which would then
+say one application's tests alone, and each other is said on the leg's line (`DotnetTest.OneReportFile`,
+over the test applications the witness says the build made, and `DeclaredFiles.Names`, which tells what
+`results` would read the way `DeclaredFiles.Find` finds it: a plain entry, or a directory, compared as
+the directory's file system compares names, by which `Find` finds it there - asked once of the leg, of
+the nearest directory of the results directory that is made, as a run whole judges it before that one
+is: `PathCase.Nearest`). The file is placed under the results directory the applications read, wherever
+they read it - a property, after `--`, in a response file, in any spelling - else the one `dotnet
+test`'s own arguments give them (`DotnetTest.WrittenUnder`). Nothing is said where one application
+runs, or where no results directory is given them to share. Given no name, VSTest's TRX logger loses nothing: it
 names its file by the user, the machine and the second, and makes it new, taking the next name -
 `[1]` after it, and so on - where another process made that one first, as `LogFilePrefix` takes the
 next second (`ReserveTrxFilePath`, read of 10.0.115 and 11.0.100); so the projects of one run that
@@ -13656,17 +13708,28 @@ A report a project names one file for in what MSBuild hands its test application
 `TestingPlatformCommandLineArguments`, `StartArguments` or `RunArguments`, a response file or a
 configuration file one of those names, and `VSTestCLIRunSettings` where the platform's own task starts
 them - is held to the same rule after the tests ran (`DotnetTest.OneReportFileHanded`, over
-`MSBuildWitness.ReportsHanded`): the targets file says where a report is written as it is, never as
-`_` - `--results-directory`, and an option that begins `--report-` and ends `-filename`
-(`MSBuildWitness.KeptValues`) - and the harness alone judges it. Each application's file is placed
+`MSBuildWitness.ReportsHanded`): the targets file never says the value of `--results-directory`,
+nor of an option that begins `--report-` and ends `-filename` (`MSBuildWitness.KeptValues`), as a
+value may be a secret, but a digest of the path it names, keyed by a key of the witness's own that
+no file holds (`ReportDigest`, the variable `DssHarnessDigestKey`), and the harness alone judges it,
+by asking whether each file the leg's results read is the one a digest was made of. A digest is
+SHA-256 of the key and the path, as MSBuild's `StableStringHash` makes it: of a results directory,
+the directory whole from where the application starts; of a file's name, that name whole from the
+witness's directory, which stands in for the directory it is written under; each as it is and in
+upper case, for a file system that compares names in any case. Each application's file is placed
 under the directory its process of `dotnet test` gave it, read before that process started
-(`DotnetTest.ReportsOf`), or else the one its project's own arguments give it, from where it starts;
-at a whole name where it is one; and nowhere where no directory is given. Where several write one
-file - each framework a project is built for being an application of its own - the tests prove
-nothing where the leg's results are read from it, in shards each report a shard's strategy reads
-below the leg's results directory, naming each project, the property and the file; and it is said on
-the leg's line where they are not. What the leg's own args give, which a project leaves as they gave
-it, was held to the rule before a run whole started, and is held to it after a run in shards.
+(`DotnetTest.ReportsOf`, over `DotnetTest.WrittenUnder`), or else the one its project's own
+arguments give it, from where it starts; at a whole name where it is one; and nowhere where no
+directory is given. Where several write one file - each framework a project is built for being an
+application of its own - the tests prove nothing where the leg's results are read from it, in shards
+each report a shard's strategy reads below the leg's results directory, naming each project, the
+property and the file; and it is said on the leg's line where they are not, naming the file where
+a file the results read is it and else the options alone. Every property is held to it after the
+run, whoever gave it, and a file a note before the run named is not said again. An MSBuild older
+than 18.0 makes no digest and says such a value as `_` (the algorithm's type read in MSBuild 18.0 and
+18.12 and not in 17.0; none between them was there to read, so those say `_` too): where several applications' projects give
+one, nothing says whether they wrote one file, and the tests prove nothing where the leg's results
+are read.
 
 Where a digest goes (`LegStepRunner.Output`, `Execution\LedgerReport.cs`, `Orchestration\Flow\FlowChecks.cs`): every
 red entry of a leg step's output carries one, in `digest`, said for a model - the first error whole with its stack

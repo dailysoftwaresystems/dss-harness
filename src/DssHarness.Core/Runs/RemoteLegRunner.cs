@@ -680,7 +680,7 @@ public sealed class RemoteLegRunner(IHostCommandRunner hostCommands, IHarnessOut
         {
             throw new HarnessException(
                 HarnessExit.HostUnavailable,
-                $"{leg.Host.Host} answered '{commandName}' with a ledger this build cannot read: its digest of leg '{leg.Name}': {ex.Message}");
+                $"{leg.Host.Host} answered '{commandName}' with a ledger this build cannot read: {ex.Message}");
         }
 
         return line with

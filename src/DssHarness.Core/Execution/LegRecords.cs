@@ -72,6 +72,12 @@ public sealed record LegRecords(string RunDirectory, string Leg)
     public string Directory => Path.Combine(RunDirectory, Leg);
 
     /// <summary>
+    /// What a work item's changes chose of the leg's tests (<see cref="Testing.Affected.AffectedLeg"/>), written as it is chosen
+    /// and before any of them runs, so a leg stopped or ended by an exception while they ran still shows what was chosen.
+    /// </summary>
+    public string Affected => Path.Combine(Directory, "affected.json");
+
+    /// <summary>
     /// What the leg keeps <paramref name="below"/> its own directory, part by part: a sweep's <c>arms/&lt;arm&gt;</c>,
     /// its <c>controls/&lt;runner&gt;</c>.
     /// </summary>

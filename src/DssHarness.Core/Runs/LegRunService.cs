@@ -269,6 +269,12 @@ public sealed record LegWork(
     public Action<string> Progress { get; init; } = _ => { };
 
     /// <summary>
+    /// Keeps what a work item's changes chose of the leg's tests as it is chosen, before any of them runs
+    /// (<see cref="Execution.LegLedger.Chose"/>), so the leg's line says it whatever ends its work.
+    /// </summary>
+    public Action<Testing.Affected.AffectedLeg> Chose { get; init; } = _ => { };
+
+    /// <summary>
     /// The turns the leg's shards take, with those of the run's other legs (<see cref="ShardShares.Turns"/>); of a leg
     /// another machine dispatched here, the most it lets run at once (<see cref="Dispatch.ShardsAtOnce"/>).
     /// <see langword="null"/> where any number may.
@@ -2057,6 +2063,7 @@ public sealed class LegRunService(
                     AdmitUnit = AskForUnit,
                     Memory = request.Split is null ? null : MemoryHere(runsAs, request, ledger),
                     Progress = message => ledger.Transition(runsAs.Name, message),
+                    Chose = chosen => ledger.Chose(runsAs.Name, chosen),
                     Turns = request.Shares?.Turns,
                     GrantShards = GrantOf(request),
                     DeveloperEnvironment = setUp?.Fact,

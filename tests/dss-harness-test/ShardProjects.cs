@@ -9,7 +9,7 @@ namespace DssHarness.Tests;
 internal sealed record ShardProject
 {
     /// <summary>What their runners and their package managers write, which no commit of them holds.</summary>
-    public const string Ignored = "node_modules/\ntest-results/\nwhole.json\n.dart_tool/\nbuild/\n.phpunit.cache/\n.phpunit.result.cache\npackage-lock.json\npubspec.lock\n";
+    public const string Ignored = "node_modules/\ntest-results/\nwhole.json\n.dart_tool/\nbuild/\n.phpunit.cache/\n.phpunit.result.cache\n";
 
     /// <summary>Its files, each by its path from the project's directory.</summary>
     public required IReadOnlyList<(string Path, string Text)> Files { get; init; }
@@ -20,13 +20,31 @@ internal sealed record ShardProject
     /// <summary>Every test the reports of its whole run name, each as often as they do, in order.</summary>
     public required IReadOnlyList<string> Reports { get; init; }
 
-    /// <summary>Writes its files to <paramref name="directory"/>.</summary>
+    /// <summary>
+    /// The lock its package manager installs it from - its captures' directory (<see cref="ShardFixtures"/>), which it is
+    /// committed in, and its name, <c>package-lock.json</c> or <c>pubspec.lock</c> - as a project's own is committed with
+    /// it: every machine runs its tests on one tree of packages, the one its captures were made on, and a cache of the
+    /// test's own holds what the lock names alone (<see cref="ToolCaches"/>). None where it needs no package.
+    /// </summary>
+    public (string Folder, string Name)? Lock { get; init; }
+
+    /// <summary>
+    /// Writes its files, and then its lock, to <paramref name="directory"/>: the lock written last, as its package manager
+    /// leaves it, never older than the manifest it locks - pub takes a lock older than its <c>pubspec.yaml</c> for one that
+    /// manifest has changed since, and <c>dart test</c> then resolves the project again and rewrites it, an input of the leg
+    /// changed as its tests run. A copy would keep the time the fixture was written at.
+    /// </summary>
     /// <param name="directory">Where they go.</param>
     public void WriteTo(TempDirectory directory)
     {
         foreach (var (path, text) in Files)
         {
             directory.WriteFile(path, text + "\n");
+        }
+
+        if (Lock is { } locked)
+        {
+            directory.WriteFile(locked.Name, ShardFixtures.Text(locked.Folder, locked.Name));
         }
     }
 }
@@ -305,11 +323,12 @@ internal static class ShardProjects
     };
 
     /// <summary>jest's: five files, two named alike in two directories, one of tests of rows, and one whose only test is skipped.</summary>
-    public static ShardProject Jest { get; } = JavaScript("""{ "private": true, "devDependencies": { "jest": "30.5.2" } }""");
+    public static ShardProject Jest { get; } = JavaScript("jest", """{ "name": "units", "private": true, "devDependencies": { "jest": "30.5.2" } }""");
 
     /// <summary>vitest's, of the same tests as jest's: of its five files, one path chooses two.</summary>
     public static ShardProject Vitest { get; } = JavaScript(
-        """{ "private": true, "devDependencies": { "vitest": "4.1.12" } }""",
+        "vitest",
+        """{ "name": "units", "private": true, "devDependencies": { "vitest": "4.1.12" } }""",
         ("vitest.config.mjs", "export default { test: { globals: true } };"));
 
     /// <summary>A project another needs, two projects of the same files, a test another file defines, and one marked to be skipped. None of them opens a browser.</summary>
@@ -317,7 +336,7 @@ internal static class ShardProjects
     {
         Files =
         [
-            ("package.json", """{ "private": true, "devDependencies": { "@playwright/test": "1.65.1" } }"""),
+            ("package.json", """{ "name": "units", "private": true, "devDependencies": { "@playwright/test": "1.65.1" } }"""),
             ("playwright.config.js", """
                 module.exports = {
                   testDir: 'e2e',
@@ -357,6 +376,7 @@ internal static class ShardProjects
         ],
         Units = ["[phone] › e2e/a.spec.js", "[phone] › e2e/sub/b.spec.js", "[web] › e2e/a.spec.js", "[web] › e2e/sub/b.spec.js"],
         Reports = ["adds", "adds", NeededByOthers, "is shared", "is shared", "is shared", "is shared", "menu > closes", "menu > closes", "signs in", "signs in"],
+        Lock = ("playwright", NpmLock),
     };
 
     /// <summary>The one test of <see cref="Playwright"/> that each shard whose project needs it runs.</summary>
@@ -364,6 +384,7 @@ internal static class ShardProjects
 
     /// <summary>Dart's: files of tests in two directories, one whose only test is skipped, and one another platform's alone.</summary>
     public static ShardProject Dart { get; } = DartTests(
+        "dart",
         "package:test/test.dart",
         """
         name: units
@@ -375,6 +396,7 @@ internal static class ShardProjects
 
     /// <summary>Flutter's, of the same tests as Dart's.</summary>
     public static ShardProject Flutter { get; } = DartTests(
+        "flutter",
         "package:flutter_test/flutter_test.dart",
         """
         name: units
@@ -433,9 +455,13 @@ internal static class ShardProjects
     private static string Linking(string package, string target)
         => CMake.Replace("@package@", package, StringComparison.Ordinal).Replace("@target@", target, StringComparison.Ordinal);
 
-    private static ShardProject JavaScript(string package, params IReadOnlyList<(string Path, string Text)> more)
+    /// <summary>The name of npm's lock (<see cref="ShardProject.Lock"/>).</summary>
+    private const string NpmLock = "package-lock.json";
+
+    private static ShardProject JavaScript(string captures, string package, params IReadOnlyList<(string Path, string Text)> more)
         => new()
         {
+            Lock = (captures, NpmLock),
             Files =
             [
                 ("package.json", package),
@@ -450,9 +476,10 @@ internal static class ShardProjects
             Reports = ["adds", "adds", "multiplies", "rows holds a|b", "rows holds c & d", "subtracts", "waits"],
         };
 
-    private static ShardProject DartTests(string package, string pubspec)
+    private static ShardProject DartTests(string captures, string package, string pubspec)
         => new()
         {
+            Lock = (captures, "pubspec.lock"),
             Files =
             [
                 ("pubspec.yaml", pubspec),

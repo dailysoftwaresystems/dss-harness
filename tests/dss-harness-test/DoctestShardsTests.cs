@@ -162,6 +162,33 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
         Assert.Empty(_strategy.Holding(listing, null, null, cases: false));
     }
 
+    /// <summary>
+    /// A listing of several programs made one - as ctest makes its entries' one - holds each program's unit by its own suite
+    /// where every listing said each unit's; where they did not, which suite each is in is not known, and a test the graph
+    /// names a suite of is held by none: a doubt that runs the leg whole. A test of no suite is held by every unit of its
+    /// name, each by itself, however like another it is.
+    /// </summary>
+    [Fact]
+    public void A_listing_of_several_programs_made_one_holds_each_unit_by_its_own_suite()
+    {
+        TestUnit shop = new("adds", []), other = new("adds", []);
+        var said = new TestListing([shop, other], "suite=shop", "suite=other");
+        var unsaid = new TestListing([shop, other]);
+
+        Assert.Same(shop, Assert.Single(_strategy.Holding(said, ["shop"], "adds", cases: false)));
+        Assert.Same(other, Assert.Single(_strategy.Holding(said, ["other"], "adds", cases: false)));
+        Assert.Empty(_strategy.Holding(unsaid, ["shop"], "adds", cases: false));
+
+        foreach (var listing in new[] { said, unsaid })
+        {
+            var both = _strategy.Holding(listing, null, "adds", cases: false).ToList();
+
+            Assert.Equal(2, both.Count);
+            Assert.Same(shop, both[0]);
+            Assert.Same(other, both[1]);
+        }
+    }
+
     /// <inheritdoc/>
     /// <remarks>The program of the fixture lists itself as its capture shows, wherever its project is.</remarks>
     Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)

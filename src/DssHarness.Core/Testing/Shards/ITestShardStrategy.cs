@@ -143,9 +143,24 @@ public interface ITestShardStrategy
     /// <summary>
     /// Whether its units run programs the codebase graph says are begun at a declaration (<see cref="Codebase.ExtractNode.Entry"/>)
     /// and nothing says which unit runs which: a program a work item's changes reach then leaves every test of the leg in
-    /// doubt (<see cref="AffectedDoubtKinds.Program"/>). False where its units are tests the graph sees.
+    /// doubt (<see cref="AffectedDoubtKinds.Program"/>). False where its units are tests the graph sees. Every strategy says
+    /// it, for neither answer is the safe one to leave unsaid: true runs more than needed, false may run too little; the
+    /// registry test holds each to its fixture's word (<c>runsPrograms</c>).
     /// </summary>
-    bool RunsPrograms => false;
+    bool RunsPrograms { get; }
+
+    /// <summary>
+    /// What <paramref name="name"/>, a unit named for a work item given alone after the invocation's filter option, chooses of
+    /// <paramref name="listing"/> - what the runner listed of every such name given together - read here as the runner reads
+    /// its filter; or why that is not read here (<see cref="NamedChoice.Unread"/>). Every strategy says it: a name it reads
+    /// that chose nothing is one its runner lists nothing for, said loudly; one it cannot read is said to be not known, with
+    /// why. Asked only of several names whose listing holds something: what one name chose, or names that listed nothing,
+    /// chose, needs no reading.
+    /// </summary>
+    /// <param name="tests">The leg's tests, as the names were listed: their command given every name.</param>
+    /// <param name="listing">What the runner listed of them.</param>
+    /// <param name="name">One of the names, as it was given.</param>
+    NamedChoice Named(SplitTests tests, TestListing listing, string name);
 }
 
 /// <summary>What a runner listed of a leg's tests.</summary>
@@ -208,6 +223,13 @@ public sealed record SplitTests
 
     /// <summary>Where the runner starts, whole.</summary>
     public required string Start { get; init; }
+
+    /// <summary>
+    /// Where the runner's test applications start, whole: <see cref="Start"/>, but where <c>dotnet test</c> starts each in
+    /// its project's RunWorkingDirectory (<see cref="Build.MSBuildWitness.ApplicationsStart"/>). A response file and a path
+    /// they are handed are read from there, as they read them; <see langword="null"/> where that is not known, and none is.
+    /// </summary>
+    public required string? ApplicationsStart { get; init; }
 
     /// <summary>
     /// The tree of the leg whose tests these are, whole: what a strategy reads of the files its runner reads is read through
