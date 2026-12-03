@@ -153,7 +153,7 @@ public sealed class AffectedMatchTests
     /// <summary>
     /// Asking a strategy which of its units hold each test a change reaches is linear in the units and the tests, never their
     /// product: its index of the listing is made once, and each test finds its own units through it - in a suite, under
-    /// titles, in a file, or under any suite.
+    /// titles, in a file, under any suite, or in one of many modules that share a class and a name.
     /// </summary>
     /// <param name="kind">The strategy, and how its tests are named.</param>
     [Theory]
@@ -162,6 +162,7 @@ public sealed class AffectedMatchTests
     [InlineData("boost, any suite")]
     [InlineData("jasmine")]
     [InlineData("unittest")]
+    [InlineData("unittest, modules of one class")]
     [InlineData("mocha")]
     [InlineData("pytest")]
     public void AskingWhichUnitsHoldEachTest_IsLinear(string kind)
@@ -180,13 +181,16 @@ public sealed class AffectedMatchTests
     /// <summary>
     /// An index of a strategy's listing holds and hashes characters linear in the length of its units' names, however many
     /// places of a name it keys - each a slice of the name, never a copy (<c>TextSlice</c>): one name full of separators,
-    /// grown, costs steps that grow evenly.
+    /// grown, costs steps that grow evenly - GoogleTest's with a test part grown as well, which each of its suite parts is
+    /// keyed with.
     /// </summary>
     /// <param name="kind">The strategy.</param>
     [Theory]
     [InlineData("doctest")]
     [InlineData("boost")]
     [InlineData("unittest")]
+    [InlineData("catch2")]
+    [InlineData("googletest")]
     public void AnIndex_IsLinearInTheLengthOfItsNames(string kind)
     {
         LinearWork.Holds(
@@ -197,6 +201,11 @@ public sealed class AffectedMatchTests
                 {
                     "doctest" => ((ITestShardStrategy)new DoctestShards(), $"t{separated}", new AffectedTest("test:t", "t", "tests/t.cpp", 1, 1, []) { Name = "t", Cases = true }),
                     "boost" => ((ITestShardStrategy)new BoostTestShards(), $"case{separated}", new AffectedTest("test:case", "case", "tests/t.cpp", 1, 1, []) { Name = "case", Cases = true }),
+                    "catch2" => ((ITestShardStrategy)new Catch2Shards(), $"t{string.Concat(Enumerable.Repeat(" - a", size))}", new AffectedTest("test:t", "t", "tests/t.cpp", 1, 1, []) { Name = "t", Cases = true }),
+                    "googletest" => (
+                        (ITestShardStrategy)new GoogleTestShards(),
+                        $"{string.Concat(Enumerable.Repeat("s/", size))}S.{new string('t', size)}",
+                        new AffectedTest("test:t", "t", "tests/t.cpp", 1, 1, []) { Groups = ["S"], Name = new string('t', size), Cases = true }),
                     _ => ((ITestShardStrategy)new UnittestShards(), $"m{separated}.Cases.test_x", new AffectedTest("test:x", "test_x", "mm.py", 1, 1, []) { Name = "test_x", Types = ["Cases"] }),
                 };
                 var listing = new TestListing([new TestUnit(unit, [])]) { StartsIn = string.Empty };
@@ -205,6 +214,21 @@ public sealed class AffectedMatchTests
             },
             50,
             kind);
+    }
+
+    /// <summary>
+    /// An index keyed by what a strategy reads of each unit counts a step for each unit indexed and each found, as every index
+    /// of a listing does - beside the listing's own order, a step a unit - so a strategy's work through it is seen.
+    /// </summary>
+    [Fact]
+    public void AKeyedIndex_CountsAStepForEachUnitIndexedAndEachFound()
+    {
+        var listing = new TestListing([new TestUnit("ab", []), new TestUnit("ac", []), new TestUnit("bc", [])]);
+        IReadOnlyList<string> found = [];
+
+        var steps = DssHarness.Core.Work.Counted(() => found = [.. ListingIndex.Keyed(listing, "first", unit => [unit.Name[..1]], "a").Select(unit => unit.Name)]);
+
+        Assert.Equal((8L, "ab ac"), (steps, string.Join(' ', found)));
     }
 
     /// <summary>
@@ -257,6 +281,10 @@ public sealed class AffectedMatchTests
                 new UnittestShards(),
                 new TestListing([.. at.Select(one => new TestUnit($"tests.test_cases.Cases.test_{one}", []))]) { StartsIn = string.Empty },
                 [.. at.Select(one => Of("tests/test_cases.py", $"test_{one}", types: ["Cases"]))]),
+            "unittest, modules of one class" => (
+                new UnittestShards(),
+                new TestListing([.. at.Select(one => new TestUnit($"app{one}.tests.ModelTests.test_str", []))]) { StartsIn = string.Empty },
+                [.. at.Select(one => Of($"app{one}/tests.py", "test_str", types: ["ModelTests"]))]),
             "mocha" => (
                 new MochaShards(),
                 new TestListing([.. at.Select(one => new TestUnit($"shop case {one}", []) { Source = "test/cases.test.js" })]) { StartsIn = string.Empty },

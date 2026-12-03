@@ -821,6 +821,30 @@ public sealed partial class LegStepRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// A ledger whose line says a choice of its tests that cannot be is an account of the cut attempt all the same, that
+    /// leg read as one the harness failed: never dropped, so the attempt is never closed as one that kept no record.
+    /// </summary>
+    [Fact]
+    public async Task ALedgerWhoseLineSaysAChoiceThatCannotBe_IsAnAccount_ThatLegPoisoned()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var layout = await LayoutAsync(harness, repository);
+        var directory = layout.InstanceDirectory("checks", agent: null);
+        var unit = new DssHarness.Core.Testing.Affected.AffectedUnit("Shop.CartTests", DssHarness.Core.Testing.Affected.AffectedSources.Named, [], [], []);
+        var report = LedgerReport.From(
+            [new LegEntry { Leg = "linux", Verdict = LegVerdict.Passed, Affected = new("linux", 1, [unit, unit], [], false, []) }],
+            durationWarningFactor: 0);
+
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, OrchestratorLayout.StepLedgerFileName), report.ToJson(cancelled: false, unfinished: []) + "
+");
+
+        var cut = LegStepRunner.CutAccountOf(harness.FileSystem, layout, Run(new WorkflowStep { Name = "checks", Type = "test" }, repository.Path));
+
+        Assert.Equal(["linux poisoned"], cut!.Account.Legs!.Select(leg => $"{leg.Leg} {leg.Verdict}"));
+    }
+
+    /// <summary>
     /// The logs a step keeps are its last attempt's alone, each found and kept as its phase's log is named - a runner's
     /// step whose name holds a character a path cannot carry among them - and an attempt whose legs all passed keeps none,
     /// whatever the attempt before it kept.

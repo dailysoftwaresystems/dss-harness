@@ -354,8 +354,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         Part Given(IEnumerable<TestUnit> chosen, Func<ShardRun> next)
             => chosen.ToList() is { Count: > 0 } units ? new Part(units, [.. leg.Strategy.Give(tests, listing, units, next).Select(run => Started(leg, run))]) : new Part([], []);
 
-        LegShards Fact(IEnumerable<LegShard> ran, LegWhole? whole)
-            => new(leg.Split.Shards, leg.Split.Shard, listing.Units.Count, [.. ran], ShardDealer.FingerprintOf(listing.Units), oneAtATime, whole, leg.Chosen?.Count);
+        LegShards Fact(IEnumerable<LegShard> ran, LegWhole? whole) => FactOf(leg, listing, ran, oneAtATime, whole);
 
         leg.Progress($"runs its tests in {Fact(shards.Select(shard => shard.Fact(0, LegVerdict.Passed)), null).Describe()}");
 
@@ -545,6 +544,27 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             ? null
             : $"shard {only} of {leg.Split.Shards} holds none of the {ReportText.Counted(units.Count, "unit")} its work item's changes chose, which are dealt to {ReportText.Counted(dealt, "shard")} at most";
     }
+
+    /// <summary>
+    /// The split as the line of <paramref name="leg"/>'s one shard says it, where that shard holds none of the units a work
+    /// item's changes chose (<see cref="HoldsNone"/>): the shards asked for, the one asked for alone, the units listed and
+    /// chosen and what they were dealt from, none run - so its job of a matrix is held to the others' listing as any is.
+    /// </summary>
+    /// <param name="leg">The leg's tests, as chosen among those listed (<see cref="ShardedLeg.Listed"/>).</param>
+    internal static LegShards Unrun(ShardedLeg leg)
+    {
+        ArgumentNullException.ThrowIfNull(leg);
+
+        return FactOf(leg, leg.Listed ?? throw new ArgumentException("A leg's choice is made of what it listed.", nameof(leg)), [], null, null);
+    }
+
+    /// <summary>
+    /// The split as a leg's line says it: <paramref name="leg"/>'s shards asked for and the one asked for alone, the units
+    /// <paramref name="listing"/> holds and what they were dealt from, how many a work item's changes chose, each shard
+    /// <paramref name="ran"/>, why they ran one at a time and what the whole command did.
+    /// </summary>
+    private static LegShards FactOf(ShardedLeg leg, TestListing listing, IEnumerable<LegShard> ran, string? oneAtATime, LegWhole? whole)
+        => new(leg.Split.Shards, leg.Split.Shard, listing.Units.Count, [.. ran], ShardDealer.FingerprintOf(listing.Units), oneAtATime, whole, leg.Chosen?.Count);
 
     /// <summary>
     /// <paramref name="units"/> dealt to <paramref name="leg"/>'s shards. One shard run by itself is dealt by counts alone: no

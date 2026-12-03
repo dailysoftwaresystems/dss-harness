@@ -121,6 +121,30 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
     }
 
     /// <summary>
+    /// A unit's module is what its id holds before the types and the name: the file's dotted path, its end or one that ends with
+    /// it, its classes written in any case; modules that share a class and a name each hold only their own file's test.
+    /// </summary>
+    [Fact]
+    public void Each_module_holds_only_its_own_files_test_of_a_class_and_name_they_share()
+    {
+        var listing = new TestListing(
+        [
+            Unit("shop.tests.ModelTests.test_str"),
+            Unit("cart.tests.ModelTests.test_str"),
+            Unit("site.cart.tests.ModelTests.test_str"),
+            Unit("tests.models.lower_case.test_str"),
+        ]);
+
+        Assert.Equal(["shop.tests.ModelTests.test_str"], Named(_strategy.Holding(listing, "shop/tests.py", ["ModelTests"], "test_str")));
+        Assert.Equal(
+            ["cart.tests.ModelTests.test_str", "site.cart.tests.ModelTests.test_str"],
+            Named(_strategy.Holding(listing, "cart/tests.py", ["ModelTests"], "test_str")).Order(StringComparer.Ordinal));
+        Assert.Equal(["cart.tests.ModelTests.test_str"], Named(_strategy.Holding(listing, "src/cart/tests.py", ["ModelTests"], "test_str")));
+        Assert.Equal(["tests.models.lower_case.test_str"], Named(_strategy.Holding(listing, "tests/models.py", ["lower_case"], "test_str")));
+        Assert.Empty(_strategy.Holding(listing, "shop/models.py", ["ModelTests"], "test_str"));
+    }
+
+    /// <summary>
     /// A test a base class declares in one file is held by the unit of each class built on it, whose module is the file that
     /// declares the type that runs it, which may be another; by no other.
     /// </summary>

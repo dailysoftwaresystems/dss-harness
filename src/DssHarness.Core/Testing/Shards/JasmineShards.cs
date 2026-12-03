@@ -140,7 +140,8 @@ public sealed class JasmineShards : ITestShardStrategy
                 $"jasmine did not enumerate its specs as one JSON document: {answer.Said}. No test was run.");
         }
 
-        return new TestListing([.. specs.Select(name => new TestUnit(name, [new ListedTest(name, name)]))]);
+        // Specs of one full name are one unit, which a filter of that name runs together.
+        return new TestListing([.. specs.GroupBy(name => name, StringComparer.Ordinal).Select(same => new TestUnit(same.Key, [.. same.Select(name => new ListedTest(name, name))]))]);
     }
 
     /// <inheritdoc/>

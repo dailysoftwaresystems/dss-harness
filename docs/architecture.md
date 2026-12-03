@@ -6728,7 +6728,9 @@ PHP's `(script)`, a sheet's `(sheet)`, C#'s `<Main>$`, which is a member of the 
 statements unless the file declares that itself, so `WebApplicationFactory<Program>` reaches them. `Textual`: text that
 takes its name's place, a C or C++ macro. `Entry`: a program begins at it, a C or C++ `main`, named by its file's path
 so that two programs' are two nodes; a C# `Main` the compiler takes for one - static, with a body, of no type parameter,
-taking nothing or a `string[]` alone, returning nothing, an `int`, a `Task` or a `Task<int>` - and C#'s `<Main>$`. `Found`: code that does not name it may find it - an attribute, a decorator or an
+taking nothing or a `string[]` alone, returning nothing, an `int`, a `Task` or a `Task<int>`, read through any
+nullability written on its strings or its task and through the file's aliases - and C#'s `<Main>$`. `Found`: code that
+does not name it may find it - an attribute, a decorator or an
 annotation hands it over, but one that only describes it; a view or a page a framework finds by where it stands. A
 dynamic mark says whether the code there finds declarations as it runs (`Reflects`: reflection, `eval`, a member by a
 computed name) and whether it stands for text nothing read (`Unread`), and a file whose code is in a language no
@@ -12556,26 +12558,39 @@ of its instances is not read here, so the leg runs whole. A listing's units are 
 own key and by an index of a strategy's own shape, each made once a listing (`ListingIndex`, `ListingIndex.Own`), each
 unit by itself however like another it is - the listings of several programs made one may name the same - so the match
 is linear in the tests and the units: a step for each unit indexed and each found (`Work.Step`). An index keyed by the
-place at each separator of a name - doctest's before each `<`, Boost.Test's before each case, unittest's after each dot -
-keys a slice of the name, never a copy, hashed from its prefixes' hashes in constant steps and compared character by
-character where two hashes meet (`TextSlice`, `TextSlices`): characters linear in the names' length too.
+place at each separator of a name - doctest's before each `<`, Boost.Test's before each case, unittest's after each dot,
+Catch2's before each ` - ` and GoogleTest's at each suite part with the test part (`ListingIndex.Sliced`) - keys a slice
+of the name, never a copy, hashed from its prefixes' hashes in constant steps - modulo a prime, at a base drawn once a
+process from the runtime's randomized string hash, so no names are known ahead to meet - and compared character by
+character where two hashes meet (`TextSlice`, `TextSlices`): characters linear in the names' length too. unittest's index answers only
+units that hold the test, never candidates filtered after: it is asked for the test's file's dotted path with its types
+and name, whole or from an end of the path, so modules that share a class and a name are each found alone.
 
 **More, never fewer.** Each unit a test is held by is chosen once, in the listing's order, with every unit it must run in
 one process with, each such group walked once, its other units holding none of the test's changes; only a unit of the
-listing is ever chosen. A test no unit holds is another leg's only where the graph names its frameworks and none of them
-is one the runner runs; otherwise the leg runs whole (`match`). So does a leg under a doubt no project bounds, one whose
+listing is ever chosen. Units of one name are one choice, holding each one's tests and changes: the leg's line names a
+unit by its name, and the runner is given the name, which runs every unit of it - so a choice never names a unit twice,
+which `AffectedLeg.Problem` refuses; Jasmine's specs of one full name are one unit as listed. A test no unit holds is
+another leg's only where the graph names its frameworks and none of them is one the runner runs; otherwise the leg runs
+whole (`match`). So does a leg under a doubt no project bounds, one whose
 units run programs where the changes reach a program (`program`) - both known before anything of the leg is listed
 (`AffectedTests.WholeBy`) - one no single strategy serves (`runner`), and every leg of a run with no graph (`noGraph`).
-An answer selects nothing only where it reaches no test and no program, adds none and holds no doubt no project bounds
-(`AffectedAnswer.SelectsNothing`). A whole leg says what made it so and is given no choice. Nothing is capped.
+An answer reaches nothing only where it reaches no test and no program, adds none and holds no doubt no project bounds
+(`AffectedAnswer.ReachesNothing`), and a step's ask selects nothing only where its answer reaches nothing and no unit
+is named for its item, which always runs (`AffectedAsk.SelectsNothing`, the one rule a step is skipped by). A whole leg
+says what made it so and is given no choice. Nothing is capped.
 
 **How a leg runs its choice.** A test run given an item's ask (`TestRequest.Affected`; for a leg on a host, the hidden
 `test --affected`, the ask's bytes carried as `check-mutations --held` carries a sweep's record) lists the leg's tests on its
 own build before any runs (`ShardedTests.ListAsync`, which says where in the tree they start), once, as its command runs
 them: with what its excludes, a host's own (`remoteExcludes`) and its labels leave out left out, so what the choice is
 matched against, judged by and given is what runs (`TestService.Command`, its one owner) - a test the changes reach that
-only the leg's settings leave out is held by no unit, and the leg runs whole (`match`). The units named for the item are
-listed once more, together, given as the step's filter is: what its runner lists for them joins the choice. Where it
+only the leg's settings leave out is held by no unit, and the leg runs whole (`match`), its why saying its settings
+may leave it out. The units named for the item are listed once more, together, given as the step's filter is: what its
+runner lists for them joins the choice. That listing is made on the leg's own build, never before it: where the runner
+cannot be given the names as its filter - it takes none, its arguments give the option already, or a name would change
+what the joined filter means to it - the leg is refused nothing; it runs whole (`runner`), each name not known with that
+why, so each named unit runs. Where it
 lists nothing, each name is one it lists nothing for (`AffectedLeg.Unlisted`), and so is the one name given where that
 lists nothing; of several, what each chose of that one listing is read in process, as the strategy reads its runner's
 filter (`ITestShardStrategy.Named`, `NamedChoice`) - a name that chose nothing is one it lists nothing for - and where
@@ -12586,14 +12601,17 @@ leg its ask alone leaves whole lists only the units named, and, where shards wer
 deal them. The units chosen and those named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one
 process, or as many as its runner needs, or to the step's shards, whose listing's fingerprint is of every unit listed; a
 shard that reports a test of a unit listed and not chosen names it so (`UndealtTest.Unchosen`). A leg its changes leave
-whole runs its command as written; one no single strategy serves, or whose runner cannot be given a choice or could not
-list its tests, runs whole, saying why (`runner`). A leg whose changes choose none of its units, or none its runner runs,
-runs no test and is `skipped-not-selected`, saying so; so is the one shard a job asks for alone that the units chosen,
-dealt, do not reach (`ShardedTests.HoldsNone`). The choice is kept as it is made, before any test runs - in the leg's
+whole runs its command as written, or dealt to the shards asked for; one no single strategy serves, or whose runner
+cannot be given a choice or could not list its tests, runs whole, saying why (`runner`). A leg whose changes choose none
+of its units, or none its runner runs, runs no test and is `skipped-not-selected`, saying so; so is the one shard a job
+asks for alone that the units chosen, dealt, do not reach (`ShardedTests.HoldsNone`), whose line says the split as any
+job's does - the units listed and chosen, the listing's fingerprint, no shard run (`ShardedTests.Unrun`) - so a matrix's
+jobs are held to one listing. The choice is kept as it is made, before any test runs - in the leg's
 records (`affected.json`, `LegRecords.Affected`) and for its line (`LegLedger.Chose`), which says it however that line is
 made - so a leg stopped, or ended by an exception, still shows it. It is on the leg's line, in the ledger and `--json`
-(`LegEntry.Affected`); a ledger line whose choice cannot be is refused as the ledger is read, saying which leg and what
-(`AffectedLeg.Problem`).
+(`LegEntry.Affected`); a ledger line whose choice cannot be (`AffectedLeg.Problem`) is read as a leg the harness failed,
+`poisoned`, saying what and what the line said - a host's, and one of a step's own ledger alike - never a skip, never
+dropped, and never the verdict the line gave, standing on a choice that cannot be.
 
 ## Mutation testing
 

@@ -47,13 +47,21 @@ internal readonly struct TextSlice : IEquatable<TextSlice>
 
 /// <summary>
 /// The hash of every prefix of one text, made in a step for each of its characters (<see cref="Work.Step"/>), from which the
-/// key of any slice of it is made in constant steps (<see cref="Slice"/>): a polynomial hash over 64 bits, a slice's the
-/// difference of two prefixes'.
+/// key of any slice of it is made in constant steps (<see cref="Slice"/>): a polynomial hash modulo the prime 2^61 - 1, a
+/// slice's the difference of two prefixes', at a base drawn once a process from the runtime's randomized string hash. So no
+/// text is known ahead to meet another's hash: modulo 2^64 every odd base meets the Thue-Morse text and its complement, and
+/// every even one texts that differ only well before their ends; modulo a prime no family meets for every base.
 /// </summary>
 internal sealed class TextSlices
 {
-    /// <summary>What each character's hash is multiplied by as the next is added: odd, so no power of it is ever zero.</summary>
-    private const ulong Base = 1_000_003;
+    /// <summary>The prime each hash is taken modulo: 2^61 - 1, whose 2^61 is 1, so a product is folded by adding its bits.</summary>
+    private const ulong Prime = (1UL << 61) - 1;
+
+    /// <summary>
+    /// What each character's hash is multiplied by as the next is added: drawn once a process from the runtime's randomized
+    /// hash of a text of its own (<see cref="string.GetHashCode(ReadOnlySpan{char})"/>), above any character's hash.
+    /// </summary>
+    private static readonly ulong Base = Drawn();
 
     private readonly string _text;
 
@@ -76,8 +84,9 @@ internal sealed class TextSlices
         {
             Work.Step();
 
-            _prefix[at + 1] = unchecked((_prefix[at] * Base) + text[at]);
-            _power[at + 1] = unchecked(_power[at] * Base);
+            // A character's hash is one more than its code, so a text of NULs is told from a shorter one.
+            _prefix[at + 1] = Reduced(((UInt128)_prefix[at] * Base) + text[at] + 1u);
+            _power[at + 1] = Reduced((UInt128)_power[at] * Base);
         }
     }
 
@@ -88,5 +97,27 @@ internal sealed class TextSlices
     /// <param name="start">Where the slice begins.</param>
     /// <param name="end">Where it ends, after its last character.</param>
     public TextSlice Slice(int start, int end)
-        => new(_text.AsMemory(start, end - start), unchecked(_prefix[end] - (_prefix[start] * _power[end - start])));
+        => new(_text.AsMemory(start, end - start), Reduced((UInt128)_prefix[end] + Prime - Reduced((UInt128)_prefix[start] * _power[end - start])));
+
+    /// <summary>
+    /// <paramref name="value"/>, below 2^122, modulo <see cref="Prime"/>: the bits from the 61st on are added to those below
+    /// it, twice, which leaves at most the prime itself to take away.
+    /// </summary>
+    /// <param name="value">A product of two hashes, or a sum of a few.</param>
+    private static ulong Reduced(UInt128 value)
+    {
+        var folded = (ulong)(value & Prime) + (ulong)(value >> 61);
+
+        folded = (folded & Prime) + (folded >> 61);
+
+        return folded >= Prime ? folded - Prime : folded;
+    }
+
+    /// <summary>A base from 2^16 + 1 to below the prime, drawn from two of the runtime's randomized hashes.</summary>
+    private static ulong Drawn()
+    {
+        var drawn = ((ulong)(uint)string.GetHashCode("TextSlices base, high".AsSpan()) << 32) | (uint)string.GetHashCode("TextSlices base, low".AsSpan());
+
+        return (1UL << 16) + 1 + (drawn % (Prime - (1UL << 16) - 1));
+    }
 }

@@ -123,28 +123,38 @@ public sealed class GoogleTestShards : ITestShardStrategy
             return [];
         }
 
-        var unit = $"{suite}.{name}";
-
-        return test.Cases ? ListingIndex.Keyed(listing, nameof(GoogleTestShards), CasesOf, unit) : ListingIndex.Named(listing, unit);
+        return test.Cases
+            ? ListingIndex.Sliced(listing, nameof(GoogleTestShards), CasesOf, (TextSlice.Of(suite), TextSlice.Of(name)))
+            : ListingIndex.Named(listing, $"{suite}.{name}");
     }
 
     /// <summary>
-    /// What a listed unit is a case of: <c>Suite.Test</c> for each part of its name before its first dot as the suite, with the
-    /// first part after it as the test - so <c>Typed/0.Holds</c>, <c>Some/ByValue.Holds/0</c> and <c>Mine/TypedP/0.Shrinks</c>
-    /// are each found by their own suite's and test's names.
+    /// What a listed unit is a case of: a suite and a test for each part of its name before its first dot, by <c>/</c>, as the
+    /// suite, with the first part after it as the test - so <c>Typed/0.Holds</c>, <c>Some/ByValue.Holds/0</c> and
+    /// <c>Mine/TypedP/0.Shrinks</c> are each found by their own suite's and test's names. Each a slice of the name
+    /// (<see cref="ListingIndex.Sliced"/>).
     /// </summary>
-    private static IEnumerable<string> CasesOf(TestUnit unit)
+    private static IEnumerable<(TextSlice Suite, TextSlice Test)> CasesOf(string name, TextSlices slices)
     {
-        var dot = unit.Name.IndexOf('.', StringComparison.Ordinal);
+        var dot = name.IndexOf('.', StringComparison.Ordinal);
 
         if (dot < 0)
         {
-            return [];
+            yield break;
         }
 
-        var test = unit.Name[(dot + 1)..].Split('/')[0];
+        var after = name.IndexOf('/', dot + 1);
+        var test = slices.Slice(dot + 1, after < 0 ? name.Length : after);
 
-        return unit.Name[..dot].Split('/').Select(suite => $"{suite}.{test}");
+        for (var start = 0; start <= dot;)
+        {
+            var slash = name.IndexOf('/', start, dot - start);
+            var end = slash < 0 ? dot : slash;
+
+            yield return (slices.Slice(start, end), test);
+
+            start = end + 1;
+        }
     }
 
     /// <inheritdoc/>

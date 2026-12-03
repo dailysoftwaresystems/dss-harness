@@ -1750,6 +1750,25 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A leg whose runner cannot be given the units named for its work item as its filter - its settings declare no
+    /// filterArg - is refused nothing: it runs whole, saying why, and says each name is not known, with why - so each named
+    /// unit runs, and nothing is listed, for nothing is chosen.
+    /// </summary>
+    [Fact]
+    public async Task ALegThatCannotBeGivenTheUnitsNamedForItsItem_RunsWhole_SayingWhyOfEach()
+    {
+        const string Refusal = "A filter was given, but the test settings declare no filterArg, so nothing knows how to pass one to this runner.";
+        using var kit = new Kit(Units(("A", 1), ("B", 1))) { FilterArg = null, Affected = Ask(Reached("A")) with { Named = [new AffectedNamed("B", AffectedNamers.Check)] } };
+
+        var result = await kit.RunAsync(split: null);
+
+        Assert.Equal(["test: A.1 B.1"], kit.Ran);
+        Assert.Empty(kit.Listings);
+        Assert.Equal($"runner: a runner of the test's own cannot be given the units named for its work item as its filter: {Refusal}", result.Entry.Affected!.WholeBecause);
+        Assert.Equal([new AffectedUntold("B", $"its runner cannot be given it as its filter: {Refusal}")], result.Entry.Affected.Untold);
+    }
+
+    /// <summary>
     /// What a leg's choice is matched against is its command as it runs: a test the changes reach that its settings leave
     /// out is held by no unit of it, and the leg runs whole, saying which test, its settings kept - more, never fewer.
     /// </summary>
@@ -1761,7 +1780,7 @@ public sealed class ShardedTestsTests
         var result = await kit.RunAsync(split: null);
 
         Assert.Equal(["test: A.1 C.1"], kit.Ran);
-        Assert.Equal("match at 'tests/B.cs': no unit a runner of the test's own listed holds the test 'B'", result.Entry.Affected!.WholeBecause);
+        Assert.Equal("match at 'tests/B.cs': no unit a runner of the test's own listed holds the test 'B' - the leg's excludes, labels or a host's remoteExcludes may leave it out of what its command runs", result.Entry.Affected!.WholeBecause);
         Assert.Equal(["--skip", "B"], kit.Commands.Single().Arguments.Skip(1).Take(2));
         Assert.Equal(["--skip", "B"], kit.Listings.Single().Skip(1).Take(2));
     }
@@ -1806,7 +1825,8 @@ public sealed class ShardedTestsTests
 
     /// <summary>
     /// The one shard a job asks for alone, that what a work item's changes chose does not reach, runs no test and is
-    /// skipped-not-selected, saying so: how many units are chosen differs from one item to the next.
+    /// skipped-not-selected, saying so: how many units are chosen differs from one item to the next. Its line says the split
+    /// as another job's does, what it was dealt from among it, with no shard run: the jobs of a matrix are held to one listing.
     /// </summary>
     [Fact]
     public async Task AShardAJobAsksForAlone_ThatTheChoiceDoesNotReach_IsNotSelected()
@@ -1824,6 +1844,7 @@ public sealed class ShardedTestsTests
 
         Assert.Equal(LegVerdict.Passed, first.Entry.Verdict);
         Assert.Equal(["s1of2: A.1"], kit.Ran);
+        Assert.Equal(new LegShards(2, 2, 3, [], first.Entry.Shards!.Listing, Chosen: 1), past.Entry.Shards);
     }
 
     /// <summary>
@@ -1986,6 +2007,9 @@ public sealed class ShardedTestsTests
 
         /// <summary>The filter units its leg is given.</summary>
         public IReadOnlyList<string> Filters { get; set; } = [];
+
+        /// <summary>The option its runner is given a filter by; none where its settings declare none.</summary>
+        public string? FilterArg { get; set; } = "--only";
 
         /// <summary>The tests its leg leaves out.</summary>
         public IReadOnlyList<string> Excludes { get; set; } = [];
@@ -2263,7 +2287,7 @@ public sealed class ShardedTestsTests
                     All = new TestInvocation
                     {
                         Runner = Program,
-                        FilterArg = "--only",
+                        FilterArg = FilterArg,
                         ExcludeArg = "--skip",
                         Args = [.. Args],
                         CoresEnv = ["CORES"],

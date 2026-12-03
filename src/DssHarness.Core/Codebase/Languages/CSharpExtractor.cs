@@ -184,7 +184,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         var usings = root.DescendantNodes(node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).OfType<UsingDirectiveSyntax>().ToList();
         var paths = new CSharpPaths(usings, lines);
 
-        return new Reading($"{language}:", input.Path, lines, root, paths, new CSharpMarks(root, usings, paths.Constant)).Read();
+        return new Reading($"{language}:", input.Path, lines, root, usings, paths, new CSharpMarks(root, usings, paths.Constant)).Read();
     }
 
     /// <summary>
@@ -842,7 +842,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     }
 
     /// <summary>One file's reading: what it declares, imports, references and cannot bind, gathered as its tree is walked.</summary>
-    private sealed class Reading(string prefix, string path, CodeLineIndex lines, CompilationUnitSyntax root, CSharpPaths paths, CSharpMarks marks)
+    private sealed class Reading(string prefix, string path, CodeLineIndex lines, CompilationUnitSyntax root, IReadOnlyList<UsingDirectiveSyntax> usings, CSharpPaths paths, CSharpMarks marks)
     {
         /// <summary>What makes a use one of a fixture a name alone says, wherever a C# file declares it.</summary>
         private static readonly ExtractQualifier Shared = new(CodeQualifierKinds.Fixture, Name);
@@ -854,6 +854,11 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         private readonly List<ExtractDynamic> _dynamic = [];
         private readonly ExtractLiterals _literals = new();
         private readonly ExtractIds _ids = new();
+
+        /// <summary>What each alias the file's using directives declare stands for, as they write it, by its name: each, where namespaces declare one name twice.</summary>
+        private readonly ILookup<string, TypeSyntax> _aliases = usings
+            .Where(directive => directive.Alias is not null)
+            .ToLookup(directive => directive.Alias!.Name.Identifier.ValueText, directive => directive.NamespaceOrType, StringComparer.Ordinal);
 
         /// <summary>The index in the nodes of each namespace's and type's first node, by its id, kind and parent: where a later part of it runs on.</summary>
         private readonly Dictionary<(QualifiedName Id, string Kind, QualifiedName? Parent), int> _parts = [];
@@ -1769,12 +1774,13 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// <summary>
         /// Whether the compiler may take <paramref name="method"/> for where its program begins: a static <c>Main</c> with a
         /// body, of no type parameter of its own or of a type around it, taking nothing or a <c>string[]</c> alone, and
-        /// returning nothing, an <c>int</c>, a <c>Task</c> or a <c>Task&lt;int&gt;</c> - by the names written, so one a
-        /// using alias names otherwise is taken too: more programs, never fewer.
+        /// returning nothing, an <c>int</c>, a <c>Task</c> or a <c>Task&lt;int&gt;</c> - by the types as written, their
+        /// nullability no part of them, and an alias the file declares read as what it stands for as well as by its own name:
+        /// more programs, never fewer.
         /// </summary>
         /// <param name="method">The method.</param>
         /// <param name="typeParameters">The type parameters in its scope: its own and those of the types around it.</param>
-        private static bool IsEntry(MethodDeclarationSyntax method, IReadOnlySet<string> typeParameters)
+        private bool IsEntry(MethodDeclarationSyntax method, IReadOnlySet<string> typeParameters)
         {
             var parameters = method.ParameterList.Parameters;
 
@@ -1782,28 +1788,70 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 && method.Modifiers.Any(SyntaxKind.StaticKeyword)
                 && (method.Body is not null || method.ExpressionBody is not null)
                 && typeParameters.Count == 0
-                && (parameters.Count == 0
-                    || (parameters.Count == 1
-                        && parameters[0].Type is ArrayTypeSyntax { RankSpecifiers.Count: 1 } strings
-                        && strings.RankSpecifiers[0].Sizes.Count == 1
-                        && WrittenName(strings.ElementType) is "string" or "String"))
-                && WrittenName(method.ReturnType) is "void" or "int" or "Int32" or "Task" or "Task<int>" or "Task<Int32>";
+                && (parameters.Count == 0 || (parameters.Count == 1 && parameters[0].Type is { } given && Strings(given)))
+                && Returns(method.ReturnType);
         }
 
+        /// <summary>Whether <paramref name="type"/> may be <c>string[]</c>: an array of one rank, of strings.</summary>
+        private bool Strings(TypeSyntax type)
+            => Forms(type).Any(one => one is ArrayTypeSyntax { RankSpecifiers.Count: 1 } strings
+                && strings.RankSpecifiers[0].Sizes.Count == 1
+                && Forms(strings.ElementType).Any(element => element is PredefinedTypeSyntax { Keyword.ValueText: "string" } || WrittenAs(element) is "String"));
+
         /// <summary>
-        /// A type as its last name writes it - <c>Task&lt;int&gt;</c> of <c>System.Threading.Tasks.Task&lt;int&gt;</c> - or
-        /// <see langword="null"/> where it is written as no name.
+        /// Whether <paramref name="type"/> may be what a program's beginning returns: nothing, an <c>int</c>, a <c>Task</c> or a
+        /// <c>Task&lt;int&gt;</c>.
         /// </summary>
-        /// <param name="type">The type as written.</param>
-        private static string? WrittenName(TypeSyntax type) => type switch
+        private bool Returns(TypeSyntax type)
+            => Forms(type).Any(one => one is PredefinedTypeSyntax { Keyword.ValueText: "void" }
+                || Int(one)
+                || WrittenAs(one) is "Task"
+                || (Unqualified(one) is GenericNameSyntax { Identifier.ValueText: "Task", TypeArgumentList.Arguments: [{ } result] } && Forms(result).Any(Int)));
+
+        /// <summary>Whether <paramref name="type"/>, read, is an <c>int</c>.</summary>
+        private static bool Int(TypeSyntax type) => type is PredefinedTypeSyntax { Keyword.ValueText: "int" } || WrittenAs(type) is "Int32";
+
+        /// <summary>
+        /// What <paramref name="type"/> may be as written: itself, and where it is an alias the file declares, what that stands
+        /// for, read again; a reference type's nullability left off, an alias read once however its targets name one another.
+        /// </summary>
+        private IEnumerable<TypeSyntax> Forms(TypeSyntax type)
         {
-            PredefinedTypeSyntax predefined => predefined.Keyword.ValueText,
-            QualifiedNameSyntax qualified => WrittenName(qualified.Right),
-            AliasQualifiedNameSyntax alias => WrittenName(alias.Name),
-            GenericNameSyntax generic => $"{generic.Identifier.ValueText}<{string.Join(',', generic.TypeArgumentList.Arguments.Select(WrittenName))}>",
-            SimpleNameSyntax simple => simple.Identifier.ValueText,
-            _ => null,
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var pending = new Stack<TypeSyntax>([type]);
+
+            while (pending.TryPop(out var next))
+            {
+                // int? is no int, but string? and Task? are what they annotate, as string[]? is the array.
+                if (next is NullableTypeSyntax nullable && !Int(nullable.ElementType))
+                {
+                    pending.Push(nullable.ElementType);
+
+                    continue;
+                }
+
+                yield return next;
+
+                if (next is IdentifierNameSyntax { Identifier.ValueText: var name } && seen.Add(name))
+                {
+                    foreach (var target in _aliases[name])
+                    {
+                        pending.Push(target);
+                    }
+                }
+            }
+        }
+
+        /// <summary>The last name <paramref name="type"/> is written with, past any qualifier: <c>Task&lt;int&gt;</c> of <c>System.Threading.Tasks.Task&lt;int&gt;</c>.</summary>
+        private static TypeSyntax Unqualified(TypeSyntax type) => type switch
+        {
+            QualifiedNameSyntax qualified => qualified.Right,
+            AliasQualifiedNameSyntax alias => alias.Name,
+            _ => type,
         };
+
+        /// <summary>The name <paramref name="type"/> is written with last where that has no type arguments; <see langword="null"/> otherwise.</summary>
+        private static string? WrittenAs(TypeSyntax type) => Unqualified(type) is IdentifierNameSyntax named ? named.Identifier.ValueText : null;
 
         /// <summary>
         /// The node of a namespace or a type whose id <paramref name="idName"/> makes, declared by <paramref name="declared"/>: a

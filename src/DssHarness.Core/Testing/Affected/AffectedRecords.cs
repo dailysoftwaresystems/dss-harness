@@ -53,7 +53,10 @@ public sealed record AffectedNamed(string Unit, string By)
 /// </summary>
 public static class AffectedDoubtKinds
 {
-    /// <summary>No strategy of this build lists the leg's runner's tests, or more than one might: the leg runs whole.</summary>
+    /// <summary>
+    /// No strategy of this build lists the leg's runner's tests, or more than one might; or its runner cannot be given a
+    /// choice of them, or the units named for the item as its filter: the leg runs whole.
+    /// </summary>
     public const string Runner = "runner";
 
     /// <summary>

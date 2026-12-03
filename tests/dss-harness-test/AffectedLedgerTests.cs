@@ -86,18 +86,19 @@ public sealed class AffectedLedgerTests
     }
 
     /// <summary>
-    /// A ledger line whose choice of tests cannot be - read from another machine's ledger - is refused as the document is
-    /// read into lines, saying of which leg and what: never shown as a choice that ran.
+    /// A ledger line whose choice of tests cannot be - read from another machine's ledger - is read as a leg the harness
+    /// failed, saying what and what the line said, with no choice of its own: never shown as a choice that ran, never a
+    /// skip and never a pass, whatever verdict it gave.
     /// </summary>
     [Fact]
-    public void ALineWhoseChoiceCannotBe_IsRefused_SayingWhat()
+    public void ALineWhoseChoiceCannotBe_IsPoisoned_SayingWhat()
     {
         var twice = Chosen with { Units = [Chosen.Units[0], Chosen.Units[0]] };
-        var leg = LedgerDocument.Read(Report(Entry(twice)).ToJson(cancelled: false, unfinished: []))!.Legs!.Single();
+        var leg = LedgerDocument.Read(Report(Entry(twice) with { Detail = "ran 4 test(s)" }).ToJson(cancelled: false, unfinished: []))!.Legs!.Single().Entry(said => said.ToUpperInvariant());
 
         Assert.Equal(
-            "its choice of tests of leg 'linux': leg 'linux' chooses the unit 'Shop.CartTests' twice",
-            Assert.Throws<JsonException>(() => leg.Entry(said => said)).Message);
+            (LegVerdict.Poisoned, "its line says a choice of its tests that cannot be (LEG 'LINUX' CHOOSES THE UNIT 'SHOP.CARTTESTS' TWICE), so its verdict stands on nothing; it said: RAN 4 TEST(S)", (AffectedLeg?)null),
+            (leg.Verdict, leg.Detail, leg.Affected));
     }
 
     /// <summary>
