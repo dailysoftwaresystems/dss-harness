@@ -6156,7 +6156,10 @@ The session then goes on from those records alone, where the run stood, whatever
 and whichever engine wrote them. Every question in `questions.json` comes back with every answer it
 was given - the next id after the highest of any state, and what a configuration's counted answers
 spent and every `more` a bound was granted counted again from the answers - and a step waits on each
-one still open. What was running or stopped runs again as a new attempt, and so does a failure that
+one still open, its record completed from the question where a crash came between the question's write and its own:
+paused where its own work asked, its failure's question among it, and a failure that record still holds `owed` the
+question's to decide, as the decision that asked took that mark back, so no session's start decides it again and asks
+it twice. What was running or stopped runs again as a new attempt, and so does a failure that
 ended the run (its record's `failure` is `endedRun`) save one an answer `fail` ended, which stands and
 keeps the run stopped - its `when` read again first, as a retry reads it, so no attempt runs past a `when`
 nobody read: false skips it, unreadable fails it again, and a step of a work-item place that is not the item's - an
@@ -6173,10 +6176,13 @@ ended, and the session's always phase draws it anew as a new visit and reads its
 step of a scope that draws its own once a session; the write that settles it says `retried`, so a session cut off
 before that phase leaves the new visit owed to the next. A `retry` answered to an always step's failure does the same
 (`FlowCoordinator.LeaveToTheAlwaysPhase`): the always phase runs it once, its `when` read there and never at the
-answer. An always step whose question is open is left to its answer, never drawn again beside it at a session's start,
-and one in a group's visit that has ended runs once in that visit, its failure that ended the run decided anew where
-that visit still draws it. A work-item place drawn while its item was of another kind, none of it started, is drawn
-again for its kind before any failure is run again, so a step of that
+answer. An always step whose question is open is left to its answer, whatever the question asks - its failure's, where
+it stands paused, or its ending's, a handler or the recovery at its bound, where it stands as it ended
+(`FlowCoordinator.StandsOnAQuestion`) - never drawn again beside it at a session's start, nor what its ending owes
+raised there, and a group it is a member of stands open over it until the answer decides it; and one in a group's visit
+that has ended runs once in that visit, its failure that ended the run decided anew where that visit still draws it. A
+work-item place drawn while its item was of another kind, none of it started, is drawn again for its kind before any
+failure is run again, so a step of that
 drawing that failed is no step of the item's when it is admitted (`FlowCoordinator.LeaveAPlaceDrawnForAnotherKind`);
 what a stop left NotRun (`notRunCause` `RunEnded`, or `DependencyFailed` where the failure no longer blocks it) is
 drawn again under the same id - a step of a work-item place with every step of its place's drawing its scope holds,
@@ -6187,7 +6193,8 @@ update is bringing to rest, which draws nothing again, so what the stop left the
 (`FlowCoordinator.ScopeDraws`) - and a group stands
 open over such a member, never ended done over it. What the run owed is made before anything runs: a
 failure recorded `owed` - one that ended while a pause recorded what it left running, or before what
-decides it was written - an ending whose handlers its record holds `owed`, issues a step's record
+decides it was written - an ending whose handlers its record holds `owed`, save one whose question is open (a handler
+at its bound), which its answer makes, issues a step's record
 holds owed their triage (`issuesOwed`), an issue a triage answered fix for whose recovery was never
 raised, and every redirect in `flow.json`'s `redirects`, each in its turn (a rerun of the recovery read back with
 the step it sends back, `sentBack`, which it resets nothing for where an earlier redirect has left that step by its
@@ -6208,9 +6215,9 @@ build left holding a raise owed beside its visit is read raised, its visit that 
 owed until it is decided, every visit a redirect leaves marked `leftBy` before the redirect leaves
 the run's records, and a handler a redirect leaves before it ended marked `left` in its source's
 record, for it took nothing: the ending it was raised for is abandoned, settled by none of its handlers
-and never rebuilt by a resume - so a crash between any two writes leaves records the next session completes: an
-answer written is carried out once, a configured answer never written is given, a handler is never
-raised twice, and an ending whose handlers all ended is settled. What a visit of the recovery that ended done puts right
+and never rebuilt by a resume - so a crash between any two writes leaves records the next session completes: a
+question written is asked once, an answer written is carried out once, a configured answer never written is given, a
+handler is never raised twice, and an ending whose handlers all ended is settled. What a visit of the recovery that ended done puts right
 runs again as decided from the records, once: the visit's done record starts the list of what it sent the run back to
 (`reruns`), and each redirect it decides puts the step in that list in the redirect's own write - with the question
 the redirect asks where it would leave an agent open, so no crash and no answer taken at once loses the question - and
@@ -11821,11 +11828,19 @@ Microsoft.Testing.Platform, with the .NET SDKs 10.0.115 and 11.0.100:
   of the old kinds by its extension. A small project beside the targets file (`witness.responses.proj`) hashes each
   response file and each one it names in turn - a line that starts with `#` skipped, each read from where the application
   starts - calling itself for each, so MSBuild, which builds a project once for the same properties, hashes each file
-  once however many name it; one being read already, marked by a directory named by its digest, is a cycle, which the
-  platform refuses, and is not read again. The harness finds each file by its digest among the files of the tree, which
-  it walks once, through no link, the first time one is asked (`MSBuildWitness.FileOf`); a file outside the tree is not
-  read. Each option is then counted by the one rule a `testconfig.json`'s options are, the files read as a run settings
-  file is, from where the application starts: where `dotnet test` starts it (RunWorkingDirectory, or where it was
+  once however many name it; one being read already - marked by a directory named by its digest, made before what the
+  file names is looked at, so a file that names itself is one - is a cycle, which the platform refuses, and is not read
+  again: the project never calls itself as it runs, and where the mark cannot be made nothing the file names is read. A
+  line's names are split as every split of the targets file is, from what the pattern returns unescaped. A value given
+  at run time may hold a secret and is said by its digest alone; the path of a file that is itself the repository's or
+  a package's content is not one: each file a value or a project names that MSBuild hashed is shown on the record's
+  `shown` line beside its digest - by its path from the tree's root where it is in the tree (`DssHarnessTreeRoot`, which
+  the harness gives), as it is where it is below `$(NuGetPackageRoot)` - and the harness reads it there by one lookup
+  of its digest (`MSBuildWitness.ShownOf`), never walking the tree; one in neither - named by a value, or by a response
+  file in turn - is not read, and the property is unread, saying why by the one owner of which files those are
+  (`MSBuildWitness.UnshownOf`, `MSBuildWitness.Unshown`). Each option is then counted by the one rule a
+  `testconfig.json`'s options are, the files read as a run settings file is, from where the application starts: where
+  `dotnet test` starts it (RunWorkingDirectory, or where it was
   started), or the project's directory where the platform's own task does, as MSBuild starts each task there, which is
   read from MSBuild's source and not measured; and a response file for the arguments it holds, read by its lines as the
   platform reads it, each trimmed and one that is blank or starts with `#` skipped, and a response file one names in
@@ -12591,10 +12606,16 @@ response file, its results directory, its configuration file and its run setting
 its project's RunWorkingDirectory, which the SDK makes whole from the project's directory as it reads the project, as
 the last build's record says it for every test project (`MSBuildWitness.ApplicationsStart`, carried by
 `SplitTests.ApplicationsStart`), or where `dotnet test` starts where the project names none; `dotnet test`'s own
-response files are read from where it starts. A listing starts each application there. Where the records say more
+response files are read from where it starts. A listing starts each application there - where the records say
+directories of their own, each in its own project's (`MSBuildWitness.ApplicationStarts`, `SplitTests.StartOf`), and
+reads what it is handed from there. Where the records say more
 directories than one, or one does not say it, none of what the applications read from there is read, and the leg's
-tests prove nothing for what it names (`DotnetTest.Unplaced`). A target that changes RunWorkingDirectory as the tests
-start (`ComputeRunArguments` runs after the build's record is written) is not seen. The witness asks the same of a
+tests prove nothing for what it names (`DotnetTest.Unplaced`). After the run, where each application started is read
+of the run's own records by the one rule the build's are read by (`MSBuildWitness.StartedElsewhere`, over
+`MSBuildWitness.StartOf`): where one started elsewhere than the build said - a property only the tests are given, or a
+target before `ComputeRunArguments` ends, moved it - what it was held to before the run was read where it did not
+start, and the tests prove nothing for what the applications are handed from there, naming where they started; a
+target that moves it after the run's record is written is not seen. The witness asks the same of a
 configuration file the command names, from where each record says its application started. Its `environmentVariables` section is refused whatever it
 names and in any case of its name: the platform reads it from 2.3.3 on, and every variable in it reaches the process that
 runs the tests, which the leg's command alone is read of - a variable goes in the invocation's `env`. On 1.9.1 the section
@@ -13893,7 +13914,7 @@ platform reads one - one dash or two, never three, in any case, up to a `:` or `
 `CommandLineParser`, read; `DotnetTest.OptionName`, which the targets file's pattern is made to agree
 with): the command's arguments (`DotnetTest.Given`); in the place of one that names a response file
 after `@`, until `dotnet`'s own arguments end, the lines that file holds, read as `dotnet`'s own command
-line reads one (the SDK's `TokenPerLine` of its `Parser`, read of 10.0.115) by
+line reads one (the SDK's parser's `TokenPerLine`, read of 10.0.115) by
 `TestingPlatformConfiguration.ResponseFileLines` - a line that names another file read in turn, and a
 `--` among them ending its own there, as System.CommandLine reads what a file gives it in its place -
 and after them the words each application reads of one: each line trimmed, none that is blank or
@@ -13982,7 +14003,9 @@ the directory's file system compares names, by which `Find` finds it there - ask
 the nearest directory of the results directory that is made, as a run whole judges it before that one
 is: `PathCase.Nearest`). The file is placed under the results directory the applications read, wherever
 they read it - a property, after `--`, in a response file, in any spelling - else the one `dotnet
-test`'s own arguments give them (`DotnetTest.WrittenUnder`). Nothing is said where one application
+test`'s own arguments give them (`DotnetTest.WrittenUnder`, over `DotnetTest.ResultsDirectoryGiven`, which
+the platform's shards read too: a shard is given its own only where that names none, and one it names
+is held to the shard's place, `TestApplications.Problem`). Nothing is said where one application
 runs, or where no results directory is given them to share. Given no name, VSTest's TRX logger loses nothing: it
 names its file by the user, the machine and the second, and makes it new, taking the next name -
 `[1]` after it, and so on - where another process made that one first, as `LogFilePrefix` takes the
@@ -14010,11 +14033,26 @@ application of its own - the tests prove nothing where the leg's results are rea
 each report a shard's strategy reads below the leg's results directory, naming each project, the
 property and the file; and it is said on the leg's line where they are not, naming the file where
 a file the results read is it and else the options alone. Every property is held to it after the
-run, whoever gave it, and a file a note before the run named is not said again. An MSBuild older
-than 18.0 makes no digest and says such a value as `_` (the algorithm's type read in MSBuild 18.0 and
-18.12 and not in 17.0; none between them was there to read, so those say `_` too): where several applications' projects give
-one, nothing says whether they wrote one file, and the tests prove nothing where the leg's results
-are read.
+run, whoever gave it, and a file a note before the run named is not said again, whether a value names
+it as it is or by a digest. Each file the results read, and each a note named, is hashed once into keys
+of its whole name, of each directory above it and of its path from each, so each place is one lookup, and
+the places no file is are grouped by a key of each (`ReportPlace.Key`): what placing them costs grows
+with the places and with the files and their depth, never with their product. An MSBuild older
+than 17.10 (`MSBuildWitness.DigestsSince`), whose `StableStringHash` takes no algorithm, as its
+documentation says, makes no digest and says such a value as `_` - the .NET SDKs 8.0.1xx and 8.0.2xx
+(MSBuild 17.8 and 17.9; an older one says nothing at all): there the run settings file a project gives
+VSTest, a response, configuration or run settings file a project hands the applications, and a
+report's file name a property after `-p:` gives are not known, and the tests prove nothing where they
+count. What one as new or newer makes is
+never taken on its word: each record says MSBuild's version and its digest, under the witness's key,
+of a fixed calibration text (`ReportDigest.Calibration`, a character of each length UTF-8 gives one and
+letters of both cases), which the harness makes too (`MSBuildWitness.Calibrated`, through which every
+record is read); where the two differ, as it is or in upper case, or MSBuild made none, every digest
+of the record is read as `_` and each file it hashed under one as a file not hashed, so whatever needs
+one takes the safe side, and the message says why (`MSBuildWitness.Said.Undigested`). Where several applications'
+projects give such a value, nothing says whether they wrote one file, and the tests prove nothing
+where the leg's results are read; a file the arguments name is then not read, and the tests prove
+nothing where it counts.
 
 Where a digest goes (`LegStepRunner.Output`, `Execution\LedgerReport.cs`, `Orchestration\Flow\FlowChecks.cs`): every
 red entry of a leg step's output carries one, in `digest`, said for a model - the first error whole with its stack
