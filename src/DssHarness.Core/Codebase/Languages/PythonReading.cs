@@ -283,6 +283,13 @@ internal sealed class PythonReading
     private readonly PytestNaming _naming;
 
     /// <summary>
+    /// What pytest names a class's methods and the names it binds by: the naming of every run of any file of the tree
+    /// (<see cref="PytestNaming.Members"/>), for a class built on one of the file's may stand in a file a run whose naming is
+    /// none of the file's own collects, and runs what it inherits by that naming.
+    /// </summary>
+    private readonly PytestNaming _members;
+
+    /// <summary>
     /// Whether a runner collects the file by its name - pytest's files (<see cref="_pytestFile"/>), and unittest's and Django's
     /// <c>test*.py</c>, <c>tests.py</c> among them (<see cref="UnittestFile"/>): where a class built on a base another file declares may
     /// be a <c>TestCase</c> subclass a runner finds by its type, and which each <c>conftest.py</c> above it is run before
@@ -531,6 +538,7 @@ internal sealed class PythonReading
         _package = name is "__init__.py" or "__init__.pyi";
         _conftest = name == "conftest.py";
         _naming = naming.Within(path);
+        _members = naming.Members;
         _pytestFile = naming.CollectsFile(path);
         _collectedFile = _pytestFile || UnittestFile(name);
         _paths = new PythonPaths(_extract, path, _pytestFile, Words, names => _reading is { } run ? Named(names, run) : null, declared => _classes.Contains(declared) || _functions.Contains(declared));
@@ -548,9 +556,10 @@ internal sealed class PythonReading
 
     /// <summary>
     /// Whether a method named <paramref name="name"/> of a class that may be either runner's, or a name a class binds, is a test of one
-    /// of them by its name: pytest's python_functions, or unittest's <c>test*</c>.
+    /// of them by its name: pytest's python_functions of a run of any file (<see cref="_members"/>), for a class built on its class
+    /// may stand in any file, or unittest's <c>test*</c>.
     /// </summary>
-    private bool Testlike(string name) => _naming.CollectsFunction(name) || name.StartsWith("test", StringComparison.Ordinal);
+    private bool Testlike(string name) => _members.CollectsFunction(name) || name.StartsWith("test", StringComparison.Ordinal);
 
     /// <summary>A class the file declares: its key, its qualified name - its scope - and the names it declares, each once.</summary>
     private sealed record ClassInfo(QualifiedName Key, QualifiedName Qualified, HashSet<string> Names);
@@ -2172,11 +2181,14 @@ internal sealed class PythonReading
                 // test class so named - pytest's python_functions of a class pytest alone runs, unittest's test* of a TestCase and
                 // of a class that may be one by a base another file declares, a test by its type; a fixture never. A runner lists
                 // a method of any other class either names too - a test class whose bases may make it either's among them -
-                // wherever a test class is built on that one.
-                var named = fixture is null && (!method || _pytestTypes.Contains(holder) ? _naming.CollectsFunction(defined)
-                    : _maybeTestTypes.Contains(holder) || (_testTypes.Contains(holder) && _extract.Node(holder).TestBase) ? defined.StartsWith("test", StringComparison.Ordinal)
+                // wherever a test class is built on that one; and so a method of a class pytest alone runs that the naming of a
+                // run of any file names (_members), for a class built on it in such a file runs it.
+                var unittest = method && !_pytestTypes.Contains(holder) && (_maybeTestTypes.Contains(holder) || (_testTypes.Contains(holder) && _extract.Node(holder).TestBase));
+                var own = fixture is null && (!method || _pytestTypes.Contains(holder) ? _naming.CollectsFunction(defined)
+                    : unittest ? defined.StartsWith("test", StringComparison.Ordinal)
                     : Testlike(defined));
-                var test = named && (method ? _testTypes.Contains(holder) : _pytestFile && frame.Depth == 1);
+                var named = own || (fixture is null && method && !unittest && _members.CollectsFunction(defined));
+                var test = own && (method ? _testTypes.Contains(holder) : _pytestFile && frame.Depth == 1);
                 var byType = named && !test && method && _maybeTestTypes.Contains(holder);
                 var listed = named && (test || method);
 
@@ -2195,9 +2207,11 @@ internal sealed class PythonReading
 
                     // A class a function makes is run by whatever name its caller binds it to - a group code makes - however
                     // many times it is made.
+                    // One no run of the file names - a method of a test class another file's run names alone - is run by a
+                    // class built on it alone, never by its own.
                     var listedBy = method && MadeInFunction(holder)
-                        ? TitledGroup.Test(frameworks, TitledGroup.InCaller(null), defined, cases, []) with { ByType = true }
-                        : new ExtractTest(frameworks) { Name = defined, Cases = cases, ByType = method };
+                        ? TitledGroup.Test(frameworks, TitledGroup.InCaller(null), defined, cases, []) with { ByType = true, BuiltOn = !own }
+                        : new ExtractTest(frameworks) { Name = defined, Cases = cases, ByType = method, BuiltOn = method && !own };
 
                     _extract.Change(key, node => node with
                     {

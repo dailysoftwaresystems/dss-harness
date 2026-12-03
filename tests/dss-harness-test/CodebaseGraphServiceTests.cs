@@ -154,23 +154,28 @@ public sealed class CodebaseGraphServiceTests
 
     /// <summary>
     /// A file is read with the settings every configuration above it a run may take gives - what pytest collects tests by, for a
-    /// Python file - its entry and its extract's name holding their digest: a configuration whose settings changed has each file below
-    /// it that takes them read again, its blob as it was, and no other; one changed otherwise has none read again but itself.
+    /// Python file - and with every one of the tree's, which name a class's methods for a class built on it in any file; its
+    /// entry and its extract's name hold their digest: a configuration whose settings changed has each file that takes them -
+    /// every Python file of the tree - read again, its blob as it was, and no other; one changed otherwise has none read again
+    /// but itself.
     /// </summary>
     [Fact]
-    public async Task AConfigurationsChangedSettings_ReadTheFilesBelowItAgain_AndNoOther()
+    public async Task AConfigurationsChangedSettings_ReadTheFilesThatTakeThemAgain_AndNoOther()
     {
         using var graph = await Graph.CreateAsync();
         graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor());
         graph.Write("shop/pytest.ini", "[pytest]\npython_files = check_*.py\npython_functions = check\n");
         graph.Write("shop/tests/check_cart.py", "def check_total():\n    assert True\n");
         graph.Write("web/test_page.py", "def test_page():\n    assert True\n");
+        graph.Write("README.md", "# Shop\n");
         await graph.CommitAsync();
         await graph.SyncAsync();
 
         var files = graph.Manifest().Files;
         Assert.NotNull(files["shop/tests/check_cart.py"].Settings);
-        Assert.Null(files["web/test_page.py"].Settings);
+        Assert.NotNull(files["web/test_page.py"].Settings);
+        Assert.NotEqual(files["shop/tests/check_cart.py"].Settings, files["web/test_page.py"].Settings);
+        Assert.Null(files["README.md"].Settings);
         Assert.Contains((await graph.ReadOnlyAsync())!.Extract("shop/tests/check_cart.py")!.Nodes, node => node is { Name: "check_total", Test: true });
 
         // A file changed below it is read once, with the settings the last link knew.
@@ -185,8 +190,9 @@ public sealed class CodebaseGraphServiceTests
         graph.Write("shop/pytest.ini", "[pytest]\n");
         var changed = await graph.SyncAsync();
 
-        Assert.Equal(2, changed.Extracted);
+        Assert.Equal(3, changed.Extracted);
         Assert.Null(graph.Manifest().Files["shop/tests/check_cart.py"].Settings);
+        Assert.Null(graph.Manifest().Files["web/test_page.py"].Settings);
         Assert.DoesNotContain((await graph.ReadOnlyAsync())!.Extract("shop/tests/check_cart.py")!.Nodes, node => node.Test);
     }
 

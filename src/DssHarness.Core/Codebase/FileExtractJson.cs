@@ -196,6 +196,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                             Title = listed.Title,
                             Cases = listed.Cases,
                             ByType = listed.ByType,
+                            BuiltOn = listed.BuiltOn,
                             Tag = listed.Tags is CodeTestNames<string> tag ? tagPlaces[tag] : null,
                         }
                         : null,
@@ -375,6 +376,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                                 Title = listed.Title,
                                 Cases = listed.Cases,
                                 ByType = listed.ByType,
+                                BuiltOn = listed.BuiltOn,
                                 Tags = listed.Tag is { } tag ? At("tag", tags, tag) : null,
                             }
                             : null,
@@ -530,6 +532,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool ByType { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool BuiltOn { get; init; }
 
         public int? Tag { get; init; }
     }

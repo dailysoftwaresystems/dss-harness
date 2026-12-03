@@ -314,7 +314,7 @@ public sealed class YamlReferencesTests
     /// A wide list many aliases name, and a wide mapping many merge, are each looked through once for each thing they may
     /// mean, however many reach them: in work linear in the width, each node, member and item a counted step
     /// (<see cref="LinearWork.Holds"/>), never by a clock. The list names a file beside its own, never the file that holds it:
-    /// a file's own name refers to nothing else (<see cref="FileLinks"/>).
+    /// a file's own name refers to nothing else (<see cref="FileLinks"/>); named again and again on its line, it is kept once.
     /// </summary>
     [Fact]
     public void AWideListManyAliasesName_AndAWideMappingManyMerge_AreEachLookedThroughOnce()
@@ -332,7 +332,7 @@ public sealed class YamlReferencesTests
 
         var listed = Read("all.yml", Listed(Wide));
 
-        Assert.Equal((Wide, 1), (listed.Imports.Count, listed.Imports.Select(import => (import.Target, import.Line)).Distinct().Count()));
+        Assert.Equal([("a.yml", 1, false)], Files(listed));
 
         var merged = Read("compose.yml", Merged(Wide));
 
@@ -506,6 +506,36 @@ public sealed class YamlReferencesTests
         Assert.Equal((Wide + 2) + 3 + Wide, extract.Nodes.Count);
 
         Assert.Equal([("a.yml", 1, false)], Files(Read("stops.yml", "$ref: a.yml\nextends: !<> b.yml\n")));
+    }
+
+    /// <summary>
+    /// A run of imports a file names again - an import and the fallbacks after it, each alike - is kept once, where it stands
+    /// first, the last run as any other; one that differs in any of them is its own, so a fallback never stands in for
+    /// another run's import.
+    /// </summary>
+    [Fact]
+    public void ARunOfImportsNamedAgain_IsKeptOnce()
+    {
+        var links = new FileLinks("a.yml", 9);
+        links.File(1, "x.js", "x.ts");
+        links.File(2, "y.js");
+        links.File(1, "x.js", "x.ts");
+        links.File(1, "x.js", "x.mjs");
+        links.File(2, "y.js");
+        links.File(1, "x.js", "x.ts");
+
+        Assert.Equal(
+            [("x.js", 1, false), ("x.ts", 1, true), ("y.js", 2, false), ("x.js", 1, false), ("x.mjs", 1, true)],
+            links.Imports.Select(import => (import.Target, import.Line, import.Fallback)));
+
+        // A folder or a pattern named again is kept once too.
+        links.Folder("lib", 3);
+        links.Pattern("*.js", 4);
+        links.Folder("lib", 3);
+        links.Pattern("*.js", 4);
+        links.Folder("lib", 5);
+
+        Assert.Equal([3, 4, 5], links.Paths!.Select(path => path.Line));
     }
 
     /// <summary>What <paramref name="text"/> is read as, a file at <paramref name="path"/>: a sound extract.</summary>

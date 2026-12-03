@@ -203,6 +203,10 @@ public sealed class XmlExtractorTests : CodeGraphExtractorContractTests<XmlExtra
         {
             Nodes = [new("xml:phpunit.xml.dist#phpunit", CodeNodeKinds.Section)],
         },
+
+        // A PHPUnit configuration the reader stops in - a DOCTYPE it refuses - so a change of what it says of such a stop is
+        // a change of its stored extract.
+        new("legacy/phpunit.xml", "<?xml version=\"1.0\"?>\n<!DOCTYPE phpunit>\n<phpunit bootstrap=\"tests/bootstrap.php\">\n</phpunit>\n"),
     ];
 
     /// <summary>A configuration file whose appSettings hold a key with a dot of its own beside one with a colon of its own.</summary>

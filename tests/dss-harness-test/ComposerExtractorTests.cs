@@ -56,6 +56,9 @@ public sealed class ComposerExtractorTests : CodeGraphExtractorContractTests<Com
         {
             Nodes = [new("composer:packages/billing/composer.json", CodeNodeKinds.Project, (1, 4))],
         },
+
+        // A manifest that is no object, so a change of what it says of such a stop is a change of its stored extract.
+        new("broken/composer.json", "[\"billing\"]\n"),
     ];
 
     /// <summary>

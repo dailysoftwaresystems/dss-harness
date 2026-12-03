@@ -58,7 +58,7 @@ public sealed class RazorExtractor : ICodeGraphExtractor
     public string Language => "razor";
 
     /// <inheritdoc/>
-    public int Version => 4;
+    public int Version => 5;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".cshtml", ".razor");

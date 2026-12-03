@@ -15,9 +15,9 @@ public sealed class CodeGraphSettingsTests
     /// <summary>
     /// A file is read with each configuration above it a run may take, the outermost first, each whole: of a directory, the
     /// lowest rank alone; one that sets nothing a run of the tool's defaults; and first a run that finds none where no
-    /// configuration stands at the root. A file no configuration sets anything for is read with none, and so is one of a kind
-    /// no configuration above it gives. Two files of one directory are read alike, at one digest; a file of another directory
-    /// whose runs differ, at another.
+    /// configuration stands at the root - a run that finds none alone where none stands above the file. A file of a tree no
+    /// configuration of whose sets anything is read with none, and so is one of a kind none gives. Two files of one directory
+    /// are read alike, at one digest; a file of another directory whose runs differ, at another.
     /// </summary>
     [Fact]
     public void AFile_IsReadWithEveryConfigurationARunMayTake_EachWhole()
@@ -39,10 +39,12 @@ public sealed class CodeGraphSettingsTests
         Assert.Same(GivenSettings.None, settings.For("a.py", ["other"]));
         Assert.Same(GivenSettings.None, settings.For("a.py", []));
 
-        // None at the root: a run started there finds none, and reads the tool's defaults.
+        // None at the root: a run started there finds none, and reads the tool's defaults - the only run of a file no
+        // configuration stands above.
         var open = CodeGraphSettings.Of([("lib/pytest.ini", Gives(2, ("python_files", ["check_*.py"]))), ("lib/x.py", null)]);
         Assert.Equal(["-", "python_files:check_*.py"], Said(open.For("lib/x.py", Pytest)));
-        Assert.Same(GivenSettings.None, open.For("other/x.py", Pytest));
+        Assert.Equal(["-"], Said(open.For("other/x.py", Pytest)));
+        Assert.NotEqual(open.For("lib/x.py", Pytest).Digest, open.For("other/x.py", Pytest).Digest);
         Assert.NotEqual(open.For("lib/x.py", Pytest).Digest, CodeGraphSettings.Of([("lib/pytest.ini", Gives(2, ("python_files", ["check_*.py"]))), ("pytest.ini", Gives(2))]).For("lib/x.py", Pytest).Digest);
 
         // Configurations that set nothing: the tool's defaults, read as with none and named as with none. An empty list sets one.
@@ -73,11 +75,78 @@ public sealed class CodeGraphSettingsTests
             100);
     }
 
+    /// <summary>
+    /// Every file is read with every configuration any run of the tree may take besides its own (<see cref="FileSettings.Anywhere"/>):
+    /// each directory's - the one of the lowest rank there - once however many directories write one alike, and a run that finds
+    /// none where none stands at the root; one list every file shares. A change of a configuration that no run above a file
+    /// takes changes what that file is read with too; one that writes the same settings another way does not. A tree whose
+    /// configurations set nothing reads every file with none.
+    /// </summary>
+    [Fact]
+    public void EveryConfigurationOfTheTree_IsGivenEachFile_EachOnce()
+    {
+        List<(string Path, FileExtract? Extract)> files =
+        [
+            ("pytest.ini", Gives(2, ("python_files", ["check_*.py"]))),
+            ("shop/pytest.ini", Gives(2)),
+            ("shop/deep/tox.ini", Gives(5, ("python_functions", ["spec"]))),
+            ("shop/deep/pytest.ini", Gives(2, ("python_classes", ["Check"]))),
+            ("web/pytest.ini", Gives(2, ("python_classes", ["Check"]))),
+            ("api/pytest.ini", Gives(2, ("python_classes", ["Check"]))),
+        ];
+        var settings = CodeGraphSettings.Of(files);
+        string[] all = ["-", "python_files:check_*.py", "python_classes:Check"];
+
+        Assert.Equal(all, Anywhere(settings.For("a.py", Pytest)));
+        Assert.Equal(all, Anywhere(settings.For("shop/deep/a.py", Pytest)));
+        Assert.Same(Single(settings.For("a.py", Pytest)).Anywhere, Single(settings.For("web/a.py", Pytest)).Anywhere);
+
+        // None at the root: a run that finds none is one of the tree's.
+        var open = CodeGraphSettings.Of([.. files.Skip(1)]);
+        Assert.Equal(["-", "-", "python_classes:Check"], Anywhere(open.For("other/a.py", Pytest)));
+
+        // A configuration no run above the file takes changes what it is read with; the same settings written another way do not.
+        var before = settings.For("a.py", Pytest).Digest;
+        Assert.NotEqual(before, CodeGraphSettings.Of([.. files, ("lab/pytest.ini", Gives(2, ("python_functions", ["check"])))]).For("a.py", Pytest).Digest);
+        Assert.Equal(before, CodeGraphSettings.Of([.. files, ("lab/pytest.ini", Gives(2, ("python_classes", ["Check"])))]).For("a.py", Pytest).Digest);
+        Assert.Same(GivenSettings.None, CodeGraphSettings.Of([("pytest.ini", Gives(2)), ("sub/pytest.ini", Gives(2))]).For("x.py", Pytest));
+    }
+
+    /// <summary>
+    /// Every configuration of the tree is made once, a step a directory's and one a word of it, however many directories write
+    /// one alike: a tree of as many configurations as it has directories costs steps linear in them.
+    /// </summary>
+    [Fact]
+    public void EveryConfigurationOfTheTree_IsMadeOnce_LinearInTheTree()
+    {
+        LinearWork.Holds(
+            count =>
+            {
+                List<(string Path, FileExtract? Extract)> files = [.. Enumerable.Range(1, count).Select(at => ($"d{at}/pytest.ini", (FileExtract?)Gives(2, ("python_functions", [at % 2 == 0 ? "check" : "spec"])))), .. Enumerable.Range(1, count).Select(at => ($"d{at}/x.py", (FileExtract?)null))];
+
+                return () =>
+                {
+                    var settings = CodeGraphSettings.Of(files);
+                    Assert.All(Enumerable.Range(1, count), at => Assert.Equal(3, Single(settings.For($"d{at}/x.py", Pytest)).Anywhere.Count));
+                };
+            },
+            100);
+    }
+
     /// <summary>An extract that gives settings of pytest's at <paramref name="rank"/>, each of <paramref name="values"/> set.</summary>
     private static FileExtract Gives(int rank, params (string Name, string[] Words)[] values)
         => new([]) { Gives = new ExtractSettings("pytest", rank, values.ToDictionary(value => value.Name, value => (IReadOnlyList<string>)value.Words, StringComparer.Ordinal)) };
 
     /// <summary>Each run <paramref name="given"/> holds of pytest's kind, the outermost first: what it sets, or <c>-</c> where it sets nothing.</summary>
-    private static List<string> Said(GivenSettings given)
-        => [.. Assert.Single(given.Settings).Runs.Select(run => run.Count == 0 ? "-" : string.Join(' ', run.OrderBy(value => value.Key, StringComparer.Ordinal).Select(value => $"{value.Key}:{string.Join(',', value.Value)}")))];
+    private static List<string> Said(GivenSettings given) => Written(Single(given).Runs);
+
+    /// <summary>Each configuration of pytest's kind any run of the tree may take that <paramref name="given"/> holds: what it sets, or <c>-</c> where it sets nothing.</summary>
+    private static List<string> Anywhere(GivenSettings given) => Written(Single(given).Anywhere);
+
+    /// <summary>The one kind's settings <paramref name="given"/> holds.</summary>
+    private static FileSettings Single(GivenSettings given) => Assert.Single(given.Settings);
+
+    /// <summary>What each of <paramref name="runs"/> sets, or <c>-</c> where it sets nothing.</summary>
+    private static List<string> Written(IReadOnlyList<IReadOnlyDictionary<string, IReadOnlyList<string>>> runs)
+        => [.. runs.Select(run => run.Count == 0 ? "-" : string.Join(' ', run.OrderBy(value => value.Key, StringComparer.Ordinal).Select(value => $"{value.Key}:{string.Join(',', value.Value)}")))];
 }

@@ -33,7 +33,7 @@ public sealed class YamlExtractor : ICodeGraphExtractor
     public string Language => "yaml";
 
     /// <inheritdoc/>
-    public int Version => 5;
+    public int Version => 6;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".yml", ".yaml");
@@ -91,7 +91,7 @@ public sealed class YamlExtractor : ICodeGraphExtractor
             // A runner's configuration written as YAML - Mocha's .mocharc.yml - imports what it has the runner load.
             if (read.Documents.Count == 1 && runner)
             {
-                NpmTools.LoadsOf(root, links, nodes);
+                NpmTools.LoadsOf(root, CodeGraphIds.FileName(input.Path), links, nodes);
             }
         }
 

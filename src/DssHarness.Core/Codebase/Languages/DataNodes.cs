@@ -304,6 +304,12 @@ internal interface IDataValue
     /// <summary>A scalar's text as the file writes it; <see langword="null"/> for one that holds others, and for a scalar of no text.</summary>
     string? Text { get; }
 
+    /// <summary>
+    /// Its text where it is a string: a scalar's (<see cref="Text"/>), where its language tells no other kind of scalar apart; none
+    /// for a number, a boolean or a null where it does - JSON's.
+    /// </summary>
+    string? String => Text;
+
     /// <summary>The last line it is written on, from 1: where its content ends, its closing bracket among it.</summary>
     int End { get; }
 

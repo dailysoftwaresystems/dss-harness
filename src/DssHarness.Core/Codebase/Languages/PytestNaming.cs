@@ -8,7 +8,9 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <c>python_classes</c> and <c>python_functions</c>, each a prefix of a class's or a function's name, or a pattern of it where it
 /// holds a <c>*</c>, a <c>?</c> or a <c>[</c>. An empty list is no pattern, which collects nothing by it; a setting a configuration
 /// does not set is pytest's default - test_*.py and *_test.py, Test, test - and so is each of a run that finds none. A module is
-/// a test module where one of the runs collects it, and its classes and functions tests where one of those runs names them. Each
+/// a test module where one of the runs collects it, and its classes and functions tests where one of those runs names them; a
+/// class's methods are named by every run of any file of the tree besides (<see cref="Members"/>), for a class built on it may
+/// stand in any file, and its runs run what it inherits by their own naming. Each
 /// pattern is matched as pytest matches it (pytest 9.2.0's <c>path_matches_patterns</c>, <c>fnmatch_ex</c> and
 /// <c>_matches_prefix_or_glob_option</c>): by Python's <c>fnmatch.fnmatch</c>, which keeps letters' case as written on Linux and
 /// macOS and ignores it on Windows - one tree is tested on either, so a pattern matches either way (<see cref="Fnmatch"/>) - and a
@@ -37,26 +39,44 @@ internal sealed class PytestNaming
     public static IReadOnlyList<string> Settings { get; } = [Files, Classes, Functions];
 
     /// <summary>pytest's own naming, where its configuration sets none.</summary>
-    public static PytestNaming Default { get; } = new([new Run(DefaultFiles, DefaultClasses, DefaultFunctions)]);
+    public static PytestNaming Default { get; } = new([new Run(DefaultFiles, DefaultClasses, DefaultFunctions)], null);
 
     /// <summary>The naming of each run that may collect the file, each whole.</summary>
     private readonly IReadOnlyList<Run> _runs;
 
-    private PytestNaming(IReadOnlyList<Run> runs) => _runs = runs;
+    /// <summary>The naming of each run of any file of the tree, each whole: the file's own where none is given.</summary>
+    private readonly IReadOnlyList<Run> _anywhere;
+
+    private PytestNaming(IReadOnlyList<Run> runs, IReadOnlyList<Run>? anywhere) => (_runs, _anywhere) = (runs, anywhere ?? runs);
 
     /// <summary>
     /// The naming <paramref name="settings"/> say - of pytest's kind, of each configuration a run may take, each setting it does
-    /// not set its default; pytest's defaults alone where they hold none of pytest's kind.
+    /// not set its default; pytest's defaults alone where they hold none of pytest's kind - with that of every run of any file of
+    /// the tree (<see cref="FileSettings.Anywhere"/>), which names a class's methods (<see cref="Members"/>).
     /// </summary>
     /// <param name="settings">The settings a file is read with (<see cref="CodeFileInput.Settings"/>).</param>
     public static PytestNaming Of(IReadOnlyList<FileSettings> settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
-        return settings.FirstOrDefault(one => one.Kind == Kind) is { Runs.Count: > 0 } given
-            ? new PytestNaming([.. given.Runs.Select(values => new Run(values.GetValueOrDefault(Files) ?? DefaultFiles, values.GetValueOrDefault(Classes) ?? DefaultClasses, values.GetValueOrDefault(Functions) ?? DefaultFunctions))])
-            : Default;
+        if (settings.FirstOrDefault(one => one.Kind == Kind) is not { } given)
+        {
+            return Default;
+        }
+
+        IReadOnlyList<Run> runs = given.Runs.Count > 0 ? [.. given.Runs.Select(RunOf)] : Default._runs;
+        return new PytestNaming(runs, given.Anywhere is { Count: > 0 } anywhere ? [.. anywhere.Select(RunOf)] : null);
+
+        static Run RunOf(IReadOnlyDictionary<string, IReadOnlyList<string>> values)
+            => new(values.GetValueOrDefault(Files) ?? DefaultFiles, values.GetValueOrDefault(Classes) ?? DefaultClasses, values.GetValueOrDefault(Functions) ?? DefaultFunctions);
     }
+
+    /// <summary>
+    /// The naming of every run of any file of the tree: what names a class's methods and the names it binds, for a class built on
+    /// it may stand in any file, whose runs name what it inherits by their own naming - so a method one of them names is listed
+    /// for a class built on it, wherever that stands, never left out.
+    /// </summary>
+    public PytestNaming Members => ReferenceEquals(_anywhere, _runs) ? this : new PytestNaming(_anywhere, null);
 
     /// <summary>
     /// Whether a run collects tests from the module at <paramref name="path"/>, by its <c>python_files</c>: a pattern with no
@@ -84,7 +104,7 @@ internal sealed class PytestNaming
         ArgumentNullException.ThrowIfNull(path);
 
         List<Run> collecting = [.. _runs.Where(run => run.CollectsFile(path))];
-        return collecting.Count == 0 || collecting.Count == _runs.Count ? this : new PytestNaming(collecting);
+        return collecting.Count == 0 || collecting.Count == _runs.Count ? this : new PytestNaming(collecting, _anywhere);
     }
 
     /// <summary>Whether a run collects a class named <paramref name="name"/> as a test class, by its <c>python_classes</c>, where it is none of unittest's.</summary>
@@ -183,10 +203,15 @@ internal sealed class PytestNaming
     /// <param name="Functions">The prefixes and patterns of its functions and methods.</param>
     private sealed record Run(IReadOnlyList<string> Files, IReadOnlyList<string> Classes, IReadOnlyList<string> Functions)
     {
-        /// <summary>Whether the run collects the module at <paramref name="path"/>, by <see cref="Files"/> (<see cref="PytestNaming.CollectsFile"/>).</summary>
+        /// <summary>
+        /// Whether the run collects the module at <paramref name="path"/>, by <see cref="Files"/> (<see cref="PytestNaming.CollectsFile"/>) -
+        /// or as a package's <c>__init__.py</c>, which pytest before 8 took up whatever they say, and the graph cannot tell which
+        /// pytest runs, so it collects it as one of them may.
+        /// </summary>
         public bool CollectsFile(string path)
             => path.EndsWith(".py", StringComparison.Ordinal)
-                && Files.Any(pattern => !Unmatchable(pattern) && (pattern.Contains('/', StringComparison.Ordinal) ? Fnmatch("/" + path, "*/" + pattern) : Fnmatch(CodeGraphIds.FileName(path), pattern)));
+                && (CodeGraphIds.FileName(path) == "__init__.py"
+                    || Files.Any(pattern => !Unmatchable(pattern) && (pattern.Contains('/', StringComparison.Ordinal) ? Fnmatch("/" + path, "*/" + pattern) : Fnmatch(CodeGraphIds.FileName(path), pattern))));
     }
 
     /// <summary>

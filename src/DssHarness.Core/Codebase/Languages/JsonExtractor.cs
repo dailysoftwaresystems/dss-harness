@@ -21,7 +21,7 @@ public sealed class JsonExtractor : ICodeGraphExtractor
     public string Language => "json";
 
     /// <inheritdoc/>
-    public int Version => 5;
+    public int Version => 6;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".json", ".jsonc", ".json5");
@@ -31,13 +31,13 @@ public sealed class JsonExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "JSON data files (.json, .jsonc, .json5, comments and trailing commas allowed): each scalar key anywhere in the file, however deep, as a key node named by its path (an item by its place, [0]; a name that is empty or white space, holds a control character, a dot or a bracket quoted in brackets, [\"\"], Logging.LogLevel[\"Microsoft.AspNetCore\"]; the key named by its own name, Microsoft.AspNetCore) with its value as its summary, each member that holds others as a section over its lines inside the one that holds it, and each reference to another file as an import of it, whichever string or list of strings it is, its # pointer and its query left out and its percent-escapes read: a $ref, a $dynamicRef, a $schema, an $include, an extends (tried as written, then with .json), an externalValue, an operationRef, and a member of a discriminator's mapping - the file beside this one, a path looked for anywhere where a / begins it and it has an extension, and, where the file's own $id or the reference says an address, the file whose $id it is; and, of a runner's configuration written as JSON (jest.config.json, .mocharc.json, .mocharc.jsonc, cypress.json, vitest.workspace.json), each file the strings of its setupFiles, setupFilesAfterEnv, globalSetup, globalTeardown, require, file, supportFile, testEnvironment, environment, transform, moduleNameMapper, resolver, runner, testRunner, testSequencer and snapshotResolver name, however deep, and however deep in their lists and objects, from its directory or the rootDir it gives, as package.json's sections' are read",
+        "JSON data files (.json, .jsonc, .json5, comments and trailing commas allowed): each scalar key anywhere in the file, however deep, as a key node named by its path (an item by its place, [0]; a name that is empty or white space, holds a control character, a dot or a bracket quoted in brackets, [\"\"], Logging.LogLevel[\"Microsoft.AspNetCore\"]; the key named by its own name, Microsoft.AspNetCore) with its value as its summary, each member that holds others as a section over its lines inside the one that holds it, and each reference to another file as an import of it, whichever string or list of strings it is, its # pointer and its query left out and its percent-escapes read: a $ref, a $dynamicRef, a $schema, an $include, an extends (tried as written, then with .json), an externalValue, an operationRef, and a member of a discriminator's mapping - the file beside this one, a path looked for anywhere where a / begins it and it has an extension, and, where the file's own $id or the reference says an address, the file whose $id it is; and, of a runner's configuration written as JSON (jest.config.json, .mocharc.json, .mocharc.jsonc, cypress.json, vitest.workspace.json), each file the strings of its setupFiles, setupFilesAfterEnv, globalSetup, globalTeardown, require, file, supportFile, testEnvironment, environment, transform, moduleNameMapper, resolver, runner, testRunner, testSequencer and snapshotResolver name, however deep, and however deep in their lists and objects - each of those inside what another loads that one's alone, each value read once - from the root the object holding it gives as its runner reads one (jest.config.json's rootDir, of that configuration or project alone; vitest.workspace.json's root, the nearest of that object and those around it), or its directory where none is given, as package.json's sections' are read",
         [
             new CodeGraphLimit("json5", "what JSON5 writes that JSON does not - an unquoted name, a single-quoted string, a hexadecimal number - and any other text that is no JSON: where the reader stops, nothing in it is read, the line it stops at marked dynamic with the reader's reason") { Signs = [DataNodes.Stop] },
             ("external-refs", "a reference that is a pointer into this file, one of an address no file of the tree gives as its $id, and one an $id below the top of a file moves"),
             ("plain-strings", "a path any other member holds, but those a runner's configuration has it load - a file is one only to the code that reads it, whose own join of it is read there: no edge from this file"),
             ("manifests", "the named manifests - package.json, tsconfig.json, jsconfig.json, composer.json - which their own extractors read"),
-            new CodeGraphLimit("runner-loads", "what a runner's configuration has the runner load in a file the reader stops in: marked dynamic, and it may be any file of the projects the file is built with, so a change of any of them is in doubt for their tests") { Signs = [NpmTools.RunnerLoad] },
+            new CodeGraphLimit("runner-loads", "what a runner's configuration has the runner load in a file the reader stops in, or named from a root that is no string or one from the root of a disk: marked dynamic, and it may be any file of the projects the file is built with, so a change of any of them is in doubt for their tests") { Signs = [NpmTools.RunnerLoad] },
         ]);
 
     /// <inheritdoc/>
@@ -60,7 +60,7 @@ public sealed class JsonExtractor : ICodeGraphExtractor
 
             if (runner)
             {
-                NpmTools.LoadsOf(new Value(root), links, nodes);
+                NpmTools.LoadsOf(new Value(root), CodeGraphIds.FileName(input.Path), links, nodes);
             }
         }
 
@@ -118,6 +118,8 @@ public sealed class JsonExtractor : ICodeGraphExtractor
         public bool Holds => value.Kind is JsonValueKind.Object or JsonValueKind.Array;
 
         public string? Text => value.Text;
+
+        public string? String => value.Kind == JsonValueKind.String ? value.Text : null;
 
         public int End => Math.Max(value.Line, value.End);
 

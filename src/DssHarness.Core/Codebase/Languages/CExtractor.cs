@@ -12,7 +12,7 @@ public sealed class CExtractor : ICodeGraphExtractor
     public string Language => "c";
 
     /// <inheritdoc/>
-    public int Version => 4;
+    public int Version => 5;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = new([], [new(".c"), new(".h", probe => !CFamilyReading.HasCppMark(probe))]);

@@ -1,0 +1,1 @@
+{"nodes":[{"id":"xml:setup/Product.wxs#Wix","kind":"section","name":"Wix","qualified":"setup/Product.wxs#Wix","start":2,"end":4,"signature":"Wix","modifiers":[]}],"scopes":[],"imports":[],"addressRoots":[],"references":[],"dynamic":[],"paths":[{"names":"Variables.wxi","line":1},{"names":"Views/Cart.xaml","line":3}]}

@@ -1067,12 +1067,16 @@ internal sealed class JsReading
     /// What a runner's configuration has the runner load before or around the tests, where the file is one
     /// (<see cref="NpmTools.IsRunnerConfiguration"/>): the value of each key of that name (<see cref="NpmTools.Loads"/>),
     /// whatever object holds it, its strings read as package.json's sections' are (<see cref="NpmTools.Loaded"/>) - from the
-    /// file's own directory, or from each <c>rootDir</c> a Jest configuration gives as a string - each imported for what
-    /// loading it does alone, as <c>import './x'</c> is: a string, a list of them, or a path joined from <c>__dirname</c> and
-    /// strings; <c>false</c>, <c>null</c> and <c>undefined</c> load nothing, and <c>require.resolve</c> of a string is imported
-    /// where it is called. Any other value - a variable, a call, a template with a hole - and a <c>rootDir</c> given one, where
-    /// the file loads anything, is marked: what it loads may be any file of the file's projects
-    /// (<see cref="ExtractDynamic.ProjectWide"/>).
+    /// root the object that holds it gives as the runner reads one (<see cref="NpmTools.RootOf"/>, <see cref="NpmTools.Root"/>):
+    /// a string, or a path joined from <c>__dirname</c> and strings, from the file's own directory where it gives none - each
+    /// imported for what loading it does alone, as <c>import './x'</c> is: a string, a list of them, or a path joined from
+    /// <c>__dirname</c> and strings; <c>false</c>, <c>null</c> and <c>undefined</c> load nothing, and <c>require.resolve</c> of
+    /// a string is imported where it is called. A key of that name inside what another loads is that one's alone. Where an
+    /// object on the way to the root spreads another in (<c>...base</c>), which may bring a root, its loads are named from every
+    /// root the file gives and from its directory. Any other value - a variable, a call, a template with a hole - and a root
+    /// given one, or a path from the root of a disk, where the file loads anything from it, is marked: what it loads may be any
+    /// file of the file's projects (<see cref="ExtractDynamic.ProjectWide"/>). Gone through once, a step a token, and each load's
+    /// value once.
     /// </summary>
     private void RunnerLoads()
     {
@@ -1083,47 +1087,92 @@ internal sealed class JsReading
             return;
         }
 
-        var jest = name.StartsWith("jest.config.", StringComparison.Ordinal);
-        var roots = new List<string>();
-        var loads = new List<(string Key, int Value, int End)>();
-        int? unreadRoot = null;
+        var rule = NpmTools.RootOf(name);
+        var frames = new List<LoadFrame>();
+        var open = new Stack<LoadFrame>();
+        var loads = new List<(string Key, int Value, int End, LoadFrame? Holder)>();
 
-        for (var at = 0; at < _scan.Count; at = _scan.Next(at))
+        for (var at = 0; at < _scan.Count;)
         {
+            Work.Step();
+
+            if (_scan.Is(at, "{"))
+            {
+                var frame = new LoadFrame(open.TryPeek(out var outer) ? outer : null);
+                frames.Add(frame);
+                open.Push(frame);
+            }
+            else if (_scan.Is(at, "}"))
+            {
+                open.TryPop(out _);
+            }
+
+            var holder = open.TryPeek(out var top) ? top : null;
+            var previous = _scan.Previous(at);
+
+            if (holder is not null && _scan.Is(at, "...") && (_scan.Is(previous, "{") || _scan.Is(previous, ",")))
+            {
+                holder.Spreads = true;
+            }
+
             // A key of an object: a name or a string before a colon, where a brace or a comma begins the property.
             var key = _scan.IsName(at) ? _scan.Text(at) : NamedBy(_scan, at);
-            var previous = _scan.Previous(at);
             var value = _scan.Next(_scan.Next(at));
 
             if (key is null || !_scan.Is(_scan.Next(at), ":") || !(_scan.Is(previous, "{") || _scan.Is(previous, ",")) || value >= _scan.Count)
             {
+                at = _scan.Next(at);
                 continue;
             }
 
-            if (jest && key == "rootDir")
+            if (rule is { } given && key == given.Key && holder is not null)
             {
-                var end = ValueEnd(value);
-
-                if (NamedBy(_scan, value) is { } root && _scan.Next(value) >= end)
-                {
-                    roots.Add(root);
-                }
-                else
-                {
-                    unreadRoot ??= _scan[value].Line;
-                }
+                holder.Root = (RootAt(value, ValueEnd(value)), _scan[value].Line);
             }
             else if (NpmTools.Loads.Contains(key))
             {
-                loads.Add((key, value, ValueEnd(value)));
+                // What the value holds is the load's alone: read by its own reading, never as keys of the configuration.
+                var end = ValueEnd(value);
+                loads.Add((key, value, end, holder));
+                at = end;
+                continue;
             }
+
+            at = _scan.Next(at);
         }
 
-        IReadOnlyList<string> froms = roots.Count > 0 ? roots : ["."];
+        // The root each object's loads are named from, the outermost made first: its own; where a root reaches inside, the
+        // nearest around it; and whether an object on the way spreads another in.
+        foreach (var frame in frames)
+        {
+            var outer = rule is { Reaches: true } ? frame.Outer : null;
+            frame.From = frame.Root is { Root.Given: true } own ? own : outer?.From;
+            frame.Spread = frame.Spreads || (frame.Root is not { Root.Given: true } && outer?.Spread == true);
+        }
 
-        foreach (var (key, value, end) in loads)
+        // Every root the file gives, for an object that spreads another in, and its directory's, each once.
+        var rooted = frames.Select(frame => frame.Root).OfType<(RunnerRoot Root, int Line)>().ToList();
+        List<string> every = [.. rooted.Select(root => root.Root.Directory).OfType<string>().Prepend(".").Distinct(StringComparer.Ordinal)];
+        var marked = new HashSet<int>();
+
+        foreach (var (key, value, end, holder) in loads)
         {
             var line = _scan[value].Line;
+            var from = holder?.From;
+            var spread = holder?.Spread == true;
+
+            // A root the reader cannot tell that the load is named from - or, where an object spreads another in, any of them.
+            IEnumerable<(RunnerRoot Root, int Line)> told = spread ? rooted : from is { } one ? [one] : [];
+
+            foreach (var (_, rootLine) in told.Where(root => root.Root.Unread))
+            {
+                if (marked.Add(rootLine))
+                {
+                    _extract.Dynamic(rootLine, "the root the files it loads are named from, given a value the reader does not read", NpmTools.RunnerLoad, projectWide: true);
+                }
+            }
+
+            IReadOnlyList<string> froms = spread ? every : [from?.Root.Directory ?? "."];
 
             if (LoadedBy(value, end) is not { } texts)
             {
@@ -1143,12 +1192,17 @@ internal sealed class JsReading
                 }
             }
         }
-
-        if (unreadRoot is { } rootLine && loads.Count > 0)
-        {
-            _extract.Dynamic(rootLine, "the rootDir the files it loads are named from, given a value the reader does not read", NpmTools.RunnerLoad, projectWide: true);
-        }
     }
+
+    /// <summary>
+    /// The root the value from <paramref name="value"/> to <paramref name="end"/> of a runner's configuration gives
+    /// (<see cref="NpmTools.Root"/>): a string, or a path joined from <c>__dirname</c> and strings, the file's own directory and
+    /// what follows; one the reader cannot tell where it is any other.
+    /// </summary>
+    private RunnerRoot RootAt(int value, int end)
+        => _scan.Next(value) >= end ? NpmTools.Root(NamedBy(_scan, value))
+            : !_scan.Is(value, "[") && !_scan.Is(value, "{") && LoadedBy(value, end) is [{ Beside: true } joined] ? NpmTools.Root(joined.Text)
+            : RunnerRoot.Untold;
 
     /// <summary>Where the value of a property that begins at <paramref name="value"/> ends: at the comma or the bracket after it, past every group it holds.</summary>
     private int ValueEnd(int value)
@@ -1166,47 +1220,83 @@ internal sealed class JsReading
     /// <summary>
     /// The strings the value from <paramref name="value"/> to <paramref name="end"/> of a runner's configuration names the
     /// files it loads by (<see cref="RunnerLoads"/>), each with whether it is from the file's own directory rather than the
-    /// runner's root: a string; each one of a list's items and an object's values, however deep; a path joined from
-    /// <c>__dirname</c> and strings - <c>path.join(__dirname, 'setup.js')</c> - as <c>./</c> and those, from the file's
-    /// directory; none for <c>true</c>, <c>false</c>, <c>null</c>, <c>undefined</c>, a number and <c>require.resolve</c> of
-    /// a string, imported where it is called; <see langword="null"/> where the reader does not read it, or a part of it.
+    /// runner's root, in the order the file writes them: a string; each one of a list's items and an object's values, however
+    /// deep, followed on a stack of its own; a path joined from <c>__dirname</c> and strings - <c>path.join(__dirname,
+    /// 'setup.js')</c> - as <c>./</c> and those, from the file's directory; none for <c>true</c>, <c>false</c>, <c>null</c>,
+    /// <c>undefined</c>, a number and <c>require.resolve</c> of a string, imported where it is called; <see langword="null"/>
+    /// where the reader does not read it, or a part of it.
     /// </summary>
     private List<(string Text, bool Beside)>? LoadedBy(int value, int end)
     {
-        if (value >= end)
-        {
-            return null;
-        }
+        var texts = new List<(string Text, bool Beside)>();
+        var pending = new Stack<(int Value, int End)>([(value, end)]);
 
-        if (_scan.Next(value) >= end)
+        while (pending.TryPop(out var one))
         {
-            return NamedBy(_scan, value) is { } text ? [(text, false)]
-                : _scan.Is(value, "false") || _scan.Is(value, "true") || _scan.Is(value, "null") || _scan.Is(value, "undefined") || _scan[value].Kind == ScanTokenKind.Number ? []
-                : null;
-        }
+            Work.Step();
 
-        // A list's items, an object's values - a transformer's options, a module mapping's files - each read so.
-        if ((_scan.Is(value, "[") || _scan.Is(value, "{")) && _scan.Past(value) >= end)
-        {
-            var items = new List<(string Text, bool Beside)>();
-            var listed = _scan.Is(value, "[");
-
-            foreach (var (start, stop) in ScanCalls.Split(_scan, value + 1, _scan.CloseOf(value), _types))
+            if (one.Value >= one.End)
             {
-                // An object's property is a key, a colon and its value; any other - a spread, a computed key - is not read.
-                var colon = _scan.Next(start);
+                return null;
+            }
 
-                if ((listed ? LoadedBy(start, stop) : _scan.Is(colon, ":") ? LoadedBy(_scan.Next(colon), stop) : null) is not { } item)
+            if (_scan.Next(one.Value) >= one.End)
+            {
+                if (NamedBy(_scan, one.Value) is { } text)
+                {
+                    texts.Add((text, false));
+                }
+                else if (!(_scan.Is(one.Value, "false") || _scan.Is(one.Value, "true") || _scan.Is(one.Value, "null") || _scan.Is(one.Value, "undefined") || _scan[one.Value].Kind == ScanTokenKind.Number))
                 {
                     return null;
                 }
 
-                items.AddRange(item);
+                continue;
             }
 
-            return items;
+            // A list's items, an object's values - a transformer's options, a module mapping's files - each read so, the
+            // first on top.
+            if ((_scan.Is(one.Value, "[") || _scan.Is(one.Value, "{")) && _scan.Past(one.Value) >= one.End)
+            {
+                var listed = _scan.Is(one.Value, "[");
+                var items = ScanCalls.Split(_scan, one.Value + 1, _scan.CloseOf(one.Value), _types);
+
+                for (var at = items.Count - 1; at >= 0; at--)
+                {
+                    var (start, stop) = items[at];
+
+                    // An object's property is a key, a colon and its value; any other - a spread, a computed key - is not read.
+                    var colon = _scan.Next(start);
+
+                    if (!listed && !_scan.Is(colon, ":"))
+                    {
+                        return null;
+                    }
+
+                    pending.Push((listed ? start : _scan.Next(colon), stop));
+                }
+
+                continue;
+            }
+
+            if (JoinedOrResolved(one.Value, one.End) is not { } joined)
+            {
+                return null;
+            }
+
+            texts.AddRange(joined);
         }
 
+        return texts;
+    }
+
+    /// <summary>
+    /// What the call from <paramref name="value"/> to <paramref name="end"/> names (<see cref="LoadedBy"/>):
+    /// <c>require.resolve</c> of a string none, for it is imported where it is called; <c>path.join</c> or <c>path.resolve</c>
+    /// of <c>__dirname</c> and strings the path they make, from the file's directory; <see langword="null"/> for any other.
+    /// </summary>
+    private List<(string Text, bool Beside)>? JoinedOrResolved(int value, int end)
+    {
         // require.resolve('./x'), or path.join(__dirname, 'x'): a name, a dot, the call's name and its parentheses alone.
         var member = _scan.Next(_scan.Next(value));
         var open = _scan.Next(member);
@@ -1227,6 +1317,25 @@ internal sealed class JsReading
         return (_scan.Is(member, "join") || _scan.Is(member, "resolve")) && pieces.Count > 1 && _scan.Is(pieces[0].Start, "__dirname") && _scan.Next(pieces[0].Start) >= pieces[0].End && names.TrueForAll(piece => piece is not null)
             ? [($"./{string.Join('/', names)}", true)]
             : null;
+    }
+
+    /// <summary>
+    /// An object a runner's configuration opens (<see cref="RunnerLoads"/>): the one around it, the root it gives and its line,
+    /// whether it spreads another in, and - once the file is gone through - the root its loads are named from and whether an
+    /// object on the way to that spreads another in.
+    /// </summary>
+    /// <param name="outer">The object around it; <see langword="null"/> for one at the top.</param>
+    private sealed class LoadFrame(LoadFrame? outer)
+    {
+        public LoadFrame? Outer { get; } = outer;
+
+        public (RunnerRoot Root, int Line)? Root { get; set; }
+
+        public bool Spreads { get; set; }
+
+        public (RunnerRoot Root, int Line)? From { get; set; }
+
+        public bool Spread { get; set; }
     }
 
     // ---- Statements: what stands at a module's top and in a namespace ----
