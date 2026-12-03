@@ -1600,22 +1600,24 @@ internal sealed class PythonReading
 
     /// <summary>
     /// Lists each test* name the file binds to a value (<see cref="_boundTests"/>) as a test* function or method is listed: at
-    /// a pytest file's top a test of pytest's; in a class a test where the class is a test class, a test by its type where it
-    /// may be one, and listed for the test classes built on it whatever it is - in groups its caller makes where a function
-    /// makes the class. One whose value says nothing of what it runs is marked: the test may run any code of the file's
-    /// projects (<see cref="ExtractDynamic.ProjectWide"/>).
+    /// a pytest file's top a test of pytest's; in a class a test where the class is a test class and a run of the file - or
+    /// unittest's test*, of a class that may be unittest's - names it, a test by its type where the class may be one, and listed
+    /// for the test classes built on it whatever it is - in groups its caller makes where a function makes the class - one only
+    /// another file's run names run by those alone (<see cref="ExtractTest.BuiltOn"/>). One whose value says nothing of what it
+    /// runs is marked: the test may run any code of the file's projects (<see cref="ExtractDynamic.ProjectWide"/>).
     /// </summary>
     private void BoundTests()
     {
         foreach (var (key, holder, read, line) in _boundTests)
         {
             var name = _extract.Node(key).Name;
-            var test = holder is null || _testTypes.Contains(holder);
+            var own = holder is null || _naming.CollectsFunction(name) || (!_pytestTypes.Contains(holder) && name.StartsWith("test", StringComparison.Ordinal));
+            var test = own && (holder is null || _testTypes.Contains(holder));
             var byType = !test && _maybeTestTypes.Contains(holder!);
             IReadOnlyList<string> frameworks = holder is not null && !_pytestTypes.Contains(holder) ? [CodeTestFrameworks.Pytest, CodeTestFrameworks.Unittest] : [CodeTestFrameworks.Pytest];
             var listed = holder is not null && MadeInFunction(holder)
-                ? TitledGroup.Test(frameworks, TitledGroup.InCaller(null), name, false, []) with { ByType = true }
-                : new ExtractTest(frameworks) { Name = name, ByType = holder is not null };
+                ? TitledGroup.Test(frameworks, TitledGroup.InCaller(null), name, false, []) with { ByType = true, BuiltOn = !own }
+                : new ExtractTest(frameworks) { Name = name, ByType = holder is not null, BuiltOn = !own };
 
             _extract.Change(key, node => node with { Test = test, TestByType = byType, Listed = listed });
 

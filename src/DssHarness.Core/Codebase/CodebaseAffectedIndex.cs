@@ -147,14 +147,15 @@ internal sealed class CodebaseAffectedIndex
     /// <summary>
     /// The marks that say what their code loads or runs may be any file of their projects (<see cref="ExtractDynamic.ProjectWide"/>)
     /// filed under <paramref name="folder"/>, one of their projects' folders - the tree's root, where its file is built with
-    /// none: a change of a file below it, at any depth, may be of each. Found by the folder, at a step, so a batch of changes
-    /// asks it once of each folder its files stand in or below (<see cref="CodebaseAffected"/>), never once a change.
+    /// none: a change of a file below it, at any depth, may be of each. Found by the folder, at a step, and each mark read a
+    /// step, so a batch of changes asks it once of each folder its files stand in or below (<see cref="CodebaseAffected"/>),
+    /// never once a change.
     /// </summary>
     /// <param name="folder">A folder, relative to the tree with forward separators; empty for its root.</param>
     public IEnumerable<WideMark> WideAt(string folder)
     {
         Work.Step();
-        return _wide.Value[folder];
+        return Work.Each(_wide.Value[folder]);
     }
 
     /// <summary>Every mark of <see cref="WideAt"/>, each once, a counted step each, whatever folders it is filed under.</summary>

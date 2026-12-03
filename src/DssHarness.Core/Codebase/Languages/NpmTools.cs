@@ -202,7 +202,7 @@ internal static class NpmTools
     /// the reading cannot tell is marked (<see cref="RunnerLoad"/>), a doubt of every change below the file's projects, never
     /// nothing: such a value that is an alias whose anchor the file does not hold, a merge of one anywhere in the file, which
     /// may bring such a member, and a root its loads are named from that is no string. Read on stacks of its own, each value
-    /// once however many members reach it, and what each such member holds once the file is gone through.
+    /// once however many members reach it, and what each such member holds once the file is gone through, a counted step each.
     /// </summary>
     /// <param name="root">The file's value, as its reader walks it.</param>
     /// <param name="name">The file's name, with no directory.</param>
@@ -227,6 +227,7 @@ internal static class NpmTools
 
         while (pending.TryPop(out var next))
         {
+            Work.Step();
             var (value, loaded) = next;
 
             if (value.Identity is { } identity)
@@ -284,6 +285,8 @@ internal static class NpmTools
 
             while (held.TryPop(out var one))
             {
+                Work.Step();
+
                 if (!seen.Add((one.Value.Identity ?? one.Value, directory)))
                 {
                     continue;

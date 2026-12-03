@@ -1627,7 +1627,8 @@ public sealed class CodebaseAffectedTests
     /// A class's methods are named by every run of the tree, for a class built on it may stand in a file another
     /// configuration's run collects, which runs what it inherits by its own naming: so a change of what such a method calls
     /// reaches each test class built on it, though no run of the base's own file names it - a plain class's, or a test class's
-    /// whose own runs name only test*. A package's <c>__init__.py</c> is collected whatever python_files says, as pytest
+    /// whose own runs name only test* - and so does a name such a class binds to a value; the test class itself runs neither, for
+    /// none of its own runs names them. A package's <c>__init__.py</c> is collected whatever python_files says, as pytest
     /// before 8 took it up: the graph cannot tell which pytest runs.
     /// </summary>
     [Fact]
@@ -1636,13 +1637,17 @@ public sealed class CodebaseAffectedTests
         var tree = AffectedTree.Of(
             ("suite/pytest.ini", "[pytest]\npython_functions = check\n"),
             ("lib/cart.py", "def total():\n    return 1\n"),
-            ("lib/base.py", "from lib.cart import total\n\n\nclass Base:\n    def check_total(self):\n        assert total()\n"),
-            ("lib/test_base.py", "from lib.cart import total\n\n\nclass TestBase:\n    def check_more(self):\n        assert total()\n"),
+            ("lib/base.py", "from lib.cart import total\n\n\nclass Base:\n    def check_total(self):\n        assert total()\n\n    check_bound = total\n"),
+            ("lib/test_base.py", "from lib.cart import total\n\n\nclass TestBase:\n    def check_more(self):\n        assert total()\n\n    check_also = total\n"),
             ("suite/test_shop.py", "from lib.base import Base\nfrom lib.test_base import TestBase\n\n\nclass TestShop(Base):\n    pass\n\n\nclass TestMore(TestBase):\n    pass\n"),
             ("pkg/__init__.py", "from lib.cart import total\n\n\ndef test_init():\n    assert total()\n"));
 
         Assert.Equal(
-            ["python:pkg.test_init", "python:suite.test_shop.TestMore runs python:lib.test_base.TestBase.check_more", "python:suite.test_shop.TestShop runs python:lib.base.Base.check_total"],
+            [
+                "python:pkg.test_init", "python:suite.test_shop.TestMore runs python:lib.test_base.TestBase.check_also",
+                "python:suite.test_shop.TestMore runs python:lib.test_base.TestBase.check_more", "python:suite.test_shop.TestShop runs python:lib.base.Base.check_bound",
+                "python:suite.test_shop.TestShop runs python:lib.base.Base.check_total",
+            ],
             AffectedTree.Named(tree.Affected("lib/cart.py").Tests));
     }
 
