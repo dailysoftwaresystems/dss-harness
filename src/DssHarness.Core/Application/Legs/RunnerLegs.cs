@@ -62,30 +62,6 @@ public sealed record RunnerLegsRequest : LegWorkWithSetUpsRequest
     public IReadOnlyList<string> ManualSteps { get; init; } = [];
 }
 
-/// <summary>Whether a runner is declared, and which: the one question the command and its run checks ask alike.</summary>
-public static class RunnerSelection
-{
-    /// <summary>
-    /// The runner <paramref name="runnerName"/> names, as the configuration declares it.
-    /// </summary>
-    /// <param name="config">The configuration.</param>
-    /// <param name="runnerName">The name as it was given, blank included: a runner nobody declared, refused as one.</param>
-    /// <exception cref="HarnessException">No runner of that name is declared (<see cref="HarnessExit.UsageError"/>).</exception>
-    public static RunnerConfig Resolve(HarnessConfig config, string runnerName)
-    {
-        ArgumentNullException.ThrowIfNull(config);
-        ArgumentNullException.ThrowIfNull(runnerName);
-
-        var declared = DeclaredName.In(config.PredefinedRunners.Keys, runnerName);
-
-        return declared is null
-            ? throw new HarnessException(
-                HarnessExit.UsageError,
-                DeclaredName.NotDeclared(runnerName, "predefinedRunners", config.PredefinedRunners.Keys))
-            : config.PredefinedRunners[declared];
-    }
-}
-
 /// <summary>
 /// Runs a predefined runner across the legs it declares, with the same isolation, locking, stall bounds, witnesses and
 /// reporting build and test get.

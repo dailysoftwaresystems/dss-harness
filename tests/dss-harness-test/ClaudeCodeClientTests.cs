@@ -690,11 +690,14 @@ public sealed class ClaudeCodeClientTests : IDisposable
     {
         using var kit = new Kit();
         var asked = new List<AgentMeasureCall>();
-        var measure = new AgentMeasureSupport((call, _) =>
+        var measure = new AgentLegs
         {
-            asked.Add(call);
-            return Task.FromResult(new AgentMeasureAnswer(Measured: true, Passed: true, "passed", "the tests passed", Reason: null) { RunDirectory = "/runs/r1" });
-        });
+            Measure = (call, _) =>
+            {
+                asked.Add(call);
+                return Task.FromResult(new AgentMeasureAnswer(Measured: true, Passed: true, "passed", "the tests passed", Reason: null) { RunDirectory = "/runs/r1" });
+            },
+        };
 
         kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject
         {
@@ -706,7 +709,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var result = await kit.Client().RunAsync(kit.Run() with
         {
             Ground = kit.Ground() with { Capabilities = [AgentCapability.Read, AgentCapability.Write, AgentCapability.Run] },
-            Measure = measure,
+            Legs = measure,
         }, sink, Token);
 
         Assert.Equal(AgentRunStatus.Completed, result.Status);
@@ -734,7 +737,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var reviewed = await readOnly.Client().RunAsync(readOnly.Run() with
         {
             Ground = readOnly.Ground() with { Capabilities = [AgentCapability.Read, AgentCapability.Web] },
-            Measure = measure,
+            Legs = measure,
         }, readOnlySink, Token);
 
         Assert.Equal(AgentRunStatus.Completed, reviewed.Status);
@@ -2024,7 +2027,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             $"client 'claude-code' was not started: the launch takes {string.Join(", ", Given.Select(tool => tool["mcp__dssharness__".Length..]))} from the engine's tool server, and this client was given no tool runtime to serve them with",
             result.Error);
         Assert.Equal(
-            "client 'claude-code' was not started: the launch takes find_files, git_history, read_result, search_files, view_file from the engine's tool server, and this client was given no tool runtime to serve them with",
+            "client 'claude-code' was not started: the launch takes find_files, git_history, harness_read, read_result, search_files, view_file from the engine's tool server, and this client was given no tool runtime to serve them with",
             reading.Error);
         Assert.Empty(kit.Launches());
     }
@@ -3117,7 +3120,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal(AgentRunStatus.Completed, result.Status);
         Assert.Equal(string.Empty, Value(Assert.Single(kit.Launches()).Arguments, "--tools"));
         Assert.Equal(
-            ["mcp__dssharness__find_files", "mcp__dssharness__git_history", "mcp__dssharness__read_result", "mcp__dssharness__search_files", ViewFile],
+            ["mcp__dssharness__find_files", "mcp__dssharness__git_history", "mcp__dssharness__harness_read", "mcp__dssharness__read_result", "mcp__dssharness__search_files", ViewFile],
             JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!["permissions"]!["ask"]!.AsArray().Select(rule => rule!.GetValue<string>()));
     }
 
@@ -3149,7 +3152,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
         var denied = Assert.Single(sink.Of<PermissionDenied>());
         Assert.Equal(
-            ("Bash", ClaudeToolDecider.ToolsRule, $"'Bash' is no tool this agent was given; it was given: mcp__dssharness__find_files, mcp__dssharness__git_history, mcp__dssharness__read_result, mcp__dssharness__search_files, {ViewFile}"),
+            ("Bash", ClaudeToolDecider.ToolsRule, $"'Bash' is no tool this agent was given; it was given: mcp__dssharness__find_files, mcp__dssharness__git_history, mcp__dssharness__harness_read, mcp__dssharness__read_result, mcp__dssharness__search_files, {ViewFile}"),
             (denied.Tool, denied.Rule, denied.Reason));
 
         Assert.Equal("sk-work", launch.Environment["ANTHROPIC_API_KEY"]);
@@ -3844,7 +3847,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
     [
         .. new[]
         {
-            "create_directory", "create_file", "delete_directory", "delete_file", "find_files", "git_history", "insert_in_file",
+            "create_directory", "create_file", "delete_directory", "delete_file", "find_files", "git_history", "harness_read", "insert_in_file",
             "move_path", "read_result", "replace_in_file", "run_command", "search_files", "view_file", "web_fetch",
         }.Select(tool => "mcp__dssharness__" + tool),
     ];

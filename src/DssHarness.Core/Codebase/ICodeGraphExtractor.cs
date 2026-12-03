@@ -50,8 +50,9 @@ public interface ICodeGraphExtractor
 
     /// <summary>
     /// The kinds of settings it reads a file with (<see cref="FileSettings"/>), each of every configuration above the file that
-    /// gives the kind a run may take (<see cref="CodeGraphSettings"/>): pytest's naming, of what its tests are, for Python. Empty
-    /// where it reads a file by its path and text alone.
+    /// gives the kind a run may take, and of every one of the tree's besides (<see cref="CodeGraphSettings"/>,
+    /// <see cref="FileSettings.Anywhere"/>): pytest's naming, of what its tests are, for Python. Empty where it reads a file by
+    /// its path and text alone.
     /// </summary>
     IReadOnlyList<string> Takes => [];
 
@@ -83,8 +84,9 @@ public sealed record CodeFileInput(string Path, CodeText Text)
 {
     /// <summary>
     /// The settings it is read with: of each kind its implementation takes (<see cref="ICodeGraphExtractor.Takes"/>), those of
-    /// every configuration above it a run may take, where one sets anything (<see cref="CodeGraphSettings.For"/>); none - each
-    /// tool's defaults - where none does. Part of what its extract is of (<see cref="CodeGraphIds.ExtractName"/>).
+    /// every configuration above it a run may take, with every one of the tree's (<see cref="FileSettings.Anywhere"/>), where one
+    /// of the tree sets anything (<see cref="CodeGraphSettings.For"/>); none - each tool's defaults - where none does. Part of
+    /// what its extract is of (<see cref="CodeGraphIds.ExtractName"/>).
     /// </summary>
     public IReadOnlyList<FileSettings> Settings { get; init; } = [];
 

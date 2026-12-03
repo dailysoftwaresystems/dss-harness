@@ -13,8 +13,9 @@ and every member of its input.
   `mcp__dssharness__<name>`, such as `mcp__dssharness__view_file`. It is the same tool, run by the same code.
 - **Capability.** An agent definition says what the agent may do: `read`, `write`, `run`, `web`. A definition that
   names none gets all four. A tool is offered only where its capability is given. The run's reporter gets `read` alone.
-- **The run's tools.** `graph` and `measure` are the run's: offered only where the run gives them - a step whose graph
-  is `tools`, a repository that declares legs - and never by a capability alone.
+- **The run's tools.** `graph` and the leg tools - `measure`, `build_leg` and `run_runner` - are the run's: offered
+  only where the run gives them - a step whose graph is `tools`; a repository that declares legs, and for `run_runner`
+  runners - and never by a capability alone. A reason step and a side-task are given the leg tools alike.
 - **Alone in its turn.** Calls that read run side by side. A tool that writes or runs waits for the calls before it,
   and the calls after it wait for it. Answers come back in the order the calls were made.
 
@@ -89,6 +90,41 @@ and every member of its input.
 - **Refuses:** an operation's member it does not take, or a required one left out, naming what it takes; a commit named
   by a word that begins with `-`, or one that names no commit; a path outside the repository; a pattern that needs
   backtracking, as `search_files` refuses it.
+
+### `harness_read`
+
+- **Names:** `harness_read`; Claude Code: `mcp__dssharness__harness_read`. **Capability:** read.
+- **For:** running one of this tool's own verbs that read local state alone, and reading what it answers.
+- **Input:** `verb` (required), one of the verbs below; every other member is one of the verb's options, named without
+  its dashes in snake_case, or its argument:
+  - `queue`: nothing more;
+  - `read-orchestrator-report`: `orchestrator` (required), `steps` (a list of step instance ids), `by`, `top`;
+  - `read-anchor`: `ids` (required), `pending`, `done`;
+  - `read-anchors`: `pending`, `done`, `band`, `open`, `closed`, `lint`;
+  - `check-anchor-balance`: `base`;
+  - `check-anchor-arms`: `legs`;
+  - `check-anchor-citations`: `current_commit`, `current_tree`;
+  - `validate-workflow`: `workflow`;
+  - `check-root-litter`, `list-worktree`, `list-side-tasks`, `verify-git`: nothing more;
+  - `list-orchestrator`: `orchestrator`, `steps` (a flag), `questions`;
+  - `help`: `topic`.
+- **Answers:** what the verb answers: its JSON document, the one its `--json` gives on every exit, what it writes on its
+  standard output (`help`, `verify-git` and `check-root-litter` answer in text, on both their streams), a page at a
+  time. A verb that exits other than 0 is a failed call, its exit said before its document.
+- **How:** run as a child of this tool, started as the tool starts itself, in the agent's working directory, as a phase
+  is: contained and ended whole, stopped where it prints nothing for as long as the step's stall bound. Its environment
+  loses every secret-shaped name but those `agentPolicy.keepEnvironment` gives back, and carries the agent's mark, under
+  which `validate-workflow` reads the workflow cache alone and fetches nothing.
+- **Touches:** whatever the verb reads; writes the verb's log - its command line, both its streams and how it ended -
+  beside the answer in the step's `tool-results/`.
+- **Refuses:** a verb it does not serve, with why: `write-anchor`, `set-anchor` and `fix-line-endings` write the tree;
+  `export-workflow` writes a file; the `graph` tool answers `query-codebase-graph`; `check-ci-legs` reaches GitHub with
+  the person's own credential; no agent starts a side-task; and every verb that reads a credential slot or writes this
+  tool's own state is a person's to run. An option that is not given, with why: `list-worktree`'s `--hosts` asks each
+  host over ssh, `check-anchor-citations`' `--current-pr` reaches GitHub, `read-orchestrator-report`'s `--markdown` is a
+  person's form. A member the verb does not take, or a required one left out, naming what it takes; a text that begins
+  with `-` or `@`, which the verb would read as an option or as a file of words to read; a command line holding a
+  secret.
 
 ### `create_file`
 
@@ -225,14 +261,55 @@ and every member of its input.
 - **Input:** `leg`, `variant` (the build configuration the leg declares), `filter` (the tests, as the leg's runner takes
   a filter; empty for all), `cell` (what is measured, as the agent's record names it). All required.
 - **Answers:** JSON: `leg`, `variant`, `filter`, `cell`, `result` (`passed`, `failed` or `unmeasured`), and where they
-  apply `verdict`, `detail`, `reason`, `runDirectory`, `records`. The call's id is what a closure record's `measuredBy`
-  cites.
+  apply `verdict`, `detail`, `reason`, `red`, `runDirectory`, `records`. A failed leg's `red` is the entry a leg step
+  hands of it: the phase that did not pass, the digest of what it printed with the lines the digest does not hold, and
+  its log where the agent may read it. The call's id is what a closure record's `measuredBy` cites.
 - **Touches:** the agent's tree, as a build and a test run do; its records in `measures/<call id>/` of the step's
   directory, `measure.json` holding the answer.
-- **How:** run as every leg step's legs are: admitted onto the machine's slots, under the isolation of the executions
-  agents' work runs in, its ledger kept.
+- **How:** run as every leg step's legs are: admitted onto the machine's slots at the run's priority (a side-task's at
+  the least, for it belongs to no run), under the isolation of the executions agents' work runs in, its ledger kept. An
+  agent that only reads and has no tree of its own measures in a local copy of the main tree; a side-task's agent works
+  over the main tree itself, each of its calls holding the main tree's write lock.
 - **Answers unmeasured, with why:** a leg not declared; a variant the leg does not build; a leg refused, skipped or
-  stopped; a filter that matched no test.
+  stopped; a filter that matched no test; a machine with no isolation where `agentPolicy.isolation` is `required`.
+- **Refuses:** a call holding a secret of the run.
+
+### `build_leg`
+
+- **Names:** `build_leg`; Claude Code: `mcp__dssharness__build_leg`. **Capability:** run. **Alone in its turn.** The
+  run's: offered where the repository declares legs.
+- **For:** building legs the configuration declares, through the same build service the engine's own build steps use,
+  testing nothing: a proof that what is written builds.
+- **Input:** `legs` (required: at least one leg or leg set); `keep_going` (each leg's build goes on past its first
+  failing units, so every one is named).
+- **Answers:** JSON: `legs` and `keepGoing` said back, then what a build step answers - `passed`, `exitCode`, each leg's
+  verdict, `red` (each failed leg's entry, as `measure` gives it, with the units that failed to build), `runDirectory`
+  - with `summary` (the run's own line), `isolation` and `records`; or `passed` false and `refused` with why nothing ran.
+- **Touches:** the agent's tree, as a build does; its records in `builds/<call id>/` of the step's directory,
+  `call.json` holding the answer.
+- **How:** as `measure`.
+- **Refuses:** a leg not declared; a machine with no isolation where `agentPolicy.isolation` is `required`; a call
+  holding a secret of the run.
+
+### `run_runner`
+
+- **Names:** `run_runner`; Claude Code: `mcp__dssharness__run_runner`. **Capability:** run. **Alone in its turn.** The
+  run's: offered where the repository declares runners (`predefinedRunners`), each one named in its schema.
+- **For:** running a runner the configuration declares on its legs, through the same runner service the engine's own run
+  steps use: the runner's own phases or action steps, never a command the agent writes.
+- **Input:** `runner` (required); `legs` (the runner's own where it is left out); `inputs` (a list of `name` and
+  `value`, one for each of the runner's action inputs given; the rest take their defaults).
+- **Answers:** JSON: `runner`, `legs` and `inputs` said back, then what a run step answers, as `build_leg` gives it; or
+  `passed` false and `refused` with why nothing ran.
+- **Touches:** the agent's tree, as a run does; a runner that writes the tree (`writesTree`) runs in the tree itself,
+  and the codebase graph is synced after it. Its records in `runner-runs/<call id>/` of the step's directory, `call.json`
+  holding the answer.
+- **How:** as `measure`. A side-task's call holds the main tree's write lock, as every leg tool's does.
+- **Refuses:** a runner not declared; a leg not declared, or one none of the runner's steps runs on; an input its action
+  does not declare, or one given twice; a runner that
+  writes the tree where the agent writes no file, where its step's `writes` narrow what it writes (a runner's writes
+  cannot be held to them), or where the agent has no tree of its own; a machine with no isolation where
+  `agentPolicy.isolation` is `required`; a call holding a secret of the run.
 
 ## Claude Code's own tools
 

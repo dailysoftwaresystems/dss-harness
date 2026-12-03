@@ -49,6 +49,12 @@ public sealed record AgentToolOffer
     /// <summary>Whether the run is given its measure tool.</summary>
     public bool Measure { get; init; }
 
+    /// <summary>Whether the run is given <c>build_leg</c>.</summary>
+    public bool BuildLeg { get; init; }
+
+    /// <summary>The runners <c>run_runner</c> takes, by name; <see langword="null"/> where the run is given no <c>run_runner</c>.</summary>
+    public IReadOnlyList<string>? Runners { get; init; }
+
     /// <summary>What <paramref name="run"/> gives its tools: the one reading of a run's facts every client offers its tools by.</summary>
     /// <param name="run">The run.</param>
     public static AgentToolOffer Of(AgentRun run)
@@ -65,7 +71,9 @@ public sealed record AgentToolOffer
             Graph = run.Graph is { } graph ? graph.Operations ?? CodebaseGraphTool.Operations(write: true, narrow: false) : null,
             GraphBuilt = run.Graph?.Tool is not null,
             NarrowReads = run.Graph?.Narrow == true,
-            Measure = run.Measure is not null,
+            Measure = run.Legs?.Measure is not null,
+            BuildLeg = run.Legs?.Build is not null,
+            Runners = run.Legs is { RunRunner: not null } legs ? legs.Runners : null,
         };
     }
 }
@@ -93,6 +101,9 @@ public static class AgentTools
 
     /// <summary>Reads the history of the git repository the working directory is in.</summary>
     public const string GitHistory = "git_history";
+
+    /// <summary>Runs one of this tool's own verbs that read local state alone, answering with what the verb answers.</summary>
+    public const string HarnessRead = "harness_read";
 
     /// <summary>Writes a new file.</summary>
     public const string CreateFile = "create_file";
@@ -142,6 +153,8 @@ public static class AgentTools
     {
         Graph = CodebaseGraphTool.Operations(write: true, narrow: true, pack: true, changes: true, mapPages: 1),
         Measure = true,
+        BuildLeg = true,
+        Runners = [],
     });
 
     /// <summary>
@@ -182,6 +195,7 @@ public static class AgentTools
                     ("id", "string", "The call's id, as the call was made; or a message's, or the continuation record's, as a record names it.", true),
                     ("page", "integer", "Which page of the result to give, from 1; the first where it is left out.", false))),
             new(GitHistory, AgentCapability.Read, false, GitHistoryTool.Description, GitHistoryTool.Schema),
+            new(HarnessRead, AgentCapability.Read, false, HarnessReadVerbs.Description, HarnessReadVerbs.Schema),
             new(CreateFile, AgentCapability.Write, true,
                 "Writes a new file holding content as it is given, in UTF-8 with no byte order mark, the directories on its way made. A file that is there already is written over only with overwrite: true.",
                 Schema(
@@ -238,15 +252,22 @@ public static class AgentTools
             // The run's measure tool: a build and a test run, never a read beside others, so alone in its turn and holding a
             // side-task's lock.
             new(AgentMeasureSupport.ToolName, AgentCapability.Run, true, AgentMeasureSupport.Told, AgentMeasureSupport.Asked) { OfTheRun = true },
+
+            // The run's other leg tools, alone in their turns and holding a side-task's lock as measure does: a build alone,
+            // and a runner the configuration declares, its runners named where the offer names them.
+            new(AgentLegCalls.BuildToolName, AgentCapability.Run, true, AgentLegCalls.BuildTold, AgentLegCalls.BuildAsked) { OfTheRun = true },
+            new(AgentLegCalls.RunRunnerToolName, AgentCapability.Run, true, AgentLegCalls.RunRunnerTold, AgentLegCalls.RunRunnerAsked(offer.Runners ?? [])) { OfTheRun = true },
         ];
     }
 
-    /// <summary>Whether <paramref name="offer"/> gives <paramref name="tool"/> beyond its capability: a source to search, a graph, a measure tool.</summary>
+    /// <summary>Whether <paramref name="offer"/> gives <paramref name="tool"/> beyond its capability: a source to search, a graph, a leg tool.</summary>
     private static bool Gives(AgentToolOffer offer, AgentToolDefinition tool) => tool.Name switch
     {
         WebSearch => offer.WebSearch is { Sources: [_, ..] },
         AgentGraphSupport.ToolName => offer.Graph is not null,
         AgentMeasureSupport.ToolName => offer.Measure,
+        AgentLegCalls.BuildToolName => offer.BuildLeg,
+        AgentLegCalls.RunRunnerToolName => offer.Runners is [_, ..],
         _ => true,
     };
 

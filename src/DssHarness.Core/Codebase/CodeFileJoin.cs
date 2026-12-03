@@ -77,6 +77,12 @@ internal sealed class CodeFileJoin
     private readonly Dictionary<string, Reader> _readers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CodeFileSet> _sets = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (SortedSet<string> Copied, SortedSet<string> Embedded)> _names = new(StringComparer.Ordinal);
+
+    /// <summary>One reading after the join at a time (<see cref="ReadsOf"/>).</summary>
+    private readonly Lock _reading = new();
+
+    /// <summary>The sets the reading after the join under way found that the join holds none of: its own; none during the join.</summary>
+    private Dictionary<string, CodeFileSet>? _readingSets;
     private readonly List<CodeEdge> _edges = [];
 
     private Endings _fileEndings = new([]);
@@ -126,14 +132,32 @@ internal sealed class CodeFileJoin
     internal CodeFilesJoined Joined { get; private set; } = null!;
 
     /// <summary>
-    /// What <paramref name="file"/>'s code reads, against the tree as it was joined: an edge for each place each string
-    /// and each path names something the tree holds - for a file the tree keeps out of its links, asked of after the join.
+    /// What <paramref name="files"/>' code reads, against the tree as it was joined: an edge for each place each string
+    /// and each path names something the tree holds - for files the tree keeps out of its links, asked of after the join -
+    /// with each set those edges lead to that the join holds none of. The join is the view's, which answers from any number
+    /// of threads at once, so a reading after it never changes it: the sets it finds are its answer's own, never added to
+    /// the join's (<see cref="Joined"/>), and one reading at a time is made, as what it learns of where a folder's code runs
+    /// is kept for the next.
     /// </summary>
-    /// <param name="file">A file of the tree, with the strings and paths its code keeps.</param>
-    internal IReadOnlyList<CodeEdge> ReadsOf(CodeGraphFile file)
+    /// <param name="files">Files of the tree, with the strings and paths their code keeps.</param>
+    internal (IReadOnlyList<CodeEdge> Edges, IReadOnlyDictionary<string, CodeFileSet> Sets) ReadsOf(IEnumerable<CodeGraphFile> files)
     {
-        ArgumentNullException.ThrowIfNull(file);
-        return [.. Reading(file)];
+        ArgumentNullException.ThrowIfNull(files);
+
+        lock (_reading)
+        {
+            var sets = new Dictionary<string, CodeFileSet>(StringComparer.Ordinal);
+            _readingSets = sets;
+
+            try
+            {
+                return ([.. files.SelectMany(Reading)], sets);
+            }
+            finally
+            {
+                _readingSets = null;
+            }
+        }
     }
 
     /// <summary>Keeps the last name of <paramref name="path"/>, where a file or a copy of one is seen, and every directory above it.</summary>
@@ -628,21 +652,25 @@ internal sealed class CodeFileJoin
             => Keep(new CodeFileSet(pattern) { Embedded = true }) is { } set ? new Found([set], confidence) : Found.Nothing;
     }
 
-    /// <summary>The id of <paramref name="set"/>, kept as one of the graph's; <see langword="null"/> where it is none a graph holds.</summary>
+    /// <summary>
+    /// The id of <paramref name="set"/>, kept as one of the graph's - by a reading after the join, as that reading's own
+    /// (<see cref="ReadsOf"/>), the join's left as it was; <see langword="null"/> where it is none a graph holds.
+    /// </summary>
     private string? Keep(CodeFileSet set)
     {
         var id = set.Id;
 
-        if (!_sets.ContainsKey(id))
+        if (_sets.ContainsKey(id) || _readingSets?.ContainsKey(id) == true)
         {
-            if (set.Problem() is not null)
-            {
-                return null;
-            }
-
-            _sets[id] = set;
+            return id;
         }
 
+        if (set.Problem() is not null)
+        {
+            return null;
+        }
+
+        (_readingSets ?? _sets)[id] = set;
         return id;
     }
 

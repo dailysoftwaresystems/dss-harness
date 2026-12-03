@@ -688,18 +688,27 @@ public sealed partial class AgentToolRuntime
     /// <summary>
     /// The answer a call written a line at a time comes to, once its last line is written: the lines whole where they fit
     /// a page; else the first page of the call's file, which holds every one, its header saying how <c>read_result</c>
-    /// gives the next and where the whole is.
+    /// gives the next and where the whole is - each after <paramref name="ended"/>, where it is said.
     /// </summary>
-    private async Task<Answer> EndedAsync(string callId, ResultLines lines, bool ok, CancellationToken cancellationToken)
+    /// <param name="callId">The call's id, which names its file.</param>
+    /// <param name="lines">The call's lines, every one written.</param>
+    /// <param name="ok">Whether the call did what it was asked.</param>
+    /// <param name="cancellationToken">The hard stop.</param>
+    /// <param name="ended">How what the call ran ended, said before its lines; null where the lines are the answer alone.</param>
+    private async Task<Answer> EndedAsync(string callId, ResultLines lines, bool ok, CancellationToken cancellationToken, string? ended = null)
     {
         await lines.EndAsync().ConfigureAwait(false);
 
         if (lines.Text is { } whole)
         {
-            return ok ? Answer.Done(whole) : Answer.Failed(whole);
+            var said = ended is null ? whole : $"{ended}:\n{whole}";
+
+            return ok ? Answer.Done(said) : Answer.Failed(said);
         }
 
-        return Answer.Kept(ok, await _results.FirstPageAsync(callId, cancellationToken).ConfigureAwait(false), lines.File!);
+        var first = await _results.FirstPageAsync(callId, cancellationToken).ConfigureAwait(false);
+
+        return Answer.Kept(ok, ended is null ? first : $"{ended}:\n{first}", lines.File!);
     }
 
     /// <summary>

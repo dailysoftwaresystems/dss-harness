@@ -25,7 +25,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// names, else the main checkout); where each leg works, each copy made and each leg ended are told to the engine as the
 /// leg service says them, so the step lets its tree go once no leg reads it; each leg's verdict is read on its own, and
 /// <c>red</c> holds the red legs alone. Its legs are run as every step of the engine runs legs (<see cref="FlowStepLegs"/>,
-/// a reason step's measure calls' owner too): under a process scope recorded in the step's directory, and the ledger kept
+/// an agent's leg tool calls' owner too): under a process scope recorded in the step's directory, and the ledger kept
 /// there as the legs' run goes, with - for a step in an agent's worktree - the log of each red leg's phase that did not
 /// pass, whole, as it is on this machine, a host's brought back by its run: that worktree, and the run directory in it,
 /// go when the agent does. Where its legs run in the tree the step works in and the run keeps a graph of that tree, each
@@ -484,50 +484,8 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
 
         foreach (var line in lines.Where(line => FlowLegVerdicts.ClassOf(line.Verdict) == FlowLegClass.Red))
         {
-            var redArms = arms ? line.Arms.Where(arm => FlowLegVerdicts.ClassOf(arm.Verdict) == FlowLegClass.Red).ToList() : [];
-
-            foreach (var arm in redArms)
+            foreach (var entry in LegRedEntry.Of(line, arms, logOf))
             {
-                red.Add(Red(line.Leg, arm.Verdict, phase: null, arm.Detail, [], arm.Arm, failedUnits: null, digest: null, log: null));
-            }
-
-            // The leg's own entry, where its verdict is its own - it failed outside every arm - and not one of its arms':
-            // a sweep's leg is red by the worst of its own verdicts and its arms', and neither hides the other.
-            if (!redArms.Any(arm => arm.Verdict == line.Verdict))
-            {
-                var entry = Red(line.Leg, line.Verdict, line.TailPhase, line.Detail, line.LogTail, arm: null, line.FailedUnits, line.Digest, logOf?.Invoke(line, line.TailPhase));
-
-                // The entry's phase, tail and log are one shard's, so each that did not pass is named beside them with its
-                // own: a shard whose runner crashed says so nowhere else. No other leg's entry has the key.
-                if (line.Shards is { } shards)
-                {
-                    entry["shards"] = new JsonArray(
-                    [
-                        .. shards.Ran.Where(shard => shard.Detail is not null).Select(shard => (JsonNode)new JsonObject
-                        {
-                            ["shard"] = LegShard.NameOf(shard.Index, shard.Count),
-                            ["verdict"] = shard.Verdict,
-                            ["detail"] = shard.Detail,
-                            ["unreported"] = new JsonArray([.. (shard.Unreported ?? []).Select(unit => (JsonNode?)unit)]),
-                            ["undealt"] = new JsonArray([.. (shard.Undealt ?? []).Select(test => (JsonNode?)test.Describe())]),
-                            ["log"] = logOf?.Invoke(line, shard.Phase),
-                        }),
-                    ]);
-
-                    // Shards that each passed, and were not shown to run what their whole command does.
-                    if (shards.Whole is { Holds: false } whole)
-                    {
-                        entry[LegWhole.Name] = new JsonObject
-                        {
-                            ["verdict"] = whole.Verdict,
-                            ["detail"] = whole.Detail,
-                            ["missed"] = new JsonArray([.. (whole.Missed ?? []).Select(test => (JsonNode?)test)]),
-                            ["added"] = new JsonArray([.. (whole.Added ?? []).Select(test => (JsonNode?)test)]),
-                            ["log"] = logOf?.Invoke(line, whole.Phase),
-                        };
-                    }
-                }
-
                 red.Add(entry);
             }
         }
@@ -540,40 +498,6 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
             ["red"] = red,
             ["runDirectory"] = result.RunDirectory,
         };
-
-        JsonObject Red(string leg, LegVerdict verdict, string? phase, string detail, IReadOnlyList<string> tail, string? arm, FailedUnits? failedUnits, ResultDigest? digest, string? log)
-        {
-            // What the phase printed, every line once and none out of reach: the digest, and the raw lines it does not say -
-            // its last lines beside it too where no log of the phase is here to read.
-            var handed = ResultDigest.Handed(digest, tail, PhaseParsers.AsRead, logHere: log is not null);
-            var entry = new JsonObject
-            {
-                ["leg"] = leg,
-                ["verdict"] = Verdicts.Display(verdict),
-                ["phase"] = phase,
-                ["detail"] = detail,
-                ["tail"] = new JsonArray([.. handed.Lines.Select(line => (JsonNode?)line)]),
-                ["digest"] = handed.Digest,
-
-                // The log the phase wrote, whose lines the digest's ranges number - a host's brought back: one read away
-                // from the entry.
-                ["log"] = log,
-            };
-
-            // A sweep's entry names its arm, or none where the leg failed outside every arm; no other step's has the key.
-            if (arms)
-            {
-                entry["arm"] = arm;
-            }
-            else
-            {
-                // The units the leg's build failed, as the ledger's --json says them, where its own tool failed it: the tail
-                // holds a build's last lines alone, and a build that went on past its first failure ends far from them.
-                entry["failedUnits"] = failedUnits is null ? null : JsonSerializer.SerializeToNode(failedUnits.Document(path => path), ReportJson.Options);
-            }
-
-            return entry;
-        }
     }
 
     /// <summary>

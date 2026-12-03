@@ -130,7 +130,7 @@ public sealed partial class HelpTests
         }
 
         Assert.Contains("listed (version 2; every file no other claims)", topic, StringComparison.Ordinal);
-        Assert.Contains("markdown (version 3; .md)", topic, StringComparison.Ordinal);
+        Assert.Contains("markdown (version 4; .md)", topic, StringComparison.Ordinal);
         Assert.Contains("    fenced-headings: does not see a heading inside a fenced block, which is code.", topic, StringComparison.Ordinal);
         Assert.Contains(HelpTopics.Described, described => described.Name == HelpTopics.CodebaseGraphLanguages);
         Assert.Contains(Prose.Words("Each implementation this build holds - its language, its version and what it claims, what it reads, and each limit it does not see under its short name - is said by 'help codebase-graph-languages'."), Prose.Words(HelpText.Of("codebase-graph").StandardOutput), StringComparison.Ordinal);

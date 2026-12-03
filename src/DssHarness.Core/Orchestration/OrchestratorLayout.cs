@@ -874,14 +874,14 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <summary>
     /// The places of an attempt's directory (<see cref="AttemptDirectories"/>) whose writers keep bytes as they came: each
     /// red leg's phase log and each red CI job's log, copied - masked, where at all, by the runner's values alone, never by
-    /// the session's - and each red leg's log a measure call kept; what the attempt's agent was handed to read, its skills
+    /// the session's - and each red leg's log a leg tool's call kept; what the attempt's agent was handed to read, its skills
     /// and the copies its continuation record names, red legs' logs among them; a side agent's work directory and its
     /// conversations with an API client; and the continuation record itself, which quotes red legs' lines as they came.
     /// </summary>
     public static IReadOnlyList<RunPlace> AttemptPlacesKeptAsTheyCame { get; } =
     [
         new(StepLogsDirectoryName, "each red leg's phase log and each red CI job's log, copied"),
-        new($"{Agents.AgentMeasureSupport.RecordsDirectoryName}/*/{StepLogsDirectoryName}", "each red leg's phase log a measure call kept"),
+        .. Agents.AgentLegCalls.Directories.Select(tool => new RunPlace($"{tool.Directory}/*/{StepLogsDirectoryName}", $"each red leg's phase log a {tool.Tool} call kept")),
         new(HandedDirectoryName, "what the attempt's agent was handed to read: its skills, and the copies its continuation record names"),
         new(WorkDirectoryName, "a side agent's work directory"),
         new(SessionsDirectoryName, "a side agent's conversations with an API client, the provider's messages as they came"),

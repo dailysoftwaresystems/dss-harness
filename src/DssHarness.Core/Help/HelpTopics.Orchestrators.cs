@@ -136,6 +136,7 @@ public static partial class HelpTopics
                 ($"  <step>/{Agents.AgentCallRecords.DenialsFileName}", "a step whose agent's calls the engine decides, on every client: each call the policy refused, with its rule"),
                 ($"  <step>/{Agents.AgentCallRecords.ToolResultsDirectoryName}/{Pages.PageKey.CallPrefix}<digest>.txt", "a step whose agent's calls the engine decides, on every client: an answer longer than a page, whole, named by the digest of the call's id, which read_result gives a page at a time"),
                 ($"  <step>/{Agents.AgentCallRecords.ToolResultsDirectoryName}/{Pages.PageKey.CallPrefix}<digest>.txt{Pages.TextBlocks.Extension}", "beside an answer whose lines head blocks - a search's hits beneath their declaration's line: where the file holds each block, and the digest of its bytes, so a page that begins inside one gives its head again"),
+                ($"  <step>/{Agents.AgentCallRecords.ToolResultsDirectoryName}/{Pages.PageKey.CallPrefix}<digest>{Agents.AgentCallRecords.PhaseLogExtension}", "a step whose agent ran one of this tool's verbs with harness_read: the verb's command line, what it wrote on both its streams and how it ended, beside the call's answer - what it wrote on its standard output, its document"),
                 ($"  {OrchestratorLayout.WebDirectoryName}/{OrchestratorLayout.WebSearchesFileName}", "the run's web search: what each source's lookups found, once for the run, and each query a source answered, which the same query again is answered from; written by every client whose step searches"),
                 ($"  {OrchestratorLayout.GraphDirectoryName}/{OrchestratorLayout.GraphManifestFileName}", "the run's codebase graph: the main checkout's manifest, every file it keeps with its blob, state and extract ('help codebase-graph')"),
                 ($"  {OrchestratorLayout.GraphDirectoryName}/{OrchestratorLayout.GraphSymbolsFileName}", "the graph's link result: every node and edge, with the digest of the manifest it was made from"),
@@ -515,7 +516,7 @@ public static partial class HelpTopics
         AppendWrapped(
             builder,
             "What a killed process left running. On Linux and macOS a contained child of a step leads a session of its own, and "
-            + "what a machine step's legs, and a reason step's measure call's, start a process group of its own, apart from the engine's terminal; nothing ends either "
+            + "what a machine step's legs, and an agent's leg tool call's, start a process group of its own, apart from the engine's terminal; nothing ends either "
             + "when the process that started it is killed, so each session, and the group of each phase - a set-up's up line apart - "
             + $"keepAwake command and ssh that carries a leg to a host, is recorded in its step's {OrchestratorLayout.ChildrenDirectoryName}/ "
             + "while it runs, and the record taken back once nothing is left in it: a group still holding what its child left at its "

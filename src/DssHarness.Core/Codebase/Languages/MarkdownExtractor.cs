@@ -18,7 +18,7 @@ public sealed class MarkdownExtractor : ICodeGraphExtractor
     public string Language => "markdown";
 
     /// <inheritdoc/>
-    public int Version => 3;
+    public int Version => 4;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".md");

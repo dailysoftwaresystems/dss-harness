@@ -12,17 +12,18 @@ public sealed class AgentToolRegistryTests
 {
     /// <summary>
     /// The registry names each tool once, in its fixed order: the runtime's own as their table says them, then the run's
-    /// graph and measure tools - the order help and docs/tools.md say them in.
+    /// graph and leg tools - the order help and docs/tools.md say them in.
     /// </summary>
     [Fact]
     public void TheRegistry_NamesEachToolOnce_TheRuntimesOwnThenTheRuns()
     {
         Assert.Equal(
             [
-                (AgentTools.ViewFile, false), (AgentTools.FindFiles, false), (AgentTools.SearchFiles, false), (AgentTools.ReadResult, false), (AgentTools.GitHistory, false),
+                (AgentTools.ViewFile, false), (AgentTools.FindFiles, false), (AgentTools.SearchFiles, false), (AgentTools.ReadResult, false), (AgentTools.GitHistory, false), (AgentTools.HarnessRead, false),
                 (AgentTools.CreateFile, false), (AgentTools.ReplaceInFile, false), (AgentTools.InsertInFile, false), (AgentTools.CreateDirectory, false),
                 (AgentTools.DeleteFile, false), (AgentTools.DeleteDirectory, false), (AgentTools.MovePath, false), (AgentTools.RunCommand, false),
                 (AgentTools.WebFetch, false), (AgentTools.WebSearch, false), (AgentGraphSupport.ToolName, true), (AgentMeasureSupport.ToolName, true),
+                (AgentLegCalls.BuildToolName, true), (AgentLegCalls.RunRunnerToolName, true),
             ],
             AgentTools.Registry.Select(tool => (tool.Name, tool.OfTheRun)));
     }
@@ -44,7 +45,7 @@ public sealed class AgentToolRegistryTests
             AgentTools.Offered(ground, every).Where(tool => tool.OfTheRun).Select(tool => tool.Name));
         Assert.DoesNotContain(AgentTools.Offered(ground, new AgentToolOffer()), tool => tool.OfTheRun);
         Assert.Equal(
-            [AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile, AgentGraphSupport.ToolName],
+            [AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile, AgentGraphSupport.ToolName],
             AgentTools.Offered(ground with { Capabilities = [AgentCapability.Read] }, every).Select(tool => tool.Name));
     }
 

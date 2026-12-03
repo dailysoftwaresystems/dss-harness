@@ -1,0 +1,1 @@
+{"nodes":[],"scopes":[],"imports":[],"addressRoots":[],"references":[],"dynamic":[{"line":5,"why":"the testpaths entry ../suites, outside the configuration's directory, whose tests run with what it loads","kind":"tests-outside","projectWide":true,"folder":"suites"}],"testsBelow":true,"gives":{"kind":"pytest","rank":2,"values":{}}}

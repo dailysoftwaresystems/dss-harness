@@ -394,6 +394,11 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
         {
             Nodes = [new("javascript:a", CodeNodeKinds.Member, (1, 1))],
         },
+
+        // A runner's configuration whose loads are named from the root its runner reads - test.root before root - and one a
+        // root it cannot tell names: a change of how either is read is a change of the stored extract.
+        new("web/vite.config.js", "export default {\n  root: 'client',\n  test: { root: 'spec', setupFiles: ['./setup.js', { inner: ['./more.js'] }] },\n};\n"),
+        new("api/vitest.config.js", "export default { root: process.env.ROOT, test: { globalSetup: './global.js' } };\n"),
     ];
 
     /// <summary>
@@ -2016,6 +2021,31 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
             """);
 
         Assert.Equal([".ok", ".b"], extract.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.Selector).Select(reference => reference.Name));
+    }
+
+    /// <summary>
+    /// What a runner's configuration has it load is read once however deep the keys of its name nest inside one another's
+    /// values - a transformer's options that hold another set-up - each a part of the outermost's, and however deep its
+    /// lists nest: imported once, in work linear in what is written (<see cref="LinearWork.Holds"/>), never a reading of the
+    /// rest of the value for each key inside it, nor a call for each level.
+    /// </summary>
+    [Fact]
+    public void WhatARunnersConfigurationLoads_IsReadOnce_HoweverDeepItsKeysNest()
+    {
+        static string Nested(int depth)
+        {
+            var value = "{ setupFiles: [['./a.js']] }";
+
+            for (var at = 0; at < depth; at++)
+            {
+                value = $"{{ transform: {{ js: ['x', {value}] }} }}";
+            }
+
+            return $"module.exports = {value};\n";
+        }
+
+        Assert.Equal(Read("jest.config.js", Nested(1)).Imports, Read("jest.config.js", Nested(6)).Imports);
+        LinearWork.Holds(depth => () => Read("jest.config.js", Nested(depth)), 60, "keys of what a runner loads inside one another");
     }
 
     private static FileExtract Read(string path, string text) => new JavaScriptExtractor().Extract(new CodeFileInput(path, text));

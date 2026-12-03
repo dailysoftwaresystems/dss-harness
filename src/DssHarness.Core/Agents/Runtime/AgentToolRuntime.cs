@@ -198,8 +198,8 @@ public sealed partial class AgentToolRuntime : IDisposable
         _ownsRecords = records is null;
         _results = KeptResults.Of(host.FileSystem, run.StepDirectory);
         // The step's tools, chosen by the one owner every client's are (AgentTools.Offered): the runtime's own by the
-        // step's capabilities, and the run's graph and measure tools where the run gives them - a graph's edit and
-        // wholeFile stand alone in their turn by their operation (Locks, Alone), the measure tool by its row (Barrier).
+        // step's capabilities, and the run's graph and leg tools where the run gives them - a graph's edit and
+        // wholeFile stand alone in their turn by their operation (Locks, Alone), each leg tool by its row (Barrier).
         var tools = AgentTools.Offered(ground, AgentToolOffer.Of(run)).Where(tool => only?.Contains(tool.Name) != false).ToList();
 
         Tools = tools;
@@ -510,11 +510,10 @@ public sealed partial class AgentToolRuntime : IDisposable
             return Answer.NotRun($"{call.Name}'s input does not read as JSON ({ex.Message.TrimEnd('.')}); {Usage(tool)}");
         }
 
-        // A member a tool no longer takes is refused in its own words, saying what takes its place, before the schema
-        // would refuse it as one it never knew.
-        if (Retired(tool.Name, input) is { } retired)
+        // An input a tool refuses in its own words, saying why, before the schema would refuse it as one it never knew.
+        if (OwnRefusal(tool.Name, input) is { } refused)
         {
-            return Answer.NotRun($"{retired}; {Usage(tool)}");
+            return Answer.NotRun($"{refused}; {Usage(tool)}");
         }
 
         if (JsonSchemaSubset.Problems(_schemas[tool.Name], input) is [_, ..] problems)
@@ -529,6 +528,7 @@ public sealed partial class AgentToolRuntime : IDisposable
             AgentTools.SearchFiles => await SearchAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.ReadResult => await ReadResultAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.GitHistory => await GitHistoryAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentTools.HarnessRead => await HarnessReadAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.CreateFile => await Create(input).ConfigureAwait(false),
             AgentTools.ReplaceInFile => await ReplaceAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.InsertInFile => await InsertAsync(input, cancellationToken).ConfigureAwait(false),
@@ -541,6 +541,8 @@ public sealed partial class AgentToolRuntime : IDisposable
             AgentTools.WebSearch => await WebSearchAsync(input, cancellationToken).ConfigureAwait(false),
             AgentGraphSupport.ToolName => await GraphAsync(input, cancellationToken).ConfigureAwait(false),
             AgentMeasureSupport.ToolName => await MeasureAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentLegCalls.BuildToolName => await BuildLegAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentLegCalls.RunRunnerToolName => await RunRunnerAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             _ => throw new InvalidOperationException($"the runtime offers '{tool.Name}' and runs no such tool"),
         };
     }
@@ -615,9 +617,14 @@ public sealed partial class AgentToolRuntime : IDisposable
     {
         string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : string.Empty;
 
+        if (SecretIn(input) is { } secret)
+        {
+            return secret;
+        }
+
         var records = AgentMeasureSupport.RecordsOf(_run.StepDirectory, callId);
-        var asked = new AgentMeasureCall(callId, Text(input["leg"]), Text(input["variant"]), Text(input["filter"]), Text(input["cell"]), records);
-        var answer = await _run.Measure!.Measure(asked, cancellationToken).ConfigureAwait(false);
+        var asked = new AgentMeasureCall(callId, Text(input["leg"]), Text(input["variant"]), Text(input["filter"]), Text(input["cell"]), records) { Reads = Readable };
+        var answer = await _run.Legs!.Measure!(asked, cancellationToken).ConfigureAwait(false);
         var said = AgentMeasureSupport.Said(asked, answer).ToJsonString(AgentEnvelope.Written);
 
         _host.FileSystem.CreateDirectory(records);
@@ -642,11 +649,17 @@ public sealed partial class AgentToolRuntime : IDisposable
     }
 
     /// <summary>
-    /// Why <paramref name="input"/> is refused for a member <paramref name="tool"/> no longer takes, naming what takes its
-    /// place; null where it names none: <c>search_files</c>' <c>max_results</c>, for every hit is given, a page at a time.
+    /// Why <paramref name="input"/> is refused in <paramref name="tool"/>'s own words, before its schema reads it; null where
+    /// it is not: <c>search_files</c>' <c>max_results</c>, a member it no longer takes, for every hit is given, a page at a
+    /// time; <c>harness_read</c>'s verb of the tool's that is not served, or an option of the verb's that is not given, each
+    /// with why (<see cref="HarnessReadVerbs.Refusal"/>).
     /// </summary>
-    private static string? Retired(string tool, JsonObject input)
-        => tool == AgentTools.SearchFiles && input.ContainsKey("max_results") ? MaxResultsRetired : null;
+    private static string? OwnRefusal(string tool, JsonObject input) => tool switch
+    {
+        AgentTools.SearchFiles when input.ContainsKey("max_results") => MaxResultsRetired,
+        AgentTools.HarnessRead => HarnessReadVerbs.Refusal(input),
+        _ => null,
+    };
 
     /// <summary>How a tool is called, said in a refused call's answer: each member it takes, the required ones marked.</summary>
     private static string Usage(AgentToolDefinition tool)
@@ -655,8 +668,14 @@ public sealed partial class AgentToolRuntime : IDisposable
         var required = schema["required"]!.AsArray().Select(name => name!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
 
         return $"{tool.Name} takes " + string.Join(", ", schema["properties"]!.AsObject().Select(member =>
-            $"{member.Key}{(required.Contains(member.Key) ? string.Empty : "?")} ({member.Value!["type"]!.GetValue<string>()})"));
+            $"{member.Key}{(required.Contains(member.Key) ? string.Empty : "?")} ({TypeSaid(member.Value!)})"));
     }
+
+    /// <summary>A member's type as a refused call's answer says it: its type, or each its <c>anyOf</c> allows, joined by or.</summary>
+    private static string TypeSaid(JsonNode member)
+        => member["type"] is { } type
+            ? type.GetValue<string>()
+            : string.Join(" or ", member["anyOf"]!.AsArray().Select(each => TypeSaid(each!)));
 
     /// <summary>
     /// Whether a tool's fault is told the model as its answer: a file system's, a process's, a bound's and git's - never a
@@ -867,6 +886,12 @@ public sealed class AgentToolHost(
 
     /// <summary>The harness's own web search; none for a host whose runs search no source.</summary>
     internal Web.Search.HarnessWebSearch? Search { get; } = search;
+
+    /// <summary>
+    /// The program that is this tool, and what it is given before its own command line, which <c>harness_read</c> starts a
+    /// verb with (<see cref="DetachedProcessLauncher.Self"/>): a test's seam alone, for a test process is no such program.
+    /// </summary>
+    internal Func<(string Program, IReadOnlyList<string> Prefix)> Self { get; init; } = DetachedProcessLauncher.Self;
 
     /// <summary>
     /// Takes the main tree's lock for a side-task's write or command (<see cref="MainTreeWriteLock.HoldAsync"/>): a test's

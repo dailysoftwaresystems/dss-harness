@@ -108,6 +108,7 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { Nodes = [Node, member with { Test = true, Listed = new ExtractTest(null!) }] }, "the frameworks a runner lists it by are not all ones of xunit, "),
             (sound with { Nodes = [Node, member with { Test = true, Listed = listed with { Tags = ["", "slow"] } }] }, "a tag a test of it carries is empty"),
             (sound with { Nodes = [Node, member with { Test = true, Listed = listed with { Name = "" } }] }, "a name a runner lists it by is empty"),
+            (sound with { Nodes = [Node, member with { Test = true, Listed = listed with { BuiltOn = true } }] }, "it is run only by a type built on the one that holds it, and not only by a test type"),
             (sound with { Nodes = [Node, member with { Test = true, Listed = listed with { Title = "" } }] }, "a name a runner lists it by is empty"),
             (sound with { Nodes = [Node, member with { Test = true, Listed = listed with { Name = "b\uD83D" } }] }, "a surrogate cut from its pair"),
             (sound with { Nodes = [Node, member with { Test = true, Listed = listed with { Title = "b\uD83D" } }] }, "a surrogate cut from its pair"),
@@ -271,6 +272,8 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { Dynamic = [new ExtractDynamic(1, "a computed __all__", null!)] }, "it marks line 1 dynamic and names no kind of what it saw"),
             (sound with { Dynamic = [new ExtractDynamic(1, "a computed __all__", " ")] }, "it marks line 1 dynamic with a kind that is empty"),
             (sound with { Dynamic = [new ExtractDynamic(1, "a computed __all__", "computed\uD83D")] }, "a surrogate cut from its pair"),
+            (sound with { Dynamic = [new ExtractDynamic(1, "a testpaths entry", "tests-outside") { Folder = "suites" }] }, "it marks line 1 with the tests of a folder, and not as what may load or run any file of its projects"),
+            (sound with { Dynamic = [new ExtractDynamic(1, "a testpaths entry", "tests-outside") { ProjectWide = true, Folder = "suites\uD83D" }] }, "a surrogate cut from its pair"),
         };
 
         Assert.All(wrong, pair => Assert.Contains(pair.Problem, pair.Extract.Problem("toy", 3), StringComparison.Ordinal));
@@ -368,6 +371,7 @@ public sealed class CodebaseGraphRecordsTests
                 new ExtractDynamic(3, "a name looked up", "reflection") { Reflects = true },
                 new ExtractDynamic(3, "a block in another language", "blocks") { Unread = true },
                 new ExtractDynamic(3, "what setupFiles loads, given a value the reader does not read", "runner-load") { ProjectWide = true },
+                new ExtractDynamic(3, "a testpaths entry outside the configuration's directory", "tests-outside") { ProjectWide = true, Folder = "../suites" },
             ],
             Literals = [new ExtractLiteral("data", [new ExtractLiteralPlace(2) { Node = "toy:A.b", Joined = true }, new ExtractLiteralPlace(3)])],
             Paths =
@@ -417,8 +421,8 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal((true, true), (back.KindsApart, back.WrittenWhole));
         Assert.Equal(["src", "."], back.LayoutRoots!);
         Assert.Equal(
-            [("computed-exports", false, false, false), ("reflection", true, false, false), ("blocks", false, true, false), ("runner-load", false, false, true)],
-            back.Dynamic.Select(dynamic => (dynamic.Kind, dynamic.Reflects, dynamic.Unread, dynamic.ProjectWide)));
+            [("computed-exports", false, false, false, null), ("reflection", true, false, false, null), ("blocks", false, true, false, null), ("runner-load", false, false, true, null), ("tests-outside", false, false, true, (string?)"../suites")],
+            back.Dynamic.Select(dynamic => (dynamic.Kind, dynamic.Reflects, dynamic.Unread, dynamic.ProjectWide, dynamic.Folder)));
         Assert.Equal([(2, "toy:A.b", true), (3, null, false)], Assert.Single(back.Literals!).Places.Select(place => (place.Line, place.Node?.Whole(), place.Joined)));
         Assert.Equal(
             [("../data/a.json", 2, "toy:A.b", true, null), (".", 3, null, false, "**/*.json")],
@@ -474,7 +478,7 @@ public sealed class CodebaseGraphRecordsTests
         [
             Node with { RunsNone = true, Unmade = true, WithProject = true },
             Test("b", new ExtractTest([CodeTestFrameworks.Jest, CodeTestFrameworks.Vitest]) { Groups = around, Name = "b", Title = "a B", Cases = true, Tags = tags }),
-            Test("c", new ExtractTest([]) { Groups = CodeTestNames<string?>.After(around, "inner"), ByType = true }) with { WithHolder = true, Entry = true },
+            Test("c", new ExtractTest([]) { Groups = CodeTestNames<string?>.After(around, "inner"), ByType = true, BuiltOn = true }) with { WithHolder = true, Entry = true },
             Test("d", new ExtractTest([CodeTestFrameworks.Jest]) { Name = "d", Tags = tags.Before }) with { Found = true, Top = true, Textual = true },
         ]);
 
@@ -489,7 +493,7 @@ public sealed class CodebaseGraphRecordsTests
         // each list the very one: the empty list the second test's frameworks are is the one every `[]` of its type is, written
         // first as the first node's modifiers.
         Assert.Contains("\"listed\":{\"frameworks\":[\"jest\",\"vitest\"],\"group\":1,\"name\":4,\"title\":\"a B\",\"cases\":true,\"tag\":1}", text, StringComparison.Ordinal);
-        Assert.Contains("\"listed\":{\"frameworks\":0,\"group\":2,\"byType\":true}", text, StringComparison.Ordinal);
+        Assert.Contains("\"listed\":{\"frameworks\":0,\"group\":2,\"byType\":true,\"builtOn\":true}", text, StringComparison.Ordinal);
         Assert.Contains("\"listed\":{\"frameworks\":[5],\"name\":9,\"tag\":0}", text, StringComparison.Ordinal);
         Assert.Equal(text, Json(back));
 
@@ -503,6 +507,7 @@ public sealed class CodebaseGraphRecordsTests
             back.Nodes.Select(node => node.Listed is { } listed
                 ? (string.Join(' ', listed.Frameworks), listed.Name, listed.Title, listed.Cases, listed.ByType, listed.Tags is { } tags ? string.Join(' ', tags) : null)
                 : ((string?)null, (string?)null, (string?)null, false, false, (string?)null)));
+        Assert.Equal([false, false, true, false], back.Nodes.Select(node => node.Listed?.BuiltOn == true));
         Assert.Equal(["outer", null], back.Nodes[1].Listed!.Groups!);
         Assert.Equal(["outer", null, "inner"], back.Nodes[2].Listed!.Groups!);
         Assert.Null(back.Nodes[3].Listed!.Groups);

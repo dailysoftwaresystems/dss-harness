@@ -1,5 +1,6 @@
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Agents.SideTasks;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
@@ -115,7 +116,7 @@ public sealed class SideTaskPolicyTests
             Assert.Equal("the verbs that read a slot or write state", Assert.IsType<AgentPolicyAnswer.Denied>(side.Run($"dssharness {verb} x")).Rule);
         }
 
-        foreach (var open in AgentPolicy.OpenVerbs)
+        foreach (var open in HarnessReadVerbs.Served.Select(verb => verb.Name).Concat(HarnessReadVerbs.LeftOut.Select(left => left.Verb)))
         {
             Assert.Equal(AgentPolicyAnswer.Allow, side.Run((IReadOnlyList<string>)["dssharness", open, "x"]));
         }
@@ -305,29 +306,6 @@ public sealed class SideTaskPolicyTests
         Assert.Equal(
             [.. AgentPolicy.GitStateVerbs.Select(verb => $"git {verb}"), .. AgentPolicy.GitIndexVerbs.Select(verb => $"git {verb}"), .. AgentPolicy.GhStateCommands],
             AgentPolicy.LiveRunHeld);
-    }
-
-    /// <summary>
-    /// Every verb the tool lists is decided by name: refused as one that reads a credential slot or writes the tool's state
-    /// or install, open as one that only reads or writes only the tree's own files, or <c>run-side-task</c>, refused
-    /// apart - and no name in either list is one the tool lacks but its hidden steps, which nobody types.
-    /// </summary>
-    [Fact]
-    public async Task EveryVerbTheToolLists_IsRefusedOrOpen_ByName()
-    {
-        var help = await CliRunner.RunAsync(["--help"], TestContext.Current.CancellationToken);
-        var listed = help.StandardOutput.Split('\n')
-            .SkipWhile(line => !line.StartsWith("Commands:", StringComparison.Ordinal))
-            .Skip(1)
-            .Where(line => line.StartsWith("  ", StringComparison.Ordinal) && line.Trim().Length > 0)
-            .Select(line => line.Trim().Split(' ')[0])
-            .ToList();
-        IReadOnlyList<string> hidden = ["host-agent", "sync-serve", "host-hold", "contain-exec", "isolate-exec"];
-
-        Assert.NotEmpty(listed);
-        Assert.Empty(listed.Except([.. AgentPolicy.SlotOrStateVerbs, .. AgentPolicy.OpenVerbs, SideTaskService.RunCommand]));
-        Assert.Empty(AgentPolicy.SlotOrStateVerbs.Concat(AgentPolicy.OpenVerbs).Except(listed).Except(hidden));
-        Assert.Empty(AgentPolicy.SlotOrStateVerbs.Intersect(AgentPolicy.OpenVerbs));
     }
 
     /// <summary>

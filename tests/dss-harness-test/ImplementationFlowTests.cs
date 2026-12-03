@@ -161,8 +161,7 @@ public sealed class ImplementationFlowTests
             harness.Output,
             TimeProvider.System,
             new TestIsolation(),
-            new NoTests(),
-            harness.ChildSessions,
+            new FlowLegTools(fileSystem, harness.Output, harness.ChildSessions, new TestIsolation(), NoLegs.One, NoLegs.One, NoLegs.One),
             harness.GitClient,
             updates);
 
@@ -293,13 +292,6 @@ public sealed class ImplementationFlowTests
             new TestIsolation(),
             clock,
             timings: Quick);
-    }
-
-    /// <summary>The test service these flows' reason steps are given: none of them measures a neighbour, so it is never asked.</summary>
-    private sealed class NoTests : ITestLegs
-    {
-        public Task<LegRunResult> RunAsync(TestLegsRequest request, RunId run, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException("these flows measure nothing");
     }
 
     /// <summary>The run's own driving: a start over the shipped workflow with its inputs, within the bound.</summary>

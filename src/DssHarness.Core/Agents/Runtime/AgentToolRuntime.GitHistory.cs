@@ -500,7 +500,7 @@ public sealed partial class AgentToolRuntime
     }
 
     /// <summary>
-    /// The answer a history operation's lines come to (<see cref="EndedAsync(string, ResultLines, bool, CancellationToken)"/>), each note of what it left out last: the
+    /// The answer a history operation's lines come to (<see cref="EndedAsync(string, ResultLines, bool, CancellationToken, string?)"/>), each note of what it left out last: the
     /// paths the call named that the agent may not read, and the files whose changes it may not read.
     /// </summary>
     private async Task<Answer> HistoryEndedAsync(string callId, ResultLines lines, int refusedPaths, int refusedFiles, CancellationToken cancellationToken)

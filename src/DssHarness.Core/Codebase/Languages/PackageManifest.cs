@@ -101,7 +101,7 @@ internal static class PackageManifest
             AddressRoots = name is not null && roots is not null ? roots(name, root!) : [],
             // Nothing of it read, what its sections have its tools load first - a runner's set-up files, an autoload's files - may be
             // any file of the project: a doubt of every change below it.
-            Dynamic = stop is null ? [] : [new ExtractDynamic(FileExtract.LineWithin(stop.Line, lines.Count), stop.Why, JsonOutline.NotAnObject) { Unread = true, ProjectWide = true }],
+            Dynamic = stop is null ? files.Doubts : [new ExtractDynamic(FileExtract.LineWithin(stop.Line, lines.Count), stop.Why, JsonOutline.NotAnObject) { Unread = true, ProjectWide = true }, .. files.Doubts],
             Items = files.Items,
         };
     }
