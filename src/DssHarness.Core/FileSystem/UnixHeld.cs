@@ -27,6 +27,15 @@ internal sealed class UnixHeld : IHeldNative
 {
     private const int ReadOnly = 0;
     private const int WriteOnly = 1;
+    private const int ReadWrite = 2;
+
+    /// <summary>flock's LOCK_SH, LOCK_EX and LOCK_NB, the same on Linux and macOS.</summary>
+    private const int LockShared = 1;
+    private const int LockExclusive = 2;
+    private const int LockAtOnce = 4;
+
+    /// <summary>EINTR, the same on Linux and macOS: a call a signal ended before it was done.</summary>
+    private const int Interrupted = 4;
 
     private const int NoSuchEntry = 2;
     private const int NoAccess = 13;
@@ -36,9 +45,11 @@ internal sealed class UnixHeld : IHeldNative
     private const int IsADirectory = 21;
     private const int Invalid = 22;
 
-    /// <summary>S_IFMT and S_IFREG: the bits of a mode that say a file's type, and the one this reads.</summary>
+    /// <summary>S_IFMT and S_IFREG, S_IFDIR and S_IFLNK: the bits of a mode that say a file's type, the one this reads, and two an open says itself.</summary>
     private const int TypeBits = 0xF000;
     private const int RegularType = 0x8000;
+    private const int DirectoryType = 0x4000;
+    private const int LinkType = 0xA000;
 
     private static readonly bool OnMac = OperatingSystem.IsMacOS();
 
@@ -67,6 +78,9 @@ internal sealed class UnixHeld : IHeldNative
 
     private static readonly int NotImplemented = OnMac ? 78 : 38;
 
+    /// <summary>EWOULDBLOCK: a lock asked for at once that another holds.</summary>
+    private static readonly int WouldWait = OnMac ? 35 : 11;
+
     /// <summary>O_PATH, Linux's, the same on every architecture .NET runs on: a descriptor that names a place and opens nothing of it.</summary>
     private const int OnlyPath = 0x200000;
 
@@ -76,8 +90,7 @@ internal sealed class UnixHeld : IHeldNative
     /// <summary>The size of Linux's struct statx, the same on every architecture.</summary>
     private const int StatxSize = 256;
 
-    /// <summary>AT_EMPTY_PATH and AT_SYMLINK_NOFOLLOW: statx asks of the descriptor itself, and follows nothing.</summary>
-    private const int EmptyPath = 0x1000;
+    /// <summary>AT_SYMLINK_NOFOLLOW: with <see cref="UnixFiles.EmptyPath"/>, statx asks of the descriptor itself, and follows nothing.</summary>
     private const int NoFollowLinks = 0x100;
 
     /// <summary>STATX_ATTR_MOUNT_ROOT: the directory is the root of a mount.</summary>
@@ -299,7 +312,7 @@ internal sealed class UnixHeld : IHeldNative
     }
 
     /// <inheritdoc/>
-    public byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path) => UnixFiles.EntryAt(parent, name, path)?.Identity;
+    public byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path) => UnixFiles.EntryIdentityAt(parent, name, path);
 
     /// <inheritdoc/>
     public SafeFileHandle MakeDirectory(SafeFileHandle parent, byte[] name, string path)
@@ -391,6 +404,8 @@ internal sealed class UnixHeld : IHeldNative
     /// <inheritdoc/>
     public SafeFileHandle OpenFile(SafeFileHandle parent, byte[] name, string path)
     {
+        RefuseUnopened(parent, name, path);
+
         var descriptor = AtBytes(parent, name, ReadOnly | NoFollow | NonBlocking | NoControllingTerminal | CloseOnExec);
 
         if (descriptor < 0)
@@ -422,6 +437,80 @@ internal sealed class UnixHeld : IHeldNative
         if (Kept(fromParent, at => Kept(toParent, into => RenameAtToBytes(at, fromName, into, spoken))) != 0)
         {
             throw Failed(Marshal.GetLastPInvokeError(), from);
+        }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>By <c>fsync</c> of its descriptor, which on Linux and macOS a directory opened to read takes as a file does.</remarks>
+    public void Synced(SafeFileHandle handle, string path)
+    {
+        if (Kept(handle, Fsync) != 0)
+        {
+            throw Failed(Marshal.GetLastPInvokeError(), path);
+        }
+    }
+
+    /// <inheritdoc/>
+    public SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path)
+    {
+        RefuseUnopened(parent, System.Text.Encoding.UTF8.GetBytes(name), path);
+
+        var descriptor = At(parent, name, ReadWrite | Create | NoFollow | NonBlocking | NoControllingTerminal | CloseOnExec, 0x180);
+
+        if (descriptor < 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+
+            throw error == Loop ? new LinkOnTheWayException(path, path) : Failed(error, path);
+        }
+
+        var handle = Owned(descriptor);
+
+        try
+        {
+            UnixFiles.RequireRegular(handle, path);
+
+            // macOS on Apple's processors reads openat's mode from where its variadic arguments are not passed: set after.
+            if (OnMac)
+            {
+                File.SetUnixFileMode(handle, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool Lock(SafeFileHandle file, bool shared, bool wait, string path)
+    {
+        var operation = (shared ? LockShared : LockExclusive) | (wait ? 0 : LockAtOnce);
+
+        while (true)
+        {
+            if (Kept(file, descriptor => Flock(descriptor, operation)) == 0)
+            {
+                return true;
+            }
+
+            var error = Marshal.GetLastPInvokeError();
+
+            // A signal that arrived while it waited: waited again, as nothing was taken.
+            if (error == Interrupted)
+            {
+                continue;
+            }
+
+            if (!wait && error == WouldWait)
+            {
+                return false;
+            }
+
+            throw Failed(error, path);
         }
     }
 
@@ -521,15 +610,7 @@ internal sealed class UnixHeld : IHeldNative
     public bool TellsHolds => false;
 
     /// <inheritdoc/>
-    public byte[]? IdentityOf(SafeFileHandle directory, string path)
-    {
-        var (device, inode) = UnixFiles.IdentityOf(directory, path);
-        var identity = new byte[16];
-        BitConverter.TryWriteBytes(identity.AsSpan(0, 8), device);
-        BitConverter.TryWriteBytes(identity.AsSpan(8), inode);
-
-        return identity;
-    }
+    public byte[]? IdentityOf(SafeFileHandle directory, string path) => UnixFiles.HeldIdentity(directory, path);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -626,6 +707,49 @@ internal sealed class UnixHeld : IHeldNative
     }
 
     /// <summary>
+    /// Refuses the entry <paramref name="name"/> of <paramref name="parent"/> where it stands as a pipe, a socket or a device,
+    /// before anything opens it - told on Linux by a descriptor opened with <c>O_PATH</c>, on macOS by <c>fstatat</c>, each
+    /// of which opens nothing of it - as an open of one acts on it even where it waits on nothing: a pipe's writer let
+    /// through, a device's driver asked. Nothing there, a link or a directory is left to the open to say, as is what could
+    /// not be asked; one put there after is refused by the open's own check (<see cref="UnixFiles.RequireRegular"/>), never
+    /// waited on.
+    /// </summary>
+    /// <exception cref="IOException">It is a pipe, a socket or a device.</exception>
+    private static void RefuseUnopened(SafeFileHandle parent, byte[] name, string path)
+    {
+        int? type;
+
+        if (OperatingSystem.IsLinux())
+        {
+            var descriptor = AtBytes(parent, name, OnlyPath | NoFollow | CloseOnExec);
+
+            if (descriptor < 0)
+            {
+                return;
+            }
+
+            using var opened = Owned(descriptor);
+            type = UnixFiles.StatusOf(opened) & TypeBits;
+        }
+        else
+        {
+            try
+            {
+                type = UnixFiles.MacTypeAt(parent, name, path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return;
+            }
+        }
+
+        if (type is { } told && told is not (RegularType or DirectoryType or LinkType))
+        {
+            throw new IOException($"'{path}' is {UnixFiles.TypeOf(told)}, which is no file to read");
+        }
+    }
+
+    /// <summary>
     /// <c>fdopendir</c>, by the name macOS gives the one of 64-bit inodes: <c>fdopendir$INODE64</c> on Intel, plain on
     /// Apple's own processors, whose C library has only that one.
     /// </summary>
@@ -639,6 +763,8 @@ internal sealed class UnixHeld : IHeldNative
     /// <inheritdoc/>
     public SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path)
     {
+        RefuseUnopened(parent, System.Text.Encoding.UTF8.GetBytes(name), path);
+
         var descriptor = At(parent, name, ReadOnly | NoFollow | NonBlocking | NoControllingTerminal | CloseOnExec);
 
         if (descriptor < 0)
@@ -796,7 +922,7 @@ internal sealed class UnixHeld : IHeldNative
         {
             directory.DangerousAddRef(ref added);
 
-            if (Statx(Descriptor(directory), string.Empty, EmptyPath | NoFollowLinks, 0, status) != 0)
+            if (Statx(Descriptor(directory), string.Empty, UnixFiles.EmptyPath | NoFollowLinks, 0, status) != 0)
             {
                 return null;
             }
@@ -1018,6 +1144,15 @@ internal sealed class UnixHeld : IHeldNative
     [DllImport("libc", EntryPoint = "unlinkat", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static extern int UnlinkAtByBytes(int directory, byte[] name, int flags);
+
+    [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int Fsync(int descriptor);
+
+    /// <summary><c>flock(int fd, int operation)</c>: a lock of the open file the descriptor holds, its own however many others the file has.</summary>
+    [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int Flock(int descriptor, int operation);
 
     [DllImport("libc", EntryPoint = "renameat", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]

@@ -52,6 +52,13 @@ public sealed partial class GitClient(
     private const int Refused = 128;
 
     /// <summary>
+    /// What the copy of the index a command split in two over a mirror (<c>commit -a</c>) stages into and commits from is
+    /// called after the index, beside it in the mirror of the git directory: put in the index's place once the commit is
+    /// made, and removed before what the writer did is carried back, so it is never carried.
+    /// </summary>
+    private const string StagedIndex = ".dssharness-all";
+
+    /// <summary>
     /// What the index a copy's staging builds is called, beside the index git reads. Nothing else writes
     /// a file of this name, so one a stopped sync left, and the lock git took on it, are this tool's own.
     /// </summary>
@@ -2138,15 +2145,25 @@ public sealed partial class GitClient(
         arguments = GitOwnSettings.Arguments(arguments);
         GitOwnSettings.Apply(environment, _system, arguments, hooksRun: hooks is not null, directory, pins);
 
-        // A git over the tree of an isolated agent meets it by its verb's class (GitMirrors): a question is asked over the
-        // mirror of it, never over the tree - the mirror synced now, the copy of the index it keeps named for git, the tree's
-        // pinned git directories given wherever the question was asked in the tree, nothing of the tree's opened by git; a
-        // writer runs over the mirror too, with the tree's own index, what the mirror leaves out left out of what stages from
-        // the work tree, and what it did carried back to the tree once it has run, however it ended; and a verb of no class
-        // is refused, said, and run nowhere. The refresh of the copy is handed where it runs.
+        // A git over the tree of an isolated agent meets it by its verb's class (GitMirrors): every one runs over the mirror of
+        // the tree and of its git directories, never over either - but a verb of worktrees that writes their records where the
+        // isolation seals them, which runs where it is asked - the mirror synced now, the mirrors of the git directories
+        // given wherever git is asked in the tree, nothing of the tree's or of its git directories' opened by git: a question
+        // with the copy of the index the mirror keeps, a verb that reads the git directory alone with the mirror's own index,
+        // and a writer - or a verb that may write the git directory - with that index too, what the mirror leaves out left
+        // out of what stages from the work tree, and what it did carried back once it has run, however it ended; and a verb
+        // of no class is refused, said, and run nowhere. The refresh of the copy is handed where it runs.
         IReadOnlyList<string>? before = null;
         Func<string?>? back = null;
         GitAnswered? mapped = null;
+
+        // A hooked git runs over the tree itself, so only where the pins let it (GitMirrors.Hooked).
+        if (hooks is not null && GitMirrors.Hooked(pins, directory, arguments) is { } unhooked)
+        {
+            say(unhooked);
+
+            return new GitCommandResult(Refused, string.Empty, unhooked, TimedOut: false);
+        }
 
         if (over is null && hooks is null)
         {
@@ -2155,6 +2172,8 @@ public sealed partial class GitClient(
                 directory,
                 arguments,
                 nested,
+                indexFile,
+                objects is not null,
                 cancellationToken,
                 given => RefreshAsync(given, cancellationToken),
                 (given, leftOut, marked) => MarkAsync(given, leftOut, marked, cancellationToken),
@@ -2174,11 +2193,6 @@ public sealed partial class GitClient(
                 before = met.Before;
                 back = met.Back;
                 mapped = met.Answered;
-
-                if (GitMirrors.IsQuestion(arguments) && !arguments.Contains("--no-optional-locks", StringComparer.Ordinal))
-                {
-                    arguments = ["--no-optional-locks", .. arguments];
-                }
             }
         }
 
@@ -2245,14 +2259,47 @@ public sealed partial class GitClient(
             };
 
             // A command split in two over the mirror (commit -a) runs its first half first, given as the command is - its
-            // own options before its subcommand - and the second only where the first succeeded.
-            var first = before is null
-                ? null
-                : await _processRunner.RunAsync(request with { Arguments = [.. arguments.Take(GitGlobalOptions.SubcommandAt(arguments)).Where(word => word != "--literal-pathspecs"), .. before], StandardInput = null }, cancellationToken)
-                    .SayingUnreached(asked, say).ConfigureAwait(false);
-            var result = first is { ExitCode: not 0 } or { TimedOut: true }
-                ? first
-                : await _processRunner.RunAsync(request, cancellationToken).SayingUnreached(asked, say).ConfigureAwait(false);
+            // own options before its subcommand - and the second only where the first succeeded: both over a copy of the
+            // index beside it, as git's own commit -a stages into an index of its own, put in the index's place only once the
+            // commit is made, so a commit that fails - no message, no identity - leaves the index as it was.
+            var staged = before is not null && indexFile is not null ? indexFile + StagedIndex : null;
+            ProcessResult result;
+
+            try
+            {
+                if (staged is not null)
+                {
+                    // None where the repository has no index yet: git makes the copy as it would the index.
+                    File.Delete(staged);
+
+                    if (File.Exists(indexFile))
+                    {
+                        File.Copy(indexFile!, staged);
+                    }
+
+                    request = request with { Environment = new Dictionary<string, string?>(environment, StringComparer.Ordinal) { ["GIT_INDEX_FILE"] = staged } };
+                }
+
+                var first = before is null
+                    ? null
+                    : await _processRunner.RunAsync(request with { Arguments = [.. arguments.Take(GitGlobalOptions.SubcommandAt(arguments)).Where(word => word != "--literal-pathspecs"), .. before], StandardInput = null }, cancellationToken)
+                        .SayingUnreached(asked, say).ConfigureAwait(false);
+                result = first is { ExitCode: not 0 } or { TimedOut: true }
+                    ? first
+                    : await _processRunner.RunAsync(request, cancellationToken).SayingUnreached(asked, say).ConfigureAwait(false);
+
+                if (staged is not null && result is { ExitCode: 0, TimedOut: false })
+                {
+                    File.Move(staged, indexFile!, overwrite: true);
+                }
+            }
+            finally
+            {
+                if (staged is not null)
+                {
+                    File.Delete(staged);
+                }
+            }
 
             // An answer over a mirror names the tree, never the mirror (GitAnswered).
             answered = new GitCommandResult(
@@ -2263,8 +2310,8 @@ public sealed partial class GitClient(
         }
         finally
         {
-            // What a writer did over the mirror, carried back to the tree however git ended; what could not be, said and
-            // answered as git's refusal.
+            // The mirror let go however git ended, what a writer did over it carried back to the tree first; what could not
+            // be, said and answered as git's refusal.
             if (back?.Invoke() is { } uncarried)
             {
                 say(uncarried);
@@ -2286,7 +2333,8 @@ public sealed partial class GitClient(
     /// <param name="cancellationToken">Ends the refresh.</param>
     private async Task RefreshAsync(GitOver over, CancellationToken cancellationToken)
     {
-        // --no-split-index: a split copy would write its shared part beside GIT_DIR - the pinned git directory - for a question.
+        // --no-split-index: a split copy would write its shared part beside GIT_DIR - the mirror of the git directory - which
+        // the next sync takes from under the copy.
         var refreshed = await RunCoreAsync(over.Directory, ["update-index", "--no-split-index", "-q", "--refresh"], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, over: over).ConfigureAwait(false);
 
         if (refreshed.ExitCode is not (0 or 1))
@@ -2558,7 +2606,10 @@ public sealed partial class GitClient(
     /// Asks git of a git directory alone, which a submodule's is. The work tree is pointed at the git directory
     /// as well, because a submodule's repository names its checkout in core.worktree, and git stops
     /// when that checkout is gone, even for a question that never reads it. Its configuration can be an
-    /// agent's, so nothing is fetched (<see cref="GitOwnSettings.FetchNothing"/>).
+    /// agent's, so nothing is fetched (<see cref="GitOwnSettings.FetchNothing"/>). Named so, git opens it as it stands:
+    /// where trees are pinned, it is asked so only where it is a submodule's repository the isolation seals
+    /// (<see cref="GitDirectoryPins.Seals"/>), and refused, said, anywhere else in a pinned tree or git directory
+    /// (<see cref="GitMirrors.MeetAsync"/>), never asked over what the work wrote there.
     /// </summary>
     private Task<GitCommandResult> AskRepositoryAsync(string gitDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
         => RunCoreAsync(

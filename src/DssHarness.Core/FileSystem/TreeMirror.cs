@@ -18,27 +18,41 @@ namespace DssHarness.Core.FileSystem;
 /// through no other link - so a link the tree tracks is what the index holds, never a change of its kind, and one unchanged
 /// never a conflict; any other link - by a whole path, one that climbs out of the tree or into its <c>.git</c>, one through
 /// another link - is left out and said. The one link the mirror holds besides is its own <c>.git</c>, made by the harness to
-/// the tree's real git directory where the isolation seals that. Measured on git 2.43 and 2.56: no verb the tool classes as
+/// the mirror of the tree's git directory (<see cref="GitDirectoryPath"/>), for a git that looks for one: every git of the
+/// tool's is given it by name. Measured on git 2.43 and 2.56: no verb the tool classes as
 /// a question or a writer opens through a link the tree tracks - each reads it as a link - but <c>hash-object</c> of a link
 /// it is named, and <c>check-attr</c> reads a <c>.gitattributes</c> through a link to its directory: each, over the mirror,
 /// meets the mirror's own entries alone, hard links of regular files as they stood at the sync, none of which waits; so
 /// nothing in the mirror leads where the work writes, and nothing of the machine the work is not shown is taken into it. A <c>.git</c> file below is kept as a copy of the bytes it was
 /// judged by, never as the work's own inode, where what git follows of it leads git into the mirror's work tree alone; one
 /// that leads by an absolute path, above the tree's root or into the tree's own <c>.git</c> is left out and said. The tree's
-/// own <c>.git</c> is not mirrored but where the work writes it, and no walk enters the tree's git directory, so held, or the
-/// mirror's own place, however it is reached. A repository of its own below the root - a directory holding a <c>.git</c> directory, as an orchestrator's agent's
+/// own <c>.git</c> is never walked as the tree's: its git directories are mirrored beside the work tree, from a root of their
+/// own (<see cref="SyncGit"/>, <see cref="GitPath"/>), the common directory whole and the tree's own git directory in it, and
+/// no walk of the tree enters them, or the mirror's own place, however it is reached. A repository of its own below the root - a directory holding a <c>.git</c> directory, as an orchestrator's agent's
 /// below the main checkout - is held as any directory is, its files for the tree's git to list (<see cref="NestedRepository"/>),
 /// and its <c>.git</c> so git takes it for the repository it is; a question asked in it is asked over a mirror of its own. A
-/// git directory the mirror holds - such a repository's, and the tree's own where the work writes it (<see cref="Hold"/>'s
-/// <c>gitMirrored</c>) - is held as any directory is, its regular files by their inodes, but for what would lead git
-/// elsewhere or run what the work configured: its configuration is made by the tool of the keys that run nothing and name no place, and its
-/// remotes as data, each address one git may reach (<see cref="GitMirrorSettings"/>), what of it a reader would miss said (<see cref="Narrowed"/>);
-/// its <c>objects/info/alternates</c> kept only where it names a pinned repository's objects, and a worktree's own files
-/// (<c>config.worktree</c>, <c>commondir</c>, <c>gitdir</c>) and each remote it records the old way (in <c>remotes</c>,
-/// <c>branches</c>) left out and said; so are its submodules' and its linked worktrees' git directories (<c>modules</c>,
-/// <c>worktrees</c>) and, where the git directory held is the tree's own, every <c>.git</c> file in its work tree, as the
-/// tool mirrors no submodule or linked worktree of such a repository (<see cref="OthersOut"/>); and no walk enters a
-/// mirror's place in it (<see cref="GitMirrors.PlaceName"/>), whose files git never reads.
+/// git directory the mirror holds - the tree's own, and a repository of its own's in the tree - is held as any directory is,
+/// its regular files by their inodes, each told regular once linked, but for what would lead git elsewhere, run what was
+/// configured, or is no file git writes: a link in it is left out and said (<see cref="GitLink"/>), as git writes none and
+/// the tool follows none; its hooks, and a mirror's place in it (<see cref="GitMirrors.PlaceName"/>), passed in silence, as
+/// no hook runs over a mirror and git reads nothing of a place; its <c>objects/info/alternates</c> kept only where each object
+/// directory it names is a pinned repository's or one the work cannot write. Where the work writes the git directory - a
+/// repository of its own, and the tree's own where <see cref="Hold"/>'s <c>gitMirrored</c> says so - its configuration is
+/// made by the tool of the keys that run nothing and name no place, and its
+/// remotes as data, each address one git may reach (<see cref="GitMirrorSettings.Made"/>), what of it a reader would miss said (<see cref="Narrowed"/>);
+/// a worktree's own files (<c>config.worktree</c>, <c>commondir</c>, <c>gitdir</c>) and each remote it records the old way
+/// (in <c>remotes</c>, <c>branches</c>) left out and said; so are its submodules' and its linked worktrees' git directories
+/// (<c>modules</c>, <c>worktrees</c>) and, where the git directory held is the tree's own, every <c>.git</c> file in its work
+/// tree, as the tool mirrors no submodule or linked worktree of such a repository (<see cref="OthersOut"/>). Where the
+/// isolation seals it from the work, the configuration is the person's own, kept whole: the file itself, by its inode, or,
+/// where it includes another - which git over the mirror would read as it stands - or holds a conditional include on the
+/// git directory - which git over the mirror would weigh against the mirror's - made by the tool with each such condition
+/// weighed as git weighs it against the git directory itself, each include naming the tool's copy of its file in the
+/// mirror's own place, made the same way, at every depth git follows, and nothing else changed
+/// (<see cref="GitMirrorSettings.Whole"/>), as is a
+/// worktree's own <c>config.worktree</c>; its submodules' git directories and its own <c>commondir</c> passed in silence,
+/// as no git over the mirror reads them; and the records of its linked worktrees held as data, which git reads to tell
+/// which branch each holds.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -61,7 +75,14 @@ namespace DssHarness.Core.FileSystem;
 /// to read instead of the tree's own: taken again where the tree's index changed, and said fresh for the owner to refresh
 /// once in place (measured: one refresh 177 ms, a status over the refreshed copy 14 ms). Let go, all the mirror's place
 /// holds is removed, the place kept (<see cref="Dispose"/>); what a crash left is removed before one is made anew
-/// (<see cref="Hold"/>). Linux and macOS only, where an open can wait (<see cref="IHeldNative.WaitsOnOpens"/>).
+/// (<see cref="Hold"/>).
+/// </para>
+/// <para>
+/// The work tree is mirrored where an open can wait (<see cref="IHeldNative.WaitsOnOpens"/>), on Linux and macOS. Where none
+/// can, on Windows, the git directories alone are (<see cref="SyncGit"/>), for a git given the tree itself as its work tree,
+/// as nothing there holds it, and the configuration the mirror holds of a repository of its own's - the work's - in place of
+/// the work's; the mirror's work tree holds no <c>.git</c> link there, and is made anew, a directory at a time, for an init
+/// alone (<see cref="Way"/>).
 /// </para>
 /// </remarks>
 internal sealed partial class TreeMirror : IDisposable
@@ -71,6 +92,24 @@ internal sealed partial class TreeMirror : IDisposable
 
     /// <summary>What the copy of the tree's index is called in the mirror's own place: the name git gives the index, as git names it there.</summary>
     private const string Index = "index";
+
+    /// <summary>What the mirror of the tree's common git directory is called in the mirror's own place (<see cref="GitPath"/>).</summary>
+    private const string GitRoot = "git";
+
+    /// <summary>The directory a common git directory keeps the records of its linked worktrees in.</summary>
+    private const string Worktrees = "worktrees";
+
+    /// <summary>
+    /// What the copies of the files a sealed git directory's configuration includes are kept in, in the mirror's own place
+    /// (<see cref="Walking.Included"/>): beside the mirrors, never in the mirror of a git directory, which a sync back carries.
+    /// </summary>
+    private const string IncludedRoot = "included";
+
+    /// <summary>How deep git follows includes from a configuration file: git's own bound (its <c>MAX_INCLUDE_DEPTH</c>), the eleventh refused with the configuration.</summary>
+    private const int MaximumIncludeDepth = 10;
+
+    /// <summary>Why a link in a git directory the mirror holds is left out, as a refusal says it.</summary>
+    private const string GitLink = "a link in a git directory, which git writes none of: the tool follows no link there";
 
     /// <summary>Why a pipe, a socket or a device is left out, as a refusal says it.</summary>
     private const string NotRegular = "a pipe, a socket or a device, which an open would wait on or that would act as it is opened";
@@ -99,11 +138,27 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>What the mirrors of the repositories nested in a tree are kept in, in the place of the tree's mirror (<see cref="Hold"/>).</summary>
     internal const string Below = "below";
 
+    /// <summary>
+    /// Where a file of the tree is linked first, in the mirror's place beside its work tree, and judged, before it is renamed
+    /// into the mirror (<see cref="Walking.Filed"/>).
+    /// </summary>
+    private const string StagingRoot = "staging";
+
     /// <summary>What a mirror's place names its tree by, so a sync back a crash left in it is finished with the right tree.</summary>
     private const string Of = "of";
 
     /// <summary>Why a <c>.git</c> file is left out that would lead git out of the mirror's work tree, as a refusal says it.</summary>
     private const string GitFileOut = "a .git file that leads git out of the mirror's work tree: by an absolute path, above the tree's root, into the tree's own .git, or through a link";
+
+    /// <summary>
+    /// Why a <c>.git</c> file is left out that names a git directory of the mirror's work tree not named <c>.git</c>: the mirror
+    /// holds a git directory by a git directory's rules - its <c>commondir</c>, <c>gitdir</c> and <c>config.worktree</c> left
+    /// out, its configuration made - only under that name, and git would follow the files of any other wherever they lead.
+    /// </summary>
+    private const string GitFileElsewhere = "a .git file that names a git directory not named .git, which the mirror holds by no git directory's rules: git would follow its commondir wherever it leads";
+
+    /// <summary>Why a <c>.git</c> that is a link is left out (<see cref="Walking.HeldAsLink"/>).</summary>
+    private const string GitLinkOut = "a .git that is a link, which git would follow to whatever it leads to, judged by no git directory's rules";
 
     /// <summary>Why a link by a whole path is left out (<see cref="Walking.HeldAsLink"/>).</summary>
     private const string LinkWhole = "a link by a whole path, which git over the mirror would follow out of it";
@@ -133,17 +188,40 @@ internal sealed partial class TreeMirror : IDisposable
     private readonly IHeldNative _native;
     private readonly HiddenPlaces _hidden;
     private readonly string _tree;
+
+    /// <summary>
+    /// The place the tree is held from (<see cref="Anchored"/>): the launch's tree, which no isolated process moves or
+    /// replaces, for a tree met below it - a submodule's, a linked worktree's, a repository of its own's; the tree itself
+    /// where it is the launch's.
+    /// </summary>
+    private readonly string _anchor;
     private readonly string _gitDirectory;
+    private readonly string _commonDirectory;
     private readonly string _place;
 
-    /// <summary>Whether the tree's own git directory is held in the mirror as a directory, its configuration made, in place of a link to it.</summary>
-    private readonly bool _gitMirrored;
+    /// <summary>The tree's own git directory's path from its common one, its names parted by <c>/</c>: empty where they are one, a linked worktree's record else.</summary>
+    private readonly string _gitWithin;
+
+    /// <summary>Whether the work writes the tree's own git directory: its configuration made by the tool, never the person's kept whole - as the last <see cref="SyncGit"/> was told.</summary>
+    private bool _gitMirrored;
 
     /// <summary>What answers the object directories an <c>objects/info/alternates</c> the mirror holds may name - the pinned repositories' - asked at each sync.</summary>
     private readonly Func<IReadOnlyList<string>> _objects;
 
+    /// <summary>Whether the work may write the directory given, whole: what an <c>objects/info/alternates</c> the work cannot write may name besides the pinned repositories' objects.</summary>
+    private readonly Func<string, bool> _workWrites;
+
+    /// <summary>
+    /// The configuration files the isolation seals, the person's own, whole (<see cref="SealedConfigurations"/>): what an
+    /// include of a configuration the tool makes carries whole - asked at each sync, as more are pinned.
+    /// </summary>
+    private readonly Func<IReadOnlyList<string>> _configurations;
+
     /// <summary>What the syncs know of the mirror's work tree, from its root down (<see cref="Known"/>).</summary>
     private Known _known = new();
+
+    /// <summary>What the syncs know of the mirror of the common directory, from its root down (<see cref="SyncGit"/>).</summary>
+    private Known _knownGit = new();
 
     /// <summary>How the tree's index stood, and which inode it was, when the copy was made or last found the same; null while none is.</summary>
     private (byte[] Identity, long Length, DateTime Written, DateTime Changed)? _taken;
@@ -151,22 +229,53 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>The hash of the tree's index's bytes the copy was made from, as they were before any refresh; null while none is.</summary>
     private byte[]? _takenHash;
 
-    private TreeMirror(IHeldNative native, HiddenPlaces hidden, string tree, string gitDirectory, string place, bool gitMirrored, Func<IReadOnlyList<string>> objects)
+    private TreeMirror(IHeldNative native, HiddenPlaces hidden, string tree, string anchor, string gitDirectory, string commonDirectory, string gitWithin, string place, bool gitMirrored, Func<IReadOnlyList<string>> objects, Func<string, bool> workWrites, Func<IReadOnlyList<string>> configurations)
     {
         _native = native;
         _hidden = hidden;
         _tree = tree;
+        _anchor = anchor;
         _gitDirectory = gitDirectory;
+        _commonDirectory = commonDirectory;
+        _gitWithin = gitWithin;
         _place = place;
         _gitMirrored = gitMirrored;
         _objects = objects;
+        _workWrites = workWrites;
+        _configurations = configurations;
     }
+
+    /// <summary>The configuration files the isolation seals, the person's own, whole, as the mirror was told them now.</summary>
+    internal IReadOnlyList<string> SealedConfigurations => _configurations();
 
     /// <summary>The mirror's own place: the work tree of the mirror (<see cref="Path"/>) in a directory named <c>tree</c> in it, the copy of the index beside it.</summary>
     public string Place => _place;
 
     /// <summary>The work tree of the mirror: the tree as the program asked over it is given it, in place of the tree.</summary>
     public string Path => System.IO.Path.Join(_place, Work);
+
+    /// <summary>
+    /// The mirror of the tree's common git directory, in the mirror's own place: what git over the mirror is given as its
+    /// common directory (<c>GIT_COMMON_DIR</c>), synced by <see cref="SyncGit"/>.
+    /// </summary>
+    public string GitPath => System.IO.Path.Join(_place, GitRoot);
+
+    /// <summary>
+    /// The mirror of the tree's own git directory: <see cref="GitPath"/> where the two are one, as a main checkout's and a
+    /// submodule's are, and the linked worktree's record in it else - what git over the mirror is given as its git directory
+    /// (<c>GIT_DIR</c>), and what the mirror's own <c>.git</c> leads to.
+    /// </summary>
+    public string GitDirectoryPath => _gitWithin.Length == 0 ? GitPath : System.IO.Path.Join(GitPath, _gitWithin.Replace('/', System.IO.Path.DirectorySeparatorChar));
+
+    /// <summary>
+    /// Whether the configuration the mirror holds of the tree's git directory is one the tool made, as the last
+    /// <see cref="SyncGit"/> left it - the work's made safe, or the person's made whole - so a command that writes it would
+    /// write the tool's file, which no sync back carries; or left out, so one would write where nothing was.
+    /// </summary>
+    public bool ConfigurationMade => _knownGit.Made.Contains("config") || _knownGit.LeftOut.ContainsKey("config");
+
+    /// <summary>Whether the mirror of the git directory leaves the records of its linked worktrees out, as the last <see cref="SyncGit"/> left it: where the work writes them.</summary>
+    public bool RecordsLeftOut => _knownGit.LeftOut.ContainsKey(Worktrees);
 
     /// <summary>The copy of the tree's index, where the mirror keeps it (<see cref="TakeIndex"/>); nothing is there until one is taken.</summary>
     public string IndexPath => System.IO.Path.Join(_place, Index);
@@ -196,29 +305,46 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>
     /// Makes the mirror of <paramref name="tree"/> in <paramref name="place"/>: a sync back a crash left part way finished
     /// first from what it left (<see cref="Finished"/>) - in the place, and in each mirror of a nested repository kept in its
-    /// <see cref="Below"/>, by the tree each names (<see cref="Of"/>) - then everything in the place removed, the place itself
-    /// kept, as the isolation seals it by what it is; then in it the work tree's root, holding one link named <c>.git</c> to
-    /// <paramref name="gitDirectory"/>, the tree's real git directory, where that is sealed, and nothing where the git
-    /// directory is the work's own (<paramref name="gitMirrored"/>): the sync holds it then as a directory of the tree's.
-    /// Nothing of the tree is in it until <see cref="Sync"/>.
+    /// <see cref="Below"/>, by the tree and the common directory each names (<see cref="Of"/>) - then everything in the place
+    /// removed but its lock (<see cref="MirrorLock"/>), the place itself kept, as the isolation hides it by what it is; then in it the work tree's root, holding one
+    /// link named <c>.git</c> to the mirror of the tree's own git directory (<see cref="GitDirectoryPath"/>) where an open can
+    /// wait (<see cref="IHeldNative.WaitsOnOpens"/>) and none where none can, as no git is given the mirror's work tree there
+    /// but an init, which makes its own, and the root of
+    /// the mirror of its common one (<see cref="GitPath"/>). Nothing of the tree is in it until <see cref="Sync"/>, and nothing
+    /// of its git directories until <see cref="SyncGit"/>.
     /// </summary>
     /// <param name="native">How the directories held are acted on; this system's own, or what a test stands in for it.</param>
     /// <param name="hidden">What is hidden here, which the mirror takes nothing of.</param>
     /// <param name="tree">The tree's root, whole.</param>
-    /// <param name="gitDirectory">Its real git directory, whole: the one the mirror's own <c>.git</c> leads to, and where its index is read for <see cref="TakeIndex"/>.</param>
+    /// <param name="gitDirectory">Its real git directory, whole: its common directory, or a linked worktree's record in that.</param>
     /// <param name="place">
     /// The mirror's own place, whole and below a root: on the tree's own file system, as every file is linked into it, and
-    /// where the work cannot write - a place the isolation seals.
+    /// where the work cannot reach - a place the isolation hides.
     /// </param>
     /// <param name="gitMirrored">
-    /// Whether <paramref name="gitDirectory"/> is the tree's own <c>.git</c> directory, written by the work: held in the mirror
-    /// as a directory, its configuration made, never linked to.
+    /// Whether the work writes the tree's git directory - a repository of its own: its configuration made by the tool of
+    /// the work's, never the person's kept whole, and the records of its submodules and linked worktrees left out.
     /// </param>
     /// <param name="objects">The object directories an <c>objects/info/alternates</c> the mirror holds may name, asked at each sync, as more are pinned; none where null.</param>
-    /// <exception cref="ArgumentException">This system's opens wait on nothing, so no mirror is made; or <paramref name="place"/> is no whole path below a root.</exception>
-    /// <exception cref="IOException">What was there could not be removed, or the place could not be made.</exception>
+    /// <param name="commonDirectory">The common directory <paramref name="gitDirectory"/> shares, whole; that one where null.</param>
+    /// <param name="workWrites">Whether the work may write the directory given, whole; every one where null.</param>
+    /// <param name="anchor">
+    /// The launch's tree, whole, where <paramref name="tree"/> is one met below it: the tree, and each git directory below
+    /// the anchor, held from it name by name by handles, never through a link (<see cref="Anchored"/>), so a directory on
+    /// the way the work replaced by a link - after the pin was judged, while git ran - is refused, never followed, by the
+    /// sync, the copy of the index and the sync back alike; <paramref name="tree"/> itself where null.
+    /// </param>
+    /// <param name="configurations">
+    /// The configuration files the isolation seals, the person's own, whole, asked at each sync: an include of one in a
+    /// configuration the tool makes is carried whole (<see cref="SealedConfigurations"/>); none where null.
+    /// </param>
+    /// <exception cref="ArgumentException"><paramref name="place"/> is no whole path below a root.</exception>
+    /// <exception cref="IOException">
+    /// What was there could not be removed, or the place could not be made; or <paramref name="gitDirectory"/> is neither its
+    /// common directory nor a linked worktree's record in it, which no mirror holds.
+    /// </exception>
     /// <exception cref="UnauthorizedAccessException">This process may not remove what was there, or make the place.</exception>
-    public static TreeMirror Hold(IHeldNative native, HiddenPlaces hidden, string tree, string gitDirectory, string place, bool gitMirrored = false, Func<IReadOnlyList<string>>? objects = null)
+    public static TreeMirror Hold(IHeldNative native, HiddenPlaces hidden, string tree, string gitDirectory, string place, bool gitMirrored = false, Func<IReadOnlyList<string>>? objects = null, string? commonDirectory = null, Func<string, bool>? workWrites = null, string? anchor = null, Func<IReadOnlyList<string>>? configurations = null)
     {
         ArgumentNullException.ThrowIfNull(native);
         ArgumentNullException.ThrowIfNull(hidden);
@@ -226,19 +352,19 @@ internal sealed partial class TreeMirror : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(gitDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(place);
 
-        if (!native.WaitsOnOpens)
-        {
-            throw new ArgumentException("No mirror is made on this system: an open of a file waits on nothing here.", nameof(native));
-        }
-
         if (!System.IO.Path.IsPathFullyQualified(place) || System.IO.Path.GetDirectoryName(place) is not { })
         {
             throw new ArgumentException($"'{place}' is no whole path below a root, and a mirror is made below one.", nameof(place));
         }
 
+        var common = commonDirectory ?? gitDirectory;
+        var within = GitWithin(gitDirectory, common)
+            ?? throw new IOException($"'{gitDirectory}' is neither its common directory '{common}' nor a linked worktree's record in it, and no mirror holds another git directory");
+
         // A sync back a crash stopped part way is finished first, from the mirror it left, before that is removed - and so is
         // one of each nested repository's mirror kept in the place, by the tree that mirror names.
-        List<LeftOutOf> finished = [.. FinishPending(native, tree, place), .. FinishedBelow(native, tree, place)];
+        var from = anchor ?? tree;
+        List<LeftOutOf> finished = [.. FinishPending(native, new BackRoots(tree, System.IO.Path.Join(place, Work), common, System.IO.Path.Join(place, GitRoot)) { Anchor = from }, place), .. FinishedBelow(native, tree, place)];
 
         try
         {
@@ -246,13 +372,13 @@ internal sealed partial class TreeMirror : IDisposable
 
             using var own = HeldDirectory.Hold(native, System.IO.Path.GetDirectoryName(place)!, place, make: true);
             using var root = own.Below(Work, make: true);
-
-            if (!gitMirrored)
+            own.Below(GitRoot, make: true).Dispose();
+            if (native.WaitsOnOpens)
             {
-                root.MakeLink(gitDirectory, GitFile.Name);
+                root.MakeLink(within.Length == 0 ? System.IO.Path.Join(place, GitRoot) : System.IO.Path.Join(place, GitRoot, within.Replace('/', System.IO.Path.DirectorySeparatorChar)), GitFile.Name);
             }
 
-            own.Write(Of, stream => stream.Write(Encoding.UTF8.GetBytes(tree)));
+            own.Write(Of, stream => stream.Write(Encoding.UTF8.GetBytes(tree + "\0" + common)));
         }
         catch (Exception ex) when (finished.Count > 0 && ex is IOException or UnauthorizedAccessException)
         {
@@ -263,13 +389,82 @@ internal sealed partial class TreeMirror : IDisposable
                 ex);
         }
 
-        return new TreeMirror(native, hidden, tree, gitDirectory, place, gitMirrored, objects ?? (() => [])) { Finished = finished };
+        return new TreeMirror(native, hidden, tree, from, gitDirectory, common, within, place, gitMirrored, objects ?? (() => []), workWrites ?? (_ => true), configurations ?? (() => [])) { Finished = finished };
+    }
+
+    /// <summary>
+    /// Whether the entry <paramref name="name"/> of a git directory the mirror holds, at <paramref name="inGit"/> from it - its
+    /// names parted by <c>/</c> - is passed in silence, mirrored not and said not, as no git over the mirror reads it: a
+    /// mirror's place, at the top or in a linked worktree's record; the hooks, as no hook runs over a mirror; and where the
+    /// isolation seals the git directory (<paramref name="own"/> false), its submodules' git directories, as a question in a
+    /// submodule is asked over that one's own mirror, and its own <c>commondir</c>, as git over the mirror is given its
+    /// common directory. The one rule the sync and the way back both hold to.
+    /// </summary>
+    private static bool Passed(string inGit, string name, bool own)
+        => (inGit.Length == 0 && (Names.Equals(name, GitMirrors.PlaceName) || Names.Equals(name, "hooks")
+                || (!own && (Names.Equals(name, "modules") || Names.Equals(name, "commondir")))))
+            || (IsRecord(inGit) && Names.Equals(name, GitMirrors.PlaceName));
+
+    /// <summary>
+    /// Why the entry <paramref name="name"/> at the top of a git directory the work writes, which the mirror holds, is left
+    /// out, whatever it is; null where it is held: a worktree's own file, which leads git elsewhere (<see cref="GitPointer"/>),
+    /// and the git directories of its submodules and its linked worktrees (<see cref="OthersOut"/>).
+    /// </summary>
+    private static string? GitDirectoryOut(string name)
+        => Names.Equals(name, "config.worktree") || Names.Equals(name, "commondir") || Names.Equals(name, "gitdir") ? GitPointer
+            : Names.Equals(name, "modules") || Names.Equals(name, Worktrees) ? OthersOut
+            : null;
+
+    /// <summary>Whether <paramref name="inGit"/>, a path from a git directory the mirror holds, its names parted by <c>/</c>, is a linked worktree's record: <c>worktrees/&lt;name&gt;</c>.</summary>
+    private static bool IsRecord(string inGit)
+        => inGit.Split('/') is [var records, var one] && Names.Equals(records, Worktrees) && one.Length > 0;
+
+    /// <summary>
+    /// The path of <paramref name="gitDirectory"/> from <paramref name="common"/>, its names parted by <c>/</c>: empty where they
+    /// are one, <c>worktrees/&lt;name&gt;</c> where it is a linked worktree's record there; null where it is neither, a git
+    /// directory no mirror holds.
+    /// </summary>
+    private static string? GitWithin(string gitDirectory, string common)
+    {
+        var from = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(common));
+        var to = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(gitDirectory));
+
+        if (string.Equals(from, to, HeldDirectory.NamesCompared))
+        {
+            return string.Empty;
+        }
+
+        return string.Equals(System.IO.Path.GetDirectoryName(to), System.IO.Path.Join(from, Worktrees), HeldDirectory.NamesCompared)
+            && System.IO.Path.GetFileName(to) is { Length: > 0 } name && name is not ("." or "..")
+            ? $"{Worktrees}/{name}"
+            : null;
+    }
+
+    /// <summary>
+    /// <paramref name="directory"/> - a tree, or a git directory - held from <paramref name="anchor"/>, name by name by
+    /// handles, never through a link, where it is the anchor or below it; from itself where it is not, as a git directory the
+    /// isolation seals outside the tree is: the one way the mirror holds what the work may have replaced since its pin was
+    /// judged.
+    /// </summary>
+    /// <exception cref="LinkOnTheWayException">A link stands on the way, or at the directory.</exception>
+    /// <exception cref="IOException">A directory on the way could not be held.</exception>
+    internal static HeldDirectory Anchored(IHeldNative native, string anchor, string directory)
+    {
+        var whole = System.IO.Path.TrimEndingDirectorySeparator(directory);
+        var from = System.IO.Path.TrimEndingDirectorySeparator(anchor);
+
+        return HeldDirectory.Hold(
+            native,
+            string.Equals(from, whole, HeldDirectory.NamesCompared) || PathContainment.IsBelow(from, whole, HeldDirectory.NamesCompared) ? from : whole,
+            whole,
+            make: false);
     }
 
     /// <summary>
     /// Finishes the sync back a crash left part way in each mirror of a nested repository kept in <paramref name="place"/>'s
-    /// <see cref="Below"/> (<see cref="FinishPending"/>), by the tree each names (<see cref="Of"/>), each path said from
-    /// <paramref name="tree"/>; one that names no tree, or none that can be read, is said and its journal left to go with it.
+    /// <see cref="Below"/> (<see cref="FinishPending"/>), by the tree and the common directory each names (<see cref="Of"/>),
+    /// each path said from <paramref name="tree"/>; one that names no tree, or none that can be read, is said and its journal
+    /// left to go with it.
     /// </summary>
     private static List<LeftOutOf> FinishedBelow(IHeldNative native, string tree, string place)
     {
@@ -307,16 +502,10 @@ internal sealed partial class TreeMirror : IDisposable
                         continue;
                     }
 
-                    string named;
-
-                    using (var read = held.OpenRead(Of))
-                    using (var text = new StreamReader(read, Encoding.UTF8))
-                    {
-                        named = text.ReadToEnd();
-                    }
-
+                    var (named, common) = OfRead(held);
                     var from = SpeltPath.Relative(tree, named, HeldDirectory.NamesCompared).Replace(System.IO.Path.DirectorySeparatorChar, '/');
-                    left.AddRange(FinishPending(native, named, nested).Select(one => one with { Path = one.Path.Length == 0 ? from : $"{from}/{one.Path}" }));
+                    var roots = new BackRoots(named, System.IO.Path.Join(nested, Work), common, System.IO.Path.Join(nested, GitRoot)) { Anchor = tree };
+                    left.AddRange(FinishPending(native, roots, nested).Select(one => one with { Path = one.Path.Length == 0 ? from : $"{from}/{one.Path}" }));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -329,8 +518,29 @@ internal sealed partial class TreeMirror : IDisposable
     }
 
     /// <summary>
+    /// The tree and the common directory a mirror's place names (<see cref="Of"/>): the tree, then a NUL and the common
+    /// directory; the common directory null where the place names the tree alone.
+    /// </summary>
+    /// <exception cref="IOException">It could not be read.</exception>
+    private static (string Tree, string? Common) OfRead(HeldDirectory own)
+    {
+        string named;
+
+        using (var read = own.OpenRead(Of))
+        using (var text = new StreamReader(read, Encoding.UTF8))
+        {
+            named = text.ReadToEnd();
+        }
+
+        var at = named.IndexOf('\0', StringComparison.Ordinal);
+
+        return at < 0 ? (named, null) : (named[..at], named[(at + 1)..]);
+    }
+
+    /// <summary>
     /// The mirror's copy of the tree's index, for a question to read where it names it by <c>GIT_INDEX_FILE</c> instead of
-    /// the tree's own: the tree's index read by its handle in the git directory, never by a path the work wrote. Compared
+    /// the tree's own: the tree's index read by its handle in the mirror of its git directory - the very inode, linked and
+    /// told regular by <see cref="SyncGit"/> - never by a path the work wrote. Compared
     /// first by how it stands - which inode, how long, its times - and, where that moved, by its bytes: a copy is made only
     /// where the bytes differ from those the copy was made from, so an index git rewrote with the same bytes is not copied
     /// again. A copy newly made is said fresh (<see cref="IndexCopy.Fresh"/>), for the owner to refresh once in place, as
@@ -342,7 +552,7 @@ internal sealed partial class TreeMirror : IDisposable
     /// <exception cref="UnauthorizedAccessException">This process may not read the tree's index or write the copy.</exception>
     public IndexCopy TakeIndex()
     {
-        using var git = HeldDirectory.Hold(_native, _gitDirectory, _gitDirectory, make: false);
+        using var git = Anchored(_native, _anchor, GitDirectoryPath);
         using var own = HeldDirectory.Hold(_native, _place, _place, make: false);
 
         if (git.StandingOf(Index) is not { } standing || git.IdentityOf(Index) is not { } identity)
@@ -402,18 +612,137 @@ internal sealed partial class TreeMirror : IDisposable
         var now = DateTime.UtcNow;
 
         // The walk takes the tree's root over and lets it go at its end; this lets it go again where the walk never began.
-        using var real = HeldDirectory.Hold(_native, _tree, _tree, make: false);
+        using var real = Anchored(_native, _anchor, _tree);
 
         // The mirror's work tree, the tree as the program will be given it.
         using var mirror = HeldDirectory.Hold(_native, Path, Path, make: false);
 
-        // What no walk enters, by what tells each from every other directory: the tree's git directory and the mirror's own
-        // place in it, whatever name or link leads there - a walk inside them would walk into the mirror it is making, for ever.
-        var walking = new Walking(this, real.FinalPath(), [.. (_gitMirrored ? new[] { _place } : [_gitDirectory, _place]).Select(IdentityAt).OfType<byte[]>()], now, cancellationToken);
+        // What no walk enters, by what tells each from every other directory: the tree's git directories and the mirror's own
+        // place in them, whatever name or link leads there - mirrored from a root of their own (SyncGit), and a walk inside the
+        // place would walk into the mirror it is making, for ever.
+        using var walking = new Walking(this, real.FinalPath(), [.. new[] { _gitDirectory, _commonDirectory, _place }.Select(IdentityAt).OfType<byte[]>()], now, cancellationToken);
 
         _known = walking.Take(real, mirror, string.Empty, walking.TreeNamed, _known, root: true);
         walking.Weighed(mirror);
     }
+
+    /// <summary>
+    /// Makes the mirror's work tree anew for an init where no work tree is mirrored (<see cref="IHeldNative.WaitsOnOpens"/>
+    /// false): emptied, then for each of <paramref name="ways"/> each directory on the way from the tree's root to it that the
+    /// tree holds as a directory of its own and outside every hidden place, entered from the root by handles, never through a
+    /// link, and made empty in it - so the init runs where it is asked as the tree has it, and the sync back weighs what it made
+    /// against the directories alone (<see cref="Listed"/>), carrying what it made and nothing of the tree's.
+    /// </summary>
+    /// <param name="ways">Paths of the tree from its root, their names parted by the system's separator; empty for the root.</param>
+    /// <returns>For each way, how many of its names the tree holds so, and the mirror now does.</returns>
+    /// <exception cref="IOException">The tree or the mirror's work tree could not be held, or a directory made.</exception>
+    internal IReadOnlyList<int> Way(IReadOnlyList<string> ways)
+    {
+        ArgumentNullException.ThrowIfNull(ways);
+
+        using (var top = HeldDirectory.Hold(_native, Path, Path, make: false))
+        {
+            top.Empty();
+        }
+
+        var made = new List<int>();
+
+        foreach (var way in ways)
+        {
+            var count = 0;
+            var real = Anchored(_native, _anchor, _tree);
+            var mirror = HeldDirectory.Hold(_native, Path, Path, make: false);
+
+            try
+            {
+                foreach (var name in way.Split(System.IO.Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (real.KindOf(name) != PathKind.Directory || _hidden.Holding(System.IO.Path.Join(real.FinalPath(), name)) is not null)
+                    {
+                        break;
+                    }
+
+                    var realBelow = real.Below(name, make: false);
+                    real.Dispose();
+                    real = realBelow;
+
+                    var mirrorBelow = mirror.Below(name, make: true);
+                    mirror.Dispose();
+                    mirror = mirrorBelow;
+                    count++;
+                }
+            }
+            finally
+            {
+                real.Dispose();
+                mirror.Dispose();
+            }
+
+            made.Add(count);
+        }
+
+        return made;
+    }
+
+    /// <summary>
+    /// Takes into the mirror of the tree's common git directory (<see cref="GitPath"/>) what changed in it since the last
+    /// sync of it, and removes what it no longer holds, as <see cref="Sync"/> does the tree's - the same walk, from the common
+    /// directory: each regular file hard-linked by its handle and kept only once the inode linked is told regular, so a pipe
+    /// put at a name git opens - its <c>HEAD</c>, a ref, <c>packed-refs</c>, its index, a loose object - is left out and said,
+    /// never in the mirror git is asked over; each directory entered by its handle, one stood since the last sync opened and
+    /// not listed, so a sync costs as the git directory's directories and what changed in them; and what is no file of git's,
+    /// or names what git over the mirror must not run or read, held as a git directory is (<see cref="TreeMirror"/>). The
+    /// mirror's own place, whatever name or link leads there, is never entered. Where <paramref name="own"/> says otherwise of
+    /// the git directory than the syncs before were told - a launch since wrote it - what they knew is forgotten, so this
+    /// sync holds every directory to the rules it says.
+    /// </summary>
+    /// <param name="cancellationToken">Stops the sync between entries; what was taken before stands.</param>
+    /// <param name="own">Whether the work writes the git directory now (<see cref="Hold"/>'s <c>gitMirrored</c>); as before where null.</param>
+    /// <exception cref="IOException">The common directory could not be listed, or an entry could not be taken or removed.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not list the common directory or the mirror.</exception>
+    /// <exception cref="OperationCanceledException">It was stopped.</exception>
+    public void SyncGit(CancellationToken cancellationToken, bool? own = null)
+    {
+        if (own is { } writes && writes != _gitMirrored)
+        {
+            _gitMirrored = writes;
+            Forget();
+        }
+
+        var now = DateTime.UtcNow;
+
+        using var real = Anchored(_native, _anchor, _commonDirectory);
+        using var mirror = HeldDirectory.Hold(_native, GitPath, GitPath, make: false);
+        using var walking = new Walking(this, real.FinalPath(), [.. new[] { _place }.Select(IdentityAt).OfType<byte[]>()], now, cancellationToken);
+
+        _knownGit = walking.Take(real, mirror, string.Empty, walking.TreeNamed, _knownGit, root: false, inGit: string.Empty, own: _gitMirrored);
+        walking.Weighed(mirror);
+        Included = walking.IncludedNamed;
+
+        // The copies of included files an earlier sync made that this one did not: no configuration the mirror holds names one.
+        using var place = HeldDirectory.Hold(_native, _place, _place, make: false);
+
+        if (place.KindOf(IncludedRoot) == PathKind.Directory)
+        {
+            using var copies = place.Below(IncludedRoot, make: false);
+
+            foreach (var entry in copies.Entries())
+            {
+                if (!int.TryParse(entry.Name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var made)
+                    || made >= walking.CopiesMade || !string.Equals(entry.Name, made.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal))
+                {
+                    Gone(copies, entry.Name);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Each copy the last <see cref="SyncGit"/> made of a file a sealed git directory's configuration includes, by both its
+    /// spellings - as made, and as the system names it - with the file it is a copy of, as found: what an answer naming the
+    /// copy names instead.
+    /// </summary>
+    public IReadOnlyList<KeyValuePair<string, string>> Included { get; private set; } = [];
 
     /// <summary>What tells the directory <paramref name="directory"/> from every other, read by its handle; null where this system cannot say.</summary>
     private byte[]? IdentityAt(string directory)
@@ -430,12 +759,14 @@ internal sealed partial class TreeMirror : IDisposable
     public void Dispose() => Cleared(_native, _place);
 
     /// <summary>
-    /// Each record <paramref name="records"/> gives of each directory the syncs know, by its path from the tree: walked on a
-    /// stack of its own, never a recursion, however deep the tree.
+    /// Each record <paramref name="records"/> gives of each directory the syncs know, by its path from the tree - one of the
+    /// mirror of the common directory after the tree's <c>.git</c> where the common directory is that, else after the common
+    /// directory whole: walked on a stack of its own, never a recursion, however deep the tree.
     /// </summary>
     private IEnumerable<LeftOutOf> Said(Func<Known, IEnumerable<KeyValuePair<string, string>>> records)
     {
         var pending = new Stack<(string Prefix, Known Known)>();
+        pending.Push((Roots.GitSaid, _knownGit));
         pending.Push((string.Empty, _known));
 
         while (pending.TryPop(out var at))
@@ -519,9 +850,10 @@ internal sealed partial class TreeMirror : IDisposable
     }
 
     /// <summary>
-    /// Removes everything in the mirror's place where one is there - what a crash left, or a mirror let go - and keeps the
-    /// place itself, the directory the isolation seals by what it is: one made anew there would be another, which a seal of
-    /// the one before would not hold. What stands there that is no directory is removed as itself.
+    /// Removes everything in the mirror's place where one is there - what a crash left, or a mirror let go - but the file of
+    /// its lock (<see cref="MirrorLock"/>), which another holder may hold open, and keeps the place itself, the directory the
+    /// isolation hides by what it is: one made anew there would be another, which the isolation's rule for the one before
+    /// would not hold. What stands there that is no directory is removed as itself.
     /// </summary>
     private static void Cleared(IHeldNative native, string place)
     {
@@ -538,7 +870,7 @@ internal sealed partial class TreeMirror : IDisposable
         }
 
         using var own = held.Below(name, make: false);
-        own.Empty();
+        own.Empty([MirrorLock.Name], CancellationToken.None);
     }
 
     /// <summary>
@@ -550,10 +882,28 @@ internal sealed partial class TreeMirror : IDisposable
     /// <param name="excluded">What tells the tree's git directory and the mirror's own place from every other directory: no walk enters them.</param>
     /// <param name="now">When the sync began, for the directories stood.</param>
     /// <param name="cancellationToken">Stops the sync between entries.</param>
-    private sealed class Walking(TreeMirror owner, string treeNamed, IReadOnlyList<byte[]> excluded, DateTime now, CancellationToken cancellationToken)
+    private sealed class Walking(TreeMirror owner, string treeNamed, IReadOnlyList<byte[]> excluded, DateTime now, CancellationToken cancellationToken) : IDisposable
     {
+        /// <summary>The place's staging directory, held the first time a file is linked this walk; let go with the walk.</summary>
+        private HeldDirectory? _staging;
+
+        /// <summary>The place's staging directory (<see cref="StagingRoot"/>), made where it is not there.</summary>
+        private HeldDirectory Staging => _staging ??= HeldDirectory.Hold(owner._native, owner._place, System.IO.Path.Join(owner._place, StagingRoot), make: true);
+
+        /// <summary>Lets the staging directory go.</summary>
+        public void Dispose() => _staging?.Dispose();
+
         /// <summary>Each link and <c>.git</c> file the mirror holds this sync, with what it says (<see cref="Weighed"/>).</summary>
         private readonly List<Saying> _says = [];
+
+        /// <summary>Each copy of a file a configuration includes this sync made, by both its spellings, with the file it is a copy of (<see cref="Copied(byte[], string)"/>).</summary>
+        private readonly List<KeyValuePair<string, string>> _copies = [];
+
+        /// <summary>How many copies of files a configuration includes this sync made: the name of the next.</summary>
+        private int _copied;
+
+        /// <summary>How many copies of files a configuration includes this sync made, named <c>0</c> on.</summary>
+        public int CopiesMade => _copied;
 
         /// <summary>The tree's root as the system names it.</summary>
         public string TreeNamed => treeNamed;
@@ -571,11 +921,13 @@ internal sealed partial class TreeMirror : IDisposable
         /// <param name="named">The directory as the system names it, for the hidden places.</param>
         /// <param name="was">What the last sync knew of the directory; null where it knew nothing.</param>
         /// <param name="root">Whether this is the tree's root, whose own <c>.git</c> is never mirrored.</param>
+        /// <param name="inGit">Where the directory is a git directory the mirror holds, its path from that one: empty for the common directory's own; null where it is none.</param>
+        /// <param name="own">Whether that git directory is the work's to write (<see cref="Level.Own"/>).</param>
         /// <returns>What this sync knows of the directory.</returns>
-        public Known Take(HeldDirectory real, HeldDirectory mirror, string prefix, string named, Known? was, bool root)
+        public Known Take(HeldDirectory real, HeldDirectory mirror, string prefix, string named, Known? was, bool root, string? inGit = null, bool own = false)
         {
             var levels = new Stack<Level>();
-            var top = new Level(mirror, prefix, named, standing: null, was, listed: true, owner._hidden.AnyBelow(named));
+            var top = new Level(mirror, prefix, named, standing: null, was, listed: true, owner._hidden.AnyBelow(named)) { InGit = inGit, Own = own };
             levels.Push(top);
 
             try
@@ -647,21 +999,21 @@ internal sealed partial class TreeMirror : IDisposable
         /// </summary>
         private bool Enters(Level level, HeldDirectory parent, HeldName entry, bool atRoot)
         {
-            if (entry.Kind != PathKind.Directory || !entry.Told || (atRoot && !owner._gitMirrored && Names.Equals(entry.Name, GitFile.Name)))
+            if (entry.Kind != PathKind.Directory || !entry.Told || (atRoot && Names.Equals(entry.Name, GitFile.Name)))
             {
                 return false;
             }
 
-            // In a git directory the mirror holds: a mirror's place, whoever's, which git reads nothing of, is passed in
-            // silence; what the mirror leaves out of one is left out and said (GitDirectoryOut).
-            if (level.InGit is { Length: 0 })
+            // In a git directory the mirror holds: what git over the mirror reads nothing of is passed in silence (Passed); what
+            // the mirror leaves out of one the work writes is left out and said (GitDirectoryOut).
+            if (level.InGit is { } inGit)
             {
-                if (Names.Equals(entry.Name, GitMirrors.PlaceName))
+                if (Passed(inGit, entry.Name, level.Own))
                 {
                     return false;
                 }
 
-                if (GitDirectoryOut(entry.Name) is { } left)
+                if (inGit.Length == 0 && level.Own && GitDirectoryOut(entry.Name) is { } left)
                 {
                     level.Refused[entry.Name] = left;
                     return false;
@@ -739,16 +1091,22 @@ internal sealed partial class TreeMirror : IDisposable
             var named = System.IO.Path.Join(top.Named, name);
             var listed = kind != PathKind.Directory || was?.Stood is not { } stood || standing.Written != stood.Written || standing.Changed != stood.Changed;
 
-            // Inside a git directory the mirror holds: its path from that directory. A .git directory entered is one - the
-            // root's, where the mirror holds the tree's own, or a repository's of its own below.
+            // Inside a git directory the mirror holds: its path from that directory. A .git directory entered in the tree is one
+            // - a repository's of its own, which the work writes.
             var inGit = top.InGit is { } within ? within.Length == 0 ? name : $"{within}/{name}"
                 : Names.Equals(name, GitFile.Name) ? string.Empty
                 : null;
 
-            return new Level(top.Mirror.Below(name, make: true), relative, named, standing, was, listed, owner._hidden.AnyBelow(named))
+            var level = new Level(top.Mirror.Below(name, make: true), relative, named, standing, was, listed, owner._hidden.AnyBelow(named))
             {
                 InGit = inGit,
+                Own = top.InGit is null || top.Own,
             };
+
+            // What tells the tree's directory from every other, as the sync held it: a sync back weighs it before removing it.
+            level.Now.Identity = child.Identity();
+
+            return level;
         }
 
         /// <summary>
@@ -759,7 +1117,7 @@ internal sealed partial class TreeMirror : IDisposable
         /// </summary>
         private void Met(Level level, HeldDirectory real, HeldName entry, bool root)
         {
-            if (root && !owner._gitMirrored && level.Relative.Length == 0 && Names.Equals(entry.Name, GitFile.Name))
+            if (root && level.Relative.Length == 0 && Names.Equals(entry.Name, GitFile.Name))
             {
                 return;
             }
@@ -789,31 +1147,47 @@ internal sealed partial class TreeMirror : IDisposable
                 return;
             }
 
-            // In a git directory the mirror holds, what leads git elsewhere or says what it runs - a link of the name as much
-            // as a file - is never the work's own inode: its configuration and its alternates are made by the tool, what
-            // names another place is left out, and a mirror's place is passed in silence.
-            if (level.InGit is { Length: 0 })
+            // In a git directory the mirror holds, what git over the mirror reads nothing of is passed in silence; a link is left
+            // out, as git writes none; and what leads git elsewhere or says what it runs is never the work's own inode: where the
+            // work writes the git directory, its configuration is made by the tool and what names another place is left out,
+            // and where the isolation seals it, the person's configuration is kept whole.
+            if (level.InGit is { } inGit)
             {
-                if (Names.Equals(entry.Name, GitMirrors.PlaceName))
+                if (Passed(inGit, entry.Name, level.Own))
                 {
                     Gone(level.Mirror, entry.Name);
                     return;
                 }
 
-                if (GitDirectoryOut(entry.Name) is { } left)
+                if (entry.Kind == PathKind.Link)
                 {
-                    LeaveOut(level, entry.Name, left);
+                    LeaveOut(level, entry.Name, GitLink);
                     return;
                 }
 
-                if (Names.Equals(entry.Name, "config"))
+                if (inGit.Length == 0 && level.Own)
                 {
-                    MadeConfiguration(level, entry.Name);
+                    if (GitDirectoryOut(entry.Name) is { } left)
+                    {
+                        LeaveOut(level, entry.Name, left);
+                        return;
+                    }
+
+                    if (Names.Equals(entry.Name, "config"))
+                    {
+                        MadeConfiguration(level, entry.Name);
+                        return;
+                    }
+                }
+
+                if (!level.Own && KeptWhole(inGit, entry.Name))
+                {
+                    WholeConfiguration(level, real, entry.Name);
                     return;
                 }
             }
 
-            if (OfRemotes(level.InGit))
+            if (level.Own && OfRemotes(level.InGit))
             {
                 LeaveOut(level, entry.Name, RemotesOut);
                 return;
@@ -837,15 +1211,204 @@ internal sealed partial class TreeMirror : IDisposable
             }
         }
 
+        /// <summary>The home directory git reads a <c>~</c> as, from <c>HOME</c>; null where none is set.</summary>
+        private static string? Home => Environment.GetEnvironmentVariable("HOME") is { Length: > 0 } home ? home : null;
+
         /// <summary>
-        /// Why the entry <paramref name="name"/> at the top of a git directory the mirror holds is left out, whatever it is;
-        /// null where it is held: a worktree's own file, which leads git elsewhere (<see cref="GitPointer"/>), and the git
-        /// directories of its submodules and its linked worktrees (<see cref="OthersOut"/>).
+        /// Whether the configuration <paramref name="name"/> of a git directory the isolation seals, at <paramref name="inGit"/>
+        /// from it, is the person's, kept whole (<see cref="WholeConfiguration"/>): its <c>config</c> and <c>config.worktree</c>,
+        /// and a linked worktree's own <c>config.worktree</c> in its record.
         /// </summary>
-        private static string? GitDirectoryOut(string name)
-            => Names.Equals(name, "config.worktree") || Names.Equals(name, "commondir") || Names.Equals(name, "gitdir") ? GitPointer
-                : Names.Equals(name, "modules") || Names.Equals(name, "worktrees") ? OthersOut
-                : null;
+        private static bool KeptWhole(string inGit, string name)
+            => (inGit.Length == 0 && Names.Equals(name, "config")) || ((inGit.Length == 0 || IsRecord(inGit)) && Names.Equals(name, "config.worktree"));
+
+        /// <summary>
+        /// The configuration <paramref name="name"/> of a git directory the isolation seals from the work (<paramref name="level"/>'s),
+        /// the person's own, kept whole: the very file, hard-linked as any of git's, where git over the mirror reads it as it
+        /// would where it stands - it includes nothing and weighs nothing of the git directory; and where it includes a file,
+        /// which git over the mirror would read as it stands - from the mirror's directory where it is named from the
+        /// configuration's own - or holds a conditional include on the git directory, which git over the mirror would weigh
+        /// against the mirror's, a file the tool makes of it with each such condition weighed as git weighs it against the
+        /// tree's own git directory, each include naming the tool's copy of its file, made the same way, at every depth git
+        /// follows (<see cref="WholeOf"/>, <see cref="Included"/>), and nothing else changed
+        /// (<see cref="GitMirrorSettings.Whole"/>), what that cannot carry said (<see cref="Known.Narrowed"/>). One the tool cannot
+        /// read as git does is kept as it is: git reads it as it reads it where it stands. Its directory is listed at each sync,
+        /// as a file made of it can change with nothing of the directory's times.
+        /// </summary>
+        private void WholeConfiguration(Level level, HeldDirectory real, string name)
+        {
+            level.Unstandable = true;
+            var path = System.IO.Path.Join(level.Named, name);
+
+            try
+            {
+                if (Bytes(path) is not { } bytes)
+                {
+                    // Gone since it was listed: the mirror holds none.
+                    Gone(level.Mirror, name);
+                    return;
+                }
+
+                // A condition on the git directory weighed as git weighs it where it stands: the tree's own git directory as named
+                // and whole, the home directory git reads - and the directory of each file the condition is in, whole.
+                GitDirectoryNames names;
+
+                using (var own = Anchored(owner._native, owner._anchor, owner._gitDirectory))
+                {
+                    names = new GitDirectoryNames(System.IO.Path.TrimEndingDirectorySeparator(owner._gitDirectory), own.FinalPath(), real.FinalPath(), Home);
+                }
+
+                var notCarried = new List<string>();
+
+                if (WholeOf(bytes, path, names, depth: 0, notCarried) is not { } whole)
+                {
+                    Filed(level, real, name, name);
+                    return;
+                }
+
+                Made(level, name, Encoding.UTF8.GetBytes(whole));
+
+                if (notCarried.Count > 0)
+                {
+                    level.Now.Narrowed[name] = string.Join("; ", notCarried);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                LeaveOut(level, name, $"a git directory's configuration the tool could not read: {Why(ex)}");
+            }
+        }
+
+        /// <summary>
+        /// The configuration file at <paramref name="path"/> of a git directory the isolation seals, or one it includes, read
+        /// as <paramref name="bytes"/>, made whole (<see cref="GitMirrorSettings.Whole"/>): its conditions on the git
+        /// directory weighed from its own directory, whole (<paramref name="names"/>'s, made so), and each file it includes
+        /// named by the tool's copy of it (<see cref="Included"/>), at <paramref name="depth"/> and one deeper; what it does
+        /// not carry added to <paramref name="notCarried"/>, said from the file where it is not the configuration itself.
+        /// Null where nothing of it is made - git reads it as it stands - or where the tool cannot read it as git does.
+        /// </summary>
+        /// <exception cref="IOException">A file it includes is in a hidden place, or is no regular file, or could not be read.</exception>
+        /// <exception cref="UnauthorizedAccessException">This process may not read a file it includes, or one is a directory.</exception>
+        private string? WholeOf(byte[] bytes, string path, GitDirectoryNames names, int depth, List<string> notCarried)
+        {
+            GitMadeConfiguration? whole;
+
+            try
+            {
+                whole = GitMirrorSettings.Whole(GitConfigText.Read(StrictUtf8.GetString(bytes)), System.IO.Path.GetDirectoryName(path)!, names, file => Included(file, depth + 1, names, notCarried));
+            }
+            catch (Exception ex) when (ex is FormatException or DecoderFallbackException)
+            {
+                return null;
+            }
+
+            if (whole is null)
+            {
+                return null;
+            }
+
+            notCarried.AddRange(depth == 0 ? whole.NotCarried : whole.NotCarried.Select(said => $"in '{path}', {said}"));
+
+            return whole.Text;
+        }
+
+        /// <summary>
+        /// What an include of the file <paramref name="path"/>, found as git finds it, names in the configuration the tool
+        /// makes, where git reads that file at <paramref name="depth"/> - one for the configuration's own includes: null where
+        /// nothing is there, as git passes such an include in silence; the file itself where git refuses to read it, deeper
+        /// than git follows (ten, git's own bound: the eleventh include refused, and the configuration with it), so git over the
+        /// mirror refuses it as git does where it stands, having opened nothing of it; and else the tool's copy of it, in the
+        /// mirror's own place (<see cref="IncludedRoot"/>) - made whole as the configuration is, its conditions weighed from its
+        /// own directory and the files it includes copied in turn (<see cref="WholeOf"/>), or its very bytes where nothing of
+        /// it is made, or the file itself where the tool cannot read it as git does, said - so git over the mirror reads no
+        /// include as the work could have left it, whatever place it is in.
+        /// </summary>
+        /// <exception cref="IOException">The file is in a hidden place, or is no regular file, or could not be read.</exception>
+        /// <exception cref="UnauthorizedAccessException">This process may not read it, or it is a directory.</exception>
+        private string? Included(string path, int depth, GitDirectoryNames names, List<string> notCarried)
+        {
+            byte[] bytes;
+            string directory;
+
+            using (var reach = owner._hidden.Reach(path, itself: false))
+            {
+                if (reach.Hidden)
+                {
+                    throw new IOException($"'{path}', which it includes, leads into a hidden place, which the tool reads nothing of");
+                }
+
+                if (reach.Kind == PathKind.None)
+                {
+                    return null;
+                }
+
+                // As git: the eleventh include deep is refused - once the file is there - and the configuration with it.
+                if (depth > MaximumIncludeDepth)
+                {
+                    return path;
+                }
+
+                if (reach.Parent is not { } parent || reach.Name is not { } name)
+                {
+                    throw new IOException($"'{path}', which it includes, leads to no file");
+                }
+
+                using (var opened = parent.OpenRead(name))
+                using (var whole = new MemoryStream())
+                {
+                    opened.CopyTo(whole);
+                    bytes = whole.ToArray();
+                }
+
+                // As git weighs a ./ in a condition: from the directory of the file as the system names it, each link followed.
+                directory = parent.FinalPath();
+            }
+
+            var made = WholeOf(bytes, path, names with { ConfigurationDirectory = directory }, depth, notCarried);
+
+            if (made is null && !Readable(bytes))
+            {
+                notCarried.Add($"include '{path}' (a file the tool cannot read as git does: git over the mirror reads it as it stands, and weighs each condition on the git directory in it against the mirror of the git directory)");
+                return path;
+            }
+
+            return Copied(made is null ? bytes : Encoding.UTF8.GetBytes(made), path);
+
+            static bool Readable(byte[] bytes)
+            {
+                try
+                {
+                    GitConfigText.Read(StrictUtf8.GetString(bytes));
+                    return true;
+                }
+                catch (Exception ex) when (ex is FormatException or DecoderFallbackException)
+                {
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Writes <paramref name="bytes"/> as the next copy of a file a configuration includes, in the mirror's own place
+        /// (<see cref="IncludedRoot"/>), named by its order in this sync, and keeps it for the answers to name as
+        /// <paramref name="path"/> (<see cref="IncludedNamed"/>).
+        /// </summary>
+        /// <returns>The copy, as git over the mirror is to name it.</returns>
+        private string Copied(byte[] bytes, string path)
+        {
+            using var own = HeldDirectory.Hold(owner._native, owner._place, owner._place, make: false);
+            using var copies = own.Below(IncludedRoot, make: true);
+            var name = _copied++.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            copies.Write(name, stream => stream.Write(bytes));
+            var copy = System.IO.Path.Join(owner._place, IncludedRoot, name);
+            _copies.Add(new(copy, path));
+            _copies.Add(new(System.IO.Path.Join(copies.FinalPath(), name), path));
+
+            return copy;
+        }
+
+        /// <summary>Each copy of a file a configuration includes this sync made (<see cref="Copied(byte[], string)"/>), by both its spellings, with the file it is a copy of.</summary>
+        public IReadOnlyList<KeyValuePair<string, string>> IncludedNamed => _copies;
 
         /// <summary>
         /// Whether <paramref name="inGit"/>, a directory's path from the git directory the mirror holds it in, is one where git
@@ -872,14 +1435,27 @@ internal sealed partial class TreeMirror : IDisposable
 
             try
             {
-                var entries = new List<GitConfigEntry>();
-                Settings(System.IO.Path.Join(level.Named, name), entries, depth: 0);
-                var made = GitMirrorSettings.Made(entries);
-                Made(level, name, Encoding.UTF8.GetBytes(made.Text));
+                // A condition in a sealed configuration an include carries whole weighed as git weighs it where it stands: from
+                // the tree's own git directory, as named and whole.
+                GitDirectoryNames names;
 
-                if (made.NotCarried.Count > 0)
+                using (var own = Anchored(owner._native, owner._anchor, owner._gitDirectory))
                 {
-                    level.Now.Narrowed[name] = string.Join("; ", made.NotCarried);
+                    var whole = own.FinalPath();
+                    names = new GitDirectoryNames(System.IO.Path.TrimEndingDirectorySeparator(owner._gitDirectory), whole, whole, Home);
+                }
+
+                var entries = new List<GitConfigEntry>();
+                var carried = new HashSet<GitConfigEntry>();
+                var notCarried = new List<string>();
+                Settings(System.IO.Path.Join(level.Named, name), entries, depth: 0, new Carrying(names, carried, notCarried));
+                var made = GitMirrorSettings.Made(entries, carried);
+                Made(level, name, Encoding.UTF8.GetBytes(made.Text));
+                List<string> said = [.. made.NotCarried, .. notCarried];
+
+                if (said.Count > 0)
+                {
+                    level.Now.Narrowed[name] = string.Join("; ", said);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
@@ -894,24 +1470,29 @@ internal sealed partial class TreeMirror : IDisposable
         /// hidden place and never waiting on what is no regular file (<see cref="HiddenPlaces.Reach"/>); and each
         /// <c>include.path</c> it holds followed in its place, as git follows one - a path whole, from the home directory where
         /// it starts at <c>~/</c>, or from the file's own directory - one not there passed in silence, each read each time it
-        /// is named, and none deeper than git follows (ten, <paramref name="depth"/> the file's). A conditional include
-        /// (<c>includeIf</c>) is not followed: the made configuration holds nothing of it, and says so (<see cref="GitMirrorSettings.Made"/>).
+        /// is named, and one there deeper than git follows refused as git refuses it (ten, <see cref="MaximumIncludeDepth"/>,
+        /// <paramref name="depth"/> the file's) - but an include of a configuration the isolation seals, the person's own
+        /// (<see cref="SealedConfigurations"/>), which is carried whole: an include of the tool's copy of it, made whole as a
+        /// sealed configuration is - its conditions on the git directory weighed against the tree's own, the files it includes
+        /// copied in turn (<see cref="Included"/>) - into <paramref name="carrying"/>'s set, which the made configuration
+        /// writes as it is (<see cref="GitMirrorSettings.Made"/>). A conditional include (<c>includeIf</c>) is not followed: the
+        /// made configuration holds nothing of it, and says so.
         /// </summary>
         /// <exception cref="FormatException">A file is none git reads, or no UTF-8; or the includes go deeper than git follows, or one starts at another user's home, or at a home where none is set.</exception>
         /// <exception cref="IOException">A file is in a hidden place, or is no regular file, or could not be read.</exception>
         /// <exception cref="UnauthorizedAccessException">This process may not read a file, or one is a directory.</exception>
-        private void Settings(string path, List<GitConfigEntry> entries, int depth)
+        private void Settings(string path, List<GitConfigEntry> entries, int depth, Carrying carrying)
         {
-            // As git: the eleventh include deep is refused, and git reads none of the configuration.
-            if (depth > 10)
-            {
-                throw new FormatException($"its includes go deeper than git follows (ten), at '{path}'");
-            }
-
             if (Bytes(path) is not { } bytes)
             {
                 // Not there: git passes an include in silence, and a configuration gone since it was listed holds nothing.
                 return;
+            }
+
+            // As git: the eleventh include deep is refused - once the file is there - and git reads none of the configuration.
+            if (depth > MaximumIncludeDepth)
+            {
+                throw new FormatException($"its includes go deeper than git follows (ten), at '{path}'");
             }
 
             string text;
@@ -938,7 +1519,7 @@ internal sealed partial class TreeMirror : IDisposable
                 if (included.StartsWith("~/", StringComparison.Ordinal))
                 {
                     // As git expands it, from HOME.
-                    included = Environment.GetEnvironmentVariable("HOME") is { Length: > 0 } home
+                    included = Home is { } home
                         ? System.IO.Path.Join(home, included[2..])
                         : throw new FormatException($"'{path}' includes '{included}', from a home directory, and none is set");
                 }
@@ -947,9 +1528,27 @@ internal sealed partial class TreeMirror : IDisposable
                     throw new FormatException($"'{path}' includes '{included}', from another user's home, which the tool follows none of");
                 }
 
-                Settings(System.IO.Path.GetFullPath(included, from), entries, depth + 1);
+                var target = System.IO.Path.GetFullPath(included, from);
+
+                // The person's own configuration, which the work cannot write, carried whole - as git reads it where it stands.
+                if (owner._configurations().Any(configuration => string.Equals(configuration, target, HeldDirectory.NamesCompared))
+                    && Included(target, depth + 1, carrying.Names, carrying.NotCarried) is { } copy)
+                {
+                    var whole = new GitConfigEntry("include", null, "path", copy);
+                    entries.Add(whole);
+                    carrying.Carried.Add(whole);
+                    continue;
+                }
+
+                Settings(target, entries, depth + 1, carrying);
             }
         }
+
+        /// <summary>
+        /// What reading a made configuration carries whole (<see cref="Settings"/>): the names its conditions are weighed
+        /// against, the includes carried whole, and what they do not carry, to be said.
+        /// </summary>
+        private sealed record Carrying(GitDirectoryNames Names, HashSet<GitConfigEntry> Carried, List<string> NotCarried);
 
         /// <summary>
         /// The bytes of the file at <paramref name="path"/>, reached by handles, a link followed, never into a hidden place and
@@ -987,8 +1586,10 @@ internal sealed partial class TreeMirror : IDisposable
         /// The <c>objects/info/alternates</c> of a git directory the mirror holds (<paramref name="level"/>'s, its file
         /// <paramref name="name"/>), read as the configuration is (<see cref="Bytes"/>) and kept as a copy made by the tool
         /// where each object directory it names - whole, or from the git directory's <c>objects</c> - is a pinned repository's,
-        /// each named whole; left out and said where any other is named, as git over the mirror would open whatever that holds.
-        /// Made again at each sync, as the file can change with nothing of the directory's times.
+        /// or, in a git directory the isolation seals, which the work cannot write the file of, one the work cannot write - a
+        /// clone made with <c>--reference</c> keeps its objects - each named whole; left out and said where any other is named,
+        /// as git over the mirror would open whatever that holds. Made again at each sync, as the file can change with nothing
+        /// of the directory's times.
         /// </summary>
         private void MadeAlternates(Level level, string name)
         {
@@ -1012,9 +1613,12 @@ internal sealed partial class TreeMirror : IDisposable
                 {
                     var whole = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(line, objects));
 
-                    if (!pinned.Any(one => string.Equals(System.IO.Path.TrimEndingDirectorySeparator(one), whole, HeldDirectory.NamesCompared)))
+                    if (!pinned.Any(one => string.Equals(System.IO.Path.TrimEndingDirectorySeparator(one), whole, HeldDirectory.NamesCompared))
+                        && (level.Own || owner._workWrites(whole)))
                     {
-                        throw new IOException($"it names '{whole}', no pinned repository's object directory");
+                        throw new IOException(level.Own
+                            ? $"it names '{whole}', no pinned repository's object directory"
+                            : $"it names '{whole}', no pinned repository's object directory, and one the work may write");
                     }
 
                     named.Append(whole).Append('\n');
@@ -1133,9 +1737,26 @@ internal sealed partial class TreeMirror : IDisposable
 
             foreach (var entry in level.Mirror.Entries())
             {
-                // The mirror's own .git, made by the harness where the git directory is sealed.
-                if (!owner._gitMirrored && level.Relative.Length == 0 && entry.Name == GitFile.Name)
+                // The mirror's own .git at the tree's root, made by the harness to the mirror of the git directory.
+                if (level.InGit is null && level.Relative.Length == 0 && entry.Name == GitFile.Name)
                 {
+                    continue;
+                }
+
+                // An entry under a name that is no UTF-8 - one git made in the mirror, carried to the tree by its bytes: the
+                // tree's own under such a name is left out, so the mirror holds nothing there, removed by its bytes, never by
+                // what it reads as, which two such names can share.
+                if (!entry.Told)
+                {
+                    if (entry.Kind == PathKind.Directory)
+                    {
+                        level.Mirror.DeleteDirectory(entry, cancellationToken);
+                    }
+                    else
+                    {
+                        level.Mirror.DeleteFile(entry);
+                    }
+
                     continue;
                 }
 
@@ -1159,7 +1780,9 @@ internal sealed partial class TreeMirror : IDisposable
         /// Links the regular file <paramref name="name"/> of the tree's directory <paramref name="real"/> into the mirror's directory
         /// of <paramref name="level"/> as <paramref name="newName"/>, so the mirror holds the very inode; where the system refuses the link, copies it by its bytes
         /// and says so (<see cref="Copies"/>), and copies it again only where it changed; and keeps it only where it is a regular
-        /// file: a pipe, a socket or a device is removed at once and said. A <c>.git</c> file is judged as git reads it
+        /// file, judged where it is first linked, in the place's staging directory (<see cref="StagingRoot"/>), before it is
+        /// renamed into the mirror: a pipe, a socket or a device is removed there and said, never in the mirror's work tree. A
+        /// <c>.git</c> file is judged as git reads it
         /// (<see cref="GitFiled"/>). What the mirror held under the name that is not this very file is removed first.
         /// </summary>
         private void Filed(Level level, HeldDirectory real, string name, string newName)
@@ -1208,9 +1831,15 @@ internal sealed partial class TreeMirror : IDisposable
 
             Gone(mirror, newName);
 
+            // Linked first in the place's staging directory, beside the mirror's work tree, and judged there by the inode linked,
+            // whose kind cannot change: only a regular file is renamed into the mirror, so no git over it, whenever it runs -
+            // while another sync of the mirror goes on among them - ever meets a pipe, a socket or a device there.
+            var staging = Staging;
+            var staged = Guid.NewGuid().ToString("N");
+
             try
             {
-                real.Link(name, mirror, newName);
+                real.Link(name, staging, staged);
             }
             catch (IOException) when (real.StandingOf(name) is not { Regular: true })
             {
@@ -1220,19 +1849,21 @@ internal sealed partial class TreeMirror : IDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // The system refuses a hard link of this file: under protected_hardlinks, for a file of another user's; on a file
-                // system that keeps none. A refusal is never an exception past the sync: the mirror holds a copy of its bytes.
-                if (!Copied(level, real, name, newName, identity, standing, ex))
-                {
-                    return;
-                }
+                // system that keeps none. A refusal is never an exception past the sync: the mirror holds a copy of its bytes,
+                // read from a file opened as itself, regular alone.
+                Copied(level, real, name, newName, identity, standing, ex);
+                return;
             }
 
-            if (mirror.StandingOf(newName) is not { Regular: true })
+            if (staging.StandingOf(staged) is not { Regular: true })
             {
-                mirror.DeleteFile(newName);
+                staging.DeleteFile(staged);
                 level.Now.Copies.Remove(newName);
                 level.Now.LeftOut[newName] = NotRegular;
+                return;
             }
+
+            staging.Move(staged, mirror, newName, replace: true);
         }
 
         /// <summary>
@@ -1341,6 +1972,12 @@ internal sealed partial class TreeMirror : IDisposable
                         Gone(mirror, newName);
                         level.Now.LeftOut[newName] = GitFileOut;
                     }
+                    else if (!Names.Equals(spelled.TrimEnd('/').Split('/')[^1], GitFile.Name))
+                    {
+                        // Kept only where it names a .git directory, which the mirror holds by a git directory's rules.
+                        Gone(mirror, newName);
+                        level.Now.LeftOut[newName] = GitFileElsewhere;
+                    }
                     else
                     {
                         _says.Add(new Saying(level.Now, newName, full, spelled, GitFileOut));
@@ -1375,6 +2012,14 @@ internal sealed partial class TreeMirror : IDisposable
             LinkTarget? target;
 
             level.Unstandable = true;
+
+            // A .git of the work tree that is a link is never held as one: git would follow it to what it leads to - a file the
+            // work rewrites, a directory - whose files the mirror holds by no git directory's rules.
+            if (level.InGit is null && Names.Equals(entry.Name, GitFile.Name))
+            {
+                LeaveOut(level, entry.Name, GitLinkOut);
+                return;
+            }
 
             try
             {
@@ -1422,6 +2067,13 @@ internal sealed partial class TreeMirror : IDisposable
                     LeaveOut(level, entry.Name, $"a link that could not be copied: {Why(ex)}");
                     return;
                 }
+            }
+
+            // The mirror's link is a copy, another inode: what tells the tree's own from every other kept beside it, for a sync
+            // back to weigh the tree's link by before it replaces or removes it.
+            if (real.IdentityOf(entry.Name) is { } identity)
+            {
+                level.Now.Links[entry.Name] = identity;
             }
 
             _says.Add(new Saying(level.Now, entry.Name, full, target.Path, LinkThrough));
@@ -1543,6 +2195,12 @@ internal sealed partial class TreeMirror : IDisposable
         /// <summary>Each entry of it the mirror holds as a copy for a refused hard link, by name (<see cref="Copy"/>).</summary>
         public Dictionary<string, Copy> Copies { get; } = new(Names);
 
+        /// <summary>Each link of it the mirror holds - a copy, another inode - by name, with what told the tree's link from every other as the sync held it.</summary>
+        public Dictionary<string, byte[]> Links { get; } = new(Names);
+
+        /// <summary>What told the tree's directory from every other as the sync held it; null for the root, or where the system cannot say.</summary>
+        public byte[]? Identity { get; set; }
+
         /// <summary>
         /// The bytes each entry left out for a name that is no UTF-8 is named by, by the name it is said by
         /// (<see cref="HeldName.Said"/>): what names it to git where it is to be left out of a command (<see cref="LeftOutPaths"/>).
@@ -1615,6 +2273,12 @@ internal sealed partial class TreeMirror : IDisposable
 
         /// <summary>Its path from the git directory it is in, which the mirror holds: empty for that <c>.git</c> itself; null where it is in none.</summary>
         public string? InGit { get; init; }
+
+        /// <summary>
+        /// Whether the git directory it is in is the work's to write - a repository of its own's, or the tree's own where the
+        /// work writes it: its configuration made by the tool, never the person's kept whole. False where it is in none.
+        /// </summary>
+        public bool Own { get; init; }
     }
 }
 

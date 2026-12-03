@@ -1,0 +1,184 @@
+using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
+
+namespace DssHarness.Core.Git;
+
+/// <summary>
+/// Which git directories the work of each launch on the machine may write, and which each launch seals, kept where every
+/// process of the tool's reads them: whether the work writes a git directory is a fact of every launch over it, never of
+/// one process's alone - a git directory one process's launch seals may be one another process's launch lets its work
+/// write, which the first would never know from its own pins.
+/// </summary>
+/// <remarks>
+/// <para>
+/// One file, in the isolation's own directory beside its other records (<see cref="UserState.IsolationDirectory"/>),
+/// changed and read under the one lock every file processes decide by is changed under (<see cref="MachineWideFile"/>): a
+/// read never meets a rewrite half done, and two launches recording at once each keep the other's record. Each process
+/// that launches work keeps one record in it, for its life - what its launches' work wrote stays written once the launch
+/// ends - united over its launches: the places their work writes, and the git directories they seal. A launch whose work
+/// runs without the isolation writes every place. A record whose process has ended is no longer read, and is swept at the
+/// next change; one of another machine's, which cannot be asked whether it still runs, stands.
+/// </para>
+/// <para>
+/// A git directory counts as sealed only where every live record says so (<see cref="Seals"/>): one record seals it - it,
+/// or a git directory it stands in - and none lets the work write it - a place written that it is, or is below. A git
+/// directory no live record names, a file that cannot be read, a record with no file to be kept in: each is the work's.
+/// </para>
+/// </remarks>
+/// <param name="fileSystem">Reads and writes the file, and names each directory whole.</param>
+/// <param name="identity">This process, as its record names it, and whether the process of each other record still runs.</param>
+/// <param name="file">The file; null where the isolation's own directory cannot be named (<see cref="FileIn"/>), and then no launch of this process pins a git directory, nor reads one sealed.</param>
+public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity identity, string? file)
+{
+    /// <summary>The file's name, in the isolation's own directory.</summary>
+    public const string FileName = "git-directories.json";
+
+    /// <summary>The file, as <see cref="UserState.IsolationDirectory"/> places it; null where that names no directory.</summary>
+    /// <param name="host">This machine: its user's home and its system.</param>
+    /// <param name="environment">Reads this process's environment.</param>
+    public static string? FileIn(IHostPlatform host, Func<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+
+        try
+        {
+            return Path.Combine(UserState.IsolationDirectory(host.HomeDirectory, host.Current, environment), FileName);
+        }
+        catch (VariableNamesNoDirectoryException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Records, before the launch's work starts, that it seals <paramref name="sealedDirectories"/> and writes
+    /// <paramref name="writes"/>, into this process's record; where no file can be named, nothing - no launch of this
+    /// process pins then (<see cref="FileIn"/>).
+    /// </summary>
+    /// <param name="sealedDirectories">The git directories the launch pins that its work writes no part of, each whole as the system names it.</param>
+    /// <param name="writes">The places the launch's work writes, each whole; null where it writes every place, as a launch without the isolation does.</param>
+    /// <exception cref="HarnessException">The file could not be read or written: no launch's work starts until it can be.</exception>
+    public void Record(IReadOnlyList<string> sealedDirectories, IReadOnlyList<string>? writes)
+    {
+        ArgumentNullException.ThrowIfNull(sealedDirectories);
+
+        if (file is not { } path)
+        {
+            return;
+        }
+
+        var named = $"The record of the git directories each launch's work writes '{path}'";
+
+        MachineWideFile.Written(named, Unwritten, () => fileSystem.CreateDirectory(Path.GetDirectoryName(path)!));
+        MachineWideFile.Update(path, MachineWideFile.Window, () =>
+        {
+            var read = MachineWideFile.Read<GitWorkRecordFile>(fileSystem, path, ex => Unread(path, ex));
+            var mine = new GitWorkRecord(identity.CurrentMachine, identity.CurrentId, identity.Current, [.. sealedDirectories], writes is null ? null : [.. writes]);
+            var kept = new List<GitWorkRecord>();
+
+            foreach (var record in read?.Records ?? [])
+            {
+                if (record.ProcessId == identity.CurrentId && identity.IsHere(record.Machine) && string.Equals(record.ProcessStamp, identity.Current, StringComparison.Ordinal))
+                {
+                    mine = United(record, mine);
+                }
+                else if (identity.Stands(record.Machine, record.ProcessId, record.ProcessStamp))
+                {
+                    kept.Add(record);
+                }
+            }
+
+            kept.Add(mine);
+            MachineWideFile.Written(named, Unwritten, () => JsonStateFile.Write(fileSystem, path, new GitWorkRecordFile(kept)));
+
+            return true;
+        });
+    }
+
+    /// <summary>
+    /// Whether <paramref name="gitDirectory"/> is sealed by every launch that runs: a live record seals it, or a git
+    /// directory it stands in, and none lets its work write it, or a place it is below; never where no file is, or it cannot
+    /// be read.
+    /// </summary>
+    /// <param name="gitDirectory">A pinned tree's git directory that holds its configuration: its common one.</param>
+    public bool Seals(string gitDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gitDirectory);
+
+        if (file is not { } path)
+        {
+            return false;
+        }
+
+        var whole = Whole(gitDirectory);
+
+        return MachineWideFile.Update(path, MachineWideFile.Window, () =>
+        {
+            if (!MachineWideFile.TryRead<GitWorkRecordFile>(fileSystem, path, out var read, out _) || read is null)
+            {
+                return false;
+            }
+
+            var live = read.Records.Where(record => identity.Stands(record.Machine, record.ProcessId, record.ProcessStamp)).ToList();
+
+            return live.Any(record => record.Sealed.Any(directory => Within(directory, whole)))
+                && !live.Any(record => record.Writes is not { } writes || writes.Any(place => Within(place, whole)));
+        });
+    }
+
+    /// <summary>Why no launch's work starts while the file cannot be written.</summary>
+    public const string Unwritten = "No launch's work starts until it can be written.";
+
+    /// <summary>
+    /// Why a launch is refused where <paramref name="path"/> cannot be read, said whole: a change would write over the
+    /// records of every other process's launches, and nothing reads it as none.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    /// <param name="unread">Why it could not be read.</param>
+    public static string Unread(string path, Exception unread)
+    {
+        ArgumentNullException.ThrowIfNull(unread);
+
+        return $"The record of the git directories each launch's work writes '{path}' could not be read: {unread.Message.TrimEnd('.')}. "
+            + "Remove it once no agent's work runs on this machine: no launch's work starts until it can be read.";
+    }
+
+    /// <summary>Two records of this process's, united: what either seals, and what either writes - every place where either writes every place.</summary>
+    private static GitWorkRecord United(GitWorkRecord was, GitWorkRecord now)
+        => now with
+        {
+            Sealed = [.. was.Sealed.Union(now.Sealed, StringComparer.Ordinal)],
+            Writes = was.Writes is { } before && now.Writes is { } after ? [.. before.Union(after, StringComparer.Ordinal)] : null,
+        };
+
+    /// <summary>Whether <paramref name="directory"/> is <paramref name="root"/> or below it, as the system compares names.</summary>
+    private static bool Within(string root, string directory)
+        => PathContainment.IsInsideOrSame(Path.TrimEndingDirectorySeparator(root), directory, HeldDirectory.NamesCompared);
+
+    /// <summary><paramref name="directory"/> whole, as the system names it; as given where a link on the way cannot be read.</summary>
+    private string Whole(string directory)
+    {
+        try
+        {
+            return Path.TrimEndingDirectorySeparator(fileSystem.ResolveLinks(directory));
+        }
+        catch (IOException)
+        {
+            return Path.TrimEndingDirectorySeparator(directory);
+        }
+    }
+}
+
+/// <summary>The file of every launching process's record (<see cref="GitWorkRecords"/>).</summary>
+/// <param name="Records">One record for each process that launches work.</param>
+public sealed record GitWorkRecordFile(IReadOnlyList<GitWorkRecord> Records);
+
+/// <summary>One process's record of what its launches seal and what their work writes (<see cref="GitWorkRecords"/>).</summary>
+/// <param name="Machine">The machine the process runs on.</param>
+/// <param name="ProcessId">Its id.</param>
+/// <param name="ProcessStamp">What tells it from a later process given its id; null where the system would not say.</param>
+/// <param name="Sealed">The git directories its launches pin that their work writes no part of, each whole.</param>
+/// <param name="Writes">The places its launches' work writes, each whole; left out where one writes every place, as a launch without the isolation does.</param>
+public sealed record GitWorkRecord(string Machine, int ProcessId, string? ProcessStamp, IReadOnlyList<string> Sealed, IReadOnlyList<string>? Writes = null);

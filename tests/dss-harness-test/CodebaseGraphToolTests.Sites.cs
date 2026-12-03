@@ -421,7 +421,7 @@ public sealed partial class CodebaseGraphToolTests
         Assert.Equal(
             [
                 $"python does not see {Says("computed attribute access")} - shown by 1 file(s) read.",
-                "python also does not see ('help codebase-graph-languages' says each): dynamic-imports, found-declarations, named-by-strings, unseen-roots, ambiguous-imports, monkey-patching, plain-decorators, exec-eval, duck-typing, capital-functions, computed-all, unclosed, refused-escapes, unreadable-heads, module-getattr, unbound-names, outside-fixtures, lambdas, test-helpers, test-cases, lowercase-annotations, outside-attributes, computed-paths, other-patterns, package-files, plugin-files, manifests.",
+                "python also does not see ('help codebase-graph-languages' says each): dynamic-imports, found-declarations, named-by-strings, unseen-roots, ambiguous-imports, monkey-patching, plain-decorators, bound-tests, exec-eval, duck-typing, capital-functions, computed-all, unclosed, refused-escapes, unreadable-heads, module-getattr, unbound-names, outside-fixtures, lambdas, test-helpers, test-cases, lowercase-annotations, outside-attributes, computed-paths, other-patterns, package-files, plugin-files, manifests.",
             ],
             Tail(computed));
 
@@ -438,7 +438,7 @@ public sealed partial class CodebaseGraphToolTests
         Assert.Equal([CodeGraphLimit.Candidates, PythonReading.FunctionValue], Assert.Single(limits, limit => limit.Says.StartsWith("a duck-typed receiver", StringComparison.Ordinal)).Signs);
 
         // Every limit whose sign the code can give: the two above, and the others the reader marks or the linker finds.
-        Assert.Equal(13, limits.Count(limit => limit.Signs.Count > 0));
+        Assert.Equal(14, limits.Count(limit => limit.Signs.Count > 0));
 
         // A file whose bracket never closes; one whose call reaches through an import that names no file of the tree; one whose
         // call names what nothing the file says binds; a test given a fixture no conftest.py provides; a script whose bare import
@@ -475,7 +475,7 @@ public sealed partial class CodebaseGraphToolTests
                 $"python does not see {Says("never closes")} - shown by 1 file(s) read.",
                 $"python does not see {Says("neither declares nor imports")} - shown by 1 file(s) read.",
                 $"python does not see {Says("no conftest.py")} - shown by 1 file(s) read.",
-                "python also does not see ('help codebase-graph-languages' says each): computed-attributes, dynamic-imports, found-declarations, named-by-strings, monkey-patching, plain-decorators, exec-eval, duck-typing, capital-functions, computed-all, refused-escapes, unreadable-heads, module-getattr, lambdas, test-helpers, test-cases, lowercase-annotations, outside-attributes, computed-paths, other-patterns, package-files, plugin-files, manifests.",
+                "python also does not see ('help codebase-graph-languages' says each): computed-attributes, dynamic-imports, found-declarations, named-by-strings, monkey-patching, plain-decorators, bound-tests, exec-eval, duck-typing, capital-functions, computed-all, refused-escapes, unreadable-heads, module-getattr, lambdas, test-helpers, test-cases, lowercase-annotations, outside-attributes, computed-paths, other-patterns, package-files, plugin-files, manifests.",
             ],
             shown);
         Assert.DoesNotContain(shown, line => line.StartsWith("html ", StringComparison.Ordinal));

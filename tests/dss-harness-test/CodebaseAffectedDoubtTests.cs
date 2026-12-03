@@ -589,7 +589,9 @@ public sealed class CodebaseAffectedDoubtTests
         // Of no one file and of a project whose tests the graph sees none of: every test is in doubt.
         var alone = CodebaseAffected.Of(tree.Queries, [add, fill], [tree.Before(tree, add, fill)], [anywhere with { Projects = ["msbuild:src/Alone/Alone.csproj"] }]);
 
+        Assert.Equal(["msbuild:src/Alone/Alone.csproj"], Assert.Single(alone.Doubts).Projects);
         Assert.Equal(alone.Doubts, alone.Unbounded);
+        Assert.Empty(alone.DoubtTests);
         Assert.Contains(
             "it adds the tests of the projects the caller says it is of, and leaves every test in doubt where it says none, or none whose tests the graph sees, whether or not it names a file",
             Prose.Document("docs", "architecture.md"),

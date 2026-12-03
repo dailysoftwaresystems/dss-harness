@@ -133,6 +133,22 @@ public sealed class CodeGraphExtractorsTests
         Assert.Equal(["if-branches2", "if-branches2"], new CodeGraphExtractors([Fake("toy", ".toy") with { Help = new("nothing", [("if-branches2", "a thing")]) }, Fake("other", ".other") with { Help = new("nothing", [("if-branches2", "a thing")]) }, Fallback()]).All.SelectMany(extractor => extractor.Help.DoesNotSee).Select(limit => limit.Name));
     }
 
+    /// <summary>
+    /// A kind of settings an implementation takes or gives that is no kind's name is refused, and so is one implementation that
+    /// both takes settings and gives them: the settings a tree's files are read with are known once every file giving them is
+    /// read, so a file that gives them is read by its path and text alone. One that takes and another that gives hold together.
+    /// </summary>
+    [Fact]
+    public void AKindThatIsNoName_AndAnImplementationThatTakesAndGives_AreRefused()
+    {
+        Assert.Contains("'toy' names the kind of settings 'Py test', which is no kind's name", Refused(Fake("toy", ".toy") with { Takes = ["Py test"] }, Fallback()).Message, StringComparison.Ordinal);
+        Assert.Contains("'toy' names the kind of settings '', which is no kind's name", Refused(Fake("toy", ".toy") with { Gives = [""] }, Fallback()).Message, StringComparison.Ordinal);
+        Assert.Contains("'toy' both takes settings and gives them", Refused(Fake("toy", ".toy") with { Takes = ["toy-naming"], Gives = ["other"] }, Fallback()).Message, StringComparison.Ordinal);
+
+        var registry = new CodeGraphExtractors([Fake("toy", ".toy") with { Takes = ["toy-naming"] }, Fake("config", ".cfg") with { Gives = ["toy-naming"] }, Fallback()]);
+        Assert.Equal(["toy-naming"], registry.Find("config")?.Gives);
+    }
+
     /// <summary>A registry with no fallback, or two, is refused: one implementation lists every file no other reads.</summary>
     [Fact]
     public void NoFallback_OrTwo_AreRefused()
@@ -297,6 +313,10 @@ public sealed class CodeGraphExtractorsTests
         public bool Outlines => false;
 
         public CodeGraphExtractorHelp Help { get; init; } = new("nothing", []);
+
+        public IReadOnlyList<string> Takes { get; init; } = [];
+
+        public IReadOnlyList<string> Gives { get; init; } = [];
 
         public FileExtract Extract(CodeFileInput input) => FileExtract.Empty;
     }

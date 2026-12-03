@@ -237,6 +237,22 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
         Assert.Equal(["tests/base.py::test_alone"], Named(_strategy.Holding(listing, Graph("tests/base.py", [], "test_alone", ["tests/base.py"]))));
     }
 
+    /// <summary>
+    /// A test of a class a function makes is held by no unit, though one of its class's name and its own stands in its
+    /// file: pytest names it by whatever its caller binds the class to, as many times as it is made - a group code makes.
+    /// </summary>
+    [Fact]
+    public async Task A_test_of_a_class_a_function_makes_is_held_by_no_unit()
+    {
+        var listing = await _strategy.ListAsync(
+            Tests("pytest", Saying([], 0, "tests/test_made.py::TestMade::test_runs\ntests/test_made.py::TestOther::test_runs\n2 tests collected in 0.01s\n")),
+            TestContext.Current.CancellationToken);
+        var made = Graph("tests/test_made.py", ["TestMade"], "test_runs", ["tests/test_made.py"]);
+
+        Assert.Equal(["tests/test_made.py::TestMade::test_runs"], Named(_strategy.Holding(listing, made)));
+        Assert.Empty(_strategy.Holding(listing, made with { Groups = [null] }));
+    }
+
     /// <inheritdoc/>
     /// <remarks>
     /// pytest collects the fixture's project as its capture shows (<c>collect-quiet.txt</c>), started where the project is

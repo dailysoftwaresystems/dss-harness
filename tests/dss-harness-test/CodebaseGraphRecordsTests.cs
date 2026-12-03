@@ -76,6 +76,7 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Null((sound with { Nodes = [Node, member with { Test = true, Listed = listed }] }).Problem("toy", 3));
         Assert.Null((sound with { Nodes = [Node, member with { TestByType = true, Listed = new ExtractTest([]) }] }).Problem("toy", 3));
         Assert.Null((sound with { Nodes = [Node, member with { Listed = listed with { ByType = true } }] }).Problem("toy", 3));
+        Assert.Null((sound with { Nodes = [Node, member with { TestByMacro = true, Listed = listed }] }).Problem("toy", 3));
 
         // Code a file's top runs may be declared in what runs it, as a component runs its own.
         Assert.Null((sound with { Nodes = [Node with { RunsNone = true, WithProject = true, Found = true }, member with { WithHolder = true, WithProject = true, Found = true, Top = true, Textual = true, Entry = true }] }).Problem("toy", 3));
@@ -90,7 +91,8 @@ public sealed class CodebaseGraphRecordsTests
             Unread = "a shell",
         }).Problem("toy", 3));
 
-        const string NoListed = "it says what a runner lists it by, and it is no member that is a test, nor one a test type runs";
+        const string NoListed = "it says what a runner lists it by, and it is no member that is a test, nor one a test type or its macro makes one";
+        const string NoByMacro = "it is a test by the macro it is written by, and it is no member a runner lists";
         const string NoGiven = "a name it gives each file is empty";
         const string NoSeen = "where the project sees a file is told from where it sees it";
 
@@ -99,6 +101,8 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { Nodes = [Node with { Test = true, Listed = listed }] }, NoListed),
             (sound with { Nodes = [Node, member with { Listed = listed }] }, NoListed),
             (sound with { Nodes = [member with { Parent = null, Test = true, Listed = listed with { ByType = true } }] }, NoListed),
+            (sound with { Nodes = [Node with { TestByMacro = true, Listed = listed }] }, NoByMacro),
+            (sound with { Nodes = [Node, member with { TestByMacro = true }] }, NoByMacro),
             (sound with { Nodes = [Node with { Kind = CodeNodeKinds.Namespace }, member with { Listed = listed with { ByType = true } }] }, "its node 'toy:A.b' is a test only a test type runs, and 'toy:A', which holds it, is no type"),
             (sound with { Nodes = [Node, member with { Test = true, Listed = new ExtractTest([CodeTestFrameworks.XUnit, "mine"]) }] }, "the frameworks a runner lists it by are not all ones of xunit, "),
             (sound with { Nodes = [Node, member with { Test = true, Listed = new ExtractTest(null!) }] }, "the frameworks a runner lists it by are not all ones of xunit, "),
@@ -220,6 +224,9 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { References = [.. sound.References, new ExtractReference("toy:A", CodeEdgeKinds.Calls, "Run", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.This) { Link = 0 } }] }, "a reference to 'Run' links its qualifier of kind 'this', and only a chain of a value, of a name or of a type is written as links"),
             (sound with { References = [.. sound.References, new ExtractReference("toy:A", CodeEdgeKinds.Calls, "Run", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Type, "B") { Link = 0 } }] }, "a reference to 'Run' links its qualifier and names 'B' too: a linked chain's names are its links'"),
             (sound with { Generated = " " }, "it says it is generated and not why"),
+            (sound with { Gives = new ExtractSettings("Py test", 0, new Dictionary<string, IReadOnlyList<string>>()) }, "it gives settings of the kind 'Py test', which is no kind's name"),
+            (sound with { Gives = new ExtractSettings("pytest", -1, new Dictionary<string, IReadOnlyList<string>>()) }, "it gives settings of 'pytest' at the rank -1, below zero"),
+            (sound with { Gives = new ExtractSettings("pytest", 0, new Dictionary<string, IReadOnlyList<string>> { [" "] = ["test_*.py"] }) }, "it gives a setting of 'pytest' with no name, or with no words"),
             (sound with { Dynamic = [new ExtractDynamic(1, "", "macro")] }, "it marks a line dynamic and not why"),
             (sound with { Dynamic = [new ExtractDynamic(9, "macro", "macro")] }, "it marks line 9 dynamic, outside its 3 lines"),
             (sound with { Literals = LiteralRow.Table(new LiteralRow("value", 2, "toy:Z")) }, "its literal 'value' is held by 'toy:Z', which it holds no node of"),
@@ -270,6 +277,44 @@ public sealed class CodebaseGraphRecordsTests
     }
 
     /// <summary>
+    /// A chain goes on as a link from a reference only where that reference's qualifier writes names - one of its own, or a
+    /// link to one that writes them in turn (<see cref="ExtractQualifier.WritesNames"/>): the one rule the extract holds every
+    /// link to and every reader asks before it writes one, so a reader never writes a link the extract refuses.
+    /// </summary>
+    /// <param name="kind">The kind of the qualifier a chain links to.</param>
+    /// <param name="name">The name it writes; none where it writes none.</param>
+    /// <param name="linked">Whether it links on to a reference made before it.</param>
+    /// <param name="writes">Whether it writes names.</param>
+    [Theory]
+    [InlineData(CodeQualifierKinds.Value, null, false, false)]
+    [InlineData(CodeQualifierKinds.Value, "cart", false, true)]
+    [InlineData(CodeQualifierKinds.Value, null, true, true)]
+    [InlineData(CodeQualifierKinds.Named, "app", false, true)]
+    [InlineData(CodeQualifierKinds.Named, null, true, true)]
+    [InlineData(CodeQualifierKinds.Type, null, true, true)]
+    [InlineData(CodeQualifierKinds.This, null, false, false)]
+    [InlineData(CodeQualifierKinds.This, "cart", false, true)]
+    [InlineData(CodeQualifierKinds.Base, null, false, false)]
+    public void AChainLinksOn_OnlyFromAQualifierThatWritesNames(string kind, string? name, bool linked, bool writes)
+    {
+        var qualifier = new ExtractQualifier(kind, name is null ? null : QualifiedName.Of(name)) { Link = linked ? 0 : null };
+        var extract = new FileExtract([Node])
+        {
+            References =
+            [
+                new ExtractReference("toy:A", CodeEdgeKinds.Uses, "app", 1) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Named, "root") },
+                new ExtractReference("toy:A", CodeEdgeKinds.Uses, "lines", 2) { Qualifier = qualifier },
+                new ExtractReference("toy:A", CodeEdgeKinds.Calls, "Go", 3) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Value) { Link = 1 } },
+            ],
+        };
+
+        Assert.Equal(writes, qualifier.WritesNames);
+        Assert.Equal(
+            writes ? null : "a reference to 'Go' links its qualifier to the reference to 'lines', whose qualifier writes no name",
+            extract.Problem("toy", 3));
+    }
+
+    /// <summary>
     /// Every field an extract may set is written by the store and read back as it was: a node's element selectors, its templates, the
     /// type it extends, whether its members are reached by a receiver alone, whether it is a test by its type and whether tests are built on it,
     /// the names it parametrizes the tests of the types built on it by, whether it is the own member of the type it extends; an import's prefix
@@ -314,12 +359,15 @@ public sealed class CodebaseGraphRecordsTests
             KindsApart = true,
             WrittenWhole = true,
             FolderUnit = true,
+            TestsBelow = true,
+            Gives = new ExtractSettings("pytest", 2, new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["python_files"] = ["check_*.py", "tests.py"], ["python_classes"] = [] }),
             LayoutRoots = ["src", "."],
             Dynamic =
             [
                 new ExtractDynamic(3, "a module's __all__ the code computes", "computed-exports"),
                 new ExtractDynamic(3, "a name looked up", "reflection") { Reflects = true },
                 new ExtractDynamic(3, "a block in another language", "blocks") { Unread = true },
+                new ExtractDynamic(3, "what setupFiles loads, given a value the reader does not read", "runner-load") { ProjectWide = true },
             ],
             Literals = [new ExtractLiteral("data", [new ExtractLiteralPlace(2) { Node = "toy:A.b", Joined = true }, new ExtractLiteralPlace(3)])],
             Paths =
@@ -363,10 +411,14 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal([false, false, false, false, false, true, false, false], back.Imports.Select(import => import.EveryLevel));
         Assert.Equal([(true, false), (false, true)], back.References.Select(reference => (reference.Probe, reference.Around)));
         Assert.Equal(["A", "b"], back.Published!);
-        Assert.Equal((true, true, true), (back.PublishesTaken, back.BoundWithin, back.FolderUnit));
+        Assert.Equal((true, true, true, true), (back.PublishesTaken, back.BoundWithin, back.FolderUnit, back.TestsBelow));
+        Assert.Equal(("pytest", 2), (back.Gives!.Kind, back.Gives.Rank));
+        Assert.Equal(["python_classes:", "python_files:check_*.py,tests.py"], back.Gives.Values.OrderBy(value => value.Key, StringComparer.Ordinal).Select(value => $"{value.Key}:{string.Join(',', value.Value)}"));
         Assert.Equal((true, true), (back.KindsApart, back.WrittenWhole));
         Assert.Equal(["src", "."], back.LayoutRoots!);
-        Assert.Equal([("computed-exports", false, false), ("reflection", true, false), ("blocks", false, true)], back.Dynamic.Select(dynamic => (dynamic.Kind, dynamic.Reflects, dynamic.Unread)));
+        Assert.Equal(
+            [("computed-exports", false, false, false), ("reflection", true, false, false), ("blocks", false, true, false), ("runner-load", false, false, true)],
+            back.Dynamic.Select(dynamic => (dynamic.Kind, dynamic.Reflects, dynamic.Unread, dynamic.ProjectWide)));
         Assert.Equal([(2, "toy:A.b", true), (3, null, false)], Assert.Single(back.Literals!).Places.Select(place => (place.Line, place.Node?.Whole(), place.Joined)));
         Assert.Equal(
             [("../data/a.json", 2, "toy:A.b", true, null), (".", 3, null, false, "**/*.json")],
@@ -379,11 +431,22 @@ public sealed class CodebaseGraphRecordsTests
             back.Items!.Select(item => (string.Join(' ', item.Files), item.Line, item.Except is { } except ? string.Join(' ', except) : null, item.Seen, item.Copies, item.Embedded, item.Builds)));
         Assert.Equal("a shell", back.Unread);
 
+        // A use of a macro that is a test by the macro it is written by, read back as one.
+        var byMacro = new FileExtract([Node, Node with { Id = "toy:A.b", Kind = CodeNodeKinds.Member, Name = "b", Qualified = "A.b", Start = 2, End = 3, Parent = "toy:A", TestByMacro = true, Listed = new ExtractTest([CodeTestFrameworks.XUnit]) }]);
+        var byMacroText = Json(byMacro);
+        var byMacroBack = JsonSerializer.Deserialize<FileExtract>(byMacroText, JsonStateFile.LineOptions)!;
+
+        Assert.Null(byMacro.Problem("toy", 3));
+        Assert.Equal(byMacroText, Json(byMacroBack));
+        Assert.Equal([false, true], byMacroBack.Nodes.Select(node => node.TestByMacro));
+
         // A field left at its default is not written, so an extract that sets none of them is written as it was before they were.
-        var plain = Json(new FileExtract([Node]) { References = [new ExtractReference("toy:A", CodeEdgeKinds.Calls, "Go", 2)] });
+        var plain = Json(new FileExtract([Node]) { References = [new ExtractReference("toy:A", CodeEdgeKinds.Calls, "Go", 2)], Dynamic = [new ExtractDynamic(2, "a call through a pointer", "pointer-call")] });
 
         Assert.DoesNotContain("membersByReceiver", plain, StringComparison.Ordinal);
         Assert.DoesNotContain("testByType", plain, StringComparison.Ordinal);
+        Assert.DoesNotContain("testByMacro", plain, StringComparison.Ordinal);
+        Assert.DoesNotContain("projectWide", plain, StringComparison.Ordinal);
         Assert.DoesNotContain("testBase", plain, StringComparison.Ordinal);
         Assert.DoesNotContain("around", plain, StringComparison.Ordinal);
         Assert.DoesNotContain("publishesTaken", plain, StringComparison.Ordinal);
@@ -745,6 +808,8 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal("it is binary and names an extract", (read with { State = CodeFileStates.Binary }).Problem());
         Assert.Equal("it is parsed and names no implementation", (read with { Language = null }).Problem());
         Assert.NotNull((read with { Extract = "../x.json" }).Problem());
+        Assert.Null((read with { Settings = "digest" }).Problem());
+        Assert.Equal("it names the settings it was read with and no extract", new CodeGraphFileEntry(new string('b', 64), CodeFileStates.Binary, 3) { Settings = "digest" }.Problem());
     }
 
     /// <summary>
@@ -775,6 +840,15 @@ public sealed class CodebaseGraphRecordsTests
             "its file 'src/a.toy' names the extract 'aa/x.json', which is not the one 'toy' at version 1 makes of its blob",
             (manifest with { Files = new Dictionary<string, CodeGraphFileEntry> { ["src/a.toy"] = files["src/a.toy"] with { Extract = "aa/x.json" } } }).Problem());
         Assert.Equal("its digest is not the digest of what it says", (manifest with { Digest = "0" }).Problem());
+
+        // A file read with settings names the extract made of them: one that says it was read with others names another.
+        var settled = files["src/a.toy"] with { Settings = "digest", Extract = CodeGraphIds.ExtractName(Blob, "src/a.toy", "toy", 1, "digest") };
+        var withSettings = new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal) { ["src/a.toy"] = settled };
+        Assert.Null((manifest with { Files = withSettings, Digest = CodeGraphManifest.DigestOf(extractors, withSettings) }).Problem());
+        var otherSettings = new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal) { ["src/a.toy"] = settled with { Settings = "other" } };
+        Assert.Equal(
+            $"its file 'src/a.toy' names the extract '{settled.Extract}', which is not the one 'toy' at version 1 makes of its blob",
+            (manifest with { Files = otherSettings, Digest = CodeGraphManifest.DigestOf(extractors, otherSettings) }).Problem());
 
         // Its key naming is held to the shape's one rule of a sound keyNaming - the one the definition's check words for its
         // block - a policy named twice among it.
@@ -1194,7 +1268,8 @@ public sealed class CodebaseGraphRecordsTests
 
     /// <summary>
     /// An extract's name holds its blob, the whole digest of its path, its implementation and version: a renamed file is
-    /// read again, a raised version too; the name an earlier build gave it held eight characters of the digest alone.
+    /// read again, a raised version too; the name an earlier build gave it held eight characters of the digest alone. One read
+    /// with settings a configuration gave holds their digest with its path's, of the same length.
     /// </summary>
     [Fact]
     public void AnExtractsName_HoldsItsBlobPathImplementationAndVersion()
@@ -1205,6 +1280,10 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal($"aa/{Blob}-{CodeGraphIds.Sha256("src/a.toy")[..8]}.toy-2.json", CodeGraphIds.EarlierExtractName(Blob, "src/a.toy", "toy", 2));
         Assert.NotEqual(name, CodeGraphIds.ExtractName(Blob, "src/b.toy", "toy", 2));
         Assert.NotEqual(name, CodeGraphIds.ExtractName(Blob, "src/a.toy", "toy", 3));
+
+        var settled = CodeGraphIds.ExtractName(Blob, "src/a.toy", "toy", 2, "digest");
+        Assert.Equal((name.Length, false), (settled.Length, settled == name));
+        Assert.NotEqual(settled, CodeGraphIds.ExtractName(Blob, "src/a.toy", "toy", 2, "other"));
     }
 
     /// <summary>A store over a real directory, and a run's layout in it.</summary>

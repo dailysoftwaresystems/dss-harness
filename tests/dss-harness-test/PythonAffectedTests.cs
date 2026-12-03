@@ -399,6 +399,90 @@ public sealed class PythonAffectedTests
     }
 
     /// <summary>
+    /// A test of a class a function or a method makes - declared in it, or in a class that is - is run by whatever name the
+    /// caller binds the class to, as many times as it makes it: listed by its own name in a group code makes, which every
+    /// runner's strategy takes for no unit it can name. One of a class the module declares is listed by its name alone.
+    /// </summary>
+    [Fact]
+    public void ATestOfAClassAFunctionMakes_IsListedInAGroupCodeMakes()
+    {
+        var extract = Read("tests/test_made.py", """
+            import unittest
+
+            def make_case(base):
+                class TestMade(base):
+                    def test_runs(self):
+                        pass
+
+                    class TestInner:
+                        def test_inner(self):
+                            pass
+                return TestMade
+
+            class TestPlain:
+                def test_plain(self):
+                    pass
+
+                def make(self):
+                    class TestMethodMade:
+                        def test_deep(self):
+                            pass
+                    return TestMethodMade
+
+            TestA = make_case(unittest.TestCase)
+            """);
+
+        Assert.Equal(
+            [
+                ("python:tests.test_made.TestPlain.make.TestMethodMade.test_deep", "test_deep", "?"), ("python:tests.test_made.TestPlain.test_plain", "test_plain", null),
+                ("python:tests.test_made.make_case.TestMade.TestInner.test_inner", "test_inner", "?"), ("python:tests.test_made.make_case.TestMade.test_runs", "test_runs", "?"),
+            ],
+            extract.Nodes.Where(node => node.Listed is not null)
+                .Select(node => (node.Id.Whole(), node.Listed!.Name, node.Listed.Groups is { } groups ? string.Join(" > ", groups.Select(group => group ?? "?")) : null))
+                .OrderBy(test => test.Item1, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A test* name a pytest file's top or a test class binds to a value rather than declares is a test pytest collects -
+    /// listed as a function or a method of its name is - that runs what the value is, its code the value's: a call of make
+    /// there is the test's. One bound to a value that says nothing of what it runs - an element, an operator's result - is
+    /// marked, for it may run any code of its projects, as is a name of an earlier target list and one given a part of a
+    /// value not taken apart, whose code another name holds; any other name is no test.
+    /// </summary>
+    [Fact]
+    public void ATestBoundToAValue_IsATestOfWhatTheValueIs()
+    {
+        var extract = Read("tests/test_bound.py", """
+            def make(n):
+                def check():
+                    assert n
+                return check
+
+            test_one = make(1)
+            test_other = CASES[0]
+            helper = make(2)
+            test_a = test_b = make(3)
+            test_c, test_d = make(4)
+
+            class TestBound:
+                test_two = staticmethod(make(2))
+            """);
+
+        Assert.Equal(
+            [
+                ("python:tests.test_bound.TestBound.test_two", "test_two", true), ("python:tests.test_bound.test_a", "test_a", false), ("python:tests.test_bound.test_b", "test_b", false),
+                ("python:tests.test_bound.test_c", "test_c", false), ("python:tests.test_bound.test_d", "test_d", false), ("python:tests.test_bound.test_one", "test_one", false),
+                ("python:tests.test_bound.test_other", "test_other", false),
+            ],
+            extract.Nodes.Where(node => node.Listed is not null).Select(node => (node.Id.Whole(), node.Listed!.Name, node.Listed.ByType)).OrderBy(test => test.Item1, StringComparer.Ordinal));
+        Assert.Contains(extract.References, reference => reference.From.Whole() == "python:tests.test_bound.test_one" && reference is { Kind: CodeEdgeKinds.Calls, Name: "make" });
+        Assert.Contains(extract.References, reference => reference.From.Whole() == "python:tests.test_bound.test_b" && reference is { Kind: CodeEdgeKinds.Calls, Name: "make" });
+
+        // A name of an earlier target list, and one given a part of a value not taken apart, run what the reader does not tell.
+        Assert.Equal([(7, PythonReading.BoundTest), (9, PythonReading.BoundTest), (10, PythonReading.BoundTest)], extract.Dynamic.Where(mark => mark.ProjectWide).Select(mark => (mark.Line, mark.Kind)));
+    }
+
+    /// <summary>
     /// A runner makes cases of a test by a parameter set of its own, of its class - in a decorator or its <c>pytestmark</c> -
     /// or of its module; by a decorator of parameterized, ddt or absl; by the <c>params=</c> of a fixture it needs, through
     /// any number of others; and of every test of the file where a fixture used for each, or named by a mark, has some, or
@@ -1216,7 +1300,7 @@ public sealed class PythonAffectedTests
         Assert.Equal(
             [
                 "computed-attributes", "dynamic-imports", "found-declarations", "named-by-strings", "unseen-roots", "ambiguous-imports", "monkey-patching",
-                "plain-decorators", "exec-eval", "duck-typing", "capital-functions", "computed-all", "unclosed", "refused-escapes", "unreadable-heads",
+                "plain-decorators", "bound-tests", "exec-eval", "duck-typing", "capital-functions", "computed-all", "unclosed", "refused-escapes", "unreadable-heads",
                 "module-getattr", "unbound-names", "outside-fixtures", "lambdas", "test-helpers", "test-cases", "lowercase-annotations", "outside-attributes",
                 "computed-paths", "other-patterns", "package-files", "plugin-files", "manifests",
             ],
@@ -1224,7 +1308,7 @@ public sealed class PythonAffectedTests
         Assert.Equal(
             [
                 ("computed-attributes", PythonReading.ComputedAttribute), ("dynamic-imports", PythonReading.DynamicImport), ("found-declarations", PythonReading.FoundDeclarations),
-                ("unseen-roots", CodeGraphLimit.OutsideImport), ("ambiguous-imports", CodeGraphLimit.CandidateImports), ("exec-eval", PythonReading.ComputedCode),
+                ("unseen-roots", CodeGraphLimit.OutsideImport), ("ambiguous-imports", CodeGraphLimit.CandidateImports), ("bound-tests", PythonReading.BoundTest), ("exec-eval", PythonReading.ComputedCode),
                 ("duck-typing", CodeGraphLimit.Candidates), ("duck-typing", PythonReading.FunctionValue), ("computed-all", PythonReading.ComputedExports),
                 ("unclosed", PythonReading.Unclosed), ("refused-escapes", PythonReading.RefusedEscape), ("unreadable-heads", PythonReading.UnreadHead),
                 ("unbound-names", CodeGraphLimit.Unbound), ("outside-fixtures", CodeGraphLimit.UnprovidedFixture),

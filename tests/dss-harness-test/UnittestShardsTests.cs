@@ -159,6 +159,20 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
     }
 
     /// <summary>
+    /// A test of a class a function makes is held by no unit, though one of its class's name and its own stands in its
+    /// module: its id holds the function's locals, and its caller may make it many times - a group code makes.
+    /// </summary>
+    [Fact]
+    public async Task A_test_of_a_class_a_function_makes_is_held_by_no_unit()
+    {
+        var listing = await _strategy.ListAsync(Tests("python|-m|unittest", Saying([], 0, "tests.test_made.Made.test_runs\n")), TestContext.Current.CancellationToken);
+        var made = new AffectedTest("tests/test_made.py:test_runs", "test_runs", "tests/test_made.py", 1, 2, ["unittest"]) { Name = "test_runs", RunBy = "Made", Types = ["Made"] };
+
+        Assert.Equal(["tests.test_made.Made.test_runs"], Named(_strategy.Holding(listing, made)));
+        Assert.Empty(_strategy.Holding(listing, made with { Groups = [null] }));
+    }
+
+    /// <summary>
     /// A unit's module is what its id holds before the types and the name: the file's dotted path, its end or one that ends with
     /// it, its classes written in any case; modules that share a class and a name each hold only their own file's test.
     /// </summary>

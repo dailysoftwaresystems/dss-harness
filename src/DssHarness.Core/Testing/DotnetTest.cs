@@ -468,7 +468,9 @@ internal static class DotnetTest
     /// Each argument <paramref name="arguments"/> give, as <see cref="Given"/> reads those of a <c>dotnet test</c> - or, where
     /// <paramref name="own"/> is false, as <see cref="ApplicationGiven"/> reads an application's - with the one of
     /// <paramref name="arguments"/> it is read of: a file of <c>dotnet</c>'s from <paramref name="start"/>, one of the
-    /// applications' from <paramref name="applicationsStart"/>, and none of theirs where that is null.
+    /// applications' from <paramref name="applicationsStart"/>, and none of theirs where that is null. Each file is read
+    /// once, as <c>dotnet</c> reads one or as an application does, and what it gives stands where it is named last
+    /// (<see cref="ResponseFileWalk{TKey, T}"/>): the work is linear in the files and the names of them.
     /// </summary>
     private static List<(AskedArgument Asked, int From)> Read(IReadOnlyList<string> arguments, IFileSystem fileSystem, string? start, string? applicationsStart, bool own)
     {
@@ -480,65 +482,50 @@ internal static class DotnetTest
             ArgumentNullException.ThrowIfNull(start);
         }
 
-        var read = new List<(AskedArgument Asked, int From)>();
+        // Each file by whose it is to read - dotnet's or the applications' - and its path, whole, as names compare where each
+        // reads its files. What a file gives is said of it where it stands (the name it stands under).
+        var walk = new ResponseFileWalk<(bool Own, string Path), AskedArgument>(new ReadKeys(fileSystem, start, applicationsStart));
+        var top = new List<ResponseFileWalk<(bool Own, string Path), AskedArgument>.Item>(arguments.Count);
 
-        // How names compare where each reads its files, asked once where it is needed.
-        StringComparer? ownPaths = null;
-        StringComparer? theirPaths = null;
-
-        // The files dotnet is reading, each in the place of a line of the one before it.
-        HashSet<string>? reading = null;
-
-        for (var from = 0; from < arguments.Count; from++)
+        foreach (var argument in arguments)
         {
-            Take(arguments[from], null, from);
+            top.Add(Take(argument));
         }
 
-        return read;
+        return [.. walk.Ordered(top).Select(word => (word.Value with { In = word.In }, word.From))];
 
-        // One argument: the command's own, or a line of a file dotnet read in its place.
-        void Take(string argument, string? file, int from)
+        // One argument: the command's own, or a line of a file dotnet read in its place, or a word of one an application did.
+        ResponseFileWalk<(bool Own, string Path), AskedArgument>.Item Take(string argument)
         {
-            if (own && argument == DotnetOptions.Ends)
+            var mode = own;
+
+            if (mode && argument == DotnetOptions.Ends)
             {
                 own = false;
-                read.Add((new AskedArgument(argument, file, Own: false), from));
-                return;
+                return ResponseFileWalk<(bool Own, string Path), AskedArgument>.Item.Of(new AskedArgument(argument, null, Own: false));
             }
 
-            if (argument.Length > 1 && argument[0] == '@' && Whole(argument[1..], own ? start : applicationsStart) is { } whole)
+            // dotnet reads a file its arguments name until its own end, by its lines, the files they name in turn in their
+            // place, and a -- among them ending its own there too, as System.CommandLine reads what a file gives it; an
+            // application reads one by its words, the files they name in turn too, and refuses it whole where it refuses one.
+            if (argument.Length > 1 && argument[0] == '@' && Whole(argument[1..], mode ? start : applicationsStart) is { } whole
+                && walk.Read((mode, whole), () => mode ? OwnLines(whole) : TheirWords(whole)) == ResponseFileWalk<(bool Own, string Path), AskedArgument>.Outcome.Read)
             {
-                if (own && !(reading ??= new HashSet<string>(ownPaths ??= PathCase.In(fileSystem, start!))).Contains(whole) && Text(whole) is { } text)
-                {
-                    reading.Add(whole);
-
-                    foreach (var line in TestingPlatformConfiguration.ResponseFileLines(text))
-                    {
-                        Take(line, argument[1..], from);
-                    }
-
-                    reading.Remove(whole);
-                    return;
-                }
-
-                if (!own && Words(argument[1..], whole, new HashSet<string>(theirPaths ??= PathCase.In(fileSystem, applicationsStart!))) is { } words)
-                {
-                    read.AddRange(words.Select(word => (new AskedArgument(word.Text, word.In, Own: false), from)));
-                    return;
-                }
+                return ResponseFileWalk<(bool Own, string Path), AskedArgument>.Item.Named((mode, whole), argument[1..]);
             }
 
-            read.Add((new AskedArgument(argument, file, own), from));
+            return ResponseFileWalk<(bool Own, string Path), AskedArgument>.Item.Of(new AskedArgument(argument, null, mode));
         }
 
-        // The words an application reads of a response file, each with the file it is in as it is named; null where the
-        // application refuses the file, or one it names in turn.
-        List<(string Text, string In)>? Words(string spelt, string whole, HashSet<string> chain)
+        // What a file dotnet reads gives: each of its lines; null where it cannot be read.
+        List<ResponseFileWalk<(bool Own, string Path), AskedArgument>.Item>? OwnLines(string whole)
+            => Text(whole) is { } text ? [.. TestingPlatformConfiguration.ResponseFileLines(text).Select(Take)] : null;
+
+        // What a file an application reads gives: each of its words, and each file they name in turn; null where the
+        // application refuses it, or one it names in turn.
+        List<ResponseFileWalk<(bool Own, string Path), AskedArgument>.Item>? TheirWords(string whole)
         {
-            if (!chain.Add(whole))
-            {
-                return null;
-            }
+            IReadOnlyList<string> words;
 
             try
             {
@@ -547,34 +534,33 @@ internal static class DotnetTest
                     return null;
                 }
 
-                var words = new List<(string, string)>();
-
-                foreach (var word in TestingPlatformConfiguration.ResponseFileWords(text))
-                {
-                    if (!word.StartsWith('@'))
-                    {
-                        words.Add((word, spelt));
-                    }
-                    else if (Whole(word[1..], applicationsStart) is { } inner && Words(word[1..], inner, chain) is { } held)
-                    {
-                        words.AddRange(held);
-                    }
-                    else
-                    {
-                        return null;
-                    }
-                }
-
-                return words;
+                words = TestingPlatformConfiguration.ResponseFileWords(text);
             }
             catch (FormatException)
             {
                 return null;
             }
-            finally
+
+            var items = new List<ResponseFileWalk<(bool Own, string Path), AskedArgument>.Item>(words.Count);
+
+            foreach (var word in words)
             {
-                chain.Remove(whole);
+                if (!word.StartsWith('@'))
+                {
+                    items.Add(ResponseFileWalk<(bool Own, string Path), AskedArgument>.Item.Of(new AskedArgument(word, null, Own: false)));
+                }
+                else if (Whole(word[1..], applicationsStart) is { } inner
+                    && walk.Read((false, inner), () => TheirWords(inner)) == ResponseFileWalk<(bool Own, string Path), AskedArgument>.Outcome.Read)
+                {
+                    items.Add(ResponseFileWalk<(bool Own, string Path), AskedArgument>.Item.Named((false, inner), word[1..]));
+                }
+                else
+                {
+                    return null;
+                }
             }
+
+            return items;
         }
 
         // A file as it is named, whole from where what reads it starts; null where that is not known or it names none.
@@ -595,9 +581,11 @@ internal static class DotnetTest
             }
         }
 
-        // What a file holds; null where it is not there or cannot be read, a directory among it.
+        // What a file holds, each read a step; null where it is not there or cannot be read, a directory among it.
         string? Text(string whole)
         {
+            Work.Step();
+
             try
             {
                 using var text = new StreamReader(fileSystem.OpenRead(whole), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
@@ -609,6 +597,28 @@ internal static class DotnetTest
                 return null;
             }
         }
+    }
+
+    /// <summary>
+    /// How the files <see cref="Read"/> reads are told apart: whose they are to read - <c>dotnet</c>'s or the applications'
+    /// - and their paths, whole, as names compare where each reads its files (<see cref="PathCase.In"/>), asked once where
+    /// it is needed.
+    /// </summary>
+    /// <param name="fileSystem">What the files are read through.</param>
+    /// <param name="start">Where <c>dotnet</c> reads its files from; none where it reads none.</param>
+    /// <param name="applicationsStart">Where the applications read theirs from; none where that is not known, and they read none.</param>
+    private sealed class ReadKeys(IFileSystem fileSystem, string? start, string? applicationsStart) : IEqualityComparer<(bool Own, string Path)>
+    {
+        private StringComparer? _own;
+        private StringComparer? _theirs;
+
+        /// <inheritdoc/>
+        public bool Equals((bool Own, string Path) x, (bool Own, string Path) y) => x.Own == y.Own && Paths(x.Own).Equals(x.Path, y.Path);
+
+        /// <inheritdoc/>
+        public int GetHashCode((bool Own, string Path) obj) => HashCode.Combine(obj.Own, Paths(obj.Own).GetHashCode(obj.Path));
+
+        private StringComparer Paths(bool own) => own ? _own ??= PathCase.In(fileSystem, start!) : _theirs ??= PathCase.In(fileSystem, applicationsStart!);
     }
 
     /// <summary>
@@ -1227,6 +1237,9 @@ internal static class DotnetTest
         var unproved = new List<string>();
         var left = new List<string>();
 
+        // What a note before the run named, each asked by one lookup: no file written is held to every one of them.
+        var noted = new HashSet<string>(said, paths);
+
         // Each file a place may be: what the results read, and what a note before the run named - one that lands there is
         // left out below, as it was said - each hashed once under each key the applications' digests are asked by.
         var candidates = new Dictionary<ReportDigests, ReportFiles>();
@@ -1263,7 +1276,7 @@ internal static class DotnetTest
                 }
             }
 
-            foreach (var (file, (applications, by)) in written.Where(one => one.Value.Applications.Count > 1 && !said.Contains(one.Key, paths)).OrderBy(one => one.Key, StringComparer.Ordinal))
+            foreach (var (file, (applications, by)) in written.Where(one => one.Value.Applications.Count > 1 && !noted.Contains(one.Key)).OrderBy(one => one.Key, StringComparer.Ordinal))
             {
                 var each = $"{applications.Count} test applications each wrote their report to '{file}', as {Names.All([.. by])} "
                     + $"{(by.Count == 1 ? "names" : "name")} it, over the one before it";
