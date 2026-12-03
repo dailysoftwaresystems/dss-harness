@@ -2154,6 +2154,15 @@ public sealed partial class GitClient(
         var asked = $"'{GitExecutable} {string.Join(' ', arguments)}'";
         Action<string> say = line => _output.Warn(GitExecutable, line);
 
+        // No git of the tool's starts in, or names, a repository of the work's own: a place a launch's work writes that no
+        // pinned tree covers (GitMirrors.InTheWorks) - before every other rule, hooked or not, over a mirror or not.
+        if (GitMirrors.InTheWorks(pins, directory, arguments) is { } theWorks)
+        {
+            say(theWorks);
+
+            return new GitCommandResult(Refused, string.Empty, theWorks, TimedOut: false);
+        }
+
         // Cleared before every question, not only before every change. Each outranks the repository,
         // the working tree or the index that `-C <directory>` would otherwise select, so a hook, or a
         // command started from another checkout, steers every answer git gives: the harness would then

@@ -4486,6 +4486,20 @@ puts the branch where the state says. A worktree added while the work ran - by t
 is none of it: no ground writes a worktree's git directory but its own. The user's own git, an editor or a prompt
 started outside read the repository as it stands - the refs and objects the work wrote, and a repository it made
 inside its tree, whose configuration git started in that directory runs as any repository's.
+The threat the seal guards is the work's code reaching the tool's rights: a configuration, a hook, a filter, a driver or
+an alias the work could have written, run by a git of the tool's outside the isolation. So every git of the tool's over
+a tree an isolated agent works over reads no configuration the work wrote - over the tree's mirror, with the person's
+configuration kept whole or one the tool made of the work's, or on Windows as it stands where it reads none of the
+work's (`GitMirrors.MeetAsync`) - and runs a hook only as a commit or a push at a launch's own pin (`GitMirrors.Hooked`); and none
+starts in, or names, a place a running launch's work writes that no pinned tree covers (`GitMirrors.InTheWorks`, the
+first rule `GitClient` meets for every git it starts, hooked or not; `GitDirectoryPins.WrittenHolding`, by what the paths
+say alone, over this process's pins and every live launch's recorded ones). A repository the agent made there - in its
+caches, or in a temporary directory outside every tree it works over - is the agent's own code, as a script it wrote is: its
+configuration and hooks run only when the agent's own commands run git in it, inside the isolation, with the work's
+rights, which the words policy reads (`AgentPolicy`); the tool runs no git in one, and only ever deletes it with the
+agent. Its work directory is below the main checkout, which every launch pins, and an agent's tree under a
+`worktrees.root` outside the main checkout is pinned for its launch: a repository made below either is met as below any
+pinned tree.
 On Linux and macOS, where an open of a file can wait for ever - a pipe the work put where git reads, a `.gitignore`, a
 `.gitattributes`, a `.gitmodules`, a file it compares - a git of the tool's meets a tree an isolated agent works over by
 its verb's class, every verb a git of the tool's runs listed by what it opens by one owner

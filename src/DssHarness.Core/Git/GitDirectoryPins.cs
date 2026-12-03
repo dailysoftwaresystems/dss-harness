@@ -193,6 +193,26 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
         return tree;
     }
 
+    /// <summary>
+    /// The place a launch's work writes - each pin's, this process's launches' and every other live one's, as each names it
+    /// (<see cref="GitDirectoryPin.Written"/>) - that <paramref name="place"/> is or is below, by what the paths say alone;
+    /// null where it is in none, a pin that names none of what its work writes adding none. A repository a git finds or is
+    /// named there that no pinned tree covers (<see cref="Covers"/>) is the work's own - one it may make at any time, its
+    /// configuration and hooks its to write - which no git of the tool's runs in (<see cref="GitMirrors.MeetAsync"/>).
+    /// </summary>
+    /// <param name="place">A directory a git of the tool's starts in, or one its own options name.</param>
+    public string? WrittenHolding(string place)
+    {
+        if (string.IsNullOrWhiteSpace(place))
+        {
+            return null;
+        }
+
+        var key = Key(place);
+
+        return Pinned().Values.SelectMany(pin => pin.Written ?? Array.Empty<string>()).FirstOrDefault(root => AtOrBelow(root, key));
+    }
+
     /// <summary>Whether the path <paramref name="key"/> is <paramref name="directory"/> or below it, both as <see cref="Key"/> spells them.</summary>
     private static bool AtOrBelow(string directory, string key)
         => Key(directory) is var root && (string.Equals(root, key, StringComparison.Ordinal) || key.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal));

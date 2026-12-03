@@ -303,6 +303,67 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// A git of the tool's that starts in a place a launch's work writes that no pinned tree covers, or whose own options name
+    /// one, is refused, said, and runs nowhere - one that runs the repository's hooks too (<see cref="GitMirrors.InTheWorks"/>,
+    /// <see cref="GitDirectoryPins.WrittenHolding"/>): a repository there is the work's own - one it may make at any time,
+    /// its configuration and hooks its to write. One in a place no launch writes runs as it stands.
+    /// </summary>
+    [Fact]
+    public async Task AGitInAPlaceTheWorkWritesThatNoPinnedTreeCovers_IsRefused_AndRunsNowhere()
+    {
+        using var temp = new TempDirectory();
+        var tree = temp.Combine("tree");
+        var gitDirectory = temp.Combine("git");
+        var work = temp.Combine("work");
+        var made = Path.Combine(work, "made");
+        var free = temp.Combine("free");
+
+        foreach (var directory in new[] { tree, gitDirectory, made, free })
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, gitDirectory, gitDirectory, written: [tree, work]);
+        var output = Substitute.For<IHarnessOutput>();
+        var (git, requests) = Scripted(pins, output);
+        var token = TestContext.Current.CancellationToken;
+
+        foreach (var (directory, arguments, place) in new (string, string[], string)[]
+        {
+            (made, ["status"], made),
+            (work, ["rev-parse", "--git-dir"], work),
+            (free, ["--git-dir=" + Path.Combine(made, ".git"), "log"], Path.Combine(made, ".git")),
+            (free, ["-C", made, "status"], made),
+        })
+        {
+            var said = $"'git {string.Join(' ', arguments)}' is refused in '{directory}': '{place}' is at or below '{work}', a place an "
+                + "isolated agent's work writes that no pinned tree covers - a repository git finds or is named there is the work's "
+                + "own, which it may make at any time, its configuration and hooks the work's to write, and no git of the tool's runs "
+                + "in one";
+
+            var answered = await git.RunAsync(directory, arguments, cancellationToken: token);
+
+            Assert.Equal(128, answered.ExitCode);
+            Assert.Equal(said, answered.StandardError);
+            output.Received(1).Warn("git", said);
+        }
+
+        var hooked = await git.RunWithHooksAsync(made, ["commit", "-m", "x"], TimeSpan.FromMinutes(1), isolation: null, values: null, token);
+
+        Assert.Equal(
+            (128, $"'git commit -m x' is refused in '{made}': '{made}' is at or below '{work}', a place an isolated agent's work writes "
+                + "that no pinned tree covers - a repository git finds or is named there is the work's own, which it may make at any time, "
+                + "its configuration and hooks the work's to write, and no git of the tool's runs in one"),
+            (hooked.ExitCode, hooked.StandardError));
+        Assert.Empty(requests);
+
+        await git.RunAsync(free, ["status"], cancellationToken: token);
+
+        Assert.Equal([free], requests.Select(request => request.WorkingDirectory).ToArray());
+    }
+
+    /// <summary>
     /// A git of the tool's whose own options name where it works - <c>--git-dir</c>, <c>--work-tree</c>, <c>-C</c>, in each
     /// form - which outrank what the mirror gives git, is refused, said, and runs nowhere where it starts in a pinned tree or
     /// names a pinned tree or git directory, however it spells it; one that names a submodule's repository strictly inside the

@@ -829,6 +829,39 @@ public sealed class GitMirrors(IFileSystem fileSystem)
     }
 
     /// <summary>
+    /// Why a git of the tool's is refused that starts in, or whose own options name (<see cref="NamedPlaces"/>), a place a
+    /// launch's work writes that no pinned tree covers (<see cref="GitDirectoryPins.WrittenHolding"/>) - hooked or not, met
+    /// over a mirror or not; null where it meets none. A repository git finds or is named there is the work's own - one it
+    /// may make there at any time, its configuration and hooks its to write - which no git of the tool's runs in: the
+    /// one rule every git of the tool's meets before any other (<see cref="GitClient"/>), so no caller runs one there.
+    /// </summary>
+    /// <param name="pins">The pins; none where null.</param>
+    /// <param name="directory">The directory git is run in.</param>
+    /// <param name="arguments">The command's arguments, as git takes them.</param>
+    internal static string? InTheWorks(GitDirectoryPins? pins, string directory, IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        if (pins is null)
+        {
+            return null;
+        }
+
+        foreach (var place in (IEnumerable<string>)[directory, .. NamedPlaces(arguments, directory).Select(one => one.Place)])
+        {
+            if (!pins.Covers(place) && pins.WrittenHolding(place) is { } written)
+            {
+                return $"'git {string.Join(' ', arguments)}' is refused in '{directory}': '{place}' is at or below '{written}', a "
+                    + "place an isolated agent's work writes that no pinned tree covers - a repository git finds or is named there "
+                    + "is the work's own, which it may make at any time, its configuration and hooks the work's to write, and no "
+                    + "git of the tool's runs in one";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Why a git whose store of the question's own would read <paramref name="objects"/> beside its own is refused: a place of
     /// a tree an isolated agent works over, or of its git directories, that no mirror of the repository it is met for stands
     /// in for - git would open it as the work left it.
