@@ -426,9 +426,11 @@ public sealed partial class HelpTests
             "read as each reader reads them (`TestApplications.Listing`, over `DotnetTest.Words`): `dotnet test`'s listing and each "
                 + "application's are given a response file that holds one as the words it holds but those, one that holds none as it is "
                 + "named, and a response file after a report's option is never taken for its value.",
-            "Every property is held to it after the run, whoever gave it, and a file a note before the run named is not said again.",
+            "Every property is held to it after the run, whoever gave it, and a file a note before the run named is not said again, "
+                + "whether a value names it as it is or by a digest.",
             $"An MSBuild older than {MSBuildWitness.DigestsSince} (`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.DigestsSince)}`), whose "
-                + "`StableStringHash` takes no algorithm, as its documentation says, makes no digest and says such a value as `_`.",
+                + "`StableStringHash` takes no algorithm, as its documentation says, makes no digest and says such a value as `_` - the "
+                + ".NET SDKs 8.0.1xx and 8.0.2xx (MSBuild 17.8 and 17.9; an older one says nothing at all)",
             "each record says MSBuild's version and its digest, under the witness's key, of a fixed calibration text "
                 + $"(`{nameof(ReportDigest)}.{nameof(ReportDigest.Calibration)}`, a character of each length UTF-8 gives one and letters "
                 + "of both cases), which the harness makes too (`MSBuildWitness.Calibrated`, through which every record is read); where "

@@ -383,6 +383,44 @@ public sealed partial class ShardsEndToEndTests
     }
 
     /// <summary>
+    /// The npm of a project of Node.js reads peer dependencies as its lock was made - vitest's as npm 6 did, by its own
+    /// <c>.npmrc</c> (<see cref="ShardProjects.Vitest"/>), and jest's and Playwright's as npm reads them by default - so
+    /// every npm command on it reads its tree alike: read where its install runs, of the project alone, no configuration
+    /// of the machine's user's or of npm's install read beside it.
+    /// </summary>
+    /// <param name="captures">The project's captures, which name it.</param>
+    /// <param name="asNpm6">Whether its lock was made with npm reading peer dependencies as npm 6 did.</param>
+    [Theory]
+    [InlineData("jest", false)]
+    [InlineData("vitest", true)]
+    [InlineData("playwright", false)]
+    public async Task AProjectsNpm_ReadsPeerDependenciesAsItsLockWasMade(string captures, bool asNpm6)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var npm = Found(harness, OperatingSystem.IsWindows() ? "npm.cmd" : "npm");
+        var user = temp.WriteFile("user.npmrc", string.Empty);
+        var global = temp.WriteFile("global.npmrc", string.Empty);
+
+        new[] { ShardProjects.Jest, ShardProjects.Vitest, ShardProjects.Playwright }.Single(project => project.Lock!.Value.Folder == captures).WriteTo(temp);
+
+        Assert.Equal(
+            asNpm6 ? "true" : "false",
+            (await RanAsync(
+                harness,
+                temp,
+                new Dictionary<string, string?> { ["npm_config_legacy_peer_deps"] = null },
+                npm,
+                "config",
+                "get",
+                "legacy-peer-deps",
+                $"--userconfig={user}",
+                $"--globalconfig={global}",
+                "--no-update-notifier",
+                "--logs-max=0")).Trim());
+    }
+
+    /// <summary>
     /// A lock is held to the public registries by every entry it holds: a git, a <c>file:</c>, a path and a linked
     /// dependency, one of another registry and one with no hash are each named, and the project's own entry and a public
     /// registry's are not - of npm's lock and of pub's.
