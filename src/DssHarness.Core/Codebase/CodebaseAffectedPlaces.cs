@@ -169,7 +169,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             _ => [],
         };
 
-        return places.Select(place => Key(place, id));
+        return Work.Each(places).Select(place => Key(place, id));
     }
 
     /// <summary>The test a place of <see cref="Run"/> is of, and the type that runs it: null where none does.</summary>
@@ -185,10 +185,13 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         var (_, of) => queries.IsSet(of) ? null : of,
     };
 
-    /// <summary>Each step of <paramref name="place"/>, once: told the first time it is asked, and the same each time after.</summary>
+    /// <summary>
+    /// Each step of <paramref name="place"/>, once: told the first time it is asked, each step told a counted one
+    /// (<see cref="Work.Each{T}"/>), and the same each time after.
+    /// </summary>
     /// <param name="place">A place, as a walk names it.</param>
     public IReadOnlyList<GraphStep> Steps(string place)
-        => _steps.TryGetValue(place, out var known) ? known : _steps[place] = [.. Onward(place).Concat(_before[place].Where(IsHere)).Distinct()];
+        => _steps.TryGetValue(place, out var known) ? known : _steps[place] = [.. Work.Each(Onward(place).Concat(_before[place].Where(IsHere))).Distinct()];
 
     /// <summary>What <paramref name="change"/> changed was before it, once for each time it was asked what that was; none where it never was.</summary>
     /// <param name="change">A change.</param>
@@ -253,9 +256,9 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
     // ---- The steps of each place ----
 
-    /// <summary>The steps of <paramref name="change"/>, once each.</summary>
+    /// <summary>The steps of <paramref name="change"/>, once each, each told a counted step (<see cref="Work.Each{T}"/>).</summary>
     /// <param name="change">A change.</param>
-    public IReadOnlyList<GraphStep> Began(GraphAffecting change) => [.. OfChange(change).Distinct()];
+    public IReadOnlyList<GraphStep> Began(GraphAffecting change) => [.. Work.Each(OfChange(change)).Distinct()];
 
     /// <summary>The step to the project <paramref name="id"/> names, as what a doubt is of.</summary>
     /// <param name="id">A project's id, the view's.</param>
