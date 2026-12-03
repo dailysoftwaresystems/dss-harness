@@ -315,11 +315,11 @@ public sealed class DoctestShards : ITestShardStrategy
     /// innermost: those whose name is that name, and for a template's test those whose name begins with it and continues in
     /// angle brackets. Where the graph names a suite, only a unit of that suite answers - one whose suites the listing does
     /// not say, as a listing of several programs made one may not, answers none; where it names none (the test is in none,
-    /// or code makes the suite's name), a unit of any suite does. A name code makes answers none. Found through the
-    /// listing's index of every name and the name before each of its angle brackets, by itself and in each suite the
-    /// listing says it is in, made once (<see cref="ListingIndex.Own"/>): every unit found holds the test, however many
-    /// programs of a listing made one share a name - a step for each unit indexed, each character of its names and suites,
-    /// and each unit found (<see cref="Work.Step"/>).
+    /// or code makes the suite's name), a unit of any suite does. A name code makes answers none; a template's name that
+    /// holds an angle bracket itself is answered by its cases in any suite - more, never fewer. Found through the listing's
+    /// index (<see cref="NameIndex"/>), made once (<see cref="ListingIndex.Own"/>): every unit found holds the test, however
+    /// many programs of a listing made one share a name - a step for each unit indexed, each character of its names and
+    /// suites, each key it is indexed under, and each unit found (<see cref="Work.Step"/>).
     /// </summary>
     /// <param name="listing">What <see cref="ListAsync"/> listed.</param>
     /// <param name="groups">The graph's names of the suites around the test, outermost first; a <see langword="null"/> entry where code makes one.</param>
@@ -338,27 +338,34 @@ public sealed class DoctestShards : ITestShardStrategy
         var asked = TextSlice.Of(name);
         var suite = groups is { Count: > 0 } && groups[^1] is { } innermost ? TextSlice.Of(innermost) : (TextSlice?)null;
 
-        // Its own name, and where it has cases the name before an angle bracket of each of them.
-        IEnumerable<(TextSlice Name, bool Whole)> keys = cases ? [(asked, true), (asked, false)] : [(asked, true)];
+        // The unit of its own name, in its suite or any; where it has cases, each named for it before its first angle
+        // bracket in its suite, or any - and any such case of a name that holds an angle bracket, in any suite.
+        var own = suite is { } within ? index.InSuite[(asked, true, within)] : index.AnySuite[(asked, true)];
+        IEnumerable<TestUnit> templated = !cases ? []
+            : suite is { } inner && !name.Contains('<', StringComparison.Ordinal) ? index.InSuite[(asked, false, inner)]
+            : index.AnySuite[(asked, false)];
 
-        return keys
-            .SelectMany(key => suite is { } within ? index.InSuite[(key.Name, key.Whole, within)] : index.AnySuite[key])
-            .Select(unit =>
-            {
-                Work.Step();
+        return own.Concat(templated).Select(unit =>
+        {
+            Work.Step();
 
-                return unit;
-            });
+            return unit;
+        });
     }
 
     /// <summary>
     /// A listing's units by every name a test of the graph's is held by - its own, whole, and the name before each of its
-    /// angle brackets, a template test's, whose cases are named for their types - of any suite (<see cref="AnySuite"/>) and in
-    /// each suite the listing says it is in (<see cref="InSuite"/>): each unit once under each, in the listing's order, and
-    /// each name and suite a slice, never a copy (<see cref="TextSlice"/>).
+    /// angle brackets, a template test's, whose cases are named for their types - of any suite (<see cref="AnySuite"/>); and
+    /// by each suite the listing says it is in, joined to its whole name and to its name before its first angle bracket
+    /// alone (<see cref="InSuite"/>). So a unit is indexed under as many keys as its names and twice its suites, never
+    /// their product, each name and suite a slice, never a copy (<see cref="TextSlice"/>); each unit once under each key,
+    /// in the listing's order.
     /// </summary>
     /// <param name="AnySuite">The units by each name, whatever their suites.</param>
-    /// <param name="InSuite">The units by each name and each of their suites; none whose suites the listing does not say.</param>
+    /// <param name="InSuite">
+    /// The units by each of their suites, with their whole name, and with their name before its first angle bracket where
+    /// it has one; none whose suites the listing does not say.
+    /// </param>
     private sealed record NameIndex(
         ILookup<(TextSlice Name, bool Whole), TestUnit> AnySuite,
         ILookup<(TextSlice Name, bool Whole, TextSlice Suite), TestUnit> InSuite)
@@ -382,13 +389,25 @@ public sealed class DoctestShards : ITestShardStrategy
                 .ToList();
 
             return new(
-                units.SelectMany(one => one.Names.Select(key => (Key: key, one.Unit))).ToLookup(pair => pair.Key, pair => pair.Unit),
-                units.SelectMany(one => one.Names.SelectMany(key => one.Suites.Select(suite => (Key: (key.Name, key.Whole, suite), one.Unit)))).ToLookup(pair => pair.Key, pair => pair.Unit));
+                units.SelectMany(one => one.Names.Select(key => Keyed(key, one.Unit))).ToLookup(pair => pair.Key, pair => pair.Unit),
+                units.SelectMany(one => one.Suites.SelectMany(suite => Joined(one.Names, suite).Select(key => Keyed(key, one.Unit)))).ToLookup(pair => pair.Key, pair => pair.Unit));
+
+            // Its whole name with the suite, and its name before its first angle bracket - the second name, where it has one.
+            static IEnumerable<(TextSlice Name, bool Whole, TextSlice Suite)> Joined(List<(TextSlice Name, bool Whole)> names, TextSlice suite)
+                => names.Take(2).Select(key => (key.Name, key.Whole, suite));
+
+            // A step for each key a unit is indexed under.
+            static (TKey Key, TestUnit Unit) Keyed<TKey>(TKey key, TestUnit unit)
+            {
+                Work.Step();
+
+                return (key, unit);
+            }
         }
 
         /// <summary>
-        /// The names a unit is found by: its own, whole, and what comes before each of its angle brackets, each once - each
-        /// of a length of its own - and each a slice of its name.
+        /// The names a unit is found by: its own, whole, and what comes before each of its angle brackets, first to last,
+        /// each once - each of a length of its own - and each a slice of its name.
         /// </summary>
         private static IEnumerable<(TextSlice Name, bool Whole)> Names(string name)
         {

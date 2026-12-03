@@ -12566,8 +12566,10 @@ process from the runtime's randomized string hash, so no names are known ahead t
 character where two hashes meet (`TextSlice`, `TextSlices`): characters linear in the names' length too. An index answers only units
 that hold the test, never candidates filtered after: unittest's is asked for the test's file's dotted path with its types
 and name, whole or from an end of the path, so modules that share a class and a name are each found alone; doctest's
-keys each name - whole, or before an angle bracket for a template's cases - by itself and with each suite the listing
-says its unit is in, so the programs of a listing made one that share a name are each found by their suite alone.
+keys each name of a unit - whole, or before an angle bracket for a template's cases - by itself, and each suite the
+listing says the unit is in joined to its whole name and to its name before its first angle bracket alone: its names
+plus its suites, never their product. So the programs of a listing made one that share a name are each found by their
+suite alone; a template's name that holds an angle bracket itself is answered by its cases in any suite.
 
 **More, never fewer.** Each unit a test is held by is chosen once, in the listing's order, with every unit it must run in
 one process with, each such group walked once, its other units holding none of the test's changes; only a unit of the

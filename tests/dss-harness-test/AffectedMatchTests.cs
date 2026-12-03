@@ -184,11 +184,13 @@ public sealed class AffectedMatchTests
     /// An index of a strategy's listing holds and hashes characters linear in the length of its units' names, however many
     /// places of a name it keys - each a slice of the name, never a copy (<c>TextSlice</c>): one name full of separators,
     /// grown, costs steps that grow evenly - GoogleTest's with a test part grown as well, which each of its suite parts is
-    /// keyed with.
+    /// keyed with; doctest's of one unit in as many suites as its name has angle brackets, which it is keyed under as many
+    /// times as its names and suites together, never their product.
     /// </summary>
     /// <param name="kind">The strategy.</param>
     [Theory]
     [InlineData("doctest")]
+    [InlineData("doctest, suites")]
     [InlineData("boost")]
     [InlineData("unittest")]
     [InlineData("catch2")]
@@ -202,6 +204,10 @@ public sealed class AffectedMatchTests
                 var (strategy, unit, test) = kind switch
                 {
                     "doctest" => ((ITestShardStrategy)new DoctestShards(), $"t{separated}", new AffectedTest("test:t", "t", "tests/t.cpp", 1, 1, []) { Name = "t", Cases = true }),
+                    "doctest, suites" => (
+                        (ITestShardStrategy)new DoctestShards(),
+                        $"t{separated}",
+                        new AffectedTest("test:t", "t", "tests/t.cpp", 1, 1, []) { Groups = [Suite(size - 1)], Name = "t", Cases = true }),
                     "boost" => ((ITestShardStrategy)new BoostTestShards(), $"case{separated}", new AffectedTest("test:case", "case", "tests/t.cpp", 1, 1, []) { Name = "case", Cases = true }),
                     "catch2" => ((ITestShardStrategy)new Catch2Shards(), $"t{string.Concat(Enumerable.Repeat(" - a", size))}", new AffectedTest("test:t", "t", "tests/t.cpp", 1, 1, []) { Name = "t", Cases = true }),
                     "googletest" => (
@@ -210,7 +216,8 @@ public sealed class AffectedMatchTests
                         new AffectedTest("test:t", "t", "tests/t.cpp", 1, 1, []) { Groups = ["S"], Name = new string('t', size), Cases = true }),
                     _ => ((ITestShardStrategy)new UnittestShards(), $"m{separated}.Cases.test_x", new AffectedTest("test:x", "test_x", "mm.py", 1, 1, []) { Name = "test_x", Types = ["Cases"] }),
                 };
-                var listing = new TestListing([new TestUnit(unit, [])]) { StartsIn = string.Empty };
+                IReadOnlyList<string> about = kind == "doctest, suites" ? [$"suite={string.Join('\n', Enumerable.Range(0, size).Select(Suite))}"] : [];
+                var listing = new TestListing([new TestUnit(unit, [])], about) { StartsIn = string.Empty };
 
                 return () => Assert.Single(strategy.Holding(listing, test));
             },
@@ -302,6 +309,9 @@ public sealed class AffectedMatchTests
             _ => throw new ArgumentException($"No strategy of the kind '{kind}'.", nameof(kind)),
         };
     }
+
+    /// <summary>The suite of <paramref name="at"/>, every one of one length.</summary>
+    private static string Suite(int at) => $"s{at.ToString("D5", System.Globalization.CultureInfo.InvariantCulture)}";
 
     /// <summary>A test in the file at <paramref name="path"/>, of <paramref name="frameworks"/>, no type running it.</summary>
     private static AffectedTest Test(string path, IReadOnlyList<string> frameworks)
