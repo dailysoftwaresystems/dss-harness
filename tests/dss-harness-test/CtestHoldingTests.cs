@@ -241,6 +241,54 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
             => new($"units.cpp:{name}", name, "tests/units.cpp", 1, 2, ["boost"]) { Groups = suite is null ? [] : [suite], Name = name };
     }
 
+    /// <summary>
+    /// Entries that start one xUnit.net program, each with a filter of its own runner's, list the program once, those
+    /// filters taken off, and each holds the classes its filter chooses of that listing as xUnit.net matches it.
+    /// </summary>
+    [Fact]
+    public async Task Entries_of_one_xunit_program_list_it_once_and_each_holds_what_its_filter_chooses()
+    {
+        const string Program = "D:/a/app/app/build/xunit_units.exe";
+        const string Listed = """
+            [{"Assembly":"D:\\a\\app\\app\\build\\xunit_units.dll","DisplayName":"Shop.Cart.Adds","ID":"1","Class":"Shop.Cart","Method":"Adds"},
+            {"Assembly":"D:\\a\\app\\app\\build\\xunit_units.dll","DisplayName":"Shop.Cart+Line.Totals","ID":"2","Class":"Shop.Cart+Line","Method":"Totals","Traits":{"Category":["Slow"]}}]
+            """;
+        var document = JsonDepth.ParseNode(Kept(ShardFixtures.Text("ctest", "programs-show-only.json"), "doc_one", "doc_none"))!;
+        var entries = document["tests"]!.AsArray();
+        var asked = new List<TestCommand>();
+
+        entries[0]!["command"] = new JsonArray(Program, "-class", "Shop.Cart");
+        entries[1]!["command"] = new JsonArray(Program, "-trait", "Category=Slow");
+
+        var tests = Shards.Tests(
+            _temp.Path,
+            Ctest.Program,
+            _ => ["--test-dir", "build"],
+            new Answers((command, _) =>
+            {
+                if (command.Program == Ctest.Program)
+                {
+                    return command.Arguments is ["--version"]
+                        ? new ShardAnswer(0, "ctest version 4.3.2\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).\n", string.Empty)
+                        : new ShardAnswer(0, document.ToJsonString(), string.Empty);
+                }
+
+                asked.Add(command);
+
+                return command.Arguments is ["-assemblyInfo"]
+                    ? new ShardAnswer(0, """{"core-framework":"4.0.2"}""", string.Empty)
+                    : new ShardAnswer(0, Listed, string.Empty);
+            })) with { ForSelection = true };
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+
+        Assert.Equal([["-list", "full/json"], ["-assemblyInfo"]], asked.Select(command => command.Arguments));
+        Assert.Equal(["doc_one"], _strategy.Holding(listing, Xunit("Cart")).Select(unit => unit.Name));
+        Assert.Equal(["doc_none"], _strategy.Holding(listing, Xunit("Cart", "Line")).Select(unit => unit.Name));
+
+        static AffectedTest Xunit(params string[] types)
+            => new("CartTests.cs:Adds", "Adds", "tests/CartTests.cs", 1, 2, ["xunit"]) { Types = types, Scope = "Shop", Name = "Adds" };
+    }
+
     /// <summary>ctest's description of its entries with only those named <paramref name="names"/> kept, as they are.</summary>
     private static string Kept(string described, params string[] names)
     {

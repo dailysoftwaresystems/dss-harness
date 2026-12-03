@@ -12149,7 +12149,10 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   entry's own filter here (`IReadsItsFilter`), each framework's own matching ported from its source - GoogleTest's
   positive and negative `:` globs on a name's bytes (`gtest.cc`), doctest's `wildcmp` and case rule with its long and
   short spellings (`doctest.h`), Catch2's `TestSpecParser` state for state with its tags, hidden tests and `--nothrow`,
-  Boost.Test's `--run_test` as `deduce_run_status` applies it, dependencies and labels among it - the program is listed
+  Boost.Test's `--run_test` as `deduce_run_status` applies it, dependencies and labels among it, xUnit.net's own runner's
+  `-class`, `-method`, `-namespace`, `-trait`, `-displayName`, their exclusions and its query language as 4.0.2 reads
+  and matches them (`XunitFilter`, read from its packages: no recursion, so a query of any depth is read in steps of its
+  length; a filter of whole names looked up in `XunitCases`) - the program is listed
   choosing every test, once for all its entries (`IReadsItsFilter.ProgramAsync`: Boost.Test's also drawn as a tree,
   `--list_content=DOT`, read beside `--list_content` in one order), and each entry holds what its filter chooses of that
   listing (`ProgramListing.Chosen`): the listings are as many as the programs, not the entries, and a filter of whole
@@ -12157,7 +12160,9 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`).
   the programs' listings of one strategy and one place as one: a test asks each strategy once, however many programs,
   and finds its entries by a lookup a unit. A form not read - a GoogleTest file of
   options, a Catch2 spec that may name a tag alias or a file of specs beside specs, a filter beyond ASCII on a Windows
-  leg, xUnit.net's filters - has its entry listed by its own command. An entry whose command names
+  leg, xUnit.net's VSTest filter, its options on the testing platform's command line (each takes several values), a
+  pattern of its beyond ASCII, and any filter of a program one of whose names holds a dotless i or a long s, which
+  runtimes fold to ASCII or not by their own tables - has its entry listed by its own command. An entry whose command names
   no framework's option - the bare program `add_test` usually declares - may hold any test, and asking it another
   framework's listing option would run it (doctest runs its tests given an option it does not know), so it is known to
   none, as is one whose listing failed in any way: then no entry is said to hold any test, and the leg runs whole. Which

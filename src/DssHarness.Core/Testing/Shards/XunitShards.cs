@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Build;
@@ -21,11 +22,13 @@ namespace DssHarness.Core.Testing.Shards;
 /// file of arguments, named after <c>@@</c>, holds one a line and no comment, and is its whole command line
 /// or refused, so everything it is given is in the file. 4.0.2 says <c>-trx</c> goes with the next major version and takes
 /// <c>-result-trx</c>, which 3.2.2 does not know. It exits 0 where it ran no test, which is caught by what it reported.
-/// A ctest entry's own filter - <c>-class</c>, <c>-method</c>, <c>-namespace</c>, <c>-trait</c>, a query - is not read
-/// here as the other frameworks' are (<see cref="IReadsItsFilter"/>): how xUnit.net matches one was not read from its
-/// source, so such an entry lists itself by its own command.
+/// A ctest entry's own filter is read here as the other frameworks' are (<see cref="IReadsItsFilter"/>), as its own runner
+/// reads and matches it (<see cref="XunitFilter"/>, ported from 4.0.2): <c>-class</c>, <c>-method</c>, <c>-namespace</c>,
+/// <c>-trait</c>, <c>-displayName</c>, their exclusions and a query. Not read, so such an entry lists itself by its own
+/// command: a VSTest filter, the testing platform's filter options, each of which takes several values, a pattern beyond
+/// ASCII, and a filter of a program one of whose names holds a dotless i or a long s, which runtimes fold differently.
 /// </remarks>
-public sealed class XunitShards : ITestShardStrategy, IOwnOptions
+public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilter
 {
     /// <summary>What a run's report is called where the leg's command names none of its own.</summary>
     public const string ReportName = "xunit.trx";
@@ -115,41 +118,108 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var (before, own) = Parts(tests.Command);
-        var application = DotnetOptions.InEnglish(tests.Command with { Arguments = before });
-        var named = before.LastOrDefault() ?? tests.Command.Program;
+        var (_, own) = Parts(tests.Command);
 
         if (OnPlatform(tests))
         {
-            return await TestApplications.ListAsync(tests, [new TestApplication(named, application)], own, cancellationToken).ConfigureAwait(false);
+            return await TestApplications.ListAsync(tests, [new TestApplication(Named(tests), Application(tests))], own, cancellationToken).ConfigureAwait(false);
         }
 
-        var answer = await AskAsync([.. own, "-list", "full/json"]).ConfigureAwait(false);
+        var units = TestApplications.UnitsOf((await OwnListingAsync(tests, cancellationToken).ConfigureAwait(false)).Tests, ById);
+
+        return DotnetOptions.Values(own, OwnReports).Count > 0
+            ? new TestListing(units)
+            : new TestListing(units, OwnReports[await MajorAsync(tests, "how it is asked for its report", cancellationToken).ConfigureAwait(false) < ReportsByResult ? 0 : 1]);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Its own runner's filters taken off with their values (<see cref="XunitFilter.Unfiltered"/>); none on the testing
+    /// platform's command line, whose filter options each take several values, nor where its tests are given by their ids,
+    /// in its file of arguments or by a VSTest filter, which are not read here.
+    /// </remarks>
+    TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var (before, own) = Parts(tests.Command);
+
+        return !OnPlatform(tests) && XunitFilter.Unfiltered(own) is { } kept ? tests.Command with { Arguments = [.. before, .. kept] } : null;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Its listing as JSON, which says each test's assembly, class, method, display name and traits, and the major version
+    /// of the xUnit it runs on, which says which filters it takes: its <see cref="TestListing.About"/> the two.
+    /// </remarks>
+    async Task<TestListing> IReadsItsFilter.ProgramAsync(SplitTests program, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(program);
+
+        var (tests, json) = await OwnListingAsync(program, cancellationToken).ConfigureAwait(false);
+        var major = await MajorAsync(program, "which filters it takes", cancellationToken).ConfigureAwait(false);
+
+        return new TestListing(TestApplications.UnitsOf(tests, ById), major.ToString(CultureInfo.InvariantCulture), json);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The entry's own filters, read and matched as its runner reads and matches them (<see cref="XunitFilter"/>), against
+    /// each test of the program's listing (<see cref="XunitCases"/>); the classes of the tests they choose. A filter of whole
+    /// names - of classes, methods, display names or namespaces - is looked up; any other is asked of every test.
+    /// </remarks>
+    Func<SplitTests, IReadOnlySet<string>?> IReadsItsFilter.Chooser(SplitTests program, TestListing listing)
+    {
+        ArgumentNullException.ThrowIfNull(program);
+        ArgumentNullException.ThrowIfNull(listing);
+
+        (int Major, XunitCases? Cases) read = listing.About is [var version, var json]
+            && int.TryParse(version, NumberStyles.None, CultureInfo.InvariantCulture, out var major)
+            && TestApplications.ReadXunit(json, Named(program), null).Listed is { } listed
+                ? (major, XunitCases.Of(listed, program.Platform))
+                : (0, null);
+
+        return tests => read.Cases is { } cases && !OnPlatform(tests) && XunitFilter.Read(Parts(tests.Command).Own, read.Major) is { } filter
+            ? cases.Chosen(filter)
+            : null;
+    }
+
+    /// <summary>
+    /// What its own runner lists of <paramref name="tests"/>' command as JSON, read (<see cref="TestApplications.ReadXunit"/>),
+    /// and the JSON itself.
+    /// </summary>
+    /// <exception cref="HarnessException">It could not list them so.</exception>
+    private static async Task<(IReadOnlyList<ApplicationTest> Tests, string Json)> OwnListingAsync(SplitTests tests, CancellationToken cancellationToken)
+    {
+        var (before, own) = Parts(tests.Command);
+        var named = Named(tests);
+        var answer = await tests.Ask(Application(tests) with { Arguments = [.. before, .. own, "-list", "full/json"] }, cancellationToken).ConfigureAwait(false);
         var (found, unread) = TestApplications.ReadXunit(answer.Output, named, DotnetOptions.Values(own, "-explicit").LastOrDefault());
 
-        if (answer.ExitCode != 0 || found is null)
-        {
-            throw Unlisted($"'{named}' could not list its tests as JSON: {answer.Said}{(unread is null ? string.Empty : $", which {unread}")}");
-        }
-
-        var units = TestApplications.UnitsOf(found, ById);
-
-        if (DotnetOptions.Values(own, OwnReports).Count > 0)
-        {
-            return new TestListing(units);
-        }
-
-        var about = await AskAsync("-assemblyInfo").ConfigureAwait(false);
-
-        return MajorOf(about.Output) is { } major
-            ? new TestListing(units, OwnReports[major < ReportsByResult ? 0 : 1])
-            : throw Unlisted($"'{named}' did not say which xUnit it runs on, so nothing says how it is asked for its report: {about.Said}");
-
-        Task<ShardAnswer> AskAsync(params IReadOnlyList<string> asked)
-            => tests.Ask(application with { Arguments = [.. before, .. asked] }, cancellationToken);
-
-        static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"{why}. No test was run.");
+        return answer.ExitCode == 0 && found is not null
+            ? (found, answer.Output)
+            : throw Unlisted($"'{named}' could not list its tests as JSON: {answer.Said}{(unread is null ? string.Empty : $", which {unread}")}");
     }
+
+    /// <summary>The major version of the xUnit <paramref name="tests"/>' program runs on, as it says of its assembly.</summary>
+    /// <param name="tests">The tests.</param>
+    /// <param name="what">What the version says, to end a refusal's sentence.</param>
+    /// <param name="cancellationToken">Stops the asking.</param>
+    /// <exception cref="HarnessException">It did not say.</exception>
+    private static async Task<int> MajorAsync(SplitTests tests, string what, CancellationToken cancellationToken)
+    {
+        var about = await tests.Ask(Application(tests) with { Arguments = [.. Parts(tests.Command).Before, "-assemblyInfo"] }, cancellationToken).ConfigureAwait(false);
+
+        return MajorOf(about.Output) ?? throw Unlisted($"'{Named(tests)}' did not say which xUnit it runs on, so nothing says {what}: {about.Said}");
+    }
+
+    /// <summary>What starts the executable, saying what it says in English, before its own arguments.</summary>
+    private static TestCommand Application(SplitTests tests) => DotnetOptions.InEnglish(tests.Command with { Arguments = Parts(tests.Command).Before });
+
+    /// <summary>The executable, or the assembly <c>dotnet</c> starts, as a refusal names it.</summary>
+    private static string Named(SplitTests tests) => Parts(tests.Command).Before.LastOrDefault() ?? tests.Command.Program;
+
+    private static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"{why}. No test was run.");
 
     /// <inheritdoc/>
     public IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> units, Func<ShardRun> next)

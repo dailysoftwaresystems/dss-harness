@@ -155,11 +155,13 @@ public sealed partial class HelpTests
             "A ctest entry runs a program, and which tests it holds is that program's to say, asked only where the tests a change reaches are "
                 + "chosen: then each entry whose command a strategy above knows by its own options, as --gtest_filter=... or --test-case=..., and "
                 + "no other strategy by how it starts, is weighed by its program, and nothing of it runs. The filters of GoogleTest, doctest, "
-                + "Catch2 and Boost.Test are read here as each framework reads its own: the program is listed choosing every test, once for all "
+                + "Catch2, Boost.Test and xUnit.net's own runner are read here as each framework reads its own: the program is listed choosing every test, once for all "
                 + "the entries that start it, and each entry holds what its filter chooses of that listing, so the listings are as many as the "
                 + "programs however many entries the discover functions give. Boost.Test's program is drawn as a tree too (--list_content=DOT), "
                 + "for its filter runs what a test depends on. Not read, so the entry lists itself: a GoogleTest file of options, a Catch2 spec "
-                + "that may name a tag alias or a file of specs beside specs, a filter beyond ASCII on a Windows leg, and xUnit.net's filters. A "
+                + "that may name a tag alias or a file of specs beside specs, a filter beyond ASCII on a Windows leg, and of xUnit.net a VSTest filter, "
+                + "the testing platform's filter options, a filter beyond ASCII, and any filter of a program one of whose names holds a dotless i "
+                + "or a long s, which runtimes fold differently. A "
                 + "shards run lists ctest alone. An entry whose command names no such option - the bare program, a script, a program of its own environment - or whose "
                 + "listing fails, is known to none, and then no entry is said to hold a test a change reaches: the leg's tests run whole.",
             "Nothing of the kind is kept for .NET, whose listings do not say which tests may not run beside each other.",
