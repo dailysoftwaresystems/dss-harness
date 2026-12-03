@@ -5,25 +5,31 @@ using DssHarness.Core.Testing.Affected;
 namespace DssHarness.Core.Testing.Shards;
 
 /// <summary>
-/// pytest's tests in shards, each node id a unit: listed by its <c>--collect-only -q</c>, given by their node ids on the
-/// command line, and read back from its JUnit report in the xunit1 family, which names each test's file. It is known by
-/// <c>pytest</c> started itself or through <c>python -m pytest</c>.
+/// pytest's tests in shards, each node id a unit: listed by its <c>--collect-only</c> at the verbosity that prints a node
+/// id a line, given by their node ids on the command line, and read back from its JUnit report, whose class and name pytest
+/// makes of each node id. It is known by <c>pytest</c> started itself or through <c>python -m pytest</c>.
 /// </summary>
 /// <remarks>
 /// <para>
 /// Measured with pytest 9.2.0 on Python 3.14.3 (<c>fixtures/shards/pytest</c>). The listing prints a node id a line, from
-/// where pytest was started - a function's <c>path::name</c>, a method's <c>path::Class::name</c>, a parameterized one's with
-/// its id in brackets - and ends with a warnings summary where there are warnings and a count. A node id given as an argument
-/// selects exactly that test, in every form its id takes; one pytest does not know is a usage error (4), and a run or a
-/// listing that collects nothing ends 5 (<see cref="NoTests"/>). <c>-k</c>, <c>-m</c>, <c>--ignore</c> and
+/// pytest's root directory - a function's <c>path::name</c>, a method's <c>path::Class::name</c>, a parameterized one's with
+/// its id in brackets - and ends with a warnings summary where there are warnings and a count. It is asked with
+/// <c>--verbosity=-1</c> last, which sets what any <c>-q</c> or <c>-v</c> before it - the command's own, or its configuration's
+/// <c>addopts</c> - would count, so that is what it prints whatever they say. A node id given as an argument selects exactly
+/// that test, in every form its id takes, read from where pytest starts: one whose file is not below there - a root directory
+/// above it - would be found by no shard, and the listing is refused; one pytest does not know is a usage error (4), and a
+/// run or a listing that collects nothing ends 5 (<see cref="NoTests"/>). <c>-k</c>, <c>-m</c>, <c>--ignore</c> and
 /// <c>--deselect</c> narrow the collection, and the listing is made with them; the command's own positional arguments, where
-/// they are node ids, would narrow it in a way a shard's ids replace, and are refused. A nested class is not collected.
+/// they are node ids, would narrow it in a way a shard's ids replace, and are refused. A nested class is not collected. The
+/// listing's output is asked for in UTF-8 (<c>PYTHONIOENCODING</c>), whatever the system's own encoding is.
 /// </para>
 /// <para>
-/// pytest's default JUnit family names no file; the xunit1 family does (<c>file</c> and <c>line</c>), so each shard's command
-/// is given <c>-o junit_family=xunit1</c> beside the report's path, and a reported test is told its node id by the class
-/// (the module and the classes, dotted) and the name the report gives it. A run leaves <c>.pytest_cache/</c> below where it
-/// starts, as the whole run would.
+/// pytest names each test of its JUnit report by its node id, whatever family it writes (<c>mangle_test_address</c>): its
+/// file's path with dots and without <c>.py</c>, then its classes, is the class, and the rest - the name and its brackets - the
+/// name. So each listed test is named so, and a reported one is told its unit by that alone, whichever file declares the
+/// function - a base class's in another module as much as its own. <c>--basetemp</c> is refused: each pytest empties it as it
+/// starts, under the shards that run beside it, and without it each has a directory of its own. A run leaves
+/// <c>.pytest_cache/</c> below where it starts, as the whole run would.
 /// </para>
 /// </remarks>
 public sealed class PytestShards : ITestShardStrategy
@@ -37,8 +43,10 @@ public sealed class PytestShards : ITestShardStrategy
 
     private const string Report = "--junitxml";
     private const string Alternative = "--junit-xml";
-    private const string Family = "junit_family=xunit1";
     private const string Separator = "::";
+
+    /// <summary>What has Python write its output in UTF-8, whatever the system's encoding is.</summary>
+    private const string OutputEncoding = "PYTHONIOENCODING";
 
     private static readonly RunnerOptions Options = new()
     {
@@ -48,7 +56,7 @@ public sealed class PytestShards : ITestShardStrategy
             + "--max-warnings --ignore --ignore-glob --deselect --confcutdir --import-mode --doctest-report --doctest-glob -c --config-file "
             + "--rootdir --basetemp --debug -o --override-ini --assert --log-level --log-format --log-date-format --log-cli-level "
             + "--log-cli-format --log-cli-date-format --log-file --log-file-mode --log-file-level --log-file-format --log-file-date-format "
-            + "--log-auto-indent --log-disable -k -m -n --numprocesses --dist --maxprocesses --rsyncdir"),
+            + "--log-auto-indent --log-disable -k -m -n --numprocesses --dist --maxprocesses --rsyncdir -p"),
         Flags = RunnerOptions.Set(
             "-x --exitfirst --strict-config --strict-markers --strict --fixtures --funcargs --fixtures-per-test --pdb --trace --runxfail --lf "
             + "--last-failed --ff --failed-first --nf --new-first --cache-clear --sw --stepwise --sw-skip --stepwise-skip --sw-reset "
@@ -102,8 +110,7 @@ public sealed class PytestShards : ITestShardStrategy
         ["--numprocesses"] = Workers,
         ["--dist"] = Workers,
         ["--maxprocesses"] = Workers,
-        ["-o"] = "with which it overrides its configuration, and each shard gives one override of its own for its report: name the override in the configuration file",
-        ["--override-ini"] = "with which it overrides its configuration, and each shard gives one override of its own for its report: name the override in the configuration file",
+        ["--basetemp"] = "which each pytest empties as it starts, under the shards that run beside it: leave it out, and each has a directory of its own",
     };
 
     private const string Stops = "with which it stops before its last test, and a shard would report fewer than it was dealt";
@@ -160,7 +167,9 @@ public sealed class PytestShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(tests);
 
         var start = StartOf(tests.Command)!;
-        var answer = await tests.Ask(start.Giving(tests.Command, Options.Read(start.Own).With(["--collect-only", "-q"], null, "--collect-only", "-co", Report, Alternative)), cancellationToken).ConfigureAwait(false);
+        var environment = new Dictionary<string, string>(tests.Command.Environment, StringComparer.OrdinalIgnoreCase) { [OutputEncoding] = "utf-8" };
+        var listing = start.Giving(tests.Command, Options.Read(start.Own).With(["--collect-only", "--verbosity=-1"], null, Report, Alternative)) with { Environment = environment };
+        var answer = await tests.Ask(listing, cancellationToken).ConfigureAwait(false);
         var ids = answer.Output.Split('\n').Select(line => line.TrimEnd('\r')).TakeWhile(line => line.Length > 0).Where(line => line.Contains(Separator, StringComparison.Ordinal)).ToList();
 
         if (answer.ExitCode == NoTests && ids.Count == 0)
@@ -178,9 +187,40 @@ public sealed class PytestShards : ITestShardStrategy
             throw new HarnessException(HarnessExit.CommandFailed, $"pytest lists '{unnameable}', and no argument can choose that node id alone: one that begins with '-' or holds '::' inside its brackets cannot be given. No test was run.");
         }
 
+        // A node id is from pytest's root directory, and a shard's is read from where it starts: each file must be there.
+        if (ids.Select(FileOf).Distinct(StringComparer.Ordinal).FirstOrDefault(file => !tests.Files.FileExists(Path.Combine(tests.Start, file))) is { } elsewhere)
+        {
+            throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"pytest lists tests of '{elsewhere}', which is no file below where its tests start: its node ids are from its root directory, "
+                + "and a shard given them would find none. Start pytest at its root directory. No test was run.");
+        }
+
         var sources = new SourceFiles(tests.Files, tests.Start);
 
-        return new TestListing([.. ids.Select(id => new TestUnit(id, [new ListedTest(id, id)]) { Source = sources.Name(id[..id.IndexOf(Separator, StringComparison.Ordinal)]) })]);
+        return new TestListing([.. ids.Select(id => new TestUnit(id, [new ListedTest(Reported(id), id)]) { Source = sources.Name(FileOf(id)) })]);
+
+        static string FileOf(string id) => id[..id.IndexOf(Separator, StringComparison.Ordinal)];
+    }
+
+    /// <summary>
+    /// How pytest's JUnit report names the test of the node id <paramref name="id"/>, its class and its name joined by a dot
+    /// (<c>mangle_test_address</c>): the file's path, its separators dots and without <c>.py</c>, then each class, then the name
+    /// with what its brackets hold - a dot there kept.
+    /// </summary>
+    /// <param name="id">The node id.</param>
+    internal static string Reported(string id)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+
+        var bracket = id.IndexOf('[', StringComparison.Ordinal);
+        var (path, cases) = bracket < 0 ? (id, string.Empty) : (id[..bracket], id[bracket..]);
+        var names = path.Split(Separator);
+        var file = names[0].Replace('/', '.');
+
+        names[0] = file.EndsWith(".py", StringComparison.Ordinal) ? file[..^3] : file;
+
+        return string.Join('.', names) + cases;
     }
 
     /// <inheritdoc/>
@@ -204,41 +244,23 @@ public sealed class PytestShards : ITestShardStrategy
 
                 return run with
                 {
-                    Command = start.Giving(run.Command, Options.Read(start.Own).With([$"{Report}={report}", "-o", Family], [.. ids], Report, Alternative)),
+                    Command = start.Giving(run.Command, Options.Read(start.Own).With([$"{Report}={report}"], [.. ids], Report, Alternative)),
                     Report = ShardReports.At(tests, report, tests.Start),
                 };
-            },
-            id => id.Length + 1);
+            });
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// By its class and its name, joined as the report joined them (<see cref="Reported"/>), which the listing named each test
+    /// by: the file the report may name, where the function is declared, says nothing of the node id. A case whose class is its
+    /// own name is told both ways, as the report's reader may have made it.
+    /// </remarks>
     public IEnumerable<string> ListedAs(ReportedTest test)
     {
         ArgumentNullException.ThrowIfNull(test);
 
-        // The xunit1 report names the file; its class is the module and the classes dotted - the module alone for a function -
-        // its name the test with its id. A node id joins the classes as it joins the file and the name.
-        if (test.Source is not { } file || test.Class is not { } owner || ModuleOf(file) is not { } module)
-        {
-            return [];
-        }
-
-        var path = file.Replace('\\', '/');
-
-        return owner == module
-            ? [$"{path}{Separator}{test.Name}"]
-            : owner.StartsWith($"{module}.", StringComparison.Ordinal)
-                ? [$"{path}{Separator}{owner[(module.Length + 1)..].Replace(".", Separator, StringComparison.Ordinal)}{Separator}{test.Name}"]
-                : [];
-    }
-
-    /// <summary>The module a test file names: its path with dots for its separators, without <c>.py</c>.</summary>
-    /// <param name="file">The file as the report names it.</param>
-    private static string? ModuleOf(string file)
-    {
-        var whole = file.Replace('\\', '/');
-
-        return whole.EndsWith(".py", StringComparison.Ordinal) ? whole[..^3].Replace('/', '.') : null;
+        return test.Fulls;
     }
 
     /// <inheritdoc/>

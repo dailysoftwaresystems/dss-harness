@@ -90,7 +90,12 @@ internal sealed record ShardedLeg
 /// <param name="Results">Its own results directory.</param>
 /// <param name="Shard">The shard it ran, of as many; <see langword="null"/> where the tests were not split.</param>
 /// <param name="NoneRan">Whether its whole reports name tests and say that none of them ran: each was skipped, or disabled.</param>
-internal sealed record TestProcess(PhaseResult Phase, string Results, (int Index, int Count)? Shard = null, bool NoneRan = false);
+/// <param name="Report">
+/// The report it was given in place of what its runner prints (<see cref="ITestShardStrategy.PrintsItsSummary"/>), whose
+/// failures its log does not say: read into the digest beside what the invocation declared; <see langword="null"/> for
+/// any other.
+/// </param>
+internal sealed record TestProcess(PhaseResult Phase, string Results, (int Index, int Count)? Shard = null, bool NoneRan = false, string? Report = null);
 
 /// <summary>A part of a leg's test run, ended: a shard of them, or the whole command its shards were held to.</summary>
 /// <param name="Reached">What it came to.</param>
@@ -794,7 +799,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         }
 
         var reached = ShardRan.Together(came) with { Named = [.. unreported, .. undealt.Select(test => test.Describe())] };
-        List<TestProcess> processes = [.. shard.Ran.Select(ran => new TestProcess(ran.Phase, ran.Run.Results, (dealt.Index, dealt.Count), ran.NoneRan))];
+        List<TestProcess> processes = [.. shard.Ran.Select(ran => new TestProcess(ran.Phase, ran.Run.Results, (dealt.Index, dealt.Count), ran.NoneRan, leg.Strategy.PrintsItsSummary ? null : ran.Run.Report))];
         var passed = reached.Verdict == LegVerdict.Passed;
         var fact = dealt.Fact(LedgerReport.Seconds(took), reached.Verdict) with
         {
@@ -903,19 +908,22 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 }
             }, leg.Strategy.MergedReports);
 
-            if (problem is null && named && !ran)
+            if (problem is null && named)
             {
-                if (shown && phase.Witnessed == false)
+                // One none of whose tests ran need print nothing the pattern matches where a test is shown to run; and where
+                // what the pattern would be matched on went to the run's report, which was read whole, that report - every
+                // test it was dealt in it - stands for what its console would have said, a test of it ran or none did.
+                if (phase.Witnessed == false && (!leg.Strategy.PrintsItsSummary || (!ran && shown)))
                 {
                     phase = phase with { Witnessed = null };
                 }
 
-                if (shownHere && phase.ProgramExit is { } ended && ended == leg.Strategy.NoTests)
+                if (!ran && shownHere && phase.ProgramExit is { } ended && ended == leg.Strategy.NoTests)
                 {
                     phase = phase with { ExitCode = 0 };
                 }
 
-                shard.Ran[at] = process with { Phase = phase, NoneRan = true };
+                shard.Ran[at] = process with { Phase = phase, NoneRan = !ran };
             }
 
             problem ??= leg.Strategy.Otherwise(leg.Tests, listing, run);

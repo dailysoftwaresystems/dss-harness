@@ -1,5 +1,7 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
@@ -30,6 +32,14 @@ namespace DssHarness.Core.Testing.Shards;
 /// resources. A fixture's are told by its own properties, though both list them among the dependencies too: an older
 /// ctest was not measured. <c>RUN_SERIAL</c> is honoured across the shards. Shards run at once in one build directory each report
 /// rightly, and write over each other's <c>CTestCostData.txt</c>, so what a test takes is read from the reports alone.
+/// </para>
+/// <para>
+/// A listing to deal the tests starts ctest alone - its version, and <c>--show-only=json-v1</c> - and nothing of an entry's.
+/// Only one for the affected-tests selection (<see cref="SplitTests.ForSelection"/>) lists what each entry's program holds:
+/// once for each program, where the entry's strategy reads the entry's own filter here (<see cref="IReadsItsFilter"/>) -
+/// so the listings are as many as the programs <c>gtest_discover_tests</c>, <c>doctest_discover_tests</c> and
+/// <c>catch_discover_tests</c> start, not as their entries - and by the entry's own command where it does not, or the
+/// filter is one it does not read.
 /// </para>
 /// </remarks>
 public sealed class CtestShards : ITestShardStrategy
@@ -115,7 +125,10 @@ public sealed class CtestShards : ITestShardStrategy
             throw Unlisted(read.Why!);
         }
 
-        var (programs, unknown) = await ProgramsAsync(tests, listed, cancellationToken).ConfigureAwait(false);
+        // What each entry's program holds only the selection reads, so only a listing for it asks: dealing the tests starts nothing of theirs.
+        var (programs, unknown) = tests.ForSelection
+            ? await ProgramsAsync(tests, listed, cancellationToken).ConfigureAwait(false)
+            : (new Dictionary<string, IReadOnlyList<ProgramListing>>(StringComparer.Ordinal), Array.Empty<string>());
 
         return new TestListing(UnitsOf(listed), [version.ToString(), .. unknown.Select(name => $"{Unknown}{name}")]) { Programs = programs };
 
@@ -129,27 +142,176 @@ public sealed class CtestShards : ITestShardStrategy
     /// name (<see cref="TestListing.Programs"/>): an entry holds a test where that strategy's <c>Holding</c> answers any unit
     /// of what it listed of the entry's command. Where any entry's program is known to no strategy - a command that names no
     /// framework's own option, a script, an entry of an environment of its own - that entry may hold any test, so none is
-    /// answered for any: a doubt, and the leg runs whole; which entries those are the listing keeps.
+    /// answered for any: a doubt, and the leg runs whole; which entries those are the listing keeps. So is every entry of a
+    /// listing not made for the selection, which lists no program (<see cref="SplitTests.ForSelection"/>). The entries are
+    /// indexed once for the listing (<see cref="Entries"/>): the programs' listings of one strategy and one place are asked
+    /// as one, so a test asks each strategy once, and the entries that hold what it answers are found by one lookup a unit:
+    /// an entry whose own filter was read holds the test where a unit it chooses does (<see cref="ProgramListing.Chosen"/>).
+    /// The work for a test is the strategies and what holds it, never the entries nor the programs.
     /// </remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
     {
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(test);
 
-        if (listing.Units.Any(unit => !listing.Programs.ContainsKey(unit.Name)))
+        var entries = ListingIndex.Own(listing, nameof(CtestShards), Entries.Of);
+
+        if (!entries.Known)
         {
             return [];
         }
 
-        return listing.Units.Where(unit => listing.Programs[unit.Name].Any(program => program.Strategy.Holding(program.Listing, test).Any()));
+        var holding = new HashSet<TestUnit>(ReferenceEqualityComparer.Instance);
+
+        foreach (var group in entries.Groups)
+        {
+            Work.Step();
+
+            var reached = new HashSet<Program>(ReferenceEqualityComparer.Instance);
+
+            foreach (var unit in group.Strategy.Holding(group.Listing, test))
+            {
+                Work.Step();
+
+                var program = entries.Owner[unit];
+
+                if (reached.Add(program))
+                {
+                    holding.UnionWith(program.Whole);
+                }
+
+                if (program.Choosing.TryGetValue(unit.Name, out var choosing))
+                {
+                    holding.UnionWith(choosing);
+                }
+            }
+        }
+
+        return [.. holding.OrderBy(unit => entries.Place[unit])];
+    }
+
+    /// <summary>
+    /// A listing's entries by the programs they start (<see cref="TestListing.Programs"/>), made once for it in steps linear
+    /// in the entries and the names they choose: whether every entry's program is known, each listing of a program once, and
+    /// of each the entries that choose each of its names and those that hold whatever it holds.
+    /// </summary>
+    private sealed class Entries
+    {
+        private Entries(TestListing listing)
+        {
+            var programs = new Dictionary<TestListing, Program>(ReferenceEqualityComparer.Instance);
+            var place = new Dictionary<TestUnit, int>(ReferenceEqualityComparer.Instance);
+
+            for (var at = 0; at < listing.Units.Count && Known; at++)
+            {
+                Work.Step();
+
+                var entry = listing.Units[at];
+
+                place.TryAdd(entry, at);
+
+                if (!listing.Programs.TryGetValue(entry.Name, out var started))
+                {
+                    Known = false;
+                    break;
+                }
+
+                foreach (var program in started)
+                {
+                    if (!programs.TryGetValue(program.Listing, out var known))
+                    {
+                        programs[program.Listing] = known = new Program(program.Strategy, program.Listing);
+                    }
+
+                    if (program.Chosen is not { } chosen)
+                    {
+                        known.Whole.Add(entry);
+                        continue;
+                    }
+
+                    foreach (var name in chosen)
+                    {
+                        Work.Step();
+
+                        if (!known.Choosing.TryGetValue(name, out var choosing))
+                        {
+                            known.Choosing[name] = choosing = [];
+                        }
+
+                        choosing.Add(entry);
+                    }
+                }
+            }
+
+            var owner = new Dictionary<TestUnit, Program>(ReferenceEqualityComparer.Instance);
+
+            foreach (var program in programs.Values)
+            {
+                foreach (var unit in program.Listing.Units)
+                {
+                    Work.Step();
+                    owner[unit] = program;
+                }
+            }
+
+            // The listings of one strategy that start in one place are asked as one, their units together - and their words
+            // of each unit, where each listing has one a unit - so a test asks each strategy once, however many programs.
+            Groups =
+            [
+                .. programs.Values
+                    .GroupBy(program => (program.Strategy, program.Listing.StartsIn, Aligned: program.Listing.About.Count == program.Listing.Units.Count))
+                    .Select(same => new Group(
+                        same.Key.Strategy,
+                        new TestListing([.. same.SelectMany(program => program.Listing.Units)], same.Key.Aligned ? [.. same.SelectMany(program => program.Listing.About)] : [])
+                        {
+                            StartsIn = same.Key.StartsIn,
+                        })),
+            ];
+            Owner = owner;
+            Place = place;
+        }
+
+        /// <summary>Whether every entry's program is known.</summary>
+        public bool Known { get; } = true;
+
+        /// <summary>The listings of the programs the entries start, those of one strategy and one place as one.</summary>
+        public IReadOnlyList<Group> Groups { get; } = [];
+
+        /// <summary>The program each unit of those listings is of.</summary>
+        public IReadOnlyDictionary<TestUnit, Program> Owner { get; } = new Dictionary<TestUnit, Program>();
+
+        /// <summary>Each entry's place in the listing, the first where it is listed twice.</summary>
+        public IReadOnlyDictionary<TestUnit, int> Place { get; }
+
+        /// <summary>Indexes <paramref name="listing"/>.</summary>
+        /// <param name="listing">A listing of ctest's.</param>
+        public static Entries Of(TestListing listing) => new(listing);
+    }
+
+    /// <summary>The listings of one strategy's programs that start in one place, as one listing.</summary>
+    /// <param name="Strategy">The strategy that listed them.</param>
+    /// <param name="Listing">Their units together.</param>
+    private sealed record Group(ITestShardStrategy Strategy, TestListing Listing);
+
+    /// <summary>One program's listing, as several entries may start it, with the entries that start it.</summary>
+    /// <param name="Strategy">The strategy that listed it.</param>
+    /// <param name="Listing">What it listed.</param>
+    private sealed record Program(ITestShardStrategy Strategy, TestListing Listing)
+    {
+        /// <summary>The entries that hold whatever it holds: their own filter is not read here.</summary>
+        public List<TestUnit> Whole { get; } = [];
+
+        /// <summary>The entries that choose each of its names by their own filter.</summary>
+        public Dictionary<string, List<TestUnit>> Choosing { get; } = new(StringComparer.Ordinal);
     }
 
     /// <summary>
     /// What the program of each entry is, as the one strategy whose <see cref="ITestShardStrategy.Matches"/> holds for the
-    /// entry's own command listed it - asked once for each command, by that strategy's own listing, which runs no test - and
+    /// entry's own command listed it - asked once for each program its filter taken off where the strategy reads that filter
+    /// here, else once for each command, by that strategy's own listing, which runs no test - and
     /// the names of the entries no strategy can say that of: one whose command no strategy, or more than one, knows; one it
-    /// would refuse as it stands; one that sets its own environment or names no directory it starts in, which the listing
-    /// could not start as ctest does; and one whose listing failed.
+    /// would refuse - its program where its filter is read here, else as it stands; one that sets its own environment or names no directory it starts in, which the listing
+    /// could not start as ctest does; and one whose listing failed, however it did.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="listed">The entries ctest listed.</param>
@@ -159,9 +321,10 @@ public sealed class CtestShards : ITestShardStrategy
         IReadOnlyList<CtestTest> listed,
         CancellationToken cancellationToken)
     {
-        var asked = new Dictionary<string, ProgramListing?>(StringComparer.Ordinal);
+        var asked = new Dictionary<string, Listed?>(StringComparer.Ordinal);
         var programs = new Dictionary<string, List<ProgramListing>>(StringComparer.Ordinal);
         var unknown = new List<string>();
+        var unknownNames = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var entry in listed)
         {
@@ -169,7 +332,7 @@ public sealed class CtestShards : ITestShardStrategy
 
             if (program is null)
             {
-                if (!unknown.Contains(entry.Name, StringComparer.Ordinal))
+                if (unknownNames.Add(entry.Name))
                 {
                     unknown.Add(entry.Name);
                 }
@@ -187,12 +350,17 @@ public sealed class CtestShards : ITestShardStrategy
 
         // A name one of whose entries is unknown is unknown whole: any of them may be the one that holds a test.
         return (
-            programs.Where(name => !unknown.Contains(name.Key, StringComparer.Ordinal)).ToDictionary(name => name.Key, name => (IReadOnlyList<ProgramListing>)name.Value, StringComparer.Ordinal),
+            programs.Where(name => !unknownNames.Contains(name.Key)).ToDictionary(name => name.Key, name => (IReadOnlyList<ProgramListing>)name.Value, StringComparer.Ordinal),
             unknown);
     }
 
+    /// <summary>What one command listed, and how the entries that start its program choose of it; none where they are not read here.</summary>
+    /// <param name="Listing">What it listed.</param>
+    /// <param name="Chooser">What each entry chooses of it (<see cref="IReadsItsFilter.Chooser"/>).</param>
+    private sealed record Listed(TestListing Listing, Func<SplitTests, IReadOnlySet<string>?>? Chooser);
+
     /// <summary>The entry's program as its one strategy listed it; null where no strategy can say (<see cref="ProgramsAsync"/>).</summary>
-    private static async Task<ProgramListing?> ProgramOfAsync(SplitTests tests, CtestTest entry, Dictionary<string, ProgramListing?> asked, CancellationToken cancellationToken)
+    private static async Task<ProgramListing?> ProgramOfAsync(SplitTests tests, CtestTest entry, Dictionary<string, Listed?> asked, CancellationToken cancellationToken)
     {
         if (entry.Command is not { Count: > 0 } whole
             || entry.Property("ENVIRONMENT") is not null
@@ -202,35 +370,90 @@ public sealed class CtestShards : ITestShardStrategy
             return null;
         }
 
-        var program = whole[0];
-        IReadOnlyList<string> arguments = [.. whole.Skip(1)];
-        var key = string.Join('\n', whole.Prepend(start));
+        var own = Starting(tests, new TestCommand(whole[0], [.. whole.Skip(1)], tests.Command.Environment, start));
+        var serving = TestShardStrategies.Serving([.. TestShardStrategies.All.Where(strategy => strategy is not CtestShards)], own);
+
+        if (serving is not [var strategy])
+        {
+            return null;
+        }
+
+        // The program the entry starts, choosing every test, listed once for every entry that starts it, and the entry's
+        // own filter read of that listing - what would refuse the program refuses the entry; else, where the filter is one
+        // not read here, the entry's own command.
+        if (strategy is IReadsItsFilter reads && reads.Unfiltered(own) is { } unfiltered)
+        {
+            var program = Starting(own, unfiltered);
+
+            if (strategy.Problem(program) is not null
+                || await ListedAsync(program, strategy, reads, asked, cancellationToken).ConfigureAwait(false) is not { Chooser: { } chooser } listed)
+            {
+                return null;
+            }
+
+            if (chooser(own) is { } chosen)
+            {
+                return new ProgramListing(strategy, listed.Listing) { Chosen = chosen };
+            }
+        }
+
+        return strategy.Problem(own) is null && await ListedAsync(own, strategy, null, asked, cancellationToken).ConfigureAwait(false) is { } itself
+            ? new ProgramListing(strategy, itself.Listing)
+            : null;
+    }
+
+    /// <summary>
+    /// The leg's tests as <paramref name="command"/> runs them, from where it starts - its test applications too, as where no
+    /// build says otherwise a leg's are (<see cref="SplitTests.ApplicationsStart"/>): ctest starts the entry's program there.
+    /// </summary>
+    /// <param name="tests">The leg's tests, or an entry's.</param>
+    /// <param name="command">The command, with the directory it starts in.</param>
+    private static SplitTests Starting(SplitTests tests, TestCommand command)
+        => tests with
+        {
+            Invocation = tests.Invocation with
+            {
+                Runner = command.Program,
+                Args = command.Arguments,
+                FilterArg = null,
+                ExcludeArg = null,
+                LabelArg = null,
+                WorkingDirectory = command.WorkingDirectory,
+                Shard = null,
+            },
+            Command = command,
+            Start = command.WorkingDirectory!,
+            ApplicationsStart = command.WorkingDirectory,
+        };
+
+    /// <summary>
+    /// What <paramref name="strategy"/> lists of <paramref name="own"/>'s command, asked once for each command and the
+    /// directory it starts in, with how the entries that start it choose of it where <paramref name="reads"/> says;
+    /// null where the listing failed, however it did.
+    /// </summary>
+    private static async Task<Listed?> ListedAsync(SplitTests own, ITestShardStrategy strategy, IReadsItsFilter? reads, Dictionary<string, Listed?> asked, CancellationToken cancellationToken)
+    {
+        var key = string.Join('\n', [strategy.Runner, own.Start, own.Command.Program, .. own.Command.Arguments]);
 
         if (asked.TryGetValue(key, out var known))
         {
             return known;
         }
 
-        var command = new TestCommand(program, arguments, tests.Command.Environment, start);
-        var own = tests with
-        {
-            Invocation = tests.Invocation with { Runner = program, Args = arguments, FilterArg = null, ExcludeArg = null, LabelArg = null, WorkingDirectory = start, Shard = null },
-            Command = command,
-            Start = start,
-        };
-        var serving = TestShardStrategies.Serving([.. TestShardStrategies.All.Where(strategy => strategy is not CtestShards)], own);
-        ProgramListing? found = null;
+        Listed? found = null;
 
-        if (serving is [var strategy] && strategy.Problem(own) is null)
+        try
         {
-            try
-            {
-                found = new ProgramListing(strategy, await strategy.ListAsync(own, cancellationToken).ConfigureAwait(false));
-            }
-            catch (HarnessException)
-            {
-                // A program whose listing failed says nothing of what it holds: its entry is unknown, and the leg runs whole.
-            }
+            var listing = reads is null
+                ? await strategy.ListAsync(own, cancellationToken).ConfigureAwait(false)
+                : await reads.ProgramAsync(own, cancellationToken).ConfigureAwait(false);
+
+            found = new Listed(listing, reads?.Chooser(own, listing));
+        }
+        catch (Exception failed) when (failed is HarnessException or IOException or UnauthorizedAccessException or JsonException or XmlException or NotSupportedException)
+        {
+            // A program whose listing failed - refused, or unable to read or write what it reads - says nothing of what it
+            // holds: its entry is unknown, and the leg runs whole.
         }
 
         asked[key] = found;

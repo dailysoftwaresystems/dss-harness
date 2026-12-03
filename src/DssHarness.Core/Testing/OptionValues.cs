@@ -24,6 +24,33 @@ internal static class OptionValues
         return option.EndsWith(Joins) ? [option + value] : [option, value];
     }
 
+    /// <summary>
+    /// <paramref name="arguments"/> without every value <paramref name="option"/> gives in them (<see cref="Of"/>): each
+    /// argument it begins, where it ends with <c>=</c>, else each of it and the argument after it.
+    /// </summary>
+    /// <param name="arguments">The arguments.</param>
+    /// <param name="option">The option, as the invocation declares it.</param>
+    public static IReadOnlyList<string> Without(IReadOnlyList<string> arguments, string option)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(option);
+
+        var kept = new List<string>(arguments.Count);
+
+        for (var at = 0; at < arguments.Count; at++)
+        {
+            if (option.EndsWith(Joins) ? arguments[at].StartsWith(option, StringComparison.Ordinal) : arguments[at] == option)
+            {
+                at += option.EndsWith(Joins) ? 0 : 1;
+                continue;
+            }
+
+            kept.Add(arguments[at]);
+        }
+
+        return kept;
+    }
+
     /// <summary>An option as its runner names it, without the <c>=</c> that ends it.</summary>
     /// <param name="option">The option, as the invocation declares it.</param>
     public static string NameOf(string option)

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
@@ -12,6 +13,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// </summary>
 internal static class ShardReporters
 {
+    /// <summary>What a URL's path holds as itself beside letters and digits, the slash that parts it among them.</summary>
+    private const string Plain = "-._~!$&'()*+,;=:@/";
+
     /// <summary>Jasmine's, a CommonJS module its <c>--reporter=</c> loads.</summary>
     public const string Jasmine = "DssHarness.Core.Testing.Shards.Reporters.Jasmine";
 
@@ -58,12 +62,34 @@ internal static class ShardReporters
         return path;
     }
 
-    /// <summary><paramref name="path"/> as the URL Node.js loads a module by: with a <c>file:</c> scheme and its spaces escaped.</summary>
+    /// <summary>
+    /// <paramref name="path"/> as the <c>file:</c> URL Node.js loads a module by, read back to it by Node's own reading of one
+    /// (<c>fileURLToPath</c>): every byte of its UTF-8 but a URL's plain characters and <c>/</c> escaped - a blank, a
+    /// <c>%</c>, a <c>#</c>, a <c>?</c>, a letter beyond ASCII - so nothing of it is read as anything but the path. Its form
+    /// is its own, whatever machine writes the command: a drive's or a share's is Windows', where either slash parts it,
+    /// and any other POSIX's, where a backslash is a character of a name.
+    /// </summary>
     /// <param name="path">The module's path, whole.</param>
     public static string UrlOf(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        return new Uri(path).AbsoluteUri;
+        var share = path.StartsWith(@"\\", StringComparison.Ordinal);
+        var drive = path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':';
+        var url = new StringBuilder(share ? "file:" : drive ? "file:///" : "file://");
+
+        foreach (var part in Encoding.UTF8.GetBytes(share || drive ? path.Replace('\\', '/') : path))
+        {
+            if (part < 0x80 && (char.IsAsciiLetterOrDigit((char)part) || Plain.Contains((char)part, StringComparison.Ordinal)))
+            {
+                url.Append((char)part);
+            }
+            else
+            {
+                url.Append('%').Append(part.ToString("X2", CultureInfo.InvariantCulture));
+            }
+        }
+
+        return url.ToString();
     }
 }

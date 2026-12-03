@@ -295,7 +295,8 @@ test for ctest, GoogleTest, Catch2 3, doctest, Boost.Test, mocha, jasmine, pytes
 class for `dotnet test`, on VSTest or on Microsoft.Testing.Platform, for xUnit v3's own executable and
 for PHPUnit; a source file for jest, vitest, Playwright, Pest, `node --test`, Cypress, `dart test` and
 `flutter test` - is dealt to one shard, by how long each took when
-a shard last reported it (`test-costs.json`, beside the tree's runs). `--shard 2` runs that one alone,
+a shard last reported it (`test-costs.json`, beside the tree's runs), and Boost.Test's by how many there
+are, for no report of its says what a test took. `--shard 2` runs that one alone,
 and deals by how many tests each unit names, so every job of a CI matrix deals the same tests alike;
 each says a fingerprint of what it dealt, and they ran every test between them only where those are the
 same. A runner started by `npx`, `npm`, `pnpm`, `yarn` or Composer, or by a script of the project's, or
@@ -306,7 +307,9 @@ any file, pytest where it is started itself or by `python -m pytest`, and unitte
 shards run one at a time, and their leg's line says why. Any other is refused before the build, unless its
 invocation says itself how it is split (its `shard` form, below), and the refusal says how a way is built; what
 only the listing can tell fails that leg alone. A shard whose reports lack a test it was dealt, or hold
-one it was not, is red, its units and tests named, whatever it exited. The leg has
+one it was not, is red, its units and tests named, whatever it exited. A shard of doctest, Boost.Test,
+mocha or jasmine, whose report takes the place of the summary its runner prints, is held to that report
+and its exit in place of `successPattern`, and a red one names its failed tests in the digest from it. The leg has
 one verdict - a red shard's before that of one its machine did not take - one count and one digest, and
 its ledger, `--json` and a step's measure say each shard. Each shard takes one of its machine's process
 slots - `processes` of them, or as many as its logical processors where nothing says, whether or not it

@@ -753,7 +753,8 @@ public sealed class TestService(
                         parsers,
                         into,
                         mask: null,
-                        cancellationToken),
+                        own: process.Report is { } report ? [report] : null,
+                        cancellationToken: cancellationToken),
                     process.Shard,
                     process.Phase == failing)),
                 parsers,
@@ -1082,8 +1083,12 @@ public sealed class TestService(
         }
 
         // A leg split, or given a work item's changes to choose among its tests, lists them as its command runs them; one given
-        // units named for the item lists those once more, together, given as the step's filter is.
-        var sharded = request.Split is null && request.Affected is null ? null : Listing(ShardedTests.Listing, request.Filters);
+        // units named for the item lists those once more, together, given as the step's filter is. The listing a work item's
+        // changes choose among is the one the selection asks which units hold a test (SplitTests.ForSelection): a runner
+        // whose units start other runners' programs lists those for it alone.
+        var sharded = request.Split is null && request.Affected is null
+            ? null
+            : Listing(ShardedTests.Listing, request.Filters) with { ForSelection = request.Affected is not null };
         var named = request.Affected is { Named.Count: > 0 } ask ? Listing($"{ShardedTests.Listing}-named", [.. ask.Named.Select(one => one.Unit)]) : null;
 
         return (settings, invocation, cores, command, counter, paths, ResultsIn, sharded, named);

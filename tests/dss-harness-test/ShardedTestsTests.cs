@@ -252,6 +252,63 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A red shard of a runner whose report takes the place of what it prints names its failed tests in the leg's digest,
+    /// read from that report by the one reader of results files though the invocation declares none; one whose console says
+    /// them is read from its console alone.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "B.1")]
+    [InlineData(true, "")]
+    public async Task ARedShardsOwnReport_NamesItsFailedTests_WhereItTakesTheConsolesPlace(bool prints, string failed)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Strategy.PrintsItsSummary = prints;
+        kit.Strategy.Made = run => run with { Report = Path.Combine(run.Results, "report.xml") };
+        kit.Exits = _ => 1;
+        kit.Times = _ => null;
+        kit.Written = report => report.Replace("<testcase name=\"B.1\"/>", "<testcase name=\"B.1\"><failure message=\"broke\"/></testcase>", StringComparison.Ordinal);
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal(LegVerdict.Failed, result.Entry.Verdict);
+        Assert.Equal(failed.Length == 0 ? Array.Empty<string>() : [failed], (result.Entry.Digest?.Failures ?? []).Select(failure => failure.Id));
+    }
+
+    /// <summary>
+    /// A process of a runner whose report takes the place of the summary its console would print - which the success pattern
+    /// is read from - is held to its report in its place: where it ended well and its report, read whole, names every test it
+    /// was dealt, it passes though nothing printed the pattern, a shard run alone too. One that names fewer, or ended
+    /// otherwise, is what it is; and a runner whose console says its summary is held to the pattern as ever.
+    /// </summary>
+    [Theory]
+    [InlineData(false, null, "", "", 0, LegVerdict.Passed, "")]
+    [InlineData(false, 2, "", "", 0, LegVerdict.Passed, "")]
+    [InlineData(false, null, "", "B.1", 0, LegVerdict.Passed, "")]
+    [InlineData(false, null, "", "", 3, LegVerdict.Failed, "test.s2of2 exited 3")]
+    [InlineData(true, null, "", "", 0, LegVerdict.Unwitnessed, "test.s1of2 exited 0 and its success pattern never matched its output")]
+    public async Task AProcessWhoseReportTakesTheSummarysPlace_IsHeldToItsReport(
+        bool prints,
+        int? only,
+        string says,
+        string skipped,
+        int exit,
+        LegVerdict verdict,
+        string detail)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Strategy.PrintsItsSummary = prints;
+        kit.Says = process => says.Split(' ').Contains(process);
+        kit.Skips = test => skipped.Split(' ').Contains(test);
+        kit.Exits = process => process == "s2of2" ? exit : 0;
+
+        var result = await kit.RunAsync(new ShardSplit(2, only));
+
+        Assert.Equal((verdict, detail), (result.Entry.Verdict, result.Entry.Detail));
+    }
+
+    /// <summary>
     /// A process whose runner ends with the code it has for no test found passes, where its whole report names what it was
     /// dealt and none that ran, and another process of the run here did find some: the leg's whole run ends as one that
     /// passed. Any other code is what it is, and so is that one where a test of it ran, where no other process here found
@@ -1559,6 +1616,22 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// The listing a work item's changes choose from is the selection's, which a runner whose units start other runners'
+    /// programs lists those for (<see cref="SplitTests.ForSelection"/>); a shards run's listing is not.
+    /// </summary>
+    [Fact]
+    public async Task TheListingTheChangesChooseFrom_IsTheSelections()
+    {
+        using var chosen = new Kit(Units(("A", 1), ("B", 1))) { Affected = Ask(Reached("A")) };
+        using var dealt = new Kit(Units(("A", 1), ("B", 1)));
+
+        await chosen.RunAsync(new ShardSplit(2));
+        await dealt.RunAsync(new ShardSplit(2));
+
+        Assert.Equal((true, false), (chosen.Strategy.Asked!.ForSelection, dealt.Strategy.Asked!.ForSelection));
+    }
+
+    /// <summary>
     /// A leg given a work item's ask runs the units its changes choose, and no other: dealt to one process as a split leg's
     /// units are to its shards, its line keeping the choice and how many of the units listed were chosen.
     /// </summary>
@@ -2336,6 +2409,9 @@ public sealed class ShardedTestsTests
         public Func<ShardRun, ShardRun> Made { get; set; } = run => run;
 
         public int? NoTests { get; set; }
+
+        /// <summary>Whether its runner's console says its summary, which a success pattern is read from.</summary>
+        public bool PrintsItsSummary { get; set; } = true;
 
         /// <summary>Why no two of its runs may run at once.</summary>
         public string? OneAtATime { get; set; }

@@ -49,8 +49,10 @@ public enum PhaseStop
 /// <param name="Witnessed">
 /// Whether the declared success pattern matched the command's own output, or <see langword="null"/>
 /// when the phase declared no pattern, or is asked for no match: a process of a leg's shards whose own reports say that
-/// none of its tests ran, beside one whose output did match (<see cref="Testing.Shards.ShardedTests"/>). A pattern is
-/// never matched against anything the harness wrote.
+/// none of its tests ran, beside one whose output did match, and one of a runner whose summary its report takes the place
+/// of on its console, held to that report (<see cref="Testing.Shards.ShardedTests"/>,
+/// <see cref="Testing.Shards.ITestShardStrategy.PrintsItsSummary"/>). A pattern is never matched against anything the
+/// harness wrote.
 /// </param>
 /// <param name="Duration">The command's own time, from the monotonic clock.</param>
 /// <param name="ClockDrift">
