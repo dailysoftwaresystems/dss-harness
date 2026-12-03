@@ -81,6 +81,9 @@ public sealed class ExecutionIsolationTests
                 // On every system, each tree's mirror place in its git directory, made first: the main checkout's and the agent's.
                 new IsolatedPath(Path.Combine(kit.Main, ".git", GitMirrors.PlaceName), Directory: true),
                 new IsolatedPath(Path.Combine(worktree, ".git", GitMirrors.PlaceName), Directory: true),
+
+                // And the directory every mirror's place's lock is kept in, the isolation's own: no work holds a lock.
+                new IsolatedPath(GitWorkRecords.LocksIn(UserState.IsolationDirectory(home.Path, new HostPlatform().Current, _ => null)), Directory: true),
             ],
             isolated.Profile!.Hidden);
         Assert.Equal(writes.OrderBy(write => write.Path, StringComparer.Ordinal), isolated.Profile.Writes.OrderBy(write => write.Path, StringComparer.Ordinal));
