@@ -948,6 +948,72 @@ internal sealed partial class MSBuildWitness
         => said.Start is { } start ? start.Length > 0 ? start : startedIn : null;
 
     /// <summary>
+    /// Each test application the leg's tests started somewhere other than where the last build of the project said it
+    /// starts - which is where what it is handed was read from before it started (<see cref="ApplicationsStart"/>,
+    /// <see cref="ApplicationStarts"/>) - by its path, with where the run's own record says it started, by the one rule both
+    /// are read by (<see cref="StartOf"/>), or <see langword="null"/> where that record does not say: a property only the
+    /// tests are given, or a target as they start, can move it. Of each record of the leg's tests readied this run, and so
+    /// never an earlier run's (<see cref="_readied"/>), as <c>dotnet test</c> started from <paramref name="startedIn"/>
+    /// starts them. None where each started where the build said, where the build
+    /// said nothing of it - which is read as where they start not being known (<see cref="DotnetTest.Unplaced"/>) - or where
+    /// what MSBuild said cannot be read, which what the leg's tests are judged by says (<see cref="Unproved(string, IReadOnlyList{string}, IReadOnlyDictionary{string, string?}, IReadOnlyList{string}, bool)"/>).
+    /// </summary>
+    /// <param name="startedIn">Where <c>dotnet test</c> started, whole.</param>
+    public IReadOnlyList<(string Application, string? Ran)> StartedElsewhere(string startedIn)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(startedIn);
+
+        List<string> records;
+
+        lock (_gate)
+        {
+            records = [.. _readied.Order(StringComparer.Ordinal)];
+        }
+
+        var paths = PathCase.In(_fileSystem, _buildDirectory);
+        var elsewhere = new List<(string, string?)>();
+
+        try
+        {
+            if (records.Count == 0 || !_fileSystem.FileExists(Whole))
+            {
+                return [];
+            }
+
+            // Where the build said each starts, which what it is handed was read from.
+            var judged = new Dictionary<string, string>(paths);
+
+            foreach (var said in Read(Made).Where(said => said.Tests && said.Path.Length > 0))
+            {
+                if (StartOf(said, startedIn) is { } start)
+                {
+                    judged.TryAdd(said.Path, start);
+                }
+            }
+
+            var told = new HashSet<string>(paths);
+
+            foreach (var said in records.SelectMany(record => Read(Path.Combine(_directory, record))).Where(said => said.Tests && said.Path.Length > 0))
+            {
+                var ran = StartOf(said, startedIn);
+
+                if (judged.TryGetValue(said.Path, out var start)
+                    && (ran is null || !paths.Equals(Path.TrimEndingDirectorySeparator(ran), Path.TrimEndingDirectorySeparator(start)))
+                    && told.Add(said.Path))
+                {
+                    elsewhere.Add((said.Path, ran));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        {
+            return [];
+        }
+
+        return elsewhere;
+    }
+
+    /// <summary>
     /// Why what <c>dotnet test</c> ran in <paramref name="phase"/> proves nothing of what the last build of the project made
     /// - it ran something else, or not all of it, or nothing says either, or what that build made is not the leg's alone -
     /// as a sentence that follows another; or <see langword="null"/> where it ran every test project that build made and

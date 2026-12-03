@@ -689,7 +689,8 @@ public sealed class TestService(
                         everyShardRan: split.Shard is null),
             DotnetTest.Lost(Met(ReportsAtOnce.Refused), ReportsAtOnce.Refused),
             overwritten,
-            witness is null ? null : DotnetTest.Unplaced(command.Arguments, invocation, _fileSystem, working, applicationsStart),
+            // Where they were judged to start before the run, held to where the run's own records say they started.
+            witness is null ? null : DotnetTest.Unplaced(command.Arguments, invocation, _fileSystem, working, applicationsStart, witness.StartedElsewhere(working)),
         ];
 
         // A shard a bound stopped names the leg's verdict ahead of one that merely failed beside it.

@@ -1124,19 +1124,33 @@ internal static class DotnetTest
     /// they give MSBuild (<see cref="HandedOn"/>, <see cref="Handed"/>) - names a file each reads from there: a response file,
     /// or a path one of <see cref="ReadFromItsStart"/> names that is not whole. Each reads it from where <c>dotnet test</c>
     /// starts it, its project's RunWorkingDirectory, so what they read is not known, and nothing the harness holds them to
-    /// before the run - xUnit v3's own report, a report of one file - is. <see langword="null"/> where it is known, or nothing
-    /// they are handed is read from there.
+    /// before the run - xUnit v3's own report, a report of one file - is. So too where it is known, and the run's own records
+    /// say some started elsewhere (<paramref name="startedElsewhere"/>, <see cref="MSBuildWitness.StartedElsewhere"/>): what
+    /// they were held to before the run was read where they did not start. <see langword="null"/> where it is known and
+    /// each started there, or nothing they are handed is read from there.
     /// </summary>
     /// <param name="arguments">The command's arguments.</param>
     /// <param name="invocation">The invocation it is of, merged for one operating system.</param>
     /// <param name="fileSystem">What <c>global.json</c> and a response file of <c>dotnet</c>'s are read through.</param>
     /// <param name="start">Where the command starts.</param>
     /// <param name="applicationsStart">Where its test applications start, whole; <see langword="null"/> where that is not known.</param>
-    public static string? Unplaced(IReadOnlyList<string> arguments, ResolvedTestInvocation invocation, IFileSystem fileSystem, string start, string? applicationsStart)
+    /// <param name="startedElsewhere">
+    /// Each test application the run started where the leg's build did not say it starts, with where its record says it
+    /// did, or <see langword="null"/> where that record does not say; none where each started where the build said, or
+    /// before the run.
+    /// </param>
+    public static string? Unplaced(
+        IReadOnlyList<string> arguments,
+        ResolvedTestInvocation invocation,
+        IFileSystem fileSystem,
+        string start,
+        string? applicationsStart,
+        IReadOnlyList<(string Application, string? Ran)> startedElsewhere)
     {
         ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(startedElsewhere);
 
-        if (applicationsStart is not null || !IsOnTheTestingPlatform(invocation, fileSystem, start))
+        if ((applicationsStart is not null && startedElsewhere.Count == 0) || !IsOnTheTestingPlatform(invocation, fileSystem, start))
         {
             return null;
         }
@@ -1148,11 +1162,24 @@ internal static class DotnetTest
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
-        return named.Count == 0
-            ? null
-            : $"what its test applications are handed names {string.Join(", ", named.Select(file => $"'{file}'"))}, which each reads from where "
-                + "dotnet test starts it - its project's RunWorkingDirectory - and the leg's build said no one such directory for them all, "
-                + "so what they read is not known";
+        if (named.Count == 0)
+        {
+            return null;
+        }
+
+        var why = applicationsStart is null ? "the leg's build said no one such directory for them all" : $"the run started them {Where()}, not where the leg's build said";
+
+        return $"what its test applications are handed names {string.Join(", ", named.Select(file => $"'{file}'"))}, which each reads from where "
+            + $"dotnet test starts it - its project's RunWorkingDirectory - and {why}, so what they read is not known";
+
+        // Each directory the run's records say one started in, once, and that a record does not say where one did.
+        string Where()
+        {
+            var said = startedElsewhere.Where(one => one.Ran is not null).Select(one => $"'{one.Ran}'").Distinct(StringComparer.Ordinal).ToList();
+            var places = said.Count == 0 ? string.Empty : $"in {string.Join(", ", said)}";
+
+            return startedElsewhere.Any(one => one.Ran is null) ? places + (places.Length == 0 ? string.Empty : " and ") + "where a record does not say" : places;
+        }
     }
 
     /// <summary>

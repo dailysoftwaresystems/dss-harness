@@ -12330,8 +12330,12 @@ response files are read from where it starts. A listing starts each application 
 directories of their own, each in its own project's (`MSBuildWitness.ApplicationStarts`, `SplitTests.StartOf`), and
 reads what it is handed from there. Where the records say more
 directories than one, or one does not say it, none of what the applications read from there is read, and the leg's
-tests prove nothing for what it names (`DotnetTest.Unplaced`). A target that changes RunWorkingDirectory as the tests
-start (`ComputeRunArguments` runs after the build's record is written) is not seen. The witness asks the same of a
+tests prove nothing for what it names (`DotnetTest.Unplaced`). After the run, where each application started is read
+of the run's own records by the one rule the build's are read by (`MSBuildWitness.StartedElsewhere`, over
+`MSBuildWitness.StartOf`): where one started elsewhere than the build said - a property only the tests are given, or a
+target before `ComputeRunArguments` ends, moved it - what it was held to before the run was read where it did not
+start, and the tests prove nothing for what the applications are handed from there, naming where they started; a
+target that moves it after the run's record is written is not seen. The witness asks the same of a
 configuration file the command names, from where each record says its application started. Its `environmentVariables` section is refused whatever it
 names and in any case of its name: the platform reads it from 2.3.3 on, and every variable in it reaches the process that
 runs the tests, which the leg's command alone is read of - a variable goes in the invocation's `env`. On 1.9.1 the section

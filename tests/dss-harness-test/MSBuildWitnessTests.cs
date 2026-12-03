@@ -2120,6 +2120,44 @@ public sealed class MSBuildWitnessTests
         string Own(string said) => leg.Whole(said.Length == 0 ? "s" : said);
     }
 
+    /// <summary>
+    /// Where the run's own record says a test application started is held to where the build said it starts, which what it
+    /// is handed was read from before it started, by the one rule both are read by: each that started elsewhere - a property
+    /// only the tests are given moved it - is said once, with where, or that its record does not say. None where each
+    /// started where the build said, where the build said nothing of it, or before a run readied its record.
+    /// </summary>
+    /// <param name="built">Where the build said it starts: a directory of the tree, empty for none, <c>-</c> where its record does not say.</param>
+    /// <param name="ran">Where the run's record says it started, as <paramref name="built"/> is.</param>
+    /// <param name="elsewhere">Where it is said to have started elsewhere, of the tree, <c>-</c> for a record that does not say; <see langword="null"/> for not.</param>
+    [Theory]
+    [InlineData("", "", null)]
+    [InlineData("r", "r", null)]
+    [InlineData("", "r", "r")]
+    [InlineData("r", "", "s")]
+    [InlineData("r", "-", "-")]
+    [InlineData("-", "r", null)]
+    public void WhereTheRunSaysAnApplicationStarted_IsHeldToWhereTheBuildSaidItStarts(string built, string ran, string? elsewhere)
+    {
+        using var leg = new Leg();
+
+        leg.Lists(("A", true));
+        leg.Says("A", "A.dll", start: Start(built));
+        leg.Witness.EndBuild();
+        leg.Says("A", "A.dll", leg.TestedIn, start: Start("q"));
+
+        Assert.Empty(leg.Witness.StartedElsewhere(leg.Whole("s")));
+
+        leg.Witness.BeginTests("test");
+        leg.Says("A", "A.dll", leg.TestedIn, start: Start(ran));
+        leg.Says("A", "A.dll", leg.TestedIn, start: Start(ran));
+
+        IReadOnlyList<(string, string?)> expected = elsewhere is null ? [] : [(leg.Output("A.dll"), elsewhere == "-" ? null : leg.Whole(elsewhere))];
+
+        Assert.Equal(expected, leg.Witness.StartedElsewhere(leg.Whole("s")));
+
+        string? Start(string said) => said switch { "-" => null, "" => string.Empty, _ => leg.Whole(said) };
+    }
+
     /// <summary>Where no build that finished says anything, nothing says where the test applications start.</summary>
     [Fact]
     public void WhereNoBuildSaidAnything_NothingSaysWhereTheTestApplicationsStart()

@@ -493,7 +493,8 @@ them, and has the applications run one at a time first. A response file, a resul
 configuration file or run settings the args hand the applications, each reads from where `dotnet test`
 starts it - its project's `RunWorkingDirectory`, as the build said it - and the harness reads it
 there; where the projects of the leg's build said different ones, it is not read, and the tests prove
-nothing. An MSBuild older than 17.10 - the .NET SDKs 8.0.1xx and 8.0.2xx; one older than 17.8 says
+nothing. So too where the run's own records say they started elsewhere than the build said, as a
+property only the tests are given can move them. An MSBuild older than 17.10 - the .NET SDKs 8.0.1xx and 8.0.2xx; one older than 17.8 says
 nothing at all - says no path a project hands the applications, so the run settings file a project
 gives VSTest, a response, configuration or run settings file a project hands the applications, and a
 report's file name a property after `-p:` gives are not known, and the tests prove nothing where they

@@ -2439,34 +2439,49 @@ public sealed partial class TestServiceTests
     /// Where where dotnet test starts its test applications is not known - the leg's build said more directories than one
     /// for them, or a record did not say - what they are handed that each reads from there proves nothing of what they read:
     /// each response file, after '--' or by a property, and each results directory, configuration file and run settings
-    /// that is not whole, named. Nothing where it is known, where what they are handed names no such file, or where the
-    /// command is not on Microsoft.Testing.Platform.
+    /// that is not whole, named. So too where it is known, and the run's own records say the applications started
+    /// elsewhere - a property only the tests are given moved them - naming where, once each, or that a record does not say:
+    /// what they were held to before the run was read where they did not start. Nothing where it is known and they started
+    /// there, where what they are handed names no such file, or where the command is not on Microsoft.Testing.Platform.
     /// </summary>
     /// <param name="arguments">What the command is given.</param>
     /// <param name="platform">Whether global.json puts dotnet test on Microsoft.Testing.Platform.</param>
     /// <param name="known">Whether where the applications start is known.</param>
+    /// <param name="ran">
+    /// Where the run's records say its two applications started, of the tree, where that is not where the build said: <c>-</c>
+    /// where a record does not say; none where <see langword="null"/>.
+    /// </param>
     /// <param name="named">What the clause names; none where <see langword="null"/>.</param>
     [Theory]
-    [InlineData(new[] { "test", "--", "@b.rsp", "--config-file", "c.json" }, true, false, "'@b.rsp', 'c.json'")]
-    [InlineData(new[] { "test", "-p:TestingPlatformCommandLineArguments=@b.rsp", "--", "-Results-Directory:x", "--settings", "s.runsettings" }, true, false, "'@b.rsp', 'x', 's.runsettings'")]
-    [InlineData(new[] { "test", "--", "@b.rsp" }, true, true, null)]
-    [InlineData(new[] { "test", "--results-directory", "r", "--", "--report-trx" }, true, false, null)]
-    [InlineData(new[] { "test", "--", "@b.rsp" }, false, false, null)]
-    public void WhatTheApplicationsReadFromWhereTheyStart_ProvesNothingWhereThatIsNotKnown(string[] arguments, bool platform, bool known, string? named)
+    [InlineData(new[] { "test", "--", "@b.rsp", "--config-file", "c.json" }, true, false, null, "'@b.rsp', 'c.json'")]
+    [InlineData(new[] { "test", "-p:TestingPlatformCommandLineArguments=@b.rsp", "--", "-Results-Directory:x", "--settings", "s.runsettings" }, true, false, null, "'@b.rsp', 'x', 's.runsettings'")]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, true, true, null, null)]
+    [InlineData(new[] { "test", "--results-directory", "r", "--", "--report-trx" }, true, false, null, null)]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, false, false, null, null)]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, true, true, "run", "'@b.rsp'")]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, true, true, "-", "'@b.rsp'")]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, true, false, "run", "'@b.rsp'")]
+    [InlineData(new[] { "test", "--results-directory", "r", "--", "--report-trx" }, true, true, "run", null)]
+    [InlineData(new[] { "test", "--", "@b.rsp" }, false, true, "run", null)]
+    public void WhatTheApplicationsReadFromWhereTheyStart_ProvesNothingWhereThatIsNotKnown(string[] arguments, bool platform, bool known, string? ran, string? named)
     {
         using var temp = new TempDirectory();
 
         temp.WriteFile("global.json", platform ? """{ "test": { "runner": "Microsoft.Testing.Platform" } }""" : """{ "sdk": {} }""");
 
         var invocation = new ResolvedTestInvocation("dotnet", arguments, null, null, null, null, null, [], [], new Dictionary<string, string>(), string.Empty, null, temp.Path);
+        var where = ran is null or "-" ? null : temp.Combine(ran);
+        IReadOnlyList<(string, string?)> elsewhere = ran is null ? [] : [(temp.Combine("A.dll"), where), (temp.Combine("B.dll"), where)];
+        var why = !known
+            ? "the leg's build said no one such directory for them all"
+            : where is null ? "the run started them where a record does not say, not where the leg's build said" : $"the run started them in '{where}', not where the leg's build said";
 
         Assert.Equal(
             named is null
                 ? null
                 : $"what its test applications are handed names {named}, which each reads from where dotnet test starts it - its "
-                    + "project's RunWorkingDirectory - and the leg's build said no one such directory for them all, so what they read "
-                    + "is not known",
-            DotnetTest.Unplaced(arguments, invocation, new HarnessFactory().FileSystem, temp.Path, known ? temp.Path : null));
+                    + $"project's RunWorkingDirectory - and {why}, so what they read is not known",
+            DotnetTest.Unplaced(arguments, invocation, new HarnessFactory().FileSystem, temp.Path, known ? temp.Path : null, elsewhere));
     }
 
     /// <summary>

@@ -270,7 +270,9 @@ public sealed partial class HelpTests
     {
         const string Said = "A response file, a results directory, a configuration file or run settings the args hand the applications, "
             + "each reads from where dotnet test starts it - its project's RunWorkingDirectory, as the build said it - and the harness "
-            + "reads it there; where the projects of the leg's build said different ones, it is not read, and the tests prove nothing.";
+            + "reads it there; where the projects of the leg's build said different ones, it is not read, and the tests prove nothing. "
+            + "So too where the run's own records say they started elsewhere than the build said, as a property only the tests are "
+            + "given can move them.";
 
         Assert.Contains(Said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
         Assert.Contains(
