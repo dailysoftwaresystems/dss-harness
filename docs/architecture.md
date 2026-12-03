@@ -4754,19 +4754,26 @@ begins and every five minutes while it lasts, through the running operation's te
 and waited on a thread of its own for as long as that hold stands; no launch's work can open the file to hold it. No
 hook ever runs over a mirror: the one git of the tool's that runs the repository's hooks, a run's commit and push, runs inside the isolation
 over the tree itself, and every other runs none.
-On Windows no open waits (`IHeldNative.WaitsOnOpens`), and a git of the tool's meets a pinned tree as it stands, but
-where it would read what the work wrote or write through what the work made (`GitMirrors.MeetAsync`, `ReadsTheWorks`):
-in a repository of its own, whose configuration is the work's (`GitDirectoryPin.GitMirrored`), a git runs over the
-mirror of its git directories alone - linked by their handles (`WindowsHeld.Link`: `NtSetInformationFile`'s
-`FileLinkInformation`, the entry opened relative to its directory, a link never followed; each told by its volume's
-serial and its 128-bit file id, `WindowsHeld.EntryIdentityOf`), the configuration the tool made of the work's in place
-of the work's - with `GIT_WORK_TREE` the tree itself and the index of the mirror of its git directory, the repository's
-own, which a question reads with no copy made and writes none, a writer's work carried back as on every system; a git
+On Windows no open waits (`IHeldNative.WaitsOnOpens`), and a git of the tool's meets a pinned tree as it stands - below
+the tree's root given the git directories the judgement found (`GitMirrors.Sealed`, by `GitOver.Given`, the sealed ones
+as they stand), so git never finds a repository itself, which a `.git` the work made there since would be; at the root as
+the pins give them (`GitOwnSettings.Apply`) - but where it would read what the work wrote or write through what the work
+made (`GitMirrors.MeetAsync`, `ReadsTheWorks`): in a repository of its own, whose configuration is the work's
+(`GitDirectoryPin.GitMirrored`), a git runs over the mirror of its git directories - linked by their handles
+(`WindowsHeld.Link`: `NtSetInformationFile`'s `FileLinkInformation`, the entry opened relative to its directory, a link
+never followed; each told by its volume's serial and its 128-bit file id, `WindowsHeld.EntryIdentityOf`; a file whose
+volume gives no id taken nothing of and said, `TreeMirror` `Untold`), the configuration the tool made of the work's in
+place of the work's - with `GIT_WORK_TREE` the tree itself and the index of the mirror of its git directory, the
+repository's own, which a question reads with no copy made and writes none; but a git that writes the tree or what its
+command line names (`mirrorsTree`) runs over the mirror's work tree too, synced as on every system, and its work comes
+back through held directories, so no write of the tool's follows a junction the work swapped in for a directory of its
+tree between git's look at a path and its open of it by name; a git
 at a `.git` the tool neither made nor pinned is refused, as everywhere; and an init runs in the mirror's work tree,
 made anew for it holding nothing but the directories on the way to where it is asked and to what it makes, each one the
 tree holds as a directory of its own (`TreeMirror.Way`), and is carried into the tree by the way back, refused where a
 repository stands where it would make one, as that mirror holds none to make again. The mirror's work tree holds no
-`.git` link there, as no git but an init is given it, and the mirror places are hidden on every system.
+`.git` link there, as every git given it is given its git directories by name, and the mirror places are hidden on every
+system.
 `agentPolicy.isolation` (`AgentIsolationMode`: `required` where nothing is said, any other word than the two a
 problem of the configuration) turns no mechanism into the launch's refusal (`LaunchIsolation.Refusal`: a step ends
 failed, 14; the advisor's advice is not obtained; `run-side-task` exits 14 having started nothing) - every mode but

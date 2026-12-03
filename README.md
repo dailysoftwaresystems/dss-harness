@@ -1910,9 +1910,11 @@ agent or execution works over - a worktree or the main checkout - with the git d
 named before it ran (`GIT_DIR`, `GIT_COMMON_DIR`), whatever the tree's own files say later
 (`GitOwnSettings`). On Windows, where no open of the tool's waits on what is no regular file, a git of the
 tool's meets such a tree as it stands - no verb classed or refused by what it opens, but a git that runs hooks, judged
-as below - but where it would read what the work wrote or write through what it made: in a repository of its own,
-whose configuration is the work's, it runs over a mirror of its git directories alone, made and classed as below, the
-tree itself its work tree; at a `.git` the tool neither made nor pinned it is refused; and an init runs in the mirror,
+as below, and below the tree's root given the repository it was judged to be in, never left to find one itself - but
+where it would read what the work wrote or write through what it made: in a repository of its own, whose
+configuration is the work's, it runs over a mirror of its git directories, made and classed as below, the tree itself
+its work tree but for a command that writes the tree, which runs over the mirror's work tree too, what it wrote carried
+back through held directories; at a `.git` the tool neither made nor pinned it is refused; and an init runs in the mirror,
 made anew for it, and is carried into the tree, refused where a repository stands where it would make one. On Linux
 and macOS no git of the tool's opens a name of such a tree or of its
 git directories, which the work could have written: each runs over a mirror made in the tree's git

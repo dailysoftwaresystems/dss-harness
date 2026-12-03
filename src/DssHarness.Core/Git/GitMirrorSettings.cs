@@ -290,12 +290,14 @@ internal static class GitMirrorSettings
 
     /// <summary>
     /// Whether the conditional include on the git directory whose pattern is <paramref name="pattern"/> includes, as git
-    /// weighs it (its <c>include_by_gitdir</c>): a <c>~</c> before a <c>/</c>, or alone, the home directory where one is set;
-    /// a <c>./</c> the directory of the configuration, whole, which the git directory must start with, byte for byte - folded
-    /// where <paramref name="caseFold"/> - before the rest is weighed; any other pattern not from the root weighed after
-    /// <c>**/</c>; one that ends in a <c>/</c> weighed with <c>**</c> after it - each against the git directory as it is named,
-    /// then as the system names it whole (<see cref="GitWildmatch"/>). Null where git would weigh it from what the tool cannot
-    /// read as git does: another user's home (<c>~name</c>), git's own prefix (<c>%(prefix)/</c>).
+    /// weighs it (its <c>include_by_gitdir</c>): every name with <c>/</c> between its parts, as git for Windows names them; a
+    /// <c>~</c> before a <c>/</c>, or alone, the home directory where one is set; a <c>.</c> before a separator the directory
+    /// of the configuration, whole, which the git directory must start with, byte for byte - folded where
+    /// <paramref name="caseFold"/> - before the rest is weighed, the separator kept as written; any other pattern not from the
+    /// root - the system's root, a drive's on Windows - weighed after <c>**/</c>; one that ends in a separator weighed with
+    /// <c>**</c> after it - against the git directory as the system names it whole, then, where that fails past the start,
+    /// as it is named (<see cref="GitWildmatch"/>). Null where git would weigh it from what the tool cannot read as git does:
+    /// another user's home (<c>~name</c>), git's own prefix (<c>%(prefix)/</c>).
     /// </summary>
     /// <param name="pattern">The pattern, after <c>gitdir:</c> or <c>gitdir/i:</c>.</param>
     /// <param name="caseFold">Whether it is weighed folded, as <c>gitdir/i:</c> is.</param>
@@ -312,41 +314,50 @@ internal static class GitMirrorSettings
 
         if (pattern.StartsWith('~') && gitDirectory.Home is { } home)
         {
-            pattern = home + pattern[1..];
+            pattern = Slashed(home) + pattern[1..];
         }
 
         var prefix = 0;
 
-        if (pattern.StartsWith("./", StringComparison.Ordinal))
+        if (pattern.Length > 1 && pattern[0] == '.' && IsSeparator(pattern[1]))
         {
-            pattern = gitDirectory.ConfigurationDirectory + pattern[1..];
-            prefix = Encoding.UTF8.GetByteCount(gitDirectory.ConfigurationDirectory) + 1;
+            var directory = Slashed(gitDirectory.ConfigurationDirectory);
+            pattern = directory + pattern[1..];
+            prefix = Encoding.UTF8.GetByteCount(directory) + 1;
         }
-        else if (!pattern.StartsWith('/'))
+        else if (!Path.IsPathRooted(pattern))
         {
             pattern = "**/" + pattern;
         }
 
-        if (pattern.EndsWith('/'))
+        if (pattern.Length > 0 && IsSeparator(pattern[^1]))
         {
             pattern += "**";
         }
 
         var weighed = Encoding.UTF8.GetBytes(pattern);
 
-        return Matched(gitDirectory.Named) || Matched(gitDirectory.Whole);
+        // As git: the whole name first; where its start fails, no more; where the rest does, the name as it is named.
+        return Matched(gitDirectory.Whole) ?? Matched(gitDirectory.Named) ?? false;
 
-        bool Matched(string named)
+        // Null where the start matched and the rest did not: git weighs the next name then.
+        bool? Matched(string named)
         {
-            var text = Encoding.UTF8.GetBytes(named);
+            var text = Encoding.UTF8.GetBytes(Slashed(named));
 
             if (text.Length < prefix || !Same(weighed.AsSpan(0, prefix), text.AsSpan(0, prefix)))
             {
                 return false;
             }
 
-            return GitWildmatch.Matches(weighed.AsSpan(prefix), text.AsSpan(prefix), caseFold);
+            return GitWildmatch.Matches(weighed.AsSpan(prefix), text.AsSpan(prefix), caseFold) ? true : null;
         }
+
+        // A separator as git reads one in a path: '/', and the system's own.
+        static bool IsSeparator(char letter) => letter == '/' || letter == Path.DirectorySeparatorChar;
+
+        // A name as git for Windows names it, its parts parted by '/'; as it is where '/' is the system's separator.
+        static string Slashed(string name) => name.Replace(Path.DirectorySeparatorChar, '/');
 
         bool Same(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
         {

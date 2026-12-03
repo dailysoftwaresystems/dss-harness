@@ -1,5 +1,6 @@
 using System.Text;
 using DssHarness.Core.Git;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Tests;
 
@@ -120,5 +121,68 @@ public sealed class GitWildmatchTests
                 GitMirrorSettings.GitDirectoryMatches("~other/", caseFold: false, names),
                 GitMirrorSettings.GitDirectoryMatches("%(prefix)/r/", caseFold: false, names),
             });
+    }
+
+    /// <summary>
+    /// As git weighs a condition on the git directory, the whole name first: where a <c>./</c>'s start fails on it, nothing more
+    /// is weighed, though the name as named would pass; where its start passes and the rest fails, the name as named is
+    /// weighed. And as git for Windows weighs one, where the system parts names by <c>\</c>: every name with <c>/</c>; a
+    /// drive's root a root, weighed as it is; the home from <c>~</c> with <c>/</c>; a <c>.</c> before <c>\</c> kept so, its
+    /// separator compared byte for byte with the <c>/</c> of the whole name, which it never meets.
+    /// </summary>
+    [Fact]
+    public void AConditionOnTheGitDirectory_IsWeighedTheWholeNameFirst_EveryNameWithSlashes_AsGitForWindowsWeighsIt()
+    {
+        var linked = new GitDirectoryNames("/home/u/D/sub/r/.git", "/mnt/r/.git", "/home/u/D", "/home/u");
+        var below = new GitDirectoryNames("/home/u/D/link/.git", "/home/u/D/real/.git", "/home/u/D", null);
+
+        Assert.Equal(
+            new bool?[] { false, true, true },
+            new[]
+            {
+                GitMirrorSettings.GitDirectoryMatches("./sub/", caseFold: false, linked),
+                GitMirrorSettings.GitDirectoryMatches("./link/", caseFold: false, below),
+                GitMirrorSettings.GitDirectoryMatches("./real/", caseFold: false, below),
+            });
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var windows = new GitDirectoryNames(@"C:\work\agent\.git", @"C:\work\agent\.git", @"C:\work", @"C:\Users\u");
+
+        Assert.Equal(
+            new bool?[] { true, true, true, true, true, false, false },
+            new[]
+            {
+                GitMirrorSettings.GitDirectoryMatches("C:/work/", caseFold: false, windows),
+                GitMirrorSettings.GitDirectoryMatches("C:/work/agent/.git", caseFold: false, windows),
+                GitMirrorSettings.GitDirectoryMatches("work/agent/.git", caseFold: false, windows),
+                GitMirrorSettings.GitDirectoryMatches("~/x/", caseFold: false, windows with { Named = @"C:\Users\u\x\r\.git", Whole = @"C:\Users\u\x\r\.git" }),
+                GitMirrorSettings.GitDirectoryMatches("./agent/", caseFold: false, windows),
+                GitMirrorSettings.GitDirectoryMatches(@".\agent/", caseFold: false, windows),
+                GitMirrorSettings.GitDirectoryMatches("C:/other/", caseFold: false, windows),
+            });
+    }
+
+    /// <summary>
+    /// The home directory git reads <c>~</c> as (<see cref="GitHome"/>): <c>HOME</c> where it is set; else, on Windows alone,
+    /// as git for Windows sets it as it starts - <c>HOMEDRIVE</c> and <c>HOMEPATH</c> where both name a directory, else
+    /// <c>USERPROFILE</c> - and none elsewhere.
+    /// </summary>
+    [Fact]
+    public void TheHomeGitReads_IsHome_ElseOnWindowsTheOneGitForWindowsSets()
+    {
+        static Func<string, string?> Of(params (string Name, string Value)[] variables)
+            => name => variables.FirstOrDefault(variable => variable.Name == name).Value;
+
+        var windows = OperatingSystem.IsWindows();
+
+        Assert.Equal("/h", GitHome.Of(Of(("HOME", "/h"), ("USERPROFILE", "/p")), _ => true));
+        Assert.Equal(windows ? @"C:\d" : null, GitHome.Of(Of(("HOMEDRIVE", "C:"), ("HOMEPATH", @"\d"), ("USERPROFILE", "/p")), _ => true));
+        Assert.Equal(windows ? "/p" : null, GitHome.Of(Of(("HOMEDRIVE", "C:"), ("HOMEPATH", @"\d"), ("USERPROFILE", "/p")), _ => false));
+        Assert.Equal(windows ? "/p" : null, GitHome.Of(Of(("HOME", ""), ("HOMEDRIVE", "C:"), ("USERPROFILE", "/p")), _ => true));
+        Assert.Null(GitHome.Of(Of(), _ => true));
     }
 }

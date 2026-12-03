@@ -81,8 +81,10 @@ namespace DssHarness.Core.FileSystem;
 /// The work tree is mirrored where an open can wait (<see cref="IHeldNative.WaitsOnOpens"/>), on Linux and macOS. Where none
 /// can, on Windows, the git directories alone are (<see cref="SyncGit"/>), for a git given the tree itself as its work tree,
 /// as nothing there holds it, and the configuration the mirror holds of a repository of its own's - the work's - in place of
-/// the work's; the mirror's work tree holds no <c>.git</c> link there, and is made anew, a directory at a time, for an init
-/// alone (<see cref="Way"/>).
+/// the work's; but for a git that writes the tree of a repository of its own, whose work tree is mirrored there too
+/// (<see cref="Sync"/>), so its writes come back through held directories; the mirror's work tree holds no <c>.git</c> link
+/// there, every git given it being given its git directories by name, and is made anew, a directory at a time, for an init
+/// (<see cref="Way"/>).
 /// </para>
 /// </remarks>
 internal sealed partial class TreeMirror : IDisposable
@@ -113,6 +115,9 @@ internal sealed partial class TreeMirror : IDisposable
 
     /// <summary>Why a pipe, a socket or a device is left out, as a refusal says it.</summary>
     private const string NotRegular = "a pipe, a socket or a device, which an open would wait on or that would act as it is opened";
+
+    /// <summary>Why a file whose identity the system cannot tell is left out (<see cref="IHeldNative.EntryIdentityOf"/>).</summary>
+    private const string Untold = "a file this system cannot tell from another, on a volume that gives no file identity: taken nothing of";
 
     /// <summary>Why a name that is no UTF-8 is left out, as a refusal says it.</summary>
     private const string NotUtf8 = "a name that is no UTF-8, as the system gave it: taken nothing of it, as no name the system takes for it can be told";
@@ -1212,8 +1217,8 @@ internal sealed partial class TreeMirror : IDisposable
             }
         }
 
-        /// <summary>The home directory git reads a <c>~</c> as, from <c>HOME</c>; null where none is set.</summary>
-        private static string? Home => Environment.GetEnvironmentVariable("HOME") is { Length: > 0 } home ? home : null;
+        /// <summary>The home directory git reads a <c>~</c> as (<see cref="Platform.GitHome"/>); null where it reads none.</summary>
+        private static string? Home => Platform.GitHome.Of(Environment.GetEnvironmentVariable, System.IO.Directory.Exists);
 
         /// <summary>
         /// Whether the configuration <paramref name="name"/> of a git directory the isolation seals, at <paramref name="inGit"/>
@@ -1243,7 +1248,7 @@ internal sealed partial class TreeMirror : IDisposable
 
             try
             {
-                if (Bytes(path) is not { } bytes)
+                if (Bytes(path, out var directory) is not { } bytes)
                 {
                     // Gone since it was listed: the mirror holds none.
                     Gone(level.Mirror, name);
@@ -1251,12 +1256,13 @@ internal sealed partial class TreeMirror : IDisposable
                 }
 
                 // A condition on the git directory weighed as git weighs it where it stands: the tree's own git directory as named
-                // and whole, the home directory git reads - and the directory of each file the condition is in, whole.
+                // and whole, the home directory git reads - and the directory of each file the condition is in, whole, as git
+                // takes it from the file's own whole name: where the configuration is a link, its target's.
                 GitDirectoryNames names;
 
                 using (var own = Anchored(owner._native, owner._anchor, owner._gitDirectory))
                 {
-                    names = new GitDirectoryNames(System.IO.Path.TrimEndingDirectorySeparator(owner._gitDirectory), own.FinalPath(), real.FinalPath(), Home);
+                    names = new GitDirectoryNames(System.IO.Path.TrimEndingDirectorySeparator(owner._gitDirectory), own.FinalPath(), directory ?? real.FinalPath(), Home);
                 }
 
                 var notCarried = new List<string>();
@@ -1559,8 +1565,14 @@ internal sealed partial class TreeMirror : IDisposable
         /// </summary>
         /// <exception cref="IOException">It is in a hidden place, or is no regular file, or could not be read.</exception>
         /// <exception cref="UnauthorizedAccessException">This process may not read it, or it is a directory.</exception>
-        private byte[]? Bytes(string path)
+        private byte[]? Bytes(string path) => Bytes(path, out _);
+
+        /// <inheritdoc cref="Bytes(string)"/>
+        /// <param name="path">The file.</param>
+        /// <param name="directory">The directory the file is in as the system names it whole, each link followed - its own where it is a link; null where nothing is there.</param>
+        private byte[]? Bytes(string path, out string? directory)
         {
+            directory = null;
             using var reach = owner._hidden.Reach(path, itself: false);
 
             if (reach.Hidden)
@@ -1581,6 +1593,7 @@ internal sealed partial class TreeMirror : IDisposable
             using var opened = parent.OpenRead(name);
             using var whole = new MemoryStream();
             opened.CopyTo(whole);
+            directory = parent.FinalPath();
 
             return whole.ToArray();
         }
@@ -1811,8 +1824,18 @@ internal sealed partial class TreeMirror : IDisposable
                 return;
             }
 
-            if (identity is null || standing is null)
+            if (standing is null)
             {
+                return;
+            }
+
+            // A file whose identity the system cannot tell - a volume that gives none, as some network shares on Windows - is
+            // taken nothing of, and said: neither a link nor a copy could be known again at the next sync, or at the way back.
+            if (identity is null)
+            {
+                Gone(mirror, newName);
+                level.Now.Copies.Remove(newName);
+                level.Now.LeftOut[newName] = Untold;
                 return;
             }
 

@@ -2353,6 +2353,27 @@ public sealed class TreeMirrorTests
     private const string ChangedMeanwhile = "the tree's entry is not what the mirror held before git was asked: the work changed it since, or the mirror leaves it out";
 
     /// <summary>A tree of its own with an empty git directory, and the place its mirror is made at.</summary>
+    /// <summary>
+    /// A file whose identity the system cannot tell - a volume that gives no file identity, as some network shares do on
+    /// Windows - is taken nothing of and said, never left out in silence: here a file of the git directory, its identity
+    /// untold by the way of acting the test stands in (<see cref="Untelling"/>); the rest mirrored as ever.
+    /// </summary>
+    [Fact]
+    public void AFileWhoseIdentityTheSystemCannotTell_IsTakenNothingOf_AndSaid()
+    {
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, ".git/config", "[core]\n\tbare = false\n");
+        Write(temp, ".git/description", "untold");
+
+        using var mirror = Hold(tree, place, native: new Untelling("description"));
+        mirror.SyncGit(Token);
+
+        Assert.Equal(["HEAD", "config"], GitMirror(place));
+        Assert.Equal([(".git/description", "a file this system cannot tell from another, on a volume that gives no file identity: taken nothing of")], Sorted(mirror.LeftOut));
+    }
+
     private static (string Tree, string Place) Scene(TempDirectory temp)
     {
         var tree = temp.Combine("tree");
@@ -2429,6 +2450,13 @@ public sealed class TreeMirrorTests
 
         private HeldStanding Told(HeldStanding standing, string path)
             => Times.TryGetValue(path, out var times) ? standing with { Written = times.Written, Changed = times.Changed } : standing;
+    }
+
+    /// <summary>This system's way of acting, but the identity of the file named <paramref name="untold"/> never told, as a volume that gives none.</summary>
+    private sealed class Untelling(string untold) : PassThroughNative
+    {
+        public override byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path)
+            => string.Equals(name, untold, StringComparison.Ordinal) ? null : base.EntryIdentityOf(parent, name, path);
     }
 
     /// <summary>

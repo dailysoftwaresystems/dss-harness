@@ -1555,6 +1555,47 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// A git of the tool's below a pinned root never finds its repository itself: a <c>.git</c> the work makes there after the
+    /// tool judged the directory - made here at the git's start, held by the test's gate, never a race - is not read, and git
+    /// reads the pinned repository's configuration, on every system: over the mirror where an open can wait, and where none
+    /// can, the sealed git directories given by name.
+    /// </summary>
+    [Fact]
+    public async Task AGitBelowAPinnedRoot_IsGivenItsRepository_ADotGitTheWorkMadeSinceNeverRead_OverTheRealGit()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var sub = Path.Combine(tree, "sub");
+        Directory.CreateDirectory(sub);
+        File.WriteAllText(Path.Combine(sub, "s.txt"), "s");
+        await harness.RunGitAsync(tree, ["config", "test.where", "pinned"], token);
+        var git = Path.Combine(tree, ".git");
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pinned = new GitClient(new Gated(harness.ProcessRunner, "config", entered, gate.Task), harness.Output, localVariables: harness.LocalVariables, pins: pins);
+
+        var asked = pinned.RunAsync(sub, ["config", "--get", "test.where"], cancellationToken: token);
+
+        Assert.Same(entered.Task, await Task.WhenAny(entered.Task, asked));
+
+        // The work's repository, made after the judgement and before git runs.
+        var made = Path.Combine(sub, ".git");
+        Directory.CreateDirectory(Path.Combine(made, "objects"));
+        Directory.CreateDirectory(Path.Combine(made, "refs"));
+        File.WriteAllText(Path.Combine(made, "HEAD"), "ref: refs/heads/main\n");
+        File.WriteAllText(Path.Combine(made, "config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n[test]\n\twhere = work\n");
+        gate.SetResult();
+        var answered = await asked;
+
+        Assert.True(answered.Succeeded, answered.StandardError);
+        Assert.Equal(["pinned"], answered.OutputLines);
+    }
+
+    /// <summary>
     /// The configuration the tool makes of a repository of its own carries an include of a configuration the isolation seals
     /// - the person's own, the launch's tree's - whole, as git reads it where it stands: a key no made configuration takes,
     /// and a filter, read over the mirror as from the repository itself; and a condition on the git directory in it weighed
@@ -2338,9 +2379,10 @@ public sealed class GitMirrorTests
     /// tree holding nothing, not even a <c>.git</c>; its configuration the one the tool made of the keys that run nothing - a
     /// filter dropped, an include followed - so a question that reads a file the index cannot vouch for runs no program the
     /// work configured, where git over the repository itself runs it; the question reads the index of the mirror of the git
-    /// directory, the repository's own, refreshing no copy; and a writer runs over the same mirror, what it did carried back
-    /// to the repository's own git directory, the identity from the made configuration, the configuration the tool made
-    /// never.
+    /// directory, the repository's own, refreshing no copy; and a writer runs over the same mirror with its work tree mirrored
+    /// too - git's work tree the mirror's, so no write of it follows what the work swapped into the tree - what it did carried
+    /// back to the repository's own git directory and its tree, the identity from the made configuration, the configuration
+    /// the tool made never.
     /// </summary>
     [Fact]
     public async Task ARepositoryOfItsOwn_WhereNoOpenWaits_IsAskedOverAMirrorOfItsGitDirectory_TheTreeItsWorkTree_OverTheRealGit()
@@ -2405,6 +2447,8 @@ public sealed class GitMirrorTests
         Assert.True((await pinned.RunAsync(own, ["commit", "-q", "-m", "c"], cancellationToken: token)).Succeeded);
 
         Assert.Equal(["status", "add", "commit"], runner.Verbs);
+        Assert.Equal([(work, mirroredGit, work), (work, mirroredGit, work)], runner.Asked[1..]);
+        Assert.Equal("b", File.ReadAllText(Path.Combine(own, "b.txt")));
         Assert.Equal(["c Included", "initial Harness Test"], (await harness.RunGitAsync(own, ["log", "--format=%s %an"], token)).OutputLines);
         Assert.Equal(written, File.ReadAllText(configuration));
         Assert.False(File.Exists(marker), "the writer over the mirror ran the filter the work configured");
