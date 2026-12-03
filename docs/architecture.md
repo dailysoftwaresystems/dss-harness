@@ -5391,7 +5391,10 @@ failure is owed no more and never settled (`FlowCoordinator.GiveUpTheEnding`), s
 instance at rest or takes the failure to its policy, its group - which would fail the round the visit again runs in - or
 the recovery, and what is left of the run counts none of it, the engine and the status of its records alike
 (`FlowInstance.IsUnended`); records an older build left owing so in an instance at rest are given up the same at the
-session's start. A visit an update ended waits on
+session's start. A failure of a step there that ended the run (`FlowFailure.EndedRun`) - its own `stop` while the
+update's planning step was in flight - is given up the same, the change that writes it saying so: it stands where it
+left the run no more, so no session gives it a new attempt in the instance at rest, beside the one visited again in its
+place and in the same agent's tree. A visit an update ended waits on
 nothing and is counted ended by the engine and the status alike, by the engine's own rule of what is left
 (`FlowInstance.IsLeft`, over `FlowInstance.IsStoppedForAnUpdate`; read by `Unended` and by `FlowStatus.IsLeft`), where one
 a pause or a stop stopped is left, to run again at the resume. Every instance of the group is of one kind, and the step
@@ -5971,19 +5974,29 @@ keeps the run stopped - its `when` read again first, as a retry reads it, so no 
 nobody read: false skips it, unreadable fails it again, and a step of a work-item place that is not the item's - an
 older build failed every alternative of a place whose `when` it could not read - is skipped before any `when` is read
 (`FlowCoordinator.AdmitByItsWhen`), the item's own - the one its scope holds under the add step's name - admitted
-whichever alternative it is. An always step's failure is not run again there: its `when` is read in the always phase
-and nowhere else, never over the run as it stood before the session's work - one that reads a step whose failure
-stopped the run would fail again before that step ran again, and stop every session that takes the run up - so its
-failure is settled, its visit standing as it ended, and the session's always phase draws it anew as a new visit and
-reads its `when` there, as it draws every always step once a session; the write that settles it says `retried`, so a
-session cut off before that phase leaves the new visit owed to the next. A work-item place drawn while its item was of
-another kind, none of it started, is drawn again for its kind before any failure is run again, so a step of that
+whichever alternative it is. Nothing of an instance a plan update is bringing to rest, or brought to rest, runs again:
+a failure of one of its steps that ended the run - its own `stop` while the update's planning step was in flight - is
+given up for the update as the placement and the instance's rest give up what it owed, in one write of the step's
+record whose change says so (`FlowCoordinator.GiveUpTheEnding`), so no session meets it standing. An always step's
+failure is not run again there: its `when` is read in the always phase and nowhere else, never over the run as it
+stood before the session's work - one that reads a step whose failure stopped the run would fail again before that
+step ran again, and stop every session that takes the run up - so its failure is settled, its visit standing as it
+ended, and the session's always phase draws it anew as a new visit and reads its `when` there, as it draws every always
+step of a scope that draws its own once a session; the write that settles it says `retried`, so a session cut off
+before that phase leaves the new visit owed to the next. A `retry` answered to an always step's failure does the same
+(`FlowCoordinator.LeaveToTheAlwaysPhase`): the always phase runs it once, its `when` read there and never at the
+answer. An always step whose question is open is left to its answer, never drawn again beside it at a session's start,
+and one in a group's visit that has ended runs once in that visit, its failure that ended the run decided anew where
+that visit still draws it. A work-item place drawn while its item was of another kind, none of it started, is drawn
+again for its kind before any failure is run again, so a step of that
 drawing that failed is no step of the item's when it is admitted (`FlowCoordinator.LeaveAPlaceDrawnForAnotherKind`);
 what a stop left NotRun (`notRunCause` `RunEnded`, or `DependencyFailed` where the failure no longer blocks it) is
 drawn again under the same id - a step of a work-item place with every step of its place's drawing its scope holds,
 itself among them, so the place is drawn again as one, never half of it as a new visit (`FlowCoordinator.DrawnWith`),
-each round taking back every step it considers - save in an instance a plan update is bringing to rest, which draws
-nothing again, so what the stop left there stays as it is (`FlowCoordinator.ScopeDraws`) - and a group stands
+in one walk linear in the run's steps, each step looked at once and one a failed dependency still blocks looked at
+again only as that dependency is taken back (`FlowCoordinator.RedrawWhatTheStopLeft`) - save in an instance a plan
+update is bringing to rest, which draws nothing again, so what the stop left there stays as it is
+(`FlowCoordinator.ScopeDraws`) - and a group stands
 open over such a member, never ended done over it. What the run owed is made before anything runs: a
 failure recorded `owed` - one that ended while a pause recorded what it left running, or before what
 decides it was written - an ending whose handlers its record holds `owed`, issues a step's record
