@@ -396,7 +396,7 @@ public static class FlowQuestions
 
     /// <summary>
     /// What the question <paramref name="question"/> a fold family step's dry run raised says, in the engine's words: the
-    /// step, its target where it works on one of <c>others</c>, and what the question is about.
+    /// step, its target where it is a step of targets, and what the question is about.
     /// </summary>
     /// <param name="instance">The step instance that asks.</param>
     /// <param name="dry">What its dry run stood.</param>

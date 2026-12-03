@@ -1175,14 +1175,41 @@ public sealed record WorkflowStep
     /// <summary>Whether a <c>create-agent</c> step makes its agent with nothing handed to it.</summary>
     public bool? Empty { get; init; } = null;
 
-    /// <summary>The <c>create-agent</c> step whose agent the fold family step works on.</summary>
+    /// <summary>
+    /// The <c>create-agent</c> step whose agent the fold family step works on - or, on a refresh or a rebase among the
+    /// recovery's steps, <see cref="OfSource"/>.
+    /// </summary>
     public string? Of { get; init; } = null;
+
+    /// <summary>
+    /// What a refresh or a rebase among the recovery's steps says as its <c>of</c> to work on the agent of each step the
+    /// visit sends the run back to once it is done: the failed step's, or each reporter's whose blocking issue the visit
+    /// fixes - each on its own - so the step runs again on what the visit put right in the main tree. A reserved word, which
+    /// no step may be named (<see cref="WorkflowExpressions.ReservedRoots"/>), so it never names a create-agent step.
+    /// </summary>
+    public const string OfSource = "source";
 
     /// <summary>
     /// The <c>create-agent</c> step whose agent a refresh or a rebase leaves out: it works on every other live agent of
     /// the run that has a worktree, each on its own.
     /// </summary>
     public string? Others { get; init; } = null;
+
+    /// <summary>
+    /// Whether the step is a step of targets: a refresh or a rebase of <c>others</c>, or of the recovery's source
+    /// (<see cref="OfSource"/>), which works on each agent its targets name in turn, one at a time - each admitted on its
+    /// own against its own tree, retried on its own and ended on its own. The one reading of it every part of the engine
+    /// asks.
+    /// </summary>
+    [JsonIgnore]
+    public bool WorksOnTargets => Others is not null || Of == OfSource;
+
+    /// <summary>
+    /// The <c>create-agent</c> step whose agent the step works in or on, by its name: its <c>in</c>, else its <c>of</c>
+    /// where that names a step - never the recovery's source, which names none; null where it names none.
+    /// </summary>
+    [JsonIgnore]
+    public string? AgentStep => In ?? (Of == OfSource ? null : Of);
 
     /// <summary>What a fold or a deletion is allowed to carry, member for member the fold command's options.</summary>
     public FlowAllow? Allow { get; init; } = null;

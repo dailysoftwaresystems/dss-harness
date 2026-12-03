@@ -66,8 +66,8 @@ public sealed class ImplementationFlowTests
     /// reach answered by <see cref="MachineSteps"/> - the class-closure check among them, save where
     /// <paramref name="closures"/> asks the engine's own - and on <paramref name="clock"/>, where a test gives one: a
     /// clock that holds the bound the test passes (<see cref="TimerClock"/>), so the test moves the run past it, never
-    /// waits it out. Where it gives <paramref name="legs"/>, the engine's own runners fold, delete agents and keep shard
-    /// forms, each form tried on those legs.
+    /// waits it out. Where it gives <paramref name="legs"/>, the engine's own runners fold, delete, refresh and rebase
+    /// agents and keep shard forms, each form tried on those legs.
     /// </summary>
     private static async Task<Kit> PrepareAsync(TempDirectory temp, Action<Scripted>? script = null, string? keys = null, Ground? ground = null, Action<MachineSteps>? machine = null, Action<HarnessConfig>? adjust = null, IFileSystem? files = null, Func<HarnessFactory, IAgentRunner>? walking = null, bool commits = false, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, bool closures = false, TimeProvider? clock = null, ITestLegs? legs = null)
     {
@@ -133,7 +133,7 @@ public sealed class ImplementationFlowTests
         return new Kit(harness, temp, agents, steps, Service(harness, agents, steps, files, walking?.Invoke(harness), commits, updates, closures, clock, legs));
     }
 
-    /// <summary>The service over the engine's own runners: every type the flow's head works through for real, the rest answered by the machine script - over <paramref name="files"/> where one is given, so a test stands between the engine and its records, and reasoning worked by <paramref name="walking"/> where one is given, so the engine's own fallback walk runs over a client a test scripts, and its commits worked by the engine's own commit runner where <paramref name="commits"/> says so, and its Claude Code made ready by <paramref name="updates"/> where one is given, on <paramref name="clock"/> where one is given and the system's where none is, and its folds, its agents' deletions and its shard forms worked by the engine's own runners where <paramref name="legs"/> is given, on which each form is tried.</summary>
+    /// <summary>The service over the engine's own runners: every type the flow's head works through for real, the rest answered by the machine script - over <paramref name="files"/> where one is given, so a test stands between the engine and its records, and reasoning worked by <paramref name="walking"/> where one is given, so the engine's own fallback walk runs over a client a test scripts, and its commits worked by the engine's own commit runner where <paramref name="commits"/> says so, and its Claude Code made ready by <paramref name="updates"/> where one is given, on <paramref name="clock"/> where one is given and the system's where none is, and its folds, its agents' deletions, refreshes and rebases and its shard forms worked by the engine's own runners where <paramref name="legs"/> is given, on which each form is tried.</summary>
     private static FlowService Service(HarnessFactory harness, Scripted agents, MachineSteps machine, IFileSystem? files = null, IAgentRunner? walking = null, bool commits = false, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, bool closures = false, TimeProvider? clock = null, ITestLegs? legs = null)
     {
         var fileSystem = files ?? harness.FileSystem;
@@ -157,7 +157,7 @@ public sealed class ImplementationFlowTests
             harness.GitClient,
             updates);
 
-        var machineTypes = "build test run check-mutations anchor-balance anchor-citations ci-read ci-wait refresh rebase"
+        var machineTypes = "build test run check-mutations anchor-balance anchor-citations ci-read ci-wait"
             .Split(' ')
             .ToList();
 
@@ -178,14 +178,18 @@ public sealed class ImplementationFlowTests
 
         if (legs is null)
         {
-            machineTypes.AddRange(["fold", "delete-agent", WorkflowStepTypes.ShardForm]);
+            machineTypes.AddRange(["fold", "delete-agent", "refresh", "rebase", WorkflowStepTypes.ShardForm]);
         }
         else
         {
             var ledger = new FoldLedger(store, fileSystem, TimeProvider.System);
 
+            // The whole fold family is the engine's own: a fold that writes the main tree for real beside a refresh that
+            // hands an agent nothing would leave every agent on the tree it was made from.
             own.Add(new FoldStepRunner(harness.ContextLoader, harness.Platform, store, harness.AgentService, ledger, harness.GraphSyncs, harness.ItemChanges));
             own.Add(new DeleteAgentStepRunner(harness.ContextLoader, harness.Platform, store, harness.AgentService, ledger, harness.GraphSyncs, harness.ItemChanges, harness.RerunTree));
+            own.Add(new RefreshStepRunner(harness.ContextLoader, harness.Platform, store, harness.AgentService, harness.GraphSyncs, harness.ItemChanges));
+            own.Add(new RebaseStepRunner(harness.ContextLoader, harness.Platform, store, harness.AgentService, harness.GraphSyncs, harness.ItemChanges));
             own.Add(new ShardFormStepRunner(
                 harness.ContextLoader,
                 harness.Platform,
@@ -4193,6 +4197,86 @@ public sealed class ImplementationFlowTests
                 ["rearm-verify", "rearm-verify", "rearm-closure", "rearm-fold", "rearm-checkpoint"],
                 [.. kit.Steps.Runs.Where(run => run.Step.Name.StartsWith("rearm-", StringComparison.Ordinal)).Select(run => run.Step.Name)]);
             Assert.Equal(2, kit.Steps.Runs.Count(run => run.Step.Name == "item-arms"));
+        }
+
+        /// <summary>
+        /// A step the recovery runs again in an item's agent runs on what the recovery put right in the main tree: the item's
+        /// verify stays red past its mender's three visits for a file its tree lacks, the diagnosis builds a remedy whose
+        /// fold writes that file into the main tree, and the recovery's last step takes it into the item's own worktree -
+        /// that agent's alone - before the verify runs there again, green, and the run goes on to its end. Without it the
+        /// verify would run again on the tree that failed, red after the fix as before it, until the recovery's bound asked
+        /// a person.
+        /// </summary>
+        [Fact]
+        public async Task AStepTheRecoveryRunsAgainInAnItemsAgent_RunsOnTheFixItsRemediesFolded()
+        {
+            const string Frame = "namespace Tool;\npublic static class Frame { }\n";
+
+            using var temp = new TempDirectory();
+            string? itemTree = null;
+            string? itemAgent = null;
+            var seen = new List<bool>();
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: new NoTests(),
+                script: agents =>
+                {
+                    agents.Queue(
+                        "diagnostician",
+                        Completed(Diagnosis(course: "fix", items: [Remedy("frame", "src/frame/**")], summary: "The report test needs the frame, which the tree lacks")));
+                    agents.Answer = step =>
+                    {
+                        if (step.AgentDefinition != "implementer" || step.Workspace.Worktree is not { } tree)
+                        {
+                            return null;
+                        }
+
+                        // The remedy writes the frame in its own worktree, for its fold to carry; every other turn of the
+                        // builder is the item's, in the one worktree its verify runs in.
+                        if (step.Prompt.StartsWith("Build this work item. It puts right a failure of this run", StringComparison.Ordinal))
+                        {
+                            OrchestrationKit.Write(tree, Path.Combine("src", "frame", "frame.cs"), Frame);
+                        }
+                        else
+                        {
+                            itemTree ??= tree;
+                        }
+
+                        return null;
+                    };
+                },
+                machine: steps => steps.Answer = run =>
+                {
+                    if (run.Step.Name != "verify" || run.Instance.Contains(".remedies", StringComparison.Ordinal))
+                    {
+                        return null;
+                    }
+
+                    // The item's verify is green exactly where its own tree holds the frame.
+                    itemAgent ??= run.WorksIn;
+                    var holds = itemTree is { } tree && System.IO.File.Exists(Path.Combine(tree, "src", "frame", "frame.cs"));
+                    seen.Add(holds);
+
+                    return holds ? MachineSteps.Green() : MachineSteps.Red(HarnessExit.CommandFailed, "the report test fails: Tool.Frame is not defined");
+                });
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+
+            // Red on the tree that failed, three mends and the recovery's first look; then green on the tree the recovery
+            // brought the remedy's fold into - no second diagnosis.
+            Assert.Equal([false, false, false, false, true], seen);
+            Assert.Single(kit.Agents.Of("diagnostician"));
+            Assert.Equal(Frame, System.IO.File.ReadAllText(Path.Combine(temp.Path, "src", "frame", "frame.cs")));
+
+            // The recovery's last step took it into the item's own agent, and that one alone.
+            var takeIn = Assert.Single(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Step == "recover.take-in");
+
+            Assert.Equal(nameof(FlowInstanceState.Done), takeIn.State);
+            Assert.Equal([new FlowTargetRecord(itemAgent!, FlowTargetRecord.Done, 1, HarnessExit.Success)], takeIn.Targets);
         }
     }
 

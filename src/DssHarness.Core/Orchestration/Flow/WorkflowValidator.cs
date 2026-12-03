@@ -1935,7 +1935,23 @@ public static class WorkflowValidator
                 _problems.Add($"{where} names neither 'of' nor 'others'; it works on one agent, or on every live one but the agent 'others' names");
             }
 
-            foreach (var (key, named) in new[] { ("of", step.Of), ("others", step.Others) })
+            if (step.Of == WorkflowStep.OfSource)
+            {
+                // The recovery's source names no step: a refresh or a rebase of the recovery's own works on the agent of
+                // each step its visit sends the run back to, and no other step has a visit to read it from.
+                if (step.Type is not ("refresh" or "rebase"))
+                {
+                    _problems.Add($"{where} names '{WorkflowStep.OfSource}' as its of, which only a refresh or a rebase of the recovery may: it works on the agent of each step the visit sends the run back to, and a {step.Type} works on one agent a create-agent step made");
+                }
+                else if (!InOwnRecovery(entry))
+                {
+                    _problems.Add(InRecovery(entry)
+                        ? $"{where} names '{WorkflowStep.OfSource}' as its of, and the recovery whose source that is is beyond the workflow it is declared in: a step of a used workflow works on what its own recovery sends back"
+                        : $"{where} names '{WorkflowStep.OfSource}' as its of, and is no step of the recovery: '{WorkflowStep.OfSource}' is the agent of each step a visit of the recovery sends the run back to");
+                }
+            }
+
+            foreach (var (key, named) in new[] { ("of", step.Of == WorkflowStep.OfSource ? null : step.Of), ("others", step.Others) })
             {
                 if (named is null)
                 {

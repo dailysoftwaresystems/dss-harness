@@ -13,7 +13,8 @@
 # its checks are what show that the CI job runs as a matrix.
 #
 # Nothing here puts a failure right by itself: what the implementation workflow's recovery
-# would fix, a person is asked about, and the step runs again once they answer.
+# would fix, a person is asked about, and the step runs again once they answer, its agent's
+# tree first given what the main tree holds by then.
 name: shard-tests
 description: A way to run one leg's tests in shards, where nothing says how they are split - found, built, shown to run what the leg's whole command runs, and kept in config.json.
 maxReasoningAgents: 4
@@ -122,3 +123,15 @@ recover:
         The issues that share its cause, which its fix settles too: {source.joined}
         Answer retry once it is fixed, or abort.
       options: [retry]
+    # What the person put right in the main tree is taken into the tree of the step that runs
+    # again, where that works in an agent - an item's verify, its fold - so it never runs again on
+    # the tree that failed. What conflicts with the agent's own work is left, and passed over.
+    - name: take-in
+      type: refresh
+      of: source
+      all: true
+      dependsOn: [put-right, fix-issue]
+      answers:
+        foldTwoChanges: merge
+        foldConflicts: fail
+      onFailure: continue

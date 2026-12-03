@@ -39,7 +39,7 @@ namespace DssHarness.Core.Orchestration;
 /// &lt;step&gt;/graph.jsonl          a reason step that has a codebase graph: one line for each call of the graph tool; nothing writes it yet
 /// &lt;step&gt;/graph-pages/         a reason step given the graph tool or read_result: the whole result of each graph ask of more than one page, and where each page of a call's whole result begins, which their later pages read
 /// &lt;step&gt;/working-set.json     a reason step that has a codebase graph: the nodes it edited, served, read and found, which seed the packs of the steps after it; nothing writes it yet
-/// &lt;step&gt;/targets/&lt;agent&gt;/     a refresh or a rebase of others: one target's fold.json
+/// &lt;step&gt;/targets/&lt;agent&gt;/     a refresh or a rebase of others or of source: one target's fold.json
 /// &lt;step&gt;/web.jsonl            a step whose agent asks the web: each address and each search source asked, decided before it was asked and what it answered; written by every client whose step has the web
 /// &lt;step&gt;/denials.jsonl        a step whose agent's calls the engine decides, on every client: each call the policy refused, with its rule
 /// &lt;step&gt;/tool-results/call-&lt;digest&gt;.txt   a step whose agent's calls the engine decides, on every client: an answer longer than a page, whole, named by the digest of the call's id, which read_result gives a page at a time
@@ -248,7 +248,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     public const string StepPullRequestBodyFileName = "pull-request-body.md";
 
     /// <summary>
-    /// The name of the file a fold family step keeps in its directory - or in its target's, for a step of <c>others</c>:
+    /// The name of the file a fold family step keeps in its directory - or in its target's, for a step of targets:
     /// what its dry run named and stood, the question it asked, each consent it was given and how its apply ended.
     /// </summary>
     public const string StepFoldFileName = "fold.json";
@@ -271,7 +271,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// </summary>
     public const string StepWorkingSetFileName = "working-set.json";
 
-    /// <summary>The name of the directory a refresh or a rebase of <c>others</c> keeps one directory for each target in, in its own.</summary>
+    /// <summary>The name of the directory a step of targets keeps one directory for each target in, in its own.</summary>
     public const string StepTargetsDirectoryName = "targets";
 
     /// <summary>The directory a run's codebase graph is kept in: made from the tree, and made again whenever asked.</summary>
@@ -781,7 +781,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <param name="stepDirectory">The step's own directory.</param>
     public static string HandedDirectory(string stepDirectory) => Path.Combine(stepDirectory, HandedDirectoryName);
 
-    /// <summary>Where a refresh or a rebase of <c>others</c> kept at <paramref name="stepDirectory"/> keeps what it did to <paramref name="agent"/>.</summary>
+    /// <summary>Where a step of targets kept at <paramref name="stepDirectory"/> keeps what it did to <paramref name="agent"/>.</summary>
     /// <param name="stepDirectory">The step's own directory.</param>
     /// <param name="agent">The target's name.</param>
     public static string TargetDirectory(string stepDirectory, string agent) => Path.Combine(stepDirectory, StepTargetsDirectoryName, agent);

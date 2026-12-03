@@ -193,7 +193,8 @@ public sealed record FlowMadeAgent(string Name, string? Model);
     /// step's records; null for a step that names none.
     /// </param>
 /// <param name="Target">
-/// The agent a refresh or a rebase of <c>others</c> works on in this attempt: each of its targets in turn, one at a time,
+/// The agent a step of targets (<see cref="WorkflowStep.WorksOnTargets"/>) - a refresh or a rebase of <c>others</c>, or of the
+/// recovery's <c>source</c> - works on in this attempt: each of its targets in turn, one at a time,
 /// each kept in the step's directory under <c>targets/&lt;agent&gt;/</c>; null for every other step.
 /// </param>
 /// <param name="WorkedFrom">
@@ -599,7 +600,7 @@ public sealed record FlowDryRun(
     /// <summary>The agent the step works on, as its questions name it; null where a test says none.</summary>
     public string? Agent { get; init; }
 
-    /// <summary>The target a step of <c>others</c> works on now, which its questions name beside the step; null for every other step.</summary>
+    /// <summary>The target a step of targets works on now, which its questions name beside the step; null for every other step.</summary>
     public string? Target { get; init; }
 
     /// <summary>What the consent of <paramref name="kind"/> is about; nothing where the dry run lacks no such consent.</summary>
@@ -614,7 +615,7 @@ public sealed record FlowDryRun(
     /// <param name="dry">What the dry run answered with; its standing weighed.</param>
     /// <param name="outside">The paths it would write that the step's <c>within</c> leaves out.</param>
     /// <param name="agent">The agent the step works on.</param>
-    /// <param name="target">The target a step of <c>others</c> works on now; null for every other step.</param>
+    /// <param name="target">The target a step of targets works on now; null for every other step.</param>
     /// <exception cref="ArgumentException">The dry run's standing could not be weighed: no question is asked of it.</exception>
     public static FlowDryRun Of(AgentVerbFacts dry, IReadOnlyList<string> outside, string agent, string? target)
     {

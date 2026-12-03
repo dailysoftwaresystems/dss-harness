@@ -2697,7 +2697,17 @@ other items. The recovery's steps read the step that failed as `source` and see 
 flow; nothing of the flow reads them, and none of them gives a failure to the recovery. Once they
 are done the run goes where `onSuccess` says - `failed-step`, the step that gave the recovery its
 failure, which runs again from where it stopped - and a failure of the recovery's own work does what
-`onFailure` says once its steps' retries are spent: `pause` or `stop` - never the recovery again, which would be it calling itself. A step that fails again
+`onFailure` says once its steps' retries are spent: `pause` or `stop` - never the recovery again, which would be it calling itself.
+A `refresh` or a `rebase` among the recovery's own steps may say `of: source` (`WorkflowStep.OfSource`, a reserved word no
+step is named, refused anywhere else as the definition is read): a step of targets (`WorkflowStep.WorksOnTargets`, as one
+of `others` is), whose targets are the agents of the steps the visit sends the run back to once it is done - the failed
+step, or each reporter whose blocking issue it fixed, read by the one owner of which reporters a settled issue stops
+(`FlowCoordinator.StoppedBy`) - each open agent once (`FlowCoordinator.TargetsOf`, `SentBackBy`), resolved as the step
+first starts. So what the visit put right in the main tree - its remedies' folds, or a person's own mending before a
+`retry` - is in the tree such a step runs again in, never the tree it failed in; one that works in the main tree, or in an
+agent that only reads and is brought to the main checkout's HEAD as it starts, gives it no target, and the step is done
+having weighed nothing. A reporter whose duplicate of the issue is triaged only after that step began is not among its
+targets: it runs again on its own tree, and meets the issue there again if the fix is not in it. A step that fails again
 comes back by its own `onFailure`, until it passes or a person is asked; past `maxVisits` (from 1 to
 99; absent, 99 - `FlowRecover.MostVisits`) the run asks `recoveryBound`, with the advisor's recommended
 fix. That bounds the recovery's loop for one thing it takes - one step's failures in one scope, or one issue
@@ -2731,7 +2741,10 @@ sets out - the diagnosis's, or the one it gives on the person's answer (`redirec
 (`remedy-check`), whose problems the diagnostician is told within its own step as it answers
 (`FlowCoordinator.AnswerChecksOf`), so no step after the check sends them back again, and builds, tests, folds and
 reviews the items that check read as a round's work items are (`remedies`, expanding from them), as they stand where
-the check still refuses them, as a round's are. A later round's items are audited before any is built (`item-audit`, which the round's `items` wait
+the check still refuses them, as a round's are, and last takes what the main tree holds then into the tree of each step
+it sends the run back to (`take-in`, a refresh of `source` passed over where it fails, a conflict with the agent's own
+work left for that item's fold to meet); the shard-tests workflow's recovery, which only asks a person, ends with the same
+step. A later round's items are audited before any is built (`item-audit`, which the round's `items` wait
 for), and the round is judged by the self-audit that read that audit: its until reads the self-audit and the machine's
 checks, never the audit's own go, given before the build that may settle it. The flow builds first - a `build` step,
 which fails red and is taken by the recovery and built again - and makes its codebase graph after that build,
@@ -2784,7 +2797,7 @@ answered, ends `Failed` with 21 whatever it answered, its error saying `passed i
 a machine or leg step runs again by the retry table's row for 21, a reasoning step goes to its handlers
 and its `onFailure`. A runner that does not end within
 `PointOfNoReturn.SafePauseDrain` of that stop fails the step all the same, saying so; it goes to
-its handlers and its `onFailure` and is not retried - of a step of `others`, the target whose turn
+its handlers and its `onFailure` and is not retried - of a step of targets (`others`, or the recovery's `source`), the target whose turn
 it was fails so, and the step goes on with the next. What that attempt claimed stays held until its
 runner answers (`FlowInstance.Lingering`), a stop's drained step's too, so nothing that conflicts with
 what the runner may still write starts meanwhile, a later attempt of the step itself among it - each
@@ -5572,7 +5585,7 @@ orient, an anchor check's `rows` or `paths` expression, a fold family step's lis
 a `ci-wait`'s commit where it names none - the one the run last pushed - a commit's `folds`, the instances of the
 steps that fold upstream of it) - and a reason step's `prompt` and `resumePrompt` filled around their skills, as
 pieces (`FlowStepRun.Prompts`) - the agent it works in (`FlowStepRun.WorksIn`)
-or, of `others`, the target whose turn it is (`FlowStepRun.Target`), and its keys' templates filled (`FlowStepTemplates`, the one
+or, of a step of targets, the target whose turn it is (`FlowStepRun.Target`), and its keys' templates filled (`FlowStepTemplates`, the one
 reader of which text each template key holds, the definition's check its other caller). The leg steps - `build`, `test`,
 `run`, `check-mutations` and `shard-form` (`WorkflowStepTypes.LegSteps`, every type that answers what its legs came to) -
 share `LegStepRunner`: the use case of each command (`IBuildLegs`, `ITestLegs`,
@@ -5661,7 +5674,8 @@ checking the same (`FlowCheck.Work`): within the recovery, a visit for the same 
 green never hides it from the visit that is to put it right. A deletion run
 again whose agent its record says deleted - its ending cut off by a stop's drain, a time limit or a crash - is done
 (`FoldFamilyStepRunner.DoneAlreadyAsync`), its output what `fold.json` kept of the apply. A
-refresh or a rebase of `others` is one turn for each target (`FlowInstance.Targets`, `FlowTargetRecord`), in
+refresh or a rebase of `others`, or of the recovery's `source` - a step of targets (`WorkflowStep.WorksOnTargets`, the one
+reading of it the engine asks) - is one turn for each target (`FlowInstance.Targets`, `FlowTargetRecord`), in
 `OrchestrationRules.AgentNameOrder`, each claimed on its own tree (`FlowClaims.Of`), retried by its own count and ended
 on its own. `PushStepRunner` and `PullRequestStepRunner` read the main checkout as a run's start does (`FlowCheckout`),
 each refused where it is not on the run's branch (`FlowRunPlace.OffItsBranch`):
@@ -5984,7 +5998,7 @@ pass; and `delete-orchestrator` decides and removes inside that section too, tak
 orchestrator's own, so no claim comes between its look at the owner and its removal of the run.
 
 The run's records are written in one order at every change - a step's own files (its `handoff.md`
-where it handed off, its `output.json`, then the `step.json` that names them - a refresh's or a rebase's of `others`
+where it handed off, its `output.json`, then the `step.json` that names them - a step of targets'
 with each target and where it stands; a reason step's `policy.json`, written as the step starts: the
 agents' configuration is read when each step starts, as its prompts are, so an edit of `config.json` -
 a side-task's among them - reaches the steps that start after it and never one under way, and each

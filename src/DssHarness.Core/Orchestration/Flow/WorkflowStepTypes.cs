@@ -268,7 +268,7 @@ public static class WorkflowStepTypes
         new(
             "refresh",
             [
-                new("of", "the create-agent step whose agent the step works on, which it waits for through dependsOn"),
+                new("of", "the create-agent step whose agent the step works on, which it waits for through dependsOn; or, in the recovery, source: the agent of each step the visit sends the run back to, each on its own"),
                 new("others", "a create-agent step: the step works on every other live agent of the run that has a worktree, each on its own"),
                 new("paths", "the paths it weighs; absent, what its of and its keys say") { Reading = KeyReading.ListOrExpression },
                 new("all", "weigh every path the main tree moved, in place of paths"),
@@ -284,7 +284,7 @@ public static class WorkflowStepTypes
         new(
             "rebase",
             [
-                new("of", "the create-agent step whose agent the step works on, which it waits for through dependsOn"),
+                new("of", "the create-agent step whose agent the step works on, which it waits for through dependsOn; or, in the recovery, source: the agent of each step the visit sends the run back to, each on its own"),
                 new("others", "a create-agent step: the step works on every other live agent of the run that has a worktree, each on its own"),
                 new("settled", "paths reconciled by hand: written out only, a person's answer"),
                 new("merge", "paths both trees changed whose clean three-way merge it takes") { Reading = KeyReading.ListOrExpression },

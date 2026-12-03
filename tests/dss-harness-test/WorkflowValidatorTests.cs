@@ -3984,6 +3984,53 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// The recovery's source is the of of a refresh or a rebase of the recovery's own alone - the agent of each step the
+    /// visit sends the run back to - which waits for no create-agent step: a fold names it nowhere, for it works on the
+    /// one agent a create-agent step made, and a refresh outside the recovery has no visit to read it from.
+    /// </summary>
+    [Fact]
+    public void TheRecoverysSource_IsTheOfOfARefreshOrARebaseOfTheRecoveryAlone()
+    {
+        var problems = Problems(
+            """
+            name: default
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: take-in
+                  type: refresh
+                  of: source
+                  all: true
+                - name: move
+                  type: rebase
+                  of: source
+                  dependsOn: [take-in]
+                - name: carry
+                  type: fold
+                  of: source
+                  dependsOn: [move]
+            steps:
+              - name: make
+                type: create-agent
+                agent: implementer
+              - name: early
+                type: refresh
+                of: source
+                all: true
+                dependsOn: [make]
+                onFailure: recover
+            """);
+
+        Assert.Equal(
+            [
+                "step 'early' names 'source' as its of, and is no step of the recovery: 'source' is the agent of each step a visit of the recovery sends the run back to",
+                "step 'recover.carry' names 'source' as its of, which only a refresh or a rebase of the recovery may: it works on the agent of each step the visit sends the run back to, and a fold works on one agent a create-agent step made",
+            ],
+            problems);
+    }
+
+    /// <summary>
     /// An always step runs at the session's end: no handler is raised by its ending, and no redirect goes to it. A
     /// handler is raised by its own sibling's ending, sends the run nowhere from inside an always group - which runs once
     /// and is never gone back over - and never to a step that waits for the group the handler is in, which would start no

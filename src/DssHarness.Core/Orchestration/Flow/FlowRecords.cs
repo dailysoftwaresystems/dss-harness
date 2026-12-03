@@ -185,7 +185,7 @@ public sealed record FlowEvent(
 /// ended, so the tree is let go while the legs work on; null until then, and for every other step.
 /// </param>
 /// <param name="Targets">
-/// A refresh's or a rebase's of <c>others</c>: each target, in the order of their names, with where it stands, how many
+/// A step of targets' (<see cref="WorkflowStep.WorksOnTargets"/>): each target, in the order of their names, with where it stands, how many
 /// attempts its turn ran and how it ended - what a resume goes on from, at the first whose turn has not ended; null for
 /// every other step, and before it starts.
 /// </param>
@@ -1761,7 +1761,7 @@ public sealed record FlowStartsStanding(DateTimeOffset At, FlowPauseRequest? Pau
 /// <param name="Cause">What the code alone cannot say of its ending: a refusal over a held lock; none for every other.</param>
 /// <param name="Model">The model the agent a create-agent step makes is made for; null where <paramref name="Made"/> is.</param>
 /// <param name="Copied">Whether the leg step's attempt let its tree go while its legs work on, every copy made (<see cref="FlowStepRecord.Copied"/>).</param>
-/// <param name="Targets">A step of others' targets, each with where it stands (<see cref="FlowStepRecord.Targets"/>); null for every other step.</param>
+/// <param name="Targets">A step of targets' targets, each with where it stands (<see cref="FlowStepRecord.Targets"/>); null for every other step.</param>
 /// <param name="RaisedByUpdate">The plan update this instance was raised to plan, by its id; null for every step an update did not raise.</param>
 /// <param name="Told">Each telling of the step by a plan update, as its own record holds it (<see cref="FlowStepRecord.Told"/>); null where none did.</param>
 /// <param name="EndedFor">The plan update a piece of which ended this visit in order (<see cref="FlowStepRecord.EndedFor"/>); null for every other instance.</param>

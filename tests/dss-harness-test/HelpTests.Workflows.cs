@@ -189,7 +189,9 @@ public sealed partial class HelpTests
         Assert.Contains(
             $"recorded in the step's directory ({OrchestratorLayout.StepTargetsDirectoryName}/<agent>/), one closed before its turn "
                 + "passed over; a target that fails ends its own turn, and the step ends done, or failed with the code of the first "
-                + "that failed, once each has had its turn. Each step keeps what its dry run named and how its apply ended in its "
+                + "that failed, once each has had its turn. One of source - a step of the recovery's alone - takes its turns so on "
+                + "the agent of each step its visit sends the run back to, each open one once, and is done having weighed nothing "
+                + "where none is. Each step keeps what its dry run named and how its apply ended in its "
                 + $"directory ({OrchestratorLayout.StepFoldFileName}).",
             workflows,
             StringComparison.Ordinal);
@@ -346,7 +348,7 @@ public sealed partial class HelpTests
             workflows,
             StringComparison.Ordinal);
         Assert.Contains($"<step>/{OrchestratorLayout.StepFoldFileName} a fold, delete-agent, refresh or rebase step:", orchestrators, StringComparison.Ordinal);
-        Assert.Contains($"<step>/{OrchestratorLayout.StepTargetsDirectoryName}/<agent>/ a refresh or a rebase of others:", orchestrators, StringComparison.Ordinal);
+        Assert.Contains($"<step>/{OrchestratorLayout.StepTargetsDirectoryName}/<agent>/ a refresh or a rebase of others or of source:", orchestrators, StringComparison.Ordinal);
         Assert.Contains($"<step>/{OrchestratorLayout.StepGraphFileName} a reason step that has a codebase graph: the line of its prompt - what its pack cost, or why none was given", orchestrators, StringComparison.Ordinal);
         Assert.Contains("one line for each call of the graph tool, and one for each escape of its narrowing of reads and each whole read that narrowing answered with the file's outline", orchestrators, StringComparison.Ordinal);
         Assert.Contains($"<step>/{OrchestratorLayout.StepWorkingSetFileName} a reason step that has a codebase graph: the nodes it edited, served, read and found", orchestrators, StringComparison.Ordinal);
@@ -814,7 +816,11 @@ public sealed partial class HelpTests
                 + "into a work item a plan update is bringing to rest - and a failure of its own work, past its steps' retries, does what its onFailure says: pause or stop; the recovery "
                 + "never calls itself. A step that fails again goes to the recovery again by its own onFailure, until it passes, a person is asked, or maxVisits is met (absent, "
                 + $"{FlowRecover.MostVisits} visits of one step's failures, or of one issue's, each counted on its own); past it the run asks (recoveryBound), with the advisor's recommendation of a fix: "
-                + "more, one more recovery; direct, with the fix in words, for the next one; skip, where the step is skippable; or abort.",
+                + "more, one more recovery; direct, with the fix in words, for the next one; skip, where the step is skippable; or abort. "
+                + $"A refresh or a rebase among the recovery's steps may say of: {WorkflowStep.OfSource}, and nowhere else: it works on the agent of "
+                + "each step the visit sends the run back to - the failed step's, or each reporter's whose blocking issue the visit fixed - "
+                + "each open one once, so a step that runs again in an agent's worktree runs on what was put right in the main tree; where "
+                + "none works in an open agent it is done, having weighed nothing.",
             prose,
             StringComparison.Ordinal);
 
@@ -1087,7 +1093,7 @@ public sealed partial class HelpTests
                 + "never while it waits on a question. Past it the step is stopped as a stop stops one and ends incomplete "
                 + $"({HarnessExit.Incomplete}), saying it passed its timeoutMinutes: a reasoning step goes to what handles its failure, any other "
                 + $"runs again as an incomplete step does; one whose runner does not end within {PointOfNoReturn.SafePauseDrain.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s "
-                + "of that stop fails all the same, goes to what handles its failure and is not retried - a step of others fails the target "
+                + "of that stop fails all the same, goes to what handles its failure and is not retried - a step of others or of source fails the target "
                 + "whose turn it was and goes on with the next - and what it claimed stays held until that runner ends. A reasoning step's "
                 + "handoff turn at a pause is bounded by handoffSeconds, not by this. A ci-wait's is always more than its waitMinutes (absent, "
                 + $"{WorkflowStep.DefaultWaitMinutes}); a group and a pause step take none, running nothing of their own; a type whose step "

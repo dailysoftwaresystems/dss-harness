@@ -29,7 +29,7 @@ public sealed class ShardTestsWorkflowTests
         var definition = WorkflowTemplates.ShippedDefinition(Name);
 
         Assert.Equal(["orient", "codebase", "split", "triage-pre-existing-issue"], definition.Steps.Select(step => step.Name));
-        Assert.Equal((84, 2, 31), (Count(definition.Steps), Count(definition.Recover!.Steps), Count(definition.Steps, "reason")));
+        Assert.Equal((84, 3, 31), (Count(definition.Steps), Count(definition.Recover!.Steps), Count(definition.Steps, "reason")));
         Assert.Equal(
             [(UnshardedLegs.LegInput, true), (UnshardedLegs.ShardsInput, true), ("request", false)],
             definition.Inputs.Select(input => (input.Name, input.Required)));
@@ -42,7 +42,7 @@ public sealed class ShardTestsWorkflowTests
 
     /// <summary>
     /// Its recovery puts nothing right by itself: a failure, and an issue that has to be fixed first, are each asked of a
-    /// person, whose answer runs the step again. So its triage never sends an issue to a later round, which it has not.
+    /// person, whose answer runs the step again - its agent's tree first given what the main tree holds by then (take-in). So its triage never sends an issue to a later round, which it has not.
     /// </summary>
     [Fact]
     public void The_workflow_run_on_its_own_asks_a_person_where_the_other_would_put_a_failure_right()
@@ -51,7 +51,11 @@ public sealed class ShardTestsWorkflowTests
 
         Assert.Equal(("failed-step", "pause"), (recover.OnSuccess, recover.OnFailure));
         Assert.Equal(
-            [("put-right", "pause", true, "empty(source.title)", "retry"), ("fix-issue", "pause", true, "!empty(source.title)", "retry")],
+            [
+                ("put-right", "pause", (bool?)true, "empty(source.title)", "retry"),
+                ("fix-issue", "pause", true, "!empty(source.title)", "retry"),
+                ("take-in", "refresh", null, null, string.Empty),
+            ],
             recover.Steps.Select(step => (step.Name, step.Type, step.Person, step.When, string.Join(", ", step.Options))));
         Assert.Contains(
             "Never `next`: this run has no round after this one, and an issue given that course would be fixed by nobody.",

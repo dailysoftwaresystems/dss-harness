@@ -967,7 +967,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     }
 
     /// <summary>A fold family step's record, kept in its directory, or null where the directory holds none.</summary>
-    /// <param name="directory">The step's directory, or its target's for a step of others.</param>
+    /// <param name="directory">The step's directory, or its target's for a step of targets.</param>
     /// <exception cref="HarnessException">The record cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
     public Flow.FlowFoldRecord? ReadFoldRecord(string directory)
     {
@@ -976,7 +976,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     }
 
     /// <summary>Writes a fold family step's record whole, in its directory.</summary>
-    /// <param name="directory">The step's directory, or its target's for a step of others.</param>
+    /// <param name="directory">The step's directory, or its target's for a step of targets.</param>
     /// <param name="record">The record, which must be one.</param>
     public void WriteFoldRecord(string directory, Flow.FlowFoldRecord record)
     {

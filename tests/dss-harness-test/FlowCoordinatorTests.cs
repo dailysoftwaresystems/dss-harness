@@ -3051,7 +3051,7 @@ public sealed class FlowCoordinatorTests
                 + "counted, up to the moment the limit passed however late the loop comes to it (`CountMinutes`) - and, once its runner has answered, ends `Failed` with 21 whatever it answered, its error saying "
                 + "`passed its timeoutMinutes (<n>)`: a machine or leg step runs again by the retry table's row for 21, a reasoning step goes to "
                 + "its handlers and its `onFailure`. A runner that does not end within `PointOfNoReturn.SafePauseDrain` of that stop fails the "
-                + "step all the same, saying so; it goes to its handlers and its `onFailure` and is not retried - of a step of `others`, the "
+                + "step all the same, saying so; it goes to its handlers and its `onFailure` and is not retried - of a step of targets (`others`, or the recovery's `source`), the "
                 + "target whose turn it was fails so, and the step goes on with the next. What that attempt claimed stays held until its runner "
                 + $"answers (`{nameof(FlowInstance)}.{nameof(FlowInstance.Lingering)}`), a stop's drained step's too, so nothing that conflicts with what "
                 + "the runner may still write starts meanwhile, a later attempt of the step itself among it - each attempt's claims kept apart, "

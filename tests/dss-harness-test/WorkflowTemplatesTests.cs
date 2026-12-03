@@ -59,7 +59,7 @@ public sealed class WorkflowTemplatesTests
 
         Assert.Equal(WorkflowTemplates.ShippedWorkflowName, definition.Name);
         Assert.Equal(189, Count(definition.Steps));
-        Assert.Equal(74, Count(definition.Recover!.Steps));
+        Assert.Equal(75, Count(definition.Recover!.Steps));
         Assert.Equal(101, Count([.. definition.Steps, .. definition.Recover.Steps], "reason"));
         Assert.Equal(6, definition.Inputs.Count);
         Assert.Contains(definition.Inputs, input => input.Name == "finalTests" && input.Default == "affected");
@@ -1085,6 +1085,32 @@ public sealed class WorkflowTemplatesTests
         }
     }
 
+    /// <summary>
+    /// Every recovery a shipped workflow declares sends the run back to the step it took (failed-step), and ends by taking
+    /// what it put right into the tree of each step it sends the run back to: its last step a refresh of the recovery's
+    /// source, of every path the main tree moved, that waits for every other step of the recovery at its top - so it runs
+    /// after the remedies' folds, or after a person's answer - takes a clean merge of two changes of one path, fails a
+    /// conflict rather than asking a person, and is passed over where it fails, the step running again all the same. So a
+    /// step run again in an agent's worktree never runs on the tree that failed. Held over each workflow this build ships.
+    /// </summary>
+    [Fact]
+    public void EveryShippedRecovery_TakesWhatItPutRightIntoTheTreeOfTheStepItRunsAgain()
+    {
+        foreach (var workflow in WorkflowTemplates.ShippedWorkflows)
+        {
+            var recover = WorkflowTemplates.ShippedDefinition(workflow).Recover!;
+            var takeIn = recover.Steps[^1];
+
+            Assert.Equal(FlowRecover.FailedStep, recover.OnSuccess);
+            Assert.Equal(
+                ("take-in", "refresh", WorkflowStep.OfSource, (bool?)true, "continue", "merge", "fail"),
+                (takeIn.Name, takeIn.Type, takeIn.Of, takeIn.All, takeIn.OnFailure, takeIn.Answers["foldTwoChanges"].Answer, takeIn.Answers["foldConflicts"].Answer));
+            Assert.True(takeIn.WorksOnTargets);
+            Assert.Null(takeIn.When);
+            Assert.All(recover.Steps.SkipLast(1), step => Assert.True(Waits(recover.Steps, takeIn, step.Name), $"{workflow}'s take-in does not wait for '{step.Name}'"));
+        }
+    }
+
     /// <summary>Whether <paramref name="step"/> waits for the step named <paramref name="on"/> of its own scope, by what it depends on, at any remove.</summary>
     private static bool Waits(IReadOnlyList<WorkflowStep> scope, WorkflowStep step, string on)
     {
@@ -1469,7 +1495,7 @@ public sealed class WorkflowTemplatesTests
         Assert.Equal(FlowRecover.PauseOnFailure, recover.OnFailure);
         Assert.Equal(5, recover.MaxVisits);
         Assert.Equal("diagnose", recover.Steps[0].Resume);
-        Assert.Equal(["diagnose", "direction", "redirect", "remedy-check", "remedies", "publish"], [.. recover.Steps.Select(step => step.Name)]);
+        Assert.Equal(["diagnose", "direction", "redirect", "remedy-check", "remedies", "publish", "take-in"], [.. recover.Steps.Select(step => step.Name)]);
 
         var passedOver = new List<string>();
         var untried = new List<string>();
@@ -1495,6 +1521,7 @@ public sealed class WorkflowTemplatesTests
                 "rounds.items.fix.revise.rereconcile.recatch-up", "rounds.items.release-reconcile.release-catch-up",
                 "recover.remedies.reconcile.catch-up", "recover.remedies.rearm.rearm-reconcile.rearm-catch-up",
                 "recover.remedies.fix.revise.rereconcile.recatch-up", "recover.remedies.release-reconcile.release-catch-up",
+                "recover.take-in",
             ],
             passedOver);
         Assert.Empty(otherwise);
