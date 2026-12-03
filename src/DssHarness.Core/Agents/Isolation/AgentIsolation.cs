@@ -1601,12 +1601,10 @@ public sealed class AgentIsolation(
 
     /// <summary>
     /// What every git an agent's launch runs reads as set on its own command line where the person sets none
-    /// (<see cref="GitVariablesOver"/>): a bare repository used only where it is named (<c>safe.bareRepository=explicit</c>).
-    /// A git started in a bare repository the work made - by a <c>-C</c>, or after a <c>cd</c>, which no reading of the words
-    /// can follow - would else run that repository's configuration and hooks (<c>core.fsmonitor</c>, <c>core.sshCommand</c>,
-    /// an alias), programs no rule of the policy ever read. A command that sets git's configuration through its environment
-    /// itself is read as <c>git config</c>, as any other (<see cref="CommandAnalysis.ForRules(IReadOnlyList{string}, bool)"/>).
-    /// An execution of the tool's is given none: it runs what the configuration names, which no rule of an agent's reads.
+    /// (<see cref="GitVariablesOver"/>): a bare repository used only where it is named (<c>safe.bareRepository=explicit</c>) -
+    /// a cheap default, not a guard: a process that runs git chooses every place git reads the setting from through its own
+    /// environment, so nothing leans on it (the architecture's threat model of the seal). An execution of the tool's is
+    /// given none: it runs what the configuration names, which no rule of an agent's reads.
     /// </summary>
     public static readonly IReadOnlyList<KeyValuePair<string, string>> GitVariables = GitVariablesOver(_ => null).Variables;
 

@@ -25,9 +25,9 @@ public sealed class AgentIsolationTests
 
     /// <summary>
     /// A launch's commands run git with a bare repository used only where it is named (<see cref="AgentIsolation.GitVariables"/>),
-    /// over the real git: a git started in a bare repository the work made - as a <c>-C</c> or a <c>cd</c> starts it, which no
-    /// reading of the words can follow - is refused and runs nothing that repository configures, an alias here; git given no
-    /// such setting runs it, the scene's own proof.
+    /// a default, over the real git: a git given it and started in a bare repository - as a <c>-C</c> or a <c>cd</c> starts it
+    /// - is refused and runs nothing that repository configures, an alias here; git given no such setting runs it, the
+    /// scene's own proof.
     /// </summary>
     [Fact]
     public async Task AGitOfALaunch_StartedInABareRepositoryTheWorkMade_RunsNothingItConfigures_OverTheRealGit()

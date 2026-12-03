@@ -449,9 +449,8 @@ hidden one (`Reopened`); a temporary directory of the child's own (`Temp`); the 
 (`Environment`: `TMPDIR` and each declared tool cache's, and for an agent's launch
 `AgentIsolation.GitVariablesOver` - `safe.bareRepository=explicit` through `GIT_CONFIG_COUNT`, counted after the person's
 own pairs, which the child inherits as they are, as the last of them, so git reads it last; a count git would refuse
-(read as git's `strtoul` reads it, or a pair it counts unset) refuses the launch, naming it - so a git its commands start
-in a bare repository the work made, by a `-C` or after a `cd` no reading of the words follows, runs none of that
-repository's configuration or hooks); the Unix sockets outside it reaches
+(read as git's `strtoul` reads it, or a pair it counts unset) refuses the launch, naming it - a default, not a guard,
+as the seal's threat model says); the Unix sockets outside it reaches
 (`Sockets`); and, of the places it names, the anchors (`IsolationProfile.Anchors`: every directory
 above a guarded place and each writable root itself, `AnchorsOf`, each whose own holder is written).
 The machine is read-only under each. What a mechanism holds of its own it says on its type
@@ -4499,7 +4498,13 @@ configuration and hooks run only when the agent's own commands run git in it, in
 rights, which the words policy reads (`AgentPolicy`); the tool runs no git in one, and only ever deletes it with the
 agent. Its work directory is below the main checkout, which every launch pins, and an agent's tree under a
 `worktrees.root` outside the main checkout is pinned for its launch: a repository made below either is met as below any
-pinned tree.
+pinned tree. The launch's `safe.bareRepository=explicit` (`AgentIsolation.GitVariablesOver`, counted after the person's
+own pairs) is a cheap default, not a guard: every place git reads that setting from - the system's file, the global
+ones, the variables of its command line - is chosen through the environment of the process that runs git, so no
+isolation makes it one the work cannot undo. Nothing leans on it. An agent has no general command line, in a flow or a
+side-task: it runs no git and sets no environment of its own, and what it writes runs only through the tool's build,
+measure and runner tools, inside the isolation, with the agent's own rights; and no git of the tool's starts in a
+repository the agent made (`GitMirrors.InTheWorks`).
 On Linux and macOS, where an open of a file can wait for ever - a pipe the work put where git reads, a `.gitignore`, a
 `.gitattributes`, a `.gitmodules`, a file it compares - a git of the tool's meets a tree an isolated agent works over by
 its verb's class, every verb a git of the tool's runs listed by what it opens by one owner
