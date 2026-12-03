@@ -4705,11 +4705,14 @@ public sealed class FlowPlanPiecesTests
             }
             else
             {
-                // Unanswered, the work runs again and report waits on its question, never drawn again beside it; answered
-                // then, the always phase runs it once.
+                // Unanswered, the work runs again and report waits on its question - paused while it is open, never an ended
+                // visit the session's start draws again beside it; answered then, the always phase runs it once.
                 var paused = await counting.EndedAsync(resumed, "work");
                 Assert.True(FlowRunStatus.Paused == paused.Status, paused.Summary);
                 Assert.Equal([question], resumed.OpenQuestions.Select(asked => asked.Id));
+                Assert.Equal(
+                    [("report", nameof(FlowInstanceState.Paused))],
+                    harness.OrchestrationStore.ReadFlow(layout)!.Steps.Where(step => step.Step == "report").Select(step => (step.Instance, step.State)));
                 Assert.True(resumed.TryAnswer(question, "retry", null, out var refused), refused);
                 var end = await counting.EndedAsync(resumed, "report+2");
                 Assert.True(FlowRunStatus.Done == end.Status, end.Summary);

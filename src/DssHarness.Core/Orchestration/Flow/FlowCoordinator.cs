@@ -2531,13 +2531,13 @@ public sealed class FlowCoordinator
         // session ran are drawn again in this one's always phase, as new visits, the visits they had standing as they
         // ended. One in a group's visit that has ended was drawn once in that visit, and is not drawn again here - its
         // failure that ended the run is decided anew above, where its scope still draws it. One whose failure asks is left
-        // to its answer: a visit whose question is open is never drawn again beside it, for the answer decides it once
-        // (LeaveToTheAlwaysPhase).
+        // to its answer: it stands paused while its question is open (WaitOn), never an ended visit drawn again beside
+        // that question, and the answer decides it once (AnswerFailure).
         foreach (var scope in _scopes.Where(scope => ScopeDraws(scope)).ToList())
         {
             foreach (var declaration in DeclarationsOf(scope).Where(declaration => IsAlways(declaration, scope)))
             {
-                if (scope.Members.GetValueOrDefault(declaration.Name) is { State: FlowInstanceState.Done or FlowInstanceState.Failed or FlowInstanceState.Skipped or FlowInstanceState.NotRun, WaitingQuestion: null } ended)
+                if (scope.Members.GetValueOrDefault(declaration.Name) is { State: FlowInstanceState.Done or FlowInstanceState.Failed or FlowInstanceState.Skipped or FlowInstanceState.NotRun } ended)
                 {
                     OpenAgain(scope, declaration.Name, ended);
                 }
