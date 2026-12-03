@@ -26,7 +26,7 @@ public sealed class WorkflowStepTypesTests
                 ("graphify-codebase", "GraphifyCodebaseRunner: ICodebaseGraphService.SyncAsync over IGitClient, CodeGraphExtractors and CodeGraphLinker, through OrchestrationStore"),
                 ("reason", "IAgentClient; a read-only one that begins work first makes its agent (IAgentService.CreateAsync, a tree of its own), and each brings that tree to the main checkout's HEAD, or to the commit it names (IAgentService.ReadyAsync)"),
                 ("build", "BuildStepRunner: IBuildLegs over LegRunService, IAgentIsolation.ForExecutionAsync"),
-                ("test", "TestStepRunner: ITestLegs over LegRunService, IAgentIsolation.ForExecutionAsync"),
+                ("test", "TestStepRunner: ITestLegs over LegRunService, IAgentIsolation.ForExecutionAsync, RedProof over ItemChanges, RerunTree and IBuildLegs"),
                 ("run", "RunStepRunner: IRunnerLegs over LegRunService, HarnessConfig.WritingRunners, IAgentIsolation.ForExecutionAsync"),
                 ("check-mutations", "SweepStepRunner: IMutationLegs through MutationService, over LegRunService, IAgentIsolation.ForExecutionAsync"),
                 ("shard-form", "ShardFormStepRunner: ITestLegs over LegRunService, FlowShards, ShardForms, IConfigStore, IAgentIsolation.ForExecutionAsync"),

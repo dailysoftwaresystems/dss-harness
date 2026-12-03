@@ -222,6 +222,40 @@ public sealed class FlowChecksTests
             FlowChecks.Red([Check("gate", "build", FlowInstanceState.Done, output, at: 1)]));
     }
 
+    /// <summary>
+    /// Each red test a test step's proof judged follows its leg's line, a line each, in the words the proof gives it - whose
+    /// it was proved to be - and a leg whose entry names no test says nothing more. A step held by its proof is done and
+    /// still red: its red stands in what is known to be red.
+    /// </summary>
+    [Fact]
+    public void EachRedTestAStepProved_FollowsItsLeg_InTheProofsWords()
+    {
+        var output = Legs(passed: false, ("win", "failed"), ("linux", "failed"));
+        const string Before = "red without work item 'one' (rounds#1.items[0])'s own changes too: it was red without them, twice";
+        const string Own = "work item 'one' (rounds#1.items[0])'s own: it passed without its changes, twice";
+
+        output["red"] = new JsonArray(
+            new JsonObject
+            {
+                ["leg"] = "win",
+                ["verdict"] = "failed",
+                ["phase"] = "test",
+                ["tests"] = new JsonArray(
+                    new JsonObject { ["test"] = "Shop.RateTests.Holds", ["said"] = Before },
+                    new JsonObject { ["test"] = "Shop.CartTests.Adds", ["said"] = Own }),
+            },
+            new JsonObject { ["leg"] = "linux", ["verdict"] = "failed", ["phase"] = "test", ["tests"] = new JsonArray() });
+
+        Assert.Equal(
+            string.Join(
+                "\n",
+                "rounds#1.items[0].verify (test) in a1's worktree: win failed at test",
+                $"rounds#1.items[0].verify (test) in a1's worktree: win - Shop.RateTests.Holds: {Before}",
+                $"rounds#1.items[0].verify (test) in a1's worktree: win - Shop.CartTests.Adds: {Own}",
+                "rounds#1.items[0].verify (test) in a1's worktree: linux failed at test"),
+            FlowChecks.Red([Check("rounds#1.items[0].verify", "test", FlowInstanceState.Done, output, at: 1, worksIn: "a1")]));
+    }
+
     private static FlowCheck Check(
         string instance,
         string kind,

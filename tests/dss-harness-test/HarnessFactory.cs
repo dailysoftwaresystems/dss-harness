@@ -309,6 +309,9 @@ public sealed class HarnessFactory
     public DssHarness.Core.Orchestration.Flow.RerunTree RerunTree
         => new(WorktreeService, GitClient, FileSystem, FilePermissions, Platform, Output, OwnTakeOut);
 
+    /// <summary>Who broke a red test, proved, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.RedProof RedProof => new(ItemChanges, RerunTree, GitClient, OrchestrationStore, FileSystem);
+
     /// <summary>The engine's own syncs of a run's codebase graph, over <see cref="CodebaseGraph"/>.</summary>
     public DssHarness.Core.Orchestration.Flow.FlowGraphSyncs GraphSyncs
         => _graphSyncs ??= new(CodebaseGraph, OrchestrationStore, FoldLedger, ContextLoader, Platform, FileSystem, Output, TimeProvider.System);

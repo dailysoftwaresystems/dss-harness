@@ -1438,6 +1438,26 @@ so a filter that reads it is refused in a flow with a step that may choose by ch
 `run.laterFilterFrom` is `both` past the first iteration of the nearest loop it is read in and absent
 elsewhere, so `run.laterFilterFrom ?? input.affectedFrom` gives a later round's work both.
 
+Who broke a red test is proved, not guessed, by the engine and with no model, at every test step of a
+work item with a red leg - no key turns it off. Each test the leg's run reported red, or the leg
+itself where its run named none (its build, where it failed at its build), runs again in the same
+tree on the build its run made, then twice in a copy of that tree with the item's own changes taken
+out (`.orchestrators/<o>/temp/rerun-<agent>`), built there, then on that build. Each red test gets
+one verdict: `own`, it passed without the item's changes twice; `before`, it was red without them
+too, twice; `changing`, a result that changes from run to run; `untold`, saying why it could not be
+told - never "not mine". An owner is named only where it is proved: the item, where all that was
+taken out is known to be its own; or, for a test red before its changes, the one other work item
+whose own record selected it and whose folded changes alone, taken out, made it pass twice - where
+two do, neither is named, for it is red only with their changes together. Each red entry's `tests`
+in the step's output says each verdict, the step keeps the proof in its directory (`proof.json`,
+each run's ledger under `proof/<n>/`), and `run.red` says each after its leg. `mend` is given only
+what is `own`, `changing` or `untold`: a leg whose every red test is `before` fails nothing, as
+`failOn: never` holds a red leg - the step ends done, its output's `passed` false, its red said and
+in the item's checkpoint's known red - and the round's gate runs it again on everyone's code
+together, where the self-audit judges it. It costs one more run of what is red in the tree, a build
+of the copy (incremental after the first) and two runs there, and for each other item tried a view,
+a build and two runs; the step holds its tree until it is done.
+
 The models a step runs on are the configuration's, under `providers`: each provider is a company
 whose models the tool will reach - its API's address, its keys' names, its client - and each model's
 entry says what it takes, holds and costs, with the date its numbers were read - in what `init`
@@ -3105,8 +3125,9 @@ is, its verdict, why, what it did not report (`unreported`), what it reported an
 log - or, where each of them passed and the whole command they were held to ran other tests, that as `whole`, with its
 verdict, why, each test they missed (`missed`) and each they added (`added`), and its log - and for `build`, `test` and
 `run` the units its build
-failed as `failedUnits` (null where its own tool failed no build of it), a sweep's arm with its arm - a leg in a copy letting the
-tree go once its copy is made, and keep the ledger - written as the legs' run begins and as each leg ends, so a crash
+failed as `failedUnits` (null where its own tool failed no build of it), a sweep's arm with its arm, and a test step's
+each red test with what its proof made of it (`tests`, below) - a leg in a copy letting the tree go once its copy is
+made, but for a test step, which holds it until its attempt ends - and keep the ledger - written as the legs' run begins and as each leg ends, so a crash
 while they work is read where their work stopped (a write of it the file system refuses while they work is said once, and
 they work on: the write as their run ends is the one that must succeed) - and in an agent's worktree each red leg's failing log, and each of its red shards', in the step's
 directory, the work of each leg this machine runs held inside the isolation of the agents' work and answered as

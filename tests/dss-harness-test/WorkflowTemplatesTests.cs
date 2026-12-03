@@ -49,6 +49,29 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
+    /// The mend prompt says what the engine proved of each red test before the builder was asked, and what each verdict
+    /// asks - its own to repair, a changing result to make stable, an untold one to look at as its own, one red before its
+    /// changes not its to repair - each by the word the proof writes; and the self-audit is told that a red without its
+    /// item's changes went to no item's repair, so it is the self-audit's to judge.
+    /// </summary>
+    [Fact]
+    public void TheMendPrompt_SaysWhatEachVerdictOfTheProofAsks()
+    {
+        var mend = Prose.Words(WorkflowTemplates.TextOf("item-pipeline/prompts/mend.md")!);
+
+        Assert.Contains("Before you were asked, the engine ran each red test again, with no model: once more in your tree, then twice in a copy of it with your item's own changes taken out. Each entry's `tests` says, test by test - or the leg itself, where its run named no test - its `verdict` and `why`:", mend, StringComparison.Ordinal);
+        Assert.Contains("- `own`: it passed without your changes, twice. Your changes broke it: repair it.", mend, StringComparison.Ordinal);
+        Assert.Contains("- `changing`: its result changed from run to run, in your tree or without your changes. Make it stable.", mend, StringComparison.Ordinal);
+        Assert.Contains("- `untold`: it could not be told, and `why` says what stopped it. Look at it as yours; it is never \"not mine\".", mend, StringComparison.Ordinal);
+        Assert.Contains("- `before`: it was red without your changes too, twice. It is not yours to repair, and it is listed only so you know it is there: the round's gate runs it again on everyone's code together.", mend, StringComparison.Ordinal);
+        Assert.All(FlowProofVerdicts.All, verdict => Assert.Contains($"- `{verdict}`: ", mend, StringComparison.Ordinal));
+        Assert.Contains(
+            "One red without its item's changes too went to no item's repair: it is yours to judge, and one that was there before the run goes to the triage:",
+            Prose.Words(WorkflowTemplates.TextOf("prompts/self-audit.md")!),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// This build's own implementation workflow holds: parsed and validated against every rule a repository's is held to -
     /// a build whose own workflow does not hold is a build that says so, never one that writes a definition it refuses.
     /// </summary>

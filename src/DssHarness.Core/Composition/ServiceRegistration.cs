@@ -247,6 +247,7 @@ public static class ServiceRegistration
         services.AddSingleton<IItemAffected, ItemAffected>();
         services.AddSingleton<OwnTakeOut>();
         services.AddSingleton<RerunTree>();
+        services.AddSingleton<RedProof>();
         services.AddSingleton<FlowGraphSyncs>();
         services.AddSingleton<IFlowStepTypeRunner, FoldStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, DeleteAgentStepRunner>();

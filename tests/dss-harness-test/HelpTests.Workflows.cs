@@ -82,6 +82,45 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
+    /// The workflows topic, the README and the architecture say who broke a red test: what is run again and where, each
+    /// verdict, an owner only where it is proved, where the proof is kept and what says it, a leg of before alone failing
+    /// nothing, and what it costs - and the test step's output schema declares what each red entry says of it.
+    /// </summary>
+    [Fact]
+    public void TheWorkflowsTopic_TheReadmeAndTheArchitecture_SayWhoBrokeARedTest()
+    {
+        var prose = Prose.Words(HelpText.Of("workflows").StandardOutput);
+
+        Assert.Contains(
+            "A test step of a work item proves each red leg before it answers, with no model and no key to turn it off: each "
+                + "test its run reported red - or the leg itself, where its run named none, its build where it failed at its build - "
+                + "runs again in the same tree on the build its run made, then twice in a copy of that tree with the item's own "
+                + "changes taken out ('help space'), built there, then on that build. Each red test gets one verdict - own, passed "
+                + "without them twice; before, red without them too, twice; changing, a result that changes from run to run; untold, "
+                + "saying why it could not be told - and an owner only where it is proved: the item, where all that was taken out is "
+                + "known to be its own; or, for a test red before its changes, the one other work item whose own record selected it "
+                + "and whose folded changes alone, taken out, made it pass twice - where two do, neither is named, for it is red only "
+                + "with their changes together. Each red entry's tests says each verdict, the step keeps the proof in its directory "
+                + $"({OrchestratorLayout.ProofFileName}, each run's ledger under {OrchestratorLayout.ProofDirectoryName}/), and "
+                + "run.red says each after its leg. A leg whose every red test is before fails nothing, as failOn never holds one: "
+                + "the step ends done, its output's passed false, its red said. It costs one more run of what is red in the tree, a "
+                + "build of the copy - incremental after the first - and two runs there, and for each other item tried a view, a "
+                + "build and two runs; the step holds its tree until it is done.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Who broke a red test is proved, not guessed, by the engine and with no model, at every test step of a work item with a red leg - no key turns it off.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "**Who broke a red test** is proved by the engine, with no model and no key to turn it off, at every test step of a work item with a red leg (`RedProof`, called by `TestStepRunner` once its legs ended and before it answers).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains("\"tests\":{\"type\":\"array\"", WorkflowStepTypes.Find("test")!.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"tests\":", WorkflowStepTypes.Find("build")!.Output, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The workflows topic says what a leg step's red entry carries of the units its build failed - failedUnits, which the
     /// output's schema declares - and that {run.red} says what the leg's line said of them, and what it carries of the
     /// errors its phase printed - digest, the first four distinct said for a model with the rest counted, the tail then
@@ -1069,7 +1108,8 @@ public sealed partial class HelpTests
                 + $"({HarnessExit.ToolMissing}) with nothing run, and preferred runs its legs outside, each leg's line saying so. "
                 + "A leg that works in a copy - its own under .legs, or a "
                 + "host's - lets the step's hold on its tree go once its copy is made, or once it ends without one, and a leg in the tree "
-                + "itself once it ends: the step's record then says copied. A run whose runner, or a runner its run checks name, writes "
+                + "itself once it ends: the step's record then says copied - but a test step's, which holds its tree until its attempt "
+                + "ends, for it proves who broke each red test on that tree. A run whose runner, or a runner its run checks name, writes "
                 + "the tree holds write on it, and its legs work in the tree itself. A leg run refused part way, cut off, or ended with a "
                 + "leg it placed left with no line ends the step with the run's own code; one its legs ended - none could run, another "
                 + "run owns its records - is read by their verdicts. The step keeps the ledger in its directory "

@@ -53,7 +53,10 @@ The work is in the main tree, committed; `git diff {orient.startCommit} HEAD` sh
 
 {run.notRun}
 
-- What is known to be red:
+- What is known to be red - each red test a work item's test step ran again after its leg, saying whose it was proved
+  to be: the item's own, red without the item's changes too (and, where one is proved, which other item broke it), a
+  result that changes from run to run, or one that could not be told. One red without its item's changes too went to no
+  item's repair: it is yours to judge, and one that was there before the run goes to the triage:
 
 {run.red}
 

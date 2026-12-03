@@ -1192,7 +1192,12 @@ public sealed record FlowAffectedTests(
 
     /// <summary>How a leg's line names it: the work item, by its name where it has one, or the key a step kept units under.</summary>
     [JsonIgnore]
-    public string Said => Item is { } item ? Name is { Length: > 0 } name ? $"work item '{name}' ({item})" : $"work item '{item}'" : $"'{Key}'";
+    public string Said => Item is { } item ? ItemSaid(item, Name) : $"'{Key}'";
+
+    /// <summary>How a work item is said: by its name where it has one, and the instance that first carried it.</summary>
+    /// <param name="item">The item, as the run's records keep it.</param>
+    /// <param name="name">Its name; null where it has none.</param>
+    public static string ItemSaid(string item, string? name) => name is { Length: > 0 } ? $"work item '{name}' ({item})" : $"work item '{item}'";
 
     /// <summary>
     /// The units a check named for the work item that no leg chose for its changes or a doubt, each once in the order

@@ -227,6 +227,18 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     public const string AffectedAskFileName = "affected-ask.json";
 
     /// <summary>
+    /// The name of the file a test step keeps, in its directory, what its red legs were proved of - who broke each red
+    /// test (<see cref="Flow.FlowProof"/>) - written as each run of the proof ends, and whole once it ended.
+    /// </summary>
+    public const string ProofFileName = "proof.json";
+
+    /// <summary>
+    /// The name of the directory a test step keeps, in its directory, the ledger of each run its proof made, each under its
+    /// number from 1 (<see cref="Flow.FlowProofRun.Number"/>).
+    /// </summary>
+    public const string ProofDirectoryName = "proof";
+
+    /// <summary>
     /// The name of the directory a leg step in an agent's worktree keeps, whole, the log of each red leg's phase that did
     /// not pass, as <c>&lt;leg&gt;.&lt;phase&gt;.log</c>, in its directory.
     /// </summary>

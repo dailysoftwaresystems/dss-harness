@@ -398,6 +398,23 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
+            "A test step of a work item proves each red leg before it answers, with no model and no key to turn it off: each "
+            + "test its run reported red - or the leg itself, where its run named none, its build where it failed at its build - "
+            + "runs again in the same tree on the build its run made, then twice in a copy of that tree with the item's own "
+            + "changes taken out ('help space'), built there, then on that build. Each red test gets one verdict - own, passed "
+            + "without them twice; before, red without them too, twice; changing, a result that changes from run to run; untold, "
+            + "saying why it could not be told - and an owner only where it is proved: the item, where all that was taken out is "
+            + "known to be its own; or, for a test red before its changes, the one other work item whose own record selected it "
+            + "and whose folded changes alone, taken out, made it pass twice - where two do, neither is named, for it is red only "
+            + "with their changes together. Each red entry's tests says each verdict, the step keeps the proof in its directory "
+            + $"({OrchestratorLayout.ProofFileName}, each run's ledger under {OrchestratorLayout.ProofDirectoryName}/), and "
+            + "run.red says each after its leg. A leg whose every red test is before fails nothing, as failOn never holds one: "
+            + "the step ends done, its output's passed false, its red said. It costs one more run of what is red in the tree, a "
+            + "build of the copy - incremental after the first - and two runs there, and for each other item tried a view, a "
+            + "build and two runs; the step holds its tree until it is done.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
             "validate-workflow holds a definition to the config.json it is checked under too: a run step whose runner, or a runner "
             + "its run checks name, writes the tree (writesTree) names with in the create-agent step whose worktree it works in, since "
             + "the run reads its definition in the main tree and folds into it; a workflow with a test step whose shards nothing "
@@ -728,7 +745,8 @@ public static partial class HelpTopics
             + $"required fails the step ({HarnessExit.ToolMissing}) with nothing run, and preferred runs its legs outside, each "
             + "leg's line saying so. A leg that works in a "
             + "copy - its own under .legs, or a host's - lets the step's hold on its tree go once its copy is made, or once it ends "
-            + "without one, and a leg in the tree itself once it ends: the step's record then says copied. A run whose runner, or "
+            + "without one, and a leg in the tree itself once it ends: the step's record then says copied - but a test step's, "
+            + "which holds its tree until its attempt ends, for it proves who broke each red test on that tree. A run whose runner, or "
             + "a runner its run checks name, writes the tree holds write on it, and its legs work in the tree itself. A leg run "
             + "refused part way, cut off, or ended with a leg it placed left with no line ends the step with the run's own code; "
             + "one its legs ended - none could run, another run owns its records - is read by their verdicts. The step keeps the "

@@ -719,6 +719,14 @@ public sealed record FlowStepResult
     public FlowAffectedTests? Affected { get; init; }
 
     /// <summary>
+    /// What a test step's red legs were proved of - who broke each red test (<see cref="RedProof"/>) - read by the one owner
+    /// of a step's ending from its legs, and by nothing else for it: a leg whose every red test is red without the work
+    /// item's own changes too (<see cref="FlowProof.HeldOnly"/>) does not fail the step. <see langword="null"/> where no
+    /// proof was made, and every red leg is read as it stands.
+    /// </summary>
+    public FlowProof? Proof { get; init; }
+
+    /// <summary>
     /// The units a check named for the work item the step is of - each test a review's finding names - kept in the run's
     /// record of affected tests under the item, whatever the step then ends with: each runs in the item's next test step
     /// that chooses by its changes, and at the run's gate, every leg given it (<see cref="FlowAffectedTests.Naming"/>). A

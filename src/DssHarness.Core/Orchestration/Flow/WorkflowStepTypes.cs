@@ -111,7 +111,7 @@ public static class WorkflowStepTypes
         /// them (<see cref="LegStepRunner"/>) and no model does: what a red entry names, its log among it, is
         /// the engine's own.
         /// </summary>
-        public bool AnswersLegs => Output is { } output && (output == LegsOutput(arms: false) || output == LegsOutput(arms: true));
+        public bool AnswersLegs => Output is { } output && (output == LegsOutput(arms: false) || output == LegsOutput(arms: true) || output == LegsOutput(arms: false, proved: true));
     }
 
     /// <summary>The keys every step takes, group or typed step alike.</summary>
@@ -216,7 +216,7 @@ public static class WorkflowStepTypes
             ["read main", "write the tree of the agent it works in"],
             "maxReasoningAgents"),
         new("build", [.. LegKeys, KeepGoingKey], [], "red", "BuildStepRunner: IBuildLegs over LegRunService, IAgentIsolation.ForExecutionAsync", ["run(tree)"], "maxParallelProcesses", LegsOutput(arms: false)),
-        new("test", [.. LegKeys, .. TestKeys, KeepGoingKey], ["exclude", "labels", "filterFrom", "affected", "noTests"], "red", "TestStepRunner: ITestLegs over LegRunService, IAgentIsolation.ForExecutionAsync", ["run(tree)"], "maxParallelProcesses", LegsOutput(arms: false)),
+        new("test", [.. LegKeys, .. TestKeys, KeepGoingKey], ["exclude", "labels", "filterFrom", "affected", "noTests"], "red", "TestStepRunner: ITestLegs over LegRunService, IAgentIsolation.ForExecutionAsync, RedProof over ItemChanges, RerunTree and IBuildLegs", ["run(tree)"], "maxParallelProcesses", LegsOutput(arms: false, proved: true)),
         new("run", [.. LegKeys, new("runner", "the predefined runner the step runs") { Required = true }, RunInputs, KeepGoingKey], ["inputs"], "red", "RunStepRunner: IRunnerLegs over LegRunService, HarnessConfig.WritingRunners, IAgentIsolation.ForExecutionAsync", ["run(tree)", "write(tree) where its runner says writesTree"], "maxParallelProcesses", LegsOutput(arms: false)),
         new(
             "check-mutations",
@@ -679,15 +679,24 @@ public static class WorkflowStepTypes
     /// typed errors, only the lines no parser held as the tail, and the log the phase wrote where this machine holds it,
     /// whose lines the digest's ranges number, and where the run's records are; and, only of a red leg whose tests ran in
     /// shards, each shard that did not pass, and its whole command where they did and were not shown to run what it does.
+    /// A test step's, which <paramref name="proved"/> its red legs, says of each red entry each red test with its verdict, its
+    /// owner, why and how the run's red results say it, and how many red tests each verdict holds, with where the proof is
+    /// kept (<see cref="RedProof.Tell"/>).
     /// </summary>
-    private static string LegsOutput(bool arms) => ObjectOf(
+    private static string LegsOutput(bool arms, bool proved = false) => ObjectOf(
         [
             ("passed", Flag),
             ("exitCode", WholeNumber),
             ("verdicts", ListOf(ObjectOf(("leg", Text), ("verdict", Text)))),
-            ("red", ListOf(ObjectOf([("leg", Text), ("verdict", Text), ("phase", TextOrNull), ("detail", Text), ("tail", ListOf(Text)), ("digest", DigestOutput), ("log", TextOrNull), .. arms ? new[] { ("arm", TextOrNull) } : [("failedUnits", FailedUnitsOutput), ("shards", ShardsOutput), (LegWhole.Name, WholeOutput)]]))),
+            ("red", ListOf(ObjectOf(
+            [
+                ("leg", Text), ("verdict", Text), ("phase", TextOrNull), ("detail", Text), ("tail", ListOf(Text)), ("digest", DigestOutput), ("log", TextOrNull),
+                .. arms ? new[] { ("arm", TextOrNull) } : [("failedUnits", FailedUnitsOutput), ("shards", ShardsOutput), (LegWhole.Name, WholeOutput)],
+                .. proved ? new[] { ("tests", ListOf(ObjectOf(("test", Text), ("unit", TextOrNull), ("verdict", Text), ("owner", TextOrNull), ("why", Text), ("said", Text)))) } : [],
+            ]))),
             ("runDirectory", TextOrNull),
             ("isolation", IsolationOutput),
+            .. proved ? new[] { ("proof", ObjectOrNullOf((FlowProofVerdicts.Own, WholeNumber), (FlowProofVerdicts.Before, WholeNumber), (FlowProofVerdicts.Changing, WholeNumber), (FlowProofVerdicts.Untold, WholeNumber), ("record", Text))) } : [],
 
             // A sweep's alone: what it says where its arms named none and nothing was swept, and the copy of a commit
             // it ran on, with what of it could not be taken away.

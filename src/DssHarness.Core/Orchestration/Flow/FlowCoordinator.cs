@@ -12156,7 +12156,9 @@ public sealed class FlowCoordinator
     /// What a step's own work ended with: a step that runs legs is read from each leg's own verdict, and every other
     /// step from what its runner said. Under <c>failOn: red</c> any red leg fails the step with its worst red leg's
     /// code, and a check with no legs that found red fails with its own; under <c>never</c> red is no failure, and the
-    /// legs that still decide - a failure that is not red, an incomplete one - decide as they would without it.
+    /// legs that still decide - a failure that is not red, an incomplete one - decide as they would without it. A red leg
+    /// whose every red test the step's proof found red without its work item's own changes too
+    /// (<see cref="FlowProof.HeldOnly"/>) is held as <c>never</c> holds one: it fails nothing, and its red stays said.
     /// </summary>
     /// <returns>Whether it passed, its code, its error, and the typed cause its code is read with: the runner's for a step with no legs, the worst incomplete leg's own for one whose legs ended so.</returns>
     private static (bool Passed, int Exit, string? Error, OutcomeCause Cause) Ends(WorkflowStep step, FlowStepResult result)
@@ -12173,11 +12175,12 @@ public sealed class FlowCoordinator
         var red = FlowLegVerdicts.OfClass(result.Legs, FlowLegClass.Red);
         var notRed = FlowLegVerdicts.OfClass(result.Legs, FlowLegClass.FailureThatIsNotRed);
         var incomplete = FlowLegVerdicts.OfClass(result.Legs, FlowLegClass.Incomplete);
+        IReadOnlyList<FlowLeg> failing = result.Proof is { } proof ? [.. red.Where(leg => !proof.HeldOnly(leg.Leg))] : red;
 
-        if (red.Count > 0 && failsOnRed)
+        if (failing.Count > 0 && failsOnRed)
         {
-            var code = FlowLegVerdicts.CodeOf(FlowLegVerdicts.Worst(red)!.Value);
-            return (false, code, WorstLine(red, code), OutcomeCause.None);
+            var code = FlowLegVerdicts.CodeOf(FlowLegVerdicts.Worst(failing)!.Value);
+            return (false, code, WorstLine(failing, code), OutcomeCause.None);
         }
 
         if (notRed.Count > 0)

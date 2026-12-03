@@ -3045,7 +3045,41 @@ self-audit, and `{run.itemAffected}` the work item's the template is filled in, 
 ran or skipped. The shipped flow's verify steps take their `filterFrom` from the input `affectedFrom` - `changes` its
 default, the approved plan's items as it says, a later round's items, a remedy's and a way to split tests' `both`, for
 no baseline ran their tests - and its gate says `filterFrom: items`; each prompt that names an item's tests or judges
-them reads how they are chosen as one text, `affected.md` (`{text.affected}`). The runner gives the units to
+them reads how they are chosen as one text, `affected.md` (`{text.affected}`).
+
+**Who broke a red test** is proved by the engine, with no model and no key to turn it off, at every test step of a work
+item with a red leg (`RedProof`, called by `TestStepRunner` once its legs ended and before it answers). Each test the
+leg's run reported red, by name (`LegEntry.Red`) - or the leg itself, where its run named none or not all of them, and
+its build, where it failed at its build - runs again in the step's own tree on the build its run made (`R2`,
+`TestLegsRequest.Again` with `SkipBuild`; a leg red at its build is not built again there, for a build reads the same
+inputs), then twice in the copy of that tree without the item's own changes (`RerunTree.ViewAsync` over
+`ItemChanges.OfAsync` with sides: every part a fold or a move took, and the unfolded part of the agent whose tree it is),
+built there and then on that build (`W1`, `W2`; a build red at its build is built once). Each red test has one verdict
+by one table (`RedProof.VerdictOf`): passed again in its tree, `changing`; anything but red there, `untold`; a view that
+is not the tree without the item (`RerunView.Whole`) or a copy that could not be made, `untold`; passed twice without the
+changes, `own`; red twice, `before`; passed once and red once, `changing`; anything else there - not built, not
+there, skipped, stopped - `untold`, never "not mine". An owner is named only where it is proved: the item, for `own`,
+where every side taken out is known to be its own (`ItemFileSides.OwnerKnown`); for `before`, each other work item
+whose own entry in `affected-tests.json` selects the test's unit on that leg is evidence (`FlowProofReach`), and each
+of them whose folded changes the tree holds is tried once for all its tests - the tree without its folded changes,
+built and run twice - and named only where it is the one that is needed, its sides known its own
+(`RedProof.OwnerOf`): two needed and neither is named, for the test is red only with their changes together. Every run
+goes through the step's own legs (`LegStepRunner.RunAgainAsync`: the step's isolation, process scope and the machine's
+queue, the engine told what holds them back), each run takes every test it is for at once and each other item is tried
+once, so the work grows with what is still to be told, with no cap and no clock. A step that proves its red holds its
+tree until its attempt ends - it never says every leg is placed (`LegStepRunner.ProvesItsRed`) - so the proof reads the
+tree its legs ran on. The proof is kept in the step's directory (`proof.json`, `FlowProof`, written as each run ends and
+whole once it ended; each run's ledger under `proof/<n>/`), taken away as the next attempt proves; each red entry of the
+step's output says each red test's verdict, owner and why (`tests`, `RedProof.Tell`), the output counts them
+(`proof`), and `{run.red}` says each after its leg as the proof words it (`FlowProofTest.Said`, `FlowChecks.RedLines`).
+The one owner of a step's ending from its legs (`FlowCoordinator.Ends`) reads the proof (`FlowStepResult.Proof`): a leg
+whose every red test is `before` (`FlowProof.HeldOnly`, never of a proof that did not end) fails nothing, as `failOn:
+never` holds a red leg - the step ends done, its output's `passed` false, its red in `{run.red}` and the item's
+checkpoint's known red - so `mend` is given only what is `own`, `changing` or `untold`, and the round's gate runs the
+rest again on everyone's code together, where the self-audit judges it and one from before the run goes to the triage.
+A stop while it is proved cuts the attempt as a stop while its legs run does (`LegStepRunner.StoppedWhileProving`).
+
+The runner gives the units to
 `TestService` as a list (`TestRequest.Filters`), and `TestInvocationResolver.CommandFor` joins them into one value
 after `filterArg` by the join `FilterUnits.JoinOf` says and gives each its own `filterArg` where nothing joins them.
 `FilterUnits` owns what the runners `init` seeds make of several units: none of ctest, `dotnet test` and `dart test`
@@ -14446,8 +14480,9 @@ answer the graph gives checks the files it names, and each place is asked by its
 (`CodebaseGraphQueries.AtLine`), once however many findings name it, through the one owner of a digest's symbols
 (`ResultDigest.Declared`). Only a place in the tree is asked - a diagnostic's own, named as the tree names its files,
 and each frame the placing marked the tree's, a diagnostic's chain and every failure's stack down its causes - never a
-frame outside it - and only where its file holds what its leg built, proven by content: the step lets its tree go once
-its legs' copies are made and its legs in the tree itself have ended, so a fold, or anything else, may write a file
+frame outside it - and only where its file holds what its leg built, proven by content: a build or a run step lets its
+tree go once its legs' copies are made and its legs in the tree itself have ended (a test step holds it until its
+attempt ends, for its proof of who broke a red test reads it), so a fold, or anything else, may write a file
 while the legs work, and the graph reads the tree as it is when it is asked. Each leg's line holds what it built of
 each file its digest names, taken as the line is made (`WorkedTree.Built`, by `LegRunService`): for a leg in a copy,
 the file as the run's reading of the tree held it - what the copy was made from and checked against file by file, on

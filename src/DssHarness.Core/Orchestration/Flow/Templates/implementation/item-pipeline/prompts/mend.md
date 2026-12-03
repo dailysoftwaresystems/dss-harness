@@ -17,6 +17,15 @@ phase's last lines and `unparsed` those lines no parser held that the `tail` doe
 that phase wrote, on this machine - a leg another machine ran has its log brought back here - and null only where it
 could not be brought back.
 
+Before you were asked, the engine ran each red test again, with no model: once more in your tree, then twice in a copy
+of it with your item's own changes taken out. Each entry's `tests` says, test by test - or the leg itself, where its run
+named no test - its `verdict` and `why`:
+- `own`: it passed without your changes, twice. Your changes broke it: repair it.
+- `changing`: its result changed from run to run, in your tree or without your changes. Make it stable.
+- `untold`: it could not be told, and `why` says what stopped it. Look at it as yours; it is never "not mine".
+- `before`: it was red without your changes too, twice. It is not yours to repair, and it is listed only so you know it
+  is there: the round's gate runs it again on everyone's code together.
+
 How the engine runs the tests, leg by leg: {input.orient.tests}
 
 Every red result the run knows of, those from before its changes among them:

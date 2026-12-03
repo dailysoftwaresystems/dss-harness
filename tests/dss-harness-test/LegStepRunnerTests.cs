@@ -1005,7 +1005,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         IFlowStepTypeRunner[] runners =
         [
             new BuildStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs),
-            new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, harness.ItemAffected),
+            new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, harness.ItemAffected, legs, harness.RedProof),
             new RunStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs),
             new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.WorktreeService, harness.GraphSyncs),
         ];
@@ -1066,7 +1066,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         IFlowStepTypeRunner[] runners =
         [
             new BuildStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs),
-            new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, harness.ItemAffected),
+            new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, harness.ItemAffected, legs, harness.RedProof),
             new RunStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs),
             new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.WorktreeService, harness.GraphSyncs),
         ];
@@ -1584,6 +1584,103 @@ public sealed partial class LegStepRunnerTests : IDisposable
         Assert.Empty(JsonSchemaSubset.Problems(JsonNode.Parse(WorkflowStepTypes.Find("build")!.Output!)!, legs));
     }
 
+    /// <summary>
+    /// A work item's test step with a red leg proves it before it answers, through its own legs: its red test run again in
+    /// its tree on the build its run made, asked by name. It holds its tree all the while - it never says every leg is
+    /// placed, and the proof's runs say nothing of where they work - keeps the proof in its directory, and says each red
+    /// test's verdict under its red entry and the count of each, as its output's schema declares.
+    /// </summary>
+    [Fact]
+    public async Task AWorkItemsTestStep_ProvesItsRedLeg_HoldingItsTree_AndSaysEachVerdict()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var (layout, worktree) = await AgentAsync(harness, repository);
+        var red = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Failed, Red = new DssHarness.Core.Testing.LegRed([new DssHarness.Core.Testing.LegRedTest("Shop.RateTests.Holds", "Shop.RateTests")]) }], HarnessExit.CommandFailed, "red");
+        var legs = new FakeLegs { Answer = red, WhileItRuns = watch => watch.Placed([new LegPlace("native", InACopy: true)]) };
+        var said = new Said();
+        var runner = new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, harness.ItemAffected, legs, harness.RedProof);
+        const string Instance = "rounds#1.items[0].verify";
+
+        var result = await runner.RunAsync(Run(new WorkflowStep { Name = "verify", Type = "test", In = "make" }, repository.Path, said, worksIn: "a1", instance: Instance), Token);
+
+        Assert.Equal(["placed native in a copy"], said.Events);
+
+        var again = Assert.IsType<TestLegsRequest>(legs.Asked[1]);
+        Assert.Equal((worktree, true), (again.Directory, again.SkipBuild));
+        Assert.Equal(["native"], again.LegNames!);
+        Assert.Equal(["Shop.RateTests.Holds"], again.Again!("native")!.Tests.Select(test => test.Name));
+        Assert.Null(Assert.IsType<TestLegsRequest>(legs.Asked[0]).Again);
+
+        var proof = result.Proof!;
+        var test = Assert.Single(Assert.Single(proof.Legs).Tests);
+        Assert.Equal(("Shop.RateTests.Holds", "Shop.RateTests", FlowProofVerdicts.Untold), (test.Test, test.Unit, test.Verdict));
+        Assert.True(File.Exists(Path.Combine(layout.InstanceDirectory(Instance, "a1"), OrchestratorLayout.ProofFileName)));
+
+        var output = result.Output!.AsObject();
+        Assert.Equal(FlowProofVerdicts.Untold, output["red"]![0]!["tests"]![0]!["verdict"]!.GetValue<string>());
+        Assert.Equal(1, output["proof"]![FlowProofVerdicts.Untold]!.GetValue<int>());
+        Assert.Empty(JsonSchemaSubset.Problems(JsonNode.Parse(WorkflowStepTypes.Find("test")!.Output!)!, output));
+    }
+
+    /// <summary>
+    /// A test step of no work item proves nothing here: no leg is run again, each red entry names no test and the output no
+    /// proof - and it holds its tree all the same, never saying every leg is placed.
+    /// </summary>
+    [Fact]
+    public async Task ATestStepOfNoWorkItem_RunsNothingAgain_AndHoldsItsTree()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var legs = new FakeLegs
+        {
+            Answer = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Failed, Red = new DssHarness.Core.Testing.LegRed([new DssHarness.Core.Testing.LegRedTest("Shop.RateTests.Holds")]) }], HarnessExit.CommandFailed, "red"),
+            WhileItRuns = watch => watch.Placed([new LegPlace("native", InACopy: false)]),
+        };
+        var said = new Said();
+        var runner = new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, harness.ItemAffected, legs, harness.RedProof);
+
+        var result = await runner.RunAsync(Run(new WorkflowStep { Name = "gate", Type = "test" }, repository.Path, said, instance: "rounds#1.gate"), Token);
+
+        Assert.Single(legs.Asked);
+        Assert.Null(result.Proof);
+        Assert.Equal(["placed native in the tree"], said.Events);
+        Assert.Equal("native", result.Output!["red"]![0]!["leg"]!.GetValue<string>());
+        Assert.Empty(result.Output!["red"]![0]!["tests"]!.AsArray());
+        Assert.Null(result.Output!["proof"]);
+    }
+
+    /// <summary>
+    /// A stop while a red leg is proved cuts the step's attempt, as a stop while its legs run does: the step ends cancelled,
+    /// saying so, with no proof to hold or fail a leg by.
+    /// </summary>
+    [Fact]
+    public async Task AStopWhileARedLegIsProved_CutsTheAttempt()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        _ = await AgentAsync(harness, repository);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var red = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Failed, Red = new DssHarness.Core.Testing.LegRed([new DssHarness.Core.Testing.LegRedTest("Shop.RateTests.Holds")]) }], HarnessExit.CommandFailed, "red");
+        var legs = new FakeLegs
+        {
+            Answer = red,
+            Answering = asked =>
+            {
+                if (asked is TestLegsRequest { Again: not null })
+                {
+                    stop.Cancel();
+                }
+
+                return null;
+            },
+        };
+        var runner = new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, harness.ItemAffected, legs, harness.RedProof);
+
+        var result = await runner.RunAsync(Run(new WorkflowStep { Name = "verify", Type = "test", In = "make" }, repository.Path, worksIn: "a1", instance: "rounds#1.items[0].verify"), stop.Token);
+
+        Assert.Equal((false, HarnessExit.Cancelled, LegStepRunner.StoppedWhileProving), (result.Passed, result.Exit, result.Error));
+        Assert.Null(result.Proof);
+        Assert.Equal(2, legs.Asked.Count);
+    }
+
     /// <summary>Makes agent a1 of the run as its create-agent step does, and answers the run's layout and the agent's worktree.</summary>
     private static async Task<(OrchestratorLayout Layout, string Worktree)> AgentAsync(HarnessFactory harness, TempDirectory repository)
     {
@@ -1736,6 +1833,9 @@ public sealed partial class LegStepRunnerTests : IDisposable
         /// <summary>What every run answers.</summary>
         public LegRunResult Answer { get; init; } = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Passed }], HarnessExit.Success, "passed");
 
+        /// <summary>What a run answers by what it was asked, where it says; <see cref="Answer"/> where it says null.</summary>
+        public Func<LegCommandRequest, LegRunResult?>? Answering { get; init; }
+
         /// <summary>What the leg service says to the request's watch while the run goes.</summary>
         public Action<ILegRunWatch>? WhileItRuns { get; init; }
 
@@ -1761,7 +1861,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
             Asked.Add(request);
             Scope = ProcessScope.Current;
             WhileItRuns?.Invoke(request.Watch!);
-            return Task.FromResult(Answer);
+            return Task.FromResult(Answering?.Invoke(request) ?? Answer);
         }
     }
 }
