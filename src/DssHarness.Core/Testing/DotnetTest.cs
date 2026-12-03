@@ -1200,6 +1200,10 @@ internal static class DotnetTest
         var unproved = new List<string>();
         var left = new List<string>();
 
+        // Each file a place may be: what the results read, and what a note before the run named - one that lands there is
+        // left out below, as it was said - each hashed once under each key the applications' digests are asked by.
+        var candidates = new Dictionary<ReportDigests, ReportFiles>();
+
         foreach (var run in runs)
         {
             var written = new Dictionary<string, (HashSet<string> Applications, SortedSet<string> Said)>(paths);
@@ -1207,9 +1211,14 @@ internal static class DotnetTest
 
             foreach (var application in run)
             {
+                if (!candidates.TryGetValue(application.Digests, out var files))
+                {
+                    candidates[application.Digests] = files = new ReportFiles([.. found, .. said], application.Digests, paths, anyCase);
+                }
+
                 foreach (var (place, saying) in ReportPlaces(application))
                 {
-                    var file = place.File ?? found.FirstOrDefault(one => place.Writes(one, application.Digests, paths, anyCase));
+                    var file = place.File ?? files.Find(place);
 
                     if (file is null)
                     {
@@ -1340,16 +1349,19 @@ internal static class DotnetTest
         StringComparer paths,
         bool anyCase)
     {
-        var groups = new List<(ReportPlace Place, HashSet<string> Applications, SortedSet<string> Said, SortedSet<string> Why)>();
+        var groups = new List<(HashSet<string> Applications, SortedSet<string> Said, bool Unknown, SortedSet<string> Why)>();
+
+        // By the key of the one place each is (ReportPlace.Key): one lookup each, never a place asked of every other.
+        var of = new Dictionary<string, int>(StringComparer.Ordinal);
 
         foreach (var (place, application, said, why) in unplaced)
         {
-            var at = groups.FindIndex(group => group.Place.IsWith(place, paths, anyCase));
+            var key = place.Key(anyCase);
 
-            if (at < 0)
+            if (!of.TryGetValue(key, out var at))
             {
-                groups.Add((place, new HashSet<string>(paths), new SortedSet<string>(StringComparer.Ordinal), new SortedSet<string>(StringComparer.Ordinal)));
-                at = groups.Count - 1;
+                at = of[key] = groups.Count;
+                groups.Add((new HashSet<string>(paths), new SortedSet<string>(StringComparer.Ordinal), place.Unknown, new SortedSet<string>(StringComparer.Ordinal)));
             }
 
             groups[at].Applications.Add(application);
@@ -1361,7 +1373,86 @@ internal static class DotnetTest
             }
         }
 
-        return groups.Select(group => (group.Applications, group.Said, group.Place.Unknown, group.Why));
+        return groups;
+    }
+
+    /// <summary>
+    /// The files a run's report places are asked against - each the leg's results read, and each a note before the run named
+    /// - each hashed once under the applications' key, keyed: a whole name's digest; each directory above it by its digest;
+    /// and its path from each of those by its name's digest, and as it is. Each place is then one lookup
+    /// (<see cref="Find"/>), so what placing every report costs grows with the places and with the files and how deep they
+    /// are, never with their product.
+    /// </summary>
+    private sealed class ReportFiles
+    {
+        private readonly bool _anyCase;
+        private readonly HashSet<string> _files;
+        private readonly Dictionary<string, string> _whole = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _directories = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string Directory, string Name), string> _named = new();
+
+        /// <param name="files">The files, whole.</param>
+        /// <param name="digests">What the places' digests are asked by.</param>
+        /// <param name="paths">How paths compare there.</param>
+        /// <param name="anyCase">Whether names are compared in any case there.</param>
+        public ReportFiles(IReadOnlyList<string> files, ReportDigests digests, StringComparer paths, bool anyCase)
+        {
+            _anyCase = anyCase;
+            _files = new HashSet<string>(paths);
+
+            var directories = new HashSet<string>(paths);
+
+            foreach (var file in files.Where(_files.Add))
+            {
+                _whole.TryAdd(digests.OfFile(file, null, anyCase), file);
+
+                for (var at = Path.GetDirectoryName(file); at is not null; at = Path.GetDirectoryName(at))
+                {
+                    if (directories.Add(at))
+                    {
+                        _directories.TryAdd(digests.OfDirectory(at, anyCase), at);
+                    }
+
+                    _named.TryAdd((Folded(at), digests.OfFile(file, at, anyCase)), file);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The file <paramref name="place"/> is, of these: a whole name's digest made of it; under a directory known whole,
+        /// its path from there; under a directory's digest, its path from the directory that digest was made of, by its
+        /// name's digest or by the name as it is. <see langword="null"/> where it is none of them, or is a value not said.
+        /// </summary>
+        /// <param name="place">A place a report is written.</param>
+        public string? Find(ReportPlace place)
+        {
+            if (place.Unknown)
+            {
+                return null;
+            }
+
+            if (place.NameDigest is { Whole: true } whole)
+            {
+                return _whole.GetValueOrDefault(whole.In(_anyCase));
+            }
+
+            if (place.Under is { } under)
+            {
+                return place.NameDigest is { } name ? _named.GetValueOrDefault((Folded(Path.TrimEndingDirectorySeparator(Path.GetFullPath(under))), name.In(_anyCase))) : null;
+            }
+
+            if (place.UnderDigest is not { } directory || !_directories.TryGetValue(directory.In(_anyCase), out var at))
+            {
+                return null;
+            }
+
+            return place.NameDigest is { } named ? _named.GetValueOrDefault((Folded(at), named.In(_anyCase)))
+                : place.Name is not null && SpeltPath.Whole(place.Name, at) is { } file && _files.TryGetValue(file, out var known) ? known
+                : null;
+        }
+
+        /// <summary>A directory as the keys hold it: in upper case where names are compared in any case.</summary>
+        private string Folded(string directory) => _anyCase ? directory.ToUpperInvariant() : directory;
     }
 
     /// <summary><paramref name="clause"/> as a sentence of its own: its first letter a capital, and a full stop after it.</summary>
@@ -1557,81 +1648,21 @@ internal enum ReportsAtOnce
 internal sealed record ReportPlace(string? File, string? Under, ReportDigest? UnderDigest, string? Name, ReportDigest? NameDigest, bool Unknown)
 {
     /// <summary>
-    /// Whether this is <paramref name="file"/>, a file the leg's results read: a whole name's digest made of it; under a
-    /// directory known whole, its path from there; under a directory's digest, its path from the one of its directories
-    /// that digest was made of. Linear in how deep the file is.
+    /// The one place this is, where no file the results read is it, as a key: two places of one key are one - one name, two
+    /// digests made of one form or one name as it is, under one directory, or two whole names alike; and a value not said,
+    /// with any other not said under the same directory, as nothing tells them apart. A whole file is a place of its own.
     /// </summary>
-    /// <param name="file">The file, whole.</param>
-    /// <param name="digests">What the digests are asked by.</param>
-    /// <param name="paths">How paths compare there.</param>
     /// <param name="anyCase">Whether names are compared in any case there.</param>
-    public bool Writes(string file, ReportDigests digests, StringComparer paths, bool anyCase)
+    public string Key(bool anyCase)
     {
-        ArgumentNullException.ThrowIfNull(digests);
-        ArgumentNullException.ThrowIfNull(paths);
+        var directory = $"{(Under is null ? string.Empty : Folded(Path.TrimEndingDirectorySeparator(Under)))}\0{UnderDigest?.In(anyCase)}";
 
-        if (Unknown)
-        {
-            return false;
-        }
+        return File is { } file ? $"f\0{Folded(file)}"
+            : Unknown ? $"u\0{directory}"
+            : NameDigest is { Whole: true } whole ? $"w\0{whole.In(anyCase)}"
+            : NameDigest is { } name ? $"n\0{directory}\0{name.In(anyCase)}"
+            : $"c\0{directory}\0{Folded(Name ?? string.Empty)}";
 
-        if (NameDigest is { Whole: true } whole)
-        {
-            return digests.IsFile(whole, file, file, anyCase);
-        }
-
-        if (Under is { } under)
-        {
-            return NameDigest is { } name
-                && PathContainment.IsInsideOrSame(under, file, anyCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
-                && digests.IsFile(name, file, under, anyCase);
-        }
-
-        if (UnderDigest is not { } directory)
-        {
-            return false;
-        }
-
-        for (var at = Path.GetDirectoryName(file); at is not null; at = Path.GetDirectoryName(at))
-        {
-            if (digests.IsDirectory(directory, at, anyCase)
-                && (NameDigest is { } name ? digests.IsFile(name, file, at, anyCase) : Name is not null && paths.Equals(SpeltPath.Whole(Name, at), file)))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Whether this and <paramref name="other"/> name one place, where no file the results read is either: one name - two
-    /// digests made of one form, or one name as it is - under one directory, or two whole names alike; and a value not
-    /// said, with any other not said under the same directory, as nothing tells them apart.
-    /// </summary>
-    /// <param name="other">Another place, of the same run.</param>
-    /// <param name="paths">How paths compare there.</param>
-    /// <param name="anyCase">Whether names are compared in any case there.</param>
-    public bool IsWith(ReportPlace other, StringComparer paths, bool anyCase)
-    {
-        ArgumentNullException.ThrowIfNull(other);
-        ArgumentNullException.ThrowIfNull(paths);
-
-        var directory = (Under is null ? other.Under is null : other.Under is not null && paths.Equals(Under, other.Under))
-            && (UnderDigest is null ? other.UnderDigest is null : other.UnderDigest is not null && UnderDigest.IsOf(other.UnderDigest, anyCase));
-
-        if (Unknown || other.Unknown)
-        {
-            return Unknown && other.Unknown && directory;
-        }
-
-        if (NameDigest is { Whole: true } || other.NameDigest is { Whole: true })
-        {
-            return NameDigest is { Whole: true } one && other.NameDigest is { Whole: true } two && one.IsOf(two, anyCase);
-        }
-
-        return directory
-            && (NameDigest is { } name ? other.NameDigest is { } otherName && name.IsOf(otherName, anyCase)
-                : other.NameDigest is null && Name is not null && other.Name is not null && paths.Equals(Name, other.Name));
+        string Folded(string path) => anyCase ? path.ToUpperInvariant() : path;
     }
 }

@@ -2588,10 +2588,80 @@ public sealed partial class TestServiceTests
             Verdict(null, $"its {Unknown(Older)}. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"),
             Judged([Undigested(first, Older), Undigested(second, Older)], [], StringComparer.Ordinal));
 
-        // A file a note before the run named.
+        // A file a note before the run named, said as it is or as a digest, whether the results read it or not: said once.
         Assert.Equal(
             Verdict(null, null),
             Judged([Application(a, results, "--report-trx-filename", "sub/r.trx"), Application(b, results, "--report-trx-filename=sub/r.trx")], [], StringComparer.Ordinal, read));
+        Assert.Equal(Verdict(null, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [], StringComparer.Ordinal, read));
+        Assert.Equal(Verdict(null, null), Judged([Application(a, results, Name("sub/r.trx")), Application(b, results, Name("sub/r.trx"))], [read], StringComparer.Ordinal, read));
+        Assert.Equal(Verdict(null, null), Judged([Application(a, null, Under("results"), Name("sub/r.trx")), Application(b, null, Under("results"), Name("sub/r.trx"))], [], StringComparer.Ordinal, read));
+    }
+
+    /// <summary>
+    /// What placing a run's reports costs grows with its places and with the files and how deep they are, never with their
+    /// product: each file the results read is hashed once, whatever the number of places, and the places no file is are
+    /// grouped by a key of each, never compared one with another - fewer comparisons of paths more than places more.
+    /// </summary>
+    [Fact]
+    public void PlacingARunsReports_CostsItsPlacesAndItsFiles_NeverTheirProduct()
+    {
+        using var temp = new TempDirectory();
+        var hashed = 0;
+        var digests = new ReportDigests("k3y", temp.Combine("witness")) { Hashing = (key, form) => { hashed++; return ReportDigest.Hash(key, form); } };
+        var results = temp.Combine("results");
+        IReadOnlyList<string> found = [.. Enumerable.Range(0, 20).Select(at => Path.Combine(results, "sub", $"f{at}.trx"))];
+
+        string Name(string value)
+        {
+            var form = Path.GetFullPath(value, ReportDigest.DirectoryForm(digests.StandIn));
+
+            return $"--report-trx-filename={ReportDigest.Mark}{ReportDigest.PartKind}{ReportDigest.Hash(digests.Key, form)}{ReportDigest.Apart}{ReportDigest.Hash(digests.Key, form.ToUpperInvariant())}";
+        }
+
+        (int Hashed, int Compared) Work(int places)
+        {
+            var paths = new CountingPaths(StringComparer.Ordinal);
+
+            hashed = 0;
+            _ = DotnetTest.OneReportFileHanded(
+                [[
+                    .. Enumerable.Range(0, places).Select(at => new HandedApplication(
+                        temp.Combine($"A{at}.dll"),
+                        results,
+                        temp.Path,
+                        [($"the TestingPlatformCommandLineArguments of 'A{at}.dll'", [new AskedArgument(Name($"sub/n{at}.trx"), null, Own: false)])],
+                        digests)),
+                ]],
+                _ => true,
+                found,
+                [],
+                paths);
+
+            return (hashed, paths.Compared);
+        }
+
+        var (few, many) = (Work(10), Work(300));
+
+        Assert.True(few.Hashed > 0);
+        Assert.Equal(few.Hashed, many.Hashed);
+        Assert.InRange(many.Compared - few.Compared, 0, 290);
+    }
+
+    /// <summary>A comparer of paths that counts how many times two are compared.</summary>
+    private sealed class CountingPaths(StringComparer inner) : StringComparer
+    {
+        public int Compared { get; private set; }
+
+        public override int Compare(string? x, string? y) => inner.Compare(x, y);
+
+        public override bool Equals(string? x, string? y)
+        {
+            Compared++;
+
+            return inner.Equals(x, y);
+        }
+
+        public override int GetHashCode(string obj) => inner.GetHashCode(obj);
     }
 
     /// <summary>

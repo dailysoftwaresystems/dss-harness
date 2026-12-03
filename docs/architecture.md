@@ -13716,7 +13716,11 @@ application of its own - the tests prove nothing where the leg's results are rea
 each report a shard's strategy reads below the leg's results directory, naming each project, the
 property and the file; and it is said on the leg's line where they are not, naming the file where
 a file the results read is it and else the options alone. Every property is held to it after the
-run, whoever gave it, and a file a note before the run named is not said again. An MSBuild older
+run, whoever gave it, and a file a note before the run named is not said again, whether a value names
+it as it is or by a digest. Each file the results read, and each a note named, is hashed once into keys
+of its whole name, of each directory above it and of its path from each, so each place is one lookup, and
+the places no file is are grouped by a key of each (`ReportPlace.Key`): what placing them costs grows
+with the places and with the files and their depth, never with their product. An MSBuild older
 than 17.10 (`MSBuildWitness.DigestsSince`), whose `StableStringHash` takes no algorithm, as its
 documentation says, makes no digest and says such a value as `_` - the .NET SDKs 8.0.1xx and 8.0.2xx
 (MSBuild 17.8 and 17.9; an older one says nothing at all): there the run settings file a project gives

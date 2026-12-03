@@ -162,11 +162,19 @@ internal static class TestApplications
             kept[at] = !reports;
         }
 
+        // The words of each argument, by an index of them made in one pass: each argument's are asked once.
+        var byArgument = new List<int>?[arguments.Count];
+
+        for (var at = 0; at < words.Count; at++)
+        {
+            (byArgument[words[at].From] ??= []).Add(at);
+        }
+
         var listing = new List<string>();
 
         for (var from = 0; from < arguments.Count; from++)
         {
-            var of = Enumerable.Range(0, words.Count).Where(at => words[at].From == from).ToList();
+            IReadOnlyList<int> of = byArgument[from] ?? [];
 
             if (of.All(at => kept[at]))
             {

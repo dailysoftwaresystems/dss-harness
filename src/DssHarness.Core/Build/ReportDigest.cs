@@ -111,6 +111,10 @@ internal sealed record ReportDigest(string Kind, string Exact, string Upper)
     public bool Names(string key, string form, bool anyCase)
         => anyCase ? Upper == Hash(key, form.ToUpperInvariant()) : Exact == Hash(key, form);
 
+    /// <summary>The digest a path is asked by: of its form in upper case where <paramref name="anyCase"/>, else as it is.</summary>
+    /// <param name="anyCase">Whether names are compared in any case there.</param>
+    public string In(bool anyCase) => anyCase ? Upper : Exact;
+
     /// <summary>Whether this and <paramref name="other"/> name one path, compared as <paramref name="anyCase"/> says.</summary>
     /// <param name="other">Another digest, under the same key.</param>
     /// <param name="anyCase">Whether names are compared in any case there.</param>
@@ -146,6 +150,28 @@ internal sealed record ReportDigest(string Kind, string Exact, string Upper)
 /// <param name="StandIn">The witness's directory, which stands in for where a file's name is written under.</param>
 internal sealed record ReportDigests(string Key, string StandIn)
 {
+    /// <summary>
+    /// What a form is hashed by under <see cref="Key"/>: <see cref="ReportDigest.Hash"/>, which a test that counts the work
+    /// of placing reports wraps.
+    /// </summary>
+    public Func<string, string, string> Hashing { get; init; } = ReportDigest.Hash;
+
+    /// <summary>The digest a results directory said of <paramref name="directory"/> would be (<see cref="ReportDigest.In"/>).</summary>
+    /// <param name="directory">A directory, whole.</param>
+    /// <param name="anyCase">Whether names are compared in any case there.</param>
+    public string OfDirectory(string directory, bool anyCase) => Hashed(ReportDigest.DirectoryForm(directory), anyCase);
+
+    /// <summary>
+    /// The digest a file's name said of <paramref name="file"/> would be (<see cref="ReportDigest.In"/>): a whole name, where
+    /// <paramref name="under"/> is <see langword="null"/>, else its path from <paramref name="under"/>.
+    /// </summary>
+    /// <param name="file">The file, whole.</param>
+    /// <param name="under">The directory it is written under, whole; <see langword="null"/> for a whole name.</param>
+    /// <param name="anyCase">Whether names are compared in any case there.</param>
+    public string OfFile(string file, string? under, bool anyCase) => Hashed(ReportDigest.NameForm(file, under, StandIn), anyCase);
+
+    private string Hashed(string form, bool anyCase) => Hashing(Key, anyCase ? form.ToUpperInvariant() : form);
+
     /// <summary>Whether <paramref name="digest"/> was made of the directory <paramref name="directory"/>.</summary>
     /// <param name="digest">A results directory's digest.</param>
     /// <param name="directory">A directory, whole.</param>
@@ -154,7 +180,7 @@ internal sealed record ReportDigests(string Key, string StandIn)
     {
         ArgumentNullException.ThrowIfNull(digest);
 
-        return digest.Names(Key, ReportDigest.DirectoryForm(directory), anyCase);
+        return digest.In(anyCase) == OfDirectory(directory, anyCase);
     }
 
     /// <summary>
@@ -169,6 +195,6 @@ internal sealed record ReportDigests(string Key, string StandIn)
     {
         ArgumentNullException.ThrowIfNull(digest);
 
-        return digest.Names(Key, ReportDigest.NameForm(file, digest.Whole ? null : under, StandIn), anyCase);
+        return digest.In(anyCase) == OfFile(file, digest.Whole ? null : under, anyCase);
     }
 }
