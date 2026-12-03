@@ -165,7 +165,7 @@ internal static class GitMirrorSettings
     }
 
     /// <summary>Why a conditional include on the git directory the tool cannot weigh as git does is said.</summary>
-    private const string NotWeighed = "a conditional include on the git directory from another user's home or git's own prefix, which the tool cannot weigh as git does, and git over the mirror weighs against the mirror of the git directory";
+    private const string NotWeighed = "a conditional include on the git directory from another user's home, git's own prefix or a home whose real path the tool cannot tell, which the tool cannot weigh as git does, and git over the mirror weighs against the mirror of the git directory";
 
     /// <summary>Why an include the tool cannot follow as git does is said.</summary>
     private const string NotFollowed = "an include from another user's home or git's own prefix, which the tool cannot follow as git does: git over the mirror reads that file as it stands, and weighs each condition on the git directory in it against the mirror of the git directory";
@@ -181,8 +181,12 @@ internal static class GitMirrorSettings
     /// directory after <c>~/</c> or else from <paramref name="directory"/>, and named as <paramref name="included"/> answers
     /// for it - the tool's copy of it, made whole the same way, or the file itself - or left out where that answers none, as
     /// git passes an include of nothing in silence; and every other key as it is, in order, each written as git reads it back
-    /// (<see cref="GitConfigText.Entry"/>). Any other condition is kept, as git over the mirror weighs it as it does where it
-    /// stands: <c>onbranch:</c> against the same <c>HEAD</c>, <c>hasconfig:remote.*.url:</c> against the same configuration.
+    /// (<see cref="GitConfigText.Entry"/>). A condition on the remotes (<c>hasconfig:remote.*.url:</c>) in a configuration a
+    /// made one carries (<see cref="GitDirectoryNames.RemoteAddresses"/> given) is weighed as git weighs it against every
+    /// address the repository's configuration sets, which the made one does not all carry: one an address matches kept with
+    /// no condition, any other kept as it is, as git over the mirror weighs it against the rest of git's configuration, which
+    /// it reads as where it stands. Any other condition is kept, as git over the mirror weighs it as it does where it
+    /// stands: <c>onbranch:</c> against the same <c>HEAD</c>, <c>hasconfig:remote.*.url:</c> where no made one carries the file against the same configuration.
     /// One on the git directory the tool cannot weigh as git does, and an include it cannot follow as git does - from another
     /// user's home, from git's own prefix - is kept and said. Null where none of these is there - the file is the person's
     /// as it stands - or where a key stands before any section, which the tool writes none of: git reads that file as it
@@ -228,6 +232,13 @@ internal static class GitMirrorSettings
                         notCarried.Add($"includeIf.{condition}.path '{entry.Value}' ({NotWeighed})");
                         break;
                 }
+            }
+            else if (entry is { Section: "includeif", Subsection: { } onRemotes, Key: "path" } && gitDirectory.RemoteAddresses is { } addresses
+                && onRemotes.StartsWith(OnTheRemotes, StringComparison.Ordinal)
+                && Encoding.UTF8.GetBytes(onRemotes[OnTheRemotes.Length..]) is var glob
+                && addresses.Any(address => GitWildmatch.Matches(glob, Encoding.UTF8.GetBytes(address), caseFold: false)))
+            {
+                include = entry with { Section = "include", Subsection = null };
             }
 
             if (include is not ({ Section: "include", Subsection: null, Key: "path" } or { Section: "includeif", Subsection: not null, Key: "path" }) || include.Value is not { Length: > 0 } path)
@@ -288,6 +299,9 @@ internal static class GitMirrorSettings
             : condition.StartsWith("gitdir/i:", StringComparison.Ordinal) ? (condition["gitdir/i:".Length..], true)
             : null;
 
+    /// <summary>What a condition on the remotes' addresses starts with, the pattern after it weighed as git's <c>include_by_remote_url</c> weighs it.</summary>
+    private const string OnTheRemotes = "hasconfig:remote.*.url:";
+
     /// <summary>
     /// Whether the conditional include on the git directory whose pattern is <paramref name="pattern"/> includes, as git
     /// weighs it (its <c>include_by_gitdir</c>): every name with <c>/</c> between its parts, as git for Windows names them; a
@@ -312,9 +326,16 @@ internal static class GitMirrorSettings
             return null;
         }
 
+        // As git weighs it: from the home's real path, each link followed (interpolate_path with the real home); where the tool
+        // cannot tell that, no such condition is weighed: git over the mirror weighs it, reading the same home, and it is said.
         if (pattern.StartsWith('~') && gitDirectory.Home is { } home)
         {
-            pattern = Slashed(home) + pattern[1..];
+            if (gitDirectory.RealHome is "")
+            {
+                return null;
+            }
+
+            pattern = Slashed(gitDirectory.RealHome ?? home) + pattern[1..];
         }
 
         var prefix = 0;
@@ -431,5 +452,19 @@ internal sealed record GitMadeConfiguration(string Text, IReadOnlyList<string> N
 /// <param name="Named">The git directory as git names it, whole.</param>
 /// <param name="Whole">The same as the system names it, each link on the way followed.</param>
 /// <param name="ConfigurationDirectory">The directory of the configuration the condition is in, each link on the way followed: what <c>./</c> stands for.</param>
-/// <param name="Home">The home directory git reads <c>~</c> as; null where none is set.</param>
-internal sealed record GitDirectoryNames(string Named, string Whole, string ConfigurationDirectory, string? Home);
+/// <param name="Home">The home directory git reads an include's <c>~</c> as; null where none is set.</param>
+internal sealed record GitDirectoryNames(string Named, string Whole, string ConfigurationDirectory, string? Home)
+{
+    /// <summary>
+    /// The home's real path, each link on the way followed, which git weighs a condition's <c>~</c> as; empty where the tool
+    /// cannot tell it, and weighs no such condition; the home as named where not given.
+    /// </summary>
+    public string? RealHome { get; init; }
+
+    /// <summary>
+    /// Every remote's address the repository's configuration sets, as git weighs a condition on them, where the file is
+    /// carried in a configuration the tool made, which does not carry them all (<see cref="GitMirrorSettings.Whole"/>); null
+    /// where git over the mirror reads the same addresses as where it stands.
+    /// </summary>
+    public IReadOnlyList<string>? RemoteAddresses { get; init; }
+}

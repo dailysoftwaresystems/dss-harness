@@ -447,7 +447,9 @@ same profile (`IsolationProfile`): the places hidden; the write rules in their o
 each writable root written, each place inside it written by nobody; the places read again inside a
 hidden one (`Reopened`); a temporary directory of the child's own (`Temp`); the variables set inside
 (`Environment`: `TMPDIR` and each declared tool cache's, and for an agent's launch
-`AgentIsolation.GitVariables` - `safe.bareRepository=explicit` through `GIT_CONFIG_COUNT`, so a git its commands start
+`AgentIsolation.GitVariablesOver` - `safe.bareRepository=explicit` through `GIT_CONFIG_COUNT`, counted after the person's
+own pairs, which the child inherits as they are, as the last of them, so git reads it last; a count git would refuse
+(read as git's `strtoul` reads it, or a pair it counts unset) refuses the launch, naming it - so a git its commands start
 in a bare repository the work made, by a `-C` or after a `cd` no reading of the words follows, runs none of that
 repository's configuration or hooks); the Unix sockets outside it reaches
 (`Sockets`); and, of the places it names, the anchors (`IsolationProfile.Anchors`: every directory
@@ -4631,13 +4633,23 @@ else from the including file's directory) and made the same way in the mirror's 
 git's prefix, or a file the tool cannot read as git does, left naming the file and said; each copy named in an answer as
 its file, `TreeMirror.Included`), at every depth git follows - git's own bound of ten (`MAX_INCLUDE_DEPTH`): an
 eleventh that is there is left naming the file, read by the tool not at all, so git over the mirror refuses the
-configuration as git does where it stands, and the tool adds no bound of its own - each such condition weighed as git's `include_by_gitdir` weighs it against the tree's own git directory as named and
+configuration as git does where it stands; one met through a configuration the tool made of the work's, which git over
+the mirror reads with every include of the work's in it, so it counts the copy's depth from one, refuses that
+configuration as its own includes do (`TreeMirror.TooDeep`); and the tool adds no bound of its own. An include of a
+file in a place the work may write (`GitDirectoryPin.WorkWrites`, a sealed place below a written one among them, as the
+work may replace it) is the work's, never carried whole: left out, as git passes an include of nothing, and said - each such condition weighed as git's `include_by_gitdir` weighs it against the tree's own git directory as named and
 whole (`GitMirrorSettings.GitDirectoryMatches`, git's wildmatch with names parted by slashes in `GitWildmatch`, an
-automaton's states stepped a byte at a time: `~` from `HOME`, `./` from the configuration's directory whole and matched
-byte for byte, `**/` before a pattern not from the root, `**` after a trailing slash, folded for `/i`), an include it
-lets in kept with no condition and one it keeps out left out, one from another user's home or git's prefix kept and
-said, every other condition kept, as git over the mirror weighs `onbranch:` against the same `HEAD` and
-`hasconfig:remote.*.url:` against the same configuration, and nothing else changed (`GitMirrorSettings.Whole`, each
+automaton's states stepped a byte at a time: `~` from the real path of `HOME`, each link followed, as git's
+`interpolate_path` takes it for a condition - an include's `~/` from `HOME` as named - nothing weighed, kept and said,
+where the tool cannot hold it (`GitDirectoryNames.RealHome`, `HOME` read from the environment `TreeMirror.Hold` is
+given, the process's own), `./` from the configuration's directory whole and matched byte for byte, `**/`
+before a pattern not from the root, `**` after a trailing slash, `**\/` never empty, folded for `/i`), an include it
+lets in kept with no condition and one it keeps out left out, one from another user's home, git's prefix or a home
+whose real path the tool cannot tell kept and said, every other condition kept, as git over the mirror weighs `onbranch:` against the same `HEAD` and
+`hasconfig:remote.*.url:` against the same configuration - but in a sealed configuration a made one carries, whose
+remotes the made one does not all carry, where it is weighed against every address the repository's configuration
+sets, read first (`GitDirectoryNames.RemoteAddresses`): one an address matches kept with no condition, any other kept
+as it is - and nothing else changed (`GitMirrorSettings.Whole`, each
 key written by `GitConfigText.Entry`; the tree's git directory named and whole and the configuration's directory whole
 given by `TreeMirror`) - and a `config.worktree` the same, in it and in each linked worktree's
 record; its `modules/` and its own `commondir` passed in silence, as a question in a submodule is asked over that one's

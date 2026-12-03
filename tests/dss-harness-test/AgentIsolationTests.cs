@@ -58,6 +58,88 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
+    /// The launch's setting is counted after the person's own (<see cref="AgentIsolation.GitVariablesOver"/>): their pairs
+    /// inherited as they are and one more after them, read last, so it stands over one of theirs - over the real git, a
+    /// person's <c>safe.bareRepository=all</c> and <c>core.autocrlf</c> kept, the bare repository the work made still run
+    /// nothing; and a count git refuses refuses the launch, naming it: no number, more than a whole number holds, a minus,
+    /// a pair it counts not set.
+    /// </summary>
+    [Fact]
+    public async Task TheLaunchsGitSetting_IsCountedAfterThePersonsOwn_AndACountGitRefusesRefusesTheLaunch_OverTheRealGit()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var person = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["GIT_CONFIG_COUNT"] = "2",
+            ["GIT_CONFIG_KEY_0"] = "safe.bareRepository",
+            ["GIT_CONFIG_VALUE_0"] = "all",
+            ["GIT_CONFIG_KEY_1"] = "core.autocrlf",
+            ["GIT_CONFIG_VALUE_1"] = "input",
+        };
+
+        var (variables, refused) = AgentIsolation.GitVariablesOver(name => person.GetValueOrDefault(name));
+
+        Assert.Null(refused);
+        Assert.Equal([new("GIT_CONFIG_COUNT", "3"), new("GIT_CONFIG_KEY_2", "safe.bareRepository"), new("GIT_CONFIG_VALUE_2", "explicit")], variables);
+
+        var bare = temp.Combine("made.git");
+        var marker = temp.Combine("marker");
+        await harness.RunGitAsync(temp.Path, ["init", "--quiet", "--bare", bare], token);
+        File.AppendAllText(Path.Combine(bare, "config"), $"[alias]\n\tmark = !touch '{marker.Replace('\\', '/')}'\n");
+        var launch = new Dictionary<string, string?>(person, StringComparer.Ordinal);
+
+        foreach (var (name, value) in variables)
+        {
+            launch[name] = value;
+        }
+
+        var autocrlf = await harness.ProcessRunner.RunAsync(new ProcessRequest { FileName = "git", Arguments = ["config", "--get", "core.autocrlf"], WorkingDirectory = temp.Path, Environment = launch }, token);
+        var ran = await harness.ProcessRunner.RunAsync(new ProcessRequest { FileName = "git", Arguments = ["mark"], WorkingDirectory = bare, Environment = launch }, token);
+
+        Assert.Equal("input", autocrlf.StandardOutput.Trim());
+        Assert.NotEqual(0, ran.ExitCode);
+        Assert.False(File.Exists(marker), "a git of the launch ran what the bare repository configures");
+
+        Assert.Equal(
+            new string?[]
+            {
+                "GIT_CONFIG_COUNT is 'two', which git reads as no count of the pairs it is set on its command line, and refuses to run",
+                "GIT_CONFIG_COUNT is '2147483648', which git reads as no count of the pairs it is set on its command line, and refuses to run",
+                "GIT_CONFIG_COUNT is '-1', which git reads as no count of the pairs it is set on its command line, and refuses to run",
+                "GIT_CONFIG_COUNT is '3', and GIT_CONFIG_KEY_2, which it counts, is not set: git refuses to run",
+                null,
+            },
+            new[] { "two", "2147483648", "-1", "3", " +2" }.Select(count => AgentIsolation.GitVariablesOver(name => name == "GIT_CONFIG_COUNT" ? count : person.GetValueOrDefault(name)).Refused).ToArray());
+        Assert.Equal(
+            [new("GIT_CONFIG_COUNT", "1"), new("GIT_CONFIG_KEY_0", "safe.bareRepository"), new("GIT_CONFIG_VALUE_0", "explicit")],
+            AgentIsolation.GitVariablesOver(name => name == "GIT_CONFIG_COUNT" ? string.Empty : null).Variables);
+    }
+
+    /// <summary>
+    /// A launch whose environment holds a count of git's own settings that git refuses is given no isolation - no git of it
+    /// would run - saying the count and the remedy, and leaving no temporary directory of its own behind.
+    /// </summary>
+    [Fact]
+    public async Task ACountOfGitsSettingsGitRefuses_LeavesTheLaunchWithNoIsolation()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var layout = new HarnessLayout(kit.Main, kit.Main);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), name => name == "GIT_CONFIG_COUNT" ? "two" : null);
+
+        using var isolated = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+
+        Assert.Equal(
+            (true, "GIT_CONFIG_COUNT is 'two', which git reads as no count of the pairs it is set on its command line, and refuses to run", "set GIT_CONFIG_COUNT and the pairs it counts as git reads them, or unset it, before the tool starts"),
+            (isolated.Refused, isolated.Record.None, isolated.Remedy));
+        Assert.Empty(Directory.GetDirectories(Path.Combine(IsolationRoot(home.Path), IsolationCaches.TempDirectory)));
+    }
+
+    /// <summary>
     /// Bubblewrap binds the machine read-only with a device directory and a /proc of its own, puts the launch's temporary
     /// directory in the system's one's place and binds back each place read under it, then lays each write rule, the
     /// temporary directory and each anchor among them, parent first, every one skipped where its place has gone; then

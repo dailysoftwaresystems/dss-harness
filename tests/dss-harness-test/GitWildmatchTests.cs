@@ -52,6 +52,8 @@ public sealed class GitWildmatchTests
     [InlineData("foo/**/bar", "foo/bar", false, true)]
     [InlineData("foo/**/bar", "foo/b/a/z/bar", false, true)]
     [InlineData("foo/**/bar", "foo/bazbar", false, false)]
+    [InlineData("foo/**\\/bar", "foo/bar", false, false)]
+    [InlineData("foo/**\\/bar", "foo/baz/bar", false, true)]
     [InlineData("foo/**/**/bar", "foo/b/a/z/bar", false, true)]
     [InlineData("foo?bar", "foo/bar", false, false)]
     [InlineData("foo[/]bar", "foo/bar", false, false)]
@@ -163,6 +165,26 @@ public sealed class GitWildmatchTests
                 GitMirrorSettings.GitDirectoryMatches("./agent/", caseFold: false, windows),
                 GitMirrorSettings.GitDirectoryMatches(@".\agent/", caseFold: false, windows),
                 GitMirrorSettings.GitDirectoryMatches("C:/other/", caseFold: false, windows),
+            });
+    }
+
+    /// <summary>
+    /// A <c>~</c> in a condition on the git directory is the home's real path, each link on the way followed, as git weighs it
+    /// (its <c>interpolate_path</c> with the real home): a tree below a home reached through a link included; the home as
+    /// named, which the git directory is not below, never; and where the real path cannot be told, nothing weighed.
+    /// </summary>
+    [Fact]
+    public void AHomeInACondition_IsTheHomesRealPath()
+    {
+        var names = new GitDirectoryNames("/var/home/u/src/r/.git", "/var/home/u/src/r/.git", "/var/home/u/src/r/.git", "/home/u") { RealHome = "/var/home/u" };
+
+        Assert.Equal(
+            new bool?[] { true, false, null },
+            new[]
+            {
+                GitMirrorSettings.GitDirectoryMatches("~/src/", caseFold: false, names),
+                GitMirrorSettings.GitDirectoryMatches("~/src/", caseFold: false, names with { RealHome = null }),
+                GitMirrorSettings.GitDirectoryMatches("~/src/", caseFold: false, names with { RealHome = string.Empty }),
             });
     }
 

@@ -377,7 +377,8 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "An agent's launch runs every git of its commands with a bare repository used only where it is named "
-                + "(safe.bareRepository=explicit, through GIT_CONFIG_COUNT): a git started in a bare repository the work made, by "
+                + "(safe.bareRepository=explicit, through GIT_CONFIG_COUNT, counted after the user's own pairs, which it keeps, so "
+                + "git reads it last; a count git would refuse refuses the launch): a git started in a bare repository the work made, by "
                 + "a -C or after a cd, would run that repository's configuration and hooks, programs no rule of the policy reads; a "
                 + "command that sets git's configuration itself is read as git config. Hidden - an",
             prose,
@@ -519,13 +520,17 @@ public sealed partial class HelpTests
                 + "weighs it against the git directory itself, an include it lets in kept with no condition and one it keeps out "
                 + "left out, and each include naming the tool's copy of its file, made the same way, at every depth git follows - "
                 + "one deeper than git follows (ten) left naming the file, so git over the mirror refuses the configuration as git "
-                + "does - and its alternates kept where what they name is a "
+                + "does, and one met through a configuration the tool made refusing it, as git counts the depth where it stands; "
+                + "one of a file in a place the work writes left out and said, as it is the work's; a ~ in a condition the home's "
+                + "real path, as git weighs it, nothing weighed and said where the tool cannot tell that - and its alternates "
+                + "kept where what they name is a "
                 + "pinned repository's objects or a place the work cannot write. In a repository whose git directory the work "
                 + "writes - an orchestrator's agent's, a main checkout a side-task works over, one the work made below the tree - "
                 + "the mirror's git directory holds a configuration made by the tool of the keys that run nothing and name no "
                 + "place and of its remotes as data, each address one git reaches by a transport it counts safe (http, https, ssh, "
                 + "git), an include of a configuration the isolation seals - the person's own - carried whole as one is kept "
-                + "whole, a conditional include and each filter's or driver's key said - every git of the tool's there, a fetch, a "
+                + "whole, its conditions on the remotes weighed against every address the repository's configuration sets, a "
+                + "conditional include and each filter's or driver's key said - every git of the tool's there, a fetch, a "
                 + "push and a reading of the configuration among them, its answers naming the tree and its git directories - so "
                 + "nothing the work configured there is read as it stands or run, a program only the user's own, and in a "
                 + "submodule's or a linked worktree's of such a repository not at all; a write of a configuration the tool made is "

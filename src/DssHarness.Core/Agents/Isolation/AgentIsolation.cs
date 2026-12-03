@@ -1496,6 +1496,15 @@ public sealed class AgentIsolation(
                 .Distinct(comparer),
         ];
 
+        // What every git of the launch reads as set on its own command line, after the person's own: a count git would refuse
+        // refuses the launch, as no git of it would run.
+        var (gitVariables, gitRefused) = ground.LaunchDirectory is null ? (Array.Empty<KeyValuePair<string, string>>(), (string?)null) : GitVariablesOver(_environment);
+
+        if (gitRefused is not null)
+        {
+            return (IsolationProfile.Nothing, IsolationProfile.Nothing, (gitRefused, $"set {GitCount} and the pairs it counts as git reads them, or unset it, before the tool starts"));
+        }
+
         var socket = ground.AgentSocket is { } agent ? Real(agent) : null;
         var profile = new IsolationProfile(
             [.. keptHidden.DistinctBy(place => place.Path, comparer)],
@@ -1504,7 +1513,7 @@ public sealed class AgentIsolation(
             Reads = [.. ground.Trees.Concat(ground.ReadRoots).Select(Real).Distinct(comparer)],
             Reopened = [.. ground.ClaudeCodeDirectories.Select(directory => Path.Combine(Real(directory), ShellSnapshots)).Distinct(comparer), .. readable],
             Temp = open.Temp,
-            Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. (ground.LaunchDirectory is null ? [] : GitVariables), .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _environment, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
+            Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. gitVariables, .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _environment, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
             Sockets = socket is null ? [] : [socket],
         };
 
@@ -1590,19 +1599,95 @@ public sealed class AgentIsolation(
     private static IEnumerable<string> GitWritten((string Tree, string GitDirectory, string CommonDirectory, bool Reftable) directory)
         => [directory.GitDirectory];
 
-    /// <summary>The variable that names a child's temporary directory where the profile has one of its own; none where the mechanism gives it one.</summary>
     /// <summary>
-    /// What every git an agent's launch runs reads as set on its own command line (<c>GIT_CONFIG_COUNT</c> and its pair):
-    /// a bare repository used only where it is named (<c>safe.bareRepository=explicit</c>). A git started in a bare repository
-    /// the work made - by a <c>-C</c>, or after a <c>cd</c>, which no reading of the words can follow - would else run that
-    /// repository's configuration and hooks (<c>core.fsmonitor</c>, <c>core.sshCommand</c>, an alias), programs no rule of
-    /// the policy ever read. A command that sets git's configuration through its environment itself is read as
-    /// <c>git config</c>, as any other (<see cref="CommandAnalysis.ForRules(IReadOnlyList{string}, bool)"/>). An
-    /// execution of the tool's is given none: it runs what the configuration names, which no rule of an agent's reads.
+    /// What every git an agent's launch runs reads as set on its own command line where the person sets none
+    /// (<see cref="GitVariablesOver"/>): a bare repository used only where it is named (<c>safe.bareRepository=explicit</c>).
+    /// A git started in a bare repository the work made - by a <c>-C</c>, or after a <c>cd</c>, which no reading of the words
+    /// can follow - would else run that repository's configuration and hooks (<c>core.fsmonitor</c>, <c>core.sshCommand</c>,
+    /// an alias), programs no rule of the policy ever read. A command that sets git's configuration through its environment
+    /// itself is read as <c>git config</c>, as any other (<see cref="CommandAnalysis.ForRules(IReadOnlyList{string}, bool)"/>).
+    /// An execution of the tool's is given none: it runs what the configuration names, which no rule of an agent's reads.
     /// </summary>
-    public static readonly IReadOnlyList<KeyValuePair<string, string>> GitVariables =
-        [new("GIT_CONFIG_COUNT", "1"), new("GIT_CONFIG_KEY_0", "safe.bareRepository"), new("GIT_CONFIG_VALUE_0", "explicit")];
+    public static readonly IReadOnlyList<KeyValuePair<string, string>> GitVariables = GitVariablesOver(_ => null).Variables;
 
+    /// <summary>The variable that counts the pairs git reads as set on its own command line.</summary>
+    private const string GitCount = "GIT_CONFIG_COUNT";
+
+    /// <summary>
+    /// What every git an agent's launch runs reads as set on its own command line, given the environment it inherits
+    /// (<paramref name="environment"/>): the person's own pairs - <c>GIT_CONFIG_COUNT</c>, each <c>GIT_CONFIG_KEY_i</c> and
+    /// <c>GIT_CONFIG_VALUE_i</c> - inherited as they are, and one more after them, counted with them, so git reads it last of
+    /// all and it stands over one of theirs: <c>safe.bareRepository=explicit</c> (<see cref="GitVariables"/>). A count git
+    /// would refuse - read as git reads it, white space, a sign and decimal digits with nothing after, more than a whole
+    /// number holds, a pair it counts missing - is the launch's refusal, naming it: no git of the launch would run.
+    /// </summary>
+    /// <param name="environment">Reads the environment the launch inherits.</param>
+    /// <returns>The variables set over the inherited ones; or why none can be, said whole.</returns>
+    public static (IReadOnlyList<KeyValuePair<string, string>> Variables, string? Refused) GitVariablesOver(Func<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+
+        var counted = 0;
+
+        if (environment(GitCount) is { } count)
+        {
+            if (CountOf(count) is not { } read)
+            {
+                return ([], $"{GitCount} is '{count}', which git reads as no count of the pairs it is set on its command line, and refuses to run");
+            }
+
+            for (var at = 0; at < read; at++)
+            {
+                foreach (var part in (ReadOnlySpan<string>)["KEY", "VALUE"])
+                {
+                    var name = $"GIT_CONFIG_{part}_{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+
+                    if (environment(name) is null)
+                    {
+                        return ([], $"{GitCount} is '{count}', and {name}, which it counts, is not set: git refuses to run");
+                    }
+                }
+            }
+
+            counted = read;
+        }
+
+        var own = counted.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        return ([new(GitCount, (counted + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)), new($"GIT_CONFIG_KEY_{own}", "safe.bareRepository"), new($"GIT_CONFIG_VALUE_{own}", "explicit")], null);
+
+        // As git reads it (strtoul, then nothing after): leading white space, a sign, decimal digits; no digits at all, nothing
+        // read - none where it is empty, refused otherwise; a minus, or more than a whole number holds, refused.
+        static int? CountOf(string text)
+        {
+            var at = 0;
+
+            while (at < text.Length && text[at] is ' ' or '\t' or '\n' or '\v' or '\f' or '\r')
+            {
+                at++;
+            }
+
+            var negative = at < text.Length && text[at] == '-';
+            at += at < text.Length && text[at] is '+' or '-' ? 1 : 0;
+            var digits = at;
+            var value = 0L;
+
+            while (at < text.Length && char.IsAsciiDigit(text[at]))
+            {
+                value = Math.Min(value * 10 + (text[at] - '0'), (long)int.MaxValue + 1);
+                at++;
+            }
+
+            if (at == digits)
+            {
+                return text.Length == 0 ? 0 : null;
+            }
+
+            return at != text.Length || value > int.MaxValue || (negative && value != 0) ? null : (int)value;
+        }
+    }
+
+    /// <summary>The variable that names a child's temporary directory where the profile has one of its own; none where the mechanism gives it one.</summary>
     private static IEnumerable<KeyValuePair<string, string>> TempVariable(string? temp)
         => temp is null ? [] : [new(IsolationCaches.TempVariable, temp)];
 

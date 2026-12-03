@@ -650,7 +650,7 @@ public sealed class GitMirrorTests
         text.Append($"[include]\n\tpath = {Path.Combine(elsewhere.Path, "nest.inc")}\n");
         File.AppendAllText(Path.Combine(git, "config"), text.ToString());
         var pins = new GitDirectoryPins();
-        pins.Pin(tree, git, git);
+        pins.Pin(tree, git, git, written: [tree]);
         var client = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
         string[] arguments = ["config", "--list", "--show-origin", "--show-scope"];
 
@@ -708,7 +708,7 @@ public sealed class GitMirrorTests
         File.AppendAllText(Path.Combine(git, "config"), $"[include]\n\tpath = {Path.Combine(elsewhere.Path, "1.inc")}\n");
         File.WriteAllText(Path.Combine(elsewhere.Path, "11.inc"), "[test]\n\tat11 = 1\n");
         var pins = new GitDirectoryPins();
-        pins.Pin(tree, git, git);
+        pins.Pin(tree, git, git, written: [tree]);
         var client = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem));
         string[] arguments = ["config", "--list", "--show-scope"];
 
@@ -1698,7 +1698,9 @@ public sealed class GitMirrorTests
     /// <summary>
     /// A file of a git directory the tool reads itself by a name git answered is read through its directory held, a pipe the
     /// work put there refused unopened - counted by the witness (<see cref="TestLinks.Witnessed(string)"/>), never a time:
-    /// a merge's heads at a <c>MERGE_HEAD</c> that is a pipe are refused, said, and nothing waited on.
+    /// a merge's heads at a <c>MERGE_HEAD</c> that is a pipe are refused, said, and nothing waited on; and where history stops
+    /// at a <c>shallow</c> that is one, refused and said the same - whatever git opened of it itself as it read a commit,
+    /// which the witness lets through.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
@@ -1717,6 +1719,14 @@ public sealed class GitMirrorTests
 
         Assert.Equal(0, witness.Release());
         Assert.Equal($"Could not read '{heads}', where git records the merge in progress: '{heads}' is a pipe, which is no file to read.", refused.Message);
+
+        var shallow = Path.Combine(tree, ".git", "shallow");
+        var stops = TestLinks.Witnessed(shallow);
+
+        var unread = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.DescribeHistoryAsync(tree, whole: false, token));
+
+        _ = stops.Release();
+        Assert.Equal($"Could not read '{shallow}', where git records where history stops: '{shallow}' is a pipe, which is no file to read.", unread.Message);
     }
 
     /// <summary>
@@ -1744,7 +1754,7 @@ public sealed class GitMirrorTests
         File.AppendAllText(Path.Combine(git, "config"), $"[test]\n\tmain = 1\n[filter \"x\"]\n\tclean = cat\n[includeIf \"gitdir:{Path.Combine(own, ".git")}\"]\n\tpath = {condition}\n");
         File.AppendAllText(Path.Combine(own, ".git", "config"), $"[include]\n\tpath = {Path.Combine(git, "config")}\n");
         var pins = new GitDirectoryPins();
-        pins.Pin(tree, git, git);
+        pins.Pin(tree, git, git, written: [own]);
         var pinned = new GitClient(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, pins: pins);
         string[] keys = ["test.main", "filter.x.clean", "test.own"];
 

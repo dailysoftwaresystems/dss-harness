@@ -410,7 +410,7 @@ public sealed class TreeMirrorTests
             named = held.FinalPath();
         }
 
-        using var mirror = Hold(tree, place);
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, real, place, workWrites: _ => false);
         mirror.SyncGit(Token);
 
         // Each copy made once what it includes is: the chain's from its deepest, the k-th file's the (13 - k)-th.
@@ -509,6 +509,171 @@ public sealed class TreeMirrorTests
         Assert.Equal(
             new LeftOutOf(".git/config", $"a git directory's configuration the tool could not read as git does: its includes go deeper than git follows (ten), at '{Path.Combine(tree, ".git", "11.inc")}'"),
             Assert.Single(mirror.LeftOut, left => left.Path == ".git/config"));
+    }
+
+    /// <summary>
+    /// What a configuration the isolation seals includes from a place the work may write is the work's, never carried whole:
+    /// left out of the configuration the tool makes, as git passes an include of nothing, and said - one in the sealed git
+    /// directory itself among them where that stands below a place the work writes, as a sealed place below a written one
+    /// is the work's to replace; one from elsewhere carried as ever, its copy named.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void WhatASealedConfigurationIncludesFromAPlaceTheWorkWrites_IsLeftOutAndSaid()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var written = temp.Combine("written");
+        var elsewhere = temp.Combine("elsewhere");
+        Directory.CreateDirectory(written);
+        Directory.CreateDirectory(elsewhere);
+        File.WriteAllText(Path.Combine(written, "w.inc"), "[core]\n\tfsmonitor = run-me\n");
+        File.WriteAllText(Path.Combine(elsewhere, "e.inc"), "[user]\n\tname = E\n");
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, ".git/inner.inc", "[user]\n\temail = i@test.invalid\n");
+        Write(temp, ".git/config", $"[core]\n\tbare = false\n[include]\n\tpath = {Path.Combine(written, "w.inc")}\n\tpath = {Path.Combine(elsewhere, "e.inc")}\n\tpath = inner.inc\n");
+        string whole;
+        string treeWhole;
+
+        using (var held = HeldDirectory.Hold(HeldDirectory.SystemNative, written, written, make: false))
+        using (var heldTree = HeldDirectory.Hold(HeldDirectory.SystemNative, tree, tree, make: false))
+        {
+            whole = held.FinalPath();
+            treeWhole = heldTree.FinalPath();
+        }
+
+        using var mirror = TreeMirror.Hold(
+            HeldDirectory.SystemNative,
+            new HiddenPlaces(new HarnessFactory().FileSystem, []),
+            tree,
+            Path.Combine(tree, ".git"),
+            place,
+            workWrites: directory => string.Equals(directory, whole, StringComparison.Ordinal) || directory.StartsWith(treeWhole + "/", StringComparison.Ordinal),
+            configurations: () => [Path.Combine(treeWhole, ".git", "config")]);
+        mirror.SyncGit(Token);
+
+        var copies = Path.Combine(place, "included");
+        Assert.Equal($"[core]\n\tbare = \"false\"\n[include]\n\tpath = \"{copies}/0\"\n", File.ReadAllText(Path.Combine(place, "git", "config")));
+        Assert.Equal("[user]\n\tname = E\n", File.ReadAllText(Path.Combine(copies, "0")));
+        Assert.Equal("0", Path.GetFileName(Assert.Single(Directory.GetFileSystemEntries(copies))));
+        Assert.Equal(
+            [(".git/config", $"include '{Path.Combine(written, "w.inc")}' (a file in a place the work writes: what it says is the work's, which git over the mirror reads none of); "
+                + $"include '{Path.Combine(tree, ".git", "inner.inc")}' (a file in a place the work writes: what it says is the work's, which git over the mirror reads none of)")],
+            Sorted(mirror.Narrowed));
+    }
+
+    /// <summary>
+    /// A configuration the isolation seals, carried whole by one the tool makes of the work's, is followed as deep as git
+    /// follows it where it stands - the work's own includes before it counted - never as deep as git over the mirror would
+    /// count from the copy: the eleventh include deep, met through a condition git lets in, refuses the configuration, left
+    /// out and said, as the made configuration's own do.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ASealedConfigurationCarriedByAMadeOne_IsFollowedAsDeepAsGitFollowsItWhereItStands()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var sealedOne = temp.Combine("sealed");
+        Directory.CreateDirectory(sealedOne);
+        var sealedConfiguration = Path.Combine(sealedOne, "config");
+        File.WriteAllText(sealedConfiguration, "[includeIf \"gitdir:/\"]\n\tpath = 1.inc\n");
+
+        for (var at = 1; at <= 4; at++)
+        {
+            File.WriteAllText(Path.Combine(sealedOne, $"{at}.inc"), $"[include]\n\tpath = {at + 1}.inc\n");
+        }
+
+        File.WriteAllText(Path.Combine(sealedOne, "5.inc"), "[user]\n\tname = Deep\n");
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, ".git/config", "[include]\n\tpath = w1.inc\n");
+
+        for (var at = 1; at <= 4; at++)
+        {
+            Write(temp, $".git/w{at}.inc", $"[include]\n\tpath = w{at + 1}.inc\n");
+        }
+
+        Write(temp, ".git/w5.inc", $"[include]\n\tpath = {sealedConfiguration}\n");
+
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place, gitMirrored: true, workWrites: _ => false, configurations: () => [sealedConfiguration]);
+        mirror.SyncGit(Token);
+
+        Assert.False(File.Exists(Path.Combine(place, "git", "config")));
+        Assert.Equal(
+            new LeftOutOf(".git/config", $"a git directory's configuration the tool could not read as git does: its includes go deeper than git follows (ten), at '{Path.Combine(sealedOne, "5.inc")}'"),
+            Assert.Single(mirror.LeftOut, left => left.Path == ".git/config"));
+    }
+
+    /// <summary>
+    /// A <c>~</c> in a condition of a sealed git directory's configuration is weighed as the home's real path, each link on
+    /// the way followed, as git weighs it: a home reached through a link lets in the git directory below the directory it
+    /// leads to; a home that names no directory weighs nothing, the condition kept for git over the mirror and said.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void AHomeInACondition_IsWeighedAsTheHomesRealPath_WhereTheMirrorIsMade()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var home = temp.Combine("home");
+        Directory.CreateSymbolicLink(home, tree);
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, ".git/home.inc", "[user]\n\tname = Home\n");
+        Write(temp, ".git/config", "[includeIf \"gitdir:~/\"]\n\tpath = home.inc\n");
+        var copies = Path.Combine(place, "included");
+
+        using (var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place, workWrites: _ => false, environment: name => name == "HOME" ? home : null))
+        {
+            mirror.SyncGit(Token);
+
+            Assert.Equal($"[include]\n\tpath = \"{copies}/0\"\n", File.ReadAllText(Path.Combine(place, "git", "config")));
+            Assert.Equal("[user]\n\tname = Home\n", File.ReadAllText(Path.Combine(copies, "0")));
+            Assert.Empty(mirror.Narrowed);
+        }
+
+        using var gone = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place, workWrites: _ => false, environment: name => name == "HOME" ? temp.Combine("gone") : null);
+        gone.SyncGit(Token);
+
+        Assert.Equal($"[includeif \"gitdir:~/\"]\n\tpath = \"{copies}/0\"\n", File.ReadAllText(Path.Combine(place, "git", "config")));
+        Assert.Equal(
+            [(".git/config", "includeIf.gitdir:~/.path 'home.inc' (a conditional include on the git directory from another user's home, git's own prefix or a home whose real path the tool cannot tell, which the tool cannot weigh as git does, and git over the mirror weighs against the mirror of the git directory)")],
+            Sorted(gone.Narrowed));
+    }
+
+    /// <summary>
+    /// A condition on the remotes in a configuration the isolation seals, carried whole by one the tool makes of the work's,
+    /// is weighed as git weighs it where it stands: against every address the repository's configuration sets, read first -
+    /// one set after the include among them - not the made configuration's alone: one an address matches is an include with
+    /// no condition in the copy.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void AConditionOnTheRemotes_InASealedConfigurationAMadeOneCarries_IsWeighedAgainstEveryAddressTheRepositorySets()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        var sealedOne = temp.Combine("sealed");
+        Directory.CreateDirectory(sealedOne);
+        var sealedConfiguration = Path.Combine(sealedOne, "config");
+        File.WriteAllText(sealedConfiguration, "[includeIf \"hasconfig:remote.*.url:file://**\"]\n\tpath = local.inc\n");
+        File.WriteAllText(Path.Combine(sealedOne, "local.inc"), "[user]\n\tname = Local\n");
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, ".git/config", $"[include]\n\tpath = {sealedConfiguration}\n[remote \"x\"]\n\turl = file:///srv/r\n");
+
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, []), tree, Path.Combine(tree, ".git"), place, gitMirrored: true, workWrites: _ => false, configurations: () => [sealedConfiguration]);
+        mirror.SyncGit(Token);
+
+        var copies = Path.Combine(place, "included");
+        Assert.Equal("[user]\n\tname = Local\n", File.ReadAllText(Path.Combine(copies, "0")));
+        Assert.Equal($"[include]\n\tpath = \"{copies}/0\"\n", File.ReadAllText(Path.Combine(copies, "1")));
     }
 
     /// <summary>

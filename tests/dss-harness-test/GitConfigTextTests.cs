@@ -212,7 +212,7 @@ public sealed class GitConfigTextTests
                     + "git over the mirror reads that file as it stands, and weighs each condition on the git directory in it against the mirror of the git directory)",
                 "include.path '%(prefix)/etc/x.inc' (an include from another user's home or git's own prefix, which the tool cannot follow as git does: "
                     + "git over the mirror reads that file as it stands, and weighs each condition on the git directory in it against the mirror of the git directory)",
-                "includeIf.gitdir:~other/.path '/other.inc' (a conditional include on the git directory from another user's home or git's own prefix, "
+                "includeIf.gitdir:~other/.path '/other.inc' (a conditional include on the git directory from another user's home, git's own prefix or a home whose real path the tool cannot tell, "
                     + "which the tool cannot weigh as git does, and git over the mirror weighs against the mirror of the git directory)",
             ],
             whole.NotCarried);
@@ -248,6 +248,30 @@ public sealed class GitConfigTextTests
         }
         Assert.Throws<ArgumentException>(() => GitConfigText.Entry(new GitConfigEntry(string.Empty, null, "k", "v")));
         Assert.Equal("[a \"b\\\"c\"]\n\tk\n", GitConfigText.Entry(new GitConfigEntry("a", "b\"c", "k", null)));
+    }
+
+    /// <summary>
+    /// A condition on the remotes in a configuration a made one carries whole is weighed as git weighs it against every address
+    /// the repository's configuration sets (<see cref="GitDirectoryNames.RemoteAddresses"/>), which the made one does not all
+    /// carry: one an address matches kept with no condition, one none matches kept as it is - git over the mirror weighs it
+    /// against the rest of git's configuration - and none weighed where no addresses are given.
+    /// </summary>
+    [Fact]
+    public async Task AConditionOnTheRemotes_InACarriedConfiguration_IsWeighedAgainstTheRepositorysAddresses()
+    {
+        using var temp = new TempDirectory();
+        var directory = temp.Combine(".git");
+        var entries = GitConfigText.Read("[includeIf \"hasconfig:remote.*.url:file://**\"]\n\tpath = /local.inc\n[includeIf \"hasconfig:remote.*.url:https://*/x\"]\n\tpath = /web.inc\n");
+
+        var addressed = GitMirrorSettings.Whole(entries, directory, Names with { RemoteAddresses = ["file:///srv/r"] }, path => "/copies" + path);
+        var unaddressed = GitMirrorSettings.Whole(entries, directory, Names, path => "/copies" + path);
+
+        Assert.Equal(
+            new (string, string?)[] { ("include.path", "/copies/local.inc"), ("includeif.hasconfig:remote.*.url:https://*/x.path", "/copies/web.inc") },
+            await ListedAsync(addressed!.Text));
+        Assert.Equal(
+            new (string, string?)[] { ("includeif.hasconfig:remote.*.url:file://**.path", "/copies/local.inc"), ("includeif.hasconfig:remote.*.url:https://*/x.path", "/copies/web.inc") },
+            await ListedAsync(unaddressed!.Text));
     }
 
     /// <summary>What the real git lists of <paramref name="text"/>, a file of its own, key by key and in order; null where git refuses it.</summary>
