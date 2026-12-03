@@ -190,6 +190,138 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
 
     private static TestUnit Unit(string path) => new(path, [new ListedTest(path, path)]) { Given = path };
 
+    /// <summary>A program's tree as <c>--list_content</c> writes it: a suite with a disabled case and a suite inside, a suite of a label, and a case alone.</summary>
+    private const string Listed = "shop*\n    adds*\n    removes*\n    slow_one \n    cart*\n        sells*\n        sells_twice*\nother*\n    one*\ntop*\n";
+
+    /// <summary>
+    /// The same tree as <c>--list_content=DOT</c> draws it, read from Boost.Test's <c>dot_content_reporter</c>: <c>removes</c>
+    /// depends on <c>adds</c>, <c>adds</c> and <c>other</c> carry the label <c>fast</c>, <c>slow_one</c> the label
+    /// <c>slow</c>.
+    /// </summary>
+    private const string Drawn = "digraph G {rankdir=LR;\n"
+        + "tu1[shape=ellipse,peripheries=2,fontname=Helvetica,color=green,label=\"units\"];\n{\n"
+        + "tu2[shape=Mrecord,fontname=Helvetica,color=green,label=\"shop|units.cpp(3)\"];\ntu1 -> tu2;\n{\n"
+        + "tu3[shape=Mrecord,fontname=Helvetica,color=green,label=\"adds|units.cpp(5)|labels: @fast\"];\ntu2 -> tu3;\n"
+        + "tu4[shape=Mrecord,fontname=Helvetica,color=green,label=\"removes|units.cpp(9)\"];\ntu2 -> tu4;\n"
+        + "tu4 -> tu3[color=red,style=dotted,constraint=false];\n"
+        + "tu5[shape=Mrecord,fontname=Helvetica,color=yellow,label=\"slow_one|units.cpp(12)|labels: @slow\"];\ntu2 -> tu5;\n"
+        + "tu6[shape=Mrecord,fontname=Helvetica,color=green,label=\"cart|units.cpp(15)\"];\ntu2 -> tu6;\n{\n"
+        + "tu7[shape=Mrecord,fontname=Helvetica,color=green,label=\"sells|units.cpp(16)\"];\ntu6 -> tu7;\n"
+        + "tu8[shape=Mrecord,fontname=Helvetica,color=green,label=\"sells_twice|units.cpp(18)\"];\ntu6 -> tu8;\n}\n}\n"
+        + "tu9[shape=Mrecord,fontname=Helvetica,color=green,label=\"other|units.cpp(22)|labels: @fast\"];\ntu1 -> tu9;\n{\n"
+        + "tu10[shape=Mrecord,fontname=Helvetica,color=green,label=\"one|units.cpp(23)\"];\ntu9 -> tu10;\n}\n"
+        + "tu11[shape=Mrecord,fontname=Helvetica,color=green,label=\"top|units.cpp(26)\"];\ntu1 -> tu11;\n}\n}\n";
+
+    /// <summary>
+    /// A ctest entry's own <c>--run_test</c> is taken off its program, whose whole tree is listed once - written and drawn -
+    /// and read as Boost.Test reads it, its help's selection and disabler filters (<c>unit_test_parameters.ipp</c>) as its
+    /// source applies them (<c>deduce_run_status</c>): a path of levels, each of names with a <c>*</c> at either end or
+    /// none, a suite named whole, a disabled case named run, a test's dependencies run with it; <c>@</c> a label; <c>!</c>
+    /// a disabler, <c>+</c> an enabler; colons and repeated options together. A filter Boost.Test refuses to set up is not
+    /// read here.
+    /// </summary>
+    [Theory]
+    [InlineData("", "other/one|shop/adds|shop/cart/sells|shop/cart/sells_twice|shop/removes|top")]
+    [InlineData("--run_test=shop/adds", "shop/adds")]
+    [InlineData("-t|shop/adds", "shop/adds")]
+    [InlineData("--run_test=shop/removes", "shop/adds|shop/removes")]
+    [InlineData("--run_test=shop", "shop/adds|shop/cart/sells|shop/cart/sells_twice|shop/removes|shop/slow_one")]
+    [InlineData("--run_test=shop/slow_one", "shop/slow_one")]
+    [InlineData("--run_test=shop/cart/sells*", "shop/cart/sells|shop/cart/sells_twice")]
+    [InlineData("--run_test=shop/cart/*twice", "shop/cart/sells_twice")]
+    [InlineData("--run_test=shop/*/sells", "shop/cart/sells")]
+    [InlineData("--run_test=*/*art*/*", "shop/cart/sells|shop/cart/sells_twice")]
+    [InlineData("--run_test=shop/adds,removes", "shop/adds|shop/removes")]
+    [InlineData("--run_test=shop/adds:top", "shop/adds|top")]
+    [InlineData("--run_test=@fast", "other/one|shop/adds")]
+    [InlineData("--run_test=@slow", "shop/slow_one")]
+    [InlineData("--run_test=!shop", "other/one|top")]
+    [InlineData("--run_test=!@fast", "shop/cart/sells|shop/cart/sells_twice|shop/removes|top")]
+    [InlineData("--run_test=shop|--run_test=!shop/cart", "shop/adds|shop/removes|shop/slow_one")]
+    [InlineData("--run_test=+shop/slow_one", "other/one|shop/adds|shop/cart/sells|shop/cart/sells_twice|shop/removes|shop/slow_one|top")]
+    [InlineData("--run_test=/", "other/one|shop/adds|shop/cart/sells|shop/cart/sells_twice|shop/removes|shop/slow_one|top")]
+    [InlineData("--run_test=shop/cart/sells/deeper", "")]
+    [InlineData("--run_test=nothing", "")]
+    [InlineData("--run_test=", null)]
+    [InlineData("--run_test=!", null)]
+    public async Task An_entrys_own_filter_is_read_of_its_programs_whole_tree(string arguments, string? chosen)
+    {
+        IReadsItsFilter reads = _strategy;
+        var asked = new List<string>();
+        var tests = Tests(arguments.Length == 0 ? "units|--log_level=test_suite" : $"units|--log_level=test_suite|{arguments}");
+        var program = Tests("units|--log_level=test_suite", Drawing(asked));
+        var listing = await reads.ProgramAsync(program, TestContext.Current.CancellationToken);
+
+        Assert.Equal("units --log_level=test_suite", Line(reads.Unfiltered(tests)!));
+        Assert.Equal(["units --log_level=test_suite --list_content --report_sink={list}", "units --log_level=test_suite --list_content=DOT --report_sink={list}"], asked);
+        Assert.Equal(
+            ["shop/adds", "shop/removes", "shop/slow_one", "shop/cart/sells", "shop/cart/sells_twice", "other/one", "top"],
+            listing.Units.Select(unit => unit.Name));
+        Assert.Equal(chosen?.Split('|', StringSplitOptions.RemoveEmptyEntries), reads.Chooser(program, listing)(tests)?.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>A graph that is not the tree the program wrote - a unit more, or another status - refuses the listing.</summary>
+    [Theory]
+    [InlineData("color=yellow,label=\"top|")]
+    [InlineData("color=green,label=\"top|units.cpp(26)\"];\ntu1 -> tu11;\ntu12[shape=Mrecord,fontname=Helvetica,color=green,label=\"more|")]
+    public async Task A_graph_that_is_not_the_tree_written_is_refused(string unlike)
+    {
+        IReadsItsFilter reads = _strategy;
+        var drawn = Drawn.Replace("color=green,label=\"top|", unlike, StringComparison.Ordinal);
+        var program = Tests("units", new Answers((command, _) =>
+        {
+            var list = command.Arguments.Single(argument => argument.StartsWith("--report_sink=", StringComparison.Ordinal))["--report_sink=".Length..];
+
+            File.WriteAllText(list, command.Arguments.Contains("--list_content=DOT") ? drawn : Listed);
+            return new ShardAnswer(0, string.Empty, string.Empty);
+        }));
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => reads.ProgramAsync(program, TestContext.Current.CancellationToken));
+
+        Assert.Equal("Boost.Test drew a graph of its tests that is not the tree it listed. No test was run.", refused.Message);
+    }
+
+    /// <summary>
+    /// The filters of a program's entries that each name a test case by its path, one an entry, are read in work linear in
+    /// the entries: a level of whole names asks only those, and no entry walks the tree.
+    /// </summary>
+    [Fact]
+    public void Entries_paths_are_read_in_work_linear_in_the_entries()
+        => LinearWork.Holds(
+            size =>
+            {
+                IReadsItsFilter reads = _strategy;
+                var names = Enumerable.Range(0, size).Select(at => $"t{at:D6}").ToList();
+                var listing = new TestListing(
+                    [.. names.Select(name => new TestUnit($"suite/{name}", []))],
+                    ["-1 s e\nsuite", .. names.Select(name => $"0 c e\n{name}")]);
+                var entries = names.Select(name => Tests($"units|--run_test=suite/{name}")).ToList();
+
+                return () =>
+                {
+                    var choose = reads.Chooser(entries[0], listing);
+
+                    foreach (var entry in entries)
+                    {
+                        Assert.Single(choose(entry)!);
+                    }
+                };
+            },
+            100,
+            "Boost.Test's paths");
+
+    /// <summary>Writes the tree where it is asked to, written or drawn as the option asks, and keeps each command's line with the path taken out.</summary>
+    private static Answers Drawing(List<string> asked)
+        => new((command, _) =>
+        {
+            var list = command.Arguments.Single(argument => argument.StartsWith("--report_sink=", StringComparison.Ordinal))["--report_sink=".Length..];
+
+            asked.Add(Line(command).Replace(list, "{list}", StringComparison.Ordinal));
+            File.WriteAllText(list, command.Arguments.Contains("--list_content=DOT") ? Drawn : Listed);
+
+            return new ShardAnswer(0, string.Empty, string.Empty);
+        });
+
     private static IEnumerable<string> Named(IEnumerable<TestUnit> units) => units.Select(unit => unit.Name);
 
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);

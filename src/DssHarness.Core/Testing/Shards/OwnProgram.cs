@@ -58,7 +58,7 @@ internal interface IOwnOptions
 /// listed as the program it starts, once for every entry that starts it so, and its filter is read of that listing, so the
 /// listings are as many as the programs and not as the entries.
 /// </summary>
-internal interface IReadsItsFilter
+internal interface IReadsItsFilter : ITestShardStrategy
 {
     /// <summary>
     /// The command of <paramref name="tests"/> without what of it chooses among its program's tests; null where it holds
@@ -74,6 +74,14 @@ internal interface IReadsItsFilter
     /// command.
     /// </summary>
     /// <param name="program">The program's tests, its command unfiltered (<see cref="Unfiltered"/>).</param>
-    /// <param name="listing">What the program listed.</param>
+    /// <param name="listing">What the program listed (<see cref="ProgramAsync"/>).</param>
     Func<SplitTests, IReadOnlySet<string>?> Chooser(SplitTests program, TestListing listing);
+
+    /// <summary>
+    /// What the program lists for its entries' filters to be read of: its own listing, unless a filter can choose what that
+    /// leaves out, or needs more of it than that holds, to be read.
+    /// </summary>
+    /// <param name="program">The program's tests, its command unfiltered (<see cref="Unfiltered"/>).</param>
+    /// <param name="cancellationToken">Stops the listing.</param>
+    Task<TestListing> ProgramAsync(SplitTests program, CancellationToken cancellationToken) => ListAsync(program, cancellationToken);
 }

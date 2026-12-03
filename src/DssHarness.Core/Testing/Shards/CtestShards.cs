@@ -403,7 +403,9 @@ public sealed class CtestShards : ITestShardStrategy
 
         try
         {
-            var listing = await strategy.ListAsync(own, cancellationToken).ConfigureAwait(false);
+            var listing = reads is null
+                ? await strategy.ListAsync(own, cancellationToken).ConfigureAwait(false)
+                : await reads.ProgramAsync(own, cancellationToken).ConfigureAwait(false);
 
             found = new Listed(listing, reads?.Chooser(own, listing));
         }

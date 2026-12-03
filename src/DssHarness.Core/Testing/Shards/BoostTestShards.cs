@@ -1,3 +1,4 @@
+using System.Globalization;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
@@ -28,8 +29,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// graph lists the same way. Of several <c>--run_test=</c> the tests of all run, and a colon separates alternatives in one;
 /// the shard's is the only one on its command line. A disabled unit named by its path RUNS, so a unit the listing shows as
 /// disabled is no unit: the whole run runs none of it, and no shard is given it. <c>--list_content</c> lists every unit
-/// whatever the command's own <c>--run_test</c> chooses, and nothing here reads Boost's filters, so a command that gives one
-/// is refused - the shards would run what it leaves out. A suite named alone selects nothing. A run that selects nothing
+/// whatever the command's own <c>--run_test</c> chooses, so a command that gives one is refused for shards - they would run
+/// what it leaves out; a ctest entry's own <c>--run_test</c> is read here as Boost.Test reads it, of its program's whole
+/// tree (<see cref="IReadsItsFilter"/>). A suite named alone selects nothing. A run that selects nothing
 /// ends with 200, which is every setup error's too, so no shard is taken to have passed by it; a failure ends with 201.
 /// </para>
 /// <para>
@@ -38,13 +40,22 @@ namespace DssHarness.Core.Testing.Shards;
 /// run too, and changes names further, so it is not read.
 /// </para>
 /// </remarks>
-public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions
+public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsItsFilter
 {
     /// <summary>What a run's report is called where the leg's command names none of its own.</summary>
     public const string ReportName = "boost-report.xml";
 
     /// <summary>What a listing is written to, below its results directory.</summary>
     private const string ListName = "boost-list.txt";
+
+    /// <summary>What a listing drawn as a graph (<c>--list_content=DOT</c>) is written to, below its results directory.</summary>
+    private const string DrawnName = "boost-list.dot";
+
+    /// <summary>How a dependency is drawn after the unit that depends and the one it depends on.</summary>
+    private const string Depends = "[color=red,style=dotted,constraint=false];";
+
+    /// <summary>What begins the labels of a unit drawn in the graph.</summary>
+    private const string Labelled = "|labels:";
 
     /// <summary>How many spaces of indentation a suite lies under the one around it.</summary>
     private const int Indent = 4;
@@ -163,26 +174,29 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions
     {
         ArgumentNullException.ThrowIfNull(tests);
 
+        var units = Units(await ContentAsync(tests, "--list_content", ListName, cancellationToken).ConfigureAwait(false));
+
+        return new TestListing([.. units.Select(unit => unit.Unit)], [.. units.Select(unit => unit.Path)]);
+    }
+
+    /// <summary>What <paramref name="option"/> has the program list, written by its results reporter to a file of <paramref name="name"/>.</summary>
+    private static async Task<string> ContentAsync(SplitTests tests, string option, string name, CancellationToken cancellationToken)
+    {
         var words = Options.Read(tests.Command.Arguments);
-        var list = Path.Combine(tests.Results, ListName);
+        var list = Path.Combine(tests.Results, name);
 
         tests.Files.DeleteFile(list);
 
         var answer = await tests.Ask(
-            tests.Command with { Arguments = words.With(["--list_content", $"--report_sink={list}"], null, Filter, "report_sink") },
+            tests.Command with { Arguments = words.With([option, $"--report_sink={list}"], null, Filter, "report_sink") },
             cancellationToken).ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || !tests.Files.FileExists(list))
-        {
-            throw Unlisted($"did not list its tests as --list_content writes them: {answer.Said}");
-        }
-
-        var units = Units(tests.Files.ReadAllText(list));
-
-        return new TestListing([.. units.Select(unit => unit.Unit)], [.. units.Select(unit => unit.Path)]);
-
-        static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"Boost.Test {why}. No test was run.");
+        return answer.ExitCode != 0 || !tests.Files.FileExists(list)
+            ? throw Unlisted($"did not list its tests as {option} writes them: {answer.Said}")
+            : tests.Files.ReadAllText(list);
     }
+
+    private static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"Boost.Test {why}. No test was run.");
 
     /// <inheritdoc/>
     public IReadOnlyList<ShardRun> Give(SplitTests tests, TestListing listing, IReadOnlyList<TestUnit> units, Func<ShardRun> next)
@@ -323,10 +337,15 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions
     private static bool IsOwnOption(string argument)
         => argument.StartsWith("--", StringComparison.Ordinal) && Own.Contains(Named(argument.Split('=', 2)[0]));
 
-    /// <summary>A parameter by the name its help gives it: its dashes and a <c>no_</c> taken off.</summary>
+    /// <summary>A parameter by the name its help gives it: its dashes and a <c>no_</c> taken off, and <c>-t</c>, the short name of <c>--run_test</c>, read as it.</summary>
     /// <param name="option">The option as it is written, without its value.</param>
     private static string Named(string option)
     {
+        if (option == "-t")
+        {
+            return Filter;
+        }
+
         var name = option.TrimStart('-');
 
         return name.StartsWith("no_", StringComparison.Ordinal) ? name[3..] : name;
@@ -341,7 +360,7 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions
     /// <param name="text">The listing.</param>
     private static IReadOnlyList<(TestUnit Unit, string Path)> Units(string text)
     {
-        var lines = text.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0).Select(Line).ToList();
+        var lines = Lines(text);
         var suites = new List<string>();
         var units = new List<(TestUnit Unit, string Path)>();
 
@@ -369,25 +388,540 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions
         }
 
         return units;
+    }
 
-        static (int Depth, string Name, bool Enabled) Line(string line)
+    /// <summary>The lines of a listing <c>--list_content</c> writes, each a unit: its depth under the master suite, its name, and whether it is enabled by default.</summary>
+    private static List<(int Depth, string Name, bool Enabled)> Lines(string text)
+        => [.. text.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0).Select(Line)];
+
+    private static (int Depth, string Name, bool Enabled) Line(string line)
+    {
+        var spaces = line.TakeWhile(character => character == ' ').Count();
+        var body = line[spaces..];
+        var colon = body.IndexOf(": ", StringComparison.Ordinal);
+        var head = colon >= 0 ? body[..colon] : body;
+        var enabled = head.EndsWith('*');
+        var cut = head.LastIndexOf(enabled ? '*' : ' ');
+
+        return spaces % Indent != 0 || cut <= 0
+            ? throw Unlisted($"wrote a line of its listing that is no test unit, '{line}'")
+            : (spaces / Indent, head[..cut].TrimEnd(), enabled);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Every <c>--run_test</c> taken off.</remarks>
+    TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+
+        var words = Options.Read(tests.Command.Arguments);
+
+        return words.UnclearProblem is null ? tests.Command with { Arguments = words.With([], null, Filter) } : null;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Its test tree whole: every unit as <c>--list_content</c> writes it, and as <c>--list_content=DOT</c> draws it - whether
+    /// a unit is a suite, its labels, what it depends on - the two read side by side, for both walk the tree in one order
+    /// (read from the source of 1.92.0, the graph not measured). Its units are every test case, those disabled by default
+    /// too, for a filter that names one runs it; its <see cref="TestListing.About"/> the tree, a unit an entry.
+    /// </remarks>
+    async Task<TestListing> IReadsItsFilter.ProgramAsync(SplitTests program, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(program);
+
+        var listed = Lines(await ContentAsync(program, "--list_content", ListName, cancellationToken).ConfigureAwait(false));
+        var tree = Tree.Drawn(listed, await ContentAsync(program, "--list_content=DOT", DrawnName, cancellationToken).ConfigureAwait(false));
+
+        return new TestListing(
+            [.. Enumerable.Range(0, tree.Count).Where(unit => !tree.Suite[unit]).Select(unit => new TestUnit(tree.Path[unit], [new ListedTest(tree.Path[unit], tree.Path[unit])]) { Given = tree.Path[unit] })],
+            tree.Kept());
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Every <c>--run_test</c> of the entry, each apart at its colons, read as Boost.Test reads them and applied to the tree
+    /// as it applies them (<c>deduce_run_status</c>): a selector disables every unit first, and it and an enabler (<c>+</c>)
+    /// enable the units they name, all below each, the suites above it, and every unit each of those depends on, in turn;
+    /// a disabler (<c>!</c>) then disables the units it names and all below them. A path names a unit by its suites' names
+    /// and its own, apart at <c>/</c>, each level a list apart at <c>,</c> of names, each <c>*</c>, or with a <c>*</c> at its
+    /// start, its end or both; a suite at the path's last level is named whole, and <c>@</c> names each unit of a label not
+    /// below another of it. The test cases left enabled are chosen; with no filter, those enabled by default. Not read: a
+    /// filter Boost.Test refuses to set up - an empty one - which the entry's own listing refuses too. The master suite's
+    /// own labels and dependencies are taken as none: the listing does not draw its labels.
+    /// </remarks>
+    Func<SplitTests, IReadOnlySet<string>?> IReadsItsFilter.Chooser(SplitTests program, TestListing listing)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+
+        var tree = Tree.Kept(listing.About);
+
+        return tests =>
         {
-            var spaces = line.TakeWhile(character => character == ' ').Count();
-            var body = line[spaces..];
-            var colon = body.IndexOf(": ", StringComparison.Ordinal);
-            var head = colon >= 0 ? body[..colon] : body;
-            var enabled = head.EndsWith('*');
-            var cut = head.LastIndexOf(enabled ? '*' : ' ');
+            var given = Options.Read(tests.Command.Arguments).Values(Filter);
 
-            if (spaces % Indent != 0 || cut <= 0)
+            return tree is null ? null : given.Count == 0 ? tree.Defaults() : tree.Run(given);
+        };
+    }
+
+    /// <summary>
+    /// A program's test tree, the master suite left out, its units in the order Boost.Test walks them - each suite before
+    /// what is below it - each by its parent's place (<c>-1</c> under the master suite), whether it is a suite, whether it is
+    /// enabled by default, what it depends on, its name and its labels.
+    /// </summary>
+    internal sealed class Tree
+    {
+        private const int Master = -1;
+
+        private readonly int[] _parent;
+        private readonly bool[] _enabled;
+        private readonly int[][] _dependencies;
+        private readonly string[] _name;
+        private readonly string[][] _labels;
+        private readonly int[] _end;
+        private readonly Dictionary<(int Parent, string Name), int> _child = [];
+        private readonly Dictionary<int, List<int>> _children = [];
+        private readonly Dictionary<string, List<int>> _labelled = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _defaults;
+
+        private Tree(int[] parent, bool[] suite, bool[] enabled, int[][] dependencies, string[] name, string[][] labels)
+        {
+            _parent = parent;
+            Suite = suite;
+            _enabled = enabled;
+            _dependencies = dependencies;
+            _name = name;
+            _labels = labels;
+            Count = parent.Length;
+            Path = new string[Count];
+            _end = new int[Count];
+
+            var open = new Stack<int>();
+
+            for (var unit = 0; unit < Count; unit++)
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
-                    $"Boost.Test wrote a line of its listing that is no test unit, '{line}'. No test was run.");
+                Work.Step();
+
+                while (open.Count > 0 && open.Peek() != parent[unit])
+                {
+                    _end[open.Pop()] = unit;
+                }
+
+                Path[unit] = parent[unit] == Master ? name[unit] : $"{Path[parent[unit]]}/{name[unit]}";
+                _child[(parent[unit], name[unit])] = unit;
+
+                if (!_children.TryGetValue(parent[unit], out var siblings))
+                {
+                    _children[parent[unit]] = siblings = [];
+                }
+
+                siblings.Add(unit);
+                open.Push(unit);
+
+                // A unit of a label is named by it where no unit above it is of it.
+                foreach (var label in labels[unit].Distinct(StringComparer.Ordinal))
+                {
+                    if (!Above(unit).Any(above => labels[above].Contains(label, StringComparer.Ordinal)))
+                    {
+                        if (!_labelled.TryGetValue(label, out var tops))
+                        {
+                            _labelled[label] = tops = [];
+                        }
+
+                        tops.Add(unit);
+                    }
+                }
             }
 
-            return (spaces / Indent, head[..cut].TrimEnd(), enabled);
+            while (open.Count > 0)
+            {
+                _end[open.Pop()] = Count;
+            }
+
+            _defaults = Enumerable.Range(0, Count).Where(unit => !suite[unit] && enabled[unit]).Select(unit => Path[unit]).ToHashSet(StringComparer.Ordinal);
         }
+
+        /// <summary>How many units it holds.</summary>
+        public int Count { get; }
+
+        /// <summary>Whether each unit is a suite.</summary>
+        public bool[] Suite { get; }
+
+        /// <summary>Each unit's path, as a shard gives it and a listing names it.</summary>
+        public string[] Path { get; }
+
+        /// <summary>
+        /// The tree of a listing written and of one drawn as a graph, read side by side: each unit's depth, name and default
+        /// status from the first, whether it is a suite, its labels and its dependencies from the second, which must agree
+        /// with the first unit for unit.
+        /// </summary>
+        /// <param name="listed">The units <c>--list_content</c> wrote.</param>
+        /// <param name="drawn">The graph <c>--list_content=DOT</c> drew.</param>
+        public static Tree Drawn(IReadOnlyList<(int Depth, string Name, bool Enabled)> listed, string drawn)
+        {
+            var parent = new List<int>();
+            var suite = new List<bool>();
+            var labels = new List<string[]>();
+            var places = new Dictionary<string, int>(StringComparer.Ordinal);
+            var dependencies = new List<(string Unit, string On)>();
+            var open = new Stack<int>();
+            int? last = null;
+
+            foreach (var line in drawn.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0))
+            {
+                Work.Step();
+
+                if (line.StartsWith("digraph ", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (line == "{")
+                {
+                    if (last is not { } opened)
+                    {
+                        throw Unlisted("drew a suite of no unit in its graph");
+                    }
+
+                    if (opened != Master)
+                    {
+                        suite[opened] = true;
+                    }
+
+                    open.Push(opened);
+                    continue;
+                }
+
+                if (line == "}")
+                {
+                    open.TryPop(out _);
+                    continue;
+                }
+
+                var bracket = line.IndexOf('[', StringComparison.Ordinal);
+                var arrow = line.IndexOf(" -> ", StringComparison.Ordinal);
+
+                if (!line.StartsWith("tu", StringComparison.Ordinal) || (bracket < 0 && arrow < 0))
+                {
+                    throw Unlisted($"drew a line of its graph that is no test unit, '{line}'");
+                }
+
+                if (arrow > 0 && (bracket < 0 || arrow < bracket))
+                {
+                    if (line.EndsWith(Depends, StringComparison.Ordinal))
+                    {
+                        dependencies.Add((line[..arrow], line[(arrow + 4)..^Depends.Length]));
+                    }
+
+                    continue;
+                }
+
+                if (open.Count == 0)
+                {
+                    places[line[..bracket]] = Master;
+                    last = Master;
+                    continue;
+                }
+
+                var at = line.LastIndexOf(Labelled, StringComparison.Ordinal);
+                var said = at >= 0 && line.EndsWith("\"];", StringComparison.Ordinal) ? line[(at + Labelled.Length)..^3] : string.Empty;
+
+                last = places[line[..bracket]] = parent.Count;
+                parent.Add(open.Peek());
+                suite.Add(false);
+                labels.Add(said.StartsWith(" @", StringComparison.Ordinal) ? said[2..].Split(" @") : []);
+
+                var index = parent.Count - 1;
+
+                if (index >= listed.Count
+                    || listed[index].Depth != open.Count - 1
+                    || listed[index].Enabled != line.Contains(",color=green,", StringComparison.Ordinal))
+                {
+                    throw Unlisted("drew a graph of its tests that is not the tree it listed");
+                }
+            }
+
+            if (parent.Count != listed.Count)
+            {
+                throw Unlisted("drew a graph of its tests that is not the tree it listed");
+            }
+
+            var depends = Enumerable.Range(0, parent.Count).Select(_ => new List<int>()).ToArray();
+
+            foreach (var (unit, on) in dependencies)
+            {
+                if (!places.TryGetValue(unit, out var dependent) || !places.TryGetValue(on, out var needed))
+                {
+                    throw Unlisted($"drew a dependency of a unit it drew none of, '{unit} -> {on}'");
+                }
+
+                if (dependent != Master && needed != Master)
+                {
+                    depends[dependent].Add(needed);
+                }
+            }
+
+            return new Tree([.. parent], [.. suite], [.. listed.Select(unit => unit.Enabled)], [.. depends.Select(on => on.ToArray())], [.. listed.Select(unit => unit.Name)], [.. labels]);
+        }
+
+        /// <summary>
+        /// The tree a listing keeps (<see cref="Kept()"/>), a unit an entry; null where they are not such entries, as of a
+        /// listing made otherwise.
+        /// </summary>
+        /// <param name="about">The listing's <see cref="TestListing.About"/>.</param>
+        public static Tree? Kept(IReadOnlyList<string> about)
+        {
+            var parent = new int[about.Count];
+            var suite = new bool[about.Count];
+            var enabled = new bool[about.Count];
+            var dependencies = new int[about.Count][];
+            var name = new string[about.Count];
+            var labels = new string[about.Count][];
+
+            for (var unit = 0; unit < about.Count; unit++)
+            {
+                var lines = about[unit].Split('\n');
+                var words = lines[0].Split(' ');
+
+                if (lines.Length < 2 || words.Length < 3 || !int.TryParse(words[0], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out parent[unit])
+                    || parent[unit] < Master || parent[unit] >= unit || words[1] is not ("s" or "c") || words[2] is not ("e" or "d"))
+                {
+                    return null;
+                }
+
+                (suite[unit], enabled[unit], name[unit], labels[unit]) = (words[1] == "s", words[2] == "e", lines[1], lines[2..]);
+                dependencies[unit] = new int[words.Length - 3];
+
+                for (var at = 3; at < words.Length; at++)
+                {
+                    if (!int.TryParse(words[at], NumberStyles.None, CultureInfo.InvariantCulture, out dependencies[unit][at - 3]) || dependencies[unit][at - 3] >= about.Count)
+                    {
+                        return null;
+                    }
+                }
+            }
+
+            return new Tree(parent, suite, enabled, dependencies, name, labels);
+        }
+
+        /// <summary>The tree as a listing keeps it in its <see cref="TestListing.About"/>, a unit an entry: its place's numbers, a line's end, its name, and a line for each label.</summary>
+        public IReadOnlyList<string> Kept()
+            => [.. Enumerable.Range(0, Count).Select(unit =>
+                $"{_parent[unit].ToString(CultureInfo.InvariantCulture)} {(Suite[unit] ? 's' : 'c')} {(_enabled[unit] ? 'e' : 'd')}"
+                + string.Concat(_dependencies[unit].Select(on => $" {on.ToString(CultureInfo.InvariantCulture)}"))
+                + $"\n{_name[unit]}"
+                + string.Concat(_labels[unit].Select(label => $"\n{label}")))];
+
+        /// <summary>The paths of the test cases enabled by default, found once.</summary>
+        public IReadOnlySet<string> Defaults() => _defaults;
+
+        /// <summary>
+        /// The paths of the test cases <paramref name="filters"/> leave enabled, as Boost.Test's <c>deduce_run_status</c> leaves
+        /// them; null where it would refuse a filter as it sets up.
+        /// </summary>
+        /// <param name="filters">The values of every <c>--run_test</c>.</param>
+        public IReadOnlySet<string>? Run(IReadOnlyList<string> filters)
+        {
+            var enable = new List<int>();
+            var disable = new List<int>();
+            var selector = false;
+
+            foreach (var filter in filters)
+            {
+                if (filter.Length == 0)
+                {
+                    return null;
+                }
+
+                foreach (var token in filter.Split(':', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var kind = token[0] is '!' or '+' ? token[0] : ' ';
+                    var named = kind == ' ' ? token : token[1..];
+
+                    if (named.Length == 0)
+                    {
+                        return null;
+                    }
+
+                    selector |= kind == ' ';
+
+                    var into = kind == '!' ? disable : enable;
+
+                    if (named[0] == '@')
+                    {
+                        into.AddRange(_labelled.GetValueOrDefault(named[1..]) ?? []);
+                    }
+                    else
+                    {
+                        Named(named, into);
+                    }
+                }
+            }
+
+            // Each unit whose status the filters changed; any other keeps its first: disabled under a selector, else its default.
+            var changed = new Dictionary<int, bool>();
+
+            while (enable.Count > 0)
+            {
+                var unit = enable[^1];
+
+                enable.RemoveAt(enable.Count - 1);
+
+                if (Enabled(unit))
+                {
+                    continue;
+                }
+
+                for (var below = unit == Master ? 0 : unit; below < (unit == Master ? Count : _end[unit]); below++)
+                {
+                    Enable(below);
+                }
+
+                if (unit == Master)
+                {
+                    changed[Master] = true;
+                }
+
+                for (var above = unit == Master ? Master : _parent[unit]; above != Master; above = _parent[above])
+                {
+                    Enable(above);
+                }
+            }
+
+            while (disable.Count > 0)
+            {
+                var unit = disable[^1];
+
+                disable.RemoveAt(disable.Count - 1);
+
+                if (!Enabled(unit))
+                {
+                    continue;
+                }
+
+                for (var below = unit == Master ? 0 : unit; below < (unit == Master ? Count : _end[unit]); below++)
+                {
+                    Work.Step();
+                    changed[below] = false;
+                }
+
+                if (unit == Master)
+                {
+                    changed[Master] = false;
+                }
+            }
+
+            return (selector ? changed.Where(unit => unit.Value).Select(unit => unit.Key) : Enumerable.Range(0, Count).Where(Enabled))
+                .Where(unit => unit != Master && !Suite[unit] && Enabled(unit))
+                .Select(unit => Path[unit])
+                .ToHashSet(StringComparer.Ordinal);
+
+            bool Enabled(int unit) => changed.TryGetValue(unit, out var now) ? now : !selector && (unit == Master ? _defaults.Count > 0 : _enabled[unit]);
+
+            // A unit enabled, and each it depends on that is not, to be enabled in turn.
+            void Enable(int unit)
+            {
+                Work.Step();
+                changed[unit] = true;
+                enable.AddRange(_dependencies[unit].Where(on => !Enabled(on)));
+            }
+        }
+
+        /// <summary>
+        /// The units a path names, as Boost.Test's <c>name_filter</c> finds them: from the master suite down, each level's
+        /// names matched against the units of the one above, a suite at the last level named whole, a test case only there;
+        /// a level of whole names asks only those, and the master suite is named by a path of no level.
+        /// </summary>
+        private void Named(string path, List<int> into)
+        {
+            var levels = path.Split('/', StringSplitOptions.RemoveEmptyEntries)
+                .Select(level => level.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(Component.Of).ToList())
+                .ToList();
+
+            if (levels.Count == 0)
+            {
+                into.Add(Master);
+                return;
+            }
+
+            Walk(Master, 1);
+
+            void Walk(int suite, int depth)
+            {
+                var components = levels[depth - 1];
+                var units = components.TrueForAll(component => component.Whole)
+                    ? components.Select(component => _child.TryGetValue((suite, component.Name), out var unit) ? unit : (int?)null).OfType<int>().Distinct()
+                    : _children.GetValueOrDefault(suite) ?? [];
+
+                foreach (var unit in units)
+                {
+                    Work.Step();
+
+                    if (!components.Exists(component => component.Passes(_name[unit])))
+                    {
+                        continue;
+                    }
+
+                    if (Suite[unit])
+                    {
+                        if (depth < levels.Count)
+                        {
+                            Walk(unit, depth + 1);
+                        }
+                        else
+                        {
+                            into.Add(unit);
+                        }
+                    }
+                    else if (depth == levels.Count)
+                    {
+                        into.Add(unit);
+                    }
+                }
+            }
+        }
+
+        /// <summary>The units above <paramref name="unit"/>, nearest first, the master suite left out.</summary>
+        private IEnumerable<int> Above(int unit)
+        {
+            for (var above = _parent[unit]; above != Master; above = _parent[above])
+            {
+                yield return above;
+            }
+        }
+    }
+
+    /// <summary>
+    /// One name of a level of a path, as Boost.Test's <c>name_filter::component</c> reads it: <c>*</c> any name; a <c>*</c>
+    /// at both ends, one that holds what is between; at its start, one that ends with the rest; at its end, one that begins
+    /// with what is before it; else the name whole.
+    /// </summary>
+    /// <param name="Name">What is matched, its stars taken off.</param>
+    /// <param name="AtStart">Whether a star is at its start.</param>
+    /// <param name="AtEnd">Whether a star is at its end.</param>
+    internal sealed record Component(string Name, bool AtStart, bool AtEnd)
+    {
+        /// <summary>Whether it is a name whole, which no other matches.</summary>
+        public bool Whole => !AtStart && !AtEnd;
+
+        /// <summary>Reads one name of a level.</summary>
+        /// <param name="name">The name as the filter gives it.</param>
+        public static Component Of(string name)
+            => name == "*" ? new(string.Empty, true, true)
+                : name.Length > 1 && name[0] == '*' && name[^1] == '*' ? new(name[1..^1], true, true)
+                : name[0] == '*' ? new(name[1..], true, false)
+                : name[^1] == '*' ? new(name[..^1], false, true)
+                : new(name, false, false);
+
+        /// <summary>Whether it passes a unit of <paramref name="name"/>.</summary>
+        /// <param name="name">A unit's name.</param>
+        public bool Passes(string name) => (AtStart, AtEnd) switch
+        {
+            (true, true) => name.Contains(Name, StringComparison.Ordinal),
+            (true, false) => name.EndsWith(Name, StringComparison.Ordinal),
+            (false, true) => name.StartsWith(Name, StringComparison.Ordinal),
+            _ => name == Name,
+        };
     }
 
     /// <summary>Boost.Test's own rule for a test unit's name, so a path the graph gives is spelled as the runner spells it.</summary>
