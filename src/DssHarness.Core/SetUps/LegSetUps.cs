@@ -255,7 +255,7 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
                 facts[taken.Fact] = new SetUpFact(taken.Name, SetUpFact.Failed, Inputs: taken.Values) { Detail = "stopped before it came up" };
                 progress($"bringing set-up '{taken.Name}'{SetUpValues.Said(taken.Values)} up");
 
-                var ran = await RunAsync(config, leg, taken, SetUpDirection.Up, runDirectory, confinement, () => taken.Started = true, admitUnit, cancellationToken).ConfigureAwait(false);
+                var ran = await RunAsync(config, leg, taken, SetUpDirection.Up, runDirectory, confinement, progress, admitUnit, cancellationToken).ConfigureAwait(false);
 
                 if (ran is { } why)
                 {
@@ -276,11 +276,11 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
             {
                 // Past its point of no return: what came up comes down whatever interrupted the run - a set-up left up runs on
                 // after every run that used it - told while it lasts. Only a second interruption, the hard stop, ends it, the
-                // process with it.
+                // process with it. The run's own stop says only that no slot is asked for a down line any more.
                 await Waits.ForAsync(
                         async _ =>
                         {
-                            await LetGoAsync(config, leg, runId, runDirectory, confinement, [.. held.OfType<Held>()], facts, progress, admitUnit).ConfigureAwait(false);
+                            await LetGoAsync(config, leg, runId, runDirectory, confinement, [.. held.OfType<Held>()], facts, progress, admitUnit, cancellationToken).ConfigureAwait(false);
                             return true;
                         },
                         new WaitWatch($"{leg.Name}'s set-ups to come down", told => progress(told.Line()), Bound: null, Clock),
@@ -297,7 +297,10 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
     /// <summary>
     /// Lets each of <paramref name="held"/> go, in the reverse of the order named - one set-up may stand on another -
     /// bringing down each this leg is the last to use and whose up line started; never throwing, so no set-up is left
-    /// unreleased for one that could not be. Each down line runs to its end, whatever interrupted the run.
+    /// unreleased for one that could not be. Each down line runs to its end, whatever interrupted the run - never waiting
+    /// for a process slot, nor refused one: it takes one free at once or runs without, saying so
+    /// (<see cref="HeavyCommands.FreeSlotAsync"/>), and asks for none once <paramref name="stopping"/>, the run's own stop,
+    /// has come.
     /// </summary>
     private async Task LetGoAsync(
         HarnessConfig config,
@@ -308,7 +311,8 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
         IReadOnlyList<Held> held,
         SetUpFact?[] facts,
         Action<string> progress,
-        Func<UnitAdmission, CancellationToken, Task<Admission?>> admitUnit)
+        Func<UnitAdmission, CancellationToken, Task<Admission?>> admitUnit,
+        CancellationToken stopping)
     {
         var tree = leg.HostTreeRoot;
 
@@ -348,7 +352,7 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
 
             progress($"bringing set-up '{taken.Name}' down");
 
-            var why = await RunAsync(config, leg, taken, SetUpDirection.Down, runDirectory, confinement, started: null, admitUnit, CancellationToken.None).ConfigureAwait(false);
+            var why = await RunAsync(config, leg, taken, SetUpDirection.Down, runDirectory, confinement, progress, admitUnit, stopping).ConfigureAwait(false);
 
             facts[taken.Fact] = why is null
                 ? fact with { Down = SetUpFact.BroughtDown }
@@ -406,9 +410,14 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
     /// <summary>
     /// Runs one of a set-up's lines as a phase of <paramref name="leg"/>: why it did not pass, or <see langword="null"/>
     /// where it did. A line that cannot be resolved or started is a reason, never an exception, and so is one stopped
-    /// while it brings the set-up down; one stopped while it brings it up stops the leg. <c>started</c> is told just
-    /// before the line's program is asked to start. Under <paramref name="confinement"/> it runs from the confinement's
-    /// empty directory outside every tree, never in the tree, and a line that does not pass says it ran there.
+    /// while it brings the set-up down; one stopped while it brings it up stops the leg. An up line's set-up is marked
+    /// started (<see cref="Held.Started"/>) only as its program is about to be asked to start, its process slot held - never
+    /// while it waits for one, so a stop then brings nothing down that never came up. An up line whose program builds or
+    /// runs tests waits for one of its machine's process slots, and its leg is not admitted where it is given none; a down
+    /// line's takes one free at once or none, said on the leg's line, and runs to its end however the run was stopped,
+    /// <paramref name="stopping"/> only saying no slot is asked for it any more. Under <paramref name="confinement"/> it runs
+    /// from the confinement's empty directory outside every tree, never in the tree, and a line that does not pass says it
+    /// ran there.
     /// </summary>
     private async Task<string?> RunAsync(
         HarnessConfig config,
@@ -417,9 +426,9 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
         SetUpDirection direction,
         string runDirectory,
         SetUpConfinement? confinement,
-        Action? started,
+        Action<string> progress,
         Func<UnitAdmission, CancellationToken, Task<Admission?>> admitUnit,
-        CancellationToken cancellationToken)
+        CancellationToken stopping)
     {
         SetUpCommandLine line;
 
@@ -434,11 +443,11 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
 
         var phase = $"set-up {taken.Name} {SetUpService.CommandName(direction)}";
         var log = PhaseLogs.NameFor(phase);
+        var up = direction == SetUpDirection.Up;
+        IReadOnlyList<string> argv = [line.FileName, .. line.Arguments];
 
         try
         {
-            started?.Invoke();
-
             var result = await _phases
                 .RunAsync(
                     new PhaseRequest
@@ -456,14 +465,28 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
                         ProgramDirectories = leg.Host.ProgramDirectories,
                         StallSeconds = config.Defaults.StallSeconds,
 
-                        // A line whose program builds or runs tests holds one of its machine's process slots for its run.
-                        ProcessSlot = HeavyCommands.SlotOf([line.FileName, .. line.Arguments], Place(leg, confinement), phase, admitUnit),
+                        // A line whose program builds or runs tests holds one of its machine's process slots for its run: an
+                        // up line waits for one; a down line, which ends what came up, takes one free at once or runs without.
+                        ProcessSlot = up
+                            ? HeavyCommands.SlotOf(argv, Place(leg, confinement), phase, admitUnit)
+                            : HeavyCommands.FreeSlotOf(
+                                argv,
+                                Place(leg, confinement),
+                                phase,
+                                admitUnit,
+                                why => progress($"set-up '{taken.Name}' down line '{line.Line}' runs without one of this machine's process slots: {why}"),
+                                stopping),
+
+                        // Started only now, its slot held: a stop while it waited brought nothing up.
+                        Starting = up ? (_, _) => Marked(taken) : null,
 
                         // What an up line brings up is shared by every leg that names the set-up, held across
                         // runs, and ended by its down line: never by the end of the run that brought it up.
-                        LeftRunning = direction == SetUpDirection.Up,
+                        LeftRunning = up,
                     },
-                    cancellationToken)
+
+                    // A down line, past its point of no return, is ended only by the hard stop, the process with it.
+                    up ? stopping : CancellationToken.None)
                 .ConfigureAwait(false);
 
             return result.Passed
@@ -480,9 +503,8 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
         }
         catch (ProcessSlotRefusedException ex)
         {
-            // Not let start in the time its machine's rule allows: nothing started, so nothing came up for this line to have
-            // brought, and a leg it was to bring a set-up up for is not admitted.
-            taken.Started = direction == SetUpDirection.Down && taken.Started;
+            // Not let start in the time its machine's rule allows - only an up line waits for a slot: nothing started, its
+            // set-up never marked so, and the leg it was to bring the set-up up for is not admitted.
             taken.NotLetStart = true;
 
             return $"'{line.Line}' was not let start: {ex.Refusal}";
@@ -495,6 +517,13 @@ public sealed class LegSetUps(ISetUpService setUps, SetUpHolds holds, PhaseRunne
         {
             return "stopped before it came down";
         }
+    }
+
+    /// <summary>Marks <paramref name="taken"/> started: its up line's program is about to be asked to start.</summary>
+    private static Task Marked(Held taken)
+    {
+        taken.Started = true;
+        return Task.CompletedTask;
     }
 
     /// <summary>

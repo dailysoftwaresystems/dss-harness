@@ -241,6 +241,12 @@ public sealed record LegEntry
     public Testing.Shards.LegShards? Shards { get; init; }
 
     /// <summary>
+    /// What a work item's changes chose of the leg's tests, where it was given their ask (<see cref="Testing.Affected.AffectedTests.Units"/>):
+    /// each unit chosen and why, or that it ran whole and why. <see langword="null"/> on every other leg.
+    /// </summary>
+    public Testing.Affected.AffectedLeg? Affected { get; init; }
+
+    /// <summary>
     /// The units the leg's build failed to build, where its build's own tool failed it and that failure is its verdict:
     /// each by its source, how many, and how far a tool that stops at its first failures got (<see cref="Build.FailedUnits"/>).
     /// <see langword="null"/> on every other leg.

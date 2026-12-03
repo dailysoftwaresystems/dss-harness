@@ -54,7 +54,8 @@ public enum LegVerdict
 
     /// <summary>
     /// Filtered out by <c>--legs</c>. Not a failure: nobody asked for it. Of a mutation arm: left out of
-    /// the leg by <c>--arms</c> or by its S row - and of a leg whose sweep drives no arm.
+    /// the leg by <c>--arms</c> or by its S row - and of a leg whose sweep drives no arm. Of a leg's tests given a work
+    /// item's ask: its changes chose none of them, or none its runner runs.
     /// </summary>
     SkippedNotSelected,
 

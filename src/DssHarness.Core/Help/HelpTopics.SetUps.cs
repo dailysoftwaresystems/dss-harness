@@ -78,10 +78,13 @@ public static partial class HelpTopics
         builder.AppendLine("the line's output and exits 0 where it exits 0, and 20 where it exits anything else;");
         builder.AppendLine("10 for a name setUp does not declare or a value that cannot be given, 13 where this");
         builder.AppendLine("platform has no line or the program is not allowed, 14 where the program cannot start.");
-        builder.AppendLine("A line whose program builds or runs tests first waits for one of this machine's process");
-        builder.AppendLine($"slots, and holds it while it runs, as a leg's does ('{ToolPackage.Command} help admission'): given");
-        builder.AppendLine($"none in maxWaitMinutes, the command is not-admitted, {LegExit.NotAdmitted}, and nothing ran. A line that runs");
-        builder.AppendLine("this tool beside such a program is refused, 13.");
+        builder.AppendLine("An up line whose program builds or runs tests first waits for one of this machine's");
+        builder.AppendLine($"process slots, and holds it while it runs, as a leg's does ('{ToolPackage.Command} help admission'):");
+        builder.AppendLine($"given none in maxWaitMinutes, the command is not-admitted, {LegExit.NotAdmitted}, and nothing ran. A down");
+        builder.AppendLine("line's never waits for one, nor is refused one - bringing a set-up down lowers the");
+        builder.AppendLine("load: it takes one free at once and holds it while it runs, or runs without one,");
+        builder.AppendLine("saying so; a leg's down line does the same. A line that runs this tool beside such a");
+        builder.AppendLine("program is refused, 13.");
         builder.AppendLine("--json answers with the line that ran, the values it was given, its exit code and how");
         builder.AppendLine("long it took. down is refused, 13, while a leg of a run on this machine still uses the");
         builder.AppendLine("set-up in that tree, or in any of the repository's where the machine shares it: the last");
@@ -121,7 +124,8 @@ public static partial class HelpTopics
         builder.AppendLine("A line around a run runs as a phase of the leg, in the leg's environment and under");
         builder.AppendLine("defaults.stallSeconds, its log 'set-up <name> up' or 'set-up <name> down' among the");
         builder.AppendLine("leg's records. One that does not come up fails the leg before its work starts, and is");
-        builder.AppendLine("brought down unless its line never started. One that does not come down is said on");
+        builder.AppendLine("brought down unless its line never started - as one stopped while it waits for a");
+        builder.AppendLine("process slot never did. One that does not come down is said on");
         builder.AppendLine("the leg's line, or beneath a refusal that ended the run, and in the run's last line,");
         builder.AppendLine("and as setUpsLeftRunning in --json, with the command that brings it down, and");
         builder.AppendLine($"the run exits 21 where nothing failed. {LegSetUps.Option} is refused, 10, where nothing the");

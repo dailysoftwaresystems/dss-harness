@@ -2,6 +2,7 @@ using System.CommandLine;
 using DssHarness.Core.Application.Legs;
 using DssHarness.Core.Output;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Cli.Commands;
@@ -77,6 +78,15 @@ internal static class TestCommand
 
     private static readonly Option<bool> InPlaceOption = DispatchOptions.InPlace;
 
+    /// <summary>
+    /// The hidden option that carries a work item's ask, as the bytes it is kept as read as their base64 text: given to a
+    /// host running one leg of a test step by the machine that asked, and typed by nobody (<see cref="AffectedAsk.Option"/>).
+    /// </summary>
+    private static readonly Option<string?> AffectedOption = new(AffectedAsk.Option)
+    {
+        Hidden = true,
+    };
+
     internal static Command Create()
     {
         var command = new Command(
@@ -98,6 +108,7 @@ internal static class TestCommand
         command.Options.Add(IsolatedShardsOption);
         command.Options.Add(LocalCopyOption);
         command.Options.Add(InPlaceOption);
+        command.Options.Add(AffectedOption);
         command.Options.Add(DispatchOptions.KeepGoing);
         command.Options.Add(DispatchOptions.Here);
         command.Options.Add(DispatchOptions.SetUp);
@@ -136,6 +147,7 @@ internal static class TestCommand
                             arguments.GetValue(ShardOption),
                             arguments.GetValue(IsolatedShardsOption),
                             arguments.GetValue(ProveShardsOption)),
+                        Affected = arguments.GetValue(AffectedOption) is { } carried ? AffectedAsk.OfCarried(carried) : null,
                     },
                     run!,
                     cancellationToken)

@@ -122,7 +122,7 @@ public sealed class MochaShardsTests : IDisposable, IListsItsFixture<MochaShards
     [Fact]
     public async Task A_graph_test_is_held_by_its_full_title_or_by_its_file()
     {
-        var listing = await ((IListsItsFixture)this).ListedAsync(_temp.Path, TestContext.Current.CancellationToken);
+        var listing = await ((IListsItsFixture)this).ListedAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["cart adds"], Named(_strategy.Holding(listing, "test/cart.spec.js", ["cart"], "adds")));
         Assert.Equal(Titles[..11], Named(_strategy.Holding(listing, "test/cart.spec.js", ["cart", null], "adds")));
@@ -133,8 +133,11 @@ public sealed class MochaShardsTests : IDisposable, IListsItsFixture<MochaShards
 
     /// <inheritdoc/>
     /// <remarks>The dry run lists the fixture as its capture shows, where the capture says its project stood.</remarks>
-    Task<TestListing> IListsItsFixture.ListedAsync(string project, CancellationToken cancellationToken)
+    Task<TestListing> IListsItsFixture.ListedAsync(CancellationToken cancellationToken)
         => _strategy.ListAsync(Tests("mocha|--recursive", Writing([])) with { Start = Root, Tree = Root }, cancellationToken);
+
+    /// <inheritdoc/>
+    IReadOnlyList<(string Path, string Text)> IListsItsFixture.Project => AffectedProjects.OnDisk(nameof(MochaShards));
 
     private static TestUnit Unit(string title) => new(title, [new ListedTest(title, title)]) { Given = title };
 

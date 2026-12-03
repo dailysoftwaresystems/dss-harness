@@ -1427,10 +1427,17 @@ and waits for no other command. A phase not given its slot in the time its rule 
 A leg's build takes one for each phase (`BuildRequest.ProcessSlot`, made once by `LegWork.BuildRequest` for every command
 that builds a leg) and its tests one where they are not split (`TestService`). A runner's step (`RunnerRunService`) and a
 set-up's line (`LegSetUps`) take one where their program is heavy (`HeavyCommands.SlotOf`), asked as every unit of the
-leg's work is (`LegWork.AdmitUnit`); a set-up's up line given none leaves its leg `not-admitted`. A set-up's line a
-typed `up` or `down` runs (`SetUpService`) takes one the same way where its program is heavy, by `CommandSlots` - the
-rule in force for its tree, charged to its repository - and given none ends the command `not-admitted`, `7`, nothing
-run; one that runs this tool beside a heavy program is refused, `13`. A mutation sweep's
+leg's work is (`LegWork.AdmitUnit`); a set-up's up line given none leaves its leg `not-admitted`. An up line's set-up
+is marked started only as its program is about to start, its slot held (`PhaseRequest.Starting`): one stopped while it
+waits brought nothing up, and nothing is brought down for it. A set-up's down line, which ends what an up line brought
+up, never waits for a slot and is never refused one (`HeavyCommands.FreeSlotOf`, `FreeSlotAsync`): it takes one free at
+once, else runs without one, said on the leg's line, and asks for none once its run is stopping - what it would ask may
+have gone with the run, a WSL leg's dispatcher among them - for nothing a slot holds back is worth what a set-up left up
+leaves running; a WSL leg's down line asks the dispatcher at once (`ShardsNote.AtOnce`), answered by its first look. A
+set-up's up line a typed `up` runs (`SetUpService`) takes one the same way where its program is heavy, by
+`CommandSlots` - the rule in force for its tree, charged to its repository - and given none ends the command
+`not-admitted`, `7`, nothing run; a typed `down`'s line takes one free at once or none, as a leg's down line does;
+one that runs this tool beside a heavy program is refused, `13`. A mutation sweep's
 builds and runs take one each (`MutationLegRunner`), asked as its arms are, so one refused stops the sweep asking: an
 arm's run takes its slot before its bound starts (`ArmRunRequest.ProcessSlot`), so no wait counts against it, and a build
 not let start ends its arm `not-admitted` rather than judged on a build that never ran (`BuildResult.NotLetStart`). A
@@ -1439,15 +1446,27 @@ program, by name, over the note its shards ask by (`ShardsNote.Unit`, sent `Host
 machine holds the slot until that process says the program has ended, or the dispatch ends with it
 (`DispatchedShards.Programs`); its process asks nothing of its own. A command an agent runs takes one where its program
 is heavy (`CommandSlots`), by the rule in force for the run's main checkout and charged to its repository
-(`TreeAdmission`, the one reading `queue` shows the classes by). What is heavy has one owner, `HeavyCommands`, which asks
+(`TreeAdmission`, the one reading `queue` shows the classes by), and hands it to the phase runner as it is taken, nothing
+done between; how long it waited is said in the run's stream as its program is about to start (`PhaseRequest.Starting`),
+so a stream that cannot take it keeps no slot. What is heavy has one owner, `HeavyCommands`, which asks
 the two recognitions there are: each shard strategy's `Matches`, whose runner names the unit, then each build adapter's
 `Builds` - its own program as its phases start it (`cmake` but its `-E`, `-P`, `--install` and `--find-package` modes;
 dotnet's `build`, `clean`, `msbuild`, `pack`, `publish`, `restore`, `test` and `vstest`, and `run` and `watch`, which
 build first, but with `--no-build`, where the program is the project's own and judged as any other is; `dart compile`,
-`dart pub get` and `dart run`) and, for CMake, its generators' tools; one that only asks a version or help is not heavy.
-A command, a step or a line is read as the policy reads it (`CommandAnalysis.Commands`, each program it runs at
-`CommandAnalysis.ProgramsAt`), so `sh -c`, `pwsh -c`, `cmd /c`, `env`, `timeout` and the runners it reads hide no heavy
-program; a runner a strategy cannot read for a file it cannot read is heavy by its own name - a wait, the safe side.
+`dart pub get` and `dart run`) and, for CMake, its generators' tools, each adapter asking a program's name before it
+reads a word of it (`IBuildAdapter.Reads`). A run that only asks a program its version or its help - every option it is
+given such a question, at least one - is not heavy, whichever program it is (`HeavyCommands.OnlyAsks`).
+A command, a step or a line is read as the policy reads it (`CommandAnalysis.Commands`, each program each command runs
+in the end at `CommandAnalysis.ProgramsRun` - every other program of it only runs that one), so `sh -c`, `pwsh -c`,
+`cmd /c`, `env`, `timeout`, cmake's `-E env`, `-E time` and `-E chdir` (`CommandAnalysis.CMakeRuns`, which the policy's
+rules read through too) and the runners it reads hide no heavy program. What the reading cannot tell is heavy by its
+program's name - a wait at most, the safe side: a command it cannot read at all (a script it cannot parse, a program
+named by what the shell fills in), a program the recognitions read the words of (each strategy's and adapter's
+`Reads`) given a word the shell fills in (`sh -c 'dotnet $VERB'`), and a program a strategy cannot read a file it reads
+for (the `global.json` above where dotnet starts); a `package.json` that does not read is no script, as the package
+manager reads none from it either. Each command's words are walked once, through a view of them (`CommandWords`): each
+wrapper's and runner's own words read where it stands, and the program they run in the end asked of the recognitions
+once - linear in the words, however many wrappers stand in it, which the steps it takes pin.
 This tool (`CommandAnalysis.NamesThisTool`: its command or its package's name, in any case, by any path, with a version
 after `@`, run by `dotnet tool run`, `dotnet tool exec` or `dnx`, or as dotnet runs a local tool, `dotnet dssharness`)
 is never held so - it takes its own slots, and under one its legs would be admitted only behind their own command's -
@@ -9161,7 +9180,7 @@ from the report.
 | `inputs-moved` | Files the tests read changed while they ran; or, for a leg on a copy of its tree - a host's, or its own in the tree's `.legs` - a file was written, appeared or went while the tree was read, a file to carry changed after it was read, another command synced the copy between this run's sync and the leg taking it, or under `--use-staged` the copy is part made, absent or not this tool's; and nothing of the leg ran | **yes** |
 | `unmeasured` | Whether those files held still could not be established - where they could not be watched at all, with none of the leg's work run; or what a phase printed could not be read back from its log where a verdict was to be read from it; or ninja's log could not be read around a mutation arm's build, so nothing witnessed what it rebuilt; or the report a mutation arm's run wrote, or its binary's unmutated run, could not be read from its file | **yes** |
 | `contended` | Another process used the leg's build directory while it ran | **yes** |
-| `skipped-not-selected` | Filtered out by `--legs`; or a mutation arm `--arms`, or its S row, leaves out of the leg, or `--pending` leaves out because its `passed` holds, and a leg whose sweep drives no arm | no |
+| `skipped-not-selected` | Filtered out by `--legs`; or a mutation arm `--arms`, or its S row, leaves out of the leg, or `--pending` leaves out because its `passed` holds, and a leg whose sweep drives no arm; or a leg given a work item's ask whose changes chose none of its tests, or none its runner runs | no |
 | `skipped-unavailable` | No host can take the leg; its host or its tree could not be reached; whether a program it starts is there, or whether any copy of a declared tool meets its `minVersion`, could not be established; git could not answer in its tree; or no worker of its sweep fits the room left or the path limit, and every arm of the leg with it | warning |
 | `skipped-tool-missing` | A required tool is not installed, or every copy of it is older than its `minVersion`, or the one that meets it is behind an older one a directory raised for another tool holds | warning |
 | `refused-locked` | Another run holds the lock for this leg, or its host's tree | **yes** |
@@ -11982,9 +12001,11 @@ is declared once under `setUp`, by name, as an `up` and a `down` command line:
 `down <name>` its `down` line; each streams the line's output, exits `0` where the line exits `0`
 and `20` otherwise, and under `--json` answers with the line, the values its inputs were given, its
 exit code and how long it took. The name is matched ignoring case, and one `setUp` does not declare
-is a usage error, `10`. A line whose program builds or runs tests first waits for one of this machine's
+is a usage error, `10`. An up line whose program builds or runs tests first waits for one of this machine's
 process slots and holds it while it runs (*Which processes ask the process class*): given none in
-`maxWaitMinutes`, the command is `not-admitted`, `7`, and nothing ran.
+`maxWaitMinutes`, the command is `not-admitted`, `7`, and nothing ran. A down line's never waits for one, nor
+is refused one - bringing a set-up down lowers the load: it takes one free at once and holds it while it runs,
+or runs without one, saying so.
 
 **A set-up's lines take inputs.** A set-up declares the values its lines name under `inputs`, each
 with an optional `default` and a `description`; a line names one as `{name}` in any argument, and
@@ -12045,7 +12066,9 @@ names it (`RemoteLegRunner`). A run asked to set up passes a point of no return
 (`PointOfNoReturn.Holds`), here and on a host (`HostAgentService`): interrupted - while its work
 runs or while a set-up comes up - its legs bring down what they brought up, each down line run to
 its end however long it takes and the wait told every five minutes as `<leg>'s set-ups to come
-down`, since a set-up left up runs on after every run that used it. Only a second interruption,
+down`, since a set-up left up runs on after every run that used it. A down line waits for no process
+slot, and asks for none once its run is stopping; a set-up whose up line was still waiting for its slot
+brought nothing up, and nothing is brought down for it. Only a second interruption,
 the hard stop, ends that, the process with it; what it left up is then said by nothing, and its
 `down` command brings it down.
 
@@ -12457,7 +12480,7 @@ an earlier one, or for another of its own:
   for a slot alone, and nothing that holds a slot there waits for this run's turns. So what is held is always given back.
 - A heavy program a leg or an agent runs whole holds its process slot for its run alone and asks for nothing while it
   holds it: each phase of a leg's build, its tests where they are not split, a runner's step and a set-up's line ask
-  after the leg's heavy slot, a sweep's builds and runs after the sweep's unit, a WSL leg's programs of this machine as
+  after the leg's heavy slot - a down line without a wait - a sweep's builds and runs after the sweep's unit, a WSL leg's programs of this machine as
   its shards do, after the leg's heavy slot, and never while the leg's shards hold theirs; an agent's command holds no
   slot of the heavy class. So each slot comes free as its program ends.
 - A `dssharness` command that a test starts could wait for a slot, memory or room whose holder waits for the slot its own
@@ -12469,6 +12492,57 @@ an earlier one, or for another of its own:
   other commands' holders leave one free without it, and no other command's leg is served first; asked at each look,
   and no longer so, the leg is `not-admitted` then. The memory and the room are decided as they are first read, after
   room was made where the machine says so - which waits for nobody, another leg making it being an answer too.
+
+## Affected tests
+
+A work item's own changes choose the tests each leg runs (`Testing/Affected`, `AffectedTests`): what the codebase graph
+says they reach, asked once for a test step before any leg runs (`AffectedAsk`, leg by leg the same and kept), and then,
+on each leg once it is built and listed, which units of its own listing hold each test (`AffectedLeg`). No model is asked
+which tests to run: the choice spends no tokens and starts no process.
+
+**The ask.** `AffectedTests.Of` tells the graph's answer (`CodebaseAffected`, above) in the choice's own words: each test a
+change reaches, with the changes that reach it and the best path to it; each test a doubt adds - where what a change
+affects cannot be told, the tests of its projects; each doubt with why, the projects it names and the tests it adds, one
+no project's tests answer said to be so (`AffectedDoubt.Unbounded`); each change read in full that reaches no test, with
+all it did reach (`AffectedUntested`), which the flow's checks judge; and each program the changes reach. A test is
+flattened into a record that travels to a machine with no graph (`AffectedTest`), with the names its runner prints before
+its own: the one list of a record that keeps a null item, where code makes the name (`AffectedNamesConverter`). A run with
+no graph asks with one doubt no project bounds (`AffectedAsk.NoGraph`). The units named for an item - by its plan, its
+builder, a check - never come from the graph (`AffectedNamed`): the leg's runner says which of its units each names (below).
+
+**Which unit holds a test.** Each strategy says which of its listing's units hold a test (`ITestShardStrategy.Holding`), by
+what its runner prints and what the graph says of the test: for the .NET runners the class that runs it, by its namespace
+and its name after the names of the types around it, each after a `+`, and none for a generic type, whose arguments the
+runner prints and the graph does not; for GoogleTest and Catch2 the test, and each case the runner makes of it; for
+PHPUnit the class, by its name and its file where the listing names one; for the others the test's source file, held
+from the folder of the tree the leg's tests start in (`TestListing.StartsIn`, `SourceFiles.Holders`), and, where that is
+not known, every file whose path ends as the unit's does. ctest's entries hold a test where the program each starts is
+one another strategy lists and holds the test by its own rule (`TestListing.Programs`), and a form's units the tests of
+the files its list names; where neither can say, no unit holds it. The interface answers none; a strategy that leaves it so is red in the registry test
+over every strategy's fixture (`fixtures/affected`), which holds each to its runner's real listing and the graph's
+reading of the same project. A strategy also names the frameworks its runner runs (`Frameworks`) and whether its units
+run programs (`RunsPrograms`). A listing's units are found by name, by file and by a strategy's own key through one index
+made once a listing (`ListingIndex`), so the match is linear in the tests and the units.
+
+**More, never fewer.** Each unit a test is held by is chosen once, in the listing's order, with every unit it must run in
+one process with; only a unit of the listing is ever chosen. A test no unit holds is another leg's only where the graph
+names its frameworks and none of them is one the runner runs; otherwise the leg runs whole (`match`). So does a leg under
+a doubt no project bounds, one whose units run programs where the changes reach a program (`program`), one no single
+strategy serves (`runner`), and every leg of a run with no graph (`noGraph`). A whole leg says what made it so and is
+given no choice. Nothing is capped.
+
+**How a leg runs its choice.** A test run given an item's ask (`TestRequest.Affected`; for a leg on a host, the hidden
+`test --affected`, the ask's bytes carried as `check-mutations --held` carries a sweep's record) lists the leg's tests on its
+own build before any runs (`ShardedTests.ListAsync`, which says where in the tree they start): whole, its excludes and
+labels left aside, so a test only they leave out is never taken for one no unit holds; each unit named for the item
+alone, given as the step's filter is, so a name its runner lists nothing for is known (`AffectedLeg.Unlisted`); and, where
+its settings leave anything out, as they give it, so a chosen unit they leave out stays out (`Excluded`). The units chosen
+and those named are dealt as every listed unit is otherwise (`ShardedLeg.Chosen`): to one process, or as many as its runner
+needs, or to the step's shards, whose listing's fingerprint is of every unit listed. A leg its changes leave whole runs
+its command as written; one no single strategy serves, or whose runner cannot be given a choice or could not list its
+tests, runs whole, saying why (`runner`). A leg whose changes choose none of its units, or none its runner runs, runs no
+test and is `skipped-not-selected`, saying so. The choice is on the leg's line, in the ledger and `--json`
+(`LegEntry.Affected`).
 
 ## Mutation testing
 

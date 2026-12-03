@@ -237,6 +237,20 @@ internal static class TestApplications
         return (listed is { } tests ? Classed(tests, named) : null, unread);
     }
 
+    /// <summary>
+    /// The tests <paramref name="json"/> lists as Microsoft.Testing.Platform lists them (<c>--list-tests json</c>), or null
+    /// where it is no such listing, with why (<see cref="Unread"/>); <see langword="null"/> where it lists none.
+    /// </summary>
+    /// <param name="json">What it wrote.</param>
+    /// <param name="named">The application, as a refusal names it.</param>
+    /// <exception cref="HarnessException">A test of it is of no class.</exception>
+    public static (IReadOnlyList<ApplicationTest>? Listed, string? Unread) ReadPlatform(string json, string named)
+    {
+        var (listed, unread) = Read(json, OfPlatform);
+
+        return (listed is { } tests ? Classed(tests, named) : null, unread);
+    }
+
     /// <summary>The units of <paramref name="tests"/>: a class each, over every application it is in.</summary>
     /// <param name="tests">The tests of every application, each of a class.</param>
     /// <param name="given">The option they are given by: their classes, their methods, or any other by their ids.</param>
@@ -364,9 +378,9 @@ internal static class TestApplications
         var json = await AskAsync(tests, application, [.. listing, "--list-tests", "json"], cancellationToken).ConfigureAwait(false);
 
         // None chosen is an answer, which it exits 8 over, and a listing of none.
-        if (json.ExitCode is 0 or NoTests && Read(json.Output, OfPlatform).Listed is { } listed)
+        if (json.ExitCode is 0 or NoTests && ReadPlatform(json.Output, application.Path).Listed is { } listed)
         {
-            return Classed(listed, application.Path);
+            return listed;
         }
 
         // An older platform: xUnit's own runner lists every test of the application, and the platform's plain listing
