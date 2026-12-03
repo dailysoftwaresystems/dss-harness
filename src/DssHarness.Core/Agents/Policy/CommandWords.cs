@@ -51,16 +51,16 @@ internal sealed class CommandWords : IReadOnlyList<string>
     /// environment before the words of a program further on in it, as one list.
     /// </summary>
     /// <param name="words">The words.</param>
-    /// <param name="kept">How many of the first are kept: at most <paramref name="start"/>.</param>
-    /// <param name="start">The first of the rest the view holds: at most their count.</param>
+    /// <param name="kept">How many of the first are kept: at most their count.</param>
+    /// <param name="start">The first of the rest the view holds; none of them where it is past them.</param>
     public static CommandWords Joined(IReadOnlyList<string> words, int kept, int start)
     {
         ArgumentNullException.ThrowIfNull(words);
         ArgumentOutOfRangeException.ThrowIfNegative(kept);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(kept, start);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(start, words.Count);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(kept, words.Count);
+        ArgumentOutOfRangeException.ThrowIfNegative(start);
 
-        return kept == 0 ? From(words, start) : new(words, kept, start, null, 0);
+        return kept == 0 ? From(words, start) : new(words, kept, Math.Min(start, words.Count), null, 0);
     }
 
     /// <summary>
