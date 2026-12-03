@@ -570,7 +570,7 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
         // And its record of affected tests: a resume reads it back whole, and never takes an empty one in its place.
         if (_store.ReadAffectedTests(_layout) is null)
         {
-            _store.WriteAffectedTests(_layout, new FlowAffectedTestsFile(1, _context.Run, _clock.GetUtcNow(), []));
+            _store.WriteAffectedTests(_layout, new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, _context.Run, _clock.GetUtcNow(), []));
         }
     }
 
@@ -659,7 +659,7 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
     void IFlowRecords.AffectedTests(IReadOnlyList<FlowAffectedTests> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
-        _store.WriteAffectedTests(_layout, new FlowAffectedTestsFile(1, _context.Run, _clock.GetUtcNow(), entries));
+        _store.WriteAffectedTests(_layout, new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, _context.Run, _clock.GetUtcNow(), entries));
     }
 
     /// <inheritdoc/>

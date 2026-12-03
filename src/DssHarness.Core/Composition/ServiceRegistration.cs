@@ -244,6 +244,7 @@ public static class ServiceRegistration
         services.AddSingleton<IFlowStepTypeRunner, CiWaitStepRunner>();
         services.AddSingleton<FoldLedger>();
         services.AddSingleton<ItemChanges>();
+        services.AddSingleton<IItemAffected, ItemAffected>();
         services.AddSingleton<OwnTakeOut>();
         services.AddSingleton<RerunTree>();
         services.AddSingleton<FlowGraphSyncs>();

@@ -1381,6 +1381,7 @@ public static class WorkflowFileParser
                 {
                     Filter = FlowListIn(keys, $"{where}.filter", problems),
                     FilterWhen = ScalarIn(keys, $"{where}.filterWhen", problems),
+                    FilterFrom = ScalarIn(keys, $"{where}.filterFrom", problems),
                     Affected = ScalarIn(keys, $"{where}.affected", problems),
                     NoTests = ScalarIn(keys, $"{where}.noTests", problems),
                     Exclude = StringListIn(keys, $"{where}.exclude", problems) ?? [],

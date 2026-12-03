@@ -44,6 +44,53 @@ public sealed class DispatchedShardsTests
     }
 
     /// <summary>
+    /// A wait for a turn that still waits as an ask's shards end is handed one of the turns they give back, and holds it
+    /// until it is disposed, though it is stopped at once: a stop heard too late gives nothing back. So the next to ask finds
+    /// one fewer - which is why a look for a free turn never waits: one that waited where none was free, and was stopped as
+    /// it said so, left such a wait behind.
+    /// </summary>
+    [Fact]
+    public async Task AWaitLeftWaiting_TakesATurnAnAskGivesBack_UntilItIsDisposed()
+    {
+        var kit = new Kit();
+        var others = await kit.Turns.TakeAsync(3, null, Token);
+
+        kit.Ask(2);
+        Assert.Equal(2, await kit.HoldsAsync());
+
+        others.KeepOnly(1);
+        Assert.Equal(("ask", new ShardsLet(2)), await kit.AnswerAsync());
+
+        // None is free, so it waits; and it is stopped only once a turn the ask gives back has reached it. A look that waited
+        // met this now and then - its wait still there as the turns came back, its stop not yet heard - and here every time.
+        using var stopping = new CancellationTokenSource();
+        var left = kit.Turns.TakeAsync(1, null, stopping.Token);
+
+        Assert.False(left.IsCompleted);
+
+        kit.Ended();
+
+        var lost = await left.WaitAsync(Kit.Within, Token);
+
+        await stopping.CancelAsync();
+
+        using (var back = await kit.Turns.TakeAsync(2, null, Token).WaitAsync(Kit.Within, Token))
+        {
+            Assert.Equal((1, 1), (lost.Count, back.Count));
+        }
+
+        lost.Dispose();
+
+        using (var back = kit.Turns.TryTake(2))
+        {
+            Assert.Equal(2, back?.Count);
+        }
+
+        await kit.Shards.EndedAsync();
+        kit.Shards.ThrowIfFailed();
+    }
+
+    /// <summary>
     /// An ask told again is the same one: it is held for once, and it is answered again as it was where it has been, its
     /// first answer having been lost. One that still waits is answered once.
     /// </summary>

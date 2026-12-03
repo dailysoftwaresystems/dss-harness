@@ -311,6 +311,26 @@ public sealed record FlowStepRun(
     /// the step (<see cref="Agents.AgentOutput.Corrections"/>). Null where no check judges the answer.
     /// </summary>
     public Func<JsonNode, Task<IReadOnlyList<string>>>? AnswerCorrections { get; init; }
+
+    /// <summary>
+    /// A test step's that runs the run's work items together (<c>filterFrom: items</c>): what they kept, read together leg by
+    /// leg where the step started (<see cref="FlowAffectedTestsFile.Together"/>), each leg asked of as it runs. Null for
+    /// every other step.
+    /// </summary>
+    public FlowAffectedTogether? Together { get; init; }
+
+    /// <summary>
+    /// A test step's whose units are its work item's changes' (<c>filterFrom: changes</c> or <c>both</c>): the units named for
+    /// the item, each once - its filter's under both, then those a check named - which run beside what its changes affect,
+    /// each leg's runner listing them. Empty for every other step.
+    /// </summary>
+    public IReadOnlyList<Testing.Affected.AffectedNamed> Named { get; init; } = [];
+
+    /// <summary>
+    /// A test step's whose units are its work item's changes': what the item's changes affect, asked by the step's own runner
+    /// before any of its legs runs and handed on to them. Null for every other step, and before the ask.
+    /// </summary>
+    public Testing.Affected.AffectedAsk? Asked { get; init; }
 }
 
 /// <summary>
@@ -684,6 +704,29 @@ public sealed record FlowStepResult
     public OutcomeCause Cause { get; init; }
 
     /// <summary>
+    /// The step found it had nothing to run and ended skipped, saying why - a work item's test step whose changes reach no
+    /// test and leave nothing in doubt, and whose item is named no unit - as a filter that reads no unit ends one. Never set
+    /// together with an ending; <see langword="null"/> for every other result.
+    /// </summary>
+    public string? Skipped { get; init; }
+
+    /// <summary>
+    /// What a work item's test step chose of its tests, leg by leg, for the run's record of affected tests: kept under the
+    /// item whatever the step then ends with, merged into what the item kept before and never smaller
+    /// (<see cref="FlowAffectedTests.With"/>). Its keeper and time are the engine's to say. <see langword="null"/> for every
+    /// other result.
+    /// </summary>
+    public FlowAffectedTests? Affected { get; init; }
+
+    /// <summary>
+    /// The units a check named for the work item the step is of - each test a review's finding names - kept in the run's
+    /// record of affected tests under the item, whatever the step then ends with: each runs in the item's next test step
+    /// that chooses by its changes, and at the run's gate, every leg given it (<see cref="FlowAffectedTests.Naming"/>). A
+    /// step of no work item keeps them under itself, given every leg at the gate. Empty for every other result.
+    /// </summary>
+    public IReadOnlyList<Testing.Affected.AffectedNamed> Named { get; init; } = [];
+
+    /// <summary>
     /// The step's dry run stood short of applying: it lacks a consent, or it stands refused for conflicting merges
     /// alone, and the coordinator raises the question for it. Never set together with an ending.
     /// </summary>
@@ -787,6 +830,28 @@ public sealed record FlowStepResult
         ArgumentNullException.ThrowIfNull(outcome);
         return Ended(passed: false, outcome.ExitCode, error ?? outcome.Message) with { Cause = outcome.Cause };
     }
+
+    /// <summary>
+    /// A result for a step that found it had nothing to run (<see cref="Skipped"/>): it ends skipped, saying
+    /// <paramref name="why"/>, with what a work item's test step chose for the run's record.
+    /// </summary>
+    /// <param name="why">Why it ran nothing, whole.</param>
+    /// <param name="affected">What a work item's test step chose; <see langword="null"/> for every other step.</param>
+    public static FlowStepResult SkippedFor(string why, FlowAffectedTests? affected = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(why);
+        return new() { Asked = null, Passed = true, Exit = HarnessExit.Success, Skipped = why, Affected = affected };
+    }
+
+    /// <summary>
+    /// Why a test step that runs no test ends skipped: what it read none of, <paramref name="none"/>, and its <c>noTests</c>
+    /// where it fills to something, else that none of its legs' tests ran - the one wording of every such skip, the
+    /// engine's where a filter reads no unit and its runner's where an ask selects nothing.
+    /// </summary>
+    /// <param name="none">What it read none of, as a clause.</param>
+    /// <param name="noTests">Its <c>noTests</c>, filled; <see langword="null"/> where it gives none.</param>
+    public static string NoTestsReason(string none, string? noTests)
+        => noTests is { Length: > 0 } ? $"{none}: {noTests}" : $"{none}, so none of its legs' tests ran";
 
     /// <summary>A result for a step that asks: no ending, the question open.</summary>
     public static FlowStepResult Asking(FlowQuestion question)

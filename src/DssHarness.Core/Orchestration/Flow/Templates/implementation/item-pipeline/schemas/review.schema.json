@@ -23,7 +23,8 @@
           "text",
           "severity",
           "production",
-          "class"
+          "class",
+          "tests"
         ],
         "properties": {
           "aspect": {
@@ -73,6 +74,13 @@
           "reopens": {
             "type": "string",
             "description": "For reopened, the class id, exactly as the item's classes or its record name it; empty otherwise."
+          },
+          "tests": {
+            "type": "array",
+            "description": "The tests the item should run that this finding is about - a test that reaches the change and was not chosen, or one a change should have - each a unit as every leg's runner takes it after its filter option. The engine runs each for the item and at the gate. Empty for a finding that names none.",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }

@@ -160,6 +160,12 @@ public static class WorkflowValidator
     /// files of the repository, which leaves every <c>{skill.&lt;name&gt;}</c> unlooked-for - a check that reads no file
     /// cannot say one is missing.
     /// </param>
+    /// <param name="runners">
+    /// What the configuration says of the runners the definition's <c>run</c> steps name - whether each writes the tree -
+    /// the one fact the engine gives a step write on a tree by (<see cref="FlowClaims.Of"/>); or <see langword="null"/>
+    /// where the configuration cannot be given, and every such step is taken to write, so no definition is refused for a
+    /// writer it may have.
+    /// </param>
     public static IReadOnlyList<string> Validate(
         WorkflowDefinition definition,
         bool hasCommitTemplate,
@@ -167,11 +173,12 @@ public static class WorkflowValidator
         DssHarness.Core.Agents.AgentProviders? providers = null,
         IReadOnlyList<string>? languages = null,
         Web.Search.WebSearchSources? search = null,
-        AgentSkills? skills = null)
+        AgentSkills? skills = null,
+        IFlowRunnerFacts? runners = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
 
-        var check = new Check(definition, hasCommitTemplate, files, providers, languages, search, skills);
+        var check = new Check(definition, hasCommitTemplate, files, providers, languages, search, skills, runners);
         return check.Problems;
     }
 
@@ -311,10 +318,12 @@ public static class WorkflowValidator
             DssHarness.Core.Agents.AgentProviders? providers = null,
             IReadOnlyList<string>? languages = null,
             Web.Search.WebSearchSources? search = null,
-            AgentSkills? skills = null)
+            AgentSkills? skills = null,
+            IFlowRunnerFacts? runners = null)
         {
             _definition = definition;
             _hasCommitTemplate = hasCommitTemplate;
+            _runners = runners ?? EveryRunnerWrites.Facts;
             _files = files;
             _providers = providers;
             _languages = languages;
@@ -1878,12 +1887,68 @@ public static class WorkflowValidator
         /// <summary>
         /// What a test step's keys say of its filter: given as an expression, it is read as when is, with the same reads
         /// and refusals, and yields a list (V16-V19); its filterWhen is an expression that yields a boolean; and
-        /// filterWhen, affected and noTests each say what becomes of the filter, so a step that gives none takes none of
-        /// them - a key that loads is a key that is read.
+        /// filterWhen, affected and noTests each say what becomes of the units the step is given, so a step that gives no
+        /// filter and says no filterFrom other than named takes none of them - a key that loads is a key that is read. A
+        /// filterFrom written as a word is one of its words (<see cref="WorkflowStep.FilterFromWords"/>): changes and both
+        /// work in the tree of an agent a step of the flow writes (<see cref="WritesTheTreeOf"/>), in a flow that graphs a
+        /// codebase; items keeps nothing and gives no filter, for it runs what the run's work items kept. A filter that
+        /// reads <c>run.affectedTests</c>, which names units alone, is refused where a step may choose by its item's
+        /// changes, whose legs may run whole: such a leg would run fewer at that filter, and filterFrom items runs it whole.
         /// </summary>
         private void TestRules(Entry entry, string where)
         {
             var step = entry.Step;
+            var from = step.FilterFrom is { } written && WorkflowExpressions.TemplateReads(written).Count == 0 ? written : null;
+
+            if (from is not null && !WorkflowStep.FilterFromWords.Contains(from, StringComparer.Ordinal))
+            {
+                _problems.Add($"{where}: filterFrom must be {string.Join(", ", WorkflowStep.FilterFromWords.Take(WorkflowStep.FilterFromWords.Count - 1))} or {WorkflowStep.FilterFromWords[^1]}, found '{from}'");
+            }
+
+            if (from is WorkflowStep.FilterFromChanges or WorkflowStep.FilterFromBoth)
+            {
+                if (step.In is not { } named || Scope(entry, named) is not { Step.Type: "create-agent" } create)
+                {
+                    // A step that names no agent, or one that is no create-agent, is refused for that by its own rule.
+                    if (step.In is null)
+                    {
+                        _problems.Add($"{where} says filterFrom: {from} and gives no in: a step's own changes are a work item's, made in an agent's worktree");
+                    }
+                }
+                else if (!WritesTheTreeOf(create))
+                {
+                    _problems.Add($"{where} says filterFrom: {from} and its in names '{named}', whose agent no step of the flow writes: a step's own changes are a work item's, made in an agent's worktree");
+                }
+
+                if (!_entries.Any(other => other.Step.Type == "graphify-codebase"))
+                {
+                    _problems.Add($"{where} says filterFrom: {from} and the workflow graphs no codebase: what a work item's changes affect is found from the run's codebase graph; add a graphify-codebase step, as the shipped workflow has it");
+                }
+
+                if (from == WorkflowStep.FilterFromChanges && step.Filter is not null)
+                {
+                    _problems.Add($"{where} says filterFrom: changes and gives a filter: changes runs what the item's changes affect and never its filter; say filterFrom: both to run the two together");
+                }
+            }
+
+            if (from == WorkflowStep.FilterFromItems)
+            {
+                foreach (var (key, given) in new[] { ("filter", step.Filter is not null), ("affected", step.Affected is not null) })
+                {
+                    if (given)
+                    {
+                        _problems.Add($"{where} says filterFrom: items and gives {key}: items runs what the run's work items kept in its record of affected tests, leg by leg, and keeps nothing of its own");
+                    }
+                }
+            }
+
+            if (step.Filter?.Expression is { } reads
+                && FlowExpression.GrammarProblem(reads) is null
+                && FlowExpression.Parse(reads).Reads().Any(read => read.Names is ["run", WorkflowExpressions.AffectedTests, ..])
+                && _entries.FirstOrDefault(other => other.Step.Type == "test" && MayChooseByChanges(other.Step)) is { } choosing)
+            {
+                _problems.Add($"{where} reads run.{WorkflowExpressions.AffectedTests} in its filter, which names units alone, and step '{choosing.Path}' may choose by its work item's changes, whose legs may run whole: such a leg would run fewer here; say filterFrom: items, which runs it whole");
+            }
 
             if (step.Filter?.Expression is { } filter)
             {
@@ -1908,7 +1973,7 @@ public static class WorkflowValidator
                     : $"{where}: {ShardSplit.IsolatedKey} {ShardSplit.IsolatedUnsupported}");
             }
 
-            if (step.Filter is null)
+            if (step.Filter is null && (step.FilterFrom is null || from == WorkflowStep.FilterFromNamed))
             {
                 foreach (var (key, given) in new[] { ("filterWhen", step.FilterWhen), ("affected", step.Affected), ("noTests", step.NoTests) })
                 {
@@ -1919,6 +1984,21 @@ public static class WorkflowValidator
                 }
             }
         }
+
+        /// <summary>
+        /// Whether a step of the flow writes the tree of the agent <paramref name="create"/> makes: one that works in it or
+        /// acts on it (<c>in</c>, <c>of</c>) and holds write on its tree, by the one rule the engine gives a step write on a
+        /// tree by (<see cref="FlowClaims.Of"/>) - a reason step whatever its access, a fold, a run whose runner writes.
+        /// </summary>
+        /// <param name="create">A create-agent step.</param>
+        private bool WritesTheTreeOf(Entry create)
+            => _entries.Any(other => other.Step.AgentStep is { } named
+                && ReferenceEquals(Scope(other, named), create)
+                && FlowClaims.Of(other.Step, _runners).Any(claim => claim.Kind == FlowClaimKind.Write && string.Equals(claim.Tree, named, StringComparison.Ordinal)));
+
+        /// <summary>Whether <paramref name="step"/>, a test step, may choose its units by its work item's changes: it says changes or both, or a template that may fill to either.</summary>
+        private static bool MayChooseByChanges(WorkflowStep step)
+            => step.FiltersByChanges || (step.FilterFrom is { } written && WorkflowExpressions.TemplateReads(written).Count > 0);
 
         private void FoldRules(Entry entry)
         {
@@ -4309,6 +4389,25 @@ public static class WorkflowValidator
 
         /// <summary>The text of a file the definition names, by the path it names it with; <see langword="null"/> where no files are given.</summary>
         private readonly Func<string, string?, string?>? _files;
+
+        /// <summary>
+        /// What the configuration says of the runners the definition's <c>run</c> steps name, where the caller gave it; else
+        /// that every one writes the tree (<see cref="EveryRunnerWrites"/>).
+        /// </summary>
+        private readonly IFlowRunnerFacts _runners;
+
+        /// <summary>
+        /// The runner facts of a check that was given no configuration: every runner writes the tree, so the check never
+        /// refuses a step for a writer the configuration may give it.
+        /// </summary>
+        private sealed class EveryRunnerWrites : IFlowRunnerFacts
+        {
+            /// <summary>The one instance.</summary>
+            public static readonly EveryRunnerWrites Facts = new();
+
+            /// <inheritdoc/>
+            public bool WritesTree(string runner) => true;
+        }
 
         /// <summary>The configuration's providers and tiers, where the caller gave them: V38's config half is checked only under a configuration the caller chose.</summary>
         private readonly DssHarness.Core.Agents.AgentProviders? _providers;

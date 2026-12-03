@@ -115,6 +115,15 @@ public sealed record LegRunRequest(
     public Func<PlacedLeg, IReadOnlyList<HostArgument>>? RemoteArgumentsOf { get; init; }
 
     /// <summary>
+    /// What each leg runs where the command runs a run's work items together (<see cref="Testing.Affected.AffectedTogether"/>),
+    /// asked once of a leg before anything of it starts, here or on its host: a leg it gives nothing to run ends there,
+    /// <see cref="LegVerdict.SkippedNotSelected"/>, nothing of it started; one it leaves whole has that, and why, on its line
+    /// however its work then ends. Its units the command gives it as it gives every leg its filter. <see langword="null"/>
+    /// where the command runs no work items together.
+    /// </summary>
+    public Func<PlacedLeg, Testing.Affected.AffectedTogether>? Together { get; init; }
+
+    /// <summary>
     /// What reads the notes one dispatched leg's host writes while it runs - each whole note, its kind and its text - or
     /// <see langword="null"/> where the command reads none. Asked once for a leg it dispatches, and only where the
     /// command's own run keeps what the notes carry: a sweep's notes feed its record of verdicts.
@@ -1815,6 +1824,21 @@ public sealed class LegRunService(
         long started,
         CancellationToken cancellationToken)
     {
+        // Where the command runs a run's work items together: a leg they kept nothing on and left whole nowhere runs no test,
+        // nothing of it asked, here or of its host; one they left whole says so, and why, whatever then ends it.
+        if (request.Together?.Invoke(leg) is { } together)
+        {
+            if (together.RunsNothing)
+            {
+                return new LegStart(leg) { Ended = Ended(leg, LegVerdict.SkippedNotSelected, Testing.Affected.AffectedTogether.Nothing, started) };
+            }
+
+            if (together.Line(leg.Name) is { } whole)
+            {
+                ledger.Chose(leg.Name, whole);
+            }
+        }
+
         if (leg.Dispatched && request.Here is null)
         {
             // A WSL distribution runs on this machine outside its isolation, and reaches its drives - the slots and every

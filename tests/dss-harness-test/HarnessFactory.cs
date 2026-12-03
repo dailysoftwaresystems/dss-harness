@@ -299,6 +299,9 @@ public sealed class HarnessFactory
     public DssHarness.Core.Orchestration.Flow.ItemChanges ItemChanges
         => new(OrchestrationStore, AgentService, CodebaseGraph, GitClient, FileSystem, FilePermissions, Output);
 
+    /// <summary>What a work item's own changes affect, asked as a test step asks it, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.ItemAffected ItemAffected => new(ItemChanges, CodebaseGraph, FileSystem);
+
     /// <summary>What takes a work item's change of one file out of a tree, as the tool registers it.</summary>
     public DssHarness.Core.Orchestration.Flow.OwnTakeOut OwnTakeOut => new(GitClient, FileSystem, FilePermissions);
 

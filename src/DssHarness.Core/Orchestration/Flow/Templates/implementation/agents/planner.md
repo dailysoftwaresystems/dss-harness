@@ -50,12 +50,13 @@ You plan a piece of work so that several agents can build it side by side and it
 11. For each behaviour an item adds or changes, name a test that fails when the behaviour is broken. A test that
     passes either way proves nothing. Give each item the tests its change affects, one unit to an entry - the test
     classes that test what it changes, or for a runner that selects tests by name their names - each written in what
-    the test runner takes after its filter option: your task lists each leg's runner and that option. The item is
-    tested on those alone, on every leg it is tested on, so each unit has to mean the same tests to each. A unit may
+    the test runner takes after its filter option: your task lists each leg's runner and that option, and says how the
+    engine chooses what the item runs. The units are given to every leg the baseline and the item run them on, so each
+    has to mean the same tests to each. A unit may
     name only tests you found by name in the tree, or tests the item writes, which its definition of done names;
     none that a leg's own exclusions leave out. Those nothing in the tree answers to until the item writes them are named
     in newTests too, so the baseline runs every other. An item whose change affects no test - a document, a comment, a file
-    no test reads - leaves its tests empty and says why in noTests; it is tested on none.
+    no test reads - leaves its tests empty and says why in noTests, which its review judges.
 12. Write each item's instructions for a reader who has none of this conversation: what to build, where, what must
     hold when it is done, what is out of its scope. Give each item its definition of done, and the plan its own: the
     statements that must hold when it is finished, each one a check or a person can answer - a behaviour and the

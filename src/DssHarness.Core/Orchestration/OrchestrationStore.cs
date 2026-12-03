@@ -452,6 +452,20 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         return Read<FlowAffectedTestsFile>(orchestrator.AffectedTestsFile, AffectedTestsKind, affected => affected.Problem());
     }
 
+    /// <summary>
+    /// The run's record of affected tests, or why it cannot be read: the record null and the why set where the file is there
+    /// and does not read, both null where it is not there - for a reader that answers anyway and says so in its own words,
+    /// where <see cref="ReadAffectedTests"/> refuses the whole read. Read as that one reads it.
+    /// </summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    public (FlowAffectedTestsFile? Affected, string? Why) ReadAffectedTestsOrWhy(OrchestratorLayout orchestrator)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+
+        var (affected, why, _) = ReadOrWhy<FlowAffectedTestsFile>(orchestrator.AffectedTestsFile, AffectedTestsKind, affected => affected.Problem(), () => JsonStateFile.Read<FlowAffectedTestsFile>(_fileSystem, orchestrator.AffectedTestsFile));
+        return (affected, why);
+    }
+
     /// <summary>Writes the run's record of affected tests.</summary>
     /// <param name="orchestrator">The run's orchestrator.</param>
     /// <param name="affected">The record, which must be one.</param>

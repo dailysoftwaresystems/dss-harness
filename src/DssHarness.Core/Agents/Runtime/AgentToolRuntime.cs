@@ -197,43 +197,10 @@ public sealed partial class AgentToolRuntime : IDisposable
         _records = records ?? new AgentCallRecords(host.FileSystem, run, host.Clock, events);
         _ownsRecords = records is null;
         _results = KeptResults.Of(host.FileSystem, run.StepDirectory);
-        var tools = AgentTools.Offered(ground, run.Commands, run.WebSearch).Where(tool => only?.Contains(tool.Name) != false).ToList();
-
-        // The run's graph tool, where it is given one: offered among the harness's own, with the operations the run's
-        // step is given - a side-task's every one its client serves (Claude Code's none but the reads), with no narrowing
-        // of its reads. It is no barrier by its name: of its operations an edit, which writes, stands alone and holds a
-        // side-task's lock (Locks), and a wholeFile, which changes what the reads beside it are answered, stands alone (Alone).
-        if (run.Graph is { } graph)
-        {
-            // Where the graph was built, the reads that answer from it say how: a range headed by its declarations, a
-            // search's hits under theirs, a narrowed whole read answered with the file's outline.
-            if (graph.Tool is not null)
-            {
-                tools = [.. AgentTools.InAGraphStep(tools, graph.Narrow)];
-            }
-
-            var operations = graph.Operations ?? CodebaseGraphTool.Operations(write: true, narrow: false);
-            tools.Add(new AgentToolDefinition(
-                AgentGraphSupport.ToolName,
-                AgentCapability.Read,
-                Barrier: false,
-                CodebaseGraphTool.Description(operations),
-                CodebaseGraphTool.Schema(operations)));
-        }
-
-        // The run's measure tool, where it is given one: offered among the harness's own to a ground that runs commands,
-        // for what it measures it builds and tests - by the one rule the Claude Code client serves it by too, so the two
-        // never disagree. It stands alone in its turn and holds a side-task's lock (Barrier): a measurement is a build and
-        // a test run, never a read beside others.
-        if (run.Measure is not null && AgentMeasureSupport.OfferedOn(ground))
-        {
-            tools.Add(new AgentToolDefinition(
-                AgentMeasureSupport.ToolName,
-                AgentCapability.Run,
-                Barrier: true,
-                AgentMeasureSupport.Told,
-                AgentMeasureSupport.Asked));
-        }
+        // The step's tools, chosen by the one owner every client's are (AgentTools.Offered): the runtime's own by the
+        // step's capabilities, and the run's graph and measure tools where the run gives them - a graph's edit and
+        // wholeFile stand alone in their turn by their operation (Locks, Alone), the measure tool by its row (Barrier).
+        var tools = AgentTools.Offered(ground, AgentToolOffer.Of(run)).Where(tool => only?.Contains(tool.Name) != false).ToList();
 
         Tools = tools;
         _tools = tools.ToDictionary(tool => tool.Name, StringComparer.Ordinal);
@@ -561,6 +528,7 @@ public sealed partial class AgentToolRuntime : IDisposable
             AgentTools.FindFiles => await FindAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.SearchFiles => await SearchAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.ReadResult => await ReadResultAsync(input, cancellationToken).ConfigureAwait(false),
+            AgentTools.GitHistory => await GitHistoryAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.CreateFile => await Create(input).ConfigureAwait(false),
             AgentTools.ReplaceInFile => await ReplaceAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.InsertInFile => await InsertAsync(input, cancellationToken).ConfigureAwait(false),

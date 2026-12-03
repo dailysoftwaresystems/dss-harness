@@ -221,6 +221,12 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     public const string StepLedgerFileName = "ledger.json";
 
     /// <summary>
+    /// The name of the file a work item's test step keeps, in its directory, what it asked of its item's changes before any
+    /// of its legs ran (<see cref="Testing.Affected.AffectedAsk"/>), whole - even where the step was then skipped.
+    /// </summary>
+    public const string AffectedAskFileName = "affected-ask.json";
+
+    /// <summary>
     /// The name of the directory a leg step in an agent's worktree keeps, whole, the log of each red leg's phase that did
     /// not pass, as <c>&lt;leg&gt;.&lt;phase&gt;.log</c>, in its directory.
     /// </summary>

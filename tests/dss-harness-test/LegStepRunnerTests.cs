@@ -18,6 +18,7 @@ using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Schemas;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
@@ -1004,7 +1005,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         IFlowStepTypeRunner[] runners =
         [
             new BuildStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs),
-            new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs),
+            new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, harness.ItemAffected),
             new RunStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs),
             new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.WorktreeService, harness.GraphSyncs),
         ];
@@ -1065,7 +1066,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         IFlowStepTypeRunner[] runners =
         [
             new BuildStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs),
-            new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs),
+            new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, harness.ItemAffected),
             new RunStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs),
             new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.WorktreeService, harness.GraphSyncs),
         ];
@@ -1598,6 +1599,133 @@ public sealed partial class LegStepRunnerTests : IDisposable
 
     private static LegRunResult Result(IReadOnlyList<LegEntry> entries, int exit, string message)
         => new("build", RunId.New(), "/runs/r", LedgerReport.From(entries, 0), exit, message, Cancelled: false, Unfinished: [], Details: []);
+
+    /// <summary>
+    /// A work item's test step whose units are its item's changes' asks, before any of its legs runs, with the units named
+    /// for the item and its name as its affected fills it; keeps the ask whole in its directory; gives its legs the ask and
+    /// no filter; and answers what each leg chose as its line kept it, under the item - a leg that kept no choice owes one
+    /// - with each named unit every leg's runner lists nothing for, where every leg chose.
+    /// </summary>
+    [Fact]
+    public async Task AWorkItemsTestStep_AsksBeforeItsLegsRun_KeepsTheAsk_AndAnswersWhatEachLegChose()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        AffectedNamed[] named = [new("Plan.1", AffectedNamers.Plan), new("Gone.1", AffectedNamers.Plan)];
+        var ask = AffectedAsk.NoGraph("items[0]", "a", named, "the run graphs no codebase");
+        var native = new AffectedLeg("native", 2, [], [], Whole: true, []) { WholeBecause = "the run graphs no codebase", Unlisted = ["Gone.1"] };
+        var wsl = new AffectedLeg("wsl", 2, [], [], Whole: true, []) { WholeBecause = "the run graphs no codebase", Unlisted = ["Gone.1"] };
+        var oneChose = new FakeLegs { Answer = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Passed, Affected = native }, new LegEntry { Leg = "wsl", Verdict = LegVerdict.Passed }], HarnessExit.Success, "passed") };
+        var bothChose = new FakeLegs { Answer = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Passed, Affected = native }, new LegEntry { Leg = "wsl", Verdict = LegVerdict.Passed, Affected = wsl }], HarnessExit.Success, "passed") };
+        var given = new GivenAsk(ask);
+        var step = new WorkflowStep { Name = "verify", Type = "test", FilterFrom = WorkflowStep.FilterFromBoth, Affected = "a" };
+
+        var result = await TestRunner(harness, oneChose, given).RunAsync(Run(step, repository.Path, instance: "items[0].verify") with { Named = named }, Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.Equal([("items[0].verify", (string?)null, "a")], given.Asked.Select(asked => (asked.Instance, asked.WorksIn, asked.Name)));
+        Assert.Equal(named, given.Asked.Single().Named);
+
+        var request = Assert.IsType<TestLegsRequest>(Assert.Single(oneChose.Asked));
+
+        Assert.Empty(request.Filters);
+        Assert.Same(ask, request.Affected);
+        Assert.Null(request.Together);
+
+        var kept = File.ReadAllText(Path.Combine((await LayoutAsync(harness, repository)).InstanceDirectory("items[0].verify", agent: null), OrchestratorLayout.AffectedAskFileName));
+
+        Assert.Equal(ask.Carried(), JsonSerializer.Deserialize<AffectedAsk>(kept, JsonStateFile.Options)!.Carried());
+
+        var affected = result.Affected!;
+
+        Assert.Equal(("items[0]", "items[0]", "a"), (affected.Key, affected.Item, affected.Name));
+        Assert.Empty(affected.Units);
+        Assert.Equal(named, affected.Named);
+        Assert.Equal([("native", true, "the run graphs no codebase")], affected.Legs!.Select(leg => (leg.Leg, leg.Whole, leg.WholeBecause)));
+        Assert.Empty(affected.Nowhere);
+
+        var every = await TestRunner(harness, bothChose, new GivenAsk(ask)).RunAsync(Run(step, repository.Path, instance: "items[0].verify") with { Named = named }, Token);
+
+        Assert.Equal(["native", "wsl"], every.Affected!.Legs!.Select(leg => leg.Leg));
+        Assert.Equal(["Gone.1"], every.Affected.Nowhere);
+    }
+
+    /// <summary>
+    /// A work item's test step whose ask selects nothing - its changes reach no test, leave none in doubt, and no unit is
+    /// named for it - ends skipped before any leg is asked, saying why with its noTests, keeps the ask, and answers its
+    /// item's choice with no leg owing one; a step of no work item has nothing to ask of, runs every test of its legs, and
+    /// its output says why.
+    /// </summary>
+    [Fact]
+    public async Task AWorkItemsTestStepWhoseAskSelectsNothing_EndsSkipped_AndOneOfNoItemRunsEveryTest()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var legs = new FakeLegs();
+        var step = new WorkflowStep { Name = "verify", Type = "test", FilterFrom = WorkflowStep.FilterFromChanges, NoTests = "its change is to the docs alone" };
+
+        var skipped = await TestRunner(harness, legs, new GivenAsk(new AffectedAsk("items[0]", "a", [], AffectedAnswer.None))).RunAsync(Run(step, repository.Path, instance: "items[0].verify"), Token);
+
+        Assert.Equal(
+            ("its work item's changes reach no test and leave none in doubt, and no unit is named for it: its change is to the docs alone", true, HarnessExit.Success),
+            (skipped.Skipped, skipped.Passed, skipped.Exit));
+        Assert.Empty(legs.Asked);
+        Assert.Equal("items[0]", skipped.Affected!.Item);
+        Assert.Null(skipped.Affected.Legs);
+        Assert.True(File.Exists(Path.Combine((await LayoutAsync(harness, repository)).InstanceDirectory("items[0].verify", agent: null), OrchestratorLayout.AffectedAskFileName)));
+
+        var unasked = await TestRunner(harness, legs, new GivenAsk(null)).RunAsync(Run(step, repository.Path), Token);
+
+        Assert.True(unasked.Passed, unasked.Error);
+        Assert.Null(unasked.Affected);
+        Assert.Null(unasked.Skipped);
+        Assert.Equal(TestStepRunner.NotAsked, unasked.Output![TestStepRunner.NotAskedKey]!.GetValue<string>());
+
+        var request = Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked));
+
+        Assert.Empty(request.Filters);
+        Assert.Null(request.Affected);
+    }
+
+    /// <summary>
+    /// A step that runs the run's work items together asks nothing of any item: it gives its legs what the record kept,
+    /// leg by leg, and no filter.
+    /// </summary>
+    [Fact]
+    public async Task ATestStepOfTheRunsWorkItemsTogether_GivesEachLegWhatTheRecordKeptOnIt()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var legs = new FakeLegs();
+        var given = new GivenAsk(null);
+        var step = new WorkflowStep { Name = "gate", Type = "test", FilterFrom = WorkflowStep.FilterFromItems };
+        var together = FlowAffectedTestsFile.Together([new FlowAffectedTests("kept", ["Named.1"], "named", default)]);
+
+        var result = await TestRunner(harness, legs, given).RunAsync(Run(step, repository.Path) with { Together = together }, Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.Empty(given.Asked);
+        Assert.Null(result.Affected);
+
+        var request = Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked));
+
+        Assert.Empty(request.Filters);
+        Assert.Equal(["Named.1"], request.Together!("native").Units);
+    }
+
+    /// <summary>The test step's runner over <paramref name="legs"/>, asking an item's changes of <paramref name="asks"/>.</summary>
+    private static TestStepRunner TestRunner(HarnessFactory harness, FakeLegs legs, IItemAffected asks)
+        => new(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, asks);
+
+    /// <summary>An item's ask as a test gives it, the same for every step, keeping what each step asked it with.</summary>
+    private sealed class GivenAsk(AffectedAsk? ask) : IItemAffected
+    {
+        /// <summary>What each step asked with, in order.</summary>
+        public List<(string Instance, string? WorksIn, string Name, IReadOnlyList<AffectedNamed> Named)> Asked { get; } = [];
+
+        public Task<AffectedAsk?> AskAsync(FlowRunPlace place, HarnessContext context, string instance, string? worksIn, string name, IReadOnlyList<AffectedNamed> named, CancellationToken cancellationToken)
+        {
+            Asked.Add((instance, worksIn, name, named));
+            return Task.FromResult(ask);
+        }
+    }
 
     /// <summary>Every leg use case at once: keeps each request it is asked, and answers each with what the test gives it.</summary>
     private sealed class FakeLegs : IBuildLegs, ITestLegs, IRunnerLegs, IMutationLegs

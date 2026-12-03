@@ -1,7 +1,9 @@
 using DssHarness.Core.Application.Legs;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Affected;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DssHarness.Tests;
@@ -53,5 +55,30 @@ public sealed class TestLegsTests
             .RunAsync(new TestLegsRequest { Directory = temp.Path, LocalCopy = localCopy, InPlace = inPlace }, RunId.New(), Token));
 
         LegUseCases.IsTheConfigurationsRead(refused, temp);
+    }
+
+    /// <summary>
+    /// Where the run's work items run together, each leg is given its own units as its filter - none where it runs whole -
+    /// and a host that runs it the same, as its own arguments; otherwise every leg is given the request's filters, and a
+    /// host is given a work item's ask as the bytes it is kept as, or nothing more.
+    /// </summary>
+    [Fact]
+    public void EachLeg_IsGivenItsOwnUnits_WhereTheRunsWorkItemsRunTogether()
+    {
+        var together = new TestLegsRequest
+        {
+            Directory = "tree",
+            Together = leg => leg == "native" ? new AffectedTogether(["A.1", "B.2"], null) : new AffectedTogether([], "work item 'a' (items[0]) ran it whole: why"),
+        };
+        var named = new TestLegsRequest { Directory = "tree", Filters = ["Named.1"] };
+        var ask = AffectedAsk.NoGraph("items[0]", "a", [], "the run graphs no codebase");
+
+        Assert.Equal(["A.1", "B.2"], TestLegs.FiltersOf(together, "native"));
+        Assert.Empty(TestLegs.FiltersOf(together, "wsl"));
+        Assert.Equal(["Named.1"], TestLegs.FiltersOf(named, "native"));
+        Assert.Equal([HostArgument.Of("--filter"), HostArgument.Of("A.1"), HostArgument.Of("--filter"), HostArgument.Of("B.2")], TestLegs.HostArgumentsFor(together, "native"));
+        Assert.Empty(TestLegs.HostArgumentsFor(together, "wsl"));
+        Assert.Empty(TestLegs.HostArgumentsFor(named, "native"));
+        Assert.Equal([HostArgument.Of(AffectedAsk.Option), HostArgument.Carrying(ask.Carried())], TestLegs.HostArgumentsFor(named with { Affected = ask }, "native"));
     }
 }

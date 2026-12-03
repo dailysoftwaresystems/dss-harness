@@ -76,9 +76,72 @@ public sealed class CodebaseAffectedProgramTests
 
         Assert.Empty(affected.Tests);
         Assert.Equal(
-            [$"program {Runner}: it builds what src/App/App.csproj builds to run it, and nothing the graph links names AppPath, the key it gives a path to that under, so which of its tests run it is not known; msbuild:{Runner}"],
+            [$"program {Runner}: it builds what src/App/App.csproj builds to run it, and nothing the graph links names AppPath, a key it gives a path to that under, so which of its tests run it is not known; msbuild:{Runner}"],
             Doubts(affected));
         Assert.Equal(["csharp:OtherTests.Other()", "csharp:RunsTests.Runs()"], AffectedTree.Named(affected.DoubtTests));
+    }
+
+    /// <summary>
+    /// Each key a project gives the program's path under is a way to it of its own: code that names one says nothing of
+    /// another a test may read by a name its code makes, so each key no linked code names is a doubt of its own, naming it -
+    /// beside the tests the named key reaches.
+    /// </summary>
+    [Fact]
+    public void AProgramGivenUnderTwoKeys_OfWhichCodeNamesOne_IsADoubtNamingTheOther()
+    {
+        var affected = AffectedTree.Of([.. Program, (Runner, Keyed("AppPath", "AppDir")), Reading("AppPath")]).Affected(Run);
+
+        Assert.Equal(["csharp:RunsTests.Runs()"], AffectedTree.Named(affected.Tests));
+        Assert.Equal(
+            [$"program {Runner}: it builds what src/App/App.csproj builds to run it, and nothing the graph links names AppDir, a key it gives a path to that under, so which of its tests run it is not known; msbuild:{Runner}"],
+            Doubts(affected));
+    }
+
+    /// <summary>
+    /// An MSBuild task that names no target builds what the program's project builds by default, as MSBuild takes it: an
+    /// SDK's targets build it, and so do default targets of the project's own that build, so the key it gives the path under
+    /// reaches as one of GetTargetPath does; default targets of the project's own that give no path, and ones its file
+    /// cannot tell, leave the project's tests in doubt, saying why -
+    /// never nothing. The key is still a way to what the task built, so the test that calls the code naming it is reached,
+    /// and the doubt adds the project's other tests.
+    /// </summary>
+    [Fact]
+    public void ATaskThatNamesNoTarget_BuildsWhatTheProgramsProjectBuildsByDefault_AndWhereThatCannotBeToldIsADoubt()
+    {
+        static CodebaseAffected Of(string program)
+            => AffectedTree.Of([("src/App/App.csproj", program), .. Program.Skip(1), (Runner, Keyed(targets: null, reference: false, "AppPath")), Reading("AppPath")]).Affected(Run);
+
+        var sdk = Of(Program[0].Text);
+        var built = Of("<Project Sdk=\"Microsoft.NET.Sdk\" DefaultTargets=\"Restore;Build\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>\n");
+        var pack = Of("<Project Sdk=\"Microsoft.NET.Sdk\" DefaultTargets=\"Pack\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>\n");
+        var imported = Of("<Project><Import Project=\"../build.targets\" /><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>\n");
+
+        Assert.Equal(["csharp:RunsTests.Runs()"], AffectedTree.Named(sdk.Tests));
+        Assert.Empty(sdk.Doubts);
+        Assert.Equal(["csharp:RunsTests.Runs()"], AffectedTree.Named(built.Tests));
+        Assert.Empty(built.Doubts);
+        Assert.Equal(
+            [$"program {Runner}: it builds what src/App/App.csproj builds to run it, and its task names no target, and the program's project builds Pack by default, which gives no path of what it builds, so which of its tests run it is not known; msbuild:{Runner}"],
+            Doubts(pack));
+        Assert.Equal(
+            [$"program {Runner}: it builds what src/App/App.csproj builds to run it, and its task names no target, and what the program's project builds by default is not to be told from its file, so which of its tests run it is not known; msbuild:{Runner}"],
+            Doubts(imported));
+        Assert.Equal(["csharp:RunsTests.Runs()"], AffectedTree.Named(imported.Tests));
+        Assert.Equal(["csharp:OtherTests.Other()"], AffectedTree.Named(imported.DoubtTests));
+    }
+
+    /// <summary>
+    /// A project that builds the program to run it and holds no test - nor does any project built on it - has nothing to run
+    /// the program with: its doubt adds nothing and is passed over, so no leg runs whole for it.
+    /// </summary>
+    [Fact]
+    public void AProgramAProjectOfNoTestsBuildsToRun_IsNoDoubt()
+    {
+        var affected = AffectedTree.Of([.. Program.Take(3), (Runner, Unkeyed)]).Affected(Run);
+
+        Assert.Empty(affected.Doubts);
+        Assert.Empty(affected.Unbounded);
+        Assert.Equal(["csharp:Program.Main()"], affected.Programs);
     }
 
     /// <summary>A change that reaches no program reaches nothing of a project that runs one, by any key.</summary>
@@ -144,21 +207,25 @@ public sealed class CodebaseAffectedProgramTests
         Assert.Null((extract with { Runs = [new ExtractRun("../b/b.csproj", 2)] }).Problem("msbuild", 2));
     }
 
-    /// <summary>A test project that builds the program to run it, and gives the path of what it builds under <paramref name="key"/>.</summary>
-    private static string Keyed(string key) => $"""
+    /// <summary>A test project that builds the program to run it, and gives the path of what it builds under each of <paramref name="keys"/>.</summary>
+    private static string Keyed(params string[] keys) => Keyed("GetTargetPath", reference: true, keys);
+
+    /// <summary>
+    /// A test project whose MSBuild task builds the program for <paramref name="targets"/> - none named where null - with a
+    /// reference that takes no assembly of it where <paramref name="reference"/> says, and gives the path of what it builds
+    /// under each of <paramref name="keys"/>.
+    /// </summary>
+    private static string Keyed(string? targets, bool reference, params string[] keys) => $"""
         <Project Sdk="Microsoft.NET.Sdk">
           <ItemGroup>
-            <ProjectReference Include="../../src/App/App.csproj" ReferenceOutputAssembly="false" />
+            {(reference ? "<ProjectReference Include=\"../../src/App/App.csproj\" ReferenceOutputAssembly=\"false\" />" : string.Empty)}
           </ItemGroup>
           <Target Name="EmbedAppPath" BeforeTargets="GetAssemblyAttributes">
-            <MSBuild Projects="../../src/App/App.csproj" Targets="GetTargetPath">
+            <MSBuild Projects="../../src/App/App.csproj"{(targets is null ? string.Empty : $" Targets=\"{targets}\"")}>
               <Output TaskParameter="TargetOutputs" ItemName="_App" />
             </MSBuild>
             <ItemGroup>
-              <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
-                <_Parameter1>{key}</_Parameter1>
-                <_Parameter2>@(_App->'%(FullPath)')</_Parameter2>
-              </AssemblyAttribute>
+              {string.Concat(keys.Select(key => $"<AssemblyAttribute Include=\"System.Reflection.AssemblyMetadataAttribute\"><_Parameter1>{key}</_Parameter1><_Parameter2>@(_App->'%(FullPath)')</_Parameter2></AssemblyAttribute>"))}
             </ItemGroup>
           </Target>
         </Project>

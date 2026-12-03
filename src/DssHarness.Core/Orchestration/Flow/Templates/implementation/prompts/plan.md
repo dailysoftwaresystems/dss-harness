@@ -62,10 +62,12 @@ unsettled.
 Each item names the tests its change affects, in tests, one unit to an entry: the test classes that test what the
 item changes, the tests it writes among them - or, for a runner that selects tests by name, those tests' names. Write
 test classes, not the classes the item changes: a runner selects tests, and which tests reach a class is not known
-from the class. The engine tests each item on its units alone - with any its builder adds as it works - and the gate
-of each round on the units of every item built in the run, or on every test where the run's input finalTests says all
-(it is `{input.finalTests}`). An item whose change affects no test leaves tests empty and says in noTests why: what
-makes its work a document, a comment or a file no test reads. It is tested on none, and its review judges the reason.
+from the class. This run's affectedFrom is `{input.affectedFrom}` and its finalTests `{input.finalTests}`:
+
+{text.affected}
+
+An item whose change affects no test leaves tests empty and says in noTests why: what makes its work a document, a
+comment or a file no test reads. Its review judges the reason.
 The legs this run tests on, each with its test runner as the repository's settings give it, the option a filter is
 given through, and what the leg leaves out:
 

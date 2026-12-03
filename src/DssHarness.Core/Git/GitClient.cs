@@ -1735,9 +1735,7 @@ public sealed partial class GitClient(
 
         if (missing.FirstOrDefault(files.ContainsKey) is { } unread)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"git lists '{unread}' at {commit} but could not read it. Check the repository with 'git fsck'.");
+            throw Unread(unread, commit);
         }
     }
 
@@ -1872,15 +1870,11 @@ public sealed partial class GitClient(
         IReadOnlyList<string> objects,
         CancellationToken cancellationToken)
     {
-        var answers = await ReadBatchAsync(directory, [$"{commit}^{{commit}}", .. objects], $"read {ReportText.Counted(objects.Count, "file")} at {commit}", store: null, cancellationToken)
+        var what = $"read {ReportText.Counted(objects.Count, "file")} at {commit}";
+        var answers = await ReadBatchAsync(directory, [$"{commit}^{{commit}}", .. objects], what, store: null, cancellationToken)
             .ConfigureAwait(false);
 
-        if (answers[0] is not { Type: "commit" })
-        {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"Could not read {ReportText.Counted(objects.Count, "file")} at {commit}: git cannot read that commit.");
-        }
+        CommitRead(answers[0], what);
 
         return [.. answers.Skip(1).Select(answer => answer is { Type: "blob" } blob ? Decoded(blob.Content) : null)];
     }
@@ -1911,9 +1905,16 @@ public sealed partial class GitClient(
 
         Ensure(result, what);
 
-        var answers = new BatchAnswers(result.StandardOutput);
+        using var output = new StringReader(result.StandardOutput);
+        var answers = new BatchAnswers(output);
+        var read = new List<(string Type, string Content)?>(names.Count);
 
-        return [.. names.Select(_ => answers.Next())];
+        foreach (var _ in names)
+        {
+            read.Add(await answers.NextAsync(cancellationToken).ConfigureAwait(false));
+        }
+
+        return read;
     }
 
     /// <summary>A file's bytes, carried one to a character, as the text they are.</summary>
@@ -1935,26 +1936,18 @@ public sealed partial class GitClient(
     }
 
     /// <summary>
-    /// Reads git's batch answers in order: for each object asked about, its header, then as many
-    /// bytes as the header names, then a line break; or one line saying it names nothing.
+    /// Reads git's batch answers in order, from <paramref name="output"/> - the answer held whole, or the file git wrote it
+    /// to, read a piece at a time - its bytes carried one to a character: for each object asked about, its header, then as
+    /// many bytes as the header names, then a line break; or one line saying it names nothing. The one reading of them.
     /// </summary>
-    private sealed class BatchAnswers(string output)
+    private sealed class BatchAnswers(TextReader output)
     {
-        private int _position;
-
         /// <summary>The next object's type and bytes, or <see langword="null"/> when it names nothing.</summary>
         /// <exception cref="HarnessException">git answered for fewer objects, or with fewer bytes, than it said.</exception>
-        public (string Type, string Content)? Next()
+        public async ValueTask<(string Type, string Content)?> NextAsync(CancellationToken cancellationToken)
         {
-            var end = output.IndexOf('\n', _position);
-
-            if (end < 0)
-            {
-                throw Short();
-            }
-
-            var header = output[_position..end].Split(' ');
-            _position = end + 1;
+            // A header never holds a line break: its name is an id, or a name git was handed on one line.
+            var header = (await output.ReadLineAsync(cancellationToken).ConfigureAwait(false) ?? throw Short()).Split(' ');
 
             // '<object id> <type> <size>'; anything else - '<name> missing', '<name> ambiguous' -
             // names nothing, and has no content after it.
@@ -1965,19 +1958,34 @@ public sealed partial class GitClient(
                 return null;
             }
 
-            if (_position + size >= output.Length)
+            var content = new char[size];
+            var read = 0;
+
+            while (read < size)
             {
-                throw Short();
+                var got = await output.ReadBlockAsync(content.AsMemory(read), cancellationToken).ConfigureAwait(false);
+                read += got > 0 ? got : throw Short();
             }
 
-            var content = output.Substring(_position, size);
-            _position += size + 1;
-
-            return (type, content);
+            return output.Read() == '\n' ? (type, new string(content)) : throw Short();
         }
 
         private static HarnessException Short()
             => new(HarnessExit.CommandFailed, "git cat-file answered with less than it said it would.");
+    }
+
+    /// <summary>
+    /// Refuses where the first answer of a batch - the commit its files are read at, asked first in the same process - is
+    /// no commit: git answers "missing" for a commit it cannot read exactly as it does for a file that was not there, and
+    /// an unreadable commit passed off as absent files would pass a check that read nothing.
+    /// </summary>
+    /// <exception cref="HarnessException">The commit could not be read (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    private static void CommitRead((string Type, string Content)? answer, string what)
+    {
+        if (answer is not { Type: "commit" })
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git cannot read that commit.");
+        }
     }
 
     /// <summary>One entry of a commit's tree, as <c>git ls-tree</c> lists it.</summary>
@@ -2114,7 +2122,8 @@ public sealed partial class GitClient(
         IReadOnlyDictionary<string, string>? values = null,
         NestedRepository? nested = null,
         bool fetches = true,
-        GitOver? over = null)
+        GitOver? over = null,
+        string? outputLog = null)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -2256,6 +2265,11 @@ public sealed partial class GitClient(
                 StandardOutputEncoding = outputEncoding,
                 Timeout = limit,
                 Isolation = hooks?.Isolation,
+
+                // An answer a caller reads from a file of its own is written there whole as it arrives, and only its tail is
+                // held here: what one cat-file of a commit's every file answers is as large as the commit.
+                OutputLog = outputLog,
+                OutputKept = outputLog is null ? StreamKept.Whole : StreamKept.Tail,
             };
 
             // A command split in two over the mirror (commit -a) runs its first half first, given as the command is - its

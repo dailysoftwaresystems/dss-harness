@@ -22,31 +22,64 @@ public sealed class ShardTurns(int most)
     public string Waits => $"waits for its turn: the run's other legs run all {ReportText.Counted(Most, "shard")} it lets run at once";
 
     /// <summary>
-    /// Waits for a turn, then takes each other that is free, up to <paramref name="upTo"/> of them together: held until the
-    /// answer is disposed.
+    /// Takes each turn that is free now, up to <paramref name="upTo"/> of them together, and waits for none: nothing of it
+    /// is left waiting, so no turn given back later can reach it.
     /// </summary>
     /// <param name="upTo">The most it takes, at least one.</param>
-    /// <param name="waits">Told once, where none is free and it waits.</param>
-    /// <param name="cancellationToken">Stops the wait, with no turn taken.</param>
-    public async Task<TurnsTaken> TakeAsync(int upTo, Action? waits, CancellationToken cancellationToken)
+    /// <returns>The turns taken, held until disposed; <see langword="null"/> where none is free.</returns>
+    public TurnsTaken? TryTake(int upTo)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(upTo, 1);
 
-        if (!_turns.Wait(0, cancellationToken))
+        return TakesOneFree() ? new TurnsTaken(_turns, 1 + FreeOnes(upTo - 1)) : null;
+    }
+
+    /// <summary>
+    /// Takes the turns that are free now, up to <paramref name="upTo"/> of them together (<see cref="TryTake"/>); where none
+    /// is, waits for one, then takes each other that is free with it: held until the answer is disposed.
+    /// </summary>
+    /// <param name="upTo">The most it takes, at least one.</param>
+    /// <param name="waits">Told once, where none is free and it waits.</param>
+    /// <param name="cancellationToken">
+    /// Stops the wait, with no turn taken - unless a turn reached the wait before the stop did: it is taken then, as any
+    /// other, and given back once the answer is disposed. One already stopped takes none, free or not.
+    /// </param>
+    public async Task<TurnsTaken> TakeAsync(int upTo, Action? waits, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(upTo, 1);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (TryTake(upTo) is { } free)
         {
-            waits?.Invoke();
-            await _turns.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return free;
         }
 
-        var taken = 1;
+        waits?.Invoke();
+        await _turns.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-        while (taken < upTo && _turns.Wait(0, CancellationToken.None))
+        return new TurnsTaken(_turns, 1 + FreeOnes(upTo - 1));
+    }
+
+    /// <summary>Takes each of up to <paramref name="most"/> turns that is free now; how many it took.</summary>
+    private int FreeOnes(int most)
+    {
+        var taken = 0;
+
+        while (taken < most && TakesOneFree())
         {
             taken++;
         }
 
-        return new TurnsTaken(_turns, taken);
+        return taken;
     }
+
+    /// <summary>
+    /// Whether a turn was free now, and is taken. Asked under the semaphore's own lock, which a zero-timeout
+    /// <see cref="SemaphoreSlim.WaitAsync(int, CancellationToken)"/> takes and answers at once, never leaving a waiter: a
+    /// zero-timeout <see cref="SemaphoreSlim.Wait(int, CancellationToken)"/> reads the count outside it, and a give-back
+    /// hands its waiters their turns before it counts the rest, so a wait it woke could find the rest not yet free.
+    /// </summary>
+    private bool TakesOneFree() => _turns.WaitAsync(0, CancellationToken.None).GetAwaiter().GetResult();
 }
 
 /// <summary>Turns taken together, each given back once.</summary>
